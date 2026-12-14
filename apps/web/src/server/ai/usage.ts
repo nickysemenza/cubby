@@ -18,7 +18,6 @@ import {
   WORKERS_AI_USD_PER_NEURON,
 } from "@cubby/shared/ai/pricing";
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import type { z } from "zod";
 
 import type { DirectAnswerOwner } from "~/server/ai/direct-answer";
@@ -547,7 +546,7 @@ async function notePlanOutcome(input: RecordAiUsageInput, occurredAt: Date) {
   try {
     await noteChatGptPlanOutcome({
       occurredAtMs: occurredAt.getTime(),
-      failure: input.failure ? scrubErrorMessage(input.failure) : null,
+      failure: input.failure ? input.failure : null,
     });
   } catch (error) {
     log.error("ChatGPT plan outcome was not recorded", {
@@ -586,7 +585,7 @@ async function emitAiUsage(
       gatewayLogId: input.gatewayLogId ?? null,
       // Omitted unless set: the preceding consumer's strict schema rejects
       // the key, so a rollback drops only queued failures, not every row.
-      ...(input.failure ? { failure: scrubErrorMessage(input.failure) } : {}),
+      ...(input.failure ? { failure: input.failure } : {}),
       durationMs: input.durationMs,
       cacheStatus: input.cacheStatus ?? null,
       applicationCacheStatus: input.applicationCacheStatus ?? null,

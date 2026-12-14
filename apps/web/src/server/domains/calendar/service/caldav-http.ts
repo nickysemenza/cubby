@@ -10,7 +10,6 @@ import {
   type Element,
 } from "@xmldom/xmldom";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { withTrace } from "~/server/observability/tracing";
 
 import {
@@ -820,7 +819,7 @@ export function createCalDavHandler(
         error,
       });
       return new Response(
-        `Calendar temporarily unavailable: ${scrubErrorMessage(getErrorMessage(error))}`,
+        `Calendar temporarily unavailable: ${getErrorMessage(error)}`,
         {
           status: 503,
           headers: { "Retry-After": "30" },

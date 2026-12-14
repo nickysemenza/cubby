@@ -1,7 +1,4 @@
-import {
-  describeErrorCauses,
-  scrubErrorMessage,
-} from "~/lib/error-diagnostics";
+import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db/database";
 import {
   databaseBudgetExpired,
@@ -35,7 +32,7 @@ import type {
 } from "~/server/workflows/background-tasks/direct-page";
 
 const diagnostic = (error: unknown) =>
-  scrubErrorMessage(JSON.stringify(describeErrorCauses(error)));
+  JSON.stringify(describeErrorCauses(error));
 
 /** One bounded page. Prepared values and the next position commit under the claim together. */
 export async function rebuildSnapshotPage(

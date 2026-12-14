@@ -17,7 +17,6 @@ import { and, desc, eq, ne } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
@@ -420,7 +419,7 @@ export async function recordEmailRetrievalFailure(
         emailId: row.id,
         runId: input.runId ?? null,
         httpStatus: input.httpStatus,
-        error: scrubErrorMessage(input.error),
+        error: input.error,
       }),
     );
   });

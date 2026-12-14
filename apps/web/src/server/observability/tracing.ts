@@ -12,7 +12,6 @@ import {
   type TraceSpan,
   wrapCfSpan,
 } from "@cubby/worker-tracing";
-import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
@@ -151,10 +150,7 @@ const safeErrorAttributes = (
       type,
       ...(rawMessage
         ? {
-            message: scrubCredentialValues(rawMessage).slice(
-              0,
-              MAX_SPAN_ERROR_MESSAGE,
-            ),
+            message: rawMessage.slice(0, MAX_SPAN_ERROR_MESSAGE),
           }
         : {}),
       ...(code ? { code } : {}),

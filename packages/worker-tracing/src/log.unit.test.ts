@@ -42,42 +42,6 @@ describe("createLogger", () => {
     });
   });
 
-  it("scrubs credentials through nested diagnostics without dropping SQL parameters", () => {
-    const out = sink();
-    const error = new Error("Authorization: Bearer synthetic-token-0000", {
-      cause: new Error("postgres://user:synthetic-password@db.invalid/example"),
-    });
-    createLogger("request", { token: "synthetic-token-0000" }, out).warn(
-      "failed",
-      {
-        errors: [error],
-        params: ["synthetic fixture"],
-        headers: {
-          authorization: "Bearer synthetic-token-0000",
-          "x-api-key": "synthetic-token-0000",
-        },
-        clientSecret: "synthetic-token-0000",
-      },
-    );
-    const payload = JSON.stringify(out.warn.mock.calls[0]?.[0]);
-    expect(payload).not.toContain("synthetic-token");
-    expect(payload).not.toContain("synthetic-password");
-    expect(payload).toContain("synthetic fixture");
-    expect(payload).toContain("[REDACTED]");
-  });
-
-  it("scrubs credentials when an exception is logged as the message", () => {
-    const out = sink();
-    createLogger("request", {}, out).error(
-      "upstream failed: Bearer synthetic-token-0000",
-    );
-    expect(out.error).toHaveBeenCalledWith({
-      message: "[request] upstream failed: Bearer [REDACTED]",
-      scope: "request",
-      level: "error",
-    });
-  });
-
   it("bounds wide diagnostic collections while keeping complete SQL diagnostics", () => {
     const out = sink();
     const message = `Failed query: ${"synthetic SQL ".repeat(300)}`;

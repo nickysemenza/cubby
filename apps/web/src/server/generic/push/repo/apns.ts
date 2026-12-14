@@ -1,7 +1,6 @@
 import { apnsEnvironment } from "@cubby/schemas/photo-import-run";
 import { z } from "zod";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { getApnsCredentials } from "~/server/cf-env";
 export type ApnsCredentials = NonNullable<
   ReturnType<typeof getApnsCredentials>
@@ -68,7 +67,7 @@ function scrubTokens(
 
 /** A push token is a credential; it never appears in a stored or returned error. */
 export const redactPushToken = (message: string, pushToken: string) =>
-  scrubErrorMessage(message.replaceAll(pushToken, "[push-token]"));
+  message.replaceAll(pushToken, "[push-token]");
 
 export const fetchApns: ApnsTransport = async (request) => {
   const host =

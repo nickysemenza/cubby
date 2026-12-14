@@ -38,7 +38,6 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, count, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { Database } from "~/server/db";
@@ -3094,7 +3093,7 @@ async function commitInRun(
       .catch((error) =>
         log.warn("Post-commit Product follow-up failed", {
           runId: scope.runId,
-          error: scrubErrorMessage(String(error)),
+          error: String(error),
         }),
       );
   return result;

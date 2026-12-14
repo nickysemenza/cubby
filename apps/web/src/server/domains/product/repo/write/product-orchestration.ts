@@ -41,7 +41,6 @@ import { uniq } from "es-toolkit";
 
 import { barcodeForLookup } from "~/lib/barcode";
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { wasm } from "~/lib/wasm";
 import type { UsdaFoodLookupPort } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
@@ -140,11 +139,7 @@ async function importCoverPhoto(
     return [];
   } catch (error) {
     log.error(`[${source}] Image import failed`, { error });
-    return [
-      scrubErrorMessage(
-        `Cover photo import for ${code} failed: ${getErrorMessage(error)}`,
-      ),
-    ];
+    return [`Cover photo import for ${code} failed: ${getErrorMessage(error)}`];
   }
 }
 

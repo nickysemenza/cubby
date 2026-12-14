@@ -7,7 +7,6 @@ import {
 import * as Sentry from "@sentry/tanstackstart-react";
 import { type JSONType, z } from "zod";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { AppError } from "~/server/errors/app-error";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { getRequestId } from "~/server/observability/tracing";
@@ -129,7 +128,7 @@ const scrubStrings = <T>(value: T): JSONType =>
     JSON.parse(JSON.stringify(value), (key, entry) => {
       if (key === "stack") return undefined;
       const text = jsonString.safeParse(entry);
-      return text.success ? scrubErrorMessage(text.data) : entry;
+      return text.success ? text.data : entry;
     }),
   );
 
@@ -183,7 +182,7 @@ async function jsonRpcFailure<TError>(failure: {
         // line let the 2,000-char cap or an `authorization:` redaction (which
         // runs to end of line) swallow the elapsed time, request id, and
         // write guidance appended after the cause.
-        message: `${target ? `${scrubErrorMessage(target)} failed` : "Cubby MCP request failed"}: ${scrubErrorMessage(detail.message)} (after ${elapsedMs} ms${request}${sentry}).${next}`,
+        message: `${target ? `${target} failed` : "Cubby MCP request failed"}: ${detail.message} (after ${elapsedMs} ms${request}${sentry}).${next}`,
         data: scrubStrings({ ...detail, elapsedMs }),
       },
     },

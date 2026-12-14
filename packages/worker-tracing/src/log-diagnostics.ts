@@ -1,8 +1,3 @@
-import {
-  isCredentialProperty,
-  scrubCredentialValues,
-} from "./scrub-error-message";
-
 export type SerializedLogValue =
   | string
   | number
@@ -30,7 +25,7 @@ export function serializeLogFields<T extends object>(
   let remaining = 1000;
   const visit = <TEntry>(entry: TEntry, depth: number): SerializedLogValue => {
     if (remaining-- <= 0) return "[Truncated]";
-    if (typeof entry === "string") return scrubCredentialValues(entry);
+    if (typeof entry === "string") return entry;
     if (typeof entry === "bigint" || typeof entry === "symbol")
       return String(entry);
     if (entry === null) return null;
@@ -44,7 +39,7 @@ export function serializeLogFields<T extends object>(
     ancestors.add(entry);
     try {
       if (entry instanceof Date) return entry.toISOString();
-      if (entry instanceof URL) return scrubCredentialValues(entry.href);
+      if (entry instanceof URL) return entry.href;
       if (Array.isArray(entry)) {
         const result: SerializedLogValue[] = [];
         for (const item of entry) {
@@ -70,11 +65,6 @@ export function serializeLogFields<T extends object>(
         if (remaining <= 0) {
           entries.push(["[Truncated]", "[Truncated]"]);
           break;
-        }
-        if (isCredentialProperty(key)) {
-          remaining--;
-          entries.push([key, "[REDACTED]"]);
-          continue;
         }
         try {
           // Error subclasses can carry diagnostic fields outside the Error interface.

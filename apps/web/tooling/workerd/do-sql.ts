@@ -1,5 +1,4 @@
 import { CF_ACCOUNT_ID } from "@cubby/shared/ai/gateway-metadata";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { z } from "zod";
@@ -288,16 +287,10 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  console.error(
-    scrubErrorMessage(error instanceof Error ? error.message : String(error)),
-  );
+  console.error(error instanceof Error ? error.message : String(error));
   if (error instanceof Error && error.cause !== undefined)
     console.error(
-      scrubErrorMessage(
-        error.cause instanceof Error
-          ? error.cause.message
-          : String(error.cause),
-      ),
+      error.cause instanceof Error ? error.cause.message : String(error.cause),
     );
   process.exitCode = 1;
 });

@@ -1,26 +1,17 @@
 /**
  * Sentry 11 `dataCollection` policy for Cubby (a private, personal-use app).
  *
- * Collects full diagnostic context (user info, query params, DB query data,
- * queues, GenAI/MCP inputs and outputs) while still denying authentication
- * credentials (cookies and auth/API-key headers) and skipping HTTP body
+ * Collects full diagnostic context (user info, cookies, headers, query params,
+ * DB query data, queues, GenAI/MCP inputs and outputs) and skips HTTP body
  * buffering (`httpBodies: []`) to stay safely within the 128 MiB Worker
  * memory budget.
  */
-const AUTH_REQUEST_HEADERS = {
-  deny: ["authorization", "cookie", "x-api-key", "x-cubby-background-key"],
-};
-
-const AUTH_RESPONSE_HEADERS = {
-  deny: ["set-cookie"],
-};
-
 export const SENTRY_DATA_COLLECTION = {
   userInfo: true,
-  cookies: false,
+  cookies: true,
   httpHeaders: {
-    request: AUTH_REQUEST_HEADERS,
-    response: AUTH_RESPONSE_HEADERS,
+    request: true,
+    response: true,
   },
   httpBodies: [],
   urlQueryParams: true,

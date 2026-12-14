@@ -10,7 +10,6 @@ import { generateShortcode, minorToMoney, moneyToMinor } from "@cubby/shared";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { and, desc, eq, inArray } from "drizzle-orm";
 
-import { scrubbedError } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -437,7 +436,7 @@ export async function settleCapturedReceipt(
           result.residualTransactionIds = attached.matchedTransactionIds;
         } catch (error) {
           result.residualError = errorText(error);
-          Sentry.captureException(scrubbedError(error));
+          Sentry.captureException(error);
         }
       }
     }

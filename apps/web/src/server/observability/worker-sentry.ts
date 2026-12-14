@@ -12,7 +12,6 @@ import {
   workerSentryEnabled,
 } from "~/lib/sentry-environment";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
-import { scrubSentrySpan } from "~/lib/sentry-scrub";
 import { getSourceRelease } from "~/server/cf-env";
 import { prepareWorkerSentryEvent } from "~/server/observability/sentry-event";
 
@@ -112,11 +111,8 @@ export function workerSentryOptions(env: Env): Sentry.CloudflareOptions {
     // because they access the production database.
     environment: resolveWorkerSentryEnvironment(env),
     // Drops failures another owner handles, groups database failures by root
-    // cause and deploy-hashed frames by chunk name, then scrubs request data.
+    // cause and deploy-hashed frames by chunk name.
     beforeSend: prepareWorkerSentryEvent,
-    // Scrub OAuth codes/states and calendar credentials from streamed spans
-    // while preserving ordinary query parameters.
-    beforeSendSpan: scrubSentrySpan,
     // `consoleIntegration()` is enabled by default in SDK v11; drop its
     // duplicate breadcrumb for structured `createLogger` entries since
     // `registerWorkerSentryLogObserver` records a richer `log.<scope>` entry.

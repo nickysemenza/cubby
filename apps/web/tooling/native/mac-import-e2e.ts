@@ -5,7 +5,6 @@ import { pollUntil } from "@cubby/shared/retry";
 import { z } from "zod";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
 import { withKitPackageResolution } from "./apple-package-resolution";
-import { scrubErrorMessage } from "../../src/lib/error-diagnostics";
 import { localTestEnvironment } from "../e2e/e2e-process-env";
 import { writeE2ERunBundle } from "../e2e/e2e-run-bundle";
 import {
@@ -245,7 +244,7 @@ async function main(): Promise<void> {
     } catch (error) {
       cleanupFailures.push({
         stage,
-        message: scrubErrorMessage(String(error)),
+        message: String(error),
       });
       failure ??= error;
       return false;
@@ -428,7 +427,7 @@ async function main(): Promise<void> {
     status,
     phase,
     durationMs,
-    failure: failure === undefined ? null : scrubErrorMessage(String(failure)),
+    failure: failure === undefined ? null : String(failure),
     cleanupFailures,
   });
   const manifest = writeE2ERunBundle({

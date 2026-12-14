@@ -9,7 +9,6 @@ import * as Sentry from "@sentry/cloudflare";
 
 import { isBrowserOperationPath } from "~/lib/browser-operation-path";
 import { DOORBELL_PATH } from "~/lib/doorbell";
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import {
   OPERATION_HEADER,
@@ -486,7 +485,7 @@ export async function handleHttpRequest(
                             ? `${error.name}: ${error.message}\n${error.stack ?? ""}`
                             : String(error);
                         const response = withResponseDiagnostics(
-                          new Response(scrubErrorMessage(detail), {
+                          new Response(detail, {
                             status: 500,
                             headers: {
                               "cache-control": "no-store",

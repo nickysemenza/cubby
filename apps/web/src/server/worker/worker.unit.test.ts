@@ -95,14 +95,14 @@ describe("Worker event composition", () => {
     });
   });
 
-  it("returns correlated scrubbed diagnostics for dispatch setup failures", async () => {
+  it("returns correlated diagnostics for dispatch setup failures", async () => {
     const env = fromPartial<Env>({
       CF_VERSION_METADATA: version,
       E2E_AUTH_TEST_MODE: "true",
     });
     Object.defineProperty(env, "HYPERDRIVE", {
       get() {
-        throw new Error("SQLSTATE 08006; password=synthetic-credential");
+        throw new Error("SQLSTATE 08006");
       },
     });
     const response = await handleHttpRequest(
@@ -117,7 +117,6 @@ describe("Worker event composition", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     const body = await response.text();
     expect(body).toContain("SQLSTATE 08006");
-    expect(body).not.toContain("synthetic-credential");
   });
 
   it("rejects unknown queues without acknowledging their payloads or resolving a DB", async () => {

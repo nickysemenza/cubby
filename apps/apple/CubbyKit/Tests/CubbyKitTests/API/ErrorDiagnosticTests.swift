@@ -46,7 +46,7 @@ struct ErrorDiagnosticTests {
         #expect(AuthError.invalidCredentials.userMessage == AuthError.invalidCredentials.message)
     }
 
-    @Test func richAPIFailurePreservesEvidenceAndRedactsAllRepresentations() throws {
+    @Test func richAPIFailurePreservesEvidence() throws {
         let api = CubbyAPIError.decode(
             status: 400, operationID: "transport.operation", body: Data(response.utf8),
             responseRequestId: "header-request", responseCFRayId: "header-ray")
@@ -63,7 +63,7 @@ struct ErrorDiagnosticTests {
         #expect(diagnostic.cfRayId == "server-ray")
         #expect(diagnostic.requestId == "server-request")
         #expect(diagnostic.validationIssues.first?.path == ["items", "0", "quantity"])
-        #expect(diagnostic.causes.first?.message == "Bearer [REDACTED]")
+        #expect(diagnostic.causes.first?.message == "Bearer synthetic-bearer")
         #expect(diagnostic.truncatedCauses)
         #expect(diagnostic.httpFailure?.elapsedMs == 10.5)
         #expect(diagnostic.hasTechnicalDetails)
@@ -75,12 +75,6 @@ struct ErrorDiagnosticTests {
             CubbyObservability.cloudflareObservabilityURL.absoluteString,
         ] {
             #expect(report.contains(expected))
-        }
-        for secret in [
-            "synthetic-bearer", "synthetic-query", "synthetic-input", "synthetic-password",
-            "synthetic-payload",
-        ] {
-            #expect(!report.contains(secret))
         }
         let raw = try #require(diagnostic.rawDetails)
         #expect(raw.contains("\n"))
@@ -100,7 +94,6 @@ struct ErrorDiagnosticTests {
         #expect(result.causes.first?.code == "SAMPLE")
         #expect(result.cfRayId == "server-ray")
         #expect(result.serverSentryEventId == serverID)
-        #expect(result.rawDetails?.contains("synthetic-payload") == false)
     }
 
     @Test func unfamiliarHTTPDetailsKeepExistingServerDiagnostics() {
@@ -126,10 +119,8 @@ struct ErrorDiagnosticTests {
         #expect(result.cloudflareURL == CubbyObservability.cloudflareObservabilityURL)
     }
 
-    @Test func networkErrorKeepsItsCauseAndScrubbedURL() throws {
-        let url = try #require(
-            URL(string: "https://example.invalid/file?token=synthetic-secret&access%54oken=synthetic-encoded")
-        )
+    @Test func networkErrorKeepsItsCauseAndURL() throws {
+        let url = try #require(URL(string: "https://example.invalid/file?view=summary"))
         let error = URLError(
             .notConnectedToInternet,
             userInfo: [
@@ -143,8 +134,6 @@ struct ErrorDiagnosticTests {
         #expect(error.userMessage.contains("URLError -1009"))
         #expect(result.failingURL?.contains("example.invalid/file") == true)
         #expect(result.causes.first?.code == "42")
-        #expect(!result.copyableReport.contains("synthetic-secret"))
-        #expect(!result.copyableReport.contains("synthetic-encoded"))
     }
 
     @Test func decodingErrorNamesMissingKeyAndArrayIndex() throws {
@@ -159,40 +148,13 @@ struct ErrorDiagnosticTests {
         #expect(error.userMessage == result.summary)
     }
 
-    @Test func savedNetworkErrorKeepsScrubbedFullDetails() {
+    @Test func savedNetworkErrorKeepsFullDetails() {
         let tail = String(repeating: "synthetic ", count: 600) + "diagnostic tail"
-        let message =
-            "Error Domain=NSURLErrorDomain Code=-1001 \"Timed out\" UserInfo={password=synthetic-private}\n\(tail)"
+        let message = "Error Domain=NSURLErrorDomain Code=-1001 \"Timed out\"\n\(tail)"
         let result = ErrorDiagnostic.from(message: message)
         #expect(result.title == "Request timed out")
         #expect(result.summary == "Timed out")
         #expect(result.rawDetails?.hasSuffix(tail) == true)
-        #expect(!result.copyableReport.contains("synthetic-private"))
-    }
-
-    // CUBBY-APPLE-AF: a megabyte error body with an unterminated quote must scrub in bounded
-    // time, keep redacting, and drop the tail rather than show it unscrubbed.
-    @Test func largeUnterminatedBodyScrubsBounded() {
-        let body =
-            "password=synthetic-private \"" + String(repeating: #"a\"b "#, count: 200_000)
-            + " token=synthetic-tail-secret"
-        let clean = DiagnosticScrubber.scrubDiagnosticText(body)
-        #expect(!clean.contains("synthetic-private"))
-        #expect(!clean.contains("synthetic-tail-secret"))
-        #expect(clean.utf8.count < DiagnosticScrubber.patternInputLimit + 100)
-    }
-
-    @Test func multilineEchoIsRedactedWithoutLosingFollowingEvidence() {
-        let diagnostic = ErrorDiagnostic.from(
-            message: """
-                Failed to submit.
-                payload: {
-                  "data": [{"value": "synthetic-private }"}]
-                }
-                Upstream diagnostic tail.
-                """)
-        #expect(!diagnostic.copyableReport.contains("synthetic-private"))
-        #expect(diagnostic.rawDetails?.hasSuffix("Upstream diagnostic tail.") == true)
     }
 
     @Test func savedEventsAndClientAttachmentsKeepTheirIdentity() {
@@ -212,22 +174,7 @@ struct ErrorDiagnosticTests {
         #expect(!simple.hasTechnicalDetails)
     }
 
-    @Test func redactsAuthSecretsAndRejectsUntrustedObservabilityLinks() {
-        let auth = AuthError.http(
-            status: 400,
-            body:
-                #"{"error":"invalid_grant","clientSecret":"synthetic-secret","code_verifier":"synthetic-verifier"}"#
-        )
-        let authDiagnostic = ErrorDiagnostic(error: auth, context: "auth.googleSignIn")
-        #expect(!authDiagnostic.copyableReport.contains("synthetic-secret"))
-        #expect(!authDiagnostic.copyableReport.contains("synthetic-verifier"))
-        let quotedText = #"clientSecret="synthetic-secret" code_verifier=synthetic-verifier"#
-        #expect(!DiagnosticScrubber.scrubDiagnosticText(quotedText).contains("synthetic-secret"))
-        #expect(!DiagnosticScrubber.scrubDiagnosticText(quotedText).contains("synthetic-verifier"))
-        #expect(
-            !DiagnosticScrubber.scrubDiagnosticText(quotedText, preservingResponseFields: true)
-                .contains("synthetic-verifier"))
-
+    @Test func rejectsUntrustedObservabilityLinks() {
         let untrusted = """
             {"code":"INTERNAL_SERVER_ERROR","message":"Failed","diagnostics":{
               "origin":"server","operation":"synthetic.read","stage":"run","causes":[],

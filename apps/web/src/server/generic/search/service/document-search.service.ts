@@ -11,7 +11,6 @@ import {
 } from "@cubby/schemas/search";
 import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 
 import { env } from "~/env";
 import { getDocsSearch } from "~/server/cf-env";
@@ -113,7 +112,7 @@ export async function triggerDocumentSearchSync(reason: string): Promise<void> {
       description: `Cubby sync (${reason})`.slice(0, 255),
     });
   } catch (error) {
-    const detail = scrubErrorMessage(getErrorMessage(error));
+    const detail = getErrorMessage(error);
     if (isSyncCooldownError(detail)) return;
     log.warn("Cloudflare AI Search sync trigger failed", {
       reason,
@@ -197,7 +196,7 @@ export async function searchDocumentPdfs(
         }),
       );
     } catch (error) {
-      const detail = scrubErrorMessage(getErrorMessage(error));
+      const detail = getErrorMessage(error);
       log.warn("Cloudflare AI Search document lookup failed", {
         error: detail,
       });

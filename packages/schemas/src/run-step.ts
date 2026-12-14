@@ -20,7 +20,7 @@ export type RunStepState = z.infer<typeof runStepState>;
 
 export const RUN_STEP_ERROR_SAMPLE = 20;
 
-/** A raw failure as the step saw it; only `scrubErrorMessage` redacts it. */
+/** A raw failure as the step saw it. */
 const runStepError = z.object({
   at: z.iso.datetime(),
   message: z.string(),

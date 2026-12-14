@@ -11,7 +11,6 @@
  */
 import { type RunId, runEntityId } from "@cubby/schemas/identifiers";
 import type { purchaseImportDebugEvent } from "@cubby/schemas/purchase-import-debug";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -124,8 +123,7 @@ export async function insertOperation(
         inputFingerprint: row.inputFingerprint,
         state: row.state ?? "started",
         result: row.result,
-        error:
-          row.error === undefined ? undefined : scrubErrorMessage(row.error),
+        error: row.error === undefined ? undefined : row.error,
         executor: row.executor,
         completedAt: row.state === "completed" ? new Date() : undefined,
       })),
@@ -254,7 +252,7 @@ export async function failOperation(
       .update(runOperation)
       .set({
         state: "failed",
-        error: scrubErrorMessage(error),
+        error: error,
         result,
         updatedAt: new Date(),
       })
@@ -272,7 +270,7 @@ export async function failOperationsForRun(
     .update(runOperation)
     .set({
       state: "failed",
-      error: scrubErrorMessage(error),
+      error: error,
       updatedAt: new Date(),
     })
     .where(

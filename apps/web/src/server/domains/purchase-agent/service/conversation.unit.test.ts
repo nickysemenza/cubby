@@ -136,7 +136,7 @@ describe("projectConversation", () => {
         ...(live ? [{ type: "text", text: "Research started." }] : []),
         {
           type: "text",
-          text: "HTTP 429: quota exceeded\nAuthorization: [REDACTED]",
+          text: "HTTP 429: quota exceeded\nAuthorization: Bearer synthetic-secret",
         },
       ]);
     },

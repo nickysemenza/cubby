@@ -266,8 +266,7 @@ extension Error {
         if let decoding = self as? DecodingError {
             // Some readers carry the field path and rejected value only in debugDescription.
             if case .dataCorrupted(let context) = decoding,
-                let line = DiagnosticScrubber.scrubDiagnosticText(context.debugDescription)
-                    .split(whereSeparator: \.isNewline).first
+                let line = context.debugDescription.split(whereSeparator: \.isNewline).first
             {
                 return "\(decoding.diagnosticMessage) \(line.prefix(240))"
             }

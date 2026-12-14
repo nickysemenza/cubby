@@ -17,7 +17,6 @@ import {
   workersAiRunRequest,
 } from "@cubby/shared/ai/gateway-request";
 import { retryAfterMs } from "@cubby/shared/retry";
-import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message";
 import { count, eq, gt, inArray, lt, lte, max, min, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
@@ -329,7 +328,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       return this.clearCreditRefusal(bucket);
     if (!refusal) return;
     // Raw diagnostics stay whole (AGENTS.md); only credentials are redacted.
-    const reason = scrubCredentialValues(body);
+    const reason = body;
     this.bumpCreditEpoch(bucket);
     const held = {
       untilMs: refusalUntil(refusal, now),

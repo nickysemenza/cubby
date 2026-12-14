@@ -5,7 +5,6 @@
 import { getLogContext } from "@cubby/worker-tracing";
 
 import { normalizeSentryFrames } from "~/lib/sentry-frames";
-import { scrubSentryEvent } from "~/lib/sentry-scrub";
 import { databaseFailureClass } from "~/server/errors/db-errors";
 import {
   RETRY_EXHAUSTED_TAG,
@@ -14,11 +13,10 @@ import {
 } from "~/server/errors/unreported-error";
 import { databaseTraceCaller } from "~/server/observability/tracing";
 
-type WorkerSentryEvent = Parameters<typeof scrubSentryEvent>[0] &
-  Parameters<typeof normalizeSentryFrames>[0] & {
-    fingerprint?: string[];
-    tags?: Record<string, unknown>;
-  };
+type WorkerSentryEvent = Parameters<typeof normalizeSentryFrames>[0] & {
+  fingerprint?: string[];
+  tags?: Record<string, unknown>;
+};
 
 const CONTEXT_TAG_MAP = [
   ["requestId", "request_id"],
@@ -93,5 +91,5 @@ export function prepareWorkerSentryEvent<T extends WorkerSentryEvent>(
     event.fingerprint = ["db", failure, owner];
     event.tags = { ...event.tags, "db.failure": failure };
   }
-  return scrubSentryEvent(event);
+  return event;
 }

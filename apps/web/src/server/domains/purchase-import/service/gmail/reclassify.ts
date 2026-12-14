@@ -19,7 +19,6 @@ import {
 import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
 import { groupBy } from "es-toolkit";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
 import type { Database } from "~/server/db";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
@@ -143,7 +142,7 @@ export async function rerunEmailPreview(
     });
   } catch (error) {
     await finishReclassifyRun(db, created.id, [
-      scrubErrorMessage(error instanceof Error ? error.message : String(error)),
+      error instanceof Error ? error.message : String(error),
     ]);
     throw error;
   }
@@ -285,7 +284,7 @@ export async function previewMailTriage(
     });
   } catch (error) {
     await finishReclassifyRun(db, created.id, [
-      scrubErrorMessage(error instanceof Error ? error.message : String(error)),
+      error instanceof Error ? error.message : String(error),
     ]);
     throw error;
   }

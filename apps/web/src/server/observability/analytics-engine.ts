@@ -4,7 +4,6 @@ import {
 } from "@cubby/schemas/telemetry";
 import { CF_ACCOUNT_ID } from "@cubby/shared/ai/gateway-metadata";
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { z } from "zod";
 
 import { getCloudflareApiToken, getTelemetryDataset } from "~/server/cf-env";
@@ -393,7 +392,7 @@ export async function queryAnalyticsEngineSql<T extends z.ZodType>(
       return [];
     }
     throw new Error(
-      `Analytics Engine SQL query failed (${response.status}): ${scrubErrorMessage(body.slice(0, 500))}`,
+      `Analytics Engine SQL query failed (${response.status}): ${body.slice(0, 500)}`,
     );
   }
 

@@ -8,7 +8,6 @@ import { MUTATION_ORIGIN_HEADER, mutationOrigin } from "~/lib/doorbell";
 import {
   CLOUDFLARE_OBSERVABILITY_URL,
   describeErrorCauses,
-  scrubErrorMessage,
   sentryEventUrl,
 } from "~/lib/error-diagnostics";
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
@@ -329,7 +328,6 @@ export function normalizeOperationError<TError>(
   const chain = context.authenticated
     ? describeErrorCauses(error, { includeStacks: true })
     : { causes: [] };
-  publicError.message = scrubErrorMessage(publicError.message);
   if (!context.authenticated) {
     publicError.message = unauthenticatedErrorMessage(publicError.code, stage);
     delete publicError.blockers;
@@ -340,14 +338,6 @@ export function normalizeOperationError<TError>(
       (error instanceof AggregateError
         ? chain.causes[0]?.message
         : chain.causes.at(-1)?.message) ?? publicError.message;
-  }
-  if (publicError.validationIssues) {
-    publicError.validationIssues = publicError.validationIssues.map(
-      (issue) => ({
-        ...issue,
-        message: scrubErrorMessage(issue.message),
-      }),
-    );
   }
   publicError.diagnostics = {
     origin: "server",

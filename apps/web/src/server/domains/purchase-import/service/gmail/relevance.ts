@@ -10,7 +10,6 @@ import {
   sanitizeExternalUrl,
 } from "@cubby/shared/external-fetch";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { MAILBOX_RELEVANCE_FEATURE } from "~/server/ai/policy/features";
@@ -289,7 +288,7 @@ async function acquireRemoteImage(
     return {
       bytes: null,
       consumedBytes,
-      failure: `${sanitizeExternalUrl(src)}: ${response ? `HTTP ${response.status}: ` : ""}${scrubErrorMessage(error instanceof Error ? error.message : String(error))}`,
+      failure: `${sanitizeExternalUrl(src)}: ${response ? `HTTP ${response.status}: ` : ""}${error instanceof Error ? error.message : String(error)}`,
     };
   } finally {
     await response?.body?.cancel().catch(() => undefined);
@@ -370,9 +369,7 @@ export async function interpretMailRelevance(
       if (!(error instanceof ModelImageInputError)) throw error;
       complete = false;
       imageFailures.push(
-        scrubErrorMessage(
-          error instanceof Error ? error.message : String(error),
-        ),
+        error instanceof Error ? error.message : String(error),
       );
       return null;
     }

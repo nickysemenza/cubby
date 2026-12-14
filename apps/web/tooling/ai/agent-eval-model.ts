@@ -9,10 +9,7 @@ import {
   strippedHeaders,
 } from "@cubby/shared/ai/gateway-request";
 import { z } from "zod";
-import {
-  describeErrorCauses,
-  scrubErrorMessage,
-} from "../../src/lib/error-diagnostics";
+import { describeErrorCauses } from "../../src/lib/error-diagnostics";
 import {
   type ModelSwap,
   modelSwapSchema,
@@ -78,7 +75,7 @@ function recordFailure(
   failures.push({
     stage,
     status,
-    message: scrubErrorMessage(message).slice(0, 2000),
+    message: message.slice(0, 2000),
   });
 }
 

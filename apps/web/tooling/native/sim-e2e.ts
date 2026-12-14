@@ -26,7 +26,6 @@ import {
   iosSimulatorDeviceType,
   selectIOSSimulator,
 } from "cubby/tooling/apple-simulator-selection";
-import { scrubErrorMessage } from "../../src/lib/error-diagnostics";
 import { operationCall } from "../../tests/e2e/support/operation";
 import type { WorkerdRuntime } from "../workerd/workerd-runtime";
 import { createNativeE2ERun, repoRoot, webRoot } from "./native-e2e-runtime";
@@ -697,10 +696,7 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
       const diagnostic = path.join(artifacts, `driver-diagnostic-${index}.log`);
       writeFileSync(
         diagnostic,
-        readFileSync(source, "utf8")
-          .split("\n")
-          .map(scrubErrorMessage)
-          .join("\n"),
+        readFileSync(source, "utf8").split("\n").join("\n"),
       );
       evidenceFiles.push(diagnostic);
     }
@@ -718,10 +714,7 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
     if (!existsSync(evidence)) continue;
     writeFileSync(
       evidence,
-      readFileSync(evidence, "utf8")
-        .split("\n")
-        .map(scrubErrorMessage)
-        .join("\n"),
+      readFileSync(evidence, "utf8").split("\n").join("\n"),
     );
     evidenceFiles.push(evidence);
   }

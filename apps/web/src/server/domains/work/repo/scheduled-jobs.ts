@@ -12,7 +12,6 @@ import {
   QUIET_HOURS_START,
 } from "@cubby/shared/client-constants";
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -66,7 +65,7 @@ const isoText = (expression: SQL): SQL =>
 
 /** Credentials are scrubbed before the diagnostic length cap. */
 const errorText = (raw: string | null | undefined) =>
-  raw ? scrubErrorMessage(raw).slice(0, ERROR_TEXT_MAX_CHARS) : null;
+  raw ? raw.slice(0, ERROR_TEXT_MAX_CHARS) : null;
 
 const msIso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();

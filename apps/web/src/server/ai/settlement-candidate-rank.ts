@@ -12,7 +12,6 @@ import {
   type SettlementConflictKind,
 } from "@cubby/schemas/purchase";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { formatCurrency } from "~/lib/number-format";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { type AiSelectionSpec } from "~/server/ai/policy/decision-choice";
@@ -159,9 +158,7 @@ export async function suggestSettlementMatch(args: {
           : ""),
     };
   } catch (error) {
-    const message = scrubErrorMessage(
-      error instanceof Error ? error.message : String(error),
-    );
+    const message = error instanceof Error ? error.message : String(error);
     return {
       status: "unavailable",
       error: message,

@@ -5,14 +5,12 @@
  * client states `logger.warn("lookup failed", { upc, status })` once instead
  * of hand-formatting `[Scope] ...` strings at every site.
  *
- * Native Error diagnostics are made JSON-visible and credential-shaped values
- * are scrubbed before they reach the sink.
+ * Native Error diagnostics are made JSON-visible before they reach the sink.
  */
 
 import * as asyncHooks from "node:async_hooks";
 
 import { originalLoggedError, serializeLogFields } from "./log-diagnostics";
-import { scrubCredentialValues } from "./scrub-error-message";
 
 export { originalLoggedError } from "./log-diagnostics";
 
@@ -132,8 +130,7 @@ const emit = (
     ...bound,
     ...fields,
   };
-  const scrubbedMessage = scrubCredentialValues(message);
-  const text = `[${scope}] ${scrubbedMessage}`;
+  const text = `[${scope}] ${message}`;
   const serialized = serializeLogFields(merged);
   const payload = { ...serialized, message: text, scope, level };
   structuredLogPayloads.add(payload);
@@ -145,7 +142,7 @@ const emit = (
       logObserver({
         level,
         scope,
-        message: scrubbedMessage,
+        message,
         text,
         fields: serialized,
         rawError: findRawError(merged),

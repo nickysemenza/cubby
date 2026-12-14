@@ -91,7 +91,7 @@ package nonisolated enum Diagnostics {
         let environment = environment(for: baseURL)
         SentrySDK.start { options in
             options.dsn = dsn
-            options.sendDefaultPii = false
+            options.sendDefaultPii = true
             options.environment = environment
             options.releaseName = release
             // Mirrors cf-server.ts: head-based sampling decided on the device propagates to the
@@ -110,13 +110,10 @@ package nonisolated enum Diagnostics {
             // Debug and Simulator builds ship no dSYM, so every hang arrives as `?` frames that
             // split into a new issue per build: most of the project's hang issues were these.
             options.enableAppHangTracking = !isLocalBuild && environment == "production"
-            // No `beforeSend` scrubber: unlike the web's MCP `?key=` history, the app carries no
-            // credential in a URL — bearer auth rides in a header (`NativeHTTPTransport`), and
-            // `sendDefaultPii = false` keeps headers out of events.
         }
     }
 
-    /// Capture unexpected failures and keep the same scrubbed snapshot for every presentation.
+    /// Capture unexpected failures and keep the same diagnostic snapshot for every presentation.
     @discardableResult
     package static func report(_ error: any Error, context: String) -> ErrorDiagnostic? {
         if error.isCancellation { return nil }
@@ -139,7 +136,7 @@ package nonisolated enum Diagnostics {
             return diagnostic
         }
         let fingerprint = DiagnosticGrouping.fingerprint(for: error)
-        let sentryId = SentrySDK.capture(error: sentryCapturableError(error)) { [diagnostic] scope in
+        let sentryId = SentrySDK.capture(error: error) { [diagnostic] scope in
             scope.setTag(value: context, key: "context")
             if let fingerprint { scope.setFingerprint(fingerprint) }
             for (key, value) in [
@@ -174,65 +171,6 @@ package nonisolated enum Diagnostics {
         guard DiagnosticGrouping.isExpected(error) else { return nil }
         let nsError = error as NSError
         return "\(nsError.domain) \(nsError.code)"
-    }
-
-    /// Raw value of the deprecated `NSURLErrorFailingURLStringErrorKey`; `URLSession` still
-    /// populates it in `NSError.userInfo`, so keep scrubbing it without referencing the deprecated symbol.
-    package static let legacyFailingURLStringErrorKey = "NSErrorFailingURLStringKey"
-
-    /// Scrub query secrets out of `NSError` URL metadata and nested underlying errors before Sentry serializes `userInfo`.
-    package static func sentryCapturableError(_ error: any Error) -> any Error {
-        scrubbedNSError(error as NSError, depth: 0) ?? error
-    }
-
-    private static func scrubbedNSError(_ nsError: NSError, depth: Int) -> NSError? {
-        guard depth < 8 else { return nil }
-        var scrubbedInfo = nsError.userInfo
-        var changed = false
-        if let failingString = scrubbedInfo[legacyFailingURLStringErrorKey] as? String {
-            let clean = DiagnosticScrubber.scrubDiagnosticText(failingString)
-            if clean != failingString {
-                scrubbedInfo[legacyFailingURLStringErrorKey] = clean
-                changed = true
-            }
-        }
-        if let failingURL = scrubbedInfo[NSURLErrorFailingURLErrorKey] as? URL {
-            let original = failingURL.absoluteString
-            let clean = DiagnosticScrubber.scrubDiagnosticText(original)
-            if clean != original {
-                scrubbedInfo[NSURLErrorFailingURLErrorKey] = URL(string: clean) ?? clean
-                changed = true
-            }
-        }
-        if let description = scrubbedInfo[NSLocalizedDescriptionKey] as? String {
-            let clean = DiagnosticScrubber.scrubDiagnosticText(description)
-            if clean != description {
-                scrubbedInfo[NSLocalizedDescriptionKey] = clean
-                changed = true
-            }
-        }
-        if let underlying = scrubbedInfo[NSUnderlyingErrorKey] as? NSError,
-            let cleanUnderlying = scrubbedNSError(underlying, depth: depth + 1)
-        {
-            scrubbedInfo[NSUnderlyingErrorKey] = cleanUnderlying
-            changed = true
-        }
-        if let multiple = scrubbedInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] {
-            var updated = multiple
-            var anyUpdated = false
-            for index in multiple.indices {
-                if let cleanUnderlying = scrubbedNSError(multiple[index], depth: depth + 1) {
-                    updated[index] = cleanUnderlying
-                    anyUpdated = true
-                }
-            }
-            if anyUpdated {
-                scrubbedInfo[NSMultipleUnderlyingErrorsKey] = updated
-                changed = true
-            }
-        }
-        guard changed else { return nil }
-        return NSError(domain: nsError.domain, code: nsError.code, userInfo: scrubbedInfo)
     }
 
     /// Follows a base URL change (Settings). The environment moves with it on the scope;
