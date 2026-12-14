@@ -1,4 +1,9 @@
 import type { CoachingDailyStateOut } from "@cubby/schemas/coaching";
+import type {
+  LineCustomSvgLayer,
+  LineCustomSvgLayerProps,
+  LineSvgLayer,
+} from "@nivo/line";
 import { useMemo } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
@@ -33,19 +38,39 @@ const SCALE_COLOR = "var(--chart-4)";
 const INTAKE_COLOR = "var(--chart-3)";
 const BENCHMARK_COLOR = "var(--chart-5)";
 
-function selectSparseDateTicks(
+export const WEIGHT_TREND_SERIES_ID = "Trend weight";
+export const SCALE_WEIGHT_SERIES_ID = "Scale weight";
+const IMPORTED_TREND_SERIES_ID = "Imported trend";
+
+export const EXPENDITURE_SERIES_ID = "Adaptive expenditure";
+export const LOGGED_INTAKE_SERIES_ID = "Logged intake";
+const IMPORTED_EXPENDITURE_SERIES_ID = "Imported expenditure";
+
+export interface CoachingChartSeries {
+  id: string;
+  color: string;
+  data: Array<{ x: string; y: number | null }>;
+}
+
+/**
+ * Evenly spaced date ticks across `[dates[0], dates[last]]` so adjacent labels
+ * never collide on 14-day windows or side-by-side chart cards.
+ */
+export function selectSparseDateTicks(
   dates: readonly string[],
-  maxTicks = 6,
+  maxTicks = 5,
 ): string[] {
-  if (dates.length <= maxTicks) return [...dates];
-  const step = Math.ceil((dates.length - 1) / (maxTicks - 1));
-  const ticks: string[] = [];
-  for (let i = 0; i < dates.length; i += step) {
-    ticks.push(dates[i]!);
+  if (dates.length <= maxTicks || maxTicks <= 1) {
+    return dates.length > 0 && maxTicks === 1 ? [dates[0]!] : [...dates];
   }
-  const last = dates[dates.length - 1];
-  if (last && ticks[ticks.length - 1] !== last) {
-    ticks.push(last);
+  const ticks: string[] = [];
+  const lastIndex = dates.length - 1;
+  for (let i = 0; i < maxTicks; i++) {
+    const index = Math.round((i * lastIndex) / (maxTicks - 1));
+    const date = dates[index];
+    if (date && ticks[ticks.length - 1] !== date) {
+      ticks.push(date);
+    }
   }
   return ticks;
 }
@@ -68,6 +93,283 @@ function paddedBounds(
     min: Math.floor((min - pad) * 10) / 10,
     max: Math.ceil((max + pad) * 10) / 10,
   };
+}
+
+function isDefinedPosition(
+  yValue: number | null,
+  position: { x: number; y: number },
+): boolean {
+  return (
+    yValue != null && Number.isFinite(position.x) && Number.isFinite(position.y)
+  );
+}
+
+/**
+ * Custom Nivo line layer that draws ONLY continuous smoothed trend lines (and
+ * optional dashed benchmarks), leaving raw measurement series to render solely
+ * as individual disconnected dots.
+ */
+export function createTrendLinesLayer({
+  primarySeriesId,
+  benchmarkSeriesId,
+  dashedDates,
+}: {
+  primarySeriesId: string;
+  benchmarkSeriesId: string;
+  dashedDates?: ReadonlySet<string>;
+}): LineCustomSvgLayer<CoachingChartSeries> {
+  return function CoachingTrendLinesLayer({
+    series,
+    lineGenerator,
+  }: LineCustomSvgLayerProps<CoachingChartSeries>) {
+    const benchmarkSerie = series.find((s) => s.id === benchmarkSeriesId);
+    const primarySerie = series.find((s) => s.id === primarySeriesId);
+
+    const benchmarkRuns: Array<{
+      startDate: string;
+      points: Array<{ x: number; y: number }>;
+    }> = [];
+    if (benchmarkSerie) {
+      let current: {
+        startDate: string;
+        points: Array<{ x: number; y: number }>;
+      } | null = null;
+      for (const datum of benchmarkSerie.data) {
+        if (isDefinedPosition(datum.data.y, datum.position)) {
+          if (!current) {
+            current = {
+              startDate: datum.data.x,
+              points: [{ x: datum.position.x, y: datum.position.y }],
+            };
+          } else {
+            current.points.push({ x: datum.position.x, y: datum.position.y });
+          }
+        } else if (current) {
+          benchmarkRuns.push(current);
+          current = null;
+        }
+      }
+      if (current) benchmarkRuns.push(current);
+    }
+
+    const primaryDefined: Array<{
+      date: string;
+      x: number;
+      y: number;
+      dashed: boolean;
+    }> = [];
+    if (primarySerie) {
+      for (const datum of primarySerie.data) {
+        if (isDefinedPosition(datum.data.y, datum.position)) {
+          primaryDefined.push({
+            date: datum.data.x,
+            x: datum.position.x,
+            y: datum.position.y,
+            dashed: dashedDates?.has(datum.data.x) ?? false,
+          });
+        }
+      }
+    }
+
+    const primaryRuns: Array<{
+      startDate: string;
+      dashed: boolean;
+      points: Array<{ x: number; y: number }>;
+    }> = [];
+    if (primaryDefined.length >= 2) {
+      for (const point of primaryDefined) {
+        const previous = primaryRuns[primaryRuns.length - 1];
+        if (!previous) {
+          primaryRuns.push({
+            startDate: point.date,
+            dashed: point.dashed,
+            points: [{ x: point.x, y: point.y }],
+          });
+        } else if (previous.dashed === point.dashed) {
+          previous.points.push({ x: point.x, y: point.y });
+        } else {
+          // Bridge from the last point of the prior run so solid↔dashed
+          // transitions stay continuous without white gaps.
+          const bridge = previous.points[previous.points.length - 1]!;
+          primaryRuns.push({
+            startDate: point.date,
+            dashed: point.dashed,
+            points: [bridge, { x: point.x, y: point.y }],
+          });
+        }
+      }
+    }
+
+    return (
+      <g aria-hidden="true">
+        {benchmarkSerie &&
+          benchmarkRuns.map((run) => {
+            if (run.points.length === 1) {
+              const pt = run.points[0]!;
+              return (
+                <circle
+                  key={`bench-pt-${run.startDate}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={3}
+                  fill="var(--card)"
+                  stroke={benchmarkSerie.color}
+                  strokeWidth={1.75}
+                />
+              );
+            }
+            const d = lineGenerator(run.points);
+            return d ? (
+              <path
+                key={`bench-run-${run.startDate}`}
+                d={d}
+                fill="none"
+                stroke={benchmarkSerie.color}
+                strokeWidth={1.75}
+                strokeDasharray="4 3"
+                strokeOpacity={0.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                data-series={String(benchmarkSerie.id)}
+              />
+            ) : null;
+          })}
+
+        {primarySerie &&
+          primaryDefined.length === 1 &&
+          (() => {
+            const pt = primaryDefined[0]!;
+            return (
+              <circle
+                cx={pt.x}
+                cy={pt.y}
+                r={4.5}
+                fill={pt.dashed ? "var(--card)" : primarySerie.color}
+                stroke={primarySerie.color}
+                strokeWidth={2}
+                strokeDasharray={pt.dashed ? "2 1.5" : undefined}
+                data-series={String(primarySerie.id)}
+              />
+            );
+          })()}
+
+        {primarySerie &&
+          primaryRuns.map((run) => {
+            if (run.points.length < 2) return null;
+            const d = lineGenerator(run.points);
+            return d ? (
+              <path
+                key={`primary-run-${run.startDate}-${run.dashed ? "paused" : "active"}`}
+                d={d}
+                fill="none"
+                stroke={primarySerie.color}
+                strokeWidth={2.5}
+                strokeDasharray={run.dashed ? "5 4" : undefined}
+                strokeOpacity={run.dashed ? 0.78 : 1}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                data-series={String(primarySerie.id)}
+                data-segment={run.dashed ? "paused" : "active"}
+              />
+            ) : null;
+          })}
+      </g>
+    );
+  };
+}
+
+/**
+ * Custom Nivo point layer that renders every individual measurement dot
+ * (including isolated single days) with a crisp halo, plus hover highlight
+ * rings for the active slice on trend lines.
+ */
+export function createMeasurementDotsLayer({
+  dotSeriesId,
+}: {
+  dotSeriesId: string;
+}): LineCustomSvgLayer<CoachingChartSeries> {
+  return function CoachingMeasurementDotsLayer({
+    points,
+    currentSlice,
+  }: LineCustomSvgLayerProps<CoachingChartSeries>) {
+    const activePointIds = new Set(
+      currentSlice?.points.map((point) => point.id) ?? [],
+    );
+
+    const activeLinePoints = points.filter(
+      (point) =>
+        point.seriesId !== dotSeriesId &&
+        activePointIds.has(point.id) &&
+        point.data.y != null &&
+        Number.isFinite(point.x) &&
+        Number.isFinite(point.y),
+    );
+
+    const measurementPoints = points.filter(
+      (point) =>
+        point.seriesId === dotSeriesId &&
+        point.data.y != null &&
+        Number.isFinite(point.x) &&
+        Number.isFinite(point.y),
+    );
+
+    return (
+      <g aria-hidden="true">
+        {activeLinePoints.map((point) => (
+          <circle
+            key={`hover-${point.id}`}
+            cx={point.x}
+            cy={point.y}
+            r={4.5}
+            fill="var(--card)"
+            stroke={point.seriesColor}
+            strokeWidth={2.25}
+          />
+        ))}
+        {measurementPoints.map((point) => {
+          const active = activePointIds.has(point.id);
+          return (
+            <circle
+              key={point.id}
+              cx={point.x}
+              cy={point.y}
+              r={active ? 5.25 : 4}
+              fill={point.seriesColor}
+              stroke="var(--card)"
+              strokeWidth={active ? 2 : 1.75}
+              data-series={String(point.seriesId)}
+              data-measurement-dot="true"
+            />
+          );
+        })}
+      </g>
+    );
+  };
+}
+
+function LineSwatch({
+  color,
+  dashed = false,
+}: {
+  color: string;
+  dashed?: boolean;
+}) {
+  if (dashed) {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-block h-0 w-3.5 shrink-0 border-t-2 border-dashed"
+        style={{ borderColor: color }}
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-block h-0.5 w-3.5 shrink-0 rounded-full"
+      style={{ backgroundColor: color }}
+    />
+  );
 }
 
 export function WeightTrendChart({
@@ -130,23 +432,23 @@ export function WeightTrendChart({
       numericValues.push(kgToUnit(targetWeightKg, unit));
     }
 
-    const builtSeries = [
+    const builtSeries: CoachingChartSeries[] = [
       ...(hasBench
         ? [
             {
-              id: "Imported trend",
+              id: IMPORTED_TREND_SERIES_ID,
               color: BENCHMARK_COLOR,
               data: benchmarkPoints,
             },
           ]
         : []),
       {
-        id: "Scale weight",
+        id: SCALE_WEIGHT_SERIES_ID,
         color: SCALE_COLOR,
         data: scalePoints,
       },
       {
-        id: "Trend weight",
+        id: WEIGHT_TREND_SERIES_ID,
         color: TREND_COLOR,
         data: trendPoints,
       },
@@ -202,7 +504,7 @@ export function WeightTrendChart({
     return {
       lineData: builtSeries,
       rows: tableRows,
-      xTicks: selectSparseDateTicks(dates, 6),
+      xTicks: selectSparseDateTicks(dates, 5),
       yBounds: paddedBounds(numericValues, unit === "lb" ? 4 : 2),
       hasBenchmark: hasBench,
       weighInCount: weighIns,
@@ -210,12 +512,34 @@ export function WeightTrendChart({
     };
   }, [series, targetWeightKg, unit]);
 
+  const layers = useMemo<readonly LineSvgLayer<CoachingChartSeries>[]>(
+    () => [
+      "grid",
+      "markers",
+      "axes",
+      "crosshair",
+      createTrendLinesLayer({
+        primarySeriesId: WEIGHT_TREND_SERIES_ID,
+        benchmarkSeriesId: IMPORTED_TREND_SERIES_ID,
+      }),
+      createMeasurementDotsLayer({
+        dotSeriesId: SCALE_WEIGHT_SERIES_ID,
+      }),
+      "slices",
+      "mesh",
+      "legends",
+    ],
+    [],
+  );
+
   const targetInUnit =
     targetWeightKg != null ? kgToUnit(targetWeightKg, unit) : null;
 
-  const meta = hasAnyWeight
-    ? `${formatCount(weighInCount)} scale ${weighInCount === 1 ? "weigh-in" : "weigh-ins"} · Huber-damped causal trend`
-    : "No scale weigh-ins in this window";
+  const meta = !hasAnyWeight
+    ? "No scale weigh-ins in this window"
+    : weighInCount > 0
+      ? `${formatCount(weighInCount)} scale ${weighInCount === 1 ? "weigh-in" : "weigh-ins"} · Smoothed daily trend`
+      : "No new weigh-ins in window · Carried trend";
 
   return (
     <NivoChartCard
@@ -229,17 +553,20 @@ export function WeightTrendChart({
         hasAnyWeight ? (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch color={TREND_COLOR} />
+              <LineSwatch color={TREND_COLOR} />
               Trend weight
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch color={SCALE_COLOR} pattern="dots" />
+              <ChartSwatch
+                color={SCALE_COLOR}
+                className="size-2 rounded-full"
+              />
               Scale weigh-in
             </span>
             {hasBenchmark && (
               <span className="inline-flex items-center gap-1.5">
-                <ChartSwatch color={BENCHMARK_COLOR} pattern="hatch" />
-                Imported benchmark (separate)
+                <LineSwatch color={BENCHMARK_COLOR} dashed />
+                Imported benchmark
               </span>
             )}
             {targetInUnit != null && (
@@ -255,7 +582,7 @@ export function WeightTrendChart({
         <EmptyState
           size="page"
           icon={WeightIcon}
-          description="Scale readings sync from Apple Health (InBody preferred) or historical imports. Missing days stay blank rather than zero."
+          description="Scale readings sync from Apple Health or historical imports. Missing days stay blank."
           className="min-h-56 justify-center"
         >
           No weight readings in this window
@@ -265,7 +592,9 @@ export function WeightTrendChart({
           <ResponsiveLine
             {...nivoMotion}
             data={lineData}
-            margin={{ top: 14, right: 16, bottom: 36, left: 50 }}
+            curve="monotoneX"
+            layers={layers}
+            margin={{ top: 16, right: 28, bottom: 34, left: 52 }}
             xScale={{ type: "point" }}
             yScale={{
               type: "linear",
@@ -274,19 +603,14 @@ export function WeightTrendChart({
               stacked: false,
             }}
             colors={(datum) => datum.color}
-            lineWidth={2}
-            enablePoints
-            pointSize={5}
-            pointColor="var(--card)"
-            pointBorderWidth={2}
-            pointBorderColor={{ from: "serieColor" }}
+            enablePoints={false}
             enableGridX={false}
             enableGridY
             useMesh
             enableSlices="x"
             axisBottom={{
               tickSize: 0,
-              tickPadding: 8,
+              tickPadding: 10,
               tickValues: xTicks,
               format: (value) => formatCalendarDay(String(value), "monthDay"),
             }}
@@ -325,7 +649,17 @@ export function WeightTrendChart({
                   </div>
                   {slice.points.map((point) => (
                     <div key={point.id} className="flex items-center gap-2">
-                      <ChartSwatch color={point.seriesColor} />
+                      {point.seriesId === SCALE_WEIGHT_SERIES_ID ? (
+                        <ChartSwatch
+                          color={point.seriesColor}
+                          className="size-2 rounded-full"
+                        />
+                      ) : (
+                        <LineSwatch
+                          color={point.seriesColor}
+                          dashed={point.seriesId === IMPORTED_TREND_SERIES_ID}
+                        />
+                      )}
                       <span>{String(point.seriesId)}</span>
                       <strong className="ml-auto pl-3">
                         {formatCount(Number(point.data.y), 1)} {unit}
@@ -360,17 +694,17 @@ export function ExpenditureIntakeChart({
     hasBenchmark,
     hasAnyEnergy,
     validIntakeDays,
-    heldDays,
+    heldDates,
   } = useMemo(() => {
     const dates = series.map((d) => d.date);
     const expenditurePoints: Array<{ x: string; y: number | null }> = [];
     const intakePoints: Array<{ x: string; y: number | null }> = [];
     const benchmarkPoints: Array<{ x: string; y: number | null }> = [];
     const numericValues: number[] = [];
+    const pausedDateSet = new Set<string>();
 
     let hasBench = false;
     let validDays = 0;
-    let heldCount = 0;
 
     for (const day of series) {
       const exp =
@@ -394,7 +728,7 @@ export function ExpenditureIntakeChart({
         numericValues.push(bench);
         hasBench = true;
       }
-      if (day.isHeld) heldCount++;
+      if (day.isHeld) pausedDateSet.add(day.date);
 
       expenditurePoints.push({ x: day.date, y: exp });
       intakePoints.push({ x: day.date, y: intake });
@@ -405,23 +739,23 @@ export function ExpenditureIntakeChart({
       numericValues.push(activeTargetKcal);
     }
 
-    const builtSeries = [
+    const builtSeries: CoachingChartSeries[] = [
       ...(hasBench
         ? [
             {
-              id: "Imported expenditure",
+              id: IMPORTED_EXPENDITURE_SERIES_ID,
               color: BENCHMARK_COLOR,
               data: benchmarkPoints,
             },
           ]
         : []),
       {
-        id: "Logged intake",
+        id: LOGGED_INTAKE_SERIES_ID,
         color: INTAKE_COLOR,
         data: intakePoints,
       },
       {
-        id: "Adaptive expenditure",
+        id: EXPENDITURE_SERIES_ID,
         color: TREND_COLOR,
         data: expenditurePoints,
       },
@@ -454,7 +788,7 @@ export function ExpenditureIntakeChart({
           );
         }
         if (day.isHeld && day.holdReason) {
-          parts.push(`Held: ${HOLD_REASON_LABELS[day.holdReason]}`);
+          parts.push(`Paused: ${HOLD_REASON_LABELS[day.holdReason]}`);
         }
         if (day.benchmarks?.expenditureKcal != null) {
           parts.push(`Imported ${formatKcal(day.benchmarks.expenditureKcal)}`);
@@ -477,28 +811,54 @@ export function ExpenditureIntakeChart({
     return {
       lineData: builtSeries,
       rows: tableRows,
-      xTicks: selectSparseDateTicks(dates, 6),
+      xTicks: selectSparseDateTicks(dates, 5),
       yBounds: paddedBounds(numericValues, 400, 0.14),
       hasBenchmark: hasBench,
       hasAnyEnergy: numericValues.length > 0,
       validIntakeDays: validDays,
-      heldDays: heldCount,
+      heldDates: pausedDateSet,
     };
   }, [activeTargetKcal, series]);
 
+  const layers = useMemo<readonly LineSvgLayer<CoachingChartSeries>[]>(
+    () => [
+      "grid",
+      "markers",
+      "axes",
+      "crosshair",
+      createTrendLinesLayer({
+        primarySeriesId: EXPENDITURE_SERIES_ID,
+        benchmarkSeriesId: IMPORTED_EXPENDITURE_SERIES_ID,
+        dashedDates: heldDates,
+      }),
+      createMeasurementDotsLayer({
+        dotSeriesId: LOGGED_INTAKE_SERIES_ID,
+      }),
+      "slices",
+      "mesh",
+      "legends",
+    ],
+    [heldDates],
+  );
+
   const metaParts: string[] = [];
   if (latestState?.expenditureKcal != null) {
-    metaParts.push(
-      `±${formatCount(Math.round(latestState.expenditureUncertaintyKcal ?? 0))} kcal`,
-    );
-    metaParts.push(CONFIDENCE_LABELS[latestState.confidence]);
-    if (latestState.isHeld && latestState.holdReason) {
-      metaParts.push(`Held (${HOLD_REASON_LABELS[latestState.holdReason]})`);
+    if (latestState.isHeld) {
+      metaParts.push("Estimate paused");
+    } else {
+      metaParts.push(CONFIDENCE_LABELS[latestState.confidence]);
     }
+    if (latestState.expenditureUncertaintyKcal != null) {
+      metaParts.push(
+        `±${formatCount(Math.round(latestState.expenditureUncertaintyKcal))} kcal`,
+      );
+    }
+    metaParts.push(
+      `${formatCount(validIntakeDays)} logged ${validIntakeDays === 1 ? "day" : "days"}`,
+    );
   } else {
-    metaParts.push("Waiting for intake and weight history");
+    metaParts.push("Needs 7+ days of intake and weigh-ins");
   }
-  metaParts.push("Wearable active energy not double-counted");
 
   return (
     <NivoChartCard
@@ -512,26 +872,31 @@ export function ExpenditureIntakeChart({
         hasAnyEnergy ? (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch
+              <LineSwatch
                 color={TREND_COLOR}
-                pattern={latestState?.isHeld ? "hatch" : undefined}
+                dashed={Boolean(latestState?.isHeld)}
               />
-              Adaptive expenditure
+              {latestState?.isHeld
+                ? "Expenditure (paused)"
+                : "Adaptive expenditure"}
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch color={INTAKE_COLOR} />
-              Complete / fasting intake ({formatCount(validIntakeDays)}d)
+              <ChartSwatch
+                color={INTAKE_COLOR}
+                className="size-2 rounded-full"
+              />
+              Logged intake ({formatCount(validIntakeDays)}d)
             </span>
             {hasBenchmark && (
               <span className="inline-flex items-center gap-1.5">
-                <ChartSwatch color={BENCHMARK_COLOR} pattern="hatch" />
-                Imported benchmark (separate)
+                <LineSwatch color={BENCHMARK_COLOR} dashed />
+                Imported benchmark
               </span>
             )}
-            {heldDays > 0 && (
-              <span>
-                {formatCount(heldDays)} held {heldDays === 1 ? "day" : "days"}{" "}
-                in window
+            {heldDates.size > 0 && !latestState?.isHeld && (
+              <span className="inline-flex items-center gap-1.5">
+                <LineSwatch color={TREND_COLOR} dashed />
+                Paused days
               </span>
             )}
           </p>
@@ -542,7 +907,7 @@ export function ExpenditureIntakeChart({
         <EmptyState
           size="page"
           icon={CaloriesIcon}
-          description="Adaptive expenditure updates once logged intake and scale weights span 7+ days. Untracked days are never counted as 0 kcal."
+          description="Adaptive expenditure updates once logged intake and weigh-ins span 7+ days. Untracked days are never counted as 0 kcal."
           className="min-h-56 justify-center"
         >
           No expenditure or intake history yet
@@ -552,7 +917,9 @@ export function ExpenditureIntakeChart({
           <ResponsiveLine
             {...nivoMotion}
             data={lineData}
-            margin={{ top: 14, right: 16, bottom: 36, left: 54 }}
+            curve="monotoneX"
+            layers={layers}
+            margin={{ top: 16, right: 28, bottom: 34, left: 56 }}
             xScale={{ type: "point" }}
             yScale={{
               type: "linear",
@@ -561,19 +928,14 @@ export function ExpenditureIntakeChart({
               stacked: false,
             }}
             colors={(datum) => datum.color}
-            lineWidth={2}
-            enablePoints
-            pointSize={4}
-            pointColor="var(--card)"
-            pointBorderWidth={1.5}
-            pointBorderColor={{ from: "serieColor" }}
+            enablePoints={false}
             enableGridX={false}
             enableGridY
             useMesh
             enableSlices="x"
             axisBottom={{
               tickSize: 0,
-              tickPadding: 8,
+              tickPadding: 10,
               tickValues: xTicks,
               format: (value) => formatCalendarDay(String(value), "monthDay"),
             }}
@@ -613,7 +975,21 @@ export function ExpenditureIntakeChart({
                   </div>
                   {slice.points.map((point) => (
                     <div key={point.id} className="flex items-center gap-2">
-                      <ChartSwatch color={point.seriesColor} />
+                      {point.seriesId === LOGGED_INTAKE_SERIES_ID ? (
+                        <ChartSwatch
+                          color={point.seriesColor}
+                          className="size-2 rounded-full"
+                        />
+                      ) : (
+                        <LineSwatch
+                          color={point.seriesColor}
+                          dashed={
+                            point.seriesId === IMPORTED_EXPENDITURE_SERIES_ID ||
+                            (point.seriesId === EXPENDITURE_SERIES_ID &&
+                              Boolean(day?.isHeld))
+                          }
+                        />
+                      )}
                       <span>{String(point.seriesId)}</span>
                       <strong className="ml-auto pl-3">
                         {formatKcal(Number(point.data.y))}
@@ -627,7 +1003,7 @@ export function ExpenditureIntakeChart({
                         ? ` · ±${formatCount(Math.round(day.expenditureUncertaintyKcal))} kcal`
                         : ""}
                       {day.isHeld && day.holdReason
-                        ? ` · Held (${HOLD_REASON_LABELS[day.holdReason]})`
+                        ? ` · Paused (${HOLD_REASON_LABELS[day.holdReason]})`
                         : ""}
                     </div>
                   )}

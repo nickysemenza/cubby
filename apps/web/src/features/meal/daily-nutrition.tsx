@@ -30,7 +30,6 @@ import { useMemberToneLookup } from "~/entity/components/member-full-name";
 import { entityDetailLink } from "~/entity/entities";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { NutritionTrend } from "~/features/coaching/nutrition-trend";
-import { HealthArchive } from "~/features/health/health-archive";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { authClient } from "~/lib/auth-client";
@@ -179,7 +178,12 @@ export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
       <TabsList variant="line" aria-label="Nutrition">
         <TabsTrigger value="diary">Diary</TabsTrigger>
         <TabsTrigger value="trend">Trend</TabsTrigger>
-        <TabsTrigger value="health">Health</TabsTrigger>
+        <Link
+          to="/health"
+          className="px-3 text-sm font-medium text-primary hover:underline"
+        >
+          Health
+        </Link>
       </TabsList>
       {!online && (
         <output className="block text-sm text-warning-ink">
@@ -192,9 +196,6 @@ export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
       </TabsContent>
       <TabsContent value="trend">
         <NutritionTrend />
-      </TabsContent>
-      <TabsContent value="health">
-        <HealthArchive />
       </TabsContent>
     </Tabs>
   );

@@ -135,7 +135,7 @@ final class HealthSyncCoordinator {
                 else { return }
                 Task { @MainActor in
                     guard token == self.active,
-                        !snapshot.isRefreshing || Date.now.timeIntervalSince(self.lastReport) > 30
+                        !snapshot.isRefreshing || Date.now.timeIntervalSince(self.lastReport) > 15
                     else { return }
                     self.lastReport = .now
                     let checks = snapshot.types.map { row in
@@ -181,13 +181,67 @@ final class HealthSyncCoordinator {
     }
 }
 
+extension HealthLiveSyncProgress {
+    init(snapshot: HealthSyncSnapshot) {
+        self.generation = snapshot.scope?.generation
+        self.isRunning = snapshot.isRunning
+        self.isRefreshing = snapshot.isRefreshing
+        self.pausedReason = snapshot.pausedReason
+        self.totalUploadedSamples = snapshot.types.reduce(0) { $0 + $1.totalUploadedSampleCount }
+        self.types = snapshot.types.map { row in
+            HealthLiveTypeSnapshot(
+                identifier: row.identifier,
+                state: HealthLiveTypeState(row.state),
+                backfillComplete: row.backfillComplete,
+                recentPassComplete: row.recentPassComplete,
+                earliestAuthorizedDate: row.earliestAuthorizedDate,
+                lastAttemptAt: row.lastAttemptAt,
+                lastSuccessAt: row.lastSuccessAt,
+                requiresInteractiveSelection:
+                    row.gapReason == "interactiveSyncRequired"
+                    || row.identifier == HealthPresentation.cdaDocumentIdentifier
+            )
+        }
+    }
+}
+
+private extension HealthLiveTypeState {
+    init(_ state: HealthTypeSyncState) {
+        switch state {
+        case .idle: self = .idle
+        case .syncing: self = .syncing
+        case .upToDate: self = .upToDate
+        case .possiblyStale: self = .possiblyStale
+        case .waitingForUnlock: self = .waitingForUnlock
+        case .needsAuthorization: self = .needsAuthorization
+        case .pausedForConsent: self = .pausedForConsent
+        case .unavailable: self = .unavailable
+        case .failed: self = .failed
+        }
+    }
+}
+
 struct HealthConnectionControls: View {
     @Environment(AppModel.self) private var model
     let status: HealthStatus
+    let snapshot: HealthSyncSnapshot?
     let refresh: () async -> Void
     @State private var connecting = false
     @State private var failed = false
-    @State private var snapshot: HealthSyncSnapshot?
+
+    private var perObjectRecords: [HealthTypeDescriptor] {
+        HealthKitCatalog.selectableDescriptors.filter {
+            $0.availability == .requiresPerObjectAuthorization && status.types.contains($0.id)
+        }
+    }
+
+    private var canAddClinicalRecords: Bool {
+        guard let snapshot, snapshot.supportsHealthRecords else { return false }
+        return !status.types.contains {
+            HealthKitCatalog.descriptor(for: $0)?.kind == .clinicalRecord
+        }
+    }
+
     var body: some View {
         Group {
             if HealthSyncEngine.shared.isHealthDataAvailable() {
@@ -198,82 +252,90 @@ struct HealthConnectionControls: View {
                         connect()
                     } label: {
                         if connecting {
-                            ProgressView("Connecting…")
+                            LoadingIndicator(label: "Connecting…")
                         } else {
                             Label(
                                 status.connected ? "Reconnect on this iPhone" : "Connect Apple Health",
-                                systemImage: CubbyIcon.health.systemName)
+                                icon: .health)
                         }
                     }
                     .disabled(connecting)
+                    .sunroomRowOnPhone()
                 }
                 if status.connected, let snapshot, snapshot.scope?.generation == status.generation,
                     snapshot.isRunning
                 {
-                    if snapshot.isRefreshing {
-                        ProgressView("Updating measurements")
-                    } else if snapshot.waitingForUnlockCount > 0 {
-                        Text("Unlock your iPhone to resume syncing.")
+                    if snapshot.waitingForUnlockCount > 0 {
+                        Label("Unlock your iPhone to resume syncing.", icon: .lock)
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.warningInk)
+                            .sunroomRowOnPhone()
                     } else if snapshot.failedCount > 0 {
-                        Text("Some measurements couldn’t sync. Saved readings may be stale.")
+                        Label(
+                            "Some measurements couldn’t sync. Saved readings may be stale.",
+                            icon: .warning
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.warningInk)
+                        .sunroomRowOnPhone()
                     }
-                    Menu("Additional records") {
-                        ForEach(
-                            HealthKitCatalog.selectableDescriptors.filter {
-                                $0.availability == .requiresPerObjectAuthorization
-                                    && status.types.contains($0.id)
-                            }
-                        ) { record in
-                            Button(record.displayName) {
-                                Task {
-                                    let engine = HealthSyncEngine.shared
-                                    do {
-                                        if record.kind != .cdaDocument {
-                                            try await engine.requestPerObjectAuthorization(for: record.id)
-                                        }
-                                        let ids = status.types.filter { id in
-                                            id == record.id
-                                                || (record.kind == .userAnnotatedMedication
-                                                    && HealthKitCatalog.descriptor(for: id)?.kind
-                                                        == .medicationDoseEvent)
-                                        }
-                                        await engine.syncNow(identifiers: ids, allowInteractiveQueries: true)
-                                        await refresh()
-                                    } catch { failed = true }
+
+                    if !perObjectRecords.isEmpty || canAddClinicalRecords {
+                        Menu("Additional records") {
+                            ForEach(perObjectRecords) { record in
+                                Button(record.displayName) {
+                                    Task {
+                                        let engine = HealthSyncEngine.shared
+                                        do {
+                                            if record.kind != .cdaDocument {
+                                                try await engine.requestPerObjectAuthorization(
+                                                    for: record.id)
+                                            }
+                                            let ids = status.types.filter { id in
+                                                id == record.id
+                                                    || (record.kind == .userAnnotatedMedication
+                                                        && HealthKitCatalog.descriptor(for: id)?.kind
+                                                            == .medicationDoseEvent)
+                                            }
+                                            await engine.syncNow(
+                                                identifiers: ids, allowInteractiveQueries: true)
+                                            await refresh()
+                                        } catch { failed = true }
+                                    }
                                 }
                             }
+                            if canAddClinicalRecords {
+                                Button("Clinical records") { connect(existingTypes: status.types) }
+                            }
                         }
-                        if snapshot.supportsHealthRecords,
-                            !status.types.contains(where: {
-                                HealthKitCatalog.descriptor(for: $0)?.kind == .clinicalRecord
-                            })
-                        {
-                            Button("Clinical records") { connect(existingTypes: status.types) }
-                        }
-                    }.disabled(connecting)
-                    Button("Sync now") {
+                        .disabled(connecting)
+                        .sunroomRowOnPhone()
+                    }
+
+                    Button {
                         Task {
                             await HealthSyncEngine.shared.syncNow()
                             await refresh()
                         }
-                    }.disabled(snapshot.isRefreshing)
+                    } label: {
+                        Label(
+                            snapshot.isRefreshing ? "Syncing…" : "Sync now",
+                            icon: .sync
+                        )
+                    }
+                    .disabled(snapshot.isRefreshing)
+                    .sunroomRowOnPhone()
                 }
             } else {
                 Text("Apple Health is unavailable on this device.")
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .sunroomRowOnPhone()
             }
         }
         .alert("Couldn’t connect to Apple Health", isPresented: $failed) {
             Button("OK") {}
         } message: {
             Text("Check your Health permissions and internet connection, then try again.")
-        }
-        .task {
-            for await update in await HealthSyncEngine.shared.statusUpdates() {
-                guard !Task.isCancelled else { return }
-                let finished = snapshot?.isRefreshing == true && !update.isRefreshing
-                snapshot = update
-                if finished && update.isRunning { await refresh() }
-            }
         }
     }
 

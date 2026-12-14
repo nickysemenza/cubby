@@ -12,6 +12,16 @@ import { describe, expect, it } from "vite-plus/test";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 
+import {
+  EXPENDITURE_SERIES_ID,
+  LOGGED_INTAKE_SERIES_ID,
+  SCALE_WEIGHT_SERIES_ID,
+  WEIGHT_TREND_SERIES_ID,
+  type CoachingChartSeries,
+  createMeasurementDotsLayer,
+  createTrendLinesLayer,
+  selectSparseDateTicks,
+} from "./coaching-charts";
 import { NutritionTrend } from "./nutrition-trend";
 
 function makeDailyRow(
@@ -291,6 +301,24 @@ describe("NutritionTrend", () => {
     expect(within(summaryRegion).getByText("2,450 kcal")).toBeTruthy();
     expect(within(summaryRegion).getByText("2,000 kcal")).toBeTruthy();
     expect(screen.getByText("Uncertain days review")).toBeTruthy();
+    expect(screen.queryByText(/Huber/i)).toBeNull();
+    // Optional note inputs are collapsed by default in uncertain days & accept check-in
+    expect(screen.queryByLabelText(/Optional note for/i)).toBeNull();
+    expect(screen.queryByLabelText("Note (optional)")).toBeNull();
+    const addDayNoteBtn = screen.getByRole("button", { name: "Add note" });
+    expect(addDayNoteBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(addDayNoteBtn);
+    expect(
+      screen.getByLabelText("Optional note for Apr 12, 2026"),
+    ).toBeTruthy();
+
+    const addCheckInNoteBtn = screen.getByRole("button", {
+      name: "Add note (optional)",
+    });
+    expect(addCheckInNoteBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(addCheckInNoteBtn);
+    expect(screen.getByLabelText("Note (optional)")).toBeTruthy();
+
     expect(
       screen.getByRole("button", { name: "Fasting (0 kcal)" }),
     ).toBeTruthy();
@@ -325,11 +353,11 @@ describe("NutritionTrend", () => {
     expect(screen.getByRole("button", { name: "Save program" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    // Switch to shared member: read-only, held state visible, owner edit/decision buttons hidden
+    // Switch to shared member: read-only, paused state visible, owner edit/decision buttons hidden
     fireEvent.click(screen.getByRole("button", { name: "Member Two" }));
     expect(screen.getByText("Shared · Read-only")).toBeTruthy();
     expect(
-      screen.getByText(/Adaptive updates held · Sparse logged intake/),
+      screen.getByText(/Expenditure updates paused · Not enough logged days/),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit program" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept target" })).toBeNull();
@@ -339,5 +367,303 @@ describe("NutritionTrend", () => {
 
     view.unmount();
     client.clear();
+  });
+
+  it("avoids duplicate uncertain-days banner copy when no weekly check-in is pending", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { refetchOnMount: false } },
+    });
+    const memberId = testShortcode("ledgerParty", "LPY-4444");
+    const day = makeDailyRow("2026-04-14", {
+      isHeld: true,
+      holdReason: "sparse_intake",
+      confidence: "low",
+    });
+
+    client.setQueryData(health.status.queryKey({ member: undefined }), {
+      member: memberId,
+      members: [{ id: memberId, name: "Member Three" }],
+      owner: true,
+      generation: null,
+      grants: [],
+      checks: [],
+      connected: true,
+      types: [],
+      coverage: [],
+    });
+    client.setQueryData(
+      coaching.getOverview.queryKey({ memberId: undefined, rangeDays: 30 }),
+      {
+        member: { id: memberId, name: "Member Three", isOwner: true },
+        asOfDate: "2026-04-14",
+        algorithmVersion: COACHING_ALGORITHM_VERSION,
+        program: null,
+        todayTarget: null,
+        latestState: day,
+        series: [day],
+        pendingCheckIn: null,
+        recentCheckIns: [],
+        uncertainDays: [
+          {
+            date: "2026-04-12",
+            completeness: "uncertain",
+            reason: "unusually_low_intake",
+            loggedKcal: 480,
+            eatenFoodCount: 1,
+            plannedFoodCount: 0,
+            skippedFoodCount: 0,
+            hasEstimates: false,
+          },
+          {
+            date: "2026-04-13",
+            completeness: "uncertain",
+            reason: "single_entry_low_intake",
+            loggedKcal: 390,
+            eatenFoodCount: 1,
+            plannedFoodCount: 0,
+            skippedFoodCount: 0,
+            hasEstimates: false,
+          },
+        ],
+        historySummary: {
+          hasHistoricalData: false,
+          earliestDate: null,
+          latestDate: null,
+          dailyIntakeCount: 0,
+          foodEntryCount: 0,
+          bodyMeasurementCount: 0,
+          targetSnapshotCount: 0,
+          trendBenchmarkCount: 0,
+          expenditureBenchmarkCount: 0,
+        },
+        disclaimer: COACHING_DISCLAIMER,
+      } satisfies CoachingOverviewOut,
+    );
+
+    const view = render(
+      <QueryClientProvider client={client}>
+        <NutritionTrend />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("2 uncertain days need review")).toBeTruthy();
+    expect(screen.queryByText(/2 uncertain days flagged/i)).toBeNull();
+    expect(
+      screen.getByText(
+        "Classify each day below so expenditure updates stay accurate.",
+      ),
+    ).toBeTruthy();
+
+    view.unmount();
+    client.clear();
+  });
+
+  it("renders isolated scale/intake dots without connecting lines and keeps trend lines continuous", () => {
+    // Evenly spaced ticks never place adjacent dates next to each other on 14-day windows
+    const fourteenDays = Array.from(
+      { length: 14 },
+      (_, idx) => `2026-04-${String(idx + 1).padStart(2, "0")}`,
+    );
+    expect(selectSparseDateTicks(fourteenDays, 5)).toEqual([
+      "2026-04-01",
+      "2026-04-04",
+      "2026-04-08",
+      "2026-04-11",
+      "2026-04-14",
+    ]);
+
+    const simpleLineGen = ((pts: readonly { x: number; y: number }[]) =>
+      pts
+        .map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x},${p.y}`)
+        .join(" ")) as unknown as Parameters<
+      ReturnType<typeof createTrendLinesLayer>
+    >[0]["lineGenerator"];
+
+    const WeightLines = createTrendLinesLayer({
+      primarySeriesId: WEIGHT_TREND_SERIES_ID,
+      benchmarkSeriesId: "Imported trend",
+    });
+    const WeightDots = createMeasurementDotsLayer({
+      dotSeriesId: SCALE_WEIGHT_SERIES_ID,
+    });
+
+    const sparseWeightSeries: Parameters<typeof WeightLines>[0]["series"] = [
+      {
+        id: SCALE_WEIGHT_SERIES_ID,
+        color: "var(--chart-4)",
+        data: [
+          { data: { x: "2026-04-01", y: null }, position: { x: 0, y: NaN } },
+          { data: { x: "2026-04-02", y: 75.4 }, position: { x: 40, y: 80 } },
+          { data: { x: "2026-04-03", y: null }, position: { x: 80, y: NaN } },
+          { data: { x: "2026-04-04", y: 74.9 }, position: { x: 120, y: 95 } },
+        ],
+      },
+      {
+        id: WEIGHT_TREND_SERIES_ID,
+        color: "var(--chart-1)",
+        data: [
+          { data: { x: "2026-04-01", y: 75.5 }, position: { x: 0, y: 78 } },
+          { data: { x: "2026-04-02", y: 75.4 }, position: { x: 40, y: 80 } },
+          { data: { x: "2026-04-03", y: 75.2 }, position: { x: 80, y: 86 } },
+          { data: { x: "2026-04-04", y: 75.0 }, position: { x: 120, y: 92 } },
+        ],
+      },
+    ];
+
+    const sparseWeightPoints: Parameters<typeof WeightDots>[0]["points"] = [
+      {
+        id: "scale.1",
+        indexInSeries: 1,
+        absIndex: 0,
+        seriesIndex: 0,
+        seriesId: SCALE_WEIGHT_SERIES_ID,
+        seriesColor: "var(--chart-4)",
+        x: 40,
+        y: 80,
+        color: "var(--chart-4)",
+        borderColor: "var(--chart-4)",
+        data: {
+          x: "2026-04-02",
+          y: 75.4,
+          xFormatted: "2026-04-02",
+          yFormatted: "75.4",
+        },
+      },
+      {
+        id: "scale.3",
+        indexInSeries: 3,
+        absIndex: 1,
+        seriesIndex: 0,
+        seriesId: SCALE_WEIGHT_SERIES_ID,
+        seriesColor: "var(--chart-4)",
+        x: 120,
+        y: 95,
+        color: "var(--chart-4)",
+        borderColor: "var(--chart-4)",
+        data: {
+          x: "2026-04-04",
+          y: 74.9,
+          xFormatted: "2026-04-04",
+          yFormatted: "74.9",
+        },
+      },
+    ];
+
+    const weightLayerProps = {
+      series: sparseWeightSeries,
+      points: sparseWeightPoints,
+      lineGenerator: simpleLineGen,
+      currentSlice: null,
+    } as unknown as Parameters<typeof WeightLines>[0];
+
+    const weightSvg = render(
+      <svg>
+        <WeightLines {...weightLayerProps} />
+        <WeightDots {...weightLayerProps} />
+      </svg>,
+    );
+
+    // Trend weight renders a continuous path; Scale weight renders NO path and 2 isolated dots
+    const paths = weightSvg.container.querySelectorAll("path");
+    expect(paths).toHaveLength(1);
+    expect(paths[0]?.getAttribute("data-series")).toBe(WEIGHT_TREND_SERIES_ID);
+    const scaleDots = weightSvg.container.querySelectorAll(
+      'circle[data-measurement-dot="true"]',
+    );
+    expect(scaleDots).toHaveLength(2);
+    expect(scaleDots[0]?.getAttribute("data-series")).toBe(
+      SCALE_WEIGHT_SERIES_ID,
+    );
+    weightSvg.unmount();
+
+    // Expenditure active→paused transition bridges cleanly with zero gap + isolated intake dot
+    const ExpLines = createTrendLinesLayer({
+      primarySeriesId: EXPENDITURE_SERIES_ID,
+      benchmarkSeriesId: "Imported expenditure",
+      dashedDates: new Set(["2026-04-03", "2026-04-04"]),
+    });
+    const ExpDots = createMeasurementDotsLayer({
+      dotSeriesId: LOGGED_INTAKE_SERIES_ID,
+    });
+
+    const expSeries: Parameters<typeof ExpLines>[0]["series"] = [
+      {
+        id: LOGGED_INTAKE_SERIES_ID,
+        color: "var(--chart-3)",
+        data: [
+          { data: { x: "2026-04-01", y: null }, position: { x: 0, y: NaN } },
+          { data: { x: "2026-04-02", y: 2100 }, position: { x: 40, y: 100 } },
+          { data: { x: "2026-04-03", y: null }, position: { x: 80, y: NaN } },
+          { data: { x: "2026-04-04", y: null }, position: { x: 120, y: NaN } },
+        ],
+      },
+      {
+        id: EXPENDITURE_SERIES_ID,
+        color: "var(--chart-1)",
+        data: [
+          { data: { x: "2026-04-01", y: 2400 }, position: { x: 0, y: 60 } },
+          { data: { x: "2026-04-02", y: 2420 }, position: { x: 40, y: 58 } },
+          { data: { x: "2026-04-03", y: 2420 }, position: { x: 80, y: 58 } },
+          { data: { x: "2026-04-04", y: 2420 }, position: { x: 120, y: 58 } },
+        ],
+      },
+    ];
+    const expPoints: Parameters<typeof ExpDots>[0]["points"] = [
+      {
+        id: "intake.1",
+        indexInSeries: 1,
+        absIndex: 0,
+        seriesIndex: 0,
+        seriesId: LOGGED_INTAKE_SERIES_ID,
+        seriesColor: "var(--chart-3)",
+        x: 40,
+        y: 100,
+        color: "var(--chart-3)",
+        borderColor: "var(--chart-3)",
+        data: {
+          x: "2026-04-02",
+          y: 2100,
+          xFormatted: "2026-04-02",
+          yFormatted: "2100",
+        },
+      },
+    ];
+    const expLayerProps = {
+      series: expSeries,
+      points: expPoints,
+      lineGenerator: simpleLineGen,
+      currentSlice: null,
+    } as unknown as Parameters<typeof ExpLines>[0];
+
+    const expSvg = render(
+      <svg>
+        <ExpLines {...expLayerProps} />
+        <ExpDots {...expLayerProps} />
+      </svg>,
+    );
+
+    const activePath = expSvg.container.querySelector(
+      'path[data-segment="active"]',
+    );
+    const pausedPath = expSvg.container.querySelector(
+      'path[data-segment="paused"]',
+    );
+    expect(activePath?.getAttribute("d")).toBe("M0,60 L40,58");
+    // Bridges from (40,58) so there is no white gap at the active→paused transition
+    expect(pausedPath?.getAttribute("d")).toBe("M40,58 L80,58 L120,58");
+    expect(pausedPath?.getAttribute("stroke-dasharray")).toBe("5 4");
+
+    const intakeDots = expSvg.container.querySelectorAll(
+      'circle[data-measurement-dot="true"]',
+    );
+    expect(intakeDots).toHaveLength(1);
+    expect(intakeDots[0]?.getAttribute("data-series")).toBe(
+      LOGGED_INTAKE_SERIES_ID,
+    );
+    expSvg.unmount();
+
+    // Keep exported series type referenced cleanly
+    const _typeCheck: CoachingChartSeries[] = [];
+    expect(_typeCheck).toHaveLength(0);
   });
 });

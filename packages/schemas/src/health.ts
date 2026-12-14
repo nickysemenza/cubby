@@ -120,3 +120,16 @@ export const healthDetailOut = z.object({
 export type HealthBatch = z.infer<typeof healthBatch>;
 export type HealthPart = z.infer<typeof healthPart>;
 export type HealthGrant = z.infer<typeof healthGrant>;
+
+export const healthSeriesInput = healthScope.extend({
+  type,
+  days: z.number().int().min(1).max(90),
+});
+const healthSeriesPoint = z
+  .object({ day: z.iso.date(), value: z.number() })
+  .meta({ id: "HealthSeriesPoint" });
+export const healthSeriesOut = z.object({
+  points: z.array(healthSeriesPoint),
+  unit: z.string().nullable(),
+  label: z.string(),
+});

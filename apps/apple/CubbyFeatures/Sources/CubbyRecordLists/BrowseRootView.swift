@@ -8,14 +8,18 @@ import SwiftUI
     /// The iPhone/iPad Library: declared browse roots in shared sidebar order. Native lists stay in
     /// the catalog; web-only roots retain an explicit browser entry point after the native sections.
     /// Mac has no catalog because its sidebar already lists every root.
-    package struct BrowseRootView: View {
+    package struct BrowseRootView<HealthDestination: View>: View {
         package var title = "Browse"
 
         @Environment(AppModel.self) private var model
         @Environment(\.horizontalSizeClass) private var sizeClass
         @State private var query = ""
 
-        package init(title: String = "Browse") {
+        let healthDestination: () -> HealthDestination
+        package init(
+            title: String = "Browse", @ViewBuilder healthDestination: @escaping () -> HealthDestination
+        ) {
+            self.healthDestination = healthDestination
             self.title = title
         }
 
@@ -35,7 +39,7 @@ import SwiftUI
             // "Filter lists", not "Search": the Search tab beside it searches records.
             .searchable(text: $query, prompt: "Filter lists")
             .overlay {
-                if !query.isEmpty && !showsDiary
+                if !query.isEmpty && !showsDiary && !showsHealth
                     && !SidebarManifest.sections.flatMap(\.destinations).contains(where: {
                         $0.entity != nil && matchesQuery($0)
                     })
@@ -51,22 +55,37 @@ import SwiftUI
             }
         }
 
+        private var showsHealth: Bool {
+            query.isEmpty || "Apple Health Measurements".localizedCaseInsensitiveContains(query)
+        }
+
         private var showsDiary: Bool {
             query.isEmpty || "Nutrition Diary".localizedCaseInsensitiveContains(query)
         }
 
         /// The native roots by sidebar section, the web-only roots, then Explore.
         @ViewBuilder private var catalogSections: some View {
-            if showsDiary {
+            if showsDiary || showsHealth {
                 Section {
-                    NavigationLink(value: Route.nutrition(day: HouseholdDay.string(for: .now))) {
-                        HStack(spacing: CubbyTokens.Space.md) {
-                            Image(CubbyIcon.food).foregroundStyle(AppDomain.plan.color).cubbyIconSlot()
-                            Text("Nutrition diary")
-                        }.frame(minHeight: CubbyTokens.touchTarget)
+                    if showsHealth {
+                        NavigationLink(destination: healthDestination) {
+                            HStack(spacing: CubbyTokens.Space.md) {
+                                Image(CubbyIcon.activity).foregroundStyle(AppDomain.plan.color)
+                                    .cubbyIconSlot()
+                                Text("Health")
+                            }.frame(minHeight: CubbyTokens.touchTarget)
+                        }.accessibilityIdentifier("library.health").listRowInsets(browseRowInsets)
                     }
-                    .accessibilityIdentifier("library.diary")
-                    .listRowInsets(browseRowInsets)
+                    if showsDiary {
+                        NavigationLink(value: Route.nutrition(day: HouseholdDay.string(for: .now))) {
+                            HStack(spacing: CubbyTokens.Space.md) {
+                                Image(CubbyIcon.food).foregroundStyle(AppDomain.plan.color).cubbyIconSlot()
+                                Text("Nutrition diary")
+                            }.frame(minHeight: CubbyTokens.touchTarget)
+                        }
+                        .accessibilityIdentifier("library.diary")
+                        .listRowInsets(browseRowInsets)
+                    }
                 }
             }
             ForEach(SidebarManifest.sections) { section in

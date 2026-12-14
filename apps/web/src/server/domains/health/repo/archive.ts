@@ -28,6 +28,7 @@ import {
 } from "drizzle-orm";
 
 import {
+  HOUSEHOLD_TIMEZONE,
   householdLocalDate,
   householdDateTime,
   shiftPlainDate,
@@ -554,11 +555,11 @@ export async function healthStatus(
       complete: coverage.complete,
       count: coverage.count,
       earliest:
-        sql<Date | null>`(select min("start") from "HealthSample" where "memberId" = ${coverage.memberId} and "type" = ${coverage.type})`.mapWith(
+        sql<Date | null>`(select min(s.start) from "HealthSample" s where s."memberId" = "HealthCoverage"."memberId" and s.type = "HealthCoverage".type and (s.type <> 'HKActivitySummaryTypeIdentifier' or s.start >= '2014-01-01'))`.mapWith(
           coverage.checkedAt,
         ),
       latest:
-        sql<Date | null>`(select max("start") from "HealthSample" where "memberId" = ${coverage.memberId} and "type" = ${coverage.type})`.mapWith(
+        sql<Date | null>`(select max(s.start) from "HealthSample" s where s."memberId" = "HealthCoverage"."memberId" and s.type = "HealthCoverage".type and (s.type <> 'HKActivitySummaryTypeIdentifier' or s.start >= '2014-01-01'))`.mapWith(
           coverage.checkedAt,
         ),
     })
@@ -714,4 +715,60 @@ export async function getHealthWeights(
     if (!weights.has(day)) weights.set(day, row.value);
   }
   return weights;
+}
+
+// Additive readings can overlap across devices. Keep one source total per day
+// rather than adding a watch, phone and mirrored feed together.
+const cumulative =
+  /^(?:ActiveEnergyBurned|BasalEnergyBurned|StepCount|FlightsClimbed|Distance.*|Dietary.*|AppleExerciseTime|AppleStandTime|AppleMoveTime|SwimmingStrokeCount|PushCount|TimeInDaylight)$/;
+export async function healthSeries(
+  db: Database,
+  id: LedgerPartyId,
+  input: { type: string; days: number },
+  today = householdLocalDate(),
+) {
+  const quantity = input.type.startsWith("HKQuantityTypeIdentifier");
+  const summary = input.type === "HKActivitySummaryTypeIdentifier";
+  if (!quantity && !summary) return { points: [], unit: null, label: "" };
+  const name = input.type.slice("HKQuantityTypeIdentifier".length);
+  const sum = quantity && cumulative.test(name);
+  const day = sql<string>`to_char(("start" at time zone 'UTC') at time zone ${HOUSEHOLD_TIMEZONE}, 'YYYY-MM-DD')`;
+  const rows = await getDb(db)
+    .select({
+      day,
+      unit: sample.unit,
+      value: (sum
+        ? sql<number>`sum("value")`
+        : sql<number>`avg("value")`
+      ).mapWith(Number),
+    })
+    .from(sample)
+    .where(
+      and(
+        eq(sample.memberId, id),
+        eq(sample.type, input.type),
+        gte(
+          sample.start,
+          householdDateTime(shiftPlainDate(today, 1 - input.days)),
+        ),
+        lt(sample.start, householdDateTime(shiftPlainDate(today, 1))),
+        isNotNull(sample.value),
+      ),
+    )
+    .groupBy(sql`1, 2`, ...(sum ? [sample.source] : []))
+    .orderBy(sql`1 asc, 3 desc`);
+  const unit = rows.at(-1)?.unit ?? null;
+  const points = rows
+    .filter((r) => r.unit === unit)
+    .filter((r, i, sameUnit) => i === 0 || sameUnit[i - 1]?.day !== r.day)
+    .map(({ day, value }) => ({ day, value }));
+  return {
+    points,
+    unit,
+    label: summary
+      ? "Daily active energy"
+      : sum
+        ? "Daily total · highest single source per day"
+        : "Daily average",
+  };
 }

@@ -28,6 +28,7 @@ import {
   getHealthWeights,
   healthDetail,
   healthStatus,
+  healthSeries,
   requireHealthAccess,
   uploadHealth,
 } from "./archive";
@@ -222,6 +223,46 @@ describe("Health archive", () => {
     ).rejects.toThrow("authorized Health connection");
     await disconnectHealth(other, true);
     expect((await healthStatus(phone)).coverage[0]?.count).toBe(1);
+  });
+  it("scopes dates to each measurement and separates overlapping activity sources", async () => {
+    const { phone, owner, batch, record } = await setup();
+    const activity = "HKQuantityTypeIdentifierActiveEnergyBurned";
+    const generation = randomUUID();
+    await connectHealth(phone, { generation, types: [type, activity] });
+    await uploadHealth(phone, { ...batch, generation });
+    const time = "2026-01-02T19:00:00.000Z";
+    await uploadHealth(phone, {
+      ...batch,
+      generation,
+      type: activity,
+      samples: [10, 15, 20].map((value, i) => ({
+        ...record,
+        start: time,
+        end: time,
+        unit: "kcal",
+        value,
+        uuid: randomUUID(),
+        source: i === 2 ? "Phone" : "Watch",
+      })),
+    });
+    expect((await healthStatus(phone)).coverage).toMatchObject([
+      { type: activity, earliest: time, latest: time },
+      { type, earliest: start, latest: start },
+    ]);
+    expect(
+      (
+        await healthSeries(
+          ctx.db,
+          owner.id,
+          { type: activity, days: 7 },
+          "2026-01-03",
+        )
+      ).points,
+    ).toEqual([{ day: "2026-01-02", value: 25 }]);
+    expect(
+      (await healthSeries(ctx.db, owner.id, { type, days: 1 }, "2026-01-03"))
+        .points,
+    ).toEqual([]);
   });
   it("discards incomplete series when the connection changes", async () => {
     const { phone, batch, record } = await setup();

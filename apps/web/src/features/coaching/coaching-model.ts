@@ -123,30 +123,30 @@ export const PROTEIN_MODE_LABELS: Record<ProteinTargetMode, string> = {
 
 export const CONFIDENCE_LABELS: Record<CoachingConfidence, string> = {
   high: "High confidence",
-  medium: "Medium confidence",
-  low: "Low confidence",
+  medium: "Moderate confidence",
+  low: "Early estimate",
   none: "No estimate yet",
 };
 
 export const HOLD_REASON_LABELS: Record<CoachingHoldReason, string> = {
-  insufficient_history: "Needs 7+ days of history",
-  sparse_intake: "Sparse logged intake",
-  sparse_weight: "Sparse scale weigh-ins",
-  excessive_partial_days: "Uncertain or partial days need review",
-  manual_mode: "Manual mode active",
+  insufficient_history: "Building 7-day baseline",
+  sparse_intake: "Not enough logged days",
+  sparse_weight: "Not enough weigh-ins",
+  excessive_partial_days: "Partial days need review",
+  manual_mode: "Manual targets active",
 };
 
 export const HOLD_REASON_DETAILS: Record<CoachingHoldReason, string> = {
   insufficient_history:
-    "Expenditure stays held until at least 7 days of intake and scale weight are recorded.",
+    "Keeping your current estimate steady until at least 7 days of intake and weigh-ins are logged.",
   sparse_intake:
-    "Needs at least 8 complete or fasting intake days across the trailing 14 days (and a recent day within 4 days).",
+    "Keeping your current estimate steady until at least 8 complete or fasting days are logged in the last 14 days (including one within 4 days).",
   sparse_weight:
-    "Needs at least 3 scale weigh-ins spanning both halves of the trailing 14 days (and a weigh-in within 7 days).",
+    "Keeping your current estimate steady until at least 3 weigh-ins span the last 14 days (including one within 7 days).",
   excessive_partial_days:
-    "Four or more trailing days are marked partial or uncertain. Review uncertain days to resume adaptive updates.",
+    "Four or more recent days are marked partial or uncertain. Classify them below to resume automatic updates.",
   manual_mode:
-    "Coaching mode is set to manual, so targets stay fixed until you edit them.",
+    "Manual mode is on, so daily targets stay fixed until you edit them.",
 };
 
 export const COMPLETENESS_LABELS: Record<DayCompletenessKind, string> = {
@@ -165,13 +165,11 @@ export const REVIEW_CHOICE_LABELS: Record<DayCompletenessReview, string> = {
 };
 
 export const DAY_REVIEW_REASON_LABELS: Record<DayReviewReason, string> = {
-  unusually_low_intake: "Logged calories were well below usual daily intake",
-  single_entry_low_intake: "Only one logged item with low total calories",
-  incomplete_food_nutrition:
-    "One or more logged foods are missing full calories",
-  missing_kcal_data: "Logged foods are missing calorie values",
-  no_eaten_foods_with_plans_or_skips:
-    "Planned or skipped foods exist, with no eaten foods logged",
+  unusually_low_intake: "Well below usual intake",
+  single_entry_low_intake: "Single low-calorie item",
+  incomplete_food_nutrition: "Some items missing calories",
+  missing_kcal_data: "Logged items missing calories",
+  no_eaten_foods_with_plans_or_skips: "Only planned or skipped items",
 };
 
 export const CHECK_IN_STATUS_LABELS: Record<CheckInDecisionStatus, string> = {

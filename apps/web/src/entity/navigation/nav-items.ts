@@ -18,6 +18,7 @@ import {
   hubForRoute,
 } from "~/entity/navigation/hubs";
 import type { Icon } from "~/ui/icon";
+import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
 import { CookIcon } from "~/ui/icons/cook.gen";
 import { DocsIcon } from "~/ui/icons/docs.gen";
@@ -146,6 +147,14 @@ export const sidebarSections: NavGroup[] = SIDEBAR_SECTIONS.map((section) => {
     }
     children.push(destinationItem(destination, section.domain));
   }
+  if (section.id === "plan")
+    children.push({
+      to: "/health",
+      label: "Health",
+      icon: ActivityIcon,
+      domain: section.domain,
+      aliases: ["Apple Health", "Measurements", "Nutrition trends"],
+    });
   return {
     id: section.id,
     label: section.label,
