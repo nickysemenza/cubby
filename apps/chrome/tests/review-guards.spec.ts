@@ -19,7 +19,6 @@ import {
   visit,
   type Harness,
 } from "./harness.ts";
-import { policy } from "./mock-cubby.ts";
 
 /**
  * Guards from the second cross-check of the 0.9.0 companion: fresh policy
@@ -85,10 +84,10 @@ test("passive capture decides on fresh config, and re-checks the whole policy af
   try {
     approve(harness);
     await connect(harness);
-    // Cubby turns passive capture off for the store; the worker's copy is
+    // Cubby turns passive capture off; the worker's copy is
     // old enough that the next capture must ask again before reading.
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.passiveCapture = policy(false);
+      config.settings.passiveOrderCapture = false;
     });
     await staleConfig(harness);
     const before = harness.mock.configResponses.length;
@@ -100,7 +99,7 @@ test("passive capture decides on fresh config, and re-checks the whole policy af
     // On again; this time Cubby unapproves the store while the line
     // pictures stage, so the clip is never sent.
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.passiveCapture = policy(true);
+      config.settings.passiveOrderCapture = true;
     });
     await staleConfig(harness);
     let staging = 0;

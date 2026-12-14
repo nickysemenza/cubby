@@ -66,9 +66,7 @@ import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
   claimNextTask,
   domainPauseScope,
-  listHandoffs,
   readHeldClaim,
-  resumeHandoff,
   settleClaim,
   type TaskCandidate,
 } from "../repo/coordination";
@@ -92,11 +90,7 @@ import {
   updateMemberSettings,
 } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
-import {
-  deriveTaskCandidates,
-  orderFetchEnabled,
-  targetHeldForReview,
-} from "./background-tasks";
+import { deriveTaskCandidates, targetHeldForReview } from "./background-tasks";
 import { createCaptureHandlers } from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { replayAliases } from "./clip-handler";
@@ -592,17 +586,23 @@ describe("Browser Companion guards", () => {
       );
       return file!.stagedMediaKey;
     };
-    const attach = (who: Member, purchaseShortcode: string, key: string) =>
+    const attach = (who: Member, productShortcode: string, key: string) =>
       who.post(t.endpoint.clip, "/api/capture/clip", {
-        destination: "document",
-        pageUrl: `https://${SHOP_HOST}/orders/receipt`,
-        title: "Synthetic receipt",
-        targetPurchaseId: purchaseShortcode,
+        destination: "product",
+        pageUrl: `https://${SHOP_HOST}/products/widget`,
+        title: "Synthetic widget",
+        jsonLd: [
+          {
+            "@type": "Product",
+            name: "Synthetic widget",
+            sku: "SYN-W1",
+          },
+        ],
+        targetProductId: productShortcode,
         stagedMediaKeys: [key],
       });
 
-    const mine = await a.ownPurchase("SYN-3001");
-    const theirs = await b.ownPurchase("SYN-3002");
+    const prod = await insert(db, "product", { name: "Synthetic widget" });
     const key = await upload(a, ONE_PIXEL_PNG.length);
     expect(
       await repositoryQueries(db)
@@ -610,19 +610,14 @@ describe("Browser Companion guards", () => {
         .from(browserMediaReservation),
     ).toEqual([{ grantId: a.grant.grantId }]);
 
-    // Another member never attaches this member's staged file, and this
-    // member never attaches to another member's Purchase.
-    expect(await attach(b, theirs.shortcode, key)).toMatchObject({
-      status: 404,
-      body: { error: "not_found" },
-    });
-    expect(await attach(a, theirs.shortcode, key)).toMatchObject({
+    // Another member never attaches this member's staged file.
+    expect(await attach(b, prod.shortcode, key)).toMatchObject({
       status: 404,
       body: { error: "not_found" },
     });
     // A declared size the bytes do not match is refused.
     const lying = await upload(a, ONE_PIXEL_PNG.length + 5);
-    const refused = await attach(a, mine.shortcode, lying);
+    const refused = await attach(a, prod.shortcode, lying);
     expect(refused).toMatchObject({
       status: 422,
       body: { error: "invalid_payload" },
@@ -640,23 +635,17 @@ describe("Browser Companion guards", () => {
     ).toBe(422);
 
     // The member's own key attaches once; a replay is refused.
-    expect(await attach(a, mine.shortcode, key)).toMatchObject({
+    expect(await attach(a, prod.shortcode, key)).toMatchObject({
       status: 200,
-      body: { stage: "attached", attachedMedia: [expect.any(String)] },
+      body: { attachedMedia: [expect.any(String)] },
     });
-    expect([404, 409]).toContain((await attach(a, mine.shortcode, key)).status);
+    expect([404, 409]).toContain((await attach(a, prod.shortcode, key)).status);
     expect(
       await repositoryQueries(db)
         .select({ id: entityAttachment.id })
         .from(entityAttachment)
-        .where(eq(entityAttachment.entityId, mine.id)),
+        .where(eq(entityAttachment.entityId, prod.id)),
     ).toHaveLength(1);
-    expect(
-      await repositoryQueries(db)
-        .select({ id: entityAttachment.id })
-        .from(entityAttachment)
-        .where(eq(entityAttachment.entityId, theirs.id)),
-    ).toEqual([]);
   });
 
   it("scopes Purchase history, missing orders and context to the purchasing member", async () => {
@@ -828,7 +817,6 @@ describe("Browser Companion guards", () => {
         );
         await settleClaim(
           tx,
-          a.key,
           row!,
           { outcome: "needs_human", reason: "captcha" },
           true,
@@ -837,41 +825,21 @@ describe("Browser Companion guards", () => {
       });
     };
     await holdOn(at(0));
-    // The hold pauses every product page on the domain, not just its own.
+    // The cooldown pauses every product page on the domain for 6 hours.
     const paused = await claim([product(2)], at(1));
     expect(paused.kind).toBe("paused");
-    await holdOn(at(2)).catch(() => undefined);
     const rows = await repositoryQueries(db)
-      .select({ notifiedAt: browserCaptureCoordination.notifiedAt })
+      .select({
+        status: browserCaptureCoordination.status,
+        reason: browserCaptureCoordination.reason,
+      })
       .from(browserCaptureCoordination)
-      .where(eq(browserCaptureCoordination.status, "needs_human"));
-    expect(rows.filter((row) => row.notifiedAt !== null)).toHaveLength(1);
+      .where(eq(browserCaptureCoordination.status, "cooldown"));
+    expect(rows).toEqual([{ status: "cooldown", reason: "captcha" }]);
     // Another domain keeps running.
     expect((await claim([product(2), other], at(3))).kind).toBe("claimed");
-
-    const handoffs = await listHandoffs(db, a.key);
-    expect(handoffs).toHaveLength(1);
-    expect(handoffs[0]!.resumeUrl).toContain("example-retailer.test");
-    expect(await resumeHandoff(db, a.key, handoffs[0]!.id)).toBe(true);
-    expect(await listHandoffs(db, a.key)).toEqual([]);
-    expect((await claim([product(2)], at(10))).kind).toBe("claimed");
-  });
-
-  it("lets an account override turn order fetch on when the member default is off", async () => {
-    const t = await setup();
-    const { db, actor, first: a } = t;
-    await updateMemberSettings(db, a.key, { backgroundOrderFetch: false });
-    const settings = await readMemberSettings(db, a.key);
-    expect(await orderFetchEnabled(db, a.key, settings)).toBe(false);
-    await updateThroughKernel(db, actor, "vendorAccount", a.account.shortcode, {
-      browserBackgroundFetchOverride: true,
-    });
-    expect(await orderFetchEnabled(db, a.key, settings)).toBe(true);
-    const next = await a.post(t.endpoint.tasksNext, "/api/capture/tasks/next", {
-      kinds: ["order_detail"],
-    });
-    expect(next.status).toBe(200);
-    expect(next.body).not.toMatchObject({ idleReason: "disabled" });
+    // After the 6-hour cooldown expires, the domain is eligible again.
+    expect((await claim([product(2)], at(7 * 60))).kind).toBe("claimed");
   });
 
   it("applies concurrent partial settings patches and domain approvals atomically", async () => {
@@ -1163,12 +1131,12 @@ describe("Browser Companion guards", () => {
     const report = (
       grantId: string,
       taskId: string,
-      outcome: Parameters<typeof settleClaim>[3],
+      outcome: Parameters<typeof settleClaim>[2],
       when: Date,
     ) =>
       withTransactionDatabase(db, async (tx) => {
         const row = await readHeldClaim(tx, a.key, grantId, taskId, when);
-        return settleClaim(tx, a.key, row!, outcome, false, when);
+        return settleClaim(tx, row!, outcome, false, when);
       });
 
     // Both browsers hold a product page on the domain; the laptop hits a
@@ -1185,9 +1153,7 @@ describe("Browser Companion guards", () => {
       await report(tablet, tabletTask, { outcome: "completed" }, at(2)),
     ).toMatchObject({ accepted: true, status: "closed" });
 
-    // The hold stands: the domain stays paused until the member resumes it.
-    const handoffs = await listHandoffs(db, a.key);
-    expect(handoffs).toHaveLength(1);
+    // The cooldown stands: the domain stays paused until the 6h cooldown expires.
     expect(
       (
         await withTransactionDatabase(db, (tx) =>
@@ -1195,8 +1161,7 @@ describe("Browser Companion guards", () => {
         )
       ).kind,
     ).toBe("paused");
-    expect(await resumeHandoff(db, a.key, handoffs[0]!.id)).toBe(true);
-    expect(await claim(tablet, 3, at(4))).toEqual(expect.any(String));
+    expect(await claim(tablet, 3, at(7 * 60))).toEqual(expect.any(String));
   });
 
   it("keeps browser uploads out of generic attaches and stages each at its own key", async () => {
@@ -1750,7 +1715,6 @@ describe("Browser Companion guards", () => {
         if (claimed.kind !== "claimed") throw new Error("expected a claim");
         return settleClaim(
           tx,
-          a.key,
           claimed.row,
           { outcome: "completed" },
           true,

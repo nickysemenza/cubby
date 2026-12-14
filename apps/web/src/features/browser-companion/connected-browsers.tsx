@@ -1,7 +1,4 @@
-import type {
-  BrowserCompanionGrantSummary,
-  VendorAccountBrowserPolicy,
-} from "@cubby/schemas/browser-companion";
+import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
 import { useId, useState } from "react";
 
 import { copyText } from "~/lib/clipboard";
@@ -180,18 +177,18 @@ function summarizeList(items: readonly string[]): string {
 
 function GrantRow({
   grant,
-  policies,
+  approvedDomains,
   onRevoke,
   revoking,
 }: {
   grant: BrowserCompanionGrantSummary;
-  policies: readonly VendorAccountBrowserPolicy[];
+  approvedDomains: readonly string[];
   onRevoke: (grantId: string) => void;
   revoking: boolean;
 }) {
   const when = useWhen();
   const revoked = grant.revokedAt !== null;
-  const missing = missingPermissions(grant, policies);
+  const missing = missingPermissions(grant, approvedDomains);
   const sites = grant.grantedOrigins.length;
   const allSites = grant.grantedOrigins.some(
     (origin) =>
@@ -228,7 +225,7 @@ function GrantRow({
             <Badge
               variant="warning"
               size="sm"
-              title={`Chrome hasn't granted access to ${summarizeList(missing.map((policy) => policy.vendorName))}.`}
+              title={`Chrome hasn't granted access to ${summarizeList(missing)}.`}
             >
               Missing access: {missing.length}{" "}
               {missing.length === 1 ? "store" : "stores"}
@@ -242,13 +239,8 @@ function GrantRow({
         </span>
         {missing.length > 0 ? (
           <span className="text-xs text-warning-ink">
-            Capture is on for{" "}
-            {summarizeList(missing.map((policy) => policy.vendorName))}, but
-            this browser hasn't allowed{" "}
-            {summarizeList(
-              missing.flatMap((policy) => policy.vendorDomains[0] ?? []),
-            )}
-            . Open the extension to grant access.
+            Approved for {summarizeList(missing)}, but this browser hasn't
+            allowed access yet. Open the extension to grant access.
           </span>
         ) : null}
       </Stack>
@@ -271,10 +263,10 @@ function GrantRow({
 /** Every key this member issued, live first; revoked ones stay for the record. */
 export function ConnectedBrowserList({
   grants,
-  policies,
+  approvedDomains,
 }: {
   grants: readonly BrowserCompanionGrantSummary[];
-  policies: readonly VendorAccountBrowserPolicy[];
+  approvedDomains: readonly string[];
 }) {
   const revoke = useRevokeBrowserGrant();
   const ordered = [...grants].sort(
@@ -296,7 +288,7 @@ export function ConnectedBrowserList({
             <GrantRow
               key={grant.id}
               grant={grant}
-              policies={policies}
+              approvedDomains={approvedDomains}
               revoking={
                 revoke.isPending && revoke.variables?.grantId === grant.id
               }

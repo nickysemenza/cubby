@@ -1,11 +1,8 @@
 import {
   browserCompanionOverview,
   browserCompanionSettings,
-  browserHandoffsOut,
   createBrowserCompanionGrantInput,
   createBrowserCompanionGrantOut,
-  resumeBrowserHandoffInput,
-  resumeBrowserHandoffOut,
   revokeBrowserCompanionGrantInput,
   revokeBrowserCompanionGrantOut,
   updateMemberBrowserCompanionSettingsInput,
@@ -15,14 +12,7 @@ import { z } from "zod";
 import type { CacheTag } from "~/contracts/cache-policy";
 import { defineContract, mutation, query } from "~/contracts/define";
 
-/**
- * VendorAccount overrides feed each account's resolved policy, so the
- * overview also answers to VendorAccount writes made elsewhere.
- */
-const OVERVIEW_TAGS: readonly CacheTag[] = [
-  ["browserCompanion"],
-  ["vendorAccount"],
-];
+const OVERVIEW_TAGS: readonly CacheTag[] = [["browserCompanion"]];
 
 /**
  * The member's Browser Companion as Cubby web and the Mac app manage it.
@@ -58,19 +48,6 @@ export const browserCompanionContract = defineContract(
       note: "The member's own capture consent and domain approvals; set only by the member",
       input: updateMemberBrowserCompanionSettingsInput,
       output: browserCompanionSettings,
-      invalidates: ["browserCompanion"],
-    }),
-    listHandoffs: query({
-      native: { method: "fetchBrowserCaptureHandoffs" },
-      input: z.undefined(),
-      output: browserHandoffsOut,
-      cache: { tags: [["browserCompanion"]], profile: "live-status" },
-    }),
-    resumeHandoff: mutation({
-      native: { method: "resumeBrowserCaptureHandoff" },
-      note: "Clears a sign-in pause after the member signs in to the store themselves",
-      input: resumeBrowserHandoffInput,
-      output: resumeBrowserHandoffOut,
       invalidates: ["browserCompanion"],
     }),
   },

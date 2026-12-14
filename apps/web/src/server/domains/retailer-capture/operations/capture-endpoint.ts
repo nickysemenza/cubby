@@ -14,7 +14,6 @@ import {
   browserTaskClaimOut,
   browserTaskReportInput,
   browserTaskReportOut,
-  resumeBrowserHandoffOut,
   type BrowserClipInput,
   type BrowserClipOut,
   type BrowserCompanionConfig,
@@ -102,8 +101,6 @@ export type CaptureEndpointDeps = {
     taskId: string,
     input: BrowserTaskReportInput,
   ): Promise<BrowserTaskReportOut | null>;
-  /** Clear a sign-in pause for this browser's member, under its key's fence. */
-  resumeHandoff(grant: ActiveGrant, coordinationId: string): Promise<boolean>;
 };
 
 const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
@@ -531,33 +528,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       },
     };
 
-  /**
-   * `POST /api/capture/handoffs/$coordinationId/resume`: the extension's own
-   * key. Cubby web and the Mac app resume through `browserCompanion.resumeHandoff`.
-   */
-  const handoffResume: HttpRouteHandlers<
-    { coordinationId: string },
-    "POST" | "OPTIONS"
-  > = {
-    OPTIONS: preflight,
-    POST: async ({ request, params }) => {
-      const headers = corsHeaders(request);
-      const grant = await activeGrant(request, headers);
-      if (!grant.ok) return grant.refusal;
-      if (!z.uuid().safeParse(params.coordinationId).success)
-        return refuse("invalid_payload", "Not a handoff id.", headers);
-      return guarded(headers, async () => {
-        const resumed = await deps.resumeHandoff(
-          grant.grant,
-          params.coordinationId,
-        );
-        return resumed
-          ? json(resumeBrowserHandoffOut.parse({ resumed: true }), 200, headers)
-          : refuse("not_found", "No open handoff with that id.", headers);
-      });
-    },
-  };
-
   return {
     grant,
     config,
@@ -568,6 +538,5 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     missingOrders,
     tasksNext,
     taskReport,
-    handoffResume,
   };
 }

@@ -54,7 +54,6 @@ import {
   domainApproved,
   hasHostPermission,
   isDenied,
-  storePolicy,
   syncConfig,
 } from "./config-sync.ts";
 import { displayDomain, hostOf, safeOrderDetailUrl } from "./deny-list.ts";
@@ -145,7 +144,7 @@ function waitForLoad(tabId: number, url: string, timeout = LOAD_TIMEOUT) {
  * Opens `url` in a new tab by way of `about:blank`, so the tab exists (and
  * is recorded) before the site's first request. Resolves once it loads.
  */
-export async function openTab(
+async function openTab(
   url: string,
   active: boolean,
   onCreated?: (tabId: number) => Promise<void>,
@@ -354,28 +353,17 @@ async function strayedAfterRead(
   return null;
 }
 
-/**
- * Whether this browser runs `task`. An order task follows its store's
- * effective `backgroundFetch` (the VendorAccount's value, which already folds
- * in the member default), so an account turned on overrides a default that
- * is off and the other way round.
- */
+/** Whether this browser runs `task`. */
 function taskEnabled(config: CaptureConfig, task: CaptureTask) {
-  if (task.kind === "product_enrichment")
-    return config.settings.backgroundProductEnrichment;
-  const account = config.vendorAccounts.find(
-    (candidate) => candidate.vendorAccountId === task.vendorAccountId,
-  );
-  return account
-    ? account.backgroundFetch.value
-    : storePolicy(config, task.url).backgroundFetch;
+  return task.kind === "product_enrichment"
+    ? config.settings.backgroundProductEnrichment
+    : config.settings.backgroundOrderFetch;
 }
 
 /**
  * Why `task` may not run now, from the current state, or null when it may:
- * its mode must be on (the member default or the account's override), its
- * store approved for capture in Cubby, and its page not denied. Checked
- * before the tab opens and again before anything is sent.
+ * its mode must be on, its store approved for capture in Cubby, and its page
+ * not denied. Checked before the tab opens and again before anything is sent.
  */
 function taskBlocked(
   state: ExtensionState,
@@ -400,11 +388,6 @@ async function stillShowsOrder(tabId: number, orderId: string) {
   const bundle = await readBundle(tabId, true).catch(() => null);
   return Boolean(bundle && showsOrder(await inspectBundle(bundle), orderId));
 }
-
-/** Whether any order task could run: the default or any one account. */
-const orderFetchEnabled = (config: CaptureConfig) =>
-  config.settings.backgroundOrderFetch ||
-  config.vendorAccounts.some((account) => account.backgroundFetch.value);
 
 /** What a clip's answer tells Cubby about its task. */
 function clipOutcome(result: ClipResult): TaskResult {
@@ -553,7 +536,7 @@ export function runBackgroundTasks(): Promise<void> {
       const sync = await syncConfig(connection);
       if (sync.status !== "ok") return;
       const { settings } = sync.config.config;
-      const orders = orderFetchEnabled(sync.config.config);
+      const orders = settings.backgroundOrderFetch;
       if (!orders && !settings.backgroundProductEnrichment) return;
       lastPoll = Date.now();
       for (let index = 0; index < MAX_TASKS_PER_WAKE; index++) {
@@ -577,15 +560,15 @@ export function runBackgroundTasks(): Promise<void> {
         const result = await runTask(connection, task);
         await report(connection, task.id, result);
         if (result.outcome === "needs_human") {
-          const name =
-            sync.config.config.vendorAccounts.find(
-              (account) => account.vendorAccountId === task.vendorAccountId,
-            )?.vendorName ?? displayDomain(task.url);
+          const name = displayDomain(task.url);
           await appendActivity(connection, {
             key: "task:" + task.id,
             kind: "background",
             at: new Date().toISOString(),
-            title: `${name} needs you to sign in`,
+            title:
+              result.reason === "captcha"
+                ? `${name} paused for 6h (challenge)`
+                : `${name} paused for 6h (sign-in needed)`,
             outcome: "needs_human",
             detail: result.reason ?? "",
           });
@@ -677,8 +660,7 @@ async function scanOrderList(
   const bundle = await readBundle(tabId, true).catch(() => null);
   const visible = bundle ? (await inspectBundle(bundle)).visibleOrders : [];
   const quiet =
-    domainApproved(config, tab.url) &&
-    storePolicy(config, tab.url).quietBackfill;
+    domainApproved(config, tab.url) && config.settings.quietOrderListBackfill;
   const empty = {
     ok: true as const,
     visible: 0,

@@ -4,7 +4,6 @@ import {
   type BrowserCompanionSettings,
   type BrowserContextInput,
   type BrowserContextOut,
-  type VendorAccountBrowserPolicy,
 } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
@@ -463,7 +462,6 @@ export async function lookupContext(
   member: CaptureMember,
   settings: BrowserCompanionSettings,
   input: BrowserContextInput,
-  policies: readonly VendorAccountBrowserPolicy[],
 ): Promise<BrowserContextOut> {
   const host = normalizeBrowserDomain(input.url);
   const store: StoreResolution = host
@@ -479,13 +477,6 @@ export async function lookupContext(
     }),
     recentTargets(db),
   ]);
-  const account = resolved?.account ?? null;
-  const policy = account
-    ? (policies.find(
-        (candidate) =>
-          candidate.vendorAccountId === account.vendorAccountShortcode,
-      ) ?? null)
-    : null;
   const domainApproved = host ? isApprovedHost(host, settings) : false;
   return {
     purchase: order.purchase ? purchaseOut(order.purchase) : null,
@@ -503,6 +494,5 @@ export async function lookupContext(
       host && !domainApproved
         ? storeApprovalScope(host, store, settings)
         : null,
-    vendorAccount: policy,
   };
 }

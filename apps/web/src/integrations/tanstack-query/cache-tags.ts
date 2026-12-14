@@ -514,9 +514,8 @@ export const ripple = {
   /** Device and DeviceInstall state move together on install writes and merges. */
   device: rippleTags([["device"], ["deviceInstall"]]),
 
-  /** A member's browser keys, capture defaults and sign-in handoffs; account
-   * policies resolve from those defaults. */
-  browserCompanion: exactRippleTags([["browserCompanion"], ["vendorAccount"]]),
+  /** A member's browser keys and capture defaults. */
+  browserCompanion: exactRippleTags([["browserCompanion"]]),
 
   /** Not an entity — the Problems page's own detector cards, resolved by a fix
    * that touched nothing else. */

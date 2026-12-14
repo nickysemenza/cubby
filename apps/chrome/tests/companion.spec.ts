@@ -10,7 +10,6 @@ import {
   ORDER_URL,
   orderPage,
   orderUrl,
-  pendPdfDownload,
   PNG,
   popupFor,
   quiet,
@@ -20,7 +19,7 @@ import {
   visit,
   type Harness,
 } from "./harness.ts";
-import { policy, shopAccount, type MockContext } from "./mock-cubby.ts";
+import { shopAccount, type MockContext } from "./mock-cubby.ts";
 
 /**
  * The 0.9.0 companion on any store: config sync, live Cubby memory with the
@@ -33,14 +32,12 @@ const PRODUCT_URL = `${SHOP}/products/synthetic-kettle`;
 const RECIPE_URL = "https://recipes.example/recipe/synthetic-soup";
 const AUTH_URL = "https://login.shop.example/account/order-confirmation";
 const THANKS_URL = `${SHOP}/checkout/thank-you`;
-const PDF_URL = `${SHOP}/files/synthetic-manual.pdf`;
 const TASK_ORDER = "00000000-0000-4000-8000-00000000000a";
 const TASK_PRODUCT = "00000000-0000-4000-8000-00000000000b";
 const TASK_SIGNIN = "00000000-0000-4000-8000-00000000000c";
 const TASK_STALE = "00000000-0000-4000-8000-00000000000d";
 const TASK_HELD = "00000000-0000-4000-8000-00000000000e";
 const TASK_WRONG = "00000000-0000-4000-8000-00000000000f";
-const HANDOFF = "00000000-0000-4000-8000-0000000000e1";
 
 const productPage = `<!doctype html><html><head>
 <title>Synthetic Kettle – Example Shop</title>
@@ -80,11 +77,6 @@ async function serveFixtures(harness: Harness) {
   await harness.serve(THANKS_URL, thanksPage);
   await harness.serve(AUTH_URL, thanksPage);
   await harness.serve("https://blocked.example/order-confirmation", thanksPage);
-  await harness.serve(
-    PDF_URL,
-    Buffer.from("%PDF-1.4\n%synthetic\n"),
-    "application/pdf",
-  );
 }
 
 const badgeText = (harness: Harness, page: Page) =>
@@ -123,7 +115,7 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       .poll(() => harness.mock.callsTo("heartbeat").length)
       .toBeGreaterThan(0);
     expect(harness.mock.callsTo("heartbeat")[0]!.body).toEqual({
-      extensionVersion: "0.11.1",
+      extensionVersion: "0.12.0",
       grantedOrigins: expect.arrayContaining(["https://*/*"]),
     });
     expect(harness.mock.configResponses[0]).toBe(200);
@@ -346,9 +338,6 @@ test("the popup shows live Cubby memory for a known product with its identifiers
     await expect(memory).toContainText(
       "Synthetic Kettle · Bought 2× · last $17.99",
     );
-    await expect(
-      memory.getByRole("button", { name: "Update cover" }),
-    ).toBeVisible();
     await expect(options.locator("#clipper")).toBeHidden();
     expect(harness.mock.callsTo("context").at(-1)!.body).toMatchObject({
       url: PRODUCT_URL,
@@ -467,158 +456,6 @@ test("an unseen product asks for its destination and remembers the store Cubby s
   }
 });
 
-test("a PDF page attaches to the Product, Purchase or Project picked", async () => {
-  const harness = await launch("consented");
-  try {
-    await serveFixtures(harness);
-    harness.mock.contexts.set(PDF_URL, {
-      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
-      recentProjects: [{ shortcode: "PRJ-SYN23", name: "Kitchen refresh" }],
-    });
-    const options = await connect(harness);
-    const pdf = await visit(harness, PDF_URL);
-    await popupFor(options, pdf);
-    await expect(options.locator("#clip-kind")).toHaveText("PDF");
-    const attach = options.getByRole("button", { name: "Attach PDF" });
-    await expect(attach).toBeDisabled();
-    await options
-      .locator("#clip-picker")
-      .getByLabel("Synthetic Kettle")
-      .check();
-    await attach.click();
-    await expect(options.locator("#clip-result")).toContainText(
-      "Saved document",
-    );
-    expect(harness.mock.callsTo("clip")[0]!.body).toMatchObject({
-      destination: "document",
-      targetProductId: "PRD-SYN27",
-      pageUrl: PDF_URL,
-    });
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a downloaded PDF waits in the popup and sends its bytes to Cubby on one click", async () => {
-  const harness = await launch("consented");
-  try {
-    await serveFixtures(harness);
-    const options = await connect(harness);
-    // Chrome for Testing cancels downloads of routed responses, so this
-    // starts from the state the downloads listener records for a finished
-    // PDF from a readable site.
-    await pendPdfDownload(harness, PDF_URL);
-    await options.reload();
-    await expect(options.locator("#download-name")).toHaveText(
-      "Send synthetic-manual.pdf to Cubby?",
-    );
-    await options.getByRole("button", { name: "Send to Cubby" }).click();
-    await expect.poll(() => harness.mock.callsTo("clip").length).toBe(1);
-    const body = harness.mock.callsTo("clip")[0]!.body as Record<
-      string,
-      unknown
-    >;
-    expect(body).toMatchObject({
-      destination: "document",
-      title: "synthetic-manual.pdf",
-      pageUrl: PDF_URL,
-    });
-    const [key] = body["stagedMediaKeys"] as string[];
-    expect(harness.mock.uploads.get(key!)).toMatchObject({
-      contentType: "application/pdf",
-    });
-    expect(harness.mock.callsTo("media-upload")[0]!.body).toEqual({
-      files: [
-        {
-          contentType: "application/pdf",
-          byteLength: expect.any(Number),
-          filename: "synthetic-manual.pdf",
-        },
-      ],
-    });
-    await expect(options.locator("#download")).toBeHidden();
-    expect(
-      await harness.worker.evaluate(() => chrome.action.getBadgeText({})),
-    ).toBe("");
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a cover pick previews the image and falls back to a visible-tab crop", async () => {
-  // Opening the popup grants activeTab, which screenshots need; automation
-  // cannot click the toolbar, so this build holds the equivalent grant.
-  const harness = await launch("consented", { activeTab: true });
-  try {
-    await serveFixtures(harness);
-    // The CDN refuses the worker's own request, as a hotlink-protected CDN
-    // would; the page itself still shows the image.
-    await harness.context.route(`${SHOP}/img/kettle.png`, (route) =>
-      route.request().serviceWorker()
-        ? route.fulfill({ status: 403, body: "" })
-        : route.fulfill({ contentType: "image/png", body: PNG }),
-    );
-    harness.mock.contexts.set(PRODUCT_URL, {
-      product: {
-        shortcode: "PRD-SYN27",
-        name: "Synthetic Kettle",
-        purchaseCount: 1,
-        lastPurchasedAt: null,
-        lastPrice: null,
-        hasCover: false,
-      },
-      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
-    });
-    const options = await connect(harness);
-    const product = await visit(harness, PRODUCT_URL);
-    await popupFor(options, product);
-    await options.getByRole("button", { name: "Add cover" }).click();
-    await expect(options.locator("#cover-candidates button")).toHaveCount(1);
-    // The crop captures the visible tab, so the product page stays in front.
-    await product.bringToFront();
-    await options
-      .locator("#cover-candidates button")
-      .evaluate((button: HTMLButtonElement) => button.click());
-    await expect
-      .poll(() =>
-        harness.worker.evaluate(async () => {
-          const { pendingCover } =
-            await chrome.storage.session.get("pendingCover");
-          return (pendingCover as { via?: string } | undefined)?.via;
-        }),
-      )
-      .toBe("crop");
-    await options.bringToFront();
-    await expect(options.locator("#cover")).toBeVisible();
-    await expect(options.locator(".cover-thumb")).toHaveAttribute(
-      "src",
-      /^data:image\/jpeg;base64,/u,
-    );
-    await options
-      .locator("#cover-picker")
-      .getByLabel("Synthetic Kettle")
-      .check();
-    await options.getByRole("button", { name: "Set cover" }).click();
-    await expect.poll(() => harness.mock.callsTo("clip").length).toBe(1);
-    const body = harness.mock.callsTo("clip")[0]!.body as Record<
-      string,
-      unknown
-    >;
-    expect(body).toMatchObject({
-      destination: "product_cover",
-      targetProductId: "PRD-SYN27",
-      candidateImageUrls: [`${SHOP}/img/kettle.png`],
-    });
-    const [key] = body["stagedMediaKeys"] as string[];
-    expect(harness.mock.uploads.get(key!)).toMatchObject({
-      contentType: expect.stringMatching(/^image\/(?:webp|jpeg)$/u),
-    });
-    await expect(options.locator("#cover")).toBeHidden();
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("an order list syncs the orders Cubby lacks, enriches the ones it has, and keeps no order list", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
@@ -720,9 +557,9 @@ test("quiet backfill syncs an approved store's order list on load when Cubby ena
     harness.mock.setConfig((config) => {
       config.approvedDomains = ["shop.example"];
       config.settings.approvedDomains = ["shop.example"];
-      config.vendorAccounts[0]!.quietBackfill = policy(true);
+      config.settings.quietOrderListBackfill = true;
       // Passive capture off, so only the backfill sends orders.
-      config.vendorAccounts[0]!.passiveCapture = policy(false);
+      config.settings.passiveOrderCapture = false;
     });
     await connect(harness);
     await visit(harness, LIST_URL);
@@ -951,48 +788,6 @@ test("a task whose page lands on another host fails as an identity mismatch, unr
       },
     });
     expect(harness.mock.clips).toHaveLength(0);
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("sign-in handoffs open in front and resume in Cubby", async () => {
-  const harness = await launch("consented");
-  try {
-    harness.mock.setConfig((config) => {
-      config.activeHandoffs = [
-        {
-          id: HANDOFF,
-          vendorAccountId: "VACCT-SHP22",
-          vendorName: "Example Shop",
-          accountLabel: null,
-          targetKind: "order_detail",
-          reason: "login_required",
-          resumeUrl: ORDER_URL,
-          createdAt: "2026-01-15T00:00:00.000Z",
-          notifiedAt: null,
-        },
-      ];
-    });
-    const options = await connect(harness);
-    await expect(options.locator("#handoffs")).toContainText(
-      "Sign in to Example Shop to resume",
-    );
-    await expect(options.locator("#handoffs")).toContainText(
-      "Sign in to finish reading an order.",
-    );
-    // The same Settings section the Mac app opens.
-    await expect(options.locator("#manage")).toHaveAttribute(
-      "href",
-      `${harness.mock.origin}/settings#browser-companion`,
-    );
-    const opened = harness.context.waitForEvent("page");
-    await options.getByRole("button", { name: "Open to sign in" }).click();
-    await (await opened).waitForURL(ORDER_URL);
-    await expect
-      .poll(() => harness.mock.callsTo(`handoffs/${HANDOFF}/resume`).length)
-      .toBe(1);
-    await expect(options.locator("#handoffs")).toBeHidden();
   } finally {
     await harness.cleanup();
   }

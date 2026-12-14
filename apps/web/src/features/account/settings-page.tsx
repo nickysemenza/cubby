@@ -105,7 +105,7 @@ export function SettingsPage({
                 id: "browser-companion",
                 title: "Browser Companion",
                 description:
-                  "Connected Chrome browsers, sign-in handoffs and capture defaults.",
+                  "Connected Chrome browsers, approved stores and capture defaults.",
                 content: <BrowserCompanionSettings />,
               },
             ],

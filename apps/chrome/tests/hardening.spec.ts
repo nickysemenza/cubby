@@ -17,7 +17,6 @@ import {
   ORDERS,
   orderUrl,
   passiveClips,
-  pendPdfDownload,
   PNG,
   popupFor,
   quiet,
@@ -26,7 +25,7 @@ import {
   visit,
   type Harness,
 } from "./harness.ts";
-import { policy, shopAccount } from "./mock-cubby.ts";
+import { shopAccount } from "./mock-cubby.ts";
 
 /**
  * Guardrails of the 0.9.0 companion: where a background tab may land, what a
@@ -37,7 +36,6 @@ import { policy, shopAccount } from "./mock-cubby.ts";
 const SHOP = "https://shop.example";
 const BLOCKED = "https://blocked.example";
 const PRODUCT_URL = `${SHOP}/products/synthetic-kettle`;
-const PDF_URL = `${SHOP}/files/synthetic-manual.pdf`;
 const ORDER_HOST = "account.shop.example";
 const claim = () => new Date(Date.now() + 120_000).toISOString();
 const taskId = (n: number) =>
@@ -288,38 +286,6 @@ test("the daily cap is a rolling 24 hours kept across restarts", async () => {
   }
 });
 
-test("an account that turns background fetch on runs order tasks while the member default is off", async () => {
-  const harness = await launch("consented");
-  try {
-    harness.mock.setConfig((config) => {
-      // Background work runs only on a store approved for capture.
-      config.approvedDomains = ["shop.example"];
-      config.settings.backgroundOrderFetch = false;
-      config.vendorAccounts[0]!.backgroundFetch = policy(true);
-    });
-    await connect(harness);
-    harness.mock.tasks.push(
-      orderTask(31, orderUrl(SECOND_ORDER), SECOND_ORDER),
-    );
-    await fireAlarm(harness, "cubby-tasks");
-    await expect
-      .poll(() => harness.mock.reports.length, { timeout: 30_000 })
-      .toBe(1);
-    expect(harness.mock.callsTo("tasks/next").at(-1)!.body).toEqual({
-      kinds: ["order_detail"],
-    });
-    expect(harness.mock.reports[0]).toEqual({
-      id: taskId(31),
-      body: { outcome: "completed" },
-    });
-    expect(orderClips(harness).map((clip) => clip.orderId)).toEqual([
-      SECOND_ORDER,
-    ]);
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("an order-list sync counts failures, survives a worker restart, and keeps Retry", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
@@ -530,102 +496,6 @@ test("tables, JSON-LD and OpenGraph leave out hidden cells, contact fields and t
       "og:url": receiptUrl,
     });
     expect(JSON.stringify(body)).not.toContain("SECRET");
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a PDF page sends the PDF's own bytes, and refuses when they cannot be copied", async () => {
-  const harness = await launch("consented");
-  try {
-    let refuse = false;
-    await harness.context.route(PDF_URL, (route) =>
-      refuse && route.request().serviceWorker()
-        ? route.fulfill({ status: 403, body: "" })
-        : route.fulfill({
-            contentType: "application/pdf",
-            body: Buffer.from("%PDF-1.4\n%synthetic\n"),
-          }),
-    );
-    const options = await connect(harness);
-    await visit(harness, PDF_URL);
-    expect(await clipFrom(options, PDF_URL, "document")).toMatchObject({
-      ok: true,
-    });
-    expect(harness.mock.callsTo("media-upload")[0]!.body).toEqual({
-      files: [
-        {
-          contentType: "application/pdf",
-          byteLength: expect.any(Number),
-          filename: "synthetic-manual.pdf",
-        },
-      ],
-    });
-    const [key] = clipBody(harness)["stagedMediaKeys"] as string[];
-    expect(harness.mock.uploads.get(key!)).toMatchObject({
-      contentType: "application/pdf",
-    });
-
-    refuse = true;
-    expect(await clipFrom(options, PDF_URL, "document")).toEqual({
-      ok: false,
-      reason: "unreadable",
-      message: "Couldn’t copy this PDF. Download it, then send it to Cubby.",
-    });
-    expect(harness.mock.callsTo("clip")).toHaveLength(1);
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a cover pick never crops a tab the member left, and never sends a URL-only cover", async () => {
-  const harness = await launch("consented", { activeTab: true });
-  try {
-    await harness.serve(
-      PRODUCT_URL,
-      productPage(
-        "",
-        `<img src="${SHOP}/img/kettle.png" width="240" height="240" alt="Kettle" />`,
-      ),
-    );
-    // The CDN refuses the worker, so only a crop could copy the image.
-    await harness.context.route(`${SHOP}/img/kettle.png`, (route) =>
-      route.request().serviceWorker()
-        ? route.fulfill({ status: 403, body: "" })
-        : route.fulfill({ contentType: "image/png", body: PNG }),
-    );
-    harness.mock.contexts.set(PRODUCT_URL, {
-      product: {
-        shortcode: "PRD-SYN27",
-        name: "Synthetic Kettle",
-        purchaseCount: 1,
-        lastPurchasedAt: null,
-        lastPrice: null,
-        hasCover: false,
-      },
-    });
-    const options = await connect(harness);
-    const product = await visit(harness, PRODUCT_URL);
-    await popupFor(options, product);
-    await options.getByRole("button", { name: "Add cover" }).click();
-    await expect(options.locator("#cover-candidates button")).toHaveCount(1);
-    // The member stays on the popup's tab: the product page is not in front.
-    await options.bringToFront();
-    await options
-      .locator("#cover-candidates button")
-      .evaluate((button: HTMLButtonElement) => button.click());
-    await expect(options.locator("#connect-error")).toHaveText(
-      "Couldn’t copy that image. Keep the page in front and try again.",
-    );
-    expect(
-      await harness.worker.evaluate(
-        async () =>
-          (await chrome.storage.session.get("pendingCover"))["pendingCover"],
-      ),
-    ).toBeUndefined();
-    await expect(options.locator("#cover")).toBeHidden();
-    expect(harness.mock.callsTo("media-upload")).toHaveLength(0);
-    expect(harness.mock.callsTo("clip")).toHaveLength(0);
   } finally {
     await harness.cleanup();
   }
@@ -843,79 +713,6 @@ test("a card receipt keeps its payment method and total while loyalty, private o
   }
 });
 
-test("a signed PDF link is looked up, clipped and sent from downloads without its query", async () => {
-  const harness = await launch("consented");
-  try {
-    const query = "?X-Amz-Signature=SIGNED-sig&id=SIGNED-id&token=SIGNED-token";
-    const signedPdf = `${PDF_URL}${query}#page=2`;
-    const workerFetches: string[] = [];
-    await harness.context.route(
-      /^https:\/\/shop\.example\/files\/synthetic-manual\.pdf/u,
-      (route) => {
-        if (route.request().serviceWorker())
-          workerFetches.push(route.request().url());
-        return route.fulfill({
-          contentType: "application/pdf",
-          body: Buffer.from("%PDF-1.4\n%synthetic\n"),
-        });
-      },
-    );
-    harness.mock.contexts.set(PDF_URL, {
-      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
-    });
-    const options = await connect(harness);
-    const pdf = await visit(harness, signedPdf);
-    await popupFor(options, pdf);
-    await expect(options.locator("#clip-kind")).toHaveText("PDF");
-    await expect
-      .poll(() => harness.mock.callsTo("context").map((call) => call.body))
-      .toContainEqual({ url: PDF_URL, title: "synthetic-manual.pdf" });
-    await options
-      .locator("#clip-picker")
-      .getByLabel("Synthetic Kettle")
-      .check();
-    await options.getByRole("button", { name: "Attach PDF" }).click();
-    await expect(options.locator("#clip-result")).toContainText(
-      "Saved document",
-    );
-    expect(clipBody(harness)).toMatchObject({
-      destination: "document",
-      targetProductId: "PRD-SYN27",
-      pageUrl: PDF_URL,
-      title: "synthetic-manual.pdf",
-    });
-    expect(clipBody(harness)["stagedMediaKeys"]).toHaveLength(1);
-
-    // A downloaded PDF from a signed link.
-    await pendPdfDownload(harness, `${PDF_URL}${query}`);
-    // Local storage keeps the download's id, never its signed URL.
-    const stored = await harness.worker.evaluate(
-      async () =>
-        (await chrome.storage.local.get("pendingDownload"))["pendingDownload"],
-    );
-    expect(stored).toEqual({
-      id: expect.any(Number),
-      filename: "synthetic-manual.pdf",
-      origin: SHOP,
-      at: expect.any(String),
-    });
-    expect(JSON.stringify(stored)).not.toContain("SIGNED");
-    await options.reload();
-    await options.getByRole("button", { name: "Send to Cubby" }).click();
-    await expect.poll(() => harness.mock.callsTo("clip").length).toBe(2);
-    expect(clipBody(harness, 1)).toMatchObject({
-      destination: "document",
-      pageUrl: PDF_URL,
-      stagedMediaKeys: [expect.any(String)],
-    });
-    // The bytes came from the signed links; Cubby never saw their queries.
-    expect(workerFetches).toEqual([`${PDF_URL}${query}`, `${PDF_URL}${query}`]);
-    expect(JSON.stringify(harness.mock.calls)).not.toContain("SIGNED");
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("quiet backfill stops at the rolling daily cap and counts each page it opens", async () => {
   test.setTimeout(60_000);
   const harness = await launch("consented");
@@ -923,8 +720,8 @@ test("quiet backfill stops at the rolling daily cap and counts each page it open
     harness.mock.setConfig((config) => {
       config.approvedDomains = ["shop.example"];
       config.settings.approvedDomains = ["shop.example"];
-      config.vendorAccounts[0]!.quietBackfill = policy(true);
-      config.vendorAccounts[0]!.passiveCapture = policy(false);
+      config.settings.quietOrderListBackfill = true;
+      config.settings.passiveOrderCapture = false;
       config.settings.backgroundDailyCap = 2;
     });
     await connect(harness);

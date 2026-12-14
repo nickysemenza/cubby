@@ -16,7 +16,6 @@ import {
   browserTaskClaimOut,
   browserTaskReportInput,
   browserTaskReportOut,
-  resumeBrowserHandoffOut,
   type BrowserClipInput,
   type BrowserOrderStatus,
   type BrowserTaskReportInput,
@@ -34,8 +33,6 @@ type WireInput<Schema extends { _zod: { input: unknown } }> =
   Schema["_zod"]["input"];
 
 export type MockConfig = WireInput<typeof browserCompanionConfig>;
-export type MockVendorAccount = MockConfig["vendorAccounts"][number];
-export type MockHandoff = MockConfig["activeHandoffs"][number];
 export type MockContext = WireInput<typeof browserContextOut>;
 export type MockClipAnswer = WireInput<typeof browserClipOut>;
 /** What Cubby holds for one order number, for missing-orders and context. */
@@ -134,12 +131,10 @@ function clipRuleIssues(raw: Record<string, unknown>, config: MockConfig) {
     const host = URL.canParse(String(raw["pageUrl"]))
       ? new URL(String(raw["pageUrl"])).hostname
       : "";
-    const account = config.vendorAccounts.find((candidate) =>
-      covers(candidate.vendorDomains, host),
-    );
-    const quiet =
-      account?.quietBackfill.value ?? config.settings.quietOrderListBackfill;
-    if (!covers(config.approvedDomains, host) || !quiet)
+    if (
+      !covers(config.approvedDomains, host) ||
+      !config.settings.quietOrderListBackfill
+    )
       issues.push("backfill on a store without quiet backfill");
   }
   return issues;
@@ -156,63 +151,13 @@ export const purchaseShortcodeFor = (orderId: string) =>
     .replaceAll(/[ILO]/gu, "X")
     .replaceAll(/\d/gu, (digit) => SHORTCODE_CHARS[Number(digit)]!);
 
-/** A VendorAccount override set explicitly to `value`. */
-export const policy = (value: boolean) => ({
-  mode: "explicit" as const,
-  storedValue: value,
-  value,
-  fallbackValue: value,
-  source: "vendorAccount",
-  matchesFallback: true,
-  canReset: true,
-});
-
-/** A VendorAccount override left unset: it follows the member default. */
-const inherited = (value: boolean) => ({
-  mode: "inherit" as const,
-  storedValue: null,
-  value,
-  fallbackValue: value,
-  source: "member",
-  matchesFallback: true,
-  canReset: false,
-});
-
-/** Re-resolves inherited overrides from the member defaults, as Cubby does. */
-function resolveInherited(config: MockConfig) {
-  const defaults = {
-    passiveCapture: config.settings.passiveOrderCapture,
-    quietBackfill: config.settings.quietOrderListBackfill,
-    backgroundFetch: config.settings.backgroundOrderFetch,
-  };
-  for (const account of config.vendorAccounts)
-    for (const [field, value] of Object.entries(defaults) as [
-      keyof typeof defaults,
-      boolean,
-    ][])
-      if (account[field].mode === "inherit")
-        account[field] = { ...account[field], value, fallbackValue: value };
-}
-
-const health = () => ({
-  lastCaptureAt: null,
-  needsHumanCount: 0,
-  chromePermissionHealthy: true,
-});
-
-/** The synthetic store's account: known to Cubby, not yet approved. */
-export const shopAccount: MockVendorAccount = {
+/** The synthetic store the mock fixtures represent. */
+export const shopAccount = {
   vendorAccountId: "VACCT-SHP22",
   vendorId: "VEN-SHP22",
   vendorName: "Example Shop",
-  accountLabel: "Example Member",
   vendorDomains: ["shop.example"],
-  siblingDomains: [],
-  passiveCapture: policy(true),
-  quietBackfill: policy(false),
-  backgroundFetch: inherited(false),
-  health: health(),
-};
+} as const;
 
 export function defaultConfig(): MockConfig {
   return {
@@ -227,19 +172,15 @@ export function defaultConfig(): MockConfig {
       quietOrderListBackfill: false,
       checkoutBadgeDetection: true,
       livePopupMemory: true,
-      downloadPdfPrompt: true,
       aiReceiptAutoSettle: true,
       backgroundProductEnrichment: false,
       backgroundOrderFetch: false,
       backgroundDailyCap: 15,
-      macSignInNotifications: true,
       approvedDomains: [],
       deniedDomains: [],
     },
-    vendorAccounts: [structuredClone(shopAccount)],
     approvedDomains: [],
     effectiveDeniedDomains: ["blocked.example"],
-    activeHandoffs: [],
   };
 }
 
@@ -361,7 +302,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     if (!input) return;
     state.clips.push(input);
     const resolved =
-      input.destination === "auto" ? "document" : input.destination;
+      input.destination === "auto" ? "product" : input.destination;
     const attachedTo = input.targetProductId
       ? ("product" as const)
       : input.targetProjectId
@@ -406,11 +347,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       {
         destination: resolved,
         intent,
-        stage: order
-          ? "itemized"
-          : resolved === "document" || resolved === "product_cover"
-            ? "attached"
-            : "created",
+        stage: order ? "itemized" : "created",
         entity:
           kind && shortcode ? { kind, shortcode, title: input.title } : null,
         preview: { summary: `Saved ${resolved} to Cubby.` },
@@ -447,9 +384,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
     const host = new URL(input.url).hostname;
     const approved = covers(state.config.approvedDomains, host);
-    const account = state.config.vendorAccounts.find((candidate) =>
-      covers(candidate.vendorDomains, host),
-    );
+    const matchedShop = covers(shopAccount.vendorDomains, host);
     return reply(
       path,
       browserContextOut,
@@ -457,8 +392,11 @@ export async function startMockCubby(): Promise<MockCubby> {
         purchase: null,
         orderStatus: input.orderId ? "missing" : null,
         product: null,
-        vendor: account
-          ? { vendorId: account.vendorId, vendorName: account.vendorName }
+        vendor: matchedShop
+          ? {
+              vendorId: shopAccount.vendorId,
+              vendorName: shopAccount.vendorName,
+            }
           : null,
         recentProjects: [],
         recentProducts: [],
@@ -467,7 +405,6 @@ export async function startMockCubby(): Promise<MockCubby> {
         suggestedApprovalDomain: approved
           ? null
           : host.split(".").slice(-2).join("."),
-        vendorAccount: account ?? null,
         ...match?.[1],
       },
       send,
@@ -479,10 +416,8 @@ export async function startMockCubby(): Promise<MockCubby> {
     const input = accept(path, browserMissingOrdersInput, body, send);
     if (!input) return;
     const host = input.url ? new URL(input.url).hostname : input.hostname!;
-    const account = state.config.vendorAccounts.find((candidate) =>
-      covers(candidate.vendorDomains, host),
-    );
-    if (!account) {
+    const matchedShop = covers(shopAccount.vendorDomains, host);
+    if (!matchedShop) {
       return reply(
         path,
         browserMissingOrdersOut,
@@ -518,8 +453,8 @@ export async function startMockCubby(): Promise<MockCubby> {
       browserMissingOrdersOut,
       {
         vendor: {
-          vendorId: account.vendorId,
-          vendorName: account.vendorName,
+          vendorId: shopAccount.vendorId,
+          vendorName: shopAccount.vendorName,
         },
         items,
         missingOrderIds: ids("missing"),
@@ -620,42 +555,20 @@ export async function startMockCubby(): Promise<MockCubby> {
         input.outcome === "failed" && input.reason === "held_for_review";
       const answer = {
         accepted: true,
-        stillEligible: input.outcome !== "completed" && !held,
+        stillEligible:
+          input.outcome !== "completed" &&
+          input.outcome !== "needs_human" &&
+          !held,
         status:
           input.outcome === "completed"
             ? ("closed" as const)
-            : input.outcome === "needs_human"
-              ? ("needs_human" as const)
-              : held
-                ? ("cooldown" as const)
-                : ("active" as const),
+            : input.outcome === "needs_human" || held
+              ? ("cooldown" as const)
+              : ("active" as const),
         heldForReview: held,
       };
       state.reportAnswers.push(answer);
       return reply(path, browserTaskReportOut, answer, send);
-    }
-    const resumeMatch = /^\/api\/capture\/handoffs\/([^/]+)\/resume$/u.exec(
-      path,
-    );
-    if (resumeMatch) {
-      const id = decodeURIComponent(resumeMatch[1]!);
-      if (!UUID.test(id)) {
-        state.violations.push({ path, side: "request", issues: "handoff id" });
-        return send(422, {
-          error: "invalid_payload",
-          message: "Not a handoff id.",
-        });
-      }
-      if (!state.config.activeHandoffs.some((handoff) => handoff.id === id))
-        return send(404, {
-          error: "not_found",
-          message: "No open handoff with that id.",
-        });
-      state.config.activeHandoffs = state.config.activeHandoffs.filter(
-        (handoff) => handoff.id !== id,
-      );
-      state.configVersion += 1;
-      return reply(path, resumeBrowserHandoffOut, { resumed: true }, send);
     }
     return send(404, { error: "not_found", message: "Not found." });
   };
@@ -758,7 +671,6 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     setConfig(edit) {
       edit(state.config);
-      resolveInherited(state.config);
       state.configVersion += 1;
     },
     get contexts() {

@@ -65,9 +65,6 @@ export type AccountRow = {
   browserDomains: string[];
   orderUrlTemplate: string | null;
   memberName: string;
-  browserPassiveCaptureOverride: boolean | null;
-  browserQuietBackfillOverride: boolean | null;
-  browserBackgroundFetchOverride: boolean | null;
 };
 
 const accountColumns = {
@@ -81,9 +78,6 @@ const accountColumns = {
   browserDomains: vendor.browserDomains,
   orderUrlTemplate: vendor.orderUrlTemplate,
   memberName: ledgerParty.name,
-  browserPassiveCaptureOverride: vendorAccount.browserPassiveCaptureOverride,
-  browserQuietBackfillOverride: vendorAccount.browserQuietBackfillOverride,
-  browserBackgroundFetchOverride: vendorAccount.browserBackgroundFetchOverride,
 };
 
 /** Live accounts held by the member's own party; never another member's. */
@@ -126,7 +120,7 @@ export async function memberAccounts(
     .orderBy(vendor.name);
 }
 
-export const accountLabelOf = (row: AccountRow) =>
+const accountLabelOf = (row: AccountRow) =>
   `${row.vendorName} · ${row.memberName}`;
 
 export const toBinding = (

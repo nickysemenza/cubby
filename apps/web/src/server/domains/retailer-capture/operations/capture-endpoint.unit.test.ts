@@ -82,10 +82,8 @@ const config: BrowserCompanionConfig = {
   member: { name: "Synthetic member" },
   grant: { id: GRANT_ID, deviceLabel: grantRow.deviceLabel },
   settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
-  vendorAccounts: [],
   approvedDomains: DEFAULT_BROWSER_COMPANION_SETTINGS.approvedDomains,
   effectiveDeniedDomains: [],
-  activeHandoffs: [],
 };
 
 const unexpected = () => {
@@ -127,7 +125,6 @@ function harness(initial: GrantLookup["kind"] = "active") {
     missingOrders: vi.fn(unexpected),
     claimTask: vi.fn(unexpected),
     reportTask: vi.fn(async () => null),
-    resumeHandoff: vi.fn(async () => false),
   } satisfies CaptureEndpointDeps;
   return { deps, state, handlers: createCaptureHandlers(deps) };
 }
@@ -455,39 +452,6 @@ describe("token-authenticated JSON routes", () => {
     });
     expect(response.status).toBe(204);
     expect(deps.heartbeat).toHaveBeenCalledOnce();
-  });
-
-  it("resumes a handoff only for the extension's own key", async () => {
-    const { handlers, deps } = harness();
-    const resume = (headers: Record<string, string>, id = GRANT_ID) =>
-      Promise.resolve(
-        handlers.handoffResume.POST({
-          request: new Request(`${ORIGIN}/api/capture/handoffs/${id}/resume`, {
-            method: "POST",
-            headers,
-          }),
-          params: { coordinationId: id },
-        }),
-      ).then(read);
-    // Cubby web and the Mac app resume through `browserCompanion.resumeHandoff`.
-    expect((await resume({ cookie: "session=1", origin: ORIGIN })).status).toBe(
-      401,
-    );
-    expect((await resume(keyed, "not-a-uuid")).status).toBe(422);
-    expect(deps.resumeHandoff).not.toHaveBeenCalled();
-    expect(await resume(keyed)).toMatchObject({
-      status: 404,
-      body: { error: "not_found" },
-    });
-    deps.resumeHandoff.mockResolvedValueOnce(true);
-    expect(await resume(keyed)).toMatchObject({
-      status: 200,
-      body: { resumed: true },
-    });
-    expect(deps.resumeHandoff).toHaveBeenLastCalledWith(
-      expect.objectContaining({ grantId: GRANT_ID, member }),
-      GRANT_ID,
-    );
   });
 });
 

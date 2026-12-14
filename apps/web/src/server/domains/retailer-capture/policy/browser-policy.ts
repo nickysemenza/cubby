@@ -1,13 +1,9 @@
 import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
-  VENDOR_ACCOUNT_BROWSER_OVERRIDES,
   browserHostMatchesDomain,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
-  originCoversDomain,
   type BrowserCompanionSettings,
-  type BrowserPolicyResolution,
-  type VendorAccountBrowserOverrideField,
 } from "@cubby/schemas/browser-companion";
 import { sha256Hex } from "@cubby/shared/sha256";
 
@@ -60,12 +56,10 @@ export function resolveBrowserSettings(
     quietOrderListBackfill: merged.quietOrderListBackfill,
     checkoutBadgeDetection: merged.checkoutBadgeDetection,
     livePopupMemory: merged.livePopupMemory,
-    downloadPdfPrompt: merged.downloadPdfPrompt,
     aiReceiptAutoSettle: merged.aiReceiptAutoSettle,
     backgroundProductEnrichment: merged.backgroundProductEnrichment,
     backgroundOrderFetch: merged.backgroundOrderFetch,
     backgroundDailyCap: merged.backgroundDailyCap,
-    macSignInNotifications: merged.macSignInNotifications,
     approvedDomains: safeApprovals(
       domainList(merged.approvedDomains),
       deniedDomains,
@@ -120,69 +114,6 @@ export function approveDomain(
     approved: true,
   };
 }
-
-/** One VendorAccount override in FieldResolution shape. */
-function resolveOverride(
-  stored: boolean | null,
-  fallbackValue: boolean,
-): BrowserPolicyResolution {
-  const explicit = stored !== null;
-  return {
-    mode: explicit ? "explicit" : "inherit",
-    storedValue: stored,
-    value: explicit ? stored : fallbackValue,
-    fallbackValue,
-    source: explicit ? "vendorAccount" : "memberBrowserCompanionSettings",
-    matchesFallback: !explicit || stored === fallbackValue,
-    canReset: explicit,
-  };
-}
-
-export type OverrideColumns = Record<
-  VendorAccountBrowserOverrideField,
-  boolean | null
->;
-
-/** Non-denied, PSL-safe domains for a vendor; empty when every domain is unsafe or denied. */
-export function allowedVendorDomains(
-  vendorDomains: readonly string[],
-  settings: BrowserCompanionSettings,
-): string[] {
-  const denied = effectiveDeniedDomains(settings);
-  return vendorDomains.filter(
-    (domain) =>
-      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, denied),
-  );
-}
-
-export function resolveAccountPolicy(
-  columns: OverrideColumns,
-  settings: BrowserCompanionSettings,
-  vendorDomains?: readonly string[],
-) {
-  const allowed = vendorDomains
-    ? allowedVendorDomains(vendorDomains, settings)
-    : null;
-  const allDenied = allowed !== null && allowed.length === 0;
-  const domainApproved =
-    allowed === null ||
-    allowed.some((domain) => isApprovedHost(domain, settings));
-  const resolve = (field: VendorAccountBrowserOverrideField) => {
-    const memberDefault = settings[
-      VENDOR_ACCOUNT_BROWSER_OVERRIDES[field]
-    ] as boolean;
-    if (allDenied) return resolveOverride(null, false);
-    return resolveOverride(columns[field], domainApproved && memberDefault);
-  };
-  return {
-    passiveCapture: resolve("browserPassiveCaptureOverride"),
-    quietBackfill: resolve("browserQuietBackfillOverride"),
-    backgroundFetch: resolve("browserBackgroundFetchOverride"),
-  };
-}
-
-/** Whether a reported Chrome host pattern covers a domain. */
-export { originCoversDomain };
 
 /** Stable weak ETag over a JSON-serializable config body. */
 export async function configEtag(body: unknown): Promise<string> {

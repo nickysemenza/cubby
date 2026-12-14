@@ -303,7 +303,6 @@ package final class AppModel {
             Diagnostics.setBaseURL(baseURL)
             rebindClients()
             ImageCaches.reset()
-            BrowserCompanionNotificationCoordinator.shared.stop()
             Task {
                 await PhotoImportNotificationCoordinator.shared.stop(client: previousClient)
                 await spotlight.wipe()
@@ -558,7 +557,6 @@ package final class AppModel {
         await AppHooks.stopHealth()
         dismissLastError()
         await PhotoImportNotificationCoordinator.shared.stop(client: client)
-        BrowserCompanionNotificationCoordinator.shared.stop()
         for flow in photoImportFlows { flow.interrupt() }
         photoImportFlows.removeAll()
         nativeWorkspaces.reset()

@@ -1,4 +1,5 @@
 import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
+import { originCoversDomain } from "@cubby/shared/browser-domains";
 import { describe, expect, it } from "vite-plus/test";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
@@ -13,13 +14,7 @@ import {
   tenderClean,
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
-import {
-  approveDomain,
-  etagMatches,
-  isApprovedHost,
-  originCoversDomain,
-  resolveAccountPolicy,
-} from "./browser-policy";
+import { approveDomain, etagMatches, isApprovedHost } from "./browser-policy";
 import {
   approvalScope,
   bestVendorMatch,
@@ -31,86 +26,6 @@ import {
 } from "./domain-scope";
 
 const settings = DEFAULT_BROWSER_COMPANION_SETTINGS;
-
-describe("VendorAccount browser overrides", () => {
-  it("inherits the member default until an account overrides it, then resets", () => {
-    const inherited = resolveAccountPolicy(
-      {
-        browserPassiveCaptureOverride: null,
-        browserQuietBackfillOverride: null,
-        browserBackgroundFetchOverride: null,
-      },
-      settings,
-    );
-    expect(inherited.passiveCapture).toEqual({
-      mode: "inherit",
-      storedValue: null,
-      value: settings.passiveOrderCapture,
-      fallbackValue: settings.passiveOrderCapture,
-      source: "memberBrowserCompanionSettings",
-      matchesFallback: true,
-      canReset: false,
-    });
-    const overridden = resolveAccountPolicy(
-      {
-        browserPassiveCaptureOverride: false,
-        browserQuietBackfillOverride: settings.quietOrderListBackfill,
-        browserBackgroundFetchOverride: null,
-      },
-      { ...settings, backgroundOrderFetch: false },
-    );
-    expect(overridden.passiveCapture).toMatchObject({
-      mode: "explicit",
-      value: false,
-      fallbackValue: true,
-      matchesFallback: false,
-      canReset: true,
-    });
-    // An explicit value equal to the default is still an override to reset.
-    expect(overridden.quietBackfill).toMatchObject({
-      mode: "explicit",
-      matchesFallback: true,
-      canReset: true,
-    });
-    expect(overridden.backgroundFetch).toMatchObject({
-      mode: "inherit",
-      value: false,
-    });
-  });
-
-  it("gates inherited capture on approved domains and blocks denied domains", () => {
-    const empty = {
-      browserPassiveCaptureOverride: null,
-      browserQuietBackfillOverride: null,
-      browserBackgroundFetchOverride: null,
-    };
-    const approved = {
-      ...settings,
-      approvedDomains: ["example-retailer.test"],
-    };
-    expect(
-      resolveAccountPolicy(empty, approved, ["example-retailer.test"])
-        .passiveCapture,
-    ).toMatchObject({ mode: "inherit", value: true, fallbackValue: true });
-    expect(
-      resolveAccountPolicy(empty, settings, ["shop.example"]).passiveCapture,
-    ).toMatchObject({ mode: "inherit", value: false, fallbackValue: false });
-    expect(
-      resolveAccountPolicy(
-        { ...empty, browserPassiveCaptureOverride: true },
-        settings,
-        ["shop.example"],
-      ).passiveCapture,
-    ).toMatchObject({ mode: "explicit", value: true, fallbackValue: false });
-    expect(
-      resolveAccountPolicy(
-        { ...empty, browserPassiveCaptureOverride: true },
-        { ...settings, deniedDomains: ["blocked.example.test"] },
-        ["blocked.example.test"],
-      ).passiveCapture,
-    ).toMatchObject({ mode: "inherit", value: false, fallbackValue: false });
-  });
-});
 
 describe("domains", () => {
   it("starts new members with no approved stores", () => {

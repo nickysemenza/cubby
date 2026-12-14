@@ -31,12 +31,6 @@ export type WorkerRequest =
       targets?: ClipTargets;
     }
   | { type: "detect"; tabId: number }
-  | { type: "cover-candidates"; tabId: number }
-  | { type: "pick-cover"; tabId: number; srcUrl: string }
-  | { type: "commit-cover"; targetProductId: string }
-  | { type: "discard-cover" }
-  | { type: "send-download"; targets?: ClipTargets }
-  | { type: "dismiss-download" }
   | { type: "missing-orders"; tabId: number }
   /**
    * `sync` saves the list's missing orders and itemizes its unitemized ones;
@@ -49,7 +43,6 @@ export type WorkerRequest =
       mode: "sync" | "enrich";
       orderIds: string[];
     }
-  | { type: "resume-handoff"; id: string }
   | { type: "sync-config" };
 
 export function sendToWorker<T>(request: WorkerRequest): Promise<T> {

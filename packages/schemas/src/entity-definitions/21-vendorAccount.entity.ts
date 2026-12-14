@@ -205,9 +205,6 @@ const { definition, readSchemas } = defineEntityModel({
             "standingMailPurchaser",
           ],
         },
-        // Overrides layered over the member's Browser Companion defaults,
-        // with capture health; the fields alone can't show what they inherit.
-        { kind: "slot", id: "browser-capture", title: "Browser capture" },
         {
           kind: "fields",
           id: "coverage",

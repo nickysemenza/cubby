@@ -2,55 +2,32 @@
  * The service worker: wires Chrome events to the companion's features.
  *
  * - Tab loads and in-page (SPA) route changes: passive order capture on an
- *   approved store whose effective `passiveCapture` is on, quiet order-list
- *   backfill when Cubby enables it there, the local-only checkout badge
- *   elsewhere, and a nudge for the background runner.
+ *   approved store when `passiveOrderCapture` is on, quiet order-list
+ *   backfill when `quietOrderListBackfill` is on, the local-only checkout
+ *   badge elsewhere, and a nudge for the background runner.
  * - Alarms: config sync with heartbeat, and the background runner.
- * - Context menus: "Set as Cubby Product cover photo" and "Send to Cubby".
- * - Downloads: a finished PDF lights the toolbar badge for a 1-click send.
  * - Messages from the popup (extension pages only).
  *
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
-import type { CaptureConfig, Handoff } from "./api.ts";
-import {
-  bareUrl,
-  cubby,
-  isHttpsUrl,
-  pdfTitle,
-  type ResumeHandoffResponse,
-} from "./api.ts";
+import { isHttpsUrl } from "./api.ts";
 import {
   findMissingOrders,
   nudgeRunner,
-  openTab,
   quietBackfill,
   recoverInterruptedWork,
   runBackgroundTasks,
   startOrderSync,
 } from "./background-tasks.ts";
-import {
-  clipBundle,
-  clipTab,
-  commitCover,
-  pickCover,
-  readBundle,
-  sendDownload,
-  usableConnection,
-} from "./clip.ts";
-import {
-  coverCandidates,
-  looksLikeCheckout,
-  waitForStableDom,
-} from "./compact-bundle.ts";
+import { clipBundle, clipTab, readBundle, usableConnection } from "./clip.ts";
+import { looksLikeCheckout, waitForStableDom } from "./compact-bundle.ts";
 import {
   domainApproved,
   hasBroadAccess,
   hasHostPermission,
   isDenied,
   sendHeartbeat,
-  storePolicy,
   syncConfig,
 } from "./config-sync.ts";
 import { hostOf } from "./deny-list.ts";
@@ -64,14 +41,11 @@ import {
   type CachedConfig,
   type Connection,
   type ExtensionState,
-  setPendingDownload,
   writeSession,
 } from "./state.ts";
 
 const CONFIG_ALARM = "cubby-config";
 const TASKS_ALARM = "cubby-tasks";
-const COVER_MENU = "cubby-cover";
-const SEND_MENU = "cubby-send";
 /** How long a page or an in-page route change settles before it is read. */
 const SETTLE_MS = 600;
 /** Bounded MutationObserver settle window for slow-hydrating SPAs. */
@@ -97,25 +71,7 @@ async function refreshConfig() {
   if (sync.status === "ok") await sendHeartbeat(connection);
 }
 
-function createMenus() {
-  void chrome.contextMenus.removeAll().then(() => {
-    chrome.contextMenus.create({
-      id: COVER_MENU,
-      title: "Set as Cubby Product cover photo",
-      contexts: ["image"],
-      documentUrlPatterns: ["https://*/*"],
-    });
-    chrome.contextMenus.create({
-      id: SEND_MENU,
-      title: "Send to Cubby",
-      contexts: ["page", "link"],
-      documentUrlPatterns: ["https://*/*"],
-    });
-  });
-}
-
 chrome.runtime.onInstalled.addListener(() => {
-  createMenus();
   void startup().catch(() => {});
 });
 chrome.runtime.onStartup.addListener(() => {
@@ -227,7 +183,10 @@ function passivePolicy(state: ExtensionState, url: string) {
     !domainApproved(config, url)
   )
     return null;
-  return storePolicy(config, url);
+  return {
+    passiveCapture: config.settings.passiveOrderCapture,
+    quietBackfill: config.settings.quietOrderListBackfill,
+  };
 }
 
 /**
@@ -463,10 +422,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     return JSON.stringify([
       config.settings.passiveOrderCapture,
       config.approvedDomains,
-      config.vendorAccounts.map((account) => [
-        account.vendorAccountId,
-        account.passiveCapture?.value,
-      ]),
     ]);
   };
   const policyChanged =
@@ -483,65 +438,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     .catch(() => {});
 });
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (!tab?.id) return;
-  if (info.menuItemId === COVER_MENU && info.srcUrl)
-    void pickCover(tab, info.srcUrl)
-      .then(async (picked) => {
-        await chrome.action
-          .setBadgeText({ tabId: tab.id, text: picked.ok ? "1" : "!" })
-          .catch(() => {});
-        if (picked.ok) await chrome.action.openPopup?.().catch(() => {});
-      })
-      .catch(() => {});
-  if (info.menuItemId === SEND_MENU)
-    void (async () => {
-      const result = await clipTab({ tabId: tab.id!, destination: "auto" });
-      await chrome.action
-        .setBadgeText({ tabId: tab.id, text: result.ok ? "✓" : "!" })
-        .catch(() => {});
-    })().catch(() => {});
-});
-
-chrome.downloads.onChanged.addListener((delta) => {
-  if (delta.state?.current !== "complete") return;
-  void (async () => {
-    const [item] = await chrome.downloads.search({ id: delta.id });
-    if (!item) return;
-    const url = item.finalUrl || item.url;
-    const isPdf =
-      item.mime === "application/pdf" || /\.pdf$/iu.test(item.filename);
-    const state = await readState();
-    const config = state.config?.config;
-    if (
-      !isPdf ||
-      !config?.settings.downloadPdfPrompt ||
-      state.paused ||
-      !state.connection ||
-      state.connection.refusedAt ||
-      isDenied(url, state) ||
-      (item.referrer && isDenied(item.referrer, state))
-    )
-      return;
-    // Only the download's id, file name and origin are kept: its URL may be
-    // signed, and sending looks it up from Chrome's download history.
-    const filename = (item.filename.split(/[\\/]/u).pop() ?? "")
-      .replace(/\p{Cc}/gu, "")
-      .trim()
-      .slice(0, 200);
-    await setPendingDownload({
-      id: item.id,
-      filename: filename || "document.pdf",
-      origin: isHttpsUrl(url) ? new URL(url).origin : null,
-      at: new Date().toISOString(),
-    });
-    await chrome.action.setBadgeText({ text: "PDF" }).catch(() => {});
-    await chrome.action
-      .setBadgeBackgroundColor({ color: "#2563eb" })
-      .catch(() => {});
-  })().catch(() => {});
-});
-
 chrome.permissions.onAdded.addListener(() => {
   void refreshConfig().catch(() => {});
 });
@@ -553,24 +449,7 @@ async function detect(tabId: number): Promise<Detected | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || isDenied(tab.url, state)) return null;
-  const empty = {
-    canonicalUrl: null,
-    identifiers: [],
-    image: null,
-    orderId: null,
-    candidateOrderIds: [],
-    orderLocatorUrl: null,
-    visibleOrderCount: 0,
-  };
-  if (/\.pdf$/iu.test(new URL(tab.url).pathname))
-    return {
-      ...empty,
-      kind: "pdf",
-      title: pdfTitle(tab.title, tab.url),
-      // A signed PDF link keeps its token in the query; Cubby's context
-      // lookup gets the origin and path alone.
-      pageUrl: bareUrl(tab.url) ?? new URL(tab.url).origin,
-    };
+  if (/\.pdf$/iu.test(new URL(tab.url).pathname)) return null;
   const bundle = await readBundle(tabId, true).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
@@ -589,20 +468,6 @@ async function detect(tabId: number): Promise<Detected | null> {
   };
 }
 
-/**
- * Where a sign-in handoff opens: Cubby's `resumeUrl` when it is an https
- * URL, otherwise the home page of the VendorAccount's own domain.
- */
-function handoffUrl(config: CaptureConfig, handoff: Handoff): string | null {
-  if (isHttpsUrl(handoff.resumeUrl) && hostOf(handoff.resumeUrl))
-    return handoff.resumeUrl;
-  const account = config.vendorAccounts.find(
-    (candidate) => candidate.vendorAccountId === handoff.vendorAccountId,
-  );
-  const domain = account?.vendorDomains[0];
-  return domain ? `https://${domain}/` : null;
-}
-
 async function handle(request: WorkerRequest): Promise<unknown> {
   switch (request.type) {
     case "clip":
@@ -615,57 +480,12 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       });
     case "detect":
       return detect(request.tabId);
-    case "cover-candidates": {
-      const tab = await chrome.tabs.get(request.tabId).catch(() => null);
-      if (!tab?.url || isDenied(tab.url, await readState())) return [];
-      const [injected] = await chrome.scripting
-        .executeScript({
-          target: { tabId: request.tabId },
-          func: coverCandidates,
-        })
-        .catch(() => []);
-      return injected?.result ?? [];
-    }
-    case "pick-cover": {
-      const tab = await chrome.tabs.get(request.tabId).catch(() => null);
-      return tab ? pickCover(tab, request.srcUrl) : null;
-    }
-    case "commit-cover":
-      return commitCover(request.targetProductId);
-    case "discard-cover":
-      await writeSession("pendingCover", null);
-      return true;
-    case "send-download":
-      return sendDownload(request.targets ?? {});
-    case "dismiss-download":
-      await setPendingDownload(null);
-      await chrome.action.setBadgeText({ text: "" }).catch(() => {});
-      return true;
     case "missing-orders":
       return findMissingOrders(request.tabId);
     case "sync-orders":
       // Only orders Cubby reports again for this very page, through the
       // links the page itself carries.
       return startOrderSync(request.tabId, request.mode, request.orderIds);
-    case "resume-handoff": {
-      const { connection, config } = await readState();
-      const handoff = config?.config.activeHandoffs.find(
-        (candidate) => candidate.id === request.id,
-      );
-      if (!connection || !handoff) return false;
-      // Opening the page reads nothing; the member signs in themselves. Only
-      // Cubby's verified https URL, or the account's own site, ever opens.
-      const target = handoffUrl(config!.config, handoff);
-      if (target) await openTab(target, true);
-      const result = await cubby<ResumeHandoffResponse>(
-        connection,
-        `handoffs/${encodeURIComponent(handoff.id)}/resume`,
-        { method: "POST" },
-      ).catch(() => null);
-      const resumed = Boolean(result?.ok && result.body.resumed);
-      if (resumed) await syncConfig(connection, { force: true });
-      return resumed;
-    }
     case "sync-config":
       await refreshConfig();
       return true;

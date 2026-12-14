@@ -27,9 +27,6 @@ import Foundation
 ///   confirms with the user before sending anything.
 /// - `cubby://settings/browser` opens Browser Companion settings (a Settings pane on Mac, a
 ///   sheet on iPhone and iPad).
-/// - `cubby://browser-handoff?id=<id>` opens Browser Companion settings on one paused sign-in
-///   handoff. The id is a server token (`coordinationId=` is accepted as a synonym); a missing,
-///   repeated or malformed id rejects the link.
 ///
 /// A Universal Link also resolves: `https://<any host>/<SHORTCODE>` or
 /// `https://<any host>/<anything>/<SHORTCODE>` (only the last path component is inspected) opens
@@ -52,7 +49,6 @@ public enum CubbyLink: Sendable, Hashable {
     case localActivity(String)
     case cliAuth(port: UInt16, nonce: String)
     case browserSettings
-    case browserHandoff(coordinationId: String)
 
     public static let scheme = AppleAppIdentity.current.callbackScheme
 
@@ -119,9 +115,6 @@ public enum CubbyLink: Sendable, Hashable {
         case ("settings", 1):
             guard segments[0].lowercased() == "browser", components.queryItems == nil else { return nil }
             self = .browserSettings
-        case ("browser-handoff", 0):
-            guard let id = Self.browserHandoffID(components.queryItems) else { return nil }
-            self = .browserHandoff(coordinationId: id)
         default:
             return nil
         }
@@ -162,17 +155,6 @@ public enum CubbyLink: Sendable, Hashable {
             return value
         }
         return nil
-    }
-
-    /// Exactly one `id` (or `coordinationId`) carrying a bounded ASCII token such as a UUID, and
-    /// no other query item.
-    static func browserHandoffID(_ queryItems: [URLQueryItem]?) -> String? {
-        let items = queryItems ?? []
-        guard items.count == 1, items[0].name == "id" || items[0].name == "coordinationId",
-            let raw = items[0].value, !raw.isEmpty, raw.count <= 64,
-            raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
-        else { return nil }
-        return raw
     }
 
     private static func localActivityID(_ raw: String) -> String? {
@@ -261,9 +243,6 @@ public enum CubbyLink: Sendable, Hashable {
         case .browserSettings:
             components.host = "settings"
             components.path = "/browser"
-        case .browserHandoff(let id):
-            components.host = "browser-handoff"
-            components.queryItems = [URLQueryItem(name: "id", value: id)]
         }
         // Every component above is scheme-safe ASCII, so this cannot fail.
         return components.url!

@@ -1,5 +1,5 @@
 /**
- * Stages images and PDFs in Cubby's media store from the worker.
+ * Stages images in Cubby's media store from the worker.
  *
  * `POST /api/capture/media-upload` returns one presigned `uploadUrl` per file;
  * the bytes go there with a plain `PUT`, never through Cubby's API. Images are
@@ -25,48 +25,28 @@ import { readState, type Connection, type ExtensionState } from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
 const MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_PDF_BYTES = 25 * 1024 * 1024;
 /** `browserMediaUploadInput`: at most 10 files of at most 25 MiB each. */
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const FETCH_TIMEOUT = 12_000;
 
-export type StagedFile = { blob: Blob; contentType: string; filename?: string };
+type StagedFile = { blob: Blob; contentType: string; filename?: string };
 
 /** Re-encodes an image blob, scaling it down; null when it cannot decode. */
-async function encodeImage(
-  blob: Blob,
-  crop?: { x: number; y: number; width: number; height: number },
-): Promise<Blob | null> {
+async function encodeImage(blob: Blob): Promise<Blob | null> {
   if (typeof OffscreenCanvas === "undefined") return null;
   try {
     const bitmap = await createImageBitmap(blob);
-    const source = crop ?? {
-      x: 0,
-      y: 0,
-      width: bitmap.width,
-      height: bitmap.height,
-    };
     const scale = Math.min(
       1,
-      MAX_IMAGE_EDGE / Math.max(source.width, source.height),
+      MAX_IMAGE_EDGE / Math.max(bitmap.width, bitmap.height),
     );
-    const width = Math.max(1, Math.round(source.width * scale));
-    const height = Math.max(1, Math.round(source.height * scale));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("2d");
     if (!context) return null;
-    context.drawImage(
-      bitmap,
-      source.x,
-      source.y,
-      source.width,
-      source.height,
-      0,
-      0,
-      width,
-      height,
-    );
+    context.drawImage(bitmap, 0, 0, width, height);
     bitmap.close();
     const webp = await canvas
       .convertToBlob({ type: "image/webp", quality: 0.86 })
@@ -139,7 +119,7 @@ async function readableFetch(
 }
 
 /** Fetches an image from the worker; null on any network or type failure. */
-export async function fetchImage(
+async function fetchImage(
   url: string,
   allowUrl?: (candidate: string, state: ExtensionState) => boolean,
 ): Promise<StagedFile | null> {
@@ -166,37 +146,6 @@ export async function fetchImage(
   }
 }
 
-/** Fetches a PDF the member chose to send; null when it is not a PDF. */
-export async function fetchPdf(
-  url: string,
-  filename: string,
-): Promise<StagedFile | null> {
-  try {
-    const response = await readableFetch(url, {
-      // The member's own download: the site's cookies may be needed.
-      credentials: "include",
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response) return null;
-    const declared = Number(response.headers.get("content-length"));
-    if (declared > MAX_PDF_BYTES) {
-      await response.body?.cancel().catch(() => {});
-      return null;
-    }
-    const blob = await response.blob();
-    const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
-    const isPdf = String.fromCharCode(...head) === "%PDF-";
-    if (!isPdf || blob.size > MAX_PDF_BYTES) return null;
-    return {
-      blob: new Blob([blob], { type: "application/pdf" }),
-      contentType: "application/pdf",
-      filename,
-    };
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Uploads `files` through presigned URLs, keeping each file's place: the
  * answer at an index is that file's staged key, or null when it was refused,
@@ -206,7 +155,7 @@ async function stageEach(
   connection: Connection,
   files: readonly (StagedFile | null)[],
 ): Promise<(string | null)[]> {
-  // Cubby stages only JPEG, PNG, WebP and PDF; anything else stays a URL.
+  // Cubby stages only JPEG, PNG and WebP images; anything else stays a URL.
   const accepted = files
     .map((file, index) => ({ file, index }))
     .filter(
@@ -265,7 +214,7 @@ async function stageEach(
 }
 
 /** Uploads `files`; returns the keys that uploaded, in order. */
-export async function stageFiles(
+async function stageFiles(
   connection: Connection,
   files: StagedFile[],
 ): Promise<string[]> {
@@ -363,60 +312,4 @@ export async function stageEachImage(
     staged[index] = keys[position] ?? null;
   });
   return staged;
-}
-
-/**
- * Crops `rect` (CSS pixels at `scale`) out of a screenshot of the visible tab.
- * Used for an explicit cover pick when the image itself cannot be fetched.
- * `stillShowing` runs right before and right after the screenshot; when either
- * says the member's page is no longer the one in front, nothing is kept.
- */
-export async function cropVisibleTab(
-  windowId: number | undefined,
-  rect: { x: number; y: number; width: number; height: number; scale: number },
-  stillShowing: () => Promise<boolean>,
-): Promise<Blob | null> {
-  try {
-    if (!(await stillShowing())) return null;
-    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, {
-      format: "png",
-    });
-    if (!(await stillShowing())) return null;
-    const screenshot = await (await fetch(dataUrl)).blob();
-    return await encodeImage(screenshot, {
-      x: Math.round(rect.x * rect.scale),
-      y: Math.round(rect.y * rect.scale),
-      width: Math.round(rect.width * rect.scale),
-      height: Math.round(rect.height * rect.scale),
-    });
-  } catch {
-    return null;
-  }
-}
-
-/** A small data URL of `blob` for the popup's preview. */
-export async function previewDataUrl(blob: Blob): Promise<string | null> {
-  try {
-    if (typeof OffscreenCanvas === "undefined") return null;
-    const bitmap = await createImageBitmap(blob);
-    const scale = Math.min(1, 160 / Math.max(bitmap.width, bitmap.height));
-    const canvas = new OffscreenCanvas(
-      Math.max(1, Math.round(bitmap.width * scale)),
-      Math.max(1, Math.round(bitmap.height * scale)),
-    );
-    canvas
-      .getContext("2d")
-      ?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const small = await canvas.convertToBlob({
-      type: "image/jpeg",
-      quality: 0.8,
-    });
-    const bytes = new Uint8Array(await small.arrayBuffer());
-    let binary = "";
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return "data:image/jpeg;base64," + btoa(binary);
-  } catch {
-    return null;
-  }
 }

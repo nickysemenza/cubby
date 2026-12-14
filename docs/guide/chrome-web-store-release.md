@@ -81,18 +81,16 @@ Use this copy for the **Privacy** tab and adjust it if the manifest changes.
 Every permission in `apps/chrome/manifest.json` needs a justification, so
 remove a permission before submitting if nothing uses it.
 
-**Single purpose.** Saves orders, products, recipes and PDFs the user
-chooses to their own Cubby household app, and keeps orders from stores the
-user has approved in sync.
+**Single purpose.** Saves orders, products and recipes the user chooses to
+their own Cubby household app, and keeps orders from stores the user has
+approved in sync.
 
 | Permission           | Justification                                                                                                                                                        |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `storage`            | Stores the connection key, cached household policy, the user's approved stores and recent activity locally.                                                          |
-| `scripting`          | Reads a compact, redacted summary of the current page (order, product or recipe details) when the user clips it, or on stores the user approved for order capture.   |
-| `activeTab`          | Reads the page the user is on when they open the popup or use the context menu, without asking for broader access.                                                   |
-| `contextMenus`       | Adds "Send to Cubby" (pages and links) and "Set as Cubby Product cover photo" (images) to the right-click menu.                                                      |
+| `scripting`          | Reads a compact summary of the current page (order, product or recipe details) when the user clips it, or on stores the user approved for order capture.             |
+| `activeTab`          | Reads the page the user is on when they open the popup, without asking for broader access.                                                                           |
 | `alarms`             | Refreshes household policy every 15 minutes and claims queued background order tasks once a minute, so the service worker never has to stay alive.                   |
-| `downloads`          | Notices a finished PDF download so the user can send that receipt or manual to Cubby. Only the download id, file name and site origin are stored.                    |
 | `https://*/*` (host) | Orders come from any store the household approves. The extension checks a deny list (banks, mail, sign-in, health and work sites) before it reads or sends anything. |
 
 **Remote code.** Choose "No, I am not using remote code". Every script ships
