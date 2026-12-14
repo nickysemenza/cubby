@@ -202,18 +202,15 @@ const fetchableUrls = (urls: readonly string[]) =>
 
 /**
  * The image URLs Cubby is told about: no query string or fragment, so a
- * CDN's signed token never leaves the browser. The worker fetches with the
- * full URL; Cubby only learns where the picture lives.
+ * CDN's signed token never leaves the browser, and malformed or email-bearing
+ * paths are dropped via `bareUrl`.
  */
 const candidateUrls = (urls: readonly string[]) =>
   [
     ...new Set(
-      fetchableUrls(urls).map((raw) => {
-        const url = new URL(raw);
-        url.search = "";
-        url.hash = "";
-        return url.href;
-      }),
+      fetchableUrls(urls)
+        .map((raw) => bareUrl(raw))
+        .filter((url): url is string => url !== null),
     ),
   ].slice(0, 10);
 
@@ -351,6 +348,9 @@ async function clipPayload(
     bundle.pageUrl,
   ) as NonNullable<ClipPayload["jsonLd"]>;
   const openGraph = wasm.scrub_open_graph(bundle.openGraph, bundle.pageUrl);
+  const recipeHtml = bundle.recipeHtml
+    ? rebuildRecipeHtmlWithScrubbedLd(bundle.recipeHtml, jsonLd)
+    : undefined;
   // A PDF link is often signed in its query: Cubby gets only where it lives.
   const pdf = isPdfBundle(bundle);
   const pageUrl = pdf
@@ -379,7 +379,7 @@ async function clipPayload(
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
     ...(jsonLd.length ? { jsonLd } : {}),
     ...(Object.keys(openGraph).length ? { openGraph } : {}),
-    ...(bundle.recipeHtml ? { recipeHtml: bundle.recipeHtml } : {}),
+    ...(recipeHtml ? { recipeHtml } : {}),
     ...(bundle.links.length
       ? {
           links: bundle.links
@@ -401,6 +401,55 @@ const ORDER_STAGES = new Set([
   "settled",
   "needs_review",
 ]);
+
+/** Find the first scrubbed Recipe object in WASM-scrubbed JSON-LD. */
+function findScrubbedRecipe(
+  node: unknown,
+  depth = 0,
+): Record<string, unknown> | null {
+  if (depth > 6 || !node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findScrubbedRecipe(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  const record = node as Record<string, unknown>;
+  const rawType = record["@type"];
+  const types = (Array.isArray(rawType) ? rawType : [rawType])
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.replace(/^.*[/:#]/u, "").toLowerCase());
+  if (types.includes("recipe")) return record;
+  return findScrubbedRecipe(record["@graph"], depth + 1);
+}
+
+/**
+ * Replace any pre-WASM JSON-LD script block inside `recipeHtml` with a script
+ * serialized from the WASM-scrubbed `jsonLd`, so no un-scrubbed `@type` IRI or
+ * encoded email can survive inside `recipeHtml`.
+ */
+function rebuildRecipeHtmlWithScrubbedLd(
+  rawHtml: string,
+  scrubbedJsonLd: readonly unknown[],
+): string {
+  const stripped = rawHtml.replace(
+    /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/giu,
+    "",
+  );
+  const recipe = findScrubbedRecipe(scrubbedJsonLd);
+  if (!recipe) return stripped.slice(0, BUNDLE_LIMITS.recipeHtml);
+  const script = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org",
+    ...recipe,
+  }).replaceAll("<", "\\u003c")}</script>`;
+  const injected = /^<(?:div|article)>/iu.test(stripped)
+    ? stripped.replace(/^(<(?:div|article)>)/iu, `$1${script}`)
+    : `<div>${script}${stripped}</div>`;
+  return injected.length <= BUNDLE_LIMITS.recipeHtml
+    ? injected
+    : stripped.slice(0, BUNDLE_LIMITS.recipeHtml);
+}
 
 /** The activity record a sent clip leaves for the popup. */
 function activityFor(

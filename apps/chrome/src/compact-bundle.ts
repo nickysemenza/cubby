@@ -1252,7 +1252,7 @@ export function compactPageBundle(limits: {
   const BASE_LINE_SELECTOR =
     "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']";
   const SUMMARY_CUE =
-    /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*\([^)]{1,40}\))?(?:\s*:|\s*(?:[$€£¥]|US\$|CA\$|AU\$)\s*-?\d|\s+-?\d[\d,]*\.\d{2}))/iu;
+    /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*\(\s*\d+\s+(?:items?|products?|units?)\s*\))?(?:\s*:|\s*(?:-\s*)?(?:[$€£¥]|US\$|CA\$|AU\$)\s*-?\d|\s+-?\d[\d,]*\.\d{2}))/iu;
   const RECOMMENDATION_HEADING =
     /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
 
@@ -1265,37 +1265,66 @@ export function compactPageBundle(limits: {
     return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
   };
 
+  const isProductHeading = (heading: Element) =>
+    [...heading.querySelectorAll<HTMLAnchorElement>("a[href]")].some(
+      (anchor) => productLinkKey(anchor) !== null,
+    );
+
+  /**
+   * Whether `element` sits under a recommendation heading in its own section.
+   * Walks up through `document.body`, scanning preceding siblings at each
+   * level so `<body>`-level headings are seen while headings sealed inside an
+   * earlier sibling `<section>`/`<article>`/`<aside>`/`<nav>` never bleed into
+   * the next section.
+   */
   const insideRecommendationSection = (element: Element): boolean => {
-    let current: Element | null = element.parentElement;
+    let child: Element | null = element;
     for (
       let depth = 0;
-      current && depth < 8 && current !== document.body;
-      depth++, current = current.parentElement
+      child && child.parentElement && depth < 10;
+      depth++, child = child.parentElement
     ) {
-      let precedingHeading: Element | null = null;
-      for (const heading of current.querySelectorAll("h1, h2, h3, h4")) {
-        // Ignore a heading that wraps `element` itself or a product-item link
-        // (e.g. `<h3><a href="/dp/...">Item</a></h3>`) so product titles never
-        // mask a section's preceding `<h2>` recommendation heading, while
-        // keeping section headers like `<h2>Customers also bought <a>See all</a></h2>`.
-        const isProductHeading = [
-          ...heading.querySelectorAll<HTMLAnchorElement>("a[href]"),
-        ].some((anchor) => productLinkKey(anchor) !== null);
-        if (!visible(heading) || heading.contains(element) || isProductHeading)
-          continue;
-        if (
-          (heading.compareDocumentPosition(element) &
-            Node.DOCUMENT_POSITION_FOLLOWING) !==
-          0
-        )
-          precedingHeading = heading;
+      let sibling = child.previousElementSibling;
+      while (sibling) {
+        if (visible(sibling)) {
+          if (sibling.matches("h1, h2, h3, h4")) {
+            if (!isProductHeading(sibling)) {
+              const title = clean(visibleText(sibling));
+              if (RECOMMENDATION_HEADING.test(title)) return true;
+              if (
+                /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
+                  title,
+                )
+              )
+                return false;
+            }
+          } else if (
+            !sibling.matches("section, article, aside, nav") &&
+            ![...sibling.querySelectorAll<HTMLAnchorElement>("a[href]")].some(
+              (anchor) => productLinkKey(anchor) !== null,
+            )
+          ) {
+            const headings = [
+              ...sibling.querySelectorAll("h1, h2, h3, h4"),
+            ].filter(
+              (heading) => visible(heading) && !isProductHeading(heading),
+            );
+            const lastHeading = headings.at(-1);
+            if (lastHeading) {
+              const title = clean(visibleText(lastHeading));
+              if (RECOMMENDATION_HEADING.test(title)) return true;
+              if (
+                /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
+                  title,
+                )
+              )
+                return false;
+            }
+          }
+        }
+        sibling = sibling.previousElementSibling;
       }
-      if (precedingHeading) {
-        const title = clean(visibleText(precedingHeading));
-        if (RECOMMENDATION_HEADING.test(title)) return true;
-        if (/\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(title))
-          return false;
-      }
+      if (child.parentElement === document.body) break;
     }
     return false;
   };

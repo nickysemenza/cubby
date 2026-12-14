@@ -683,7 +683,7 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
           </div>
           <div class="orphan-wrapper">
             <div class="unpriced-link"><a href="/dp/SYN0000099">Synthetic Unpriced Note</a></div>
-            <div class="summary-block">Subtotal (1 item) $ 109.00</div>
+            <div class="summary-block">Subtotal -$109.00</div>
           </div>
           <div class="orphan-section-wrapper">
             <div class="unpriced-link"><a href="/dp/SYN0000098">Synthetic Second Unpriced</a></div>
@@ -691,7 +691,7 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
           </div>
           <a href="/products/alice%40example.com">Synthetic Bad Link</a>
           <img src="https://cdn.shop.example/u/alice%2540example.com.png" width="80" height="80" alt="Bad Image" />
-          <div class="recs-block">
+          <section class="recs-block">
             <h2>Customers also bought <a href="/recommendations">See all</a></h2>
             <div class="rec-card">
               <h3><a href="/dp/REC0000088">Synthetic Suggested Grinder</a></h3>
@@ -707,7 +707,13 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
                 <span>$24.00</span>
               </li>
             </ul>
-          </div>
+          </section>
+          <section class="purchased-after-recs">
+            <div class="grid-item-row">
+              <a href="/dp/SYN0000055">Special Delivery (Paperback)</a>
+              <span>$19.00</span>
+            </div>
+          </section>
         </main>
       </body></html>`,
     );
@@ -746,8 +752,16 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
         productUrl:
           "https://account.shop.example/products/synthetic-shirt?variant=medium",
       }),
+      expect.objectContaining({
+        title: "Special Delivery (Paperback)",
+        amount: 19,
+        productUrl: "https://account.shop.example/dp/SYN0000055",
+      }),
     ]);
     expect(JSON.stringify(clipBody(harness))).not.toContain("alice%40example");
+    expect(JSON.stringify(clipBody(harness))).not.toContain(
+      "alice%2540example",
+    );
     expect(JSON.stringify(clipBody(harness))).not.toContain(
       "thirdparty-seller.example",
     );
