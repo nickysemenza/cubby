@@ -550,7 +550,7 @@ export function compactPageBundle(limits: {
       document.body ?? document.documentElement,
       NodeFilter.SHOW_TEXT,
     );
-    let lastParent: Element | null = null;
+    let lastParent: Element | null | undefined = undefined;
     let lastAnchor: Element | null = null;
     let lastSection: Element | null | undefined = undefined;
     let current = "";
@@ -580,11 +580,11 @@ export function compactPageBundle(limits: {
       const chunk = node.textContent ?? "";
       if (!chunk) continue;
       const block = parent.closest(
-        "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th",
+        "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,main,aside",
       );
       const section = parent.closest("main, section, article, aside");
       const anchor = parent.closest("a");
-      if (block !== lastParent) {
+      if (block !== lastParent || section !== lastSection) {
         flush();
         if (
           lastSection !== undefined &&
