@@ -25,8 +25,8 @@ export function PrivacyPage() {
         <strong>Health clients.</strong> A connected client needs your separate
         permission to read your archive for health or fitness purposes. This can
         disclose records to the client and its AI provider. You can revoke
-        access in Nutrition under Health. Revoking access cannot recall copies a
-        client already received.
+        access in Settings under Connected apps. Revoking access cannot recall
+        copies a client already received.
       </p>
       <p>
         <strong>Stopping sync.</strong> Turning off a type in Apple Health stops

@@ -2,7 +2,7 @@
 
 ## Connect and recover
 
-Open Nutrition diary in the iPhone Library, then Health. Check the signed-in member and the phone before selecting types. The phone requests read access only. Explain household visibility before connecting. Each member connects separately. A member can separately authorize an identified agent client and revoke it later. Never include health values, exports or access credentials in tickets or diagnostics.
+Open Nutrition diary in the iPhone Library, then Health. Check the signed-in member and the phone before selecting types. The phone requests read access only. Explain household visibility before connecting. Each member connects separately. When connecting an app for health or fitness, each member can allow it to read their own archive and coaching data. In Settings → Connected apps, select Health for that app to change access. Writing nutrition history requires a separate choice there. Never include health values, exports or access credentials in tickets or diagnostics.
 
 The phone sends recent samples first and drains older pages per type. A checkpoint advances after acknowledgement. The server checks the member, install and consent generation on uploads. Replaying the same sample is safe. An explicit deletion removes the value and leaves a tombstone against stale uploads. Large series use ordered parts in private database tables. Keep the app available during the first backfill. Large histories can take many foreground sessions.
 
