@@ -17,7 +17,7 @@ import { Input } from "~/ui/primitives/input";
 import {
   applyColumnLayout,
   isLockedColumn,
-  isTableLayoutCustomized,
+  isLiveTableLayoutCustomized,
 } from "./column-layout";
 import { ColumnEntityMark } from "./column-presentation";
 import type {
@@ -56,7 +56,7 @@ export function ColumnVisibilityList<TData extends RowData>({
     needle ? columnLabel(column).toLowerCase().includes(needle) : true,
   );
   const defaults = table.options.meta?.defaultLayout;
-  const isCustomized = isTableLayoutCustomized(table.state, defaults);
+  const isCustomized = isLiveTableLayoutCustomized(table);
 
   return (
     <div className="space-y-2 p-1">
@@ -122,10 +122,7 @@ export function ColumnVisibilityList<TData extends RowData>({
 export function DataTableViewOptions<TData extends RowData>({
   table,
 }: DataTableViewOptionsProps<TData>) {
-  const isCustomized = isTableLayoutCustomized(
-    table.state,
-    table.options.meta?.defaultLayout,
-  );
+  const isCustomized = isLiveTableLayoutCustomized(table);
 
   return (
     <DropdownMenu>

@@ -18,7 +18,12 @@ import {
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { installFeatures } from "~/features/registry";
+import { reportAdaptiveLayout } from "~/ui/data-ink/table/adaptive-layout";
 import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
+import {
+  applyColumnLayout,
+  isLiveTableLayoutCustomized,
+} from "~/ui/data-ink/table/column-layout";
 import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
 
 import { useEntityList } from "./use-entity-list";
@@ -69,6 +74,78 @@ afterEach(() => {
 });
 
 describe("useEntityList", () => {
+  it("keeps responsive visibility out of list reads and respects saved and reset layouts", async () => {
+    const adaptiveColumns = { priority: ["name"], forceVisible: [] };
+    const { result } = renderHook(
+      () =>
+        useEntityList<TestRow, Record<string, never>>({
+          entity: "product",
+          queryOptions: listQueryOptions,
+          buildFilters: () => ({}),
+          columns: NO_COLUMNS,
+          adaptiveColumns,
+        }),
+      { wrapper: harness.routerWrapper },
+    );
+    await waitFor(() => expect(result.current.data).toHaveLength(2));
+    const table = () => result.current.workbench.table;
+    const before = JSON.stringify(
+      harness.queryClient
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.queryKey),
+    );
+    const measurement = (width: number) => ({
+      width,
+      columns: [
+        { id: "name", width: 200, required: true },
+        { id: "dataQuality", width: 120, required: false },
+      ],
+    });
+    act(() => reportAdaptiveLayout(table(), measurement(250)));
+    await waitFor(() =>
+      expect(table().state.columnVisibility.dataQuality).toBe(false),
+    );
+    expect(isLiveTableLayoutCustomized(table())).toBe(false);
+    expect(
+      JSON.stringify(
+        harness.queryClient
+          .getQueryCache()
+          .getAll()
+          .map((query) => query.queryKey),
+      ),
+    ).toBe(before);
+    act(() =>
+      table().setColumnVisibility((previous) => ({
+        ...previous,
+        dataQuality: true,
+      })),
+    );
+    await waitFor(() =>
+      expect(table().state.columnVisibility.dataQuality).toBe(true),
+    );
+    expect(isLiveTableLayoutCustomized(table())).toBe(true);
+    act(() => reportAdaptiveLayout(table(), measurement(250)));
+    expect(table().state.columnVisibility.dataQuality).toBe(true);
+    const defaults = table().options.meta!.defaultLayout!;
+    act(() =>
+      applyColumnLayout(table(), {
+        ...defaults,
+        columnVisibility: { ...defaults.columnVisibility, dataQuality: false },
+      }),
+    );
+    await waitFor(() =>
+      expect(table().state.columnVisibility.dataQuality).toBe(false),
+    );
+    expect(isLiveTableLayoutCustomized(table())).toBe(true);
+    act(() => reportAdaptiveLayout(table(), measurement(1000)));
+    expect(table().state.columnVisibility.dataQuality).toBe(false);
+    act(() => applyColumnLayout(table(), defaults));
+    await waitFor(() =>
+      expect(table().state.columnVisibility.dataQuality).toBe(true),
+    );
+    expect(isLiveTableLayoutCustomized(table())).toBe(false);
+  });
   it("accepts typed dialog and pagination search alongside list filters", async () => {
     harness.dispose();
     harness = createBrowserTestHarness({

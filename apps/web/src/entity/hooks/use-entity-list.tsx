@@ -289,6 +289,10 @@ export interface UseEntityListOptions<
     resolve: (row: TData) => EntityActionSubject | null;
   };
   initialColumnVisibility?: Record<string, boolean>;
+  adaptiveColumns?: {
+    priority: readonly string[];
+    forceVisible: readonly string[];
+  };
   nameClassName?: string;
   /** Inline-edit callbacks must be referentially stable. */
   nameEditable?: {
@@ -431,15 +435,17 @@ function GroupMetricValue({
       : null;
   return (
     <span
-      className="inline-flex items-center gap-1"
+      className="inline items-center"
       title={`${metric.label}: ${value.presentCount} of ${value.totalCount} records have a value`}
     >
       {value.sum === null ? <NoneValue /> : amount(value.sum)}
       {average !== null && (
-        <span className="text-muted-foreground">avg {amount(average)}</span>
+        <span data-metric-average="" className="ml-1 text-muted-foreground">
+          avg {amount(average)}
+        </span>
       )}
       {value.coverage !== null && value.coverage < 1 && (
-        <span className="text-muted-foreground">partial</span>
+        <span className="ml-1 text-muted-foreground">partial</span>
       )}
     </span>
   );
@@ -503,6 +509,7 @@ export function useEntityList<
   deletable,
   deleteEmptyLabel,
   initialColumnVisibility,
+  adaptiveColumns,
   nameClassName,
   nameEditable,
   nameSuffix,
@@ -1213,6 +1220,7 @@ export function useEntityList<
     initialColumnVisibility: visibility.initialColumnVisibility,
     columnVisibility: listVisibility,
     onColumnVisibilityChange: setColumnVisibility,
+    adaptiveColumns,
     scrollRestorationId: entity,
     serverTotals,
     filterFields,

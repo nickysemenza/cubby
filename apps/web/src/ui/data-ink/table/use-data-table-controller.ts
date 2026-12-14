@@ -7,7 +7,11 @@ import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-l
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
-import { columnWidthVariables } from "./column-layout";
+import { hasAdaptiveLayout, reportAdaptiveLayout } from "./adaptive-layout";
+import {
+  columnWidthVariables,
+  resolvedTableColumnWidths,
+} from "./column-layout";
 import { buildColumnRenderCache } from "./column-render-cache";
 import { useRowDensity } from "./density";
 import type { CubbyTable as ITable } from "./table-features";
@@ -180,7 +184,17 @@ export function useDataTableController<TItem extends RowData>({
     const measure = () => {
       const top = wrapper.getBoundingClientRect().top + window.scrollY;
       setPaneMaxHeight(Math.max(320, Math.round(window.innerHeight - top - 8)));
-      setTableContainerWidth(Math.round(pane.clientWidth));
+      const style = getComputedStyle(pane);
+      setTableContainerWidth(
+        Math.max(
+          0,
+          Math.round(
+            pane.clientWidth -
+              (parseFloat(style.paddingLeft) || 0) -
+              (parseFloat(style.paddingRight) || 0),
+          ),
+        ),
+      );
     };
     measure();
     window.addEventListener("resize", measure);
@@ -202,6 +216,65 @@ export function useDataTableController<TItem extends RowData>({
     fitScope,
     hydrated,
   );
+  // Automatic omissions are presentation only: do not feed them to the list
+  // query. Include hidden columns here so they can return as the pane widens.
+  const adaptiveColumns = table
+    .getAllLeafColumns()
+    .filter((column) => !unpaintedColumns.has(column.id));
+  const adaptiveWidths = resolvedTableColumnWidths(
+    adaptiveColumns,
+    tableContainerWidth,
+    new Set(userSizedKey ? userSizedKey.split(",") : []),
+    renderedWidths,
+  ).widths;
+  const adaptiveMeasurement = {
+    width: tableContainerWidth,
+    columns: adaptiveColumns.map((column) => ({
+      id: column.id,
+      width: adaptiveWidths[column.id] ?? column.getSize(),
+      required:
+        Boolean(column.getIsPinned()) ||
+        column.columnDef.meta?.entityColumnRole === "identity" ||
+        Boolean(table.state.columnSizing?.[column.id]),
+    })),
+  };
+  const adaptiveKey = JSON.stringify(adaptiveMeasurement);
+  const lastAdaptiveWidth = useRef(0);
+  const restoreHorizontal = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const pane = tableContainerRef.current;
+    const report = () => {
+      if (!hasAdaptiveLayout(table)) return;
+      // Never remove a focused cell or editor during a resize or fit update.
+      if (pane?.contains(document.activeElement)) return;
+      const previousWidth = lastAdaptiveWidth.current;
+      if (
+        pane &&
+        previousWidth > 0 &&
+        tableContainerWidth < previousWidth &&
+        restoreHorizontal.current === null
+      )
+        restoreHorizontal.current = pane.scrollLeft;
+      if (
+        pane &&
+        tableContainerWidth > previousWidth &&
+        restoreHorizontal.current !== null
+      ) {
+        const left = restoreHorizontal.current;
+        restoreHorizontal.current = null;
+        requestAnimationFrame(() => {
+          pane.scrollLeft = left;
+        });
+      }
+      lastAdaptiveWidth.current = tableContainerWidth;
+      reportAdaptiveLayout(table, adaptiveMeasurement);
+    };
+    const afterFocus = () => queueMicrotask(report);
+    report();
+    pane?.addEventListener("focusout", afterFocus);
+    return () => pane?.removeEventListener("focusout", afterFocus);
+    // oxlint-disable-next-line react/exhaustive-deps -- signature captures geometry
+  }, [table, adaptiveKey]);
   const columnSizesKey = table
     .getVisibleLeafColumns()
     .map((column) => `${column.id}:${column.getSize()}`)
