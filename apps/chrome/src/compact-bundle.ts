@@ -1539,7 +1539,7 @@ export function compactPageBundle(limits: {
     element: Element;
     line: BundleLine;
   }[] => {
-    const COLLAPSED_CHROME = `${NON_LINE_CHROME},header,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
+    const COLLAPSED_CHROME = `${NON_LINE_CHROME},${SITE_CHROME},header,dialog,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
     const root = document.querySelector("main") ?? document.body;
     if (!root) return [];
     const hasVisibleAncestor = (element: Element) => {
@@ -1652,7 +1652,7 @@ export function compactPageBundle(limits: {
       .map(({ line }) => line);
   };
 
-  const COLLAPSED_EVIDENCE_CHROME = `${NON_LINE_CHROME},header,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
+  const COLLAPSED_EVIDENCE_CHROME = `${NON_LINE_CHROME},${SITE_CHROME},header,dialog,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
 
   const collectEvidenceContainers = (): Element[] => {
     const visibleCandidateSet = new Set<Element>(
