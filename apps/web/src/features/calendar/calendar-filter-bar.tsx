@@ -124,12 +124,7 @@ export function CalendarFilterBar({
           unsupportedReason:
             "Show " + (spec.group ?? "this category") + " to use this filter.",
         };
-      })
-      .sort(
-        (a, b) =>
-          Number(Boolean(a.unsupportedReason)) -
-          Number(Boolean(b.unsupportedReason)),
-      );
+      });
   }, [visibleSpecs, kindsSpec, search]);
   if (!fields) return null;
   return (
@@ -137,6 +132,7 @@ export function CalendarFilterBar({
       {kindsSpec && (
         <FilterPills
           reserveReset
+          mouseHold
           spec={kindsSpec}
           search={search}
           onSearchChange={onSearchChange}
@@ -163,6 +159,7 @@ export function CalendarFilterBar({
       {membersSpec && (
         <FilterPills
           reserveReset
+          mouseHold
           spec={membersSpec}
           search={search}
           onSearchChange={onSearchChange}

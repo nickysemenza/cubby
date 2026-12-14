@@ -5,7 +5,7 @@ import {
   splitFilterList,
 } from "@cubby/schemas/filter-sentinel-fields";
 import { cn } from "cn";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import type { FilterSpec } from "~/entity/filter-manifest";
 import type { Icon } from "~/ui/icon";
@@ -92,6 +92,7 @@ interface FilterPillsProps {
   label: string;
   className?: string;
   reserveReset?: boolean;
+  mouseHold?: boolean;
 }
 
 /**
@@ -109,6 +110,7 @@ export function FilterPills({
   renderSuffix,
   prefixOnly = false,
   reserveReset = false,
+  mouseHold = false,
   label,
   className,
 }: FilterPillsProps) {
@@ -133,6 +135,10 @@ export function FilterPills({
         : new Set([value]),
     );
   const cancelLongPress = () => clearTimeout(longPress.current.timer);
+  useEffect(() => {
+    const press = longPress.current;
+    return () => clearTimeout(press.timer);
+  }, []);
   const hiddenCount = state.all.length - state.visible.size;
 
   return (
@@ -160,7 +166,8 @@ export function FilterPills({
             }}
             title={`${shown ? "Hide" : "Show"} ${option.label} · ⌥-click, Alt+Enter or hold to show only ${option.label}`}
             onPointerDown={(event) => {
-              if (event.pointerType === "mouse") return;
+              if (event.button !== 0 || !event.isPrimary) return;
+              if (event.pointerType === "mouse" && !mouseHold) return;
               longPress.current.fired = false;
               cancelLongPress();
               longPress.current.timer = setTimeout(() => {
