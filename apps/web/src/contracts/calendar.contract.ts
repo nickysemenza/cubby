@@ -3,9 +3,12 @@ import {
   clearCalendarUncertainWriteInput,
   calendarFeedOut,
   calendarFeedInspectionOut,
+  calendarDetailInput,
+  calendarOverviewOut,
   calendarRangeInput,
   calendarWindowInput,
   calendarRangeOut,
+  calendarTimelineOut,
   calendarScheduleOut,
   calendarRevokeCredentialOut,
   calendarRotateCredentialOut,
@@ -58,6 +61,29 @@ export const calendarContract = defineContract(
         plantings: z.array(plantingFieldEnvelopeSchemas.detail),
       }),
       cache: { tags: [["calendar", "range"]] },
+    }),
+    // Web-only views of the same records. Native and MCP keep `range` and
+    // `schedule`; these carry no public wire and change neither.
+    overview: query({
+      note: "Compact long-period calendar: day figures, drawable records and counts",
+      input: calendarRangeInput,
+      output: calendarOverviewOut,
+      // Google syncs and source edits invalidate `calendarRange`, as for `range`.
+      cache: { tags: [["calendar", "range"]] },
+    }),
+    detail: query({
+      note: "Full records for days inside an overview window, under its roll-forward rules",
+      input: calendarDetailInput,
+      output: calendarRangeOut,
+      cache: { tags: [["calendar", "range"]] },
+    }),
+    timeline: query({
+      note: "Lean tasks and plantings for the Schedule timeline",
+      input: calendarRangeInput,
+      output: calendarTimelineOut,
+      // Not `calendar.range`: Google Calendar changes never touch Tasks or
+      // Plantings. Entity writes still ripple through the `calendar` root.
+      cache: { tags: [["calendar", "timeline"]] },
     }),
     getFeed: query({
       note: "Subscribable calendar feed URL",

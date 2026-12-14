@@ -413,13 +413,16 @@ export async function loadProjectTree(db: Database): Promise<ProjectTree> {
 /** Lightweight whole-tree date fold without loading spend/task rollups. */
 export async function loadProjectDateWindows(
   db: Database,
-  tree?: ProjectTree,
+  tree?: ProjectTree | Promise<ProjectTree>,
 ): Promise<{
   tree: ProjectTree;
   dateWindows: Map<ProjectId, ProjectDateWindow>;
 }> {
-  const loaded = tree ?? (await loadProjectTree(db));
-  const contentDates = await projectContentDates(db);
+  // The content dates need no tree: read both at once, not one after the other.
+  const [loaded, contentDates] = await Promise.all([
+    tree ?? loadProjectTree(db),
+    projectContentDates(db),
+  ]);
   return {
     tree: loaded,
     dateWindows: aggregateSubtreeDates(loaded.allRows, contentDates),

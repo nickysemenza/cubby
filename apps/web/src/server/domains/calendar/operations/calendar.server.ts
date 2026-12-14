@@ -1,7 +1,10 @@
 import { calendarContract } from "~/contracts/calendar.contract";
 import {
+  getCalendarDetail,
+  getCalendarOverview,
   getCalendarRange,
   getCalendarSchedule,
+  getCalendarTimeline,
 } from "~/server/domains/calendar/repo/calendar";
 import {
   calendarFeedOrigin,
@@ -26,6 +29,12 @@ const calendarClient = (context: { headers: Headers }) =>
 
 export const calendarHandlers = implementOperationDomain(calendarContract, {
   range: (context, input) => getCalendarRange(context.db, input),
+  overview: (context, input) =>
+    getCalendarOverview(context.db, input, { signal: context.signal }),
+  detail: (context, input) =>
+    getCalendarDetail(context.db, input, { signal: context.signal }),
+  timeline: (context, input) =>
+    getCalendarTimeline(context.db, input, { signal: context.signal }),
   schedule: async (context, input) => {
     const result = await getCalendarSchedule(context.db, input);
     const [tasks, plantings] = await Promise.all([

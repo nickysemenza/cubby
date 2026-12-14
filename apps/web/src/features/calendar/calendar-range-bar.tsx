@@ -1,5 +1,5 @@
 import {
-  type CalendarDaySummary,
+  type CalendarDayTotals,
   sumCalendarDays,
 } from "@cubby/schemas/calendar";
 import { countLabel } from "@cubby/shared/pluralize";
@@ -37,13 +37,13 @@ export function calendarRangeLabel({ start, end }: CalendarDayRange): string {
 }
 
 /**
- * The selected days' totals from the server's day summaries: how many days,
- * what was spent, what was cooked (meals on days up to today) and how many
- * tasks are done.
+ * The selected days' totals from the server's day figures (a rich summary or
+ * a compact overview day): how many days, what was spent and planned, the
+ * meals logged on days up to today, and how many tasks are done.
  */
 export function calendarRangeSummary(
   range: CalendarDayRange,
-  summaries: Readonly<Record<string, CalendarDaySummary>>,
+  summaries: Readonly<Record<string, CalendarDayTotals>>,
   today: string,
 ): string {
   const days = calendarRangeDays(range);
@@ -53,13 +53,14 @@ export function calendarRangeSummary(
       return summary ? [summary] : [];
     });
   const total = sumCalendarDays(held(days));
-  const cooked = sumCalendarDays(held(days.filter((day) => day <= today)));
+  const logged = sumCalendarDays(held(days.filter((day) => day <= today)));
   const parts = [countLabel(days.length, "day")];
   if (total.actualSpend)
     parts.push(`${formatCurrency(total.actualSpend)} spent`);
   if (total.plannedSpend)
     parts.push(`${formatCurrency(total.plannedSpend)} planned`);
-  parts.push(`${cooked.mealCount} cooked`);
+  // Meals are logged, not known to be cooked: say what the record holds.
+  parts.push(`${countLabel(logged.mealCount, "meal")} logged`);
   parts.push(
     `${countLabel(total.taskCount - total.openTaskCount, "task")} done`,
   );
@@ -82,7 +83,7 @@ export function CalendarRangeBar({
   onClear,
 }: {
   range: CalendarDayRange;
-  summaries: Readonly<Record<string, CalendarDaySummary>>;
+  summaries: Readonly<Record<string, CalendarDayTotals>>;
   today: string;
   onPlanMeals?: () => void;
   onNewProject?: () => void;

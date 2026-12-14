@@ -1,10 +1,12 @@
 import {
   calendarItemKey,
   type CalendarDaySummary,
+  type CalendarDetailInput,
   type CalendarItem,
   type CalendarEventItem,
   type CalendarRangeInput,
 } from "@cubby/schemas/calendar";
+import { countLabel } from "@cubby/shared/pluralize";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -30,6 +32,7 @@ import { SidePanel } from "~/ui/surfaces/side-panel";
 import type { CalendarDayRange } from "./calendar-day-interaction";
 import {
   CalendarDayPanel,
+  CalendarDayPeekBody,
   type CalendarCreatableKind,
   type CalendarPanelStatus,
   CalendarRangePanel,
@@ -329,19 +332,26 @@ function useCalendarRecordDrill({
 }
 
 /**
- * The read a panel's days come from: the calendar's own read when the days
- * fall inside it (one cache entry, no second request), else a read of just
- * those days. Today's read rolls late items forward, as the grid's does.
+ * The read a panel's days come from. Under a detailed grid: the calendar's own
+ * read when the days fall inside it (one cache entry, no second request), else
+ * a read of just those days. Under an overview (`overview`): `calendar.detail`
+ * for days inside its window, which keeps the overview's filters, roll-forward
+ * day and late cap; the overview itself holds no records to reuse. Days outside
+ * either window read on their own, rolling late items onto today when they
+ * hold it, as the grid's read does.
  */
 function usePanelRead(
   input: CalendarRangeInput,
   start: string,
   endExclusive: string,
   today: string,
+  overview = false,
 ) {
-  const panelInput = useMemo<CalendarRangeInput>(() => {
-    if (start >= input.startDate && endExclusive <= input.endDateExclusive)
-      return input;
+  const inside =
+    start >= input.startDate && endExclusive <= input.endDateExclusive;
+  const scoped = overview && inside;
+  const rangeInput = useMemo<CalendarRangeInput>(() => {
+    if (inside) return input;
     const { rollForwardTo: _rolled, ...rest } = input;
     return {
       ...rest,
@@ -351,11 +361,22 @@ function usePanelRead(
         ? { rollForwardTo: today }
         : {}),
     };
-  }, [endExclusive, input, start, today]);
-  const query = useQuery({
-    ...calendar.range.queryOptions(panelInput),
+  }, [endExclusive, input, inside, start, today]);
+  const detailInput = useMemo<CalendarDetailInput>(
+    () => ({ parent: input, startDate: start, endDateExclusive: endExclusive }),
+    [endExclusive, input, start],
+  );
+  const rangeQuery = useQuery({
+    ...calendar.range.queryOptions(rangeInput),
     placeholderData: keepPreviousData,
+    enabled: !scoped,
   });
+  const detailQuery = useQuery({
+    ...calendar.detail.queryOptions(detailInput),
+    placeholderData: keepPreviousData,
+    enabled: scoped,
+  });
+  const query = scoped ? detailQuery : rangeQuery;
   const status: CalendarPanelStatus =
     query.isError && !query.data
       ? { kind: "error", onRetry: () => void query.refetch() }
@@ -364,6 +385,20 @@ function usePanelRead(
         : { kind: "loading" };
   return { data: query.data, status, placeholder: query.isPlaceholderData };
 }
+
+/**
+ * Whether a read's days are this panel's own: a placeholder kept from another
+ * day or range never stands in for days it does not hold.
+ */
+const holdsDays = (
+  data: { days: Readonly<Record<string, unknown>> } | undefined,
+  placeholder: boolean,
+  days: readonly string[],
+) => {
+  if (!data) return false;
+  const held = data.days;
+  return !placeholder || days.every((day) => day in held);
+};
 
 /** The items whose server buckets put them on `day`. */
 function itemsOnDay(
@@ -386,6 +421,7 @@ export function CalendarDayInspector({
   day,
   input,
   today,
+  overview,
   record,
   onRecordChange,
   onInspect,
@@ -394,8 +430,11 @@ export function CalendarDayInspector({
   onCreate,
 }: CalendarPanelSelection & {
   day: string;
+  /** The grid's read input; under an overview, the overview's. */
   input: CalendarRangeInput;
   today: string;
+  /** `input` is a `calendar.overview` read: days inside it read in detail. */
+  overview?: boolean;
   onDayChange: (day: string) => void;
   onClose: () => void;
   onCreate: (kind: CalendarCreatableKind) => void;
@@ -405,10 +444,12 @@ export function CalendarDayInspector({
     day,
     shiftPlainDate(day, 1),
     today,
+    overview,
   );
   const summary = data?.days[day];
   // A step past the read shows the old read until the day's own arrives.
-  const settled = status.kind === "ready" && !(placeholder && !summary);
+  const settled =
+    status.kind === "ready" && holdsDays(data, placeholder, [day]);
   const items = useMemo(
     () => (settled && data ? itemsOnDay(data.items, summary) : []),
     [data, settled, summary],
@@ -442,6 +483,7 @@ export function CalendarRangeInspector({
   range,
   input,
   today,
+  overview,
   record,
   onRecordChange,
   onInspect,
@@ -449,25 +491,35 @@ export function CalendarRangeInspector({
   onShowAsWeeks,
 }: CalendarPanelSelection & {
   range: CalendarDayRange;
+  /** The grid's read input; under an overview, the overview's. */
   input: CalendarRangeInput;
   today: string;
+  /** `input` is a `calendar.overview` read: days inside it read in detail. */
+  overview?: boolean;
   onClose: () => void;
   /** Long periods: step into the range's own weeks, keeping this card open. */
   onShowAsWeeks?: () => void;
 }) {
-  const { data, status } = usePanelRead(
+  const read = usePanelRead(
     input,
     range.start,
     shiftPlainDate(range.end, 1),
     today,
+    overview,
   );
+  const rangeDays = useMemo(() => calendarRangeDays(range), [range]);
+  // Another range's placeholder never lists as this range's days.
+  const own = holdsDays(read.data, read.placeholder, rangeDays);
+  const data = own ? read.data : undefined;
+  const status: CalendarPanelStatus =
+    read.status.kind === "ready" && !own ? { kind: "loading" } : read.status;
   const days = useMemo(
     () =>
-      calendarRangeDays(range).map((day) => ({
+      rangeDays.map((day) => ({
         day,
         items: data ? itemsOnDay(data.items, data.days[day]) : [],
       })),
-    [data, range],
+    [data, rangeDays],
   );
   const drill = useCalendarRecordDrill({
     record,
@@ -502,6 +554,82 @@ export function CalendarRangeInspector({
         onInspect={onInspect}
       />
     </>
+  );
+}
+
+/**
+ * The Space peek over an overview's day: the day's records read in detail
+ * under the overview's rules, opened on intent rather than on hover. Until
+ * they arrive it says what the overview already knows, and never shows another
+ * day's records as this one's.
+ *
+ * @public Until the unified calendar wires the Space peek.
+ */
+export function CalendarOverviewPeek({
+  input,
+  day,
+  today,
+  onOpen,
+}: {
+  /** The overview's read input. */
+  input: CalendarRangeInput;
+  day: string;
+  today: string;
+  onOpen: (item: CalendarItem) => void;
+}) {
+  const { data, status, placeholder } = usePanelRead(
+    input,
+    day,
+    shiftPlainDate(day, 1),
+    today,
+    true,
+  );
+  // The overview the grid drew from, already in the cache: never fetched here.
+  const { data: overview } = useQuery({
+    ...calendar.overview.queryOptions(input),
+    enabled: false,
+  });
+  const summary = data?.days[day];
+  const items = useMemo(
+    () =>
+      summary && data && holdsDays(data, placeholder, [day])
+        ? itemsOnDay(data.items, summary)
+        : null,
+    [data, day, placeholder, summary],
+  );
+  if (items && summary)
+    return (
+      <CalendarDayPeekBody
+        items={items}
+        summary={summary}
+        today={today}
+        onOpen={onOpen}
+      />
+    );
+  const known = overview?.days[day];
+  return (
+    <output
+      aria-live="polite"
+      className="flex flex-col items-start gap-1 text-xs text-muted-foreground"
+    >
+      {status.kind === "error" ? (
+        <>
+          <span>This day’s records could not load.</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={status.onRetry}
+          >
+            Try again
+          </Button>
+        </>
+      ) : known ? (
+        `${countLabel(known.itemCount, "record")}. Loading the list…`
+      ) : (
+        "Loading the day…"
+      )}
+    </output>
   );
 }
 

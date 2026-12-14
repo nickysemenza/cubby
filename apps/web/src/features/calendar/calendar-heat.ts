@@ -1,29 +1,34 @@
-import type { CalendarDaySummary } from "@cubby/schemas/calendar";
+import type { CalendarOverviewDay } from "@cubby/schemas/calendar";
+import { countLabel } from "@cubby/shared/pluralize";
 
-import { formatCompactCurrency, formatCount } from "~/lib/number-format";
+import {
+  formatCompactCurrency,
+  formatCount,
+  formatCurrency,
+} from "~/lib/number-format";
 
-/** How the long periods shade their days (`?shade=`); Events draws records. */
+/**
+ * How the long periods shade their days (`?shade=`). `events` keeps its URL
+ * value and draws the period's items; the others tint each day.
+ */
 export type CalendarShade = "events" | "spend" | "cooking" | "busyness";
 export type CalendarHeatShade = Exclude<CalendarShade, "events">;
 
 export const CALENDAR_SHADE_OPTIONS = [
-  { value: "events", label: "Events" },
+  { value: "events", label: "Items" },
   { value: "spend", label: "Spend" },
-  { value: "cooking", label: "Cooking" },
+  { value: "cooking", label: "Meals" },
   { value: "busyness", label: "Busy" },
 ] as const satisfies readonly { value: CalendarShade; label: string }[];
 
 /** One of the five `--brand-heat-*` steps; 0 is an unshaded day. */
 export type HeatStep = 0 | 1 | 2 | 3 | 4 | 5;
 
-/** What a day's figure is read against. */
-export type CalendarHeatContext = {
-  /** Splits what happened from what is planned. */
-  today: string;
-  allDayEventKeys?: ReadonlySet<string>;
-  /** Records that cover more than one day, by item key, with their first day. */
-  spanStart: ReadonlyMap<string, string>;
-};
+/** The day figures a shade reads. */
+export type CalendarHeatDay = Pick<
+  CalendarOverviewDay,
+  "actualSpend" | "plannedSpend" | "mealCount" | "busyCount"
+>;
 
 type HeatBin = { from: number; step: Exclude<HeatStep, 0>; tick: string };
 
@@ -31,6 +36,8 @@ type CalendarHeatSpec = {
   label: string;
   /** What one day's figure counts, for the legend. */
   unit: string;
+  /** What the figure leaves out, said wherever the scale is explained. */
+  excludes?: string;
   /** The gutter's column heading: what a month's total counts. */
   totalLabel: string;
   /** The hue mixed into Sheet. */
@@ -41,36 +48,17 @@ type CalendarHeatSpec = {
    * of groceries.
    */
   bins: readonly HeatBin[];
-  /** The day's figure. */
-  value: (
-    summary: CalendarDaySummary,
-    day: string,
-    context: CalendarHeatContext,
-  ) => number;
-  /** What the day still plans, drawn hatched when nothing is recorded. */
-  planned: (
-    summary: CalendarDaySummary,
-    day: string,
-    context: CalendarHeatContext,
-  ) => number;
+  /** The day's recorded figure: the one value colour, legend and speech use. */
+  value: (day: CalendarHeatDay, date: string, today: string) => number;
+  /** What the day still plans, hatched or marked beside the recorded fill. */
+  planned: (day: CalendarHeatDay, date: string, today: string) => number;
+  /** The figure as a cell or gutter shows it; never truncated. */
   format: (value: number) => string;
+  /** The figure as a sentence says it, unit included. */
+  spoken: (value: number) => string;
+  /** What `planned` is called aloud and in the legend; absent when it is always 0. */
+  plannedLabel?: string;
 };
-
-/**
- * Records on a day other than its meals, from the server's day bucket. A
- * record that runs for days counts once, on the day it starts: a project
- * that lasts all year would otherwise make every day look busy.
- */
-const recordsOtherThanMeals = (
-  summary: CalendarDaySummary,
-  day: string,
-  { spanStart, allDayEventKeys }: CalendarHeatContext,
-) =>
-  summary.itemIds.reduce((count, key) => {
-    if (key.startsWith("meal:") || allDayEventKeys?.has(key)) return count;
-    const start = spanStart.get(key);
-    return start === undefined || start === day ? count + 1 : count;
-  }, 0);
 
 /**
  * Spend steps widen roughly as the square root of the amount and stop at
@@ -90,27 +78,36 @@ export const CALENDAR_HEAT: Record<CalendarHeatShade, CalendarHeatSpec> = {
       { from: 500, step: 4, tick: "$500" },
       { from: 1500, step: 5, tick: "$1.5k+" },
     ],
-    value: (summary) => summary.actualSpend,
-    planned: (summary) => summary.plannedSpend,
+    value: (day) => day.actualSpend,
+    planned: (day) => day.plannedSpend,
     format: formatCompactCurrency,
+    spoken: (value) =>
+      value < 0
+        ? `${formatCurrency(-value)} refunded`
+        : `${formatCurrency(value)} spent`,
+    plannedLabel: "planned",
   },
   cooking: {
-    label: "Cooking",
+    label: "Meals",
     unit: "meals per day",
-    totalLabel: "cooked",
+    totalLabel: "meals",
     hue: "var(--brand-domain-cook)",
     bins: [
       { from: 1, step: 2, tick: "1" },
       { from: 2, step: 4, tick: "2" },
       { from: 3, step: 5, tick: "3+" },
     ],
-    value: (summary, day, { today }) => (day <= today ? summary.mealCount : 0),
-    planned: (summary, day, { today }) => (day > today ? summary.mealCount : 0),
+    // Meals dated up to today are logged; later ones are only planned.
+    value: (day, date, today) => (date <= today ? day.mealCount : 0),
+    planned: (day, date, today) => (date > today ? day.mealCount : 0),
     format: formatCount,
+    spoken: (value) => countLabel(value, "meal"),
+    plannedLabel: "planned",
   },
   busyness: {
     label: "Busy",
     unit: "records per day",
+    excludes: "meals, all-day events and ongoing spans",
     totalLabel: "records",
     hue: "var(--brand-domain-plan)",
     bins: [
@@ -120,18 +117,71 @@ export const CALENDAR_HEAT: Record<CalendarHeatShade, CalendarHeatSpec> = {
       { from: 4, step: 4, tick: "4" },
       { from: 5, step: 5, tick: "5+" },
     ],
-    value: recordsOtherThanMeals,
+    value: (day) => day.busyCount,
     planned: () => 0,
     format: formatCount,
+    spoken: (value) => countLabel(value, "busy record"),
   },
 };
 
 /** The step a day's figure shades to; nothing, a refund or a credit is 0. */
-export function heatStep(shade: CalendarHeatShade, value: number): HeatStep {
+function heatStep(shade: CalendarHeatShade, value: number): HeatStep {
   let step: HeatStep = 0;
   for (const bin of CALENDAR_HEAT[shade].bins)
     if (value >= bin.from) step = bin.step;
   return step;
+}
+
+/** A shade's recorded figure as a cell shows it, a negative with a true minus. */
+const heatFigure = (shade: CalendarHeatShade, value: number) => {
+  const spec = CALENDAR_HEAT[shade];
+  return value < 0 ? `−${spec.format(-value)}` : spec.format(value);
+};
+
+/**
+ * One day under a shade, the single reading behind its fill, its figure, its
+ * planned marker and what it says aloud.
+ */
+export function calendarHeatReading(
+  shade: CalendarHeatShade,
+  day: CalendarHeatDay | undefined,
+  date: string,
+  today: string,
+) {
+  const spec = CALENDAR_HEAT[shade];
+  const value = day ? spec.value(day, date, today) : 0;
+  const planned = day ? spec.planned(day, date, today) : 0;
+  const step = heatStep(shade, value);
+  const spokenParts = [
+    `${spec.label}: ${spec.spoken(value)}`,
+    planned > 0 && spec.plannedLabel
+      ? `${spec.spoken(planned)} ${spec.plannedLabel}`
+      : null,
+  ].filter(Boolean);
+  return {
+    value,
+    planned,
+    step,
+    figure: value !== 0 ? heatFigure(shade, value) : null,
+    /** Planned beside a recorded fill, which would otherwise hide the hatch. */
+    plannedMarker: planned > 0 && step > 0,
+    /** Planned with nothing recorded: the cell is hatched. */
+    hatched: planned > 0 && step === 0,
+    spoken: spokenParts.join(", "),
+  };
+}
+
+/** The legend's sentence for a shade's scale. */
+export function calendarHeatLegend(shade: CalendarHeatShade) {
+  const spec = CALENDAR_HEAT[shade];
+  return [
+    `${spec.label} ${spec.unit}`,
+    spec.excludes ? `, not counting ${spec.excludes}` : "",
+    `, from less to more: ${spec.bins.map((bin) => bin.tick).join(", ")}`,
+    spec.plannedLabel
+      ? `. Hatched days and corner marks are ${spec.plannedLabel}`
+      : "",
+  ].join("");
 }
 
 /** A step's fill: the shade's hue mixed into Sheet by the step's token. */

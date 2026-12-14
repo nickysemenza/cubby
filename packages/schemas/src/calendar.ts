@@ -445,7 +445,7 @@ export const isEntityCalendarItem = (
  * window without today uses this to style them late on their own date.
  */
 export function calendarItemLateDays(
-  item: CalendarItem,
+  item: CalendarItemLateFacts,
   today: string,
 ): number | null {
   const lastDay =
@@ -459,8 +459,26 @@ export function calendarItemLateDays(
   return late > 0 ? late : null;
 }
 
+/** What lateness reads: a rich item and a compact overview item both carry it. */
+export type CalendarItemLateFacts = {
+  kind: CalendarItemKind;
+  startDate: string;
+  endDateExclusive: string;
+  status?: string;
+  future?: boolean;
+};
+
+/** What occurrence identity reads, from a rich or a compact item. */
+export type CalendarItemKeyFacts = {
+  kind: CalendarItemKind;
+  id: string;
+  startDate: string;
+  occurrence?: string;
+  milestone?: string;
+};
+
 /** Entity identity owns links/media; occurrence identity owns layout/selection. */
-export const calendarItemKey = (item: CalendarItem): string => {
+export const calendarItemKey = (item: CalendarItemKeyFacts): string => {
   if (item.kind === "event") return `event:${item.id}`;
   const base = `${item.kind}:${item.id}`;
   if (item.kind === "purchase")
@@ -691,11 +709,23 @@ const calendarDaySummary = z
   .meta({ id: "CalendarDaySummary" });
 export type CalendarDaySummary = z.infer<typeof calendarDaySummary>;
 
+/** The day figures `sumCalendarDays` adds: a rich summary or a compact overview day. */
+export type CalendarDayTotals = Pick<
+  CalendarDaySummary,
+  | "actualSpend"
+  | "plannedSpend"
+  | "taskCount"
+  | "openTaskCount"
+  | "mealCount"
+  | "dinnerCount"
+  | "unslottedMealCount"
+>;
+
 /**
  * Totals over any run of days: a week's gutter, a dragged range, a month row.
  * The server sends no week summary; clients sum the day summaries they hold.
  */
-export function sumCalendarDays(days: readonly CalendarDaySummary[]) {
+export function sumCalendarDays(days: readonly CalendarDayTotals[]) {
   let actualCents = 0;
   let plannedCents = 0;
   const total = {
@@ -769,6 +799,220 @@ export const calendarScheduleOut = z.object({
   tasks: z.array(taskOut),
   plantings: z.array(plantingOut),
 });
+
+// --- Web-only compact calendar views ----------------------------------------
+
+/**
+ * The long period a compact overview window draws, from its length: about a
+ * quarter, half a year, or a year. Thresholds leave room for week padding.
+ */
+export type CalendarOverviewScale = "quarter" | "half-year" | "year";
+export function calendarOverviewScale(value: {
+  startDate: string;
+  endDateExclusive: string;
+}): CalendarOverviewScale {
+  const days = calendarRangeDays(value);
+  return days <= 130 ? "quarter" : days <= 250 ? "half-year" : "year";
+}
+
+/**
+ * Recorded spend under these absolute amounts never takes a line of a long
+ * period's grid; it stays in the day figures, the Spend shade and the day's
+ * detail. Planned and rolled-forward spend always draws. The overview read
+ * leaves these out of `items`, and the grid applies the same floors.
+ */
+export const CALENDAR_OVERVIEW_SPEND_FLOOR = {
+  quarter: { expense: 60, purchase: 0 },
+  "half-year": { expense: 150, purchase: 100 },
+  year: { expense: 400, purchase: 250 },
+} as const satisfies Record<
+  CalendarOverviewScale,
+  { expense: number; purchase: number }
+>;
+
+/** Shipments draw in quarters and half years, never in a year. */
+export const calendarOverviewDrawsShipments = (scale: CalendarOverviewScale) =>
+  scale !== "year";
+
+const calendarOverviewItemBase = {
+  title: z.string(),
+  ...calendarItemBase,
+};
+
+/** One Google calendar a compact event appears on, as a label and stripe need it. */
+const calendarOverviewEventCalendar = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  color: z.string(),
+});
+
+/**
+ * A record as a long period draws it: identity, dates, title and only the
+ * facts its line, icon, ordering and interaction read. Meals never draw as
+ * lines, so they appear only in the day figures and `kindCounts`.
+ */
+const calendarOverviewItem = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("task"),
+      id: taskShortcode,
+      ...calendarOverviewItemBase,
+      status: taskStatusSchema,
+    }),
+    z.object({
+      kind: z.literal("expense"),
+      id: expenseShortcode,
+      ...calendarOverviewItemBase,
+      future: z.boolean(),
+      cost: moneyNullable,
+    }),
+    z.object({
+      kind: z.literal("purchase"),
+      id: purchaseShortcode,
+      ...calendarOverviewItemBase,
+      occurrence: z.enum(["original", "refund"]),
+      ledgerAmount: money,
+    }),
+    z.object({
+      kind: z.literal("project"),
+      id: projectShortcode,
+      ...calendarOverviewItemBase,
+    }),
+    z.object({
+      kind: z.literal("planting"),
+      id: plantingShortcode,
+      ...calendarOverviewItemBase,
+      milestone: calendarPlantingMilestone,
+    }),
+    z.object({
+      kind: z.literal("shipment"),
+      id: shipmentShortcode,
+      ...calendarOverviewItemBase,
+      stage: calendarShipmentStage,
+    }),
+    z.object({
+      kind: z.literal("event"),
+      /** The occurrence key `calendar.range` uses for the same event. */
+      id: z.string().min(1),
+      ...calendarOverviewItemBase,
+      allDay: z.boolean(),
+      recurring: z.boolean(),
+      startAt: z.iso.datetime().nullable(),
+      calendars: z.array(calendarOverviewEventCalendar).min(1),
+    }),
+  ])
+  .meta({ id: "CalendarOverviewItem" });
+export type CalendarOverviewItem = z.infer<typeof calendarOverviewItem>;
+export type CalendarOverviewEventItem = Extract<
+  CalendarOverviewItem,
+  { kind: "event" }
+>;
+
+/**
+ * One day of an overview: the figures `sumCalendarDays` adds, plus exact
+ * counts in place of the rich read's per-day item keys.
+ */
+const calendarOverviewDay = z
+  .object({
+    actualSpend: money,
+    plannedSpend: money,
+    taskCount: z.number().int(),
+    openTaskCount: z.number().int(),
+    mealCount: z.number().int(),
+    dinnerCount: z.number().int(),
+    unslottedMealCount: z.number().int(),
+    /**
+     * Every record whose span covers the day, meals and plantings included:
+     * the length of `calendar.range`'s `itemIds` for the same day.
+     */
+    itemCount: z.number().int().nonnegative(),
+    /**
+     * The Busy shade's figure: records other than meals and all-day events,
+     * each counted on the day it shows first. A late record counts on the
+     * roll-forward day; a span counts on its start day, never while it
+     * continues, so a span that began before the window does not count.
+     */
+    busyCount: z.number().int().nonnegative(),
+  })
+  .meta({ id: "CalendarOverviewDay" });
+export type CalendarOverviewDay = z.infer<typeof calendarOverviewDay>;
+
+export const calendarOverviewOut = z.object({
+  days: z.record(plainDate, calendarOverviewDay),
+  /**
+   * The records a long period of this window's length can draw, in the rich
+   * read's order: meals, recorded spend under the period's floor and, in a
+   * year, shipments are left out. Day figures and counts include them.
+   */
+  items: z.array(calendarOverviewItem),
+  plantingSeasons: z.array(calendarPlantingSeason).optional(),
+  rollForward: calendarRollForward.optional(),
+  /**
+   * Distinct records per source in the window, after every filter: the same
+   * count `calendar.range` items would give. Sources the input does not read
+   * are absent.
+   */
+  kindCounts: z.partialRecord(
+    calendarSourceKind,
+    z.number().int().nonnegative(),
+  ),
+});
+export type CalendarOverviewOut = z.infer<typeof calendarOverviewOut>;
+
+/** A Task as the Schedule timeline lays it out. */
+const calendarTimelineTask = z.object({
+  id: taskShortcode,
+  name: z.string(),
+  due: storedDateRangeSchema.nullable(),
+  status: taskStatusSchema,
+  projectName: z.string().nullable(),
+});
+/** A Planting as the Schedule timeline lays it out. */
+const calendarTimelinePlanting = z.object({
+  id: plantingShortcode,
+  displayName: z.string(),
+  locationName: z.string().nullable(),
+  plannedWindow: z.string().nullable(),
+  /** Sowed to finished, as on the Planting. */
+  season: storedDateRangeSchema.nullable(),
+  transplantedOn: plainDate.nullable(),
+});
+
+/**
+ * The Schedule timeline: dated Tasks and Plantings that overlap the window
+ * (a planting season straddling it included) and every undated one.
+ */
+export const calendarTimelineOut = z.object({
+  tasks: z.array(calendarTimelineTask),
+  plantings: z.array(calendarTimelinePlanting),
+});
+export type CalendarTimelineOut = z.infer<typeof calendarTimelineOut>;
+
+/**
+ * Some days inside an overview's window, read in full under the overview's
+ * own rules: its filters, its roll-forward day and its pre-window late cap.
+ */
+export const calendarDetailInput = z
+  .object({
+    parent: calendarRangeInput,
+    startDate: plainDate,
+    endDateExclusive: plainDate,
+  })
+  .strict()
+  .refine((value) => value.startDate < value.endDateExclusive, {
+    message: "endDateExclusive must be after startDate",
+    path: ["endDateExclusive"],
+  })
+  .refine(
+    (value) =>
+      value.startDate >= value.parent.startDate &&
+      value.endDateExclusive <= value.parent.endDateExclusive,
+    {
+      message: "detail days must fall inside the parent window",
+      path: ["startDate"],
+    },
+  );
+export type CalendarDetailInput = z.infer<typeof calendarDetailInput>;
 
 export const calendarFeedOut = z.object({ token: z.string().nullable() });
 export const calendarRotateFeedOut = z.object({ token: z.string() });
