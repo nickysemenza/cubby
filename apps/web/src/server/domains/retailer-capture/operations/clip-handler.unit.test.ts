@@ -393,27 +393,41 @@ describe("order clips", () => {
     expect(p.ingestOrder).not.toHaveBeenCalled();
   });
 
-  it("uses the page's JSON-LD order without a model call", async () => {
+  it("uses JSON-LD alone when no visible text exists, and supplements payment when receipt text is present", async () => {
     const p = ports();
+    const jsonLdOrder = {
+      "@type": "Order",
+      orderNumber: "SYN-1001",
+      orderDate: "2026-01-15",
+      totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
+      acceptedOffer: [
+        { price: "10.00", itemOffered: { name: "Synthetic widget" } },
+      ],
+    };
     await run(
       input({
         destination: "auto",
-        jsonLd: [
-          {
-            "@type": "Order",
-            orderNumber: "SYN-1001",
-            orderDate: "2026-01-15",
-            totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-            acceptedOffer: [
-              { price: "10.00", itemOffered: { name: "Synthetic widget" } },
-            ],
-          },
-        ],
+        compactText: undefined,
+        jsonLd: [jsonLdOrder],
       }),
       p,
     );
     expect(p.extractOrder).not.toHaveBeenCalled();
     expect(p.ingestOrder).toHaveBeenCalledOnce();
+
+    // JSON-LD never carries printed payment amounts, so when visible receipt
+    // text is present, the model supplements payment details while keeping
+    // any JSON-LD conflict signals.
+    const withText = ports();
+    await run(
+      input({
+        destination: "auto",
+        compactText: "Order #SYN-1001 Visa ending 0000 $12.50",
+        jsonLd: [jsonLdOrder],
+      }),
+      withText,
+    );
+    expect(withText.extractOrder).toHaveBeenCalledOnce();
   });
 
   it("refuses a denied domain before reading anything", async () => {

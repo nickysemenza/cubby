@@ -74,6 +74,17 @@ impl StaticRegex {
             None => std::borrow::Cow::Borrowed(haystack),
         }
     }
+
+    pub(crate) fn replace_all<'h>(
+        &self,
+        haystack: &'h str,
+        rep: &str,
+    ) -> std::borrow::Cow<'h, str> {
+        match &self.0 {
+            Some(re) => re.replace_all(haystack, rep),
+            None => std::borrow::Cow::Borrowed(haystack),
+        }
+    }
 }
 
 /// Compiles a constant pattern into a non-panicking [`StaticRegex`].
@@ -98,6 +109,7 @@ mod pattern_tests {
         for source in [
             crate::order_id::ORDER_LABEL_SOURCE.as_str(),
             crate::classify::STATUS_CUE_SOURCE,
+            crate::classify::BOILERPLATE_CONFLICT_SOURCE,
             crate::classify::PAGE_CONFLICT_SOURCE,
             crate::classify::TOTAL_LINE_SOURCE.as_str(),
             crate::classify::TOTAL_LABEL_ONLY_SOURCE,

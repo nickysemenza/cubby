@@ -192,6 +192,7 @@ export function compactPageBundle(limits: {
    */
   const CART_SIDEBAR =
     "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],#ewc,[id^='ewc-' i],[id^='nav-flyout-ewc' i],[class^='ewc-' i],[class*=' ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
+  const SITE_CHROME = "nav,footer,[role='navigation'],[role='contentinfo']";
   const NON_LINE_CHROME = `nav,footer,aside,[class*='carousel' i],[aria-roledescription='carousel' i],[class*='recently-viewed' i],[id*='recently-viewed' i],[class*='related-product' i],[id*='similarities' i],${CART_SIDEBAR}`;
 
   /**
@@ -718,7 +719,13 @@ export function compactPageBundle(limits: {
       node = walker.nextNode()
     ) {
       const parent = node.parentElement;
-      if (!parent || !visible(parent) || parent.closest(CART_SIDEBAR)) continue;
+      if (
+        !parent ||
+        !visible(parent) ||
+        parent.closest(CART_SIDEBAR) ||
+        parent.closest(SITE_CHROME)
+      )
+        continue;
       const block = parent.closest(
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th",
       );
@@ -1008,7 +1015,12 @@ export function compactPageBundle(limits: {
       ),
     ].slice(0, 6_000)) {
       if (lines.length >= 120) break;
-      if (!visible(element) || element.closest(CART_SIDEBAR)) continue;
+      if (
+        !visible(element) ||
+        element.closest(CART_SIDEBAR) ||
+        element.closest(SITE_CHROME)
+      )
+        continue;
       // A leaf-ish block: its own text, not a whole layout section.
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
       const text = elementText(element);

@@ -813,20 +813,39 @@ function dedupedRevisit(memory: ClipOrderMemory): ClipBody {
   };
 }
 
-/** The page's order: its own high-confidence markup, else one model read. */
+/**
+ * The page's order: high-confidence JSON-LD alone only when it already states
+ * payments or there is no visible receipt text to supplement from; otherwise
+ * run one model read and preserve any structured JSON-LD conflict signals.
+ */
 async function readOrder(
   ports: ClipPorts,
   input: BrowserClipInput,
   tier1: BrowserExtractedOrder | null,
 ): Promise<BrowserExtractedOrder | null> {
-  if (tier1?.confidence === "high") return tier1;
   const readable =
     !!input.compactText ||
     !!input.tables?.length ||
     !!input.lineEvidence?.length;
-  return readable
-    ? ((await ports.extractOrder(bundleOf(input))) ?? tier1)
-    : tier1;
+  if (tier1?.confidence === "high" && (tier1.payments.length > 0 || !readable))
+    return tier1;
+  if (!readable) return tier1;
+  const read = await ports.extractOrder(bundleOf(input));
+  if (!read) return tier1;
+  if (!tier1) return read;
+  return {
+    ...read,
+    orderId: read.orderId ?? tier1.orderId,
+    orderedAt: read.orderedAt ?? tier1.orderedAt,
+    merchantName: read.merchantName ?? tier1.merchantName,
+    currency: read.currency ?? tier1.currency,
+    tenderNotes: [...new Set([...tier1.tenderNotes, ...read.tenderNotes])],
+    warnings: [...new Set([...tier1.warnings, ...read.warnings])],
+    tender:
+      tier1.tender === "split_or_stored_value"
+        ? "split_or_stored_value"
+        : read.tender,
+  };
 }
 
 /**

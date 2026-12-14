@@ -145,7 +145,7 @@ const ORDER_EXTRACTION_RULES = [
   "refunds: each printed refund or return credit for this order, with toStoredValue true when credited to a gift card or store balance. Never subtract a refund from total.",
   "Set tender to single_payment only when exactly one card, wallet or bank payment covers the whole grand total and nothing else applies; split_or_stored_value when a gift card, points, store credit or several payments apply; not_printed when the payment is not shown. Also list any gift card, points, store credit, split tender or pending refund in tenderNotes.",
   "Set currency to the ISO 4217 code only when the page prints or states it (a $ sign on a US store page states USD).",
-  "Set confidence high only when the order number, date, every line amount and the grand total are printed and legible. List anything uncertain (estimated weights, pending charges, partially shipped orders) in warnings.",
+  "Set confidence high only when the order number, date, every line amount and the grand total are printed and legible. Leave warnings empty for normal completed or delivered orders with clear final amounts (even if split across multiple deliveries or showing a waived/free shipping note); only add warnings when money or fulfillment is genuinely uncertain (estimated weights, pending charges, unshipped or cancelled items).",
 ].join("\n");
 
 export function browserOrderExtractionRequest(

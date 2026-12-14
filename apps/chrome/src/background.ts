@@ -70,8 +70,8 @@ const COVER_MENU = "cubby-cover";
 const SEND_MENU = "cubby-send";
 /** How long a page or an in-page route change settles before it is read. */
 const SETTLE_MS = 600;
-/** One more read this long after a settled page showed no order yet. */
-const RETRY_MS = 2_000;
+/** Bounded retry delays after a settled page showed no order yet (slow SPAs). */
+const RETRY_DELAYS_MS = [2_000, 5_000] as const;
 /** A receipt passive capture sent is not sent again within this window. */
 const PASSIVE_DEDUPE_MS = 6 * 60 * 60_000;
 const MAX_PASSIVE_SENT = 200;
@@ -349,27 +349,28 @@ async function onPageSettled(
 
 /**
  * One settle timer per tab: the latest load, route change or title change
- * wins, and cancels a pending retry. A first read that found no order yet
- * gets one more read `RETRY_MS` later, on the same URL only.
+ * wins, and cancels a pending retry. A read that found no order yet gets up
+ * to `RETRY_DELAYS_MS.length` bounded retries on the same URL so slow SPAs
+ * finish hydrating before giving up.
  */
 const settling = new Map<number, ReturnType<typeof setTimeout>>();
-function scheduleSettled(tabId: number, retryUrl?: string) {
+function scheduleSettled(tabId: number, retryUrl?: string, attempt = 0) {
   clearTimeout(settling.get(tabId));
-  const timer = setTimeout(
-    () => {
-      void onPageSettled(tabId, retryUrl)
-        .then((again) => {
-          // Only the timer that ran may schedule; a newer event replaced it.
-          if (settling.get(tabId) !== timer) return;
-          settling.delete(tabId);
-          if (again && retryUrl === undefined) scheduleSettled(tabId, again);
-        })
-        .catch(() => {
-          if (settling.get(tabId) === timer) settling.delete(tabId);
-        });
-    },
-    retryUrl === undefined ? SETTLE_MS : RETRY_MS,
-  );
+  const delay =
+    retryUrl === undefined ? SETTLE_MS : RETRY_DELAYS_MS[attempt - 1]!;
+  const timer = setTimeout(() => {
+    void onPageSettled(tabId, retryUrl)
+      .then((again) => {
+        // Only the timer that ran may schedule; a newer event replaced it.
+        if (settling.get(tabId) !== timer) return;
+        settling.delete(tabId);
+        if (again && attempt < RETRY_DELAYS_MS.length)
+          scheduleSettled(tabId, again, attempt + 1);
+      })
+      .catch(() => {
+        if (settling.get(tabId) === timer) settling.delete(tabId);
+      });
+  }, delay);
   settling.set(tabId, timer);
 }
 

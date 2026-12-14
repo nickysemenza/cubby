@@ -192,8 +192,17 @@ pub struct SettlementCues {
 pub(crate) const STATUS_CUE_SOURCE: &str = r"(?i)(?-u:\b)(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status|shipped|delivered|partially)(?-u:\b)";
 lazy_regex!(STATUS_CUE, STATUS_CUE_SOURCE);
 
+/// Boilerplate store policy phrases that appear on normal receipts and are not
+/// active settlement conflicts on the order. Never strips `"order cancellation"`
+/// globally (so `"Order cancellation confirmed"` still holds); site navigation
+/// and footers are excluded at the DOM reader instead.
+pub(crate) const BOILERPLATE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:(?:refund|return|cancellation)s?[ \t]+polic(?:y|ies)|no[ \t]+(?:refunds?|returns?(?:[ \t]+or[ \t]+exchanges?)?(?:[ \t]+(?:accepted|allowed|permitted))?)|non-?refundable)(?-u:\b)";
+lazy_regex!(BOILERPLATE_CONFLICT, BOILERPLATE_CONFLICT_SOURCE);
+
 /// Lifecycle, refund and tender words a receipt page should not carry clean.
-pub(crate) const PAGE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)";
+/// Matches singular `gift card` (or `gift cards applied/used/...`) so plural
+/// site-nav links like `"Gift Cards"` never hold an ordinary card receipt.
+pub(crate) const PAGE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?card|gift ?cards[ \t]+(?:applied|used|redeemed|balance|payment|credit)|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)";
 lazy_regex!(PAGE_CONFLICT, PAGE_CONFLICT_SOURCE);
 
 /// Each cue kind and the words that print it.
@@ -681,10 +690,10 @@ pub fn detect_settlement_cues(text: &str, json_ld: &[Value]) -> SettlementCues {
         .filter(|(_, words)| sources.iter().any(|source| words.is_match(source)))
         .map(|(kind, _)| (*kind).to_owned())
         .collect();
-    SettlementCues {
-        cues,
-        conflict: sources.iter().any(|source| PAGE_CONFLICT.is_match(source)),
-    }
+    let scrubbed_text = BOILERPLATE_CONFLICT.replace_all(text, " ");
+    let conflict = PAGE_CONFLICT.is_match(&scrubbed_text)
+        || (!json_text.is_empty() && PAGE_CONFLICT.is_match(&json_text));
+    SettlementCues { cues, conflict }
 }
 
 /// Ranks a page bundle's evidence into one generic inspection.
@@ -1070,6 +1079,19 @@ mod tests {
                 .cues
                 .is_empty()
         );
+        // Site chrome and store policy boilerplate are not order conflicts.
+        assert!(
+            !detect_settlement_cues(
+                "Gift Cards | Refund Policy | Return Policy | Cancellation Policy | No returns or exchanges accepted | No refunds",
+                &[]
+            )
+            .conflict
+        );
+        // Real cancellations, gift-card tenders, and refunds still conflict.
+        assert!(detect_settlement_cues("Order cancellation confirmed", &[]).conflict);
+        assert!(detect_settlement_cues("Gift card -$5.00", &[]).conflict);
+        assert!(detect_settlement_cues("Gift cards applied -$10.00", &[]).conflict);
+        assert!(detect_settlement_cues("Refund issued $12.00", &[]).conflict);
     }
 
     #[test]
