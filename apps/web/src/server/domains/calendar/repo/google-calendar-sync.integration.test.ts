@@ -15,7 +15,7 @@ import {
 } from "~/server/db/google-calendar-schema";
 import { getDb } from "~/server/db/helpers/core";
 
-import { getCalendarRange } from "./calendar";
+import { getCalendarOverview, getCalendarRange } from "./calendar";
 import {
   type GoogleCalendarApiEvent,
   type GoogleCalendarClient,
@@ -264,6 +264,45 @@ describe("Google Calendar sync", () => {
         cursor: { syncToken?: string | null; pageToken?: string | null } = {},
       ) => script(cursor),
     });
+
+  it("matches both calendar sources and timing flags across all 16 event masks", async () => {
+    const sources = [await connectSource(), await connectSource()];
+    await syncGoogleCalendars(ctx.db, {
+      trigger: "manual",
+      clientFor: async () =>
+        scripted(() =>
+          page([master, moved, single], { syncToken: "synthetic" }),
+        ),
+    });
+    for (let mask = 0; mask < 16; mask++) {
+      const hidden = sources
+        .filter((_, index) => !(mask & (1 << index)))
+        .map((source) => source.id);
+      const input = {
+        ...november,
+        includeTimed: Boolean(mask & 4),
+        includeRecurring: Boolean(mask & 8),
+        ...(hidden.length ? { calendarsExclude: hidden } : {}),
+      };
+      const rich = events((await getCalendarRange(ctx.db, input)).items);
+      const compact = (await getCalendarOverview(ctx.db, input)).items.filter(
+        (item) => item.kind === "event",
+      );
+      expect(rich).toHaveLength(
+        !(mask & 3) ? 0 : input.includeTimed && input.includeRecurring ? 5 : 1,
+      );
+      expect(compact.map((item) => item.id)).toEqual(
+        rich.map((item) => item.id),
+      );
+      for (const item of compact)
+        expect(item.calendars.map((c) => c.id).sort()).toEqual(
+          sources
+            .filter((source) => !hidden.includes(source.id))
+            .map((source) => source.id)
+            .sort(),
+        );
+    }
+  });
 
   it("never stores, returns or logs secret-bearing error text", async () => {
     const source = await connectSource();

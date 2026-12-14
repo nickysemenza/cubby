@@ -1,8 +1,13 @@
-import type { CalendarSourceKind } from "@cubby/schemas/calendar";
+import {
+  CALENDAR_SHARED_MEMBER,
+  type CalendarSourceKind,
+} from "@cubby/schemas/calendar";
+import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 
+import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { listChromePage } from "~/entity/routing/list-page";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
 import { CalendarFilterBar } from "~/features/calendar/calendar-filter-bar";
@@ -38,7 +43,8 @@ function ReadyCalendarBody() {
   const navigate = route.useNavigate();
   const filterSearch = route.useSearch({
     select: ({
-      period: _period,
+      scheduleLayout: _layout,
+      scheduleZoom: _zoom,
       date: _date,
       day: _day,
       record: _record,
@@ -52,7 +58,15 @@ function ReadyCalendarBody() {
     () => buildCalendarFilters(queryClient, filterSearch),
     [queryClient, filterSearch],
   );
-  // Schedule's Show filter offers only its two sources.
+  const members = useCachedHouseholdMembers();
+  const nobody =
+    members.length > 0 &&
+    includeExcludeValues(
+      [...members.map((member) => member.shortcode), CALENDAR_SHARED_MEMBER],
+      filters.members,
+      filters.membersExclude,
+    ).length === 0;
+  // Show both switches as off when an inherited filter only names other sources.
   const filterBarSearch = useMemo(() => {
     if (search.period !== "schedule") return search;
     const scheduleKinds = (kinds?: readonly CalendarSourceKind[]) =>
@@ -62,7 +76,10 @@ function ReadyCalendarBody() {
     return {
       ...search,
       kinds: scheduleKinds(filters.kinds),
-      kindsExclude: scheduleKinds(filters.kindsExclude),
+      kindsExclude:
+        filters.kinds && !scheduleKinds(filters.kinds)
+          ? "task,planting"
+          : scheduleKinds(filters.kindsExclude),
     };
   }, [filters, search]);
   // Stable, so `ManifestFilterBar`'s `commit` callback — and the draft effect
@@ -78,6 +95,25 @@ function ReadyCalendarBody() {
     [navigate],
   );
 
+  const onFilterChange = useCallback(
+    (params: Record<string, string | undefined>) => {
+      if (!("kinds" in params || "kindsExclude" in params))
+        return onSearchChange(params);
+      if (search.period !== "schedule")
+        return onSearchChange({
+          ...params,
+          scheduleKinds: undefined,
+          scheduleKindsExclude: undefined,
+        });
+      const { kinds, kindsExclude, ...rest } = params;
+      onSearchChange({
+        ...rest,
+        scheduleKinds: kinds ?? (kindsExclude ? undefined : "task,planting"),
+        scheduleKindsExclude: kindsExclude,
+      });
+    },
+    [onSearchChange, search.period],
+  );
   const selection = useMemo<CalendarSelection>(
     () => ({ day: search.day, record: parseCalendarRecord(search.record) }),
     [search.day, search.record],
@@ -108,6 +144,35 @@ function ReadyCalendarBody() {
   return (
     <>
       <UnifiedCalendar
+        schedule={{
+          zoom: search.scheduleZoom ?? "day",
+          layout: search.scheduleLayout ?? "packed",
+          onZoomChange: (zoom) =>
+            void navigate({
+              search: (previous) => ({
+                ...previous,
+                scheduleZoom: zoom === "day" ? undefined : zoom,
+              }),
+              resetScroll: false,
+            }),
+          onLayoutChange: (layout) =>
+            void navigate({
+              search: (previous) => ({
+                ...previous,
+                scheduleLayout: layout === "packed" ? undefined : layout,
+              }),
+              resetScroll: false,
+            }),
+        }}
+        onShowEveryone={
+          nobody
+            ? () =>
+                onSearchChange({
+                  members: undefined,
+                  membersExclude: undefined,
+                })
+            : undefined
+        }
         period={search.period ?? DEFAULT_CALENDAR_PERIOD}
         date={search.date}
         selection={selection}
@@ -121,6 +186,15 @@ function ReadyCalendarBody() {
         }
         googleOptions={{
           includes: filters.calendars,
+          onShowCalendars: () =>
+            onSearchChange({
+              calendars: undefined,
+              calendarsExclude: undefined,
+            }),
+          onResetTimed:
+            search.timed === undefined
+              ? undefined
+              : () => onSearchChange({ timed: undefined }),
           excludes: filters.calendarsExclude ?? [],
           showEventFilters: search.period !== "schedule",
           hideRecurring: filters.includeRecurring === false,
@@ -137,7 +211,14 @@ function ReadyCalendarBody() {
             });
           },
           onTimedChange: (timed) =>
-            onSearchChange({ timed: timed ? "1" : "0" }),
+            onSearchChange({
+              timed:
+                timed === (search.period !== "year")
+                  ? undefined
+                  : timed
+                    ? "1"
+                    : "0",
+            }),
           onRecurringChange: (hide) =>
             onSearchChange({ hideRecurring: hide ? "1" : undefined }),
           onManage: () => setConnectOpen(true),
@@ -165,17 +246,12 @@ function ReadyCalendarBody() {
         }
         filters={filters}
         onShowAllKinds={() =>
-          onSearchChange({
-            kinds: undefined,
-            kindsExclude: undefined,
-            members: undefined,
-            membersExclude: undefined,
-          })
+          onFilterChange({ kinds: undefined, kindsExclude: undefined })
         }
         filterBar={({ kindCounts }) => (
           <CalendarFilterBar
             search={filterBarSearch}
-            onSearchChange={onSearchChange}
+            onSearchChange={onFilterChange}
             mode={search.period === "schedule" ? "schedule" : "calendar"}
             kindCounts={kindCounts}
           />

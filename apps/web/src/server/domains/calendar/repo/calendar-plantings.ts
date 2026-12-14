@@ -3,8 +3,8 @@ import type {
   CalendarPlantingSeason,
   CalendarRangeInput,
 } from "@cubby/schemas/calendar";
+import { calendarSourceMatches } from "@cubby/schemas/calendar";
 import type { RawCalendarItem as CalendarItem } from "@cubby/schemas/calendar-raw-read";
-import { matchesIncludeExclude } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { AnyColumn, SQL } from "drizzle-orm";
 import {
@@ -71,7 +71,7 @@ export const loadCalendarPlantings = (
   sourceCondition?: SQL,
   page?: { limit: number; offset: number },
 ) => {
-  if (!matchesIncludeExclude("planting", input.kinds, input.kindsExclude)) {
+  if (!calendarSourceMatches("planting", input)) {
     return Promise.resolve([]);
   }
   const query = getDb(db)
@@ -116,6 +116,75 @@ export const loadSchedulePlantingIds = (
         sourceCondition,
       ),
     );
+
+/** A season starts when the planting was sown, or transplanted if never sown here. */
+const seasonStart = sql<string>`coalesce(${planting.sowedOn}, ${planting.transplantedOn})`;
+
+/** A season overlaps the range: started by its last day, and not finished
+ * before its first. No finish date means still in the ground, unless the
+ * status already says finished. Shared by season bars and the timeline. */
+const seasonOverlaps = (input: CalendarRangeInput, endInclusive: string) =>
+  and(
+    lte(seasonStart, endInclusive),
+    or(
+      gte(planting.finishedOn, input.startDate),
+      and(isNull(planting.finishedOn), ne(planting.status, "finished")),
+    ),
+  );
+
+/**
+ * The Schedule timeline's Plantings: a milestone in the range, a season that
+ * straddles it with no milestone inside, or no date at all. Only the fields
+ * the timeline lays out, mapped to its row shape.
+ */
+export const loadTimelinePlantings = async (
+  db: Database,
+  input: CalendarRangeInput,
+  endInclusive: string,
+  sourceCondition?: SQL,
+) => {
+  const rows = await getDb(db)
+    .select({
+      status: planting.status,
+      shortcode: planting.shortcode,
+      plantName: plant.name,
+      gardenGuideKey: plant.gardenGuideKey,
+      locationName: location.name,
+      plannedWindow: planting.plannedWindow,
+      sowedOn: planting.sowedOn,
+      transplantedOn: planting.transplantedOn,
+      finishedOn: planting.finishedOn,
+    })
+    .from(planting)
+    .innerJoin(plant, eq(planting.plantId, plant.id))
+    .leftJoin(location, eq(planting.locationId, location.id))
+    .where(
+      and(
+        notDeleted(planting),
+        or(
+          milestoneInRange(input, endInclusive),
+          seasonOverlaps(input, endInclusive),
+          noMilestone(),
+        ),
+        sourceCondition,
+      ),
+    );
+  return rows.map((row) => ({
+    finished: row.status === "finished",
+    id: parseShortcodeFor("planting", row.shortcode),
+    displayName: plantingDisplayName({
+      name: row.plantName,
+      gardenGuideKey: row.gardenGuideKey,
+    }),
+    locationName: row.locationName,
+    plannedWindow: row.plannedWindow,
+    season:
+      row.sowedOn === null && row.finishedOn === null
+        ? null
+        : { start: row.sowedOn, end: row.finishedOn },
+    transplantedOn: row.transplantedOn,
+  }));
+};
 
 /** Row shape `mapPlantingItems` maps from — kept structural (not tied to the
  * query builder's inferred type) so it doubles as a pure unit-test fixture
@@ -174,9 +243,6 @@ export const mapPlantingItems = (
     }),
   );
 
-/** A season starts when the planting was sown, or transplanted if never sown here. */
-const seasonStart = sql<string>`coalesce(${planting.sowedOn}, ${planting.transplantedOn})`;
-
 /**
  * Every planting whose season overlaps the queried range, milestone in range
  * or not: it started on or before the last day and has not finished before the
@@ -205,11 +271,7 @@ export const loadCalendarPlantingSeasons = (
     .where(
       and(
         notDeleted(planting),
-        lte(seasonStart, endInclusive),
-        or(
-          gte(planting.finishedOn, input.startDate),
-          and(isNull(planting.finishedOn), ne(planting.status, "finished")),
-        ),
+        seasonOverlaps(input, endInclusive),
         sourceCondition,
       ),
     )

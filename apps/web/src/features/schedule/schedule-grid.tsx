@@ -3,6 +3,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,6 +11,7 @@ import {
 } from "react";
 
 import { formatInstant } from "~/lib/date-format";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { householdLocalDate } from "~/lib/household-date";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
@@ -60,6 +62,12 @@ interface ScheduleGridProps {
   rows: readonly ScheduleRow[];
   window: ScheduleWindow;
   scale?: ScheduleScale;
+  /** Calendar owns the visible range and scale. */
+  viewport?: {
+    anchorDate: string;
+    scale: ScheduleScale;
+    onScaleChange: (scale: ScheduleScale) => void;
+  };
   /**
    * `rows` (the default) draws one row per record. `packed` draws one tall
    * row per group and packs its records into lanes.
@@ -81,6 +89,12 @@ const SCALE_WIDTH = {
   month: 4,
 } satisfies Record<ScheduleScale, number>;
 
+const CALENDAR_SCALE = {
+  day: { label: "1 month", minDayWidth: 24 },
+  week: { label: "3 months", minDayWidth: 8 },
+  month: { label: "12 months", minDayWidth: 2.25 },
+} satisfies Record<ScheduleScale, { label: string; minDayWidth: number }>;
+
 /** Center a date in the space left after the pinned label column. */
 export function scheduleScrollLeft(
   day: number,
@@ -88,13 +102,14 @@ export function scheduleScrollLeft(
   dayWidth: number,
   viewportWidth: number,
   timelineWidth: number,
+  labelWidth = LABEL_WIDTH,
 ): number {
-  const dateArea = Math.max(0, viewportWidth - LABEL_WIDTH);
+  const dateArea = Math.max(0, viewportWidth - labelWidth);
   return Math.max(
     0,
     Math.min(
       (day - startDay + 0.5) * dayWidth - dateArea / 2,
-      Math.max(0, LABEL_WIDTH + timelineWidth - viewportWidth),
+      Math.max(0, labelWidth + timelineWidth - viewportWidth),
     ),
   );
 }
@@ -124,11 +139,14 @@ function formatDay(index: number): string {
   return formatInstant(dateAt(index), "monthDay", "UTC");
 }
 
-function segmentDescription(segment: ScheduleSegment): string {
+function segmentDescription(
+  segment: ScheduleSegment,
+  dayLabel: (day: number) => string,
+): string {
   const start = scheduleDayIndex(segment.startDate);
   const end = scheduleDayIndex(segment.endDate ?? segment.startDate);
   if (start == null || end == null) return segment.label;
-  return `${segment.label}, ${formatDay(start)}${end === start ? "" : ` to ${formatDay(end)}`}`;
+  return `${segment.label}, ${dayLabel(start)}${end === start ? "" : ` to ${dayLabel(end)}`}`;
 }
 
 function defaultScale(span: number): ScheduleScale {
@@ -219,6 +237,7 @@ export function ScheduleGrid({
   rows,
   window,
   scale,
+  viewport,
   layout = "rows",
   ariaLabel,
   renderLabel,
@@ -231,23 +250,92 @@ export function ScheduleGrid({
   const startDay = start ?? 0;
   const endDay = end ?? -1;
   const span = validWindow ? endDay - startDay + 1 : 0;
+  const mobile = useIsMobile();
   const [localScale, setLocalScale] = useState<ScheduleScale | null>(null);
-  const activeScale = localScale ?? scale ?? defaultScale(span);
-  const dayWidth = SCALE_WIDTH[activeScale];
-  const timelineWidth = Math.max(640, span * dayWidth);
+  const activeScale =
+    viewport?.scale ?? localScale ?? scale ?? defaultScale(span);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const adaptive = viewport != null;
+  const labelWidth =
+    adaptive && viewportWidth > 0
+      ? Math.min(
+          336,
+          Math.max(160, Math.floor(viewportWidth * 0.28)),
+          Math.floor(viewportWidth / 2),
+        )
+      : adaptive
+        ? 160
+        : LABEL_WIDTH;
+  const dayWidth = adaptive
+    ? Math.max(
+        CALENDAR_SCALE[activeScale].minDayWidth,
+        span > 0 ? (viewportWidth - labelWidth) / span : 0,
+      )
+    : SCALE_WIDTH[activeScale];
+  const timelineWidth = adaptive
+    ? span * dayWidth
+    : Math.max(640, span * dayWidth);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const previousWindow = useRef<string | null>(null);
   const previousScale = useRef<ScheduleScale | null>(null);
+  const previousAnchor = useRef<string | undefined>(undefined);
+  const centeredGrid = useRef<HTMLDivElement | null>(null);
+  const previousGeometry = useRef({ viewportWidth, dayWidth, labelWidth });
   const scaleAnchor = useRef<number | null>(null);
   const desktopRowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const today = scheduleDayIndex(householdLocalDate());
   const todayInRange = today != null && today >= startDay && today <= endDay;
   const windowKey = `${window.startDate}:${window.endDate}`;
+  const anchorDate = viewport?.anchorDate;
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!adaptive || !validWindow || mobile || !grid) return;
+    const measure = () => setViewportWidth(grid.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, [adaptive, mobile, validWindow]);
 
   useLayoutEffect(() => {
     const grid = gridRef.current;
     if (!grid || !validWindow) return;
-    const changedWindow = previousWindow.current !== windowKey;
+    if (adaptive && viewportWidth !== grid.clientWidth) return;
+    const changedWindow =
+      centeredGrid.current !== grid || previousWindow.current !== windowKey;
+    if (adaptive) {
+      const previous = previousGeometry.current;
+      const changedFocus =
+        changedWindow ||
+        previousAnchor.current !== anchorDate ||
+        previousScale.current !== activeScale;
+      const changedWidth = previous.viewportWidth !== viewportWidth;
+      if (changedFocus || changedWidth) {
+        const focusDay = changedFocus
+          ? (scheduleDayIndex(anchorDate ?? "") ?? startDay)
+          : startDay +
+            (grid.scrollLeft +
+              (previous.viewportWidth - previous.labelWidth) / 2) /
+              previous.dayWidth -
+            0.5;
+        grid.scrollLeft = scheduleScrollLeft(
+          focusDay,
+          startDay,
+          dayWidth,
+          viewportWidth,
+          timelineWidth,
+          labelWidth,
+        );
+      }
+      previousGeometry.current = { viewportWidth, dayWidth, labelWidth };
+      previousAnchor.current = anchorDate;
+      previousWindow.current = windowKey;
+      previousScale.current = activeScale;
+      centeredGrid.current = grid;
+      return;
+    }
     if (changedWindow || previousScale.current !== activeScale) {
       const focusDay = changedWindow
         ? todayInRange
@@ -265,18 +353,28 @@ export function ScheduleGrid({
       previousScale.current = activeScale;
       scaleAnchor.current = null;
     }
+    centeredGrid.current = grid;
   }, [
     activeScale,
+    adaptive,
+    anchorDate,
     dayWidth,
+    labelWidth,
+    mobile,
     startDay,
     timelineWidth,
     today,
     todayInRange,
     validWindow,
+    viewportWidth,
     windowKey,
   ]);
 
   const chooseScale = (choice: ScheduleScale) => {
+    if (viewport) {
+      if (choice !== activeScale) viewport.onScaleChange(choice);
+      return;
+    }
     const grid = gridRef.current;
     if (grid && choice !== activeScale) {
       const dateArea = Math.max(0, grid.clientWidth - LABEL_WIDTH);
@@ -300,33 +398,407 @@ export function ScheduleGrid({
         dayWidth,
         grid.clientWidth,
         timelineWidth,
+        labelWidth,
       );
     }
   };
   const months = useMemo(
-    () => (validWindow ? monthTicks(startDay, endDay) : []),
-    [endDay, startDay, validWindow],
+    () => (validWindow && !mobile ? monthTicks(startDay, endDay) : []),
+    [endDay, mobile, startDay, validWindow],
   );
   const minors = useMemo(
-    () => (validWindow ? minorTicks(startDay, endDay, activeScale) : []),
-    [activeScale, endDay, startDay, validWindow],
+    () =>
+      validWindow && !mobile && !(adaptive && activeScale === "month")
+        ? minorTicks(startDay, endDay, activeScale)
+        : [],
+    [activeScale, adaptive, endDay, mobile, startDay, validWindow],
   );
+  const rowLabel = useCallback(
+    (row: ScheduleRow) => renderLabel?.(row) ?? row.name,
+    [renderLabel],
+  );
+  const describe = useMemo(() => {
+    const labels = new Map<number, string>();
+    const dayLabel = (day: number) => {
+      if (day < startDay || day > endDay) return formatDay(day);
+      const known = labels.get(day);
+      if (known !== undefined) return known;
+      const label = formatDay(day);
+      labels.set(day, label);
+      return label;
+    };
+    return (segment: ScheduleSegment) => segmentDescription(segment, dayLabel);
+  }, [endDay, startDay]);
 
   if (!validWindow) {
     return <p role="alert">The schedule date range is invalid.</p>;
   }
 
-  const rowLabel = (row: ScheduleRow) => renderLabel?.(row) ?? row.name;
+  // The CSS breakpoint hides the desktop SSR fallback on phones before hydration.
+  const mobileList = mobile && (
+    <div className="px-3 py-1 md:hidden">
+      <RecordList aria-label={ariaLabel}>
+        {rows.map((row) => {
+          const indent = {
+            paddingInlineStart: `${Math.min(row.depth, 6) * 12}px`,
+          };
+          return (
+            <RecordRow
+              key={row.id}
+              clip={false}
+              primary={
+                <span
+                  className="flex min-w-0 flex-1 items-center gap-2 font-medium"
+                  style={indent}
+                >
+                  {row.expandable && onToggle && (
+                    <button
+                      type="button"
+                      aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.name}`}
+                      aria-expanded={row.expanded ?? false}
+                      onClick={() => onToggle(row.id)}
+                      className="-m-2 inline-flex size-11 shrink-0 items-center justify-center"
+                    >
+                      {row.expanded ? (
+                        <ChevronDownIcon className="size-4" />
+                      ) : (
+                        <ChevronRightIcon className="size-4" />
+                      )}
+                    </button>
+                  )}
+                  <span className="min-w-0 flex-1 [&_a]:inline-flex [&_a]:min-h-11 [&_a]:max-w-full [&_a]:items-center">
+                    {rowLabel(row)}
+                  </span>
+                </span>
+              }
+              secondary={
+                row.meta ? (
+                  <span className="block break-words" style={indent}>
+                    {row.meta}
+                  </span>
+                ) : null
+              }
+              detail={
+                row.group ? null : (
+                  <span
+                    className="block text-xs/5 text-muted-foreground"
+                    style={indent}
+                  >
+                    {row.segments.length > 0
+                      ? row.segments.map(describe).join(" · ")
+                      : (row.noDateLabel ?? "No date")}
+                  </span>
+                )
+              }
+            />
+          );
+        })}
+      </RecordList>
+    </div>
+  );
+  const desktopGrid = !mobile && (
+    <div
+      ref={gridRef}
+      className="hidden max-h-[min(70vh,48rem)] overflow-auto md:block"
+      role="grid"
+      aria-label={ariaLabel}
+    >
+      <div style={{ width: labelWidth + timelineWidth }}>
+        <div
+          className="sticky top-0 z-30 flex border-b border-border bg-card"
+          style={{
+            height:
+              adaptive && activeScale === "month"
+                ? HEADER_HEIGHT / 2
+                : HEADER_HEIGHT,
+          }}
+          role="row"
+        >
+          <div
+            className="sticky left-0 z-40 flex shrink-0 items-end border-r border-border bg-card px-2 pb-1 text-xs font-medium text-muted-foreground"
+            style={{ width: labelWidth }}
+            role="columnheader"
+          >
+            Activity
+          </div>
+          <div
+            className="relative shrink-0 bg-card"
+            style={{ width: timelineWidth }}
+            role="columnheader"
+            aria-label={`${formatDay(startDay)} to ${formatDay(endDay)}`}
+          >
+            <div className="absolute inset-x-0 top-0 h-7 border-b border-border">
+              {months.map((tick, index) => (
+                <span
+                  key={tick.day}
+                  className={cn(
+                    "absolute top-1 truncate pl-1 text-xs font-medium",
+                    adaptive && "border-l border-border",
+                  )}
+                  style={{
+                    left: Math.max(0, (tick.day - startDay) * dayWidth),
+                    width: adaptive
+                      ? ((months[index + 1]?.day ?? endDay + 1) -
+                          Math.max(startDay, tick.day)) *
+                        dayWidth
+                      : undefined,
+                  }}
+                >
+                  {tick.label} {tick.year}
+                </span>
+              ))}
+            </div>
+            <div className="absolute inset-x-0 bottom-0 h-7">
+              {minors.map((tick, index) => {
+                const width =
+                  ((minors[index + 1]?.day ?? endDay + 1) - tick.day) *
+                  dayWidth;
+                // A final partial week can be just one day wide. Keep the tick
+                // and expose the full date without drawing a partial number.
+                const markerOnly =
+                  adaptive && activeScale === "week" && width < 48;
+                return (
+                  <span
+                    key={tick.day}
+                    className={cn(
+                      "absolute top-1 overflow-hidden border-l border-border text-2xs whitespace-nowrap text-muted-foreground",
+                      markerOnly ? "h-4" : "pl-1",
+                    )}
+                    style={{
+                      left: (tick.day - startDay) * dayWidth,
+                      width: adaptive ? width : undefined,
+                    }}
+                    title={markerOnly ? tick.label : undefined}
+                  >
+                    {markerOnly ? (
+                      <span className="sr-only">{tick.label}</span>
+                    ) : (
+                      tick.label
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="relative">
+          <div
+            className="pointer-events-none absolute top-0 bottom-0"
+            style={{ left: labelWidth, width: timelineWidth }}
+            aria-hidden="true"
+          >
+            {months.map((tick) => (
+              <span
+                key={tick.day}
+                className="absolute top-0 bottom-0 border-l border-border"
+                style={{
+                  left: (Math.max(startDay, tick.day) - startDay) * dayWidth,
+                }}
+              />
+            ))}
+            {(() => {
+              return todayInRange ? (
+                <span
+                  data-testid="schedule-today-line"
+                  className="absolute top-0 bottom-0 z-10 border-l-2 border-primary/70"
+                  style={{
+                    left: (today! - startDay + (adaptive ? 0.5 : 0)) * dayWidth,
+                  }}
+                />
+              ) : null;
+            })()}
+          </div>
+          {layout === "packed" ? (
+            <SchedulePackedLanes
+              rows={rows}
+              startDay={startDay}
+              endDay={endDay}
+              dayWidth={dayWidth}
+              labelWidth={labelWidth}
+              timelineWidth={timelineWidth}
+              dateAreaWidth={adaptive ? viewportWidth - labelWidth : undefined}
+              dayIndex={scheduleDayIndex}
+              describe={describe}
+              rowLabel={rowLabel}
+              onRowActivate={onRowActivate}
+            />
+          ) : null}
+          {(layout === "packed" ? [] : rows).map((row, index) => (
+            <div
+              key={row.id}
+              ref={(node) => {
+                desktopRowRefs.current[index] = node;
+              }}
+              role="row"
+              tabIndex={0}
+              aria-label={`${row.name}${row.meta ? `, ${row.meta}` : ""}${!row.group && row.segments.length === 0 ? `, ${row.noDateLabel ?? "No date"}` : ""}`}
+              onKeyDown={(event) =>
+                onRowKeyDown(
+                  event,
+                  index,
+                  rows,
+                  desktopRowRefs,
+                  onToggle,
+                  onRowActivate,
+                )
+              }
+              className={cn(
+                "relative flex border-b border-border/70 text-sm/5 focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                row.group ? "bg-muted/50 font-semibold" : "hover:bg-muted/40",
+              )}
+              style={{ height: ROW_HEIGHT }}
+            >
+              <div
+                className={cn(
+                  "sticky left-0 z-20 flex shrink-0 items-center gap-1 border-r border-border px-2",
+                  row.group ? "bg-muted" : "bg-card",
+                )}
+                style={{ width: labelWidth }}
+                role="rowheader"
+              >
+                <span
+                  className="shrink-0"
+                  style={{ width: Math.min(row.depth, 8) * 12 }}
+                  aria-hidden="true"
+                />
+                {row.expandable && onToggle ? (
+                  <button
+                    type="button"
+                    aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.name}`}
+                    aria-expanded={row.expanded ?? false}
+                    onClick={() => onToggle(row.id)}
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    {row.expanded ? (
+                      <ChevronDownIcon className="size-3.5" />
+                    ) : (
+                      <ChevronRightIcon className="size-3.5" />
+                    )}
+                  </button>
+                ) : !adaptive ? (
+                  <span className="w-7 shrink-0" aria-hidden="true" />
+                ) : null}
+                <span className="min-w-0 flex-1 truncate [&_a]:max-w-full">
+                  {rowLabel(row)}
+                </span>
+                {row.meta && (
+                  <span
+                    className={cn(
+                      "max-w-24 shrink-0 truncate text-xs text-muted-foreground",
+                      adaptive && "max-w-[35%]",
+                    )}
+                    title={row.meta}
+                    aria-label={row.meta}
+                  >
+                    {row.metaShort ?? row.meta}
+                  </span>
+                )}
+              </div>
+              <div
+                className="relative z-0 shrink-0 overflow-hidden"
+                style={{ width: timelineWidth }}
+                role="gridcell"
+              >
+                {!row.group && row.segments.length === 0 && (
+                  <span className="absolute top-1.5 left-2 text-xs text-muted-foreground">
+                    {row.noDateLabel ?? "No date"}
+                  </span>
+                )}
+                {row.segments.map((segment) => {
+                  const first = scheduleDayIndex(segment.startDate);
+                  const last = scheduleDayIndex(
+                    segment.endDate ?? segment.startDate,
+                  );
+                  if (
+                    first == null ||
+                    last == null ||
+                    last < startDay ||
+                    first > endDay ||
+                    last < first
+                  )
+                    return null;
+                  const left =
+                    (Math.max(first, startDay) - startDay) * dayWidth;
+                  const width = Math.max(
+                    dayWidth,
+                    (Math.min(last, endDay) - Math.max(first, startDay) + 1) *
+                      dayWidth,
+                  );
+                  const color =
+                    segment.color ??
+                    (segment.variant === "reference"
+                      ? "var(--chart-5)"
+                      : "var(--chart-1)");
+                  const style: CSSProperties = {
+                    left,
+                    backgroundColor: color,
+                    borderColor: color,
+                  };
+                  const description = describe(segment);
+                  return segment.variant === "milestone" ? (
+                    <span
+                      key={segment.id}
+                      role="img"
+                      aria-label={description}
+                      title={description}
+                      className={cn(
+                        "absolute z-[1] size-2 rotate-45 border bg-card",
+                        adaptive ? "top-1 -translate-x-1/2" : "top-3",
+                      )}
+                      style={{
+                        ...style,
+                        left:
+                          left +
+                          (adaptive
+                            ? dayWidth / 2
+                            : Math.max(0, dayWidth / 2 - 4)),
+                        ...(adaptive
+                          ? {
+                              width: Math.min(8, dayWidth / Math.SQRT2),
+                              height: Math.min(8, dayWidth / Math.SQRT2),
+                            }
+                          : {}),
+                      }}
+                    />
+                  ) : (
+                    <span
+                      key={segment.id}
+                      role="img"
+                      aria-label={description}
+                      title={description}
+                      className={cn(
+                        "absolute top-[8px] flex h-4 max-w-none items-center overflow-hidden rounded-[2px] border px-1 text-2xs leading-none font-medium whitespace-nowrap text-primary-foreground",
+                        segment.variant === "reference" &&
+                          "border-dashed bg-transparent! text-foreground",
+                      )}
+                      style={{ ...style, width }}
+                    >
+                      {width >= 96 ? (
+                        <span className="block min-w-0 truncate">
+                          {segment.label}
+                        </span>
+                      ) : null}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="min-w-0 border border-border bg-card">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-2 py-1 md:min-h-8">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-2 py-1 md:min-h-8">
         <span className="truncate text-xs font-medium text-muted-foreground">
           {ariaLabel}
         </span>
         <div
           className="hidden items-center gap-0.5 md:flex"
-          aria-label="Schedule scale"
+          aria-label={adaptive ? "Schedule zoom" : "Schedule scale"}
         >
           {todayInRange && (
             <button
@@ -334,7 +806,7 @@ export function ScheduleGrid({
               onClick={scrollToToday}
               className="mr-2 min-h-7 rounded-sm px-2 text-xs font-medium text-primary hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              Today
+              {adaptive ? "Center today" : "Today"}
             </button>
           )}
           {(["day", "week", "month"] as const).map((choice) => (
@@ -344,318 +816,26 @@ export function ScheduleGrid({
               aria-pressed={activeScale === choice}
               onClick={() => chooseScale(choice)}
               className={cn(
-                "min-h-7 rounded-sm px-2 text-xs capitalize focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                "min-h-7 rounded-sm px-2 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                !adaptive && "capitalize",
                 activeScale === choice
                   ? "bg-muted text-foreground"
                   : "text-muted-foreground hover:bg-muted",
               )}
             >
-              {choice}
+              {adaptive ? CALENDAR_SCALE[choice].label : choice}
             </button>
           ))}
         </div>
       </div>
 
-      {/* `.ledger` sets display, so the breakpoint hides a wrapper instead. */}
-      <div className="px-3 py-1 md:hidden">
-        <RecordList aria-label={ariaLabel}>
-          {rows.map((row) => {
-            const indent = {
-              paddingInlineStart: `${Math.min(row.depth, 6) * 12}px`,
-            };
-            return (
-              <RecordRow
-                key={row.id}
-                clip={false}
-                primary={
-                  <span
-                    className="flex min-w-0 flex-1 items-center gap-2 font-medium"
-                    style={indent}
-                  >
-                    {row.expandable && onToggle && (
-                      <button
-                        type="button"
-                        aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.name}`}
-                        aria-expanded={row.expanded ?? false}
-                        onClick={() => onToggle(row.id)}
-                        className="-m-2 inline-flex size-11 shrink-0 items-center justify-center"
-                      >
-                        {row.expanded ? (
-                          <ChevronDownIcon className="size-4" />
-                        ) : (
-                          <ChevronRightIcon className="size-4" />
-                        )}
-                      </button>
-                    )}
-                    <span className="min-w-0 flex-1 [&_a]:inline-flex [&_a]:min-h-11 [&_a]:max-w-full [&_a]:items-center">
-                      {rowLabel(row)}
-                    </span>
-                  </span>
-                }
-                secondary={
-                  row.meta ? (
-                    <span className="block break-words" style={indent}>
-                      {row.meta}
-                    </span>
-                  ) : null
-                }
-                detail={
-                  row.group ? null : (
-                    <span
-                      className="block text-xs/5 text-muted-foreground"
-                      style={indent}
-                    >
-                      {row.segments.length > 0
-                        ? row.segments.map(segmentDescription).join(" · ")
-                        : (row.noDateLabel ?? "No date")}
-                    </span>
-                  )
-                }
-              />
-            );
-          })}
-        </RecordList>
-      </div>
-
-      <div
-        ref={gridRef}
-        className="hidden max-h-[min(70vh,48rem)] overflow-auto md:block"
-        role="grid"
-        aria-label={ariaLabel}
-      >
-        <div style={{ width: LABEL_WIDTH + timelineWidth }}>
-          <div
-            className="sticky top-0 z-30 flex border-b border-border bg-card"
-            style={{ height: HEADER_HEIGHT }}
-            role="row"
-          >
-            <div
-              className="sticky left-0 z-40 flex shrink-0 items-end border-r border-border bg-card px-2 pb-1 text-xs font-medium text-muted-foreground"
-              style={{ width: LABEL_WIDTH }}
-              role="columnheader"
-            >
-              Activity
-            </div>
-            <div
-              className="relative shrink-0 bg-card"
-              style={{ width: timelineWidth }}
-              role="columnheader"
-              aria-label={`${formatDay(startDay)} to ${formatDay(endDay)}`}
-            >
-              <div className="absolute inset-x-0 top-0 h-7 border-b border-border">
-                {months.map((tick) => (
-                  <span
-                    key={tick.day}
-                    className="absolute top-1 truncate pl-1 text-xs font-medium"
-                    style={{
-                      left: Math.max(0, (tick.day - startDay) * dayWidth),
-                    }}
-                  >
-                    {tick.label} {tick.year}
-                  </span>
-                ))}
-              </div>
-              <div className="absolute inset-x-0 bottom-0 h-7">
-                {minors.map((tick) => (
-                  <span
-                    key={tick.day}
-                    className="absolute top-1 border-l border-border pl-1 text-2xs text-muted-foreground"
-                    style={{ left: (tick.day - startDay) * dayWidth }}
-                  >
-                    {tick.label}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="relative">
-            <div
-              className="pointer-events-none absolute top-0 bottom-0"
-              style={{ left: LABEL_WIDTH, width: timelineWidth }}
-              aria-hidden="true"
-            >
-              {months.map((tick) => (
-                <span
-                  key={tick.day}
-                  className="absolute top-0 bottom-0 border-l border-border"
-                  style={{ left: (tick.day - startDay) * dayWidth }}
-                />
-              ))}
-              {(() => {
-                return todayInRange ? (
-                  <span
-                    data-testid="schedule-today-line"
-                    className="absolute top-0 bottom-0 z-10 border-l-2 border-primary/70"
-                    style={{ left: (today! - startDay) * dayWidth }}
-                  />
-                ) : null;
-              })()}
-            </div>
-            {layout === "packed" ? (
-              <SchedulePackedLanes
-                rows={rows}
-                startDay={startDay}
-                endDay={endDay}
-                dayWidth={dayWidth}
-                labelWidth={LABEL_WIDTH}
-                timelineWidth={timelineWidth}
-                dayIndex={scheduleDayIndex}
-                describe={segmentDescription}
-                rowLabel={rowLabel}
-                onRowActivate={onRowActivate}
-              />
-            ) : null}
-            {(layout === "packed" ? [] : rows).map((row, index) => (
-              <div
-                key={row.id}
-                ref={(node) => {
-                  desktopRowRefs.current[index] = node;
-                }}
-                role="row"
-                tabIndex={0}
-                aria-label={`${row.name}${row.meta ? `, ${row.meta}` : ""}${!row.group && row.segments.length === 0 ? `, ${row.noDateLabel ?? "No date"}` : ""}`}
-                onKeyDown={(event) =>
-                  onRowKeyDown(
-                    event,
-                    index,
-                    rows,
-                    desktopRowRefs,
-                    onToggle,
-                    onRowActivate,
-                  )
-                }
-                className={cn(
-                  "relative flex border-b border-border/70 text-sm/5 focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                  row.group ? "bg-muted/50 font-semibold" : "hover:bg-muted/40",
-                )}
-                style={{ height: ROW_HEIGHT }}
-              >
-                <div
-                  className={cn(
-                    "sticky left-0 z-20 flex shrink-0 items-center gap-1 border-r border-border px-2",
-                    row.group ? "bg-muted" : "bg-card",
-                  )}
-                  style={{ width: LABEL_WIDTH }}
-                  role="rowheader"
-                >
-                  <span
-                    className="shrink-0"
-                    style={{ width: Math.min(row.depth, 8) * 12 }}
-                    aria-hidden="true"
-                  />
-                  {row.expandable && onToggle ? (
-                    <button
-                      type="button"
-                      aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.name}`}
-                      aria-expanded={row.expanded ?? false}
-                      onClick={() => onToggle(row.id)}
-                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      {row.expanded ? (
-                        <ChevronDownIcon className="size-3.5" />
-                      ) : (
-                        <ChevronRightIcon className="size-3.5" />
-                      )}
-                    </button>
-                  ) : (
-                    <span className="w-7 shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate [&_a]:max-w-full">
-                    {rowLabel(row)}
-                  </span>
-                  {row.meta && (
-                    <span
-                      className="max-w-24 shrink-0 truncate text-xs text-muted-foreground"
-                      title={row.meta}
-                      aria-label={row.meta}
-                    >
-                      {row.metaShort ?? row.meta}
-                    </span>
-                  )}
-                </div>
-                <div
-                  className="relative z-0 shrink-0 overflow-hidden"
-                  style={{ width: timelineWidth }}
-                  role="gridcell"
-                >
-                  {!row.group && row.segments.length === 0 && (
-                    <span className="absolute top-1.5 left-2 text-xs text-muted-foreground">
-                      {row.noDateLabel ?? "No date"}
-                    </span>
-                  )}
-                  {row.segments.map((segment) => {
-                    const first = scheduleDayIndex(segment.startDate);
-                    const last = scheduleDayIndex(
-                      segment.endDate ?? segment.startDate,
-                    );
-                    if (
-                      first == null ||
-                      last == null ||
-                      last < startDay ||
-                      first > endDay ||
-                      last < first
-                    )
-                      return null;
-                    const left =
-                      (Math.max(first, startDay) - startDay) * dayWidth;
-                    const width = Math.max(
-                      dayWidth,
-                      (Math.min(last, endDay) - Math.max(first, startDay) + 1) *
-                        dayWidth,
-                    );
-                    const color =
-                      segment.color ??
-                      (segment.variant === "reference"
-                        ? "var(--chart-5)"
-                        : "var(--chart-1)");
-                    const style: CSSProperties = {
-                      left,
-                      backgroundColor: color,
-                      borderColor: color,
-                    };
-                    return segment.variant === "milestone" ? (
-                      <span
-                        key={segment.id}
-                        role="img"
-                        aria-label={segmentDescription(segment)}
-                        title={segmentDescription(segment)}
-                        className="absolute top-3 size-2 rotate-45 border bg-card"
-                        style={{
-                          ...style,
-                          left: left + Math.max(0, dayWidth / 2 - 4),
-                        }}
-                      />
-                    ) : (
-                      <span
-                        key={segment.id}
-                        role="img"
-                        aria-label={segmentDescription(segment)}
-                        title={segmentDescription(segment)}
-                        className={cn(
-                          "absolute top-[8px] flex h-4 max-w-none items-center overflow-hidden rounded-[2px] border px-1 text-2xs leading-none font-medium whitespace-nowrap text-primary-foreground",
-                          segment.variant === "reference" &&
-                            "border-dashed bg-transparent! text-foreground",
-                        )}
-                        style={{ ...style, width }}
-                      >
-                        {width >= 96 ? (
-                          <span className="block min-w-0 truncate">
-                            {segment.label}
-                          </span>
-                        ) : null}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      {mobileList}
+      {desktopGrid}
       {rows.length === 0 && (
         <Description className="px-3 py-4">
-          No schedule rows in this view.
+          {adaptive
+            ? "No matching tasks or plantings in this schedule."
+            : "No schedule rows in this view."}
         </Description>
       )}
     </div>

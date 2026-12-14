@@ -188,7 +188,12 @@ const relationMutationRipple = (
  * rather than a catch-all prefix.
  */
 export const ripple = {
-  planting: rippleTags([["planting"], ["gardenEntry"], ["dashboard"]]),
+  planting: rippleTags([
+    ["planting"],
+    ["gardenEntry"],
+    ["dashboard"],
+    ["calendar"],
+  ]),
   /** A plant's own photos and its garden surfaces. */
   plant: rippleTags([["plant"], ["planting"], ["image"]]),
   gardenEntry: rippleTags([
@@ -220,6 +225,8 @@ export const ripple = {
   calendarGoogle: exactRippleTags([["calendar", "google"]]),
   /** The unified calendar window and schedule reads. */
   calendarRange: exactRippleTags([["calendar", "range"]]),
+  /** Event imports cannot affect the task and planting timeline. */
+  calendarEvents: exactRippleTags([["calendar", "events"]]),
   projectOnly: exactRippleTags([["project"]]),
   /** The Run record the generic run detail page reads (`run.detail`). */
   email: rippleTags([["email"], ["run"], ["dashboard"]]),

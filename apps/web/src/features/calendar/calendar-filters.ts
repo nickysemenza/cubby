@@ -41,8 +41,11 @@ export function buildCalendarFilters(
   queryClient: QueryClient,
   search: import("~/entity/entity-list/list-slot-types").ListSearch,
 ): CalendarFilters {
+  const keys = Object.keys(search).filter((key) => search[key] !== undefined);
   const filters = Object.fromEntries(
     entityCalendarKinds.flatMap((kind) => {
+      if (!keys.some((key) => key.startsWith(calendarFilterKey(kind, ""))))
+        return [];
       const specs = calendarEntityFilterSpecs(queryClient, kind);
       const sourceSearch = Object.fromEntries(
         compileFilterCodec(specs).keys.map((key) => [
@@ -62,7 +65,17 @@ export function buildCalendarFilters(
   const topSpecs = [calendarKindsFilterCore, calendarMembersFilterCore];
   const topSides = buildFiltersFromManifest(
     topSpecs,
-    filterGetterFromSearch(topSpecs, search),
+    filterGetterFromSearch(
+      topSpecs,
+      search.period === "schedule" &&
+        (search.scheduleKinds || search.scheduleKindsExclude)
+        ? {
+            ...search,
+            kinds: search.scheduleKinds,
+            kindsExclude: search.scheduleKindsExclude,
+          }
+        : search,
+    ),
   );
   const kinds = calendarKindList(topSides.kinds);
   // A link naming only unknown kinds still asked for a narrowing; reading it

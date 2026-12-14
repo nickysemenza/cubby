@@ -58,6 +58,7 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 import { Switch } from "~/ui/primitives/switch";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { listFieldTypeLabel } from "./column-presentation";
 import {
@@ -904,16 +905,21 @@ function panelSections(
   filtersByField: ReadonlyMap<string, Filter>,
 ) {
   const active: FilterBarField[] = [];
+  const unavailable: FilterBarField[] = [];
   const groups = new Map<string, FilterBarField[]>();
   for (const field of fields) {
     if (isFieldActive(filtersByField.get(field.key))) {
       active.push(field);
       continue;
     }
+    if (field.unsupportedReason) {
+      unavailable.push(field);
+      continue;
+    }
     const group = field.group ?? "Other";
     groups.set(group, [...(groups.get(group) ?? []), field]);
   }
-  return { active, groups: [...groups] };
+  return { active, groups: [...groups], unavailable };
 }
 
 function PanelSection({
@@ -1102,7 +1108,10 @@ export function FiltersPanel({
   const matches = chipFields.filter((field) =>
     labelOf(field).toLocaleLowerCase().includes(needle),
   );
-  const { active, groups } = panelSections(matches, filtersByField);
+  const { active, groups, unavailable } = panelSections(
+    matches,
+    filtersByField,
+  );
   const editor = (field: FilterBarField) => (
     <FilterFieldEditor
       key={field.key}
@@ -1207,6 +1216,20 @@ export function FiltersPanel({
                 {members.map(row)}
               </PanelSection>
             ))}
+            {unavailable.length > 0 &&
+              (needle ? (
+                <PanelSection title="Unavailable in this view">
+                  {unavailable.map(row)}
+                </PanelSection>
+              ) : (
+                <Disclosure
+                  className="border-t border-hairline-soft px-2 py-2"
+                  summary="Unavailable in this view"
+                  meta={unavailable.length}
+                >
+                  {unavailable.map(row)}
+                </Disclosure>
+              ))}
             {matches.length === 0 && (
               <p className="px-2 py-3 text-xs text-muted-foreground">
                 No filter matches “{query.trim()}”.

@@ -1,7 +1,9 @@
+import { calendarSourceMatches } from "@cubby/schemas/calendar";
 import type {
   CalendarRangeInput,
   CalendarSourceKind,
 } from "@cubby/schemas/calendar";
+import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
@@ -11,13 +13,16 @@ import { formatPlainDate } from "~/lib/plain-date";
 import type { CalendarFilters } from "./calendar-filters";
 import {
   getCalendarPeriodRange,
+  isLongCalendarPeriod,
+  type ScheduleZoom,
   householdCalendarDate,
   type CalendarViewPeriod,
 } from "./calendar-period";
+import { calendarKinds } from "./calendar-search";
 
 /** The one read a calendar period makes; the route loader and the page share it. */
 type CalendarRead = {
-  kind: "range" | "schedule";
+  kind: "range" | "timeline" | "overview";
   input: CalendarRangeInput;
 };
 
@@ -32,6 +37,7 @@ function calendarRead({
   today,
   filters,
   lockedKinds,
+  scheduleZoom,
 }: {
   period: CalendarViewPeriod;
   anchorDate: string;
@@ -39,10 +45,12 @@ function calendarRead({
   today: string;
   filters?: CalendarFilters;
   lockedKinds?: CalendarSourceKind[];
+  scheduleZoom?: ScheduleZoom;
 }): CalendarRead {
   const range = getCalendarPeriodRange(
     householdCalendarDate(anchorDate),
     period,
+    scheduleZoom,
   );
   // An embedded calendar's pinned kinds are its whole scope: the page's
   // Show filter neither widens nor narrows it.
@@ -57,7 +65,7 @@ function calendarRead({
     // Schedule's server read evaluates its two sources against the same
     // kind sides, so a Show filter naming neither is an empty Schedule.
     return {
-      kind: "schedule",
+      kind: "timeline",
       input: {
         startDate: formatPlainDate(range.activeStart),
         endDateExclusive: formatPlainDate(range.activeEnd),
@@ -70,6 +78,10 @@ function calendarRead({
       },
     };
   }
+  const includesEvents = calendarSourceMatches("event", {
+    ...kinds,
+    filters: filters?.filters,
+  });
   const startDate = formatPlainDate(range.visibleStart);
   // Week draws the next week compact below it, so it reads both; its totals
   // and actions stay on the one week.
@@ -78,7 +90,7 @@ function calendarRead({
       ? shiftPlainDate(formatPlainDate(range.visibleEnd), 7)
       : formatPlainDate(range.visibleEnd);
   return {
-    kind: "range",
+    kind: isLongCalendarPeriod(period) ? "overview" : "range",
     input: {
       startDate,
       endDateExclusive,
@@ -88,11 +100,13 @@ function calendarRead({
       filters: filters?.filters,
       ...kinds,
       ...members,
-      calendars: filters?.calendars,
-      calendarsExclude: filters?.calendarsExclude,
-      includeTimed:
-        filters?.includeTimed ?? (period === "year" ? false : undefined),
-      includeRecurring: filters?.includeRecurring,
+      ...(includesEvents && {
+        calendars: filters?.calendars,
+        calendarsExclude: filters?.calendarsExclude,
+        includeTimed:
+          filters?.includeTimed ?? (period === "year" ? false : undefined),
+        includeRecurring: filters?.includeRecurring,
+      }),
     },
   };
 }
@@ -100,10 +114,35 @@ function calendarRead({
 const nonEmpty = <T>(values: readonly T[]): [T, ...T[]] | undefined =>
   values.length ? [values[0]!, ...values.slice(1)] : undefined;
 
+export function visibleCalendarKinds(
+  input: CalendarRangeInput,
+  schedule: boolean,
+) {
+  return includeExcludeValues(
+    calendarKinds,
+    input.kinds,
+    input.kindsExclude,
+  ).filter((kind) => !schedule || kind === "task" || kind === "planting");
+}
+
+// Filter bursts otherwise retain every rich day envelope for five minutes.
+export function desktopRangeOptions(input: CalendarRangeInput) {
+  return { ...calendar.range.queryOptions(input), gcTime: 60_000 };
+}
+
 function prefetchCalendarRead(queryClient: QueryClient, read: CalendarRead) {
-  return read.kind === "schedule"
-    ? queryClient.prefetchQuery(calendar.schedule.queryOptions(read.input))
-    : queryClient.prefetchQuery(calendar.range.queryOptions(read.input));
+  switch (read.kind) {
+    case "timeline":
+      return queryClient.prefetchQuery(
+        calendar.timeline.queryOptions(read.input),
+      );
+    case "overview":
+      return queryClient.prefetchQuery(
+        calendar.overview.queryOptions(read.input),
+      );
+    case "range":
+      return queryClient.prefetchQuery(desktopRangeOptions(read.input));
+  }
 }
 
 /** The read's query scope; a new scope mounts a fresh loading boundary. */

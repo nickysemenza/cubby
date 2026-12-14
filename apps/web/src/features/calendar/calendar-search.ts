@@ -84,7 +84,7 @@ const calendarRecordParam = z
   .optional()
   .catch(undefined);
 
-/** How the long periods shade their days (`?shade=`); absent is Events. */
+/** How the long periods shade their days (`?shade=`); absent is Items. */
 const calendarShade = z.enum(["events", "spend", "cooking", "busyness"]);
 
 /**
@@ -96,6 +96,10 @@ export type CalendarYearLayout = (typeof yearLayouts)[number];
 export const calendarSearchSchema = z
   .object({
     period: calendarViewPeriodParam,
+    scheduleZoom: z.enum(["day", "week", "month"]).optional().catch(undefined),
+    scheduleLayout: z.enum(["packed", "rows"]).optional().catch(undefined),
+    scheduleKinds: urlStringParam,
+    scheduleKindsExclude: urlStringParam,
     date: calendarDateParam,
     day: calendarDateParam,
     record: calendarRecordParam,

@@ -1,7 +1,10 @@
 import { calendarContract } from "~/contracts/calendar.contract";
 import {
+  getCalendarDetail,
+  getCalendarOverview,
   getCalendarRange,
   getCalendarSchedule,
+  getCalendarTimeline,
 } from "~/server/domains/calendar/repo/calendar";
 import {
   calendarFeedOrigin,
@@ -25,7 +28,14 @@ const calendarClient = (context: { headers: Headers }) =>
   );
 
 export const calendarHandlers = implementOperationDomain(calendarContract, {
-  range: (context, input) => getCalendarRange(context.db, input),
+  range: (context, input) =>
+    getCalendarRange(context.db, input, { signal: context.signal }),
+  overview: (context, input) =>
+    getCalendarOverview(context.db, input, { signal: context.signal }),
+  detail: (context, input) =>
+    getCalendarDetail(context.db, input, { signal: context.signal }),
+  timeline: (context, input) =>
+    getCalendarTimeline(context.db, input, { signal: context.signal }),
   schedule: async (context, input) => {
     const result = await getCalendarSchedule(context.db, input);
     const [tasks, plantings] = await Promise.all([
@@ -69,6 +79,15 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     discoverGoogleCalendars(context.db, context.actorContext.userId),
   updateGoogleCalendar: (context, input) =>
     updateGoogleCalendar(context.db, context.actorContext.userId, input),
+  refreshStale: async (context, input) => {
+    const { changed } = await syncGoogleCalendars(context.db, {
+      trigger: "stale",
+      sourceIds: input.sourceIds,
+      userId: context.actorContext.userId,
+      budgetMs: 25_000,
+    });
+    return { changed };
+  },
   syncGoogle: async (context, input) => {
     const { results } = await syncGoogleCalendars(context.db, {
       trigger: "manual",

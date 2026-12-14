@@ -14,7 +14,7 @@ import {
   referenceFilterOptionsKey,
 } from "~/entity/filter-manifest";
 import { useDeferredEntityRosters } from "~/entity/hooks/use-deferred-reference-filter-options";
-import { FilterPills } from "~/entity/table/filter-pills";
+import { FilterPills, filterPillsState } from "~/entity/table/filter-pills";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { PeopleIcon } from "~/ui/icons/people.gen";
 
@@ -108,15 +108,31 @@ export function CalendarFilterBar({
       mode === "schedule" && specs ? calendarScheduleFilterSpecs(specs) : specs,
     [mode, specs],
   );
-  if (!visibleSpecs) return null;
-  const kindsSpec = visibleSpecs.find(
+  const kindsSpec = visibleSpecs?.find(
     (spec) => spec.columnId === CALENDAR_KINDS_FILTER,
   );
-
+  const fields = useMemo(() => {
+    if (!kindsSpec || !visibleSpecs) return;
+    const { visible } = filterPillsState(kindsSpec, search);
+    return visibleSpecs
+      .filter((spec) => spec !== kindsSpec)
+      .map((spec) => {
+        const [kind] = spec.columnId.split(".");
+        if (!kind || visible.has(kind) || spec.unsupportedReason) return spec;
+        return {
+          ...spec,
+          unsupportedReason:
+            "Show " + (spec.group ?? "this category") + " to use this filter.",
+        };
+      });
+  }, [visibleSpecs, kindsSpec, search]);
+  if (!fields) return null;
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {mode === "calendar" && kindsSpec && (
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
+      {kindsSpec && (
         <FilterPills
+          reserveReset
+          mouseHold
           spec={kindsSpec}
           search={search}
           onSearchChange={onSearchChange}
@@ -124,23 +140,26 @@ export function CalendarFilterBar({
           renderSuffix={(value) => {
             const source = calendarKinds.find((kind) => kind === value);
             const count = source ? kindCounts?.[source] : undefined;
-            return count === undefined ? null : (
+            return (
               <span
                 className={
-                  count === 0
-                    ? "font-mono font-normal text-muted-foreground tabular-nums"
-                    : "font-mono font-normal tabular-nums"
+                  !count
+                    ? "min-w-[2ch] text-end font-mono font-normal text-muted-foreground tabular-nums"
+                    : "min-w-[2ch] text-end font-mono font-normal tabular-nums"
                 }
               >
                 {count}
               </span>
             );
           }}
+          className="gap-1 [&>button]:px-1"
           label="Calendar kinds shown"
         />
       )}
       {membersSpec && (
         <FilterPills
+          reserveReset
+          mouseHold
           spec={membersSpec}
           search={search}
           onSearchChange={onSearchChange}
@@ -162,7 +181,7 @@ export function CalendarFilterBar({
       )}
       <ManifestFilterBar
         className="md:[&_button]:h-6 md:[&_button]:min-h-0"
-        specs={visibleSpecs}
+        specs={fields}
         filterOptions={filterOptions}
         search={search}
         onSearchChange={onSearchChange}

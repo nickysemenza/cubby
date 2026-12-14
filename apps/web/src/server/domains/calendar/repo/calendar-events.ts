@@ -298,6 +298,7 @@ async function expandOnDemand(
   db: Database,
   source: { id: string; timeZone: string | null; generation: number },
   window: ExpansionWindow,
+  signal?: AbortSignal,
 ): Promise<ExpandedOccurrence[]> {
   // Every master starting before the window ends (RDATEs and multi-day
   // slots can outrun an RRULE UNTIL, so masters are never pruned by it),
@@ -331,6 +332,7 @@ async function expandOnDemand(
       ),
     ),
   );
+  signal?.throwIfAborted();
   return expandCalendarEvents(records, {
     window,
     calendarTimeZone: source.timeZone,
@@ -352,6 +354,7 @@ const loadHouseholdMembers = async (db: Database) =>
 export async function loadCalendarEventItems(
   db: Database,
   input: CalendarRangeInput,
+  signal?: AbortSignal,
 ): Promise<CalendarEventItem[]> {
   if (!calendarSourceMatches("event", input)) return [];
   const q = getDb(db);
@@ -390,6 +393,7 @@ export async function loadCalendarEventItems(
         isNull(googleCalendarSource.unavailableAt),
       ),
     );
+  signal?.throwIfAborted();
   const sources = sourceRows.filter((source) =>
     calendarSelected(input, source.id),
   );
@@ -415,10 +419,31 @@ export async function loadCalendarEventItems(
   );
   const bySourceId = new Map(synced.map((source) => [source.id, source]));
   if (synced.length) {
+    // Timing and recurrence filter in SQL here: a materialized occurrence is
+    // final, so dropping it before consolidation matches dropping it after.
+    // On-demand expansion below still filters only what it expanded, never
+    // the masters and exceptions it expands from.
     const rows = await q
       .select({
         sourceId: googleCalendarOccurrence.sourceId,
-        occurrence: googleCalendarOccurrence,
+        occurrence: {
+          occurrenceId: googleCalendarOccurrence.occurrenceId,
+          masterRemoteEventId: googleCalendarOccurrence.masterRemoteEventId,
+          remoteEventId: googleCalendarOccurrence.remoteEventId,
+          iCalUid: googleCalendarOccurrence.iCalUid,
+          originalStartKey: googleCalendarOccurrence.originalStartKey,
+          summary: googleCalendarOccurrence.summary,
+          location: googleCalendarOccurrence.location,
+          htmlLink: googleCalendarOccurrence.htmlLink,
+          eventType: googleCalendarOccurrence.eventType,
+          allDay: googleCalendarOccurrence.allDay,
+          recurring: googleCalendarOccurrence.recurring,
+          startDate: googleCalendarOccurrence.startDate,
+          endDateExclusive: googleCalendarOccurrence.endDateExclusive,
+          startAt: googleCalendarOccurrence.startAt,
+          endAt: googleCalendarOccurrence.endAt,
+          timeZone: googleCalendarOccurrence.timeZone,
+        },
       })
       .from(googleCalendarOccurrence)
       .innerJoin(
@@ -439,29 +464,43 @@ export async function loadCalendarEventItems(
           ),
           lt(googleCalendarOccurrence.startDate, window.endDateExclusive),
           gt(googleCalendarOccurrence.endDateExclusive, window.startDate),
+          input.includeTimed === false
+            ? eq(googleCalendarOccurrence.allDay, true)
+            : undefined,
+          input.includeRecurring === false
+            ? eq(googleCalendarOccurrence.recurring, false)
+            : undefined,
         ),
       );
     for (const { sourceId, occurrence } of rows) {
       const source = bySourceId.get(sourceId);
       if (source) contributions.push({ source: refOf(source), occurrence });
     }
-    for (const source of synced) {
-      // Only the window this generation's cache recorded as complete counts as
-      // materialized; everything else (all of it when unrecorded) expands on
-      // demand. Overlapping copies merge by occurrence id.
-      const horizon =
-        source.materializedStartDate && source.materializedEndDateExclusive
-          ? {
-              startDate: source.materializedStartDate,
-              endDateExclusive: source.materializedEndDateExclusive,
-            }
-          : null;
-      for (const part of outsideHorizon(window, horizon)) {
-        for (const occurrence of await expandOnDemand(db, source, part))
-          contributions.push({ source: refOf(source), occurrence });
-      }
-    }
+    // Only the window this generation's cache recorded as complete counts as
+    // materialized; everything else (all of it when unrecorded) expands on
+    // demand. Overlapping copies merge by occurrence id. Sources expand side
+    // by side; their results join in source order, as one at a time did.
+    signal?.throwIfAborted();
+    const expanded = await Promise.all(
+      synced.flatMap((source) => {
+        const horizon =
+          source.materializedStartDate && source.materializedEndDateExclusive
+            ? {
+                startDate: source.materializedStartDate,
+                endDateExclusive: source.materializedEndDateExclusive,
+              }
+            : null;
+        return outsideHorizon(window, horizon).map(async (part) => ({
+          source,
+          occurrences: await expandOnDemand(db, source, part, signal),
+        }));
+      }),
+    );
+    for (const { source, occurrences } of expanded)
+      for (const occurrence of occurrences)
+        contributions.push({ source: refOf(source), occurrence });
   }
+  signal?.throwIfAborted();
   const filtered = contributions.filter(
     ({ occurrence }) =>
       (input.includeTimed !== false || occurrence.allDay) &&

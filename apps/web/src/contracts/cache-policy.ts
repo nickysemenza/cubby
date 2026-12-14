@@ -43,6 +43,7 @@ export type RippleKey =
   | "calendar"
   | "calendarGoogle"
   | "calendarRange"
+  | "calendarEvents"
   | "projectOnly"
   | "runOnly"
   | "vendorAccountOnly"

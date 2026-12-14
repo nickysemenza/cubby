@@ -73,7 +73,7 @@ function groupDayItems(items: readonly CalendarItem[]): {
   const shipments: Extract<CalendarItem, { kind: "shipment" }>[] = [];
   const tasks: CalendarItem[] = [];
   const garden: CalendarItem[] = [];
-  const events: CalendarItem[] = [];
+  const events: Extract<CalendarItem, { kind: "event" }>[] = [];
 
   for (const item of items) {
     if (item.kind !== "event" && isOngoingItem(item)) {
@@ -104,6 +104,13 @@ function groupDayItems(items: readonly CalendarItem[]): {
     }
   }
 
+  events.sort(
+    (a, b) =>
+      Number(a.allDay) - Number(b.allDay) ||
+      (a.startAt && b.startAt
+        ? Date.parse(a.startAt) - Date.parse(b.startAt)
+        : 0),
+  );
   spending.sort(
     (a, b) =>
       Math.abs(b.cost ?? 0) - Math.abs(a.cost ?? 0) ||
@@ -127,6 +134,8 @@ function groupDayItems(items: readonly CalendarItem[]): {
   );
 
   const groups: DayGroup[] = [];
+  if (tasks.length > 0)
+    groups.push({ id: "tasks", label: "Tasks", items: tasks });
   if (meals.length > 0)
     groups.push({ id: "meals", label: "Meals", items: meals });
   if (spending.length > 0)
@@ -142,14 +151,22 @@ function groupDayItems(items: readonly CalendarItem[]): {
       label: "Deliveries",
       items: shipments,
     });
-  if (tasks.length > 0)
-    groups.push({ id: "tasks", label: "Tasks", items: tasks });
   if (events.length > 0)
     groups.unshift({ id: "events", label: "Events", items: events });
   if (garden.length > 0)
     groups.push({ id: "garden", label: "Garden", items: garden });
 
   return { groups, ongoing };
+}
+
+export function LateOverflowNotice({ count }: { count?: number }) {
+  if (!count) return null;
+  return (
+    <p className="shrink-0 px-2 py-1 text-xs text-urgency">
+      {count} more overdue {count === 1 ? "item was" : "items were"} left out
+      across the household, before member filters.
+    </p>
+  );
 }
 
 function daySummaryLine(
@@ -333,6 +350,7 @@ export function CalendarDayPanel({
   items,
   summary,
   today,
+  lateOverflow,
   status = { kind: "ready" },
   onDayChange,
   onClose,
@@ -343,6 +361,7 @@ export function CalendarDayPanel({
   items: readonly CalendarItem[];
   summary: CalendarDaySummary;
   today: string;
+  lateOverflow?: number;
   status?: CalendarPanelStatus;
   onDayChange: (day: string) => void;
   onClose: () => void;
@@ -413,6 +432,7 @@ export function CalendarDayPanel({
         onClose={onClose}
         closeLabel="Close day panel"
       >
+        <LateOverflowNotice count={lateOverflow} />
         {status.kind !== "ready" || items.length === 0 ? (
           <PanelStatus
             status={status}
@@ -435,6 +455,7 @@ export function CalendarRangePanel({
   summaryLine,
   days,
   today,
+  lateOverflow,
   status = { kind: "ready" },
   headerRow,
   onClose,
@@ -446,6 +467,7 @@ export function CalendarRangePanel({
   headerRow?: ReactNode;
   days: readonly { day: string; items: readonly CalendarItem[] }[];
   today: string;
+  lateOverflow?: number;
   status?: CalendarPanelStatus;
   onClose: () => void;
   onInspect: (item: CalendarItem) => void;
@@ -461,6 +483,7 @@ export function CalendarRangePanel({
       onClose={onClose}
       closeLabel="Close range"
     >
+      <LateOverflowNotice count={lateOverflow} />
       {status.kind !== "ready" || filled.length === 0 ? (
         <PanelStatus
           status={status}
@@ -505,6 +528,7 @@ export function CalendarDayPeekBody({
   summary,
   today,
   onOpen,
+  lateOverflow,
   expansion: hostExpansion,
 }: {
   items: readonly CalendarItem[];
@@ -513,6 +537,7 @@ export function CalendarDayPeekBody({
   /** Opens the full record; absent, entries only expand. */
   onOpen?: (item: CalendarItem) => void;
   /** Kept by a host that re-renders the body (a popover); else its own. */
+  lateOverflow?: number;
   expansion?: CalendarEntryExpansion;
 }) {
   const ownExpansion = useCalendarEntryExpansion();
@@ -527,6 +552,7 @@ export function CalendarDayPeekBody({
       <p className="text-xs text-muted-foreground">
         {daySummaryLine(items, summary)}
       </p>
+      <LateOverflowNotice count={lateOverflow} />
       {items.length > 0 ? (
         <CalendarDayEntryList
           items={items}

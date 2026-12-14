@@ -2,21 +2,20 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useNavigate } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
-import {
-  entityDisplayImageKey,
-  useEntityDisplayImages,
-} from "~/entity/entity-media/entity-display-images";
+import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import {
   ScheduleGrid,
   type ScheduleRow,
+  type ScheduleScale,
   type ScheduleSegment,
   type ScheduleWindow,
 } from "~/features/schedule/schedule-grid";
 import type { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { householdLocalDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import { Picker } from "~/ui/forms/picker";
@@ -24,9 +23,8 @@ import { InProgressIcon } from "~/ui/icons/in-progress.gen";
 import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
-import { Description } from "~/ui/primitives/description";
 
-type CalendarScheduleOut = Awaited<ReturnType<typeof calendar.schedule.call>>;
+type CalendarScheduleOut = Awaited<ReturnType<typeof calendar.timeline.call>>;
 
 const milestoneFields = [
   ["season.start", "Sowed"],
@@ -35,7 +33,10 @@ const milestoneFields = [
 ] as const;
 
 /** Preserve one record row while rendering each known lifecycle date. */
-function calendarScheduleRows(data: CalendarScheduleOut): ScheduleRow[] {
+function calendarScheduleRows(
+  data: CalendarScheduleOut,
+  windowEnd: string,
+): ScheduleRow[] {
   const tasks: ScheduleRow[] = data.tasks.map((task) => {
     const first = task.due?.start ?? task.due?.end ?? null;
     const last = effectiveTaskDueDate(task);
@@ -71,50 +72,73 @@ function calendarScheduleRows(data: CalendarScheduleOut): ScheduleRow[] {
       .filter(Boolean)
       .join(" · "),
     metaShort: planting.locationName ?? undefined,
-    segments: milestoneFields.flatMap(([field, label]) => {
-      const date =
-        field === "season.start"
-          ? planting.season?.start
-          : field === "season.end"
-            ? planting.season?.end
-            : planting[field];
-      return date
-        ? [
-            {
-              id: `planting:${planting.id}:${field}`,
-              label,
-              startDate: date,
-              variant: "milestone" as const,
-            },
-          ]
-        : [];
-    }),
+    segments: plantingSegments(planting, windowEnd),
     noDateLabel: "No milestone date",
   }));
+  const group = (
+    id: string,
+    name: string,
+    rows: ScheduleRow[],
+  ): ScheduleRow[] =>
+    rows.length
+      ? [
+          {
+            id,
+            name,
+            depth: 0,
+            group: true,
+            meta: String(rows.length),
+            segments: [],
+          },
+          ...rows,
+        ]
+      : [];
   return [
-    {
-      id: "group:tasks",
-      name: "Tasks",
-      depth: 0,
-      group: true,
-      meta: `${tasks.length}`,
-      segments: [],
-    },
-    ...tasks,
-    {
-      id: "group:plantings",
-      name: "Plantings",
-      depth: 0,
-      group: true,
-      meta: `${plantings.length}`,
-      segments: [],
-    },
-    ...plantings,
+    ...group("group:tasks", "Tasks", tasks),
+    ...group("group:plantings", "Plantings", plantings),
   ];
 }
 
 const TASK_COLOR = "var(--brand-domain-plan)";
 const GARDEN_COLOR = "var(--brand-domain-garden)";
+
+function plantingSegments(
+  planting: CalendarScheduleOut["plantings"][number],
+  windowEnd: string,
+): ScheduleSegment[] {
+  const segments: ScheduleSegment[] = [];
+  const seasonStart = planting.season?.start ?? planting.transplantedOn;
+  const seasonEnd =
+    planting.season?.end ?? (planting.finished ? null : windowEnd);
+  if (seasonStart && seasonEnd && seasonStart <= seasonEnd) {
+    segments.push({
+      id: `planting:${planting.id}:season`,
+      label: "In the ground",
+      startDate: seasonStart,
+      endDate: seasonEnd,
+      variant: "range",
+      color: GARDEN_COLOR,
+    });
+  }
+  for (const [field, label] of milestoneFields) {
+    const date =
+      field === "season.start"
+        ? planting.season?.start
+        : field === "season.end"
+          ? planting.season?.end
+          : planting[field];
+    if (date) {
+      segments.push({
+        id: `planting:${planting.id}:${field}`,
+        label,
+        startDate: date,
+        variant: "milestone",
+        color: GARDEN_COLOR,
+      });
+    }
+  }
+  return segments;
+}
 
 /**
  * Packed lanes: one group per Project and per garden bed, its records packed
@@ -190,44 +214,12 @@ function calendarSchedulePackedRows(
   }
 
   for (const planting of data.plantings) {
-    const seasonStart = planting.season?.start ?? planting.transplantedOn;
-    const milestones = milestoneFields.flatMap(([field, label]) => {
-      const date =
-        field === "season.start"
-          ? planting.season?.start
-          : field === "season.end"
-            ? planting.season?.end
-            : planting[field];
-      return date
-        ? [
-            {
-              id: `planting:${planting.id}:${field}`,
-              label,
-              startDate: date,
-              variant: "milestone" as const,
-              color: GARDEN_COLOR,
-            },
-          ]
-        : [];
-    });
     const row: ScheduleRow = {
       id: `planting:${planting.id}`,
       name: planting.displayName,
       depth: 1,
       meta: planting.plannedWindow ?? undefined,
-      segments: seasonStart
-        ? [
-            {
-              id: `planting:${planting.id}:season`,
-              label: "In the ground",
-              startDate: seasonStart,
-              endDate: planting.season?.end ?? windowEnd,
-              variant: "range",
-              color: GARDEN_COLOR,
-            },
-            ...milestones,
-          ]
-        : milestones,
+      segments: plantingSegments(planting, windowEnd),
       noDateLabel: "No milestone date",
     };
     if (row.segments.length === 0) undated.push(row);
@@ -290,78 +282,83 @@ const SCHEDULE_LAYOUT_OPTIONS = [
 interface CalendarScheduleProps {
   data: CalendarScheduleOut;
   window: ScheduleWindow;
+  layout: "packed" | "rows";
+  zoom: ScheduleScale;
+  onLayoutChange: (layout: "packed" | "rows") => void;
+  onZoomChange: (zoom: ScheduleScale) => void;
+  anchorDate: string;
 }
 
-export function CalendarSchedule({ data, window }: CalendarScheduleProps) {
+function renderScheduleLabel(row: ScheduleRow) {
+  if (row.id.startsWith("task:")) {
+    return (
+      <EntityRefLink
+        entity="task"
+        data={{ id: row.id.slice("task:".length), name: row.name }}
+      />
+    );
+  }
+  if (row.id.startsWith("planting:")) {
+    return (
+      <EntityRefLink
+        entity="planting"
+        data={{ id: row.id.slice("planting:".length), name: row.name }}
+      />
+    );
+  }
+  return row.name;
+}
+
+export function CalendarSchedule({
+  data,
+  window,
+  layout,
+  zoom,
+  onLayoutChange,
+  onZoomChange,
+  anchorDate,
+}: CalendarScheduleProps) {
   const navigate = useNavigate();
-  const [layout, setLayout] = useState<"packed" | "rows">("packed");
+  const mobile = useIsMobile();
+  const showsRecordLinks = mobile || layout === "rows";
   const today = householdLocalDate();
   const rows = useMemo(
     () =>
       layout === "packed"
         ? calendarSchedulePackedRows(data, window.endDate, today)
-        : calendarScheduleRows(data),
+        : calendarScheduleRows(data, window.endDate),
     [data, layout, today, window.endDate],
   );
   const refs = useMemo<EntityRef[]>(
-    () => [
-      ...data.tasks.map((task) => ({
-        entityKind: "task" as const,
-        entityId: task.id,
-      })),
-      ...data.plantings.map((planting) => ({
-        entityKind: "planting" as const,
-        entityId: planting.id,
-      })),
-    ],
-    [data],
+    () =>
+      showsRecordLinks
+        ? [
+            ...data.tasks.map((task) => ({
+              entityKind: "task" as const,
+              entityId: task.id,
+            })),
+            ...data.plantings.map((planting) => ({
+              entityKind: "planting" as const,
+              entityId: planting.id,
+            })),
+          ]
+        : [],
+    [data, showsRecordLinks],
   );
-  const images = useEntityDisplayImages(refs);
-  const renderLabel = (row: ScheduleRow) => {
-    if (row.id.startsWith("task:")) {
-      const id = row.id.slice("task:".length);
-      return (
-        <EntityRefLink
-          entity="task"
-          data={{ id, name: row.name }}
-          displayImage={
-            images[
-              entityDisplayImageKey({ entityKind: "task", entityId: id })
-            ] ?? null
-          }
-        />
-      );
-    }
-    if (row.id.startsWith("planting:")) {
-      const id = row.id.slice("planting:".length);
-      return (
-        <EntityRefLink
-          entity="planting"
-          data={{ id, name: row.name }}
-          displayImage={
-            images[
-              entityDisplayImageKey({ entityKind: "planting", entityId: id })
-            ] ?? null
-          }
-        />
-      );
-    }
-    return row.name;
-  };
-  const onRowActivate = (row: ScheduleRow) => {
-    if (row.id.startsWith("task:")) {
-      void navigate(entityDetailLink("task", row.id.slice("task:".length)));
-    } else if (row.id.startsWith("planting:")) {
-      void navigate(
-        entityDetailLink("planting", row.id.slice("planting:".length)),
-      );
-    }
-  };
+  const onRowActivate = useCallback(
+    (row: ScheduleRow) => {
+      if (row.id.startsWith("task:")) {
+        void navigate(entityDetailLink("task", row.id.slice("task:".length)));
+      } else if (row.id.startsWith("planting:")) {
+        void navigate(
+          entityDetailLink("planting", row.id.slice("planting:".length)),
+        );
+      }
+    },
+    [navigate],
+  );
   return (
     <div className="space-y-2">
-      {data.tasks.length === 0 && data.plantings.length === 0 && (
-        <Description>No tasks or plantings in this schedule.</Description>
-      )}
       <Picker
         mode="segmented"
         label="Schedule rows"
@@ -369,17 +366,20 @@ export function CalendarSchedule({ data, window }: CalendarScheduleProps) {
         options={SCHEDULE_LAYOUT_OPTIONS}
         value={layout}
         onValueChange={(value) =>
-          setLayout(value === "rows" ? "rows" : "packed")
+          onLayoutChange(value === "rows" ? "rows" : "packed")
         }
       />
-      <ScheduleGrid
-        rows={rows}
-        window={window}
-        layout={layout}
-        ariaLabel="Tasks and plantings schedule"
-        renderLabel={renderLabel}
-        onRowActivate={onRowActivate}
-      />
+      <EntityDisplayImagesProvider refs={refs}>
+        <ScheduleGrid
+          rows={rows}
+          window={window}
+          layout={layout}
+          viewport={{ anchorDate, scale: zoom, onScaleChange: onZoomChange }}
+          ariaLabel="Tasks and plantings schedule"
+          renderLabel={renderScheduleLabel}
+          onRowActivate={onRowActivate}
+        />
+      </EntityDisplayImagesProvider>
     </div>
   );
 }

@@ -240,17 +240,22 @@ function CalendarItemGlance({
   const trailing =
     late !== null ? (
       <span className="shrink-0 font-mono text-2xs whitespace-nowrap tabular-nums">
-        {late}d late
+        {late}d<span className="ec-late-label"> late</span>
       </span>
     ) : card.money ? (
       <span
+        title={card.money.text}
         className={cn(
-          "inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs whitespace-nowrap tabular-nums",
+          card.money.text.length > 4 && "ec-long-amount",
+          "ec-item-amount inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs whitespace-nowrap tabular-nums",
           MONEY_TONE[card.money.tone],
         )}
       >
         {MoneyIcon && <MoneyIcon className="size-2.5 shrink-0" aria-hidden />}
-        {card.money.text}
+        <span>{card.money.text}</span>
+        <span aria-hidden className="ec-amount-hint hidden">
+          $
+        </span>
       </span>
     ) : null;
   const detail =

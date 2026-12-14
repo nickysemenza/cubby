@@ -1,8 +1,10 @@
 import {
+  CALENDAR_OVERVIEW_SPEND_FLOOR,
   calendarItemKey,
   calendarItemLateDays,
-  type CalendarDaySummary,
-  type CalendarItem,
+  calendarOverviewDrawsShipments,
+  type CalendarOverviewDay,
+  type CalendarOverviewItem,
   type CalendarPlantingSeason,
   sumCalendarDays,
 } from "@cubby/schemas/calendar";
@@ -53,24 +55,30 @@ import {
   CalendarDayInteractionProvider,
   useCalendarDayCell,
 } from "./calendar-day-interaction";
-import {
-  calendarEventClass,
-  calendarEventLabel,
-  calendarEventStyle,
-  calendarEventTitle,
-  eventColor,
-} from "./calendar-event-style";
+import { calendarEventClass } from "./calendar-event-style";
 import {
   CALENDAR_HEAT,
   CALENDAR_SHADE_OPTIONS,
-  type CalendarHeatContext,
   type CalendarHeatShade,
   type CalendarShade,
+  calendarHeatLegend,
+  calendarHeatReading,
   heatFill,
   heatHatch,
-  heatStep,
 } from "./calendar-heat";
-import { calendarItemPresentation } from "./calendar-kind-registry";
+import {
+  continuousColumns,
+  DAY_HEADER_GAP_PX,
+  DAY_HEADER_PADDING_PX,
+  DAY_MARK_PX,
+  fitDayHeader,
+  overviewChipPriority,
+  overviewEventLabel,
+  overviewEventStyle,
+  overviewEventTitle,
+  overviewItemColor,
+  overviewSpendOf,
+} from "./calendar-overview-model";
 import { CalendarRangeBar } from "./calendar-range-bar";
 import type { CalendarYearLayout } from "./calendar-search";
 
@@ -86,18 +94,10 @@ const WEEKS_PER_ROW = {
 } satisfies Record<CalendarLongPeriodKind, number>;
 /**
  * Routine recorded spend under these amounts stays in the Spend shade and the
- * day's list rather than taking a line of the grid.
+ * day's list rather than taking a line of the grid. The overview read applies
+ * the same floors, so what it leaves out is what the grid would skip.
  */
-const EXPENSE_FLOOR = {
-  quarter: 60,
-  "half-year": 150,
-  year: 400,
-} satisfies Record<CalendarLongPeriodKind, number>;
-const PURCHASE_FLOOR = {
-  quarter: 0,
-  "half-year": 100,
-  year: 250,
-} satisfies Record<CalendarLongPeriodKind, number>;
+const SPEND_FLOOR = CALENDAR_OVERVIEW_SPEND_FLOOR;
 /** Lanes a row gives its planting seasons before they merge into one bar. */
 const SEASON_LANES = {
   quarter: 2,
@@ -127,43 +127,63 @@ const WEEKDAYS = [
   "Saturday",
 ] as const;
 
+/** The grid's text, as the canvas measures it. */
+type TextStyle = "sans" | "mono" | "bold";
+
 let measureContext: CanvasRenderingContext2D | null | undefined;
+const fonts: Partial<Record<TextStyle, string>> = {};
 const measured = new Map<string, number>();
 
-/** A label's width at the grid's 11px text; an estimate where no canvas exists. */
-function textWidth(text: string, mono = false): number {
+/** The computed family of a class, read once from a hidden probe. */
+function probeFamily(className: string): string {
+  const probe = document.createElement("span");
+  probe.className = className;
+  probe.style.position = "absolute";
+  probe.style.visibility = "hidden";
+  document.body.append(probe);
+  const family = getComputedStyle(probe).fontFamily;
+  probe.remove();
+  return family;
+}
+
+/**
+ * A label's width at the grid's 11px text in its real font, sans, mono
+ * figures or the bold month name. Without a canvas (SSR) it estimates
+ * generously, so a figure is never promised room it lacks.
+ */
+function textWidth(text: string, style: TextStyle = "sans"): number {
   if (!text) return 0;
-  if (mono) return text.length * 6.7;
-  const known = measured.get(text);
+  const cacheKey = `${style}\u0000${text}`;
+  const known = measured.get(cacheKey);
   if (known !== undefined) return known;
-  if (measureContext === undefined) {
+  if (measureContext === undefined)
     measureContext =
       typeof document === "undefined"
         ? null
         : document.createElement("canvas").getContext("2d");
-    if (measureContext)
-      measureContext.font = `11px ${getComputedStyle(document.body).fontFamily}`;
-  }
-  const width = measureContext
-    ? measureContext.measureText(text).width
-    : text.length * 6;
-  measured.set(text, width);
+  if (!measureContext)
+    return text.length * (style === "mono" ? 7 : style === "bold" ? 7 : 6.5);
+  const font = (fonts[style] ??=
+    style === "mono"
+      ? `600 11px ${probeFamily("font-mono")}`
+      : style === "bold"
+        ? `700 11px ${getComputedStyle(document.body).fontFamily}`
+        : `500 11px ${getComputedStyle(document.body).fontFamily}`);
+  measureContext.font = font;
+  const width = Math.ceil(measureContext.measureText(text).width);
+  measured.set(cacheKey, width);
   return width;
 }
 
-const spansDays = (item: CalendarItem) =>
-  epochDayOf(item.endDateExclusive) - epochDayOf(item.startDate) > 1;
+const spansDays = (
+  item: Pick<CalendarOverviewItem, "startDate" | "endDateExclusive">,
+) => epochDayOf(item.endDateExclusive) - epochDayOf(item.startDate) > 1;
 
-const spendOf = (item: CalendarItem) =>
-  item.kind === "purchase"
-    ? item.ledgerAmount
-    : item.kind === "expense"
-      ? (item.cost ?? 0)
-      : 0;
+const spendOf = overviewSpendOf;
 
 type ChipDraw = {
   key: string;
-  item: CalendarItem;
+  item: CalendarOverviewItem;
   day: string;
   /** Lower ink for what is finished; urgency for what is late. */
   tone: "default" | "muted" | "late";
@@ -178,7 +198,7 @@ type ChipDraw = {
 type RunDraw =
   | {
       type: "item";
-      item: CalendarItem;
+      item: CalendarOverviewItem;
       color: string;
       dashed: boolean;
       planned: boolean;
@@ -223,20 +243,19 @@ type RowLayout = {
   chips: PlacedChip[];
   /** Records the row had no lane for, per column. */
   overflow: number[];
+  /** Columns whose hidden records include something overdue. */
+  overflowLate: boolean[];
   month: MonthTotal | null;
 };
 
 /** How one single-day record reads as a line in the grid. */
 function chipDraw(
-  item: CalendarItem,
+  item: CalendarOverviewItem,
   day: string,
   today: string,
   rolled: boolean,
 ): ChipDraw {
-  const event =
-    item.kind === "event"
-      ? { color: eventColor(item), dashed: false }
-      : calendarItemPresentation(item, today).event;
+  const color = overviewItemColor(item, today);
   const late = calendarItemLateDays(item, today);
   const amountValue = spendOf(item);
   const planned = item.kind === "expense" && item.future;
@@ -266,12 +285,12 @@ function chipDraw(
     day,
     tone: late !== null ? "late" : done ? "muted" : "default",
     mark,
-    color: event.color,
+    color,
     amount,
     amountTone: amountValue < 0 ? "positive" : planned ? "warning" : "default",
     suffix,
     label: [
-      item.kind === "event" ? calendarEventLabel(item) : item.title,
+      item.kind === "event" ? overviewEventLabel(item) : item.title,
       planned ? "planned" : null,
       late !== null ? countLabel(late, "day") + " late" : null,
       amount,
@@ -281,26 +300,17 @@ function chipDraw(
   };
 }
 
-/** Which record takes a lane first: what is late, then planned, then open, then money. */
-function chipPriority(draw: ChipDraw): number {
-  const { item } = draw;
-  if (draw.tone === "late") return 90;
-  if (item.kind === "expense" && item.future) return 80;
-  if (item.kind === "task" && item.status !== "done") return 70;
-  if (item.kind === "expense" || item.kind === "purchase")
-    return 50 + Math.min(9, Math.abs(spendOf(item)) / 400);
-  return 30;
-}
+const chipTitle = (item: CalendarOverviewItem) =>
+  item.kind === "event" ? overviewEventTitle(item) : item.title;
+
+/** A chip's mark and its padding, before any text. */
+const CHIP_CHROME_PX = 14;
 
 const chipWidth = (draw: ChipDraw) =>
-  14 +
-  (draw.amount ? textWidth(draw.amount, true) + 4 : 0) +
-  textWidth(
-    draw.item.kind === "event"
-      ? calendarEventTitle(draw.item)
-      : draw.item.title,
-  ) +
-  (draw.suffix ? textWidth(draw.suffix, true) + 6 : 0) +
+  CHIP_CHROME_PX +
+  (draw.amount ? textWidth(draw.amount, "mono") + 4 : 0) +
+  textWidth(chipTitle(draw.item)) +
+  (draw.suffix ? textWidth(draw.suffix, "mono") + 6 : 0) +
   6;
 
 type LayoutInput = {
@@ -308,13 +318,12 @@ type LayoutInput = {
   yearLayout?: CalendarYearLayout;
   start: string;
   end: string;
-  items: readonly CalendarItem[];
-  summaries: Readonly<Record<string, CalendarDaySummary>>;
+  items: readonly CalendarOverviewItem[];
+  summaries: Readonly<Record<string, CalendarOverviewDay>>;
   plantingSeasons: readonly CalendarPlantingSeason[];
   rolled: { date: string; keys: ReadonlySet<string> };
   today: string;
   shade: CalendarShade;
-  heatContext: CalendarHeatContext;
   width: number;
   height: number;
 };
@@ -335,7 +344,6 @@ function longPeriodLayout({
   rolled,
   today,
   shade,
-  heatContext,
   width,
   height,
 }: LayoutInput): { placement: Placement; rows: RowLayout[] } {
@@ -344,18 +352,19 @@ function longPeriodLayout({
     period === "year" && yearLayout === "months"
       ? placeMonths(range)
       : period === "year" && yearLayout === "continuous"
-        ? placeContinuous(range, width >= 1100 ? 25 : 15)
+        ? placeContinuous(range, continuousColumns(width, GUTTER_PX))
         : placeWeeks(range, WEEKS_PER_ROW[period]);
   const { cols } = placement;
   const cellWidth = Math.max(1, (width - GUTTER_PX) / cols);
   const heat = shade !== "events";
 
   // Spans: projects always, and anything else that covers more than a day.
+  const drawsShipments = calendarOverviewDrawsShipments(period);
   const spanItems = items.filter((item) => {
     if (rolled.keys.has(calendarItemKey(item))) return false;
     if (item.kind === "project") return true;
-    if (heat || item.kind === "meal" || item.kind === "planting") return false;
-    if (item.kind === "shipment" && period === "year") return false;
+    if (heat || item.kind === "planting") return false;
+    if (item.kind === "shipment" && !drawsShipments) return false;
     return spansDays(item);
   });
   const spanKeys = new Set(spanItems.map(calendarItemKey));
@@ -401,14 +410,15 @@ function longPeriodLayout({
     for (const item of items) {
       const key = calendarItemKey(item);
       if (spanKeys.has(key)) continue;
-      if (item.kind === "meal" || item.kind === "planting") continue;
-      if (item.kind === "shipment" && period === "year") continue;
+      if (item.kind === "planting") continue;
+      if (item.kind === "shipment" && !drawsShipments) continue;
       const onRolledDay = rolled.keys.has(key);
       const planned = item.kind === "expense" && item.future;
       if (!onRolledDay && !planned) {
         const amount = Math.abs(spendOf(item));
-        if (item.kind === "expense" && amount < EXPENSE_FLOOR[period]) continue;
-        if (item.kind === "purchase" && amount < PURCHASE_FLOOR[period])
+        if (item.kind === "expense" && amount < SPEND_FLOOR[period].expense)
+          continue;
+        if (item.kind === "purchase" && amount < SPEND_FLOOR[period].purchase)
           continue;
       }
       const day = onRolledDay ? rolled.date : item.startDate;
@@ -419,7 +429,7 @@ function longPeriodLayout({
       rowChips.push({
         id: key,
         col: cell.col,
-        priority: chipPriority(draw),
+        priority: overviewChipPriority(item, today),
         want: Math.min(reach, Math.ceil(chipWidth(draw) / cellWidth)),
         draw,
       });
@@ -485,7 +495,7 @@ function longPeriodLayout({
     },
   );
 
-  const monthTotals = monthTotalsOf(placement, summaries, shade, heatContext);
+  const monthTotals = monthTotalsOf(placement, summaries, shade, today);
   const rows = staged.map((row, index): RowLayout => {
     const rowHeight = fitted.heights[index] ?? ROW_FIXED_PX + LANE_PX;
     const lanes = Math.max(
@@ -531,6 +541,12 @@ function longPeriodLayout({
       { blocked: row.blocked, relocate: true },
     );
     const overflow = [...stack.overflow];
+    const overflowLate = overflow.map(() => false);
+    // An overdue record without a line still marks its day's count.
+    stack.chips.forEach((chip, chipIndex) => {
+      if (chip.lane < 0 && row.chips[chipIndex]?.draw.tone === "late")
+        overflowLate[chip.col] = true;
+    });
     row.runs.forEach((run, runIndex) => {
       if ((fits[runIndex]?.lane ?? -1) < 0)
         overflow[run.from] = (overflow[run.from] ?? 0) + 1;
@@ -584,10 +600,6 @@ function longPeriodLayout({
       const item = itemByKey.get(run.id);
       const lane = stack.runs[runIndex]?.lane ?? -1;
       if (!item || lane < 0) return;
-      const event =
-        item.kind === "event"
-          ? { color: eventColor(item), dashed: false }
-          : calendarItemPresentation(item, today).event;
       placedRuns.push({
         key: run.id,
         from: run.from,
@@ -599,7 +611,7 @@ function longPeriodLayout({
         draw: {
           type: "item",
           item,
-          color: event.color,
+          color: overviewItemColor(item, today),
           dashed: item.kind === "shipment",
           planned: item.kind === "project" && item.startDate > today,
         },
@@ -629,6 +641,7 @@ function longPeriodLayout({
       runs: placedRuns,
       chips: placedChips,
       overflow,
+      overflowLate,
       month:
         monthStart?.day != null
           ? (monthTotals.get(plainDateOfEpochDay(monthStart.day).slice(0, 7)) ??
@@ -642,13 +655,13 @@ function longPeriodLayout({
 /** Each month's total for the shade in use, keyed `YYYY-MM`. */
 function monthTotalsOf(
   placement: Placement,
-  summaries: Readonly<Record<string, CalendarDaySummary>>,
+  summaries: Readonly<Record<string, CalendarOverviewDay>>,
   shade: CalendarShade,
-  context: CalendarHeatContext,
+  today: string,
 ): Map<string, MonthTotal> {
   const byMonth = new Map<
     string,
-    { day: string; summary: CalendarDaySummary }[]
+    { day: string; summary: CalendarOverviewDay }[]
   >();
   const months: string[] = [];
   for (const day of placement.position.keys()) {
@@ -669,14 +682,18 @@ function monthTotalsOf(
     if (shade === "cooking" || shade === "busyness") {
       const spec = CALENDAR_HEAT[shade];
       const count = held.reduce(
-        (sum, { day, summary }) => sum + spec.value(summary, day, context),
+        (sum, { day, summary }) => sum + spec.value(summary, day, today),
+        0,
+      );
+      const planned = held.reduce(
+        (sum, { day, summary }) => sum + spec.planned(summary, day, today),
         0,
       );
       totals.set(month, {
         label,
         figure: spec.format(count),
-        planned: null,
-        spoken: `${name}: ${spec.format(count)} ${spec.totalLabel}`,
+        planned: planned ? `+${spec.format(planned)}` : null,
+        spoken: `${name}: ${spec.spoken(count)}${planned ? `, ${spec.spoken(planned)} planned` : ""}`,
       });
       continue;
     }
@@ -688,8 +705,8 @@ function monthTotalsOf(
     totals.set(month, {
       label,
       figure,
-      planned: planned ? `+${planned}` : null,
-      spoken: `${name}: ${formatCurrency(total.actualSpend)} spent${planned ? `, ${formatCurrency(total.plannedSpend)} planned` : ""}`,
+      planned: planned && total.plannedSpend > 0 ? `+${planned}` : planned,
+      spoken: `${name}: ${CALENDAR_HEAT.spend.spoken(total.actualSpend)}${planned ? `, ${formatCurrency(total.plannedSpend)} planned` : ""}`,
     });
   }
   return totals;
@@ -761,8 +778,10 @@ interface CalendarLongPeriodProps {
   start: string;
   /** Exclusive end, a plain date. */
   end: string;
-  items: readonly CalendarItem[];
-  summaries: Readonly<Record<string, CalendarDaySummary>>;
+  /** The overview's drawable records (`calendar.overview` items). */
+  items: readonly CalendarOverviewItem[];
+  /** The overview's day figures. */
+  summaries: Readonly<Record<string, CalendarOverviewDay>>;
   plantingSeasons?: readonly CalendarPlantingSeason[];
   /** The late items the read bucketed on today, and that day. */
   rolled: { date: string; keys: ReadonlySet<string> };
@@ -773,7 +792,7 @@ interface CalendarLongPeriodProps {
   selectedDay?: string;
   onSelectDay: (day: string) => void;
   /** A record opened under the day it was clicked on. */
-  onInspect: (item: CalendarItem, day: string) => void;
+  onInspect: (item: CalendarOverviewItem, day: string) => void;
   /** A planting opened from its season bar, which belongs to no one day. */
   onOpenSeason: (season: CalendarPlantingSeason) => void;
   renderPeek?: (day: string) => ReactNode;
@@ -783,13 +802,9 @@ interface CalendarLongPeriodProps {
 }
 
 const NO_SEASONS: readonly CalendarPlantingSeason[] = [];
-const NO_ITEMS: readonly CalendarItem[] = [];
-const NO_SUMMARIES: Readonly<Record<string, CalendarDaySummary>> = {};
+const NO_ITEMS: readonly CalendarOverviewItem[] = [];
+const NO_SUMMARIES: Readonly<Record<string, CalendarOverviewDay>> = {};
 const NOT_ROLLED = { date: "", keys: new Set<string>() };
-const NO_HEAT_CONTEXT: CalendarHeatContext = {
-  today: "",
-  spanStart: new Map(),
-};
 
 /**
  * Three months, six months and a year as one weeks-aligned grid: a week, a
@@ -824,24 +839,6 @@ export function CalendarLongPeriod({
   onOpenRange,
 }: CalendarLongPeriodProps) {
   const [frameRef, size] = useFrameSize();
-  const heatContext = useMemo<CalendarHeatContext>(
-    () => ({
-      today,
-      allDayEventKeys: new Set(
-        items
-          .filter((item) => item.kind === "event" && item.allDay)
-          .map(calendarItemKey),
-      ),
-      spanStart: new Map(
-        items.flatMap((item) =>
-          spansDays(item)
-            ? [[calendarItemKey(item), item.startDate] as const]
-            : [],
-        ),
-      ),
-    }),
-    [items, today],
-  );
   const layout = useMemo(
     () =>
       longPeriodLayout({
@@ -855,7 +852,6 @@ export function CalendarLongPeriod({
         rolled,
         today,
         shade,
-        heatContext,
         width: size.width,
         height: size.height,
       }),
@@ -870,7 +866,6 @@ export function CalendarLongPeriod({
       rolled,
       today,
       shade,
-      heatContext,
       size.width,
       size.height,
     ],
@@ -915,7 +910,6 @@ export function CalendarLongPeriod({
         summaries={summaries}
         today={today}
         shade={shade}
-        heatContext={heatContext}
         showsMeals={showsMeals}
         onInspect={onInspect}
         onOpenSeason={onOpenSeason}
@@ -964,7 +958,6 @@ export function CalendarLongPeriodPlaceholder({
         rolled: NOT_ROLLED,
         today: "",
         shade: "events",
-        heatContext: NO_HEAT_CONTEXT,
         width: size.width,
         height: size.height,
       }),
@@ -979,7 +972,6 @@ export function CalendarLongPeriodPlaceholder({
       summaries={NO_SUMMARIES}
       today=""
       shade="events"
-      heatContext={NO_HEAT_CONTEXT}
       showsMeals={false}
       busy
     />
@@ -994,7 +986,6 @@ function LongPeriodFrame({
   summaries,
   today,
   shade,
-  heatContext,
   showsMeals,
   busy = false,
   onInspect,
@@ -1004,13 +995,12 @@ function LongPeriodFrame({
   period: CalendarLongPeriodKind;
   layout: { placement: Placement; rows: RowLayout[] };
   width: number;
-  summaries: Readonly<Record<string, CalendarDaySummary>>;
+  summaries: Readonly<Record<string, CalendarOverviewDay>>;
   today: string;
   shade: CalendarShade;
-  heatContext: CalendarHeatContext;
   showsMeals: boolean;
   busy?: boolean;
-  onInspect?: (item: CalendarItem, day: string) => void;
+  onInspect?: (item: CalendarOverviewItem, day: string) => void;
   onOpenSeason?: (season: CalendarPlantingSeason) => void;
 }) {
   const { placement, rows } = layout;
@@ -1047,7 +1037,11 @@ function LongPeriodFrame({
               key={col}
               role="columnheader"
               aria-label={
-                placement.kind === "weeks" ? WEEKDAYS[col % 7] : undefined
+                placement.kind === "weeks"
+                  ? WEEKDAYS[col % 7]
+                  : placement.kind === "continuous"
+                    ? `Day column ${col + 1}`
+                    : undefined
               }
               className={cn(
                 "flex items-center justify-center font-semibold",
@@ -1115,17 +1109,19 @@ function LongPeriodFrame({
                   summary={summaries[plainDateOfEpochDay(cell.day)]}
                   today={today}
                   heat={heat}
-                  heatContext={heatContext}
                   showsMeals={showsMeals}
                   overflow={row.overflow[cell.col] ?? 0}
+                  overflowLate={row.overflowLate[cell.col] ?? false}
                   firstOfRange={cell.day === placement.range.start}
+                  busy={busy}
                 />
               ),
             )}
             {row.runs.length + row.chips.length > 0 && (
+              // Not a grid column: each day's cell names its own records, and
+              // these lines are pointer shortcuts with no tab stops.
               <div
-                role="gridcell"
-                aria-label="Records in this row"
+                aria-hidden
                 className="pointer-events-none absolute inset-0 z-[1]"
               >
                 {row.runs.map((run) => (
@@ -1143,6 +1139,7 @@ function LongPeriodFrame({
                     key={chip.draw.key}
                     chip={chip}
                     cols={cols}
+                    cellWidth={cellWidth}
                     onInspect={onInspect}
                   />
                 ))}
@@ -1179,6 +1176,87 @@ function LongPeriodFrame({
   );
 }
 
+/**
+ * One day's header and speech as a single model: which parts fit, the figure
+ * whole or a presence mark, and the sentence that names the same figure.
+ */
+function longPeriodDayModel({
+  plain,
+  dayOfMonth,
+  weekday,
+  cellWidth,
+  layoutKind,
+  monthLabel,
+  isToday,
+  summary,
+  today,
+  heat,
+  meals,
+  overflow,
+  overflowLate,
+  busy,
+}: {
+  plain: string;
+  dayOfMonth: number;
+  weekday: number;
+  cellWidth: number;
+  layoutKind: Placement["kind"];
+  monthLabel: string | null;
+  isToday: boolean;
+  summary: CalendarOverviewDay | undefined;
+  today: string;
+  heat: CalendarHeatShade | null;
+  meals: number;
+  overflow: number;
+  overflowLate: boolean;
+  busy: boolean;
+}) {
+  const reading = heat
+    ? calendarHeatReading(heat, summary, plain, today)
+    : null;
+  const figure = reading
+    ? reading.figure
+    : overflow > 0
+      ? `+${overflow}`
+      : null;
+  const weekdayText =
+    layoutKind === "continuous" ? weekdayLabel(weekday, cellWidth) : "";
+  // Reserve the grid line and fractional column rounding. Tabular digits
+  // take the same space even when the proportional glyph (e.g. 1) is narrow.
+  const fit = fitDayHeader(cellWidth, {
+    month: monthLabel ? textWidth(monthLabel, "bold") : 0,
+    date: 7 * String(dayOfMonth).length + (isToday && cellWidth >= 40 ? 8 : 0),
+    today: isToday,
+    weekday: weekdayText ? textWidth(weekdayText) : 0,
+    dots: meals > 0 ? Math.min(3, meals) : 0,
+    figure: figure ? textWidth(figure, "mono") : 0,
+  });
+  const date = formatCalendarDay(plain, "weekdayLongMonthDay");
+  const records = summary?.itemCount ?? 0;
+  const spoken = busy
+    ? `${date}, loading`
+    : [
+        date,
+        reading?.spoken ?? null,
+        countLabel(records, "record"),
+        !reading && overflow > 0
+          ? `${overflow} not shown${overflowLate ? ", including overdue" : ""}`
+          : null,
+        !reading && summary?.actualSpend
+          ? `${formatCurrency(summary.actualSpend)} spent`
+          : null,
+        !reading && summary?.plannedSpend
+          ? `${formatCurrency(summary.plannedSpend)} planned`
+          : null,
+        !reading && summary?.mealCount
+          ? countLabel(summary.mealCount, "meal")
+          : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
+  return { reading, figure, weekdayText, fit, spoken };
+}
+
 const LongPeriodDay = memo(function LongPeriodDay({
   day,
   col,
@@ -1186,23 +1264,25 @@ const LongPeriodDay = memo(function LongPeriodDay({
   summary,
   today,
   heat,
-  heatContext,
   showsMeals,
   overflow,
+  overflowLate,
   firstOfRange,
   layoutKind,
+  busy,
 }: {
   day: EpochDay;
   col: number;
   cellWidth: number;
-  summary: CalendarDaySummary | undefined;
+  summary: CalendarOverviewDay | undefined;
   today: string;
   heat: CalendarHeatShade | null;
-  heatContext: CalendarHeatContext;
   showsMeals: boolean;
   overflow: number;
+  overflowLate: boolean;
   firstOfRange: boolean;
   layoutKind: Placement["kind"];
+  busy: boolean;
 }) {
   const plain = plainDateOfEpochDay(day);
   const cell = useCalendarDayCell(plain);
@@ -1211,50 +1291,41 @@ const LongPeriodDay = memo(function LongPeriodDay({
   const weekend = weekday === 0 || weekday === 6;
   const monthStart = layoutKind !== "months" && civil.day === 1;
   const isToday = plain === today;
-  const spec = heat ? CALENDAR_HEAT[heat] : null;
-  const value = spec && summary ? spec.value(summary, plain, heatContext) : 0;
-  const planned =
-    spec && summary ? spec.planned(summary, plain, heatContext) : 0;
-  const step = heat ? heatStep(heat, value) : 0;
+  const showsMonth = monthStart || (firstOfRange && layoutKind !== "months");
+  const monthLabel = showsMonth ? formatCalendarDay(plain, "monthShort") : null;
+  const meals = !heat && showsMeals ? (summary?.mealCount ?? 0) : 0;
+  const { reading, figure, weekdayText, fit, spoken } = longPeriodDayModel({
+    plain,
+    dayOfMonth: civil.day,
+    weekday,
+    cellWidth,
+    layoutKind,
+    monthLabel,
+    isToday,
+    summary,
+    today,
+    heat,
+    meals,
+    overflow,
+    overflowLate,
+    busy,
+  });
+  const step = reading?.step ?? 0;
   // The fill is a class reading a variable, so a selected or dragged day's
   // own background (unlayered, in styles.css) still wins over the tint.
   const style: Record<string, string | undefined> = !heat
     ? {}
     : step > 0
       ? { "--day-fill": heatFill(heat, step) }
-      : planned > 0
+      : reading?.hatched
         ? { backgroundImage: heatHatch(heat) }
         : {};
-  const meals = !heat && showsMeals ? (summary?.mealCount ?? 0) : 0;
-  const maxDots = cellWidth < 44 ? 1 : cellWidth < 60 ? (overflow ? 1 : 2) : 3;
-  const figure = spec
-    ? value !== 0 && cellWidth >= 64
-      ? value < 0
-        ? `−${spec.format(-value)}`
-        : spec.format(value)
-      : null
-    : overflow > 0
-      ? `+${overflow}`
-      : null;
-  const records = summary?.itemIds.length ?? 0;
-  const spoken = [
-    formatCalendarDay(plain, "weekdayLongMonthDay"),
-    countLabel(records, "record"),
-    summary?.actualSpend
-      ? `${formatCurrency(summary.actualSpend)} spent`
-      : null,
-    summary?.plannedSpend
-      ? `${formatCurrency(summary.plannedSpend)} planned`
-      : null,
-    summary?.mealCount ? countLabel(summary.mealCount, "meal") : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
   return (
     <div
       role="gridcell"
       aria-label={spoken}
       aria-current={isToday ? "date" : undefined}
+      title={busy ? undefined : spoken}
       {...cell}
       className={cn(
         "relative min-w-0 cursor-default",
@@ -1280,24 +1351,55 @@ const LongPeriodDay = memo(function LongPeriodDay({
           className="pointer-events-none absolute inset-0 border-[1.5px] border-primary"
         />
       )}
-      <span
-        className="pointer-events-none flex items-center gap-[3px] overflow-hidden ps-1 pe-[3px] whitespace-nowrap"
-        style={{ height: DAY_HEADER_PX }}
-      >
-        <LongPeriodDayDate
-          plain={plain}
-          dayOfMonth={civil.day}
-          weekday={weekday}
-          cellWidth={cellWidth}
-          monthStart={monthStart}
-          firstOfRange={firstOfRange}
-          layoutKind={layoutKind}
-          isToday={isToday}
-          heat={heat !== null}
+      {heat && reading?.plannedMarker && (
+        // Planned beside a recorded fill: a hatched corner the fill cannot hide.
+        <i
+          aria-hidden
+          data-slot="calendar-long-planned"
+          className="pointer-events-none absolute end-0 bottom-0 size-2.5 border-s border-t border-foreground/25"
+          style={{ backgroundImage: heatHatch(heat) }}
         />
-        {meals > 0 && (
-          <span aria-hidden className="inline-flex gap-0.5">
-            {Array.from({ length: Math.min(maxDots, meals) }, (_, index) => (
+      )}
+      <span
+        aria-hidden
+        className="pointer-events-none flex items-center overflow-hidden whitespace-nowrap"
+        style={{
+          height: DAY_HEADER_PX,
+          ...(cellWidth < 40
+            ? { gap: 1, paddingInline: 1 }
+            : {
+                gap: DAY_HEADER_GAP_PX,
+                paddingInlineStart: DAY_HEADER_PADDING_PX - 3,
+                paddingInlineEnd: 3,
+              }),
+        }}
+      >
+        {monthLabel && fit.month && (
+          <span className="font-bold text-foreground">{monthLabel}</span>
+        )}
+        {fit.weekday && weekdayText && (
+          <span className="text-muted-foreground">{weekdayText}</span>
+        )}
+        {fit.date && (
+          <span
+            className={cn(
+              "font-medium tabular-nums",
+              isToday
+                ? cn(
+                    "rounded-[4px] bg-primary font-semibold text-primary-foreground",
+                    cellWidth >= 40 && "px-1",
+                  )
+                : heat
+                  ? "text-foreground"
+                  : "text-foreground-secondary",
+            )}
+          >
+            {civil.day}
+          </span>
+        )}
+        {fit.dots > 0 && (
+          <span className="inline-flex gap-0.5">
+            {Array.from({ length: fit.dots }, (_, index) => (
               <i
                 key={index}
                 className={cn(
@@ -1310,15 +1412,38 @@ const LongPeriodDay = memo(function LongPeriodDay({
             ))}
           </span>
         )}
-        {figure && (
+        {figure && fit.figure === "whole" && (
           <span
+            data-slot="calendar-long-figure"
             className={cn(
-              "ms-auto font-mono tabular-nums",
-              heat ? "text-foreground" : "text-muted-foreground",
+              "ms-auto flex-none font-mono tabular-nums",
+              heat
+                ? "text-foreground"
+                : overflowLate
+                  ? "font-semibold text-urgency"
+                  : "text-muted-foreground",
             )}
           >
             {figure}
           </span>
+        )}
+        {figure && fit.figure === "mark" && (
+          // The figure did not fit whole: a shape, not only a colour, says
+          // there is one; the cell's name and title carry it exactly.
+          <i
+            data-slot="calendar-long-mark"
+            className={cn(
+              "ms-auto flex-none rounded-full",
+              overflowLate ? "bg-urgency" : "bg-foreground",
+            )}
+            style={{
+              width: DAY_MARK_PX,
+              height: DAY_MARK_PX,
+              ...(fit.corner
+                ? { position: "absolute", right: 1, top: 14 }
+                : {}),
+            }}
+          />
         )}
       </span>
     </div>
@@ -1342,58 +1467,6 @@ const MILESTONE_CLASS: Record<string, string> = {
   finished: "rounded-full bg-sheet ring-2 ring-domain-garden ring-inset",
 };
 
-function LongPeriodDayDate({
-  plain,
-  dayOfMonth,
-  weekday,
-  cellWidth,
-  monthStart,
-  firstOfRange,
-  layoutKind,
-  isToday,
-  heat,
-}: {
-  plain: string;
-  dayOfMonth: number;
-  weekday: number;
-  cellWidth: number;
-  monthStart: boolean;
-  firstOfRange: boolean;
-  layoutKind: Placement["kind"];
-  isToday: boolean;
-  heat: boolean;
-}) {
-  const monthOnly = monthStart && cellWidth < 56;
-  return (
-    <>
-      {(monthStart || (firstOfRange && layoutKind !== "months")) && (
-        <span className="font-bold text-foreground">
-          {formatCalendarDay(plain, "monthShort")}
-        </span>
-      )}
-      {layoutKind === "continuous" && !monthOnly && (
-        <span aria-hidden className="text-muted-foreground">
-          {weekdayLabel(weekday, cellWidth)}
-        </span>
-      )}
-      {(!monthOnly || isToday) && (
-        <span
-          className={cn(
-            "font-medium tabular-nums",
-            isToday
-              ? "rounded-[4px] bg-primary px-1 font-semibold text-primary-foreground"
-              : heat
-                ? "text-foreground"
-                : "text-foreground-secondary",
-          )}
-        >
-          {dayOfMonth}
-        </span>
-      )}
-    </>
-  );
-}
-
 function LongPeriodRun({
   run,
   cols,
@@ -1405,7 +1478,7 @@ function LongPeriodRun({
   cols: number;
   /** A shade is on: the bar steps back to an outline over the tint. */
   outlined: boolean;
-  onInspect?: (item: CalendarItem, day: string) => void;
+  onInspect?: (item: CalendarOverviewItem, day: string) => void;
   onOpenSeason?: (season: CalendarPlantingSeason) => void;
 }) {
   const { draw } = run;
@@ -1493,7 +1566,7 @@ function LongPeriodRun({
   const { item, color } = draw;
   const style: CSSProperties =
     item.kind === "event"
-      ? { ...position, ...calendarEventStyle(item) }
+      ? { ...position, ...overviewEventStyle(item) }
       : outlined
         ? {
             ...position,
@@ -1519,10 +1592,10 @@ function LongPeriodRun({
     <button
       type="button"
       tabIndex={-1}
-      title={item.kind === "event" ? calendarEventLabel(item) : item.title}
+      title={item.kind === "event" ? overviewEventLabel(item) : item.title}
       aria-label={
         item.kind === "event"
-          ? calendarEventLabel(item)
+          ? overviewEventLabel(item)
           : `${item.title}, ${item.kind}`
       }
       onClick={() => onInspect?.(item, plainDateOfEpochDay(run.firstDay))}
@@ -1541,7 +1614,7 @@ function LongPeriodRun({
       <span
         className={cn("truncate", run.clippedStart && "font-medium opacity-70")}
       >
-        {item.kind === "event" ? calendarEventTitle(item) : item.title}
+        {chipTitle(item)}
       </span>
     </button>
   );
@@ -1556,15 +1629,26 @@ const AMOUNT_TONE = {
 function LongPeriodChip({
   chip,
   cols,
+  cellWidth,
   onInspect,
 }: {
   chip: PlacedChip;
   cols: number;
-  onInspect?: (item: CalendarItem, day: string) => void;
+  cellWidth: number;
+  onInspect?: (item: CalendarOverviewItem, day: string) => void;
 }) {
   const { draw } = chip;
   const Mark = draw.mark;
   const event = draw.item.kind === "event" ? draw.item : undefined;
+  // An amount shows whole or not at all: the label and title still say it.
+  const room = chip.span * cellWidth - 3 - CHIP_CHROME_PX;
+  const showsAmount =
+    draw.amount !== null && textWidth(draw.amount, "mono") + 4 <= room;
+  const suffixRoom =
+    room -
+    (showsAmount && draw.amount ? textWidth(draw.amount, "mono") + 4 : 0);
+  const showsSuffix =
+    draw.suffix && textWidth(draw.suffix, "mono") + 6 <= suffixRoom;
   return (
     <button
       type="button"
@@ -1584,7 +1668,7 @@ function LongPeriodChip({
       )}
       style={{
         ...lanePosition(chip.col, chip.span, chip.lane, cols),
-        ...(event ? calendarEventStyle(event) : undefined),
+        ...(event ? overviewEventStyle(event) : undefined),
         left: `calc(${(chip.col / cols) * 100}% + 1px)`,
         width: `calc(${(chip.span / cols) * 100}% - 3px)`,
       }}
@@ -1602,7 +1686,7 @@ function LongPeriodChip({
           style={{ backgroundColor: draw.color }}
         />
       ) : null}
-      {draw.amount && (
+      {draw.amount && showsAmount && (
         <span
           className={cn(
             "flex-none font-mono tabular-nums",
@@ -1614,10 +1698,8 @@ function LongPeriodChip({
           {draw.amount}
         </span>
       )}
-      <span className="min-w-0 truncate">
-        {event ? calendarEventTitle(event) : draw.item.title}
-      </span>
-      {draw.suffix && (
+      <span className="min-w-0 truncate">{chipTitle(draw.item)}</span>
+      {showsSuffix && (
         <span className="flex-none font-mono tabular-nums">{draw.suffix}</span>
       )}
     </button>
@@ -1643,12 +1725,14 @@ export function CalendarShadeControl({
       {heat && spec && (
         <span
           role="img"
-          aria-label={`${spec.label} ${spec.unit}, from less to more: ${steps.map((bin) => bin.tick).join(", ")}${heat === "busyness" ? "" : ". Hatched days are planned"}`}
+          aria-label={calendarHeatLegend(heat)}
+          title={calendarHeatLegend(heat)}
           className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted-foreground"
         >
           <span>
             <b className="font-semibold text-foreground">{spec.label}</b>{" "}
             {spec.unit}
+            {spec.excludes ? ` (not ${spec.excludes})` : null}
           </span>
           <span>Less</span>
           <span className="flex gap-0.5">
@@ -1662,7 +1746,7 @@ export function CalendarShadeControl({
             ))}
           </span>
           <span>More</span>
-          {heat !== "busyness" && (
+          {spec.plannedLabel && (
             <span className="ms-1 flex items-center gap-1.5">
               <i
                 className="h-2.5 w-5 rounded-[2px] border border-foreground/12"

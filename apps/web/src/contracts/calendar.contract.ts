@@ -3,9 +3,12 @@ import {
   clearCalendarUncertainWriteInput,
   calendarFeedOut,
   calendarFeedInspectionOut,
+  calendarDetailInput,
+  calendarOverviewOut,
   calendarRangeInput,
   calendarWindowInput,
   calendarRangeOut,
+  calendarTimelineOut,
   calendarScheduleOut,
   calendarRevokeCredentialOut,
   calendarRotateCredentialOut,
@@ -34,6 +37,12 @@ export const calendarContract = defineContract(
       operationWire: { input: calendarWindowInput, output: calendarRangeOut },
       input: calendarRangeInput,
       output: calendarRangeOut,
+      cache: {
+        tags: [
+          ["calendar", "range"],
+          ["calendar", "events"],
+        ],
+      },
     }),
     schedule: query({
       exposure: "capability",
@@ -51,6 +60,36 @@ export const calendarContract = defineContract(
         tasks: z.array(taskFieldEnvelopeSchemas.detail),
         plantings: z.array(plantingFieldEnvelopeSchemas.detail),
       }),
+      cache: { tags: [["calendar", "range"]] },
+    }),
+    // Web-only views of the same records. Native and MCP keep `range` and
+    // `schedule`; these carry no public wire and change neither.
+    overview: query({
+      note: "Compact long-period calendar: day figures, drawable records and counts",
+      input: calendarRangeInput,
+      output: calendarOverviewOut,
+      cache: {
+        tags: [
+          ["calendar", "range"],
+          ["calendar", "events"],
+        ],
+      },
+    }),
+    detail: query({
+      note: "Full records for days inside an overview window, under its roll-forward rules",
+      input: calendarDetailInput,
+      output: calendarRangeOut,
+      cache: {
+        tags: [
+          ["calendar", "range"],
+          ["calendar", "events"],
+        ],
+      },
+    }),
+    timeline: query({
+      note: "Lean tasks and plantings for the Schedule timeline",
+      input: calendarRangeInput,
+      output: calendarTimelineOut,
       cache: { tags: [["calendar", "range"]] },
     }),
     getFeed: query({
@@ -98,13 +137,20 @@ export const calendarContract = defineContract(
       note: "Refresh the calendar list of every connected Google account",
       input: z.undefined(),
       output: listGoogleCalendarsOut,
-      invalidates: ["calendarGoogle", "calendarRange"],
+      invalidates: ["calendarGoogle", "calendarEvents"],
     }),
     updateGoogleCalendar: mutation({
       note: "Enable a Google calendar or assign it to a member",
       input: updateGoogleCalendarInput,
       output: listGoogleCalendarsOut,
-      invalidates: ["calendarGoogle", "calendarRange"],
+      invalidates: ["calendarGoogle", "calendarEvents"],
+    }),
+    refreshStale: mutation({
+      exposure: "internal",
+      note: "Refresh stale calendars for this viewer when opening the calendar",
+      input: syncGoogleCalendarsInput.pick({ sourceIds: true }),
+      output: z.object({ changed: z.boolean() }),
+      invalidates: ["calendarGoogle"],
     }),
     syncGoogle: mutation({
       native: true,
@@ -112,7 +158,7 @@ export const calendarContract = defineContract(
       note: "Sync enabled Google calendars now; an interactive refresh, not an agent action",
       input: syncGoogleCalendarsInput,
       output: syncGoogleCalendarsOut,
-      invalidates: ["calendarGoogle", "calendarRange"],
+      invalidates: ["calendarGoogle", "calendarEvents"],
     }),
     rotateFeed: mutation({
       input: z.undefined(),
