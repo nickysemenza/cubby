@@ -10,9 +10,15 @@ import {
   mealShortcode,
 } from "@cubby/schemas/identifiers";
 import * as schemas from "@cubby/schemas/meal";
+import { mealSourceProvenance } from "@cubby/schemas/meal-source";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+import {
+  applyHistoricalMealBatchInput,
+  historicalMealBatchInput,
+  historicalMealBatchOut,
+} from "~/contracts/historical-meal.schemas";
 
 /** An estimate as one number when exact, `pending`, null when unavailable, else bounds. */
 
@@ -92,6 +98,7 @@ const dailyIntakeOut = z.object({
             amount: schemas.mealFoodAmount.nullable(),
             sourceKind: z.enum(["recipe", "product", "ingredient", "manual"]),
             isEstimate: z.boolean(),
+            provenance: mealSourceProvenance.optional(),
             intakeState: schemas.mealIntakeState,
             intakeIntent: schemas.mealIntakeIntent.nullable(),
             nextTransitionAt: dateTime.nullable(),
@@ -262,6 +269,22 @@ export const mealContract = defineContract(
       invalidates: ["meal"],
     }),
     // Agent-facing (MCP `nutrition`, `meal_recipe`).
+    previewHistoricalBatch: query({
+      readPolicy: "strong",
+      piRisk: "never",
+      description:
+        "Preview up to 64 historical logged foods and recipe portions for one household member. Group rows into supplied local date and meal slots. Review the existing meals and entries alongside the source rows. Add a decision for each overlap and preview again. Use a stable source row key for each serving, including identical servings. Preview never writes.",
+      input: historicalMealBatchInput,
+      output: historicalMealBatchOut,
+    }),
+    applyHistoricalBatch: mutation({
+      piRisk: "never",
+      description:
+        "Apply an unchanged historical meal batch with its current preview token. Creates ordinary logged diary food entries and recipe portions atomically. Review changed or deleted rows before continuing; retries leave existing entries intact.",
+      input: applyHistoricalMealBatchInput,
+      output: historicalMealBatchOut,
+      invalidates: ["meal"],
+    }),
     /** One person's daily nutrition, one line per meal plus a daily total. */
     dailyIntake: query({
       description:

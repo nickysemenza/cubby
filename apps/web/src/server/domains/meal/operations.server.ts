@@ -56,6 +56,7 @@ import {
   removeMealFood,
   setMealFoodIntakeIntent,
 } from "~/server/domains/meal/repo/food";
+import { historicalMealBatch } from "~/server/domains/meal/repo/historical-meal-batch";
 import {
   getMealPreparations,
   saveMealRecipePreparation,
@@ -488,6 +489,10 @@ export const mealHandlers = implementOperationDomain(mealContract, {
     )[0]!,
   savePreparation: (context, input) =>
     saveMealRecipePreparationWorkflow(context, input),
+  previewHistoricalBatch: (context, input) =>
+    historicalMealBatch(context.db, context.actorContext, input),
+  applyHistoricalBatch: (context, { previewToken, ...input }) =>
+    historicalMealBatch(context.db, context.actorContext, input, previewToken),
   dailyIntake: async (context, input) =>
     dailyIntake(
       await getMealNutrition(
@@ -602,6 +607,7 @@ export function dailyIntake(
                   amount: food.amount,
                   sourceKind: food.sourceKind,
                   isEstimate: food.isEstimate,
+                  provenance: food.provenance,
                   intakeState: food.intakeState,
                   intakeIntent: food.intakeIntent,
                   nextTransitionAt: food.nextTransitionAt,

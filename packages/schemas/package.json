@@ -158,6 +158,7 @@
     "./planting": "./src/planting.ts",
     "./inventory": "./src/inventory.ts",
     "./inventory-fields": "./src/inventory-fields.ts",
+    "./meal-source": "./src/meal-source.ts",
     "./meal": "./src/meal.ts",
     "./diary": "./src/diary.ts",
     "./meal-fields": "./src/meal-fields.ts",

@@ -14,6 +14,7 @@ import type {
   MealIntakeIntent,
   MealRecipeYieldDetails,
 } from "@cubby/schemas/meal";
+import type { MealSourceProvenance } from "@cubby/schemas/meal-source";
 import type {
   DensityQualifier,
   IngredientUsage,
@@ -35,6 +36,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   real,
   text,
   timestamp,
@@ -500,5 +502,36 @@ export const mealFoodEntry = pgTable(
       "MealFoodEntry_intakeIntent_check",
       sql`${table.intakeIntent} IS NULL OR ${table.intakeIntent} IN (${sqlEnumConstant(mealIntakeIntentValues, "logged")}, ${sqlEnumConstant(mealIntakeIntentValues, "planned")}, ${sqlEnumConstant(mealIntakeIntentValues, "skipped")})`,
     ),
+  ],
+);
+
+// A source row receipt outlives its target, including a hard purge or a
+// folded portion. Deliberately no cascading foreign keys to diary records.
+export const mealSourceReceipt = pgTable(
+  "MealSourceReceipt",
+  {
+    memberId: uuid("memberId").notNull().$type<LedgerPartyId>(),
+    source: text("source").notNull(),
+    rowKey: text("rowKey").notNull(),
+    mealId: uuid("mealId").notNull().$type<MealId>(),
+    foodId: uuid("foodId").$type<MealFoodEntryId>(),
+    portionId: uuid("portionId").$type<MealRecipePortionId>(),
+    provenance: jsonb("provenance").notNull().$type<MealSourceProvenance>(),
+    sourceHash: text("sourceHash").notNull(),
+    entryHash: text("entryHash").notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({ columns: [table.memberId, table.source, table.rowKey] }),
+    check(
+      "MealSourceReceipt_one_target_check",
+      sql`num_nonnulls(${table.foodId}, ${table.portionId}) = 1`,
+    ),
+    uniqueIndex("MealSourceReceipt_foodId_key")
+      .on(table.foodId)
+      .where(sql`${table.foodId} IS NOT NULL`),
+    uniqueIndex("MealSourceReceipt_portionId_key")
+      .on(table.portionId)
+      .where(sql`${table.portionId} IS NOT NULL`),
+    index("MealSourceReceipt_mealId_idx").on(table.mealId),
   ],
 );

@@ -35,6 +35,7 @@ import {
   mealFoodEntry,
   mealRecipe,
   mealRecipePortion,
+  mealSourceReceipt,
   ledgerParty,
   product,
   ingredient,
@@ -323,6 +324,7 @@ export async function getMealNutritionRows(
               mealRecipePortion.amountUnit,
             ),
             confirmedAt: mealRecipePortion.confirmedAt,
+            provenance: mealSourceReceipt.provenance,
             intakeIntent: mealRecipePortion.intakeIntent,
             intakeUpdatedAt: mealRecipePortion.intakeUpdatedAt,
             mealRecipeId: mealRecipe.id,
@@ -342,6 +344,10 @@ export async function getMealNutritionRows(
             estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
           })
           .from(mealRecipePortion)
+          .leftJoin(
+            mealSourceReceipt,
+            eq(mealSourceReceipt.portionId, mealRecipePortion.id),
+          )
           .innerJoin(
             mealRecipe,
             and(
@@ -374,6 +380,7 @@ export async function getMealNutritionRows(
         getDb(db)
           .select({
             entry: mealFoodEntry,
+            provenance: mealSourceReceipt.provenance,
             eaterId: ledgerParty.shortcode,
             eaterName: ledgerParty.name,
             productId: product.shortcode,
@@ -384,6 +391,10 @@ export async function getMealNutritionRows(
             ingredientDeletedAt: ingredient.deletedAt,
           })
           .from(mealFoodEntry)
+          .leftJoin(
+            mealSourceReceipt,
+            eq(mealSourceReceipt.foodId, mealFoodEntry.id),
+          )
           .innerJoin(
             ledgerParty,
             and(
