@@ -134,6 +134,11 @@ struct CubbyApp: App {
                         model: model, foreground: scenePhase == .active)
                 #endif
             }
+            #if os(iOS)
+                .task(id: HealthSyncCoordinator.identity(model)) {
+                    await HealthSyncCoordinator.shared.restore(model)
+                }
+            #endif
             .onChange(of: scenePhase) { _, phase in
                 model.setCompanionSceneActive(phase == .active)
                 if phase == .active {
@@ -143,6 +148,9 @@ struct CubbyApp: App {
                     Task { await model.syncMessageIntake() }
                 }
                 #if os(iOS)
+                    if phase == .active {
+                        Task { await HealthSyncCoordinator.shared.resumeIfNeeded(model) }
+                    }
                     DeviceWorkLiveActivityCoordinator.shared.setForeground(phase == .active)
                     HouseholdPulseCoordinator.shared.setForeground(phase == .active)
                     if phase == .background {

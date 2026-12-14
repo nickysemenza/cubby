@@ -76,7 +76,11 @@ struct AppRouteDestinationView: View {
         case .auditHistory: AuditHistoryView()
         case .photosLibrary: PhotosRootView()
         case .graph(let root): GraphWorkspaceView(initialRoot: root)
-        case .nutrition(let day): DailyNutritionView(day: day)
+        case .nutrition(let day):
+            DailyNutritionView(day: day)
+                .toolbar {
+                    ToolbarItem { NavigationLink("Health") { HealthArchiveView() } }
+                }
         case .localActivity(let id): LocalActivityDetailView(id: id)
         case .entityDetail(.image, let id): ImageEntityDetailView(id: ImageCode(id))
         case .entityDetail(.run, let id): RunConsoleView(runID: id).id(id)

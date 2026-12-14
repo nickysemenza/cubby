@@ -292,6 +292,12 @@ public actor HealthSyncEngine {
                 var cp = loadCheckpoint(scope: scope, identifier: identifier)
                 let newDate = result[identifier]
                 if cp.earliestAuthorizedDate != newDate {
+                    // A wider grant can make older samples visible behind the last saved anchor.
+                    if let old = cp.earliestAuthorizedDate, newDate == nil || (newDate ?? old) < old {
+                        cp.setAnchor(nil)
+                        cp.backfillComplete = false
+                        cp.recentPassComplete = false
+                    }
                     cp.earliestAuthorizedDate = newDate
                     saveCheckpoint(cp, scope: scope, identifier: identifier)
                 }
@@ -624,7 +630,16 @@ public actor HealthSyncEngine {
         error: (any Error)?,
         completionGuard: ObserverCompletionGuard
     ) async {
-        defer { completionGuard.complete() }
+        // A first sync may still be paging through years of unrelated data. Acknowledge
+        // this wake promptly. The next foreground pass resumes at the last durable anchor.
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(12))
+            completionGuard.complete()
+        }
+        defer {
+            deadline.cancel()
+            completionGuard.complete()
+        }
 
         guard isRunning, let scope = activeScope else { return }
 
@@ -907,14 +922,15 @@ public actor HealthSyncEngine {
             checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
             checkpoint.recentPassComplete = true
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            // Let every selected type publish its recent window before the historical drain.
+            pendingIdentifiers.insert(identifier)
+            return
         }
 
         // Phase B: Resumable unpredicated HKAnchoredObjectQuery drain (200-item pages).
         // Captures complete accessible history AND all additions and deletions.
         let pageLimit = HealthSyncConfiguration.maxSamplesPerBatch
-        var emittedAnyBatchThisPass = false
-
-        while true {
+        for _ in 0..<4 {
             try Task.checkCancellation()
             try verifyActiveScope(scope)
 
@@ -964,11 +980,11 @@ public actor HealthSyncEngine {
 
             let deletedUUIDs = result.deletedObjects.map { $0.uuid.uuidString }
             let hasMorePages =
-                result.addedSamples.count >= pageLimit || result.deletedObjects.count >= pageLimit
+                result.addedSamples.count + result.deletedObjects.count >= pageLimit
             let isFinalPage = !hasMorePages
 
             let shouldEmitEmptyCompletion =
-                isFinalPage && (emittedAnyBatchThisPass || !checkpoint.backfillComplete)
+                isFinalPage && !checkpoint.backfillComplete
 
             let counts = try await emitChunkedBatches(
                 type: identifier,
@@ -979,10 +995,6 @@ public actor HealthSyncEngine {
                 scope: scope,
                 uploader: uploader
             )
-
-            if counts.batchesEmitted > 0 {
-                emittedAnyBatchThisPass = true
-            }
 
             // Durable checkpoint commit: ONLY reached after every batch in this page succeeded.
             checkpoint.setAnchor(result.newAnchor)
@@ -995,15 +1007,13 @@ public actor HealthSyncEngine {
             checkpoint.consecutiveFailures = 0
             checkpoint.nextRetryAt = nil
             checkpoint.lastErrorSummary = nil
-            if isFinalPage {
-                checkpoint.backfillComplete = true
-            }
+            checkpoint.backfillComplete = isFinalPage
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
 
-            if isFinalPage {
-                break
-            }
+            if isFinalPage { return }
         }
+        // Round-robin long histories so one high-frequency stream cannot stall other types.
+        pendingIdentifiers.insert(identifier)
     }
 
     private func runRecentPriorityPass(

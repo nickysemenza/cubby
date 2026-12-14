@@ -321,6 +321,10 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
         (await import("~/server/domains/device/repo/device-install"))
           .deviceInstallRepository,
       ),
+    reports: () =>
+      import("~/server/domains/device/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
   },
   plant: {
     titleSql: null,

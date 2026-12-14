@@ -155,6 +155,7 @@ export { entityIdentity } from "~/server/db/entity-identity-schema";
 // (`packages/schemas/src/entity-definitions/*.entity.ts`, `storage`).
 export * from "~/server/generated/entity-table-definitions.gen";
 export * from "./tables/ai-usage";
+export * from "./tables/health";
 export * from "./tables/device";
 export * from "./tables/finance";
 export * from "./tables/food";

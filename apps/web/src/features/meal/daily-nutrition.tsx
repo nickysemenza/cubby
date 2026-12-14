@@ -15,6 +15,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
+import { HealthArchive } from "~/features/health/health-archive";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
@@ -24,6 +25,7 @@ import { AddIcon } from "~/ui/icons/add.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
@@ -49,45 +51,56 @@ export function DailyNutrition({
   const move = (days: number) =>
     onDateChange(shiftPlainDate(selectedDate, days));
   return (
-    <Stack gap="lg">
-      <Row justify="between" gap="md" className="flex-wrap">
-        <Row gap="sm" className="flex-wrap">
-          <PrevNextButtons
-            previous={{ label: "Previous day", onClick: () => move(-1) }}
-            next={{ label: "Next day", onClick: () => move(1) }}
-          >
-            <DatePickerInput
-              value={selectedDate}
-              onChange={(value) => {
-                if (value) onDateChange(value);
-              }}
-              aria-label="Nutrition date"
-              className="min-h-11 w-44"
+    <Tabs defaultValue="diary">
+      <TabsList variant="line" aria-label="Nutrition">
+        <TabsTrigger value="diary">Diary</TabsTrigger>
+        <TabsTrigger value="health">Health</TabsTrigger>
+      </TabsList>
+      <TabsContent value="health">
+        <HealthArchive />
+      </TabsContent>
+      <TabsContent value="diary">
+        <Stack gap="lg">
+          <Row justify="between" gap="md" className="flex-wrap">
+            <Row gap="sm" className="flex-wrap">
+              <PrevNextButtons
+                previous={{ label: "Previous day", onClick: () => move(-1) }}
+                next={{ label: "Next day", onClick: () => move(1) }}
+              >
+                <DatePickerInput
+                  value={selectedDate}
+                  onChange={(value) => {
+                    if (value) onDateChange(value);
+                  }}
+                  aria-label="Nutrition date"
+                  className="min-h-11 w-44"
+                />
+              </PrevNextButtons>
+              <Button
+                variant="ghost"
+                className="min-h-11"
+                onClick={() => onDateChange(today)}
+              >
+                Today
+              </Button>
+              {selectedDate > today && <Badge variant="outline">Planned</Badge>}
+            </Row>
+            <Button className="min-h-11" onClick={() => setAdding(true)}>
+              <AddIcon className="size-4" />
+              Add food
+            </Button>
+          </Row>
+          <NutritionSummary input={{ date: selectedDate }} />
+          {adding && (
+            <DailyAddFood
+              key={selectedDate}
+              date={selectedDate}
+              onClose={() => setAdding(false)}
             />
-          </PrevNextButtons>
-          <Button
-            variant="ghost"
-            className="min-h-11"
-            onClick={() => onDateChange(today)}
-          >
-            Today
-          </Button>
-          {selectedDate > today && <Badge variant="outline">Planned</Badge>}
-        </Row>
-        <Button className="min-h-11" onClick={() => setAdding(true)}>
-          <AddIcon className="size-4" />
-          Add food
-        </Button>
-      </Row>
-      <NutritionSummary input={{ date: selectedDate }} />
-      {adding && (
-        <DailyAddFood
-          key={selectedDate}
-          date={selectedDate}
-          onClose={() => setAdding(false)}
-        />
-      )}
-    </Stack>
+          )}
+        </Stack>
+      </TabsContent>
+    </Tabs>
   );
 }
 

@@ -197,6 +197,7 @@
     "./calendar-kinds": "./src/calendar-kinds.ts",
     "./calendar-raw-read": "./src/calendar-raw-read.ts",
     "./dashboard": "./src/dashboard.ts",
+    "./health": "./src/health.ts",
     "./device": "./src/device.ts",
     "./expense-line-kind": "./src/expense-line-kind.ts",
     "./expense-fields": "./src/expense-fields.ts",

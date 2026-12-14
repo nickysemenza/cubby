@@ -1,0 +1,636 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import type {
+  HealthBatch,
+  HealthGrant,
+  HealthPart,
+  HealthProgress,
+} from "@cubby/schemas/health";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  LedgerPartyId,
+  LedgerPartyShortcode,
+} from "@cubby/schemas/identifiers";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  max,
+  min,
+  or,
+  notExists,
+  sql,
+} from "drizzle-orm";
+
+import {
+  householdLocalDate,
+  householdDateTime,
+  shiftPlainDate,
+} from "~/lib/household-date";
+import type { Database } from "~/server/db";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  device,
+  deviceInstall,
+  healthConnection as connection,
+  healthSample as sample,
+  healthCoverage as coverage,
+  healthSamplePart as part,
+  healthClientGrant as grant,
+  ledgerParty,
+} from "~/server/db/schema";
+import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import { createAppError } from "~/server/errors/app-error";
+import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
+
+function denied(): never {
+  throw createAppError(
+    "HOUSEHOLD_MEMBER_REQUIRED",
+    "This action requires an authorized Health connection.",
+  );
+}
+function direct(actor: ActorContext) {
+  return (
+    (actor.channel === "web" || actor.channel === "api") &&
+    !actor.oauthClientId &&
+    !actor.agentId &&
+    !actor.runId
+  );
+}
+export async function requireHealthAccess(
+  db: Database,
+  actor: ActorContext,
+  memberId: LedgerPartyId,
+  purpose: "read" | "history",
+) {
+  const owner = await currentMemberLedgerParty(db, actor);
+  if (!owner || (purpose === "history" && owner.id !== memberId)) denied();
+  if (direct(actor)) return;
+  if (
+    actor.channel !== "mcp" ||
+    !actor.oauthClientId ||
+    actor.agentId !== `member-session:${actor.oauthClientId}` ||
+    actor.runId
+  )
+    denied();
+  const [access] = await getDb(db)
+    .select()
+    .from(grant)
+    .where(
+      and(eq(grant.memberId, memberId), eq(grant.client, actor.oauthClientId)),
+    );
+  if (!access?.[purpose]) denied();
+}
+export async function archiveMember(
+  context: AuthenticatedOperationContext,
+  member?: LedgerPartyShortcode,
+) {
+  const { db, actorContext: actor } = context;
+  const owner = await currentMemberLedgerParty(db, actor);
+  if (!owner) denied();
+  if (member && member !== owner.shortcode) {
+    const [target] = await getDb(db)
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.shortcode, member),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      );
+    if (!target) denied();
+    await requireHealthAccess(db, actor, target.id, "read");
+    return { id: target.id, shortcode: member, owner: false };
+  }
+  await requireHealthAccess(db, actor, owner.id, "read");
+  return { id: owner.id, shortcode: owner.shortcode, owner: true };
+}
+
+async function ownerWrite<T>(
+  context: AuthenticatedOperationContext,
+  run: (db: Database, id: LedgerPartyId) => Promise<T>,
+) {
+  const actor = context.actorContext;
+  if (!direct(actor) || !context.auth.sessionId) denied();
+  return withTransactionDatabase(context.db, async (db) => {
+    const [owner] = await getDb(db)
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.userId, actor.userId),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .for("update");
+    if (!owner) denied();
+    return run(db, owner.id);
+  });
+}
+async function checkInstall(
+  db: Database,
+  actor: ActorContext,
+  id: LedgerPartyId,
+) {
+  if (!actor.deviceId || !actor.deviceInstallId) denied();
+  const [owned] = await getDb(db)
+    .select({ id: deviceInstall.id })
+    .from(deviceInstall)
+    .innerJoin(device, eq(deviceInstall.deviceId, device.id))
+    .where(
+      and(
+        eq(deviceInstall.id, actor.deviceInstallId),
+        eq(device.id, actor.deviceId),
+        eq(device.ledgerPartyId, id),
+        notDeleted(deviceInstall),
+        notDeleted(device),
+      ),
+    )
+    .for("share");
+  if (!owned) denied();
+  return owned.id;
+}
+// A partial upload must never be assembled from bytes left by an older connection.
+async function discardStagedParts(db: Database, id: LedgerPartyId) {
+  const client = getDb(db);
+  await client.delete(part).where(
+    and(
+      eq(part.memberId, id),
+      notExists(
+        client
+          .select({ uuid: sample.uuid })
+          .from(sample)
+          .where(
+            and(
+              eq(sample.memberId, part.memberId),
+              eq(sample.type, part.type),
+              eq(sample.uuid, part.uuid),
+              isNotNull(sample.start),
+            ),
+          ),
+      ),
+    ),
+  );
+}
+export function connectHealth(
+  context: AuthenticatedOperationContext,
+  input: { types: string[]; generation: string },
+) {
+  return ownerWrite(context, async (db, memberId) => {
+    const actor = context.actorContext;
+    const installId = await checkInstall(db, actor, memberId);
+    const client = getDb(db);
+    const [prior] = await client
+      .select()
+      .from(connection)
+      .where(
+        and(
+          eq(connection.memberId, memberId),
+          eq(connection.generation, input.generation),
+        ),
+      );
+    if (prior) {
+      if (
+        prior.revokedAt ||
+        prior.installId !== installId ||
+        prior.userId !== actor.userId ||
+        JSON.stringify(prior.types) !== JSON.stringify(input.types)
+      )
+        denied();
+      return;
+    }
+    await client
+      .update(connection)
+      .set({ revokedAt: new Date(), types: [], checks: null })
+      .where(
+        and(eq(connection.memberId, memberId), isNull(connection.revokedAt)),
+      );
+    await discardStagedParts(db, memberId);
+    await client.insert(connection).values({
+      memberId,
+      userId: actor.userId,
+      installId,
+      generation: input.generation,
+      types: input.types,
+    });
+    await client
+      .update(coverage)
+      .set({ complete: false })
+      .where(eq(coverage.memberId, memberId));
+  });
+}
+export function disconnectHealth(
+  context: AuthenticatedOperationContext,
+  erase: boolean,
+) {
+  return ownerWrite(context, async (db, id) => {
+    const client = getDb(db);
+    await client
+      .update(connection)
+      .set({ revokedAt: new Date(), types: [], checks: null })
+      .where(eq(connection.memberId, id));
+    await client.delete(grant).where(eq(grant.memberId, id));
+    if (!erase) await discardStagedParts(db, id);
+    if (erase) {
+      await client.delete(part).where(eq(part.memberId, id));
+      await client.delete(sample).where(eq(sample.memberId, id));
+      await client.delete(coverage).where(eq(coverage.memberId, id));
+    }
+  });
+}
+export function authorizeClient(
+  context: AuthenticatedOperationContext,
+  input: HealthGrant,
+) {
+  return ownerWrite(context, async (db, memberId) => {
+    if (!input.read && !input.history) {
+      await getDb(db)
+        .delete(grant)
+        .where(
+          and(eq(grant.memberId, memberId), eq(grant.client, input.client)),
+        );
+      return;
+    }
+    await getDb(db)
+      .insert(grant)
+      .values({ memberId, ...input })
+      .onConflictDoUpdate({
+        target: [grant.memberId, grant.client],
+        set: { read: input.read, history: input.history },
+      });
+  });
+}
+const identity = [sample.memberId, sample.type, sample.uuid];
+export function uploadHealth(
+  context: AuthenticatedOperationContext,
+  input: HealthBatch | HealthPart | HealthProgress,
+) {
+  return ownerWrite(context, async (db, memberId) => {
+    const actor = context.actorContext;
+    const installId = await checkInstall(db, actor, memberId);
+    const client = getDb(db);
+    const [active] = await client
+      .select()
+      .from(connection)
+      .where(
+        and(
+          eq(connection.memberId, memberId),
+          eq(connection.installId, installId),
+          eq(connection.userId, actor.userId),
+          eq(connection.generation, input.generation),
+          isNull(connection.revokedAt),
+        ),
+      );
+    if (!active) denied();
+    if ("checks" in input) {
+      if (input.checks.some((check) => !active.types.includes(check.type)))
+        denied();
+      await client
+        .update(connection)
+        .set({ checks: input.checks })
+        .where(
+          and(
+            eq(connection.memberId, memberId),
+            eq(connection.generation, input.generation),
+          ),
+        );
+      return;
+    }
+    const { type } = input;
+    if (!active?.types.includes(type)) denied();
+    const scope = and(eq(sample.memberId, memberId), eq(sample.type, type));
+    const parts = and(eq(part.memberId, memberId), eq(part.type, type));
+    if ("data" in input) {
+      const [existing] = await client
+        .select({ uuid: sample.uuid })
+        .from(sample)
+        .where(and(scope, eq(sample.uuid, input.uuid)));
+      if (!existing)
+        await client
+          .insert(part)
+          .values({
+            memberId,
+            type,
+            uuid: input.uuid,
+            index: input.index,
+            data: input.data,
+          })
+          .onConflictDoNothing();
+      return;
+    }
+    const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
+    if (deleted.size) {
+      await client
+        .insert(sample)
+        .values([...deleted].map((uuid) => ({ memberId, type, uuid })))
+        .onConflictDoUpdate({
+          target: identity,
+          set: {
+            start: null,
+            end: null,
+            source: null,
+            unit: null,
+            value: null,
+            detail: null,
+            parts: 0,
+          },
+        });
+      await client
+        .delete(part)
+        .where(and(parts, inArray(part.uuid, [...deleted])));
+    }
+    const rows = [
+      ...new Map(
+        input.samples.map((row) => [row.uuid.toLowerCase(), row]),
+      ).values(),
+    ]
+      .filter((row) => !deleted.has(row.uuid.toLowerCase()))
+      .map((row) => ({
+        ...row,
+        memberId,
+        type,
+        start: new Date(row.start),
+        end: new Date(row.end),
+      }));
+    if (rows.length) {
+      for (const row of rows) {
+        if (row.end < row.start || row.parts > 0 !== (row.detail === null))
+          throw new Error("Invalid Health sample envelope.");
+      }
+      // Snapshot queries (daily statistics, characteristics, medications) return revised
+      // values under a stable key. An explicit deletion always wins, even on a replay.
+      const inserted = await client
+        .insert(sample)
+        .values(rows)
+        .onConflictDoUpdate({
+          target: identity,
+          set: {
+            start: sql`excluded."start"`,
+            end: sql`excluded."end"`,
+            source: sql`excluded."source"`,
+            unit: sql`excluded."unit"`,
+            value: sql`excluded."value"`,
+            detail: sql`excluded."detail"`,
+          },
+          setWhere: and(
+            isNotNull(sample.start),
+            eq(sample.parts, 0),
+            sql`excluded."parts" = 0`,
+            sql`(${sample.detail},${sample.value},${sample.unit},${sample.source},${sample.start},${sample.end})
+              IS DISTINCT FROM (excluded."detail",excluded."value",excluded."unit",excluded."source",excluded."start",excluded."end")`,
+          ),
+        })
+        .returning({ uuid: sample.uuid, parts: sample.parts });
+      const segmented = inserted.filter((row) => row.parts > 0);
+      if (segmented.length) {
+        const sums = await client
+          .select({ uuid: part.uuid, n: count(), last: max(part.index) })
+          .from(part)
+          .where(
+            and(
+              parts,
+              inArray(
+                part.uuid,
+                segmented.map((row) => row.uuid),
+              ),
+            ),
+          )
+          .groupBy(part.uuid);
+        if (
+          segmented.some(
+            (row) =>
+              !sums.some(
+                (sum) =>
+                  sum.uuid === row.uuid &&
+                  sum.n === row.parts &&
+                  sum.last === row.parts - 1,
+              ),
+          )
+        )
+          throw new Error("Incomplete Health sample. Retry all parts.");
+      }
+    }
+    const status = { checkedAt: new Date(), complete: input.complete };
+    await client
+      .insert(coverage)
+      .values({ memberId, type, ...status })
+      .onConflictDoUpdate({
+        target: [coverage.memberId, coverage.type],
+        set: status,
+      });
+  });
+}
+
+export async function healthStatus(
+  context: AuthenticatedOperationContext,
+  member?: LedgerPartyShortcode,
+) {
+  if (!direct(context.actorContext) || !context.auth.sessionId) denied();
+  const target = await archiveMember(context, member);
+  const client = getDb(context.db);
+  const me =
+    target.owner && direct(context.actorContext) && !!context.auth.sessionId;
+  const [active] = await client
+    .select()
+    .from(connection)
+    .where(
+      and(eq(connection.memberId, target.id), isNull(connection.revokedAt)),
+    );
+  const members = await client
+    .select({ shortcode: ledgerParty.shortcode, name: ledgerParty.name })
+    .from(ledgerParty)
+    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
+    .orderBy(ledgerParty.name);
+  const grants = me
+    ? await client
+        .select({
+          client: grant.client,
+          read: grant.read,
+          history: grant.history,
+        })
+        .from(grant)
+        .where(eq(grant.memberId, target.id))
+    : [];
+  const rows = await client
+    .select({
+      type: coverage.type,
+      checkedAt: coverage.checkedAt,
+      complete: coverage.complete,
+      count: count(sample.start),
+      earliest: min(sample.start),
+      latest: max(sample.start),
+    })
+    .from(coverage)
+    .leftJoin(
+      sample,
+      and(
+        eq(coverage.memberId, sample.memberId),
+        eq(coverage.type, sample.type),
+      ),
+    )
+    .where(eq(coverage.memberId, target.id))
+    .groupBy(
+      coverage.memberId,
+      coverage.type,
+      coverage.checkedAt,
+      coverage.complete,
+    )
+    .orderBy(coverage.type);
+  return {
+    member: target.shortcode,
+    members: members.map((row) => ({
+      id: parseShortcodeFor("ledgerParty", row.shortcode),
+      name: row.name,
+    })),
+    owner: target.owner,
+    connected: !!active,
+    generation:
+      me &&
+      active &&
+      active.userId === context.actorContext.userId &&
+      active.installId === context.actorContext.deviceInstallId
+        ? active.generation
+        : null,
+    types: active?.types ?? [],
+    checks: active?.checks ?? [],
+    grants,
+    coverage: rows.map((row) => ({
+      ...row,
+      earliest: row.earliest?.toISOString() ?? null,
+      latest: row.latest?.toISOString() ?? null,
+      checkedAt: row.checkedAt.toISOString(),
+    })),
+  };
+}
+export async function browseHealth(
+  db: Database,
+  id: LedgerPartyId,
+  input: {
+    type: string;
+    from?: string;
+    before?: string;
+    limit: number;
+    cursor?: string;
+  },
+) {
+  const [date, uuid] = input.cursor?.split("/") ?? [];
+  const cursor = date && uuid ? { start: date, uuid } : undefined;
+  const rows = await getDb(db)
+    .select({
+      uuid: sample.uuid,
+      start: sample.start,
+      end: sample.end,
+      source: sample.source,
+      value: sample.value,
+      unit: sample.unit,
+      parts: sample.parts,
+    })
+    .from(sample)
+    .where(
+      and(
+        eq(sample.memberId, id),
+        eq(sample.type, input.type),
+        isNotNull(sample.start),
+        input.from ? gte(sample.start, new Date(input.from)) : undefined,
+        input.before ? lt(sample.start, new Date(input.before)) : undefined,
+        cursor
+          ? or(
+              lt(sample.start, new Date(cursor.start)),
+              and(
+                eq(sample.start, new Date(cursor.start)),
+                lt(sample.uuid, cursor.uuid),
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(sample.start), desc(sample.uuid))
+    .limit(input.limit + 1);
+  const last = rows[input.limit - 1];
+  return {
+    nextCursor:
+      rows.length > input.limit && last?.start
+        ? `${last.start.toISOString()}/${last.uuid}`
+        : null,
+    samples: rows.slice(0, input.limit).map((row) => ({
+      ...row,
+      start: row.start!.toISOString(),
+      end: row.end!.toISOString(),
+      source: row.source!,
+    })),
+  };
+}
+export async function healthDetail(
+  db: Database,
+  id: LedgerPartyId,
+  input: { type: string; uuid: string; index: number },
+) {
+  const [row] = await getDb(db)
+    .select({ parts: sample.parts, detail: sample.detail, data: part.data })
+    .from(sample)
+    .leftJoin(
+      part,
+      and(
+        eq(part.memberId, sample.memberId),
+        eq(part.type, sample.type),
+        eq(part.uuid, sample.uuid),
+        eq(part.index, input.index),
+      ),
+    )
+    .where(
+      and(
+        eq(sample.memberId, id),
+        eq(sample.type, input.type),
+        eq(sample.uuid, input.uuid),
+        isNotNull(sample.start),
+      ),
+    );
+  if (!row || input.index >= Math.max(1, row.parts)) denied();
+  return {
+    data: row.detail ?? row.data ?? denied(),
+    parts: Math.max(1, row.parts),
+  };
+}
+
+export async function getHealthWeights(
+  db: Database,
+  memberId: LedgerPartyId,
+  from: string,
+  to: string,
+) {
+  // Prefer an original scale reading over a mirrored weigh-in, then the first reading of the household day.
+  const rows = await getDb(db)
+    .select({ start: sample.start, value: sample.value })
+    .from(sample)
+    .where(
+      and(
+        eq(sample.memberId, memberId),
+        eq(sample.type, "HKQuantityTypeIdentifierBodyMass"),
+        eq(sample.unit, "kg"),
+        isNotNull(sample.value),
+        gte(sample.start, householdDateTime(from)),
+        lt(sample.start, householdDateTime(shiftPlainDate(to, 1))),
+      ),
+    )
+    .orderBy(
+      desc(sql`lower(${sample.source}) like '%inbody%'`),
+      asc(sample.start),
+      asc(sample.uuid),
+    );
+  const weights = new Map<string, number>();
+  for (const row of rows) {
+    if (!row.start || !row.value || row.value <= 0) continue;
+    const day = householdLocalDate(row.start);
+    if (!weights.has(day)) weights.set(day, row.value);
+  }
+  return weights;
+}

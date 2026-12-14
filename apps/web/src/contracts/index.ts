@@ -81,6 +81,7 @@ export { machineryContract } from "./machinery.contract";
 
 export { relatednessContract } from "./relatedness.contract";
 
+export { healthContract } from "./health.contract";
 export { deviceContract } from "./device.contract";
 export { devicePushContract } from "./device-push.contract";
 export { shopContract } from "./shop.contract";
