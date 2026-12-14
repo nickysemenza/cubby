@@ -2,7 +2,6 @@ import { chatGptStatus, chatGptModel } from "@cubby/schemas/chatgpt";
 import { getErrorMessage } from "@cubby/shared";
 import type { z } from "zod";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import { requireChatGptPlan } from "~/server/ai/chatgpt/client";
 import type { ChatGptPlanRpc } from "~/server/ai/chatgpt/rpc";
@@ -43,7 +42,7 @@ async function handle(
     );
   } catch (error) {
     return Response.json(
-      { error: scrubErrorMessage(getErrorMessage(error)) },
+      { error: getErrorMessage(error) },
       { status: 400, headers: { "Cache-Control": "private, no-store" } },
     );
   }

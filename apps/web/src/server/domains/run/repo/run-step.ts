@@ -21,7 +21,6 @@ import {
   runWorkSamples,
   runWorkSample,
 } from "@cubby/schemas/run-work-progress";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, asc, eq, exists, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -227,7 +226,7 @@ async function writeRunStepPage(
     ? runStepErrors.parse(
         page.errors.slice(-RUN_STEP_ERROR_SAMPLE).map((error) => ({
           ...error,
-          message: scrubErrorMessage(error.message),
+          message: error.message,
         })),
       )
     : null;

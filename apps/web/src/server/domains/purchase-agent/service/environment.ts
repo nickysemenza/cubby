@@ -198,6 +198,11 @@ export interface PurchaseAgentEnvironment {
    */
   coordinatorModels?: CoordinatorModels;
   /**
+   * Classify an error using the host's canonical unreported-error predicate so
+   * retryable/superseded failures log at `warn` instead of paging Sentry.
+   */
+  unreportedReason?: (error: unknown) => string | null;
+  /**
    * Workerd harness only: a shorter settlement poll, so a scripted Run settles
    * without waiting out production's interval.
    */

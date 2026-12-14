@@ -96,7 +96,7 @@ export const enterSpan = <T>(
   fn: (span: TraceSpan) => Promise<T>,
   options?: EnterSpanOptions,
 ): Promise<T> =>
-  tracing.enterSpan(name, async (cfSpan) => {
+  tracing.enterSpan(name, async function runInTraceSpan(cfSpan) {
     const span = wrapCfSpan(cfSpan);
     if (options?.attributes) span.setAttributes(options.attributes);
     try {

@@ -11,7 +11,6 @@ extension CLI {
         let message =
             error.detail?.message ?? (rawText.isEmpty || response != nil ? "Request failed" : rawText)
         var lines = ["HTTP \(error.status) \(code): \(message)", "operation: \(error.operationID)"]
-            .map(scrubDiagnosticText)
         var details: [String: Any] = [:]
         if let detail = error.detail {
             details["reason"] = detail.reason
@@ -43,25 +42,19 @@ extension CLI {
             }
         }
         if let object = response as? [String: Any] {
-            // An error response may echo input alongside its diagnostics. Do not print that input.
             for (key, value) in object {
-                details[key] = ["input", "payload"].contains(key.lowercased()) ? "[REDACTED]" : value
+                details[key] = value
             }
         } else if let response {
             details["response"] = response
         }
         if !details.isEmpty,
             let data = try? JSONSerialization.data(
-                withJSONObject: DiagnosticScrubber.scrubDiagnosticValue(
-                    details, preservingResponseFields: true),
+                withJSONObject: details,
                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         {
             lines.append(String(decoding: data, as: UTF8.self))
         }
         return lines.joined(separator: "\n")
-    }
-
-    static func scrubDiagnosticText(_ text: String) -> String {
-        DiagnosticScrubber.scrubDiagnosticText(text, preservingResponseFields: true)
     }
 }

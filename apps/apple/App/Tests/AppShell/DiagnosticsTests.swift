@@ -109,32 +109,6 @@ struct DiagnosticsTests {
         #expect(model.activeError == nil)
     }
 
-    @Test func sentryCapturableErrorScrubsPresignedURLMetadata() throws {
-        let url = try #require(
-            URL(string: "https://example.invalid/upload?sig=synthetic-sig&key=synthetic-key"))
-        let original = URLError(
-            .timedOut,
-            userInfo: [
-                NSURLErrorFailingURLErrorKey: url,
-                Diagnostics.legacyFailingURLStringErrorKey: url.absoluteString,
-            ])
-        let scrubbed = Diagnostics.sentryCapturableError(original) as NSError
-        let failingString =
-            scrubbed.userInfo[Diagnostics.legacyFailingURLStringErrorKey] as? String ?? ""
-        #expect(!failingString.contains("synthetic-sig"))
-        #expect(!failingString.contains("synthetic-key"))
-        #expect(failingString.contains("example.invalid/upload"))
-
-        let wrapped = NSError(
-            domain: "SyntheticWrapper", code: 7, userInfo: [NSUnderlyingErrorKey: original])
-        let scrubbedWrapped = Diagnostics.sentryCapturableError(wrapped) as NSError
-        let nested = scrubbedWrapped.userInfo[NSUnderlyingErrorKey] as? NSError
-        let nestedString =
-            nested?.userInfo[Diagnostics.legacyFailingURLStringErrorKey] as? String ?? ""
-        #expect(!nestedString.contains("synthetic-sig"))
-        #expect(nestedString.contains("example.invalid/upload"))
-    }
-
     @Test func recognizesTestLaunchMarkers() {
         for key in ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"] {
             #expect(Diagnostics.isTestHost([key: "test"]))

@@ -37,23 +37,6 @@ describe("request correlation header", () => {
     });
   });
 
-  it("scrubs escaped upstream credential strings in messages and copied raw bodies", async () => {
-    const body = JSON.stringify({
-      code: "UPSTREAM_ERROR",
-      message: 'failure: {"password":"synthetic-secret"}',
-    });
-    const error = await fetchWithRequestDiagnostics(
-      async () => new Response(body, { status: 502 }),
-      "/api/operations/workQueue.status",
-      undefined,
-      { operation: "workQueue.status" },
-    ).catch((error: unknown) => error);
-    expect(error).toMatchObject({
-      message: expect.stringContaining("[REDACTED]"),
-      data: { code: "UPSTREAM_ERROR" },
-    });
-    expect(JSON.stringify(error)).not.toContain("synthetic-secret");
-  });
   afterEach(() => vi.unstubAllGlobals());
   it("uses a neutral request-id header", () => {
     expect(REQUEST_ID_HEADER).toBe("x-request-id");

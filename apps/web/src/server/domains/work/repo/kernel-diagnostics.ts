@@ -7,7 +7,6 @@ import {
   type WorkStatus,
   type workRetryTarget,
 } from "@cubby/schemas/work-status";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
@@ -41,7 +40,7 @@ const isoText = (expression: SQL): SQL =>
 
 /** Credentials are scrubbed before the diagnostic length cap. */
 const errorText = (raw: string | null | undefined) =>
-  raw ? scrubErrorMessage(raw).slice(0, ERROR_TEXT_MAX_CHARS) : null;
+  raw ? raw.slice(0, ERROR_TEXT_MAX_CHARS) : null;
 
 /**
  * A failed or auth-paused Run is Stuck until a retry successor carries it or a

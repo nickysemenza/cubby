@@ -1,6 +1,14 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { createLogger, originalLoggedError } from "./log";
+import {
+  createLogger,
+  getLogContext,
+  isStructuredLogPayload,
+  originalLoggedError,
+  setLogContext,
+  setLogObserver,
+  withLogContext,
+} from "./log";
 
 const sink = () => ({
   debug: vi.fn(),
@@ -31,42 +39,6 @@ describe("createLogger", () => {
         query: "select * from example where label = $1",
         params: ["synthetic fixture"],
       },
-    });
-  });
-
-  it("scrubs credentials through nested diagnostics without dropping SQL parameters", () => {
-    const out = sink();
-    const error = new Error("Authorization: Bearer synthetic-token-0000", {
-      cause: new Error("postgres://user:synthetic-password@db.invalid/example"),
-    });
-    createLogger("request", { token: "synthetic-token-0000" }, out).warn(
-      "failed",
-      {
-        errors: [error],
-        params: ["synthetic fixture"],
-        headers: {
-          authorization: "Bearer synthetic-token-0000",
-          "x-api-key": "synthetic-token-0000",
-        },
-        clientSecret: "synthetic-token-0000",
-      },
-    );
-    const payload = JSON.stringify(out.warn.mock.calls[0]?.[0]);
-    expect(payload).not.toContain("synthetic-token");
-    expect(payload).not.toContain("synthetic-password");
-    expect(payload).toContain("synthetic fixture");
-    expect(payload).toContain("[REDACTED]");
-  });
-
-  it("scrubs credentials when an exception is logged as the message", () => {
-    const out = sink();
-    createLogger("request", {}, out).error(
-      "upstream failed: Bearer synthetic-token-0000",
-    );
-    expect(out.error).toHaveBeenCalledWith({
-      message: "[request] upstream failed: Bearer [REDACTED]",
-      scope: "request",
-      level: "error",
     });
   });
 
@@ -104,5 +76,91 @@ describe("createLogger", () => {
     expect(JSON.stringify(out.error.mock.calls[0]?.[0])).toContain(
       "nested failure",
     );
+  });
+
+  afterEach(() => {
+    setLogObserver(null);
+  });
+
+  it("merges implicit async context, enriches via setLogContext, and isolates nested scopes", async () => {
+    const out = sink();
+    const logger = createLogger("worker", { component: "http" }, out);
+
+    await withLogContext({ requestId: "req-1", route: "/items" }, async () => {
+      setLogContext({ userId: "usr-1" });
+      expect(getLogContext()).toEqual({
+        requestId: "req-1",
+        route: "/items",
+        userId: "usr-1",
+      });
+
+      await Promise.all([
+        withLogContext({ operation: "op.a" }, async () => {
+          await Promise.resolve();
+          logger.info("running a");
+        }),
+        withLogContext({ operation: "op.b" }, async () => {
+          await Promise.resolve();
+          logger.info("running b", { route: "/override" });
+        }),
+      ]);
+
+      expect(getLogContext()?.operation).toBeUndefined();
+    });
+
+    expect(out.info.mock.calls).toEqual([
+      [
+        {
+          requestId: "req-1",
+          route: "/items",
+          userId: "usr-1",
+          operation: "op.a",
+          component: "http",
+          message: "[worker] running a",
+          scope: "worker",
+          level: "info",
+        },
+      ],
+      [
+        {
+          requestId: "req-1",
+          route: "/override",
+          userId: "usr-1",
+          operation: "op.b",
+          component: "http",
+          message: "[worker] running b",
+          scope: "worker",
+          level: "info",
+        },
+      ],
+    ]);
+  });
+
+  it("forwards structured entries to setLogObserver without breaking logging on observer errors", () => {
+    const out = sink();
+    const seen: Array<{ level: string; text: string; hasRawError: boolean }> =
+      [];
+    const logger = createLogger("db", {}, out);
+
+    setLogObserver((entry) => {
+      seen.push({
+        level: entry.level,
+        text: entry.text,
+        hasRawError: entry.rawError instanceof Error,
+      });
+      // Recursive logging inside an observer must not loop, and throws must be swallowed.
+      logger.debug("reentrant");
+      throw new Error("observer boom");
+    });
+
+    logger.error("query failed", { error: new Error("synthetic") });
+    expect(out.error).toHaveBeenCalledTimes(1);
+    expect(isStructuredLogPayload(out.error.mock.calls[0]?.[0])).toBe(true);
+    expect(isStructuredLogPayload({ message: "plain console object" })).toBe(
+      false,
+    );
+    expect(seen).toEqual([
+      { level: "error", text: "[db] query failed", hasRawError: true },
+    ]);
   });
 });

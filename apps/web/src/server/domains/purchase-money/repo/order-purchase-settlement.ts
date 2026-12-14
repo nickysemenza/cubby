@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
@@ -486,11 +485,7 @@ export async function readOrderSettlement(
               : relatedOutcomes.flatMap((row) => row.disagreements ?? [])),
             ...relatedOutcomes.flatMap((row) =>
               row.status === "failed" || row.status === "conflict"
-                ? [
-                    scrubErrorMessage(
-                      row.error ?? "The order could not be reconciled.",
-                    ),
-                  ]
+                ? [row.error ?? "The order could not be reconciled."]
                 : [],
             ),
           ]).size

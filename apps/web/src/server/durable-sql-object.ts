@@ -5,7 +5,6 @@ import type {
   SqlStorageValue,
 } from "@cloudflare/workers-types";
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { DurableObject } from "cloudflare:workers";
 
 const sqlDoLog = createLogger("durable-sql-object");
@@ -145,9 +144,7 @@ export abstract class SqlDurableObject extends DurableObject<Env> {
             .then(() => hook())
             .catch((error: unknown) => {
               sqlDoLog.warn("operator_write_hook_failed", {
-                error: scrubErrorMessage(
-                  error instanceof Error ? error.message : String(error),
-                ),
+                error: error instanceof Error ? error.message : String(error),
               });
             }),
         );
@@ -156,9 +153,7 @@ export abstract class SqlDurableObject extends DurableObject<Env> {
     } catch (error) {
       return {
         ok: false,
-        error: scrubErrorMessage(
-          error instanceof Error ? error.message : String(error),
-        ),
+        error: error instanceof Error ? error.message : String(error),
       };
     }
   }

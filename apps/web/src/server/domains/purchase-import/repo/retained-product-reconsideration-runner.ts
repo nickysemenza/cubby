@@ -18,7 +18,6 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -507,7 +506,7 @@ async function sweepUnboundLines(
           log.warn("Accepted source refused automatic Product binding", {
             sourceOrderId: line.sourceOrderId,
             lineIndex: line.lineIndex,
-            error: scrubErrorMessage(String(error)),
+            error: String(error),
           });
         }
       }
@@ -750,7 +749,7 @@ async function reconsiderRetainedImportProducts(
         log.warn("Accepted source refused automatic Product binding", {
           sourceOrderId: line.sourceOrderId,
           lineIndex: line.lineIndex,
-          error: scrubErrorMessage(String(error)),
+          error: String(error),
         });
       }
     }

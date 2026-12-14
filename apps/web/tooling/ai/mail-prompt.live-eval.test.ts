@@ -32,7 +32,6 @@ const apiKey = localSecret(["AI_GATEWAY_API_KEY"]);
 if (!apiKey)
   throw new Error("AI_GATEWAY_API_KEY is required for the live eval");
 process.env.AI_GATEWAY_API_KEY = apiKey;
-const { scrubErrorMessage } = await import("~/lib/error-diagnostics");
 const { runDecisionChoice } = await import("~/server/ai/decision-model");
 const { MAILBOX_TRIAGE_FEATURE, MAILBOX_RELEVANCE_FEATURE } =
   await import("~/server/ai/policy/features");
@@ -243,7 +242,7 @@ const evalStage = z
 
 async function evaluateDecisions() {
   const pricing = await createAiModelPricing({
-    onError: (error) => console.error(scrubErrorMessage(error.message)),
+    onError: (error) => console.error(error.message),
   }).current();
   for (const model of ["typesafe/jev"] as const) {
     for (const variant of process.env.MAIL_PROMPT_BASELINE_ONLY === "1" ||
@@ -379,9 +378,7 @@ async function evaluateDecisions() {
           counts.errors++;
           if (!privateInput)
             console.error(
-              scrubErrorMessage(
-                error instanceof Error ? error.message : String(error),
-              ),
+              error instanceof Error ? error.message : String(error),
             );
         }
       }
@@ -631,11 +628,7 @@ async function evaluateRelevance() {
     } catch (error) {
       counts.errors++;
       if (!privateInput)
-        console.error(
-          scrubErrorMessage(
-            error instanceof Error ? error.message : String(error),
-          ),
-        );
+        console.error(error instanceof Error ? error.message : String(error));
     }
   }
   console.log(

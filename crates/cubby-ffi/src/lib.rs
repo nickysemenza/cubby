@@ -7,7 +7,6 @@
 //! - [`display`] — currency, FX, micro-dollar cost, number, amount, and estimate labels
 //! - [`scaling`] — scale-factor anchors, per-amount/batched scaling, scaled counts
 //! - [`photo_hash`] — separable 2D DCT perceptual hashing and exact MIH lookup
-//! - [`scrub`] — linear-time diagnostic & error secret redaction
 
 uniffi::setup_scaffolding!();
 
@@ -16,11 +15,9 @@ mod ingredient;
 mod isbn;
 mod photo_hash;
 mod scaling;
-mod scrub;
 
 pub use display::*;
 pub use ingredient::*;
 pub use isbn::*;
 pub use photo_hash::*;
 pub use scaling::*;
-pub use scrub::*;

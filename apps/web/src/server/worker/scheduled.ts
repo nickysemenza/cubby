@@ -1,4 +1,5 @@
-import { createLogger } from "@cubby/worker-tracing";
+import { createLogger, withLogContext } from "@cubby/worker-tracing";
+import * as Sentry from "@sentry/cloudflare";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { withCfEnv } from "~/server/cf-env";
@@ -39,53 +40,67 @@ async function runScheduledInvocation(
   placed: boolean,
   forwardId?: string,
 ) {
-  return withCfEnv(env, () =>
-    withInvocationTrace(
-      "cf.scheduled",
-      async () => {
-        if (isMaintenanceMode(env)) {
-          cronLog.warn("skipped: maintenance mode");
-          return;
-        }
-        if (controller.cron !== CRON_SCHEDULES.mailCheck)
-          throw new Error(`Unexpected cron trigger: ${controller.cron}`);
-        const now = new Date();
-        const tick = new Date(controller.scheduledTime);
-        if (
-          quietHoursEnd(now) ||
-          quietHoursEnd(tick) ||
-          householdLocalDate(tick) !== householdLocalDate(now)
-        )
-          return;
-        const cronGate = env.CRON_GATE.getByName("household", {
-          locationHint: "wnam",
-        });
-        const tickResult = await retryDoCall<CronGateTickResult>(
-          () => cronGate.tick(controller.scheduledTime),
-          { maxAttempts: 2 },
-        );
-        if (tickResult.skipped === "quiet_hours") return;
-        // Daily admissions land at the first daytime tick; each job's
-        // stagger spreads the 07:00 PT burst across the following 45 minutes.
-        for (const jobKey of tickResult.dueJobs) {
-          const staggerMinutes =
-            liveScheduledJobDescriptor(jobKey)?.staggerMinutes ?? 0;
-          await enqueueBackgroundJob(
-            { version: 4, kind: "scheduled_job", jobKey },
-            staggerMinutes > 0
-              ? { delaySeconds: staggerMinutes * 60 }
-              : undefined,
-          );
-        }
-      },
-      {
-        "cubby.workload": placed ? "scheduled.placed" : "scheduled",
-        ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
-        "cloudflare.cron": controller.cron,
-        "cloudflare.scheduled_time": controller.scheduledTime,
-        "service.version": env.CF_VERSION_METADATA.id,
-        "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
-      },
-    ),
+  const workload = placed ? "scheduled.placed" : "scheduled";
+  Sentry.setTags({
+    workload,
+    cron: controller.cron,
+    ...(forwardId ? { forward_id: forwardId } : {}),
+  });
+  return withLogContext(
+    {
+      workload,
+      cron: controller.cron,
+      ...(forwardId ? { forwardId } : {}),
+    },
+    () =>
+      withCfEnv(env, () =>
+        withInvocationTrace(
+          "cf.scheduled",
+          async () => {
+            if (isMaintenanceMode(env)) {
+              cronLog.warn("skipped: maintenance mode");
+              return;
+            }
+            if (controller.cron !== CRON_SCHEDULES.mailCheck)
+              throw new Error(`Unexpected cron trigger: ${controller.cron}`);
+            const now = new Date();
+            const tick = new Date(controller.scheduledTime);
+            if (
+              quietHoursEnd(now) ||
+              quietHoursEnd(tick) ||
+              householdLocalDate(tick) !== householdLocalDate(now)
+            )
+              return;
+            const cronGate = env.CRON_GATE.getByName("household", {
+              locationHint: "wnam",
+            });
+            const tickResult = await retryDoCall<CronGateTickResult>(
+              () => cronGate.tick(controller.scheduledTime),
+              { maxAttempts: 2 },
+            );
+            if (tickResult.skipped === "quiet_hours") return;
+            // Daily admissions land at the first daytime tick; each job's
+            // stagger spreads the 07:00 PT burst across the following 45 minutes.
+            for (const jobKey of tickResult.dueJobs) {
+              const staggerMinutes =
+                liveScheduledJobDescriptor(jobKey)?.staggerMinutes ?? 0;
+              await enqueueBackgroundJob(
+                { version: 4, kind: "scheduled_job", jobKey },
+                staggerMinutes > 0
+                  ? { delaySeconds: staggerMinutes * 60 }
+                  : undefined,
+              );
+            }
+          },
+          {
+            "cubby.workload": placed ? "scheduled.placed" : "scheduled",
+            ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
+            "cloudflare.cron": controller.cron,
+            "cloudflare.scheduled_time": controller.scheduledTime,
+            "service.version": env.CF_VERSION_METADATA.id,
+            "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
+          },
+        ),
+      ),
   );
 }

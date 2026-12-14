@@ -1,5 +1,4 @@
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 
 import { getWebFetchEgressNamespace } from "~/server/cf-env";
 import {
@@ -43,9 +42,7 @@ export async function egressCall<T>(
   } catch (error) {
     log.warn("web_fetch_egress_failed", {
       call: label,
-      error: scrubErrorMessage(
-        error instanceof Error ? error.message : String(error),
-      ),
+      error: error instanceof Error ? error.message : String(error),
     });
     return fallback;
   }

@@ -8,7 +8,6 @@ import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 
-import { scrubbedError } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
@@ -50,10 +49,8 @@ const readGmailProfileAddress = async (
     return { address };
   } catch (error) {
     // Attribution proceeds on the sign-in address; the failure stays visible.
-    // Upstream bodies can carry tokens, so only the scrubbed copy leaves.
-    const captured = scrubbedError(error);
-    Sentry.captureException(captured);
-    return unread(captured.message);
+    Sentry.captureException(error);
+    return unread(error instanceof Error ? error.message : String(error));
   }
 };
 

@@ -7,7 +7,6 @@ import { createConcurrencyLimiter } from "~/lib/concurrency-limiter";
 import {
   describeErrorCauses,
   type ErrorDiagnostics,
-  scrubErrorMessage,
 } from "~/lib/error-diagnostics";
 import { OperationError } from "~/lib/operation-error";
 import {
@@ -97,9 +96,7 @@ function protocolFailure<TCause>(
   cause: TCause,
 ): OperationError {
   const causes = describeErrorCauses(cause, { includeStacks: true });
-  const message = scrubErrorMessage(
-    `${operation} returned an invalid response (HTTP ${response.status}): ${body ?? causes.causes.at(-1)?.message ?? "response body could not be read"}`,
-  );
+  const message = `${operation} returned an invalid response (HTTP ${response.status}): ${body ?? causes.causes.at(-1)?.message ?? "response body could not be read"}`;
   return new OperationError(
     {
       code: "INVALID_TRANSPORT_RESPONSE",
@@ -115,7 +112,7 @@ function protocolFailure<TCause>(
           statusText: response.statusText,
           contentType: response.headers.get("content-type") ?? undefined,
           url: response.url || browserOperationPath(operation),
-          body: body === undefined ? undefined : scrubErrorMessage(body),
+          body: body === undefined ? undefined : body,
           elapsedMs: performance.now() - started,
         },
       } satisfies ErrorDiagnostics,
@@ -140,9 +137,7 @@ async function send(
     throw new OperationError(
       {
         code: "NETWORK_ERROR",
-        message: scrubErrorMessage(
-          error instanceof Error ? error.message : String(error),
-        ),
+        message: error instanceof Error ? error.message : String(error),
         diagnostics: {
           origin: "server",
           operation,

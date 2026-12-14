@@ -9,8 +9,7 @@
     ".": "./src/index.ts",
     "./pi": "./src/pi.ts",
     "./sentry-data-collection": "./src/sentry-data-collection.ts",
-    "./sentry-dsn": "./src/sentry-dsn.ts",
-    "./scrub-error-message": "./src/scrub-error-message.ts"
+    "./sentry-dsn": "./src/sentry-dsn.ts"
   },
   "scripts": {
     "typecheck": "node ../../scripts/tsc.ts --noEmit",

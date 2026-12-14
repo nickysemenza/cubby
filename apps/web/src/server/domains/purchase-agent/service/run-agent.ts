@@ -125,6 +125,51 @@ import {
 } from "./work-item-context";
 
 const log = createLogger("purchase-agent");
+
+const PI_REPORT_KINDS = new Set([
+  "storage_failed",
+  "task_faulted",
+  "task_interrupted",
+  "migration_failed",
+  "task_outdated",
+  "task_error",
+  "extension_error",
+  "host_error",
+  "listener_error",
+]);
+
+const TERMINAL_PI_REPORT_KINDS = new Set([
+  "storage_failed",
+  "task_faulted",
+  "task_interrupted",
+  "migration_failed",
+  "task_outdated",
+]);
+
+const unwrapAgentReport = (
+  input: unknown,
+): { error: unknown; kind?: string; report?: Record<string, unknown> } => {
+  if (
+    input &&
+    typeof input === "object" &&
+    !(input instanceof Error) &&
+    "error" in input &&
+    "kind" in input &&
+    typeof input.kind === "string" &&
+    PI_REPORT_KINDS.has(input.kind)
+  ) {
+    const restEntries = Object.entries(input).filter(
+      ([key]) => key !== "error",
+    );
+    return {
+      error: input.error,
+      kind: input.kind,
+      report:
+        restEntries.length > 0 ? Object.fromEntries(restEntries) : undefined,
+    };
+  }
+  return { error: input };
+};
 const context = BACKGROUND_CONTEXT;
 
 const runIdentity = z.object({
@@ -402,9 +447,43 @@ export class PurchaseImportRunAgent
     );
   }
 
-  private report<TError>(error: TError): void {
-    log.error("purchase agent operation failed", { error });
-    Sentry.captureException(error);
+  private tryIdentity(): RunIdentity | undefined {
+    try {
+      return this.identity();
+    } catch {
+      // SILENT: a storage failure or malformed identity must never throw while
+      // reporting the failure that caused it (pi-durable drops onReport throws).
+      return undefined;
+    }
+  }
+
+  private report<TError>(input: TError): void {
+    const { error, kind, report } = unwrapAgentReport(input);
+    const identity = this.tryIdentity();
+    const fields = {
+      error,
+      ...(identity ? { runId: identity.runId, purpose: identity.purpose } : {}),
+      ...(report ? { report } : {}),
+    };
+    const isTerminalPiReport =
+      kind !== undefined && TERMINAL_PI_REPORT_KINDS.has(kind);
+    const unreported = isTerminalPiReport
+      ? null
+      : (this.agentEnv.unreportedReason?.(error) ?? null);
+    if (unreported) {
+      log.warn("purchase agent retryable or superseded failure", {
+        reason: unreported,
+        ...fields,
+      });
+      return;
+    }
+    log.error("purchase agent operation failed", fields);
+    Sentry.captureException(error, {
+      ...(report ? { extra: { piReport: report } } : {}),
+      ...(identity
+        ? { tags: { run_id: identity.runId, run_purpose: identity.purpose } }
+        : {}),
+    });
   }
 
   // ---- pi ---------------------------------------------------------------

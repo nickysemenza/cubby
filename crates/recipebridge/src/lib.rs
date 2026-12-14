@@ -18,7 +18,6 @@
 //! - [`availability`] — ingredient pantry availability evaluation
 //! - [`display_format`] — currency, bare-number, and compact nutrition cell text shared with native
 //! - [`isbn`] — ISBN-10/ISBN-13 validation and GTIN-14 normalization
-//! - [`scrub`] — credential/PII diagnostic and error scrubbing
 //! - [`title_size`] — product title unit-size extraction
 //!
 //! Heavy Worker-only codecs and HTML parsers live in sibling crates
@@ -57,7 +56,6 @@ mod parse;
 mod quantity;
 mod reconcile;
 mod scaling;
-mod scrub;
 mod title_size;
 
 pub use availability::*;
@@ -72,7 +70,6 @@ pub use isbn::*;
 pub use needs::*;
 pub use parse::*;
 pub use scaling::*;
-pub use scrub::*;
 pub use title_size::*;
 
 // WASM initialization - called automatically when module loads

@@ -19,7 +19,6 @@ import { installNavigationTracker } from "~/lib/perf/navigation-tracker";
 import { sentryEnvironment } from "~/lib/sentry-environment";
 import { normalizeSentryFrames } from "~/lib/sentry-frames";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
-import { scrubSentryEvent } from "~/lib/sentry-scrub";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 import { RouteNotFound } from "~/ui/primitives/route-not-found";
 
@@ -103,8 +102,6 @@ export const getRouter = () => {
       ),
       // Drop known-noise messages before send — free-plan quota hygiene.
       ignoreErrors: SENTRY_IGNORED_ERRORS,
-      // Keep the scrubber as defense in depth for manually attached request
-      // data, even though the SDK no longer sends default PII.
       beforeSend: (event, hint) => {
         // Historical Safari cancellation from the removed View Transitions
         // integration. Keep this exact; other AbortErrors stay actionable.
@@ -120,7 +117,7 @@ export const getRouter = () => {
         ) {
           return null;
         }
-        return scrubSentryEvent(normalizeSentryFrames(event));
+        return normalizeSentryFrames(event);
       },
       // Request spans are owned by Cloudflare; Sentry captures errors only.
       tracesSampler: () => 0,

@@ -16,7 +16,6 @@ import { systemActor } from "@cubby/schemas/context";
 import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import {
   discardStagedCatalogImage,
@@ -173,9 +172,7 @@ export async function runProductCoverLookupPage(
       await lookupAndPublish(db, ports, fenced, claim);
     } catch (error) {
       options.rethrowControl?.(error);
-      const message = scrubErrorMessage(
-        `Cover lookup for ${claim.lookupCode} failed: ${getErrorMessage(error)}`,
-      );
+      const message = `Cover lookup for ${claim.lookupCode} failed: ${getErrorMessage(error)}`;
       const outcome = await fenced((tx) =>
         recordProductCoverLookupFailure(tx, claim, message),
       );

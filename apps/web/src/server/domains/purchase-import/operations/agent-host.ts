@@ -60,6 +60,7 @@ type HostRuntimeDeps = {
   refusedBeforeSending: typeof import("~/server/ai/produce-ledger").refusedBeforeSending;
   HostedAnswerPublicationWait: typeof import("~/server/errors/work-errors").HostedAnswerPublicationWait;
   WorkDeferredError: typeof import("~/server/errors/work-errors").WorkDeferredError;
+  unreportedReason: typeof import("~/server/errors/unreported-error").unreportedReason;
 };
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
@@ -116,6 +117,7 @@ function purchaseAgentEnvironment(
     refusedBeforeSending,
     HostedAnswerPublicationWait,
     WorkDeferredError,
+    unreportedReason,
   } = deps;
   // SAFETY: the workerd harness adds this service binding to the Worker; it
   // is deliberately absent from cloudflare.config.ts, so production never has it.
@@ -240,6 +242,7 @@ function purchaseAgentEnvironment(
           JSON.parse(coordinatorModels),
         ),
       }),
+    unreportedReason,
     settlementPollMs: testDurationOverrideMs(env.CUBBY_TEST_SETTLEMENT_POLL_MS),
   };
 }
@@ -398,6 +401,7 @@ class PurchaseImportRunAgentHost
       import("~/server/lib/external-oauth-member"),
       import("~/server/ai/produce-ledger"),
       import("~/server/errors/work-errors"),
+      import("~/server/errors/unreported-error"),
     ])
       .then(
         ([
@@ -416,6 +420,7 @@ class PurchaseImportRunAgentHost
           { externalOAuthMember },
           { refusedBeforeSending },
           { HostedAnswerPublicationWait, WorkDeferredError },
+          { unreportedReason },
         ]) => {
           return new PurchaseImportRunAgent(
             this.ctx,
@@ -438,6 +443,7 @@ class PurchaseImportRunAgentHost
                 refusedBeforeSending,
                 HostedAnswerPublicationWait,
                 WorkDeferredError,
+                unreportedReason,
               },
               (db) => this.executionFenceOnDb(db),
               () => this.claimToken,

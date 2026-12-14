@@ -19,7 +19,6 @@ import { displayGtin, normalizeGtin } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/shared";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import {
@@ -203,9 +202,7 @@ async function barcodeEvidence(
             )
           ).map((row) => row?.fdc_id ?? null);
     } catch (error) {
-      unavailable = scrubErrorMessage(
-        "USDA lookup unavailable: " + getErrorMessage(error),
-      );
+      unavailable = "USDA lookup unavailable: " + getErrorMessage(error);
     }
   return selected.map(({ productId, food, codes }) => {
     if (food && unavailable)
@@ -299,9 +296,7 @@ export async function fillProductIdentityFromCatalog(
   try {
     variants = await lookupBatches(ports, distinct);
   } catch (error) {
-    const message = scrubErrorMessage(
-      `Catalog lookup failed: ${getErrorMessage(error)}`,
-    );
+    const message = `Catalog lookup failed: ${getErrorMessage(error)}`;
     return [
       ...outcomes,
       ...catalogCandidates.map(({ candidate }) => ({

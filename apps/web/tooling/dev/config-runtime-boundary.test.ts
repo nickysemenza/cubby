@@ -148,7 +148,6 @@ test("configured live exports match the actual Worker re-exports", () => {
 test("productionWorker preserves safety invariants, connection budget, and DO SQLite parity", () => {
   assert.equal(productionWorker.workersDev, false);
   assert.equal(productionWorker.previewUrls, false);
-  assert.equal(productionWorker.observability?.redactQueryString, true);
   assert.deepEqual(productionWorker.env.ALLOW_SIGNUP, {
     type: "text",
     value: "false",

@@ -5,7 +5,6 @@ import type {
   PhotoGroupProposalList,
 } from "@cubby/schemas/photo-import-run";
 import { getErrorMessage } from "@cubby/shared";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -146,7 +145,7 @@ export async function photoRunCandidates(
       groups: proposals.map((proposal) => ({
         groupKey: proposal.groupKey,
         status: "failed",
-        error: scrubErrorMessage(getErrorMessage(error)),
+        error: getErrorMessage(error),
         candidates: [],
         rejectedCandidates: [],
         selectedComparison: null,
@@ -204,7 +203,7 @@ export async function photoRunCandidates(
       return {
         groupKey: proposal.groupKey,
         status: "failed" as const,
-        error: scrubErrorMessage(getErrorMessage(error)),
+        error: getErrorMessage(error),
         candidates: [],
         rejectedCandidates,
         selectedComparison: null,

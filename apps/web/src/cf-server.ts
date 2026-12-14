@@ -1,7 +1,10 @@
 import * as Sentry from "@sentry/cloudflare";
 
 import { registerMediaBlobStorage } from "~/server/generic/blob-storage/repo/media-bucket-storage";
-import { workerSentryOptions } from "~/server/observability/worker-sentry";
+import {
+  registerWorkerSentryLogObserver,
+  workerSentryOptions,
+} from "~/server/observability/worker-sentry";
 import { handleHttpRequest } from "~/server/worker/http";
 import { handleQueueInvocation } from "~/server/worker/queue";
 import { handleScheduledInvocation } from "~/server/worker/scheduled";
@@ -21,6 +24,7 @@ export { UsdaReleaseDurableObject } from "./server/domains/usda-release/operatio
 export { CronGateDurableObject } from "./server/machinery/cron-gate/durable-object";
 
 registerMediaBlobStorage();
+registerWorkerSentryLogObserver();
 
 export default Sentry.withSentry(workerSentryOptions, {
   fetch: handleHttpRequest,

@@ -1,5 +1,3 @@
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
-
 /**
  * What a web-fetch trace may keep: query values that act as credentials
  * (`key`, `token`, `sig`, `auth`, `utm_*`, `_kx`, `qs`, …), any opaque query
@@ -103,7 +101,7 @@ export function redactCredentialText(
   clean = clean
     .replace(BEARER, "Bearer [redacted]")
     .replace(CREDENTIAL_ASSIGNMENT, "$1$2[redacted]");
-  return scrubErrorMessage(clean).slice(0, maxChars);
+  return clean.slice(0, maxChars);
 }
 
 /**

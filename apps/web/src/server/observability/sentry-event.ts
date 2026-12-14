@@ -2,26 +2,72 @@
 // Sentry and how it groups, for `reportServerError` and direct
 // `Sentry.captureException` calls (queue consumers, Durable Objects) alike.
 
+import { getLogContext } from "@cubby/worker-tracing";
+
 import { normalizeSentryFrames } from "~/lib/sentry-frames";
-import { scrubSentryEvent } from "~/lib/sentry-scrub";
 import { databaseFailureClass } from "~/server/errors/db-errors";
 import {
   RETRY_EXHAUSTED_TAG,
   reportsWhenExhausted,
   unreportedReason,
 } from "~/server/errors/unreported-error";
+import { databaseTraceCaller } from "~/server/observability/tracing";
 
-type WorkerSentryEvent = Parameters<typeof scrubSentryEvent>[0] &
-  Parameters<typeof normalizeSentryFrames>[0] & {
-    fingerprint?: string[];
-    tags?: Record<string, unknown>;
-  };
+type WorkerSentryEvent = Parameters<typeof normalizeSentryFrames>[0] & {
+  fingerprint?: string[];
+  tags?: Record<string, unknown>;
+};
+
+const CONTEXT_TAG_MAP = [
+  ["requestId", "request_id"],
+  ["operation", "operation"],
+  ["workload", "workload"],
+  ["route", "route"],
+  ["jobKind", "job_kind"],
+  ["forwardId", "forward_id"],
+  ["queue", "queue"],
+  ["cron", "cron"],
+] as const;
+
+const nonEmptyString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+function enrichTagsFromLogContext(
+  tags: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const context = getLogContext();
+  if (!context) return tags;
+  let merged = tags;
+  for (const [contextKey, tagKey] of CONTEXT_TAG_MAP) {
+    if (merged?.[tagKey] !== undefined) continue;
+    const value = nonEmptyString(context[contextKey]);
+    if (!value) continue;
+    merged = { ...merged, [tagKey]: value };
+  }
+  return merged;
+}
+
+function databaseFailureOwner(
+  tags: Record<string, unknown> | undefined,
+): string {
+  const operation = nonEmptyString(tags?.operation);
+  if (operation) return operation;
+  const jobKind = nonEmptyString(tags?.job_kind);
+  if (jobKind) return `job:${jobKind}`;
+  const traceCaller = nonEmptyString(databaseTraceCaller());
+  if (traceCaller) return traceCaller;
+  const route = nonEmptyString(tags?.route);
+  if (route) return route;
+  const workload = nonEmptyString(tags?.workload);
+  if (workload) return workload;
+  return "unscoped";
+}
 
 /**
- * Drop failures another owner handles, then group database failures by root
- * cause: Drizzle titles carry the SQL text, so one lock-wait or lost
- * connection incident otherwise opens an issue per statement. The operation
- * names the owner; without one, Sentry's default stack grouping does.
+ * Drop failures another owner handles, enrich tags from ambient async log
+ * context, then group database failures by root cause and owner: Drizzle
+ * titles carry the SQL text, so falling back to `{{ default }}` would open an
+ * issue per statement during a lock-wait or lost-connection incident.
  */
 export function prepareWorkerSentryEvent<T extends WorkerSentryEvent>(
   event: T,
@@ -38,15 +84,12 @@ export function prepareWorkerSentryEvent<T extends WorkerSentryEvent>(
   )
     return null;
   normalizeSentryFrames(event);
+  event.tags = enrichTagsFromLogContext(event.tags);
   const failure = databaseFailureClass(error);
   if (failure) {
-    const operation = event.tags?.operation;
-    event.fingerprint = [
-      "db",
-      failure,
-      typeof operation === "string" && operation ? operation : "{{ default }}",
-    ];
+    const owner = databaseFailureOwner(event.tags);
+    event.fingerprint = ["db", failure, owner];
     event.tags = { ...event.tags, "db.failure": failure };
   }
-  return scrubSentryEvent(event);
+  return event;
 }

@@ -10,6 +10,7 @@
     ".": "./src/index.ts",
     "./apple-client-version": "./src/apple-client-version.ts",
     "./apple-app-identity": "./src/apple-app-identity.ts",
+    "./background-queue-consumer": "./src/background-queue-consumer.json",
     "./base64": "./src/base64.ts",
     "./browser-domains": "./src/browser-domains.ts",
     "./calendar-layout/days": "./src/calendar-layout/days.ts",

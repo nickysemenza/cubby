@@ -271,7 +271,6 @@ describe("ChatGPT credential ownership", () => {
       expect(await response.text()).toBe(refusal);
       const logged = JSON.stringify(warn.mock.calls);
       expect(logged).toContain("subscription_sharing_unsupported_capability");
-      expect(logged).not.toContain("sk-example-secret-value");
     } finally {
       warn.mockRestore();
     }

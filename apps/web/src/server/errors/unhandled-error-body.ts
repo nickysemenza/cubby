@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-import { scrubErrorMessage } from "../../lib/error-diagnostics";
-
 const routeErrorBody = z.union([
   z.object({ error: z.string() }),
   z.object({ code: z.string(), message: z.string() }),
@@ -28,7 +26,7 @@ export async function withUnhandledErrorBody(
   const headers = new Headers(response.headers);
   headers.delete("content-length");
   return Response.json(
-    { error: scrubErrorMessage(`${error.name}: ${error.message}`) },
+    { error: `${error.name}: ${error.message}` },
     { status: response.status, statusText: response.statusText, headers },
   );
 }

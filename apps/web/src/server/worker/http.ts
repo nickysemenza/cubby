@@ -1,11 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { createLogger, originalLoggedError } from "@cubby/worker-tracing";
+import {
+  createLogger,
+  originalLoggedError,
+  withLogContext,
+} from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { isBrowserOperationPath } from "~/lib/browser-operation-path";
 import { DOORBELL_PATH } from "~/lib/doorbell";
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import {
   OPERATION_HEADER,
@@ -312,55 +315,66 @@ async function finishResponse(
   });
 }
 
+const PLACED_BACKGROUND_SLOW_MS = 10_000;
+
 async function runPlacedEvent(request: Request, env: Env) {
   const event = placedEventSchema.parse(await request.json());
   const forwardId = request.headers.get(FORWARD_ID_HEADER) ?? undefined;
   const correlation = placedEventCorrelation(event);
   const startedAt = performance.now();
-  // Emit a payload-free correlation log before executing so hard isolate kills
-  // (exceededCpu / exceededMemory) can still be joined to the caller's forwardId
-  // in 100%-sampled Worker logs even when 1%-sampled traces are absent.
-  log.info("placed_background_start", {
-    event: event.event,
-    ...(forwardId ? { forwardId } : {}),
-    ...correlation,
-  });
-  try {
-    // Keep getExecutionCtx() undefined (matching direct queue/cron invocations)
-    // so afterResponse() awaits successor wakes before recovery tokens ack.
-    const response = withPlacement(
-      request,
-      event.event === "queue"
-        ? await runPlacedQueue(event.queue, event.messages, env, forwardId)
-        : await runPlacedScheduled(event, env, forwardId),
-    );
-    log.info("placed_background_complete", {
-      event: event.event,
+  return withLogContext(
+    {
       ...(forwardId ? { forwardId } : {}),
-      durationMs: Math.round(performance.now() - startedAt),
-      status: response.status,
+      placedEvent: event.event,
       ...correlation,
-    });
-    return response;
-  } catch (error) {
-    // Preserve the callee's original stack before the caller sees only a
-    // transport failure; partial execution remains possible.
-    Sentry.captureException(error, {
-      mechanism: { handled: false, type: "auto.http.cloudflare" },
-      captureContext: {
-        contexts: {
-          background_execution: {
+    },
+    async () => {
+      // Emit a payload-free correlation log before executing so hard isolate
+      // kills (exceededCpu / exceededMemory) can still be joined to the
+      // caller's forwardId even when 1%-sampled traces are absent.
+      log.info("placed_background_start", { event: event.event });
+      try {
+        // Keep getExecutionCtx() undefined (matching direct queue/cron invocations)
+        // so afterResponse() awaits successor wakes before recovery tokens ack.
+        const response = withPlacement(
+          request,
+          event.event === "queue"
+            ? await runPlacedQueue(event.queue, event.messages, env, forwardId)
+            : await runPlacedScheduled(event, env, forwardId),
+        );
+        const durationMs = Math.round(performance.now() - startedAt);
+        // Caller-side `forwardToPlaced` already logs/reports failed or OOM-killed
+        // forwards with `forwardId` + correlation, and Workers invocation logs
+        // record every `/__internal/background` call; only warn on slow/failed runs.
+        if (!response.ok || durationMs >= PLACED_BACKGROUND_SLOW_MS) {
+          log.warn("placed_background_slow", {
             event: event.event,
-            ...(forwardId ? { forward_id: forwardId } : {}),
-            duration_ms: Math.round(performance.now() - startedAt),
-            execution_outcome: "unknown",
-            ...correlation,
+            durationMs,
+            status: response.status,
+          });
+        }
+        return response;
+      } catch (error) {
+        // Preserve the callee's original stack before the caller sees only a
+        // transport failure; partial execution remains possible.
+        Sentry.captureException(error, {
+          mechanism: { handled: false, type: "auto.http.cloudflare" },
+          captureContext: {
+            contexts: {
+              background_execution: {
+                event: event.event,
+                ...(forwardId ? { forward_id: forwardId } : {}),
+                duration_ms: Math.round(performance.now() - startedAt),
+                execution_outcome: "unknown",
+                ...correlation,
+              },
+            },
           },
-        },
-      },
-    });
-    throw error;
-  }
+        });
+        throw error;
+      }
+    },
+  );
 }
 
 /** Owns HTTP routing and body lifetime; the platform entry only adapts events. */
@@ -376,7 +390,7 @@ export async function handleHttpRequest(
   const startedAt = performance.now();
   const invocationOrdinal = ++fetchInvocationOrdinal;
   const url = new URL(request.url);
-  const ray = request.headers.get("cf-ray") ?? undefined;
+  const requestId = getRequestId(request.headers);
   const startTraceContext =
     url.pathname.startsWith("/_serverFn/") &&
     request.headers.has(OPERATION_HEADER)
@@ -389,139 +403,152 @@ export async function handleHttpRequest(
   });
   let responseStatus = 500;
   const workload = classifyHttpWorkload(url.pathname, request.headers);
-  return withCfEnv(env, () =>
-    runWithExecutionCtx(
-      ctx,
-      () =>
-        withInvocationTrace(
-          "cf.app.entry",
-          (entrySpan) =>
-            withDatabaseRequestMetrics(
-              entrySpan,
-              async () => {
-                Sentry.setTag("request_id", ray);
-                const readyResponse = await withErrorReporting(async () => {
-                  try {
-                    if (isMaintenanceMode(env))
-                      return withResponseDiagnostics(
-                        maintenanceResponse(request),
-                        {
-                          requestId: getRequestId(request.headers),
-                          workerVersion: env.CF_VERSION_METADATA.id,
-                        },
-                      );
-                    return await interceptedErrorStore.run(
-                      { error: null },
-                      () =>
-                        withManualTrace(
-                          startTraceContext
-                            ? `cf.fetch.${operationTraceName(startTraceContext)}`
-                            : "cf.fetch",
-                          async (span, endSpan) => {
-                            const handlerStartedAt = performance.now();
-                            const response = await withTrace("cf.handler", () =>
-                              dispatchHttp(request, env, url),
-                            );
-                            return finishResponse(
-                              response,
-                              request,
-                              env,
-                              span,
-                              endSpan,
-                              handlerStartedAt,
-                              invocationOrdinal,
-                            );
-                          },
-                          {
-                            "http.request.method": request.method,
-                            "http.route": routeTemplate,
-                            "server.address": url.hostname,
-                            "service.version": env.CF_VERSION_METADATA.id,
-                            "cloudflare.worker.version.tag":
-                              env.CF_VERSION_METADATA.tag,
-                            "cloudflare.worker.version.timestamp":
-                              env.CF_VERSION_METADATA.timestamp,
-                            "cubby.telemetry.schema_version":
-                              TELEMETRY_SCHEMA_VERSION,
-                            "cubby.workload": workload,
-                            "cloudflare.ray_id": ray,
-                            ...operationTraceAttributes(startTraceContext),
-                          },
-                        ),
-                    );
-                  } catch (error) {
-                    const eventId = reportServerError(error, {
-                      requestId: getRequestId(request.headers),
-                    });
-                    log.error("Worker request failed", { error });
-                    const detail =
-                      error instanceof Error
-                        ? `${error.name}: ${error.message}\n${error.stack ?? ""}`
-                        : String(error);
-                    const response = withResponseDiagnostics(
-                      new Response(scrubErrorMessage(detail), {
-                        status: 500,
-                        headers: {
-                          "cache-control": "no-store",
-                          "content-type": "text/plain; charset=utf-8",
-                        },
-                      }),
-                      {
-                        requestId: getRequestId(request.headers),
-                        workerVersion: env.CF_VERSION_METADATA.id,
-                      },
-                    );
-                    if (eventId)
-                      response.headers.set("x-sentry-event-id", eventId);
-                    return response;
-                  }
-                }, request.headers);
-                responseStatus = readyResponse.status;
-                entrySpan.setAttributes({
-                  "http.response.status_code": readyResponse.status,
-                  "cubby.response.ready.duration_ms": Math.round(
-                    performance.now() - startedAt,
-                  ),
-                });
-                return readyResponse;
-              },
-              (dbMetrics) => {
-                if (
-                  dbMetrics.queryCount > 0 ||
-                  dbMetrics.acquireCount > 0 ||
-                  responseStatus >= 500
-                ) {
-                  recordWorkerDbOperationMetric(
-                    {
-                      route: `${request.method} ${routeTemplate}`,
+  return withLogContext(
+    {
+      ...(requestId ? { requestId } : {}),
+      route: routeTemplate,
+      workload,
+    },
+    () =>
+      withCfEnv(env, () =>
+        runWithExecutionCtx(
+          ctx,
+          () =>
+            withInvocationTrace(
+              "cf.app.entry",
+              (entrySpan) =>
+                withDatabaseRequestMetrics(
+                  entrySpan,
+                  async () => {
+                    Sentry.setTags({
+                      ...(requestId ? { request_id: requestId } : {}),
+                      route: routeTemplate,
                       workload,
-                      status: String(responseStatus),
-                      statusCode: responseStatus,
-                      operations: requestOperations().join(" "),
-                      release: getSourceRelease(env).commit,
-                      durationMs: Math.max(
-                        0,
-                        Math.round(performance.now() - startedAt),
+                    });
+                    const readyResponse = await withErrorReporting(async () => {
+                      try {
+                        if (isMaintenanceMode(env))
+                          return withResponseDiagnostics(
+                            maintenanceResponse(request),
+                            {
+                              requestId: getRequestId(request.headers),
+                              workerVersion: env.CF_VERSION_METADATA.id,
+                            },
+                          );
+                        return await interceptedErrorStore.run(
+                          { error: null },
+                          () =>
+                            withManualTrace(
+                              startTraceContext
+                                ? `cf.fetch.${operationTraceName(startTraceContext)}`
+                                : "cf.fetch",
+                              async (span, endSpan) => {
+                                const handlerStartedAt = performance.now();
+                                const response = await withTrace(
+                                  "cf.handler",
+                                  () => dispatchHttp(request, env, url),
+                                );
+                                return finishResponse(
+                                  response,
+                                  request,
+                                  env,
+                                  span,
+                                  endSpan,
+                                  handlerStartedAt,
+                                  invocationOrdinal,
+                                );
+                              },
+                              {
+                                "http.request.method": request.method,
+                                "http.route": routeTemplate,
+                                "server.address": url.hostname,
+                                "service.version": env.CF_VERSION_METADATA.id,
+                                "cloudflare.worker.version.tag":
+                                  env.CF_VERSION_METADATA.tag,
+                                "cloudflare.worker.version.timestamp":
+                                  env.CF_VERSION_METADATA.timestamp,
+                                "cubby.telemetry.schema_version":
+                                  TELEMETRY_SCHEMA_VERSION,
+                                "cubby.workload": workload,
+                                "cloudflare.ray_id": requestId,
+                                ...operationTraceAttributes(startTraceContext),
+                              },
+                            ),
+                        );
+                      } catch (error) {
+                        const eventId = reportServerError(error, {
+                          requestId: getRequestId(request.headers),
+                        });
+                        log.error("Worker request failed", { error });
+                        const detail =
+                          error instanceof Error
+                            ? `${error.name}: ${error.message}\n${error.stack ?? ""}`
+                            : String(error);
+                        const response = withResponseDiagnostics(
+                          new Response(detail, {
+                            status: 500,
+                            headers: {
+                              "cache-control": "no-store",
+                              "content-type": "text/plain; charset=utf-8",
+                            },
+                          }),
+                          {
+                            requestId: getRequestId(request.headers),
+                            workerVersion: env.CF_VERSION_METADATA.id,
+                          },
+                        );
+                        if (eventId)
+                          response.headers.set("x-sentry-event-id", eventId);
+                        return response;
+                      }
+                    }, request.headers);
+                    responseStatus = readyResponse.status;
+                    entrySpan.setAttributes({
+                      "http.response.status_code": readyResponse.status,
+                      "cubby.response.ready.duration_ms": Math.round(
+                        performance.now() - startedAt,
                       ),
-                      metrics: dbMetrics,
-                    },
-                    env.TELEMETRY,
-                  );
-                }
+                    });
+                    return readyResponse;
+                  },
+                  (dbMetrics) => {
+                    if (
+                      dbMetrics.queryCount > 0 ||
+                      dbMetrics.acquireCount > 0 ||
+                      responseStatus >= 500
+                    ) {
+                      recordWorkerDbOperationMetric(
+                        {
+                          route: `${request.method} ${routeTemplate}`,
+                          workload,
+                          status: String(responseStatus),
+                          statusCode: responseStatus,
+                          operations: requestOperations().join(" "),
+                          release: getSourceRelease(env).commit,
+                          durationMs: Math.max(
+                            0,
+                            Math.round(performance.now() - startedAt),
+                          ),
+                          metrics: dbMetrics,
+                        },
+                        env.TELEMETRY,
+                      );
+                    }
+                  },
+                ),
+              {
+                "http.request.method": request.method,
+                "http.route": routeTemplate,
+                "cubby.worker.invocation_ordinal": invocationOrdinal,
+                "cubby.worker.first_invocation": invocationOrdinal === 1,
+                "cloudflare.ray_id": requestId,
+                "service.version": env.CF_VERSION_METADATA.id,
+                "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
+                "cubby.workload": workload,
               },
             ),
-          {
-            "http.request.method": request.method,
-            "http.route": routeTemplate,
-            "cubby.worker.invocation_ordinal": invocationOrdinal,
-            "cubby.worker.first_invocation": invocationOrdinal === 1,
-            "cloudflare.ray_id": ray,
-            "service.version": env.CF_VERSION_METADATA.id,
-            "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
-            "cubby.workload": workload,
-          },
+          url.origin,
         ),
-      url.origin,
-    ),
+      ),
   );
 }

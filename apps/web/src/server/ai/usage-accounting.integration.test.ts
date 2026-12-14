@@ -743,7 +743,7 @@ describe("AiUsage accounting", () => {
 
   // Plan refusals were invisible: the failed row kept no body, so a rejected
   // request shape could not be identified without a deploy.
-  it("records a ChatGPT plan refusal's scrubbed body on its failed row", async () => {
+  it("records a ChatGPT plan refusal's body on its failed row", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     const faux = fauxProvider();
     const body = JSON.stringify({
@@ -751,7 +751,7 @@ describe("AiUsage accounting", () => {
         type: "invalid_request_error",
         param: "input",
         code: "subscription_sharing_unsupported_capability",
-        message: "Synthetic refusal echoing Bearer sk-example-secret-value",
+        message: "Synthetic refusal",
       },
     });
     const ports: StructuredRunPorts = {
@@ -789,7 +789,6 @@ describe("AiUsage accounting", () => {
     expect(rows[0]?.failure).toContain(
       "subscription_sharing_unsupported_capability",
     );
-    expect(rows[0]?.failure).not.toContain("sk-example-secret-value");
   });
 
   // The model answered and was billed; only the forced tool call / schema

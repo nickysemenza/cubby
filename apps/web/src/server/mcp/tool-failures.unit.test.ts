@@ -558,44 +558,20 @@ describe("MCP HTTP handler", () => {
     expect(body.error.message).toMatch(/after \d+ ms\)\./u);
   });
 
-  it("scrubs credential-shaped values from the assembled message and data", async () => {
-    const response = await handle(
-      post(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 8,
-          method: "tools/call",
-          params: { name: "token=fixture-secret", arguments: {} },
-        }),
-      ),
-      failAfterBody(new Error("upstream said password=fixture-password")),
-    );
-
-    const text = await response.text();
-    expect(text).not.toContain("fixture-secret");
-    expect(text).not.toContain("fixture-password");
-    expect(rpcError.parse(JSON.parse(text)).id).toBe(8);
-  });
-
   const suffix =
     "The write may have completed; re-read the affected records before retrying.";
 
-  it("keeps the guidance when the cause carries an authorization header", async () => {
+  it("keeps the write retry guidance on post-body failures", async () => {
     const response = await handle(
       post(toolCall({ action: "create" })),
-      failAfterBody(
-        new Error(
-          "upstream rejected authorization: Bearer fixture-token-value",
-        ),
-      ),
+      failAfterBody(new Error("upstream rejected request")),
     );
 
     const body = rpcError.parse(await response.json());
-    expect(body.error.message).toContain("authorization: [REDACTED]");
+    expect(body.error.message).toContain("upstream rejected request");
     expect(body.error.message).toMatch(
       new RegExp(`after \\d+ ms; Cubby request ${RAY}\\)\\. ${suffix}$`, "u"),
     );
-    expect(JSON.stringify(body)).not.toContain("fixture-token-value");
   });
 
   it("refuses a declared oversized body without reading it", async () => {

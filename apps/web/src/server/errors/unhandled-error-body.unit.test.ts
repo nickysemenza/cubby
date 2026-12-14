@@ -9,17 +9,15 @@ const genericH3Body = () =>
   );
 
 describe("withUnhandledErrorBody", () => {
-  it("replaces the generic 500 JSON body with the scrubbed thrown error", async () => {
-    const error = new Error(
-      "runs[0].publicId expected string, got undefined; Authorization: Bearer synthetic-bearer-0000",
-    );
+  it("replaces the generic 500 JSON body with the thrown error", async () => {
+    const error = new Error("runs[0].publicId expected string, got undefined");
     const response = await withUnhandledErrorBody(genericH3Body(), error);
 
     expect(response.status).toBe(500);
     expect(response.headers.get("x-request-id")).toBe("req-1");
     const body = await response.json();
     expect(body.error).toBe(
-      "Error: runs[0].publicId expected string, got undefined; Authorization: [REDACTED]",
+      "Error: runs[0].publicId expected string, got undefined",
     );
   });
 

@@ -574,21 +574,32 @@ describe("node-postgres tracing adapters", () => {
     expect(asyncRelease).toHaveBeenCalledWith(true);
   });
 
-  it("catches idle pool errors via pool.on('error') idempotently without unhandled crashes", () => {
-    const emitter = new EventEmitter();
-    const pool = Object.assign(
-      emitter,
-      fromPartial<pg.Pool>({
-        query: vi.fn(),
-        connect: vi.fn(),
-      }),
-    );
-    attachPoolErrorListener(pool, "strong");
-    tracePool(pool, "strong");
+  it("catches idle pool errors via pool.on('error') idempotently, silencing expected socket closes", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const emitter = new EventEmitter();
+      const pool = Object.assign(
+        emitter,
+        fromPartial<pg.Pool>({
+          query: vi.fn(),
+          connect: vi.fn(),
+        }),
+      );
+      attachPoolErrorListener(pool, "strong");
+      tracePool(pool, "strong");
 
-    expect(emitter.listenerCount("error")).toBe(1);
-    expect(() =>
-      emitter.emit("error", new Error("Connection terminated unexpectedly")),
-    ).not.toThrow();
+      expect(emitter.listenerCount("error")).toBe(1);
+      expect(() =>
+        emitter.emit("error", new TypeError("This socket has been closed.")),
+      ).not.toThrow();
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      expect(() =>
+        emitter.emit("error", new Error("Connection terminated unexpectedly")),
+      ).not.toThrow();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

@@ -238,8 +238,7 @@ enum CallBatch {
             var fields: [String: Any] = [
                 "status": error.status,
                 "code": error.detail?.code ?? "HTTP_ERROR",
-                "message": CLI.scrubDiagnosticText(
-                    error.detail?.message ?? "HTTP \(error.status) request failed"),
+                "message": error.detail?.message ?? "HTTP \(error.status) request failed",
             ]
             fields["reason"] = error.detail?.reason
             let body =

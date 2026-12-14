@@ -257,31 +257,31 @@ extension ErrorDiagnostic {
             CubbyObservability.validatedCloudflareURL(diagnostics?.cloudflareUrl)
             ?? cfRayId.map { _ in CubbyObservability.cloudflareObservabilityURL }
         validationIssues = (detail?.validationIssues ?? []).map {
-            .init(code: Self.scrub($0.code), path: $0.path.map(Self.scrub), message: Self.scrub($0.message))
+            .init(code: $0.code, path: $0.path, message: $0.message)
         }
         if let diagnostics {
             causes = diagnostics.causes.map {
                 Cause(
-                    name: Self.scrub($0.name), message: Self.scrub($0.message), stack: Self.clean($0.stack),
+                    name: $0.name, message: $0.message, stack: Self.clean($0.stack),
                     code: Self.clean($0.code), status: $0.status)
             }
         } else {
             causes = (error?.underlyingDiagnosticErrors ?? []).map {
                 let cause = $0 as NSError
                 return Cause(
-                    name: Self.scrub(cause.domain), message: Self.scrub(cause.localizedDescription),
+                    name: cause.domain, message: cause.localizedDescription,
                     stack: nil, code: String(cause.code), status: nil)
             }
         }
         truncatedCauses = diagnostics?.truncated ?? false
         httpFailure = diagnostics?.http.map {
             .init(
-                url: Self.scrub($0.url), status: $0.status, statusText: Self.clean($0.statusText),
-                contentType: Self.clean($0.contentType), body: $0.body.map(Self.scrub),
+                url: $0.url, status: $0.status, statusText: Self.clean($0.statusText),
+                contentType: Self.clean($0.contentType), body: $0.body,
                 elapsedMs: $0.elapsedMs)
         }
         errorType =
-            error.map { Self.scrub(String(describing: type(of: $0))) }
+            error.map { String(describing: type(of: $0)) }
             ?? (savedNetworkError == nil ? nil : "URLError")
         if details == nil, api == nil, let nsError {
             details = [
@@ -289,16 +289,26 @@ extension ErrorDiagnostic {
                 nsError.localizedFailureReason, nsError.localizedRecoverySuggestion,
             ].compactMap { $0 }.joined(separator: "\n")
         }
-        rawDetails = details.map(DiagnosticScrubber.formattedDetails)
+        rawDetails = details.map(Self.formattedDetails)
     }
 
-    private static func scrub(_ text: String) -> String { DiagnosticScrubber.scrubDiagnosticText(text) }
+    private static func formattedDetails(_ text: String) -> String {
+        if let object = try? JSONSerialization.jsonObject(
+            with: Data(text.utf8), options: [.fragmentsAllowed]),
+            JSONSerialization.isValidJSONObject(object),
+            let pretty = try? JSONSerialization.data(
+                withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        {
+            return String(decoding: pretty, as: UTF8.self)
+        }
+        return text
+    }
 
     private static func clean(_ text: String?) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
             return nil
         }
-        return scrub(text)
+        return text
     }
 
     private static func concise(_ message: String, fallback: String) -> String {

@@ -250,18 +250,6 @@ struct ValueFormatTests {
             DisplayMediaRepresentation.prefersContainFit(entityKind: .recipe, source: "screenshot")
                 == true)
 
-        // C.5 DiagnosticScrubber: non-JSON Foundation leaves must never bypass sibling secret redaction
-        let mixed: [String: Any] = [
-            "when": Date(timeIntervalSince1970: 0),
-            "password": "synthetic-password",
-            "nested": ["url": URL(string: "https://example.invalid/x?authToken=synthetic-tok")!],
-        ]
-        let scrubbed = DiagnosticScrubber.scrubDiagnosticValue(mixed) as? [String: Any]
-        #expect(scrubbed?["password"] as? String == "[REDACTED]")
-        let nested = scrubbed?["nested"] as? [String: Any]
-        let scrubbedURL = nested?["url"] as? String
-        #expect(scrubbedURL != nil && !(scrubbedURL?.contains("synthetic-tok") ?? true))
-
         // C.7 RecipeScaling estimate wrappers
         let est = MeasureEstimate.complete(
             .init(

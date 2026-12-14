@@ -74,7 +74,6 @@ export const productionWorker = defineWorker({
   observability: {
     enabled: true,
     headSamplingRate: 1,
-    redactQueryString: true,
     logs: {
       enabled: true,
       headSamplingRate: 1,
@@ -86,6 +85,7 @@ export const productionWorker = defineWorker({
       enabled: true,
       persist: true,
       headSamplingRate: 0.01,
+      destinations: ["grafana-traces"],
     },
     issues: {
       enabled: true,

@@ -18,10 +18,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, not, or, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import {
-  describeErrorCauses,
-  scrubErrorMessage,
-} from "~/lib/error-diagnostics";
+import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -163,7 +160,7 @@ export const runFailureText = (
 ) => {
   const causes = describeErrorCauses(error).causes;
   const status = causes.find((cause) => cause.status)?.status;
-  const first = causes[0]?.message ?? scrubErrorMessage(String(error));
+  const first = causes[0]?.message ?? String(error);
   const summary = first.split("\n", 1)[0]?.slice(0, 600) ?? "Operation failed";
   const labelled =
     status && !summary.includes(`HTTP ${status}`)

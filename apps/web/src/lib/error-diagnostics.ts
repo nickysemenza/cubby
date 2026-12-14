@@ -1,4 +1,3 @@
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { z } from "zod";
 
 const errorCauseSchema = z.object({
@@ -52,64 +51,6 @@ export const savedSentryEventId = (message: string): string | null =>
 export const CLOUDFLARE_OBSERVABILITY_URL =
   "https://dash.cloudflare.com/?to=/:account/workers-and-pages/observability";
 
-export { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
-
-const SCRUBBED_CAUSE_DEPTH = 6;
-/** Driver diagnostics (Postgres SQLSTATE and friends) copied when primitive. */
-const SCRUBBED_DIAGNOSTIC_FIELDS = [
-  "code",
-  "status",
-  "statusCode",
-  "severity",
-  "detail",
-  "hint",
-  "constraint",
-  "routine",
-  "table",
-  "column",
-  "schema",
-] as const;
-
-function readProperty(error: Error, key: string): unknown {
-  try {
-    return Reflect.get(error, key);
-  } catch {
-    // SILENT: a throwing getter carries no diagnostic worth failing the capture for.
-    return undefined;
-  }
-}
-
-function scrubbedCopy(error: unknown, depth: number, seen: WeakSet<Error>) {
-  const copy = new Error(
-    scrubErrorMessage(error instanceof Error ? error.message : String(error)),
-  );
-  if (!(error instanceof Error)) return copy;
-  seen.add(error);
-  copy.name = scrubErrorMessage(error.name);
-  for (const field of SCRUBBED_DIAGNOSTIC_FIELDS) {
-    const value = readProperty(error, field);
-    if (typeof value === "string")
-      Object.assign(copy, { [field]: scrubErrorMessage(value) });
-    else if (typeof value === "number" && Number.isFinite(value))
-      Object.assign(copy, { [field]: value });
-  }
-  const cause = readProperty(error, "cause");
-  if (depth >= SCRUBBED_CAUSE_DEPTH) return copy;
-  if (cause instanceof Error ? !seen.has(cause) : typeof cause === "string")
-    copy.cause = scrubbedCopy(cause, depth + 1, seen);
-  return copy;
-}
-
-/**
- * A capturable copy of an error and its `cause` chain carrying only scrubbed
- * names, messages and primitive driver diagnostics (`code`, `detail`, …):
- * never a response, request, headers or other property that could hold
- * credentials. Non-Error object causes are dropped.
- */
-export function scrubbedError<TError>(error: TError): Error {
-  return scrubbedCopy(error, 0, new WeakSet());
-}
-
 const errorNodeSchema = z.object({
   name: z.string().optional().catch(undefined),
   message: z.string().optional().catch(undefined),
@@ -129,12 +70,11 @@ function errorCause(
   includeStacks: boolean,
 ): z.infer<typeof errorCauseSchema> {
   const result: z.infer<typeof errorCauseSchema> = {
-    name: scrubErrorMessage(node.name ?? "Error"),
-    message: scrubErrorMessage(node.message ?? "Operation failed"),
+    name: node.name ?? "Error",
+    message: node.message ?? "Operation failed",
   };
-  if (node.code !== undefined)
-    result.code = scrubErrorMessage(String(node.code));
-  if (includeStacks && node.stack) result.stack = scrubErrorMessage(node.stack);
+  if (node.code !== undefined) result.code = String(node.code);
+  if (includeStacks && node.stack) result.stack = node.stack;
   const status = node.status ?? node.statusCode;
   if (status !== undefined) result.status = status;
   return result;
@@ -199,11 +139,9 @@ export function describeErrorCauses<TError>(
       const primitive = thrownPrimitiveSchema.safeParse(current);
       result.causes.push({
         name: "Error",
-        message: scrubErrorMessage(
-          primitive.success
-            ? String(primitive.data)
-            : "An unknown value was thrown",
-        ),
+        message: primitive.success
+          ? String(primitive.data)
+          : "An unknown value was thrown",
       });
       continue;
     }

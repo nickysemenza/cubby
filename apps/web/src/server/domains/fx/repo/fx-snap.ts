@@ -5,7 +5,6 @@ import * as Sentry from "@sentry/tanstackstart-react";
 import { and, eq, exists, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
-import { scrubbedError } from "~/lib/error-diagnostics";
 import type { FetchFrankfurterOptions } from "~/server/clients/frankfurter";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -92,7 +91,7 @@ async function snapForeignPurchasesFx(
           { baseCurrency: sourceCurrency!, date },
           options,
         ).catch((error: unknown) => {
-          Sentry.captureException(scrubbedError(error));
+          Sentry.captureException(error);
           return null;
         }),
       );
@@ -280,7 +279,7 @@ async function snapForeignPurchasesFx(
       }),
     );
   } catch (error) {
-    Sentry.captureException(scrubbedError(error));
+    Sentry.captureException(error);
     return 0;
   }
 }

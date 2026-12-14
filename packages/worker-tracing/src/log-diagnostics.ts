@@ -1,9 +1,4 @@
-import {
-  isCredentialProperty,
-  scrubCredentialValues,
-} from "./scrub-error-message";
-
-type SerializedLogValue =
+export type SerializedLogValue =
   | string
   | number
   | boolean
@@ -23,12 +18,14 @@ export function originalLoggedError<T>(value: T): Error | undefined {
 }
 
 /** Workers' JSON log sink omits non-enumerable Error properties. */
-export function serializeLogFields<T extends object>(value: T): object {
+export function serializeLogFields<T extends object>(
+  value: T,
+): Record<string, SerializedLogValue> {
   const ancestors = new Set<object>();
   let remaining = 1000;
   const visit = <TEntry>(entry: TEntry, depth: number): SerializedLogValue => {
     if (remaining-- <= 0) return "[Truncated]";
-    if (typeof entry === "string") return scrubCredentialValues(entry);
+    if (typeof entry === "string") return entry;
     if (typeof entry === "bigint" || typeof entry === "symbol")
       return String(entry);
     if (entry === null) return null;
@@ -42,7 +39,7 @@ export function serializeLogFields<T extends object>(value: T): object {
     ancestors.add(entry);
     try {
       if (entry instanceof Date) return entry.toISOString();
-      if (entry instanceof URL) return scrubCredentialValues(entry.href);
+      if (entry instanceof URL) return entry.href;
       if (Array.isArray(entry)) {
         const result: SerializedLogValue[] = [];
         for (const item of entry) {
@@ -69,11 +66,6 @@ export function serializeLogFields<T extends object>(value: T): object {
           entries.push(["[Truncated]", "[Truncated]"]);
           break;
         }
-        if (isCredentialProperty(key)) {
-          remaining--;
-          entries.push([key, "[REDACTED]"]);
-          continue;
-        }
         try {
           // Error subclasses can carry diagnostic fields outside the Error interface.
           entries.push([key, visit(Reflect.get(entry, key), depth + 1)]);
@@ -92,7 +84,8 @@ export function serializeLogFields<T extends object>(value: T): object {
     }
   };
   // The root is the logger's ordinary fields bag, never a throwing proxy.
-  return Object(visit(value, 0));
+  const root = visit(value, 0);
+  return root && typeof root === "object" && !Array.isArray(root) ? root : {};
 }
 
 function* ownEnumerableKeys<T extends object>(value: T): Generator<string> {

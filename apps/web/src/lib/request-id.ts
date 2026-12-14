@@ -19,7 +19,6 @@ import {
   CLOUDFLARE_OBSERVABILITY_URL,
   describeErrorCauses,
   type ErrorDiagnostics,
-  scrubErrorMessage,
   sentryEventUrl,
 } from "./error-diagnostics";
 import { notifyNativeWorkspaceResponse } from "./native-workspace/bridge";
@@ -57,9 +56,7 @@ export async function fetchWithRequestDiagnostics(
       ? rawOperation
       : undefined);
   const started = performance.now();
-  const url = scrubErrorMessage(
-    input instanceof Request ? input.url : String(input),
-  );
+  const url = input instanceof Request ? input.url : String(input);
   let response: Response;
   try {
     response = await fetchImpl(input, init);
@@ -71,7 +68,7 @@ export async function fetchWithRequestDiagnostics(
     )
       throw error;
     throw new ServerResponseError(
-      scrubErrorMessage(error instanceof Error ? error.message : String(error)),
+      error instanceof Error ? error.message : String(error),
       {
         code: "NETWORK_ERROR",
         diagnostics: {
@@ -92,7 +89,7 @@ export async function fetchWithRequestDiagnostics(
       causes: [],
     };
     try {
-      body = scrubErrorMessage(await response.text());
+      body = await response.text();
     } catch (error) {
       if (
         init?.signal?.aborted ||

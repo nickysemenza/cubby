@@ -1,5 +1,4 @@
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 import {
@@ -37,9 +36,7 @@ export class DurableObjectSql extends WorkerEntrypoint<Env> {
       using response = await namespace.get(objectId).operatorSql(op);
       result = { ...response };
     } catch (error) {
-      const cause = scrubErrorMessage(
-        error instanceof Error ? error.message : String(error),
-      );
+      const cause = error instanceof Error ? error.message : String(error);
       result = {
         ok: false,
         error: `Durable Object RPC failed. Check the object before retrying a write. ${cause}`,

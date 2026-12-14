@@ -10,7 +10,6 @@ import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { z } from "zod";
 
 import { AI_BUDGET_WINDOW_MS, aiBudgetWindow } from "~/server/ai/budget-window";
@@ -423,7 +422,7 @@ export class ChatGptSession {
               code === "subscription_sharing_user_not_eligible"
                 ? "ChatGPT plan usage is unavailable for this account, workspace, or policy."
                 : "OpenAI could not validate the ChatGPT account."
-            } Reconnect ChatGPT to resume plan usage. OpenAI HTTP ${status}: ${scrubErrorMessage(failure)}`,
+            } Reconnect ChatGPT to resume plan usage. OpenAI HTTP ${status}: ${failure}`,
           });
       });
     }
@@ -520,9 +519,9 @@ export class ChatGptSession {
               `OpenAI revocation HTTP ${response.status}: ${await response.text()}`,
             );
         } catch (error) {
-          issue = `Cubby cleared its tokens but couldn't confirm OpenAI revoked them; disconnect Cubby in ChatGPT settings to be sure. ${scrubErrorMessage(String(error))}`;
+          issue = `Cubby cleared its tokens but couldn't confirm OpenAI revoked them; disconnect Cubby in ChatGPT settings to be sure. ${String(error)}`;
           log.warn("plan revocation unconfirmed", {
-            error: scrubErrorMessage(String(error)),
+            error: String(error),
           });
         }
       }
@@ -594,7 +593,7 @@ export class ChatGptSession {
       log.warn("plan refused cache breakpoints; retrying without", {
         model,
         status: response.status,
-        body: scrubErrorMessage(failure),
+        body: failure,
       });
       signal?.throwIfAborted();
       response = await send(plain);
@@ -612,7 +611,7 @@ export class ChatGptSession {
     log.warn("plan refused inference", {
       model,
       status: response.status,
-      body: scrubErrorMessage(failure),
+      body: failure,
     });
     return new Response(failure, {
       status: response.status,

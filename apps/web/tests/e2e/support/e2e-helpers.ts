@@ -11,8 +11,6 @@ import {
 import type { Faker } from "@faker-js/faker";
 import { z } from "zod";
 
-import { scrubErrorMessage } from "~/lib/error-diagnostics";
-
 import {
   deterministicToken,
   FAKER_SEED_ANNOTATION,
@@ -110,7 +108,7 @@ export async function readExpense<Schema extends z.ZodType>(
   const response = await entityApi(page.request).get("expense", id, {});
   expect(
     response.ok(),
-    `entity.detail expense ${id}: ${response.status()}${response.ok() ? "" : ` ${scrubErrorMessage(await response.text())}`}`,
+    `entity.detail expense ${id}: ${response.status()}${response.ok() ? "" : ` ${await response.text()}`}`,
   ).toBe(true);
   return schema.parse(await response.json());
 }

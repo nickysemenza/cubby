@@ -8,7 +8,6 @@ import {
 } from "@cubby/shared/ai/gateway-request";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
-import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 
@@ -54,7 +53,7 @@ class AiUpstreamError extends Error {
   ) {
     super(`AI upstream request failed (HTTP ${status})`);
     this.name = "AiUpstreamError";
-    this.detail = scrubErrorMessage(detail);
+    this.detail = detail;
   }
 }
 
@@ -77,7 +76,7 @@ export function optionalAiUnavailable(
         : error instanceof Error
           ? error.message
           : String(error);
-  const detail = scrubErrorMessage(rawDetail);
+  const detail = rawDetail;
   return {
     status: "unavailable",
     reason:
