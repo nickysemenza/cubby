@@ -45,10 +45,16 @@ import { Row } from "~/ui/surfaces/row";
  * The signed-in member's own identity and access, as the leading groups of
  * Settings: profile, sign-in methods, sessions, connected apps and API keys.
  */
-export function useAccountSettingsGroups() {
-  const sessions = useQuery(authSessionsQuery);
-  const apiKeys = useQuery(authApiKeysQuery);
-  return [
+export function useAccountSettingsGroups(section: "account" | "access") {
+  const sessions = useQuery({
+    ...authSessionsQuery,
+    enabled: section === "access",
+  });
+  const apiKeys = useQuery({
+    ...authApiKeysQuery,
+    enabled: section === "access",
+  });
+  const groups = [
     {
       id: "detail-group-identity",
       title: "Your account",
@@ -107,6 +113,7 @@ export function useAccountSettingsGroups() {
       ],
     },
   ];
+  return section === "account" ? [groups[0]!] : [groups[1]!];
 }
 
 function ProfileSettings() {
@@ -220,7 +227,7 @@ function SignInSettings() {
             Google calendars
           </h3>
           <GoogleCalendarPicker
-            callbackURL="/settings#sign-in"
+            callbackURL="/settings/account#sign-in"
             showGrant={false}
           />
         </section>
@@ -358,7 +365,7 @@ function GoogleRow({
 }) {
   const linked = accountId !== undefined;
   const [confirmUnlink, setConfirmUnlink] = useState(false);
-  const link = useGrantGoogleCalendar("/settings#sign-in");
+  const link = useGrantGoogleCalendar("/settings/account#sign-in");
   const unlink = useMutation({
     mutationFn: (id: string) =>
       unwrapAuth(authClient.unlinkAccount({ accountId: id })),

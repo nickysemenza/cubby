@@ -1,36 +1,47 @@
 import { purchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
-import { createFileRoute } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  useLocation,
+  useNavigate,
+} from "@tanstack/react-router";
+import { useEffect } from "react";
 import { z } from "zod";
 
-import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { SettingsPage } from "~/features/account/settings-page";
-import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
-import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
-import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { legacySettingsDestination } from "~/features/account/settings-redirect";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/settings")({
   validateSearch: z.object({
     purchaseAgent: purchaseAgentConnectionStatus.optional().catch(undefined),
   }),
-  // Starts the reads the cards stream. Better Auth's lists (sessions, sign-in
-  // methods, API keys) and the ChatGPT status are browser requests.
-  loader: ({ context }) => {
-    const { queryClient } = context;
-    void Promise.allSettled([
-      queryClient.prefetchQuery(oauth.listConnectedApps.queryOptions(null)),
-      queryClient.prefetchQuery(run.agentConnection.queryOptions()),
-      queryClient.prefetchQuery(ledgerParty.memberLogins.queryOptions(null)),
-      queryClient.prefetchQuery(entityMetadataQueryOptions("ledgerParty")),
-    ]);
-  },
-  component: SettingsRoute,
+  component: LegacySettingsRoute,
   head: () => ({ meta: [{ title: pageTitle("Settings") }] }),
 });
 
-function SettingsRoute() {
-  const purchaseAgent = Route.useSearch({
-    select: (search) => search.purchaseAgent,
-  });
-  return <SettingsPage purchaseAgent={purchaseAgent} />;
+function LegacySettingsRoute() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { purchaseAgent } = Route.useSearch();
+  useEffect(() => {
+    const destination = legacySettingsDestination(
+      location.hash,
+      purchaseAgent !== undefined,
+    );
+    if (destination.to === "/system/infra") {
+      void navigate({
+        to: destination.to,
+        search: { view: "usage" },
+        hash: destination.hash,
+        replace: true,
+      });
+    } else {
+      void navigate({
+        to: destination.to,
+        search: (previous) => ({ ...previous, purchaseAgent }),
+        hash: destination.hash,
+        replace: true,
+      });
+    }
+  }, [location.hash, navigate, purchaseAgent]);
+  return null;
 }

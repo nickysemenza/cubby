@@ -3,19 +3,26 @@ import type { LinkProps } from "@tanstack/react-router";
 
 import { entityIdentity } from "~/entity/entity-identity";
 import type { Icon } from "~/ui/icon";
+import { AppearanceIcon } from "~/ui/icons/appearance.gen";
 import { CashFlowIcon } from "~/ui/icons/cash-flow.gen";
 import { ContributionsIcon } from "~/ui/icons/contributions.gen";
 import { DesignSystemIcon } from "~/ui/icons/design-system.gen";
+import { EmailIcon } from "~/ui/icons/email.gen";
 import { FileImportIcon } from "~/ui/icons/file-import.gen";
 import { GardenIcon } from "~/ui/icons/garden.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
 import { HandledIcon } from "~/ui/icons/handled.gen";
+import { HouseIcon } from "~/ui/icons/house.gen";
 import { InfrastructureIcon } from "~/ui/icons/infrastructure.gen";
 import { InsightsIcon } from "~/ui/icons/insights.gen";
+import { IntegrationIcon } from "~/ui/icons/integration.gen";
+import { MaintenanceIcon } from "~/ui/icons/maintenance.gen";
+import { PersonIcon } from "~/ui/icons/person.gen";
 import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
 import { QualityIcon } from "~/ui/icons/quality.gen";
 import { RulesIcon } from "~/ui/icons/rules.gen";
 import { SchemaIcon } from "~/ui/icons/schema.gen";
+import { SecurityIcon } from "~/ui/icons/security.gen";
 import { ShoppingListIcon } from "~/ui/icons/shopping-list.gen";
 import { SourcesIcon } from "~/ui/icons/sources.gen";
 import { WhatCanIMakeIcon } from "~/ui/icons/what-can-i-make.gen";
@@ -180,6 +187,11 @@ export const HUBS: readonly Hub[] = [
     prefix: "/finance",
     tabs: [
       entityList("expense", "/finance/expenses", "Expenses"),
+      entityList(
+        "transactionImport",
+        "/transaction-imports",
+        "Transaction imports",
+      ),
       {
         to: "/finance/cash-flow",
         label: "Cash flow",
@@ -203,6 +215,55 @@ export const HUBS: readonly Hub[] = [
         label: "Triage",
         name: "Finance triage",
         icon: RulesIcon,
+      },
+    ],
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    prefix: "/settings",
+    tabs: [
+      {
+        to: "/settings/account",
+        label: "Account",
+        name: "Account settings",
+        icon: PersonIcon,
+      },
+      {
+        to: "/settings/access",
+        label: "Access",
+        name: "Access settings",
+        icon: SecurityIcon,
+      },
+      {
+        to: "/settings/appearance",
+        label: "Appearance",
+        name: "Appearance settings",
+        icon: AppearanceIcon,
+      },
+      {
+        to: "/settings/connections",
+        label: "Connections",
+        name: "Connection settings",
+        icon: IntegrationIcon,
+      },
+      {
+        to: "/settings/purchases",
+        label: "Mail & purchases",
+        name: "Mail & purchases settings",
+        icon: EmailIcon,
+      },
+      {
+        to: "/settings/household",
+        label: "Household",
+        name: "Household settings",
+        icon: HouseIcon,
+      },
+      {
+        to: "/settings/maintenance",
+        label: "Maintenance",
+        name: "Maintenance settings",
+        icon: MaintenanceIcon,
       },
     ],
   },
@@ -269,7 +330,11 @@ const hubByTab = new Map<string, Hub>(
 /** The hub whose prefix owns this path, at any depth. */
 export function hubForPath(pathname: string): Hub | undefined {
   const path = normalize(pathname);
-  return HUBS.find((hub) => segmentMatches(path, hub.prefix));
+  return HUBS.find(
+    (hub) =>
+      segmentMatches(path, hub.prefix) ||
+      hub.tabs.some((tab) => segmentMatches(path, String(tab.to))),
+  );
 }
 
 /** The hub and tab when the path is exactly one of its tabs; detail and create pages are not. */

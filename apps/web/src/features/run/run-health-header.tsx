@@ -81,7 +81,8 @@ export function RunHealthHeader({
         />
         {health.waitingOn?.cause === "funding" ? (
           <Link
-            to="/settings"
+            to="/system/infra"
+            search={{ view: "usage" }}
             hash="ai-funding"
             className="text-sm text-link hover:underline"
           >

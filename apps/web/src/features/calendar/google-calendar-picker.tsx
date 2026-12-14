@@ -47,7 +47,7 @@ export function CalendarSwatch({ color }: { color: string }) {
 }
 
 export function useGrantGoogleCalendar(
-  callbackURL: "/calendar" | "/settings#sign-in",
+  callbackURL: "/calendar" | "/settings/account#sign-in",
 ) {
   return useMutation({
     mutationFn: () =>
@@ -109,7 +109,7 @@ export function GoogleCalendarPicker({
   showGrant = true,
   compact = false,
 }: {
-  callbackURL: "/calendar" | "/settings#sign-in";
+  callbackURL: "/calendar" | "/settings/account#sign-in";
   showGrant?: boolean;
   /** Compact table for modal dialogs (hides Sync column and caps height). */
   compact?: boolean;

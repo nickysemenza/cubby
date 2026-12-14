@@ -260,7 +260,7 @@ function FundingSources() {
           variant="outline"
           nativeButton={false}
           render={
-            <Link to="/settings" hash="chatgpt">
+            <Link to="/settings/connections" hash="chatgpt">
               {data.plan.state === "disconnected" ? "Connect" : "Reconnect"}
             </Link>
           }
