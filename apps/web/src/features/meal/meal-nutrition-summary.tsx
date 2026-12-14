@@ -297,7 +297,7 @@ function NutritionPeople({
                 bare
               />
             </h3>
-            <div className="border-y bg-well/30 px-3 py-4">
+            <div className="rounded-well border border-hairline-soft bg-well/40 px-3 py-3">
               <Macros
                 totals={person.totals}
                 prominent={!compact}
