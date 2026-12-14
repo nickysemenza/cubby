@@ -119,3 +119,131 @@ export function scrubSentryEvent<
 
   return event;
 }
+
+const HTTP_SPAN_NAME = /^([A-Z]+)\s+(\/\S*|https?:\/\/\S+)(.*)$/u;
+
+const readSpanAttrString = (value: unknown): string | undefined => {
+  if (typeof value === "string") return value;
+  if (
+    value &&
+    typeof value === "object" &&
+    "value" in value &&
+    typeof value.value === "string"
+  ) {
+    return value.value;
+  }
+  return undefined;
+};
+
+const writeSpanAttrString = (
+  attrs: Record<string, unknown>,
+  key: string,
+  next: string,
+): void => {
+  const existing = attrs[key];
+  if (
+    existing &&
+    typeof existing === "object" &&
+    "value" in existing &&
+    typeof existing.value === "string"
+  ) {
+    attrs[key] = { ...existing, value: next };
+  } else {
+    attrs[key] = next;
+  }
+};
+
+function scrubSpanName(
+  name: string,
+  contextNames: ReadonlySet<string>,
+): string {
+  const match = HTTP_SPAN_NAME.exec(name);
+  if (match) {
+    const [, method, target, suffix] = match;
+    if (method && target) {
+      const scrubbedTarget = redactUrl(target, contextNames);
+      const scrubbedSuffix = suffix ? scrubErrorMessage(suffix) : "";
+      return `${method} ${scrubbedTarget}${scrubbedSuffix}`;
+    }
+  }
+  return scrubErrorMessage(name);
+}
+
+/**
+ * Sentry v11 `beforeSendSpan` hook for streamed spans: redacts OAuth
+ * `code`/`state`, credential query params, and calendar feed path tokens from
+ * span names and URL/query attributes while preserving ordinary query params.
+ */
+export function scrubSentrySpan<
+  T extends {
+    name?: string;
+    attributes?: Record<string, unknown>;
+  },
+>(span: T): T {
+  const attrs = span.attributes;
+  const fullUrl = attrs
+    ? (readSpanAttrString(attrs["url.full"]) ??
+      readSpanAttrString(attrs["http.url"]))
+    : undefined;
+  const target = attrs ? readSpanAttrString(attrs["http.target"]) : undefined;
+  const urlPath = attrs ? readSpanAttrString(attrs["url.path"]) : undefined;
+  const urlQuery = attrs
+    ? (readSpanAttrString(attrs["url.query"]) ??
+      readSpanAttrString(attrs["http.query"]))
+    : undefined;
+
+  const parsedFull = fullUrl !== undefined ? splitUrl(fullUrl) : undefined;
+  const parsedTarget = target !== undefined ? splitUrl(target) : undefined;
+  const rawPath = urlPath ?? parsedFull?.path ?? parsedTarget?.path;
+
+  const contextNames = new Set<string>([
+    ...(parsedFull?.query !== undefined
+      ? queryStringNames(parsedFull.query)
+      : []),
+    ...(parsedTarget?.query !== undefined
+      ? queryStringNames(parsedTarget.query)
+      : []),
+    ...(urlQuery !== undefined ? queryStringNames(urlQuery) : []),
+  ]);
+
+  if (span.name !== undefined) {
+    span.name = scrubSpanName(span.name, contextNames);
+  }
+  if (!attrs) return span;
+
+  for (const key of ["url.full", "http.url", "http.target"] as const) {
+    const raw = readSpanAttrString(attrs[key]);
+    if (raw !== undefined) {
+      writeSpanAttrString(attrs, key, redactUrl(raw, contextNames));
+    }
+  }
+  if (urlPath !== undefined) {
+    writeSpanAttrString(attrs, "url.path", redactPath(urlPath));
+  }
+  for (const key of ["url.query", "http.query"] as const) {
+    const raw = readSpanAttrString(attrs[key]);
+    if (raw !== undefined) {
+      writeSpanAttrString(
+        attrs,
+        key,
+        redactQueryString(raw, rawPath, contextNames),
+      );
+    }
+  }
+  const segmentName = readSpanAttrString(attrs["sentry.segment.name"]);
+  if (segmentName !== undefined) {
+    writeSpanAttrString(
+      attrs,
+      "sentry.segment.name",
+      scrubSpanName(segmentName, contextNames),
+    );
+  }
+  for (const key of ["error.message", "exception.message"] as const) {
+    const raw = readSpanAttrString(attrs[key]);
+    if (raw !== undefined) {
+      writeSpanAttrString(attrs, key, scrubErrorMessage(raw));
+    }
+  }
+
+  return span;
+}

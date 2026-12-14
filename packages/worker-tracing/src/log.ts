@@ -88,6 +88,16 @@ export function getLogContext(): Readonly<LogFields> | undefined {
 
 let logObserver: LogObserver | null = null;
 let notifyingObserver = false;
+const structuredLogPayloads = new WeakSet<object>();
+
+/** True when `value` is the structured object emitted to `console` by `createLogger`. */
+export function isStructuredLogPayload(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    structuredLogPayloads.has(value)
+  );
+}
 
 /**
  * Register a process-wide observer called after every structured log write
@@ -125,7 +135,9 @@ const emit = (
   const scrubbedMessage = scrubCredentialValues(message);
   const text = `[${scope}] ${scrubbedMessage}`;
   const serialized = serializeLogFields(merged);
-  sink[level]({ ...serialized, message: text, scope, level });
+  const payload = { ...serialized, message: text, scope, level };
+  structuredLogPayloads.add(payload);
+  sink[level](payload);
 
   if (logObserver && !notifyingObserver) {
     notifyingObserver = true;

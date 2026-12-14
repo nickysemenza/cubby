@@ -3,12 +3,17 @@ import {
   type R2EventNotification,
 } from "@cubby/schemas/queue-messages";
 import { getErrorMessage } from "@cubby/shared";
+import backgroundQueueConsumer from "@cubby/shared/background-queue-consumer";
 import { createLogger, withLogContext } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { withCfEnv } from "~/server/cf-env";
-import { unreportedReason } from "~/server/errors/unreported-error";
+import {
+  RETRY_EXHAUSTED_TAG,
+  reportsWhenExhausted,
+  unreportedReason,
+} from "~/server/errors/unreported-error";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import {
@@ -30,6 +35,9 @@ import {
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
 const queueLog = createLogger("queue");
+// Cloudflare delivers attempt 1 plus `maxRetries` retries before dropping a
+// message when no DLQ is configured.
+const MAX_BACKGROUND_DELIVERY_ATTEMPTS = backgroundQueueConsumer.maxRetries + 1;
 
 type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
   readonly queue: string;
@@ -287,6 +295,11 @@ async function runQueueInvocation(
   forwardId?: string,
 ) {
   const workload = placed ? "queue.placed" : "queue";
+  Sentry.setTags({
+    workload,
+    queue: batch.queue,
+    ...(forwardId ? { forward_id: forwardId } : {}),
+  });
   return withLogContext(
     {
       workload,
@@ -447,7 +460,14 @@ async function runQueueInvocation(
                               anySucceeded = true;
                             } catch (error) {
                               const unreported = unreportedReason(error);
-                              if (unreported) {
+                              const exhausted =
+                                entry.message.attempts !== undefined &&
+                                entry.message.attempts >=
+                                  MAX_BACKGROUND_DELIVERY_ATTEMPTS;
+                              if (
+                                unreported &&
+                                !(exhausted && reportsWhenExhausted(unreported))
+                              ) {
                                 queueLog.warn(
                                   "v4 background job deferred or retryable",
                                   {
@@ -456,13 +476,31 @@ async function runQueueInvocation(
                                     error: getErrorMessage(error),
                                   },
                                 );
+                                Sentry.captureException(error, {
+                                  tags: { job_kind: entry.job.kind },
+                                });
                               } else {
-                                queueLog.error("v4 background job failed", {
-                                  kind: entry.job.kind,
-                                  error,
+                                queueLog.error(
+                                  unreported
+                                    ? "v4 background job failed after retries"
+                                    : "v4 background job failed",
+                                  {
+                                    kind: entry.job.kind,
+                                    ...(unreported
+                                      ? { reason: unreported }
+                                      : {}),
+                                    error,
+                                  },
+                                );
+                                Sentry.captureException(error, {
+                                  tags: {
+                                    job_kind: entry.job.kind,
+                                    ...(unreported
+                                      ? { [RETRY_EXHAUSTED_TAG]: "true" }
+                                      : {}),
+                                  },
                                 });
                               }
-                              Sentry.captureException(error);
                               entry.message.retry({ delaySeconds: 60 });
                             }
                           },

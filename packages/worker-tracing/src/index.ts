@@ -51,6 +51,7 @@ export {
 export {
   createLogger,
   getLogContext,
+  isStructuredLogPayload,
   type LogFields,
   type Logger,
   type LogLevel,

@@ -21,10 +21,12 @@ type SentryFrame = {
   module?: string;
   filename?: string;
   abs_path?: string;
+  function?: string;
   in_app?: boolean;
 };
 
 const isTracingWrapperFrame = (frame: SentryFrame): boolean => {
+  if (frame.function === "runInTraceSpan") return true;
   const path = `${frame.filename ?? ""} ${frame.abs_path ?? ""}`;
   return (
     path.includes("worker-tracing/src/span") ||

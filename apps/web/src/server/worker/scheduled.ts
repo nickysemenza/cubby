@@ -1,4 +1,5 @@
 import { createLogger, withLogContext } from "@cubby/worker-tracing";
+import * as Sentry from "@sentry/cloudflare";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { withCfEnv } from "~/server/cf-env";
@@ -39,9 +40,15 @@ async function runScheduledInvocation(
   placed: boolean,
   forwardId?: string,
 ) {
+  const workload = placed ? "scheduled.placed" : "scheduled";
+  Sentry.setTags({
+    workload,
+    cron: controller.cron,
+    ...(forwardId ? { forward_id: forwardId } : {}),
+  });
   return withLogContext(
     {
-      workload: placed ? "scheduled.placed" : "scheduled",
+      workload,
       cron: controller.cron,
       ...(forwardId ? { forwardId } : {}),
     },

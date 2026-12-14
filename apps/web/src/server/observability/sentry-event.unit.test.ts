@@ -30,6 +30,7 @@ interface MockSentryEvent {
           module: string;
           filename?: string;
           abs_path?: string;
+          function?: string;
           in_app?: boolean;
         }>;
       };
@@ -184,13 +185,22 @@ describe("prepareWorkerSentryEvent", () => {
     ]);
   });
 
-  it("marks tracing wrapper frames non-app so Sentry titles pick the real caller", () => {
+  it("marks tracing wrapper frames non-app for bundled production chunks and named wrappers", () => {
     const mock = event();
-    mock.exception.values[0]?.stacktrace.frames.push({
-      module: "span",
-      filename: "packages/worker-tracing/src/span.ts",
-      in_app: true,
-    });
+    mock.exception.values[0]?.stacktrace.frames.push(
+      {
+        module: "span",
+        filename: "assets/packages/worker-tracing/src/span.js",
+        function: "runInTraceSpan",
+        in_app: true,
+      },
+      {
+        module: "index",
+        filename: "/index.js",
+        function: "runInTraceSpan",
+        in_app: true,
+      },
+    );
     const sent = prepareWorkerSentryEvent(mock, {
       originalException: new Error("boom"),
     });
@@ -199,7 +209,14 @@ describe("prepareWorkerSentryEvent", () => {
       { module: "mail-attempts" },
       {
         module: "span",
-        filename: "packages/worker-tracing/src/span.ts",
+        filename: "assets/packages/worker-tracing/src/span.js",
+        function: "runInTraceSpan",
+        in_app: false,
+      },
+      {
+        module: "index",
+        filename: "/index.js",
+        function: "runInTraceSpan",
         in_app: false,
       },
     ]);

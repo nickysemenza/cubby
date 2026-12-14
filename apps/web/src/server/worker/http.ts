@@ -330,6 +330,10 @@ async function runPlacedEvent(request: Request, env: Env) {
       ...correlation,
     },
     async () => {
+      // Emit a payload-free correlation log before executing so hard isolate
+      // kills (exceededCpu / exceededMemory) can still be joined to the
+      // caller's forwardId even when 1%-sampled traces are absent.
+      log.info("placed_background_start", { event: event.event });
       try {
         // Keep getExecutionCtx() undefined (matching direct queue/cron invocations)
         // so afterResponse() awaits successor wakes before recovery tokens ack.
@@ -387,7 +391,7 @@ export async function handleHttpRequest(
   const startedAt = performance.now();
   const invocationOrdinal = ++fetchInvocationOrdinal;
   const url = new URL(request.url);
-  const ray = request.headers.get("cf-ray") ?? undefined;
+  const requestId = getRequestId(request.headers);
   const startTraceContext =
     url.pathname.startsWith("/_serverFn/") &&
     request.headers.has(OPERATION_HEADER)
@@ -402,7 +406,7 @@ export async function handleHttpRequest(
   const workload = classifyHttpWorkload(url.pathname, request.headers);
   return withLogContext(
     {
-      ...(ray ? { requestId: ray } : {}),
+      ...(requestId ? { requestId } : {}),
       route: routeTemplate,
       workload,
     },
@@ -417,7 +421,11 @@ export async function handleHttpRequest(
                 withDatabaseRequestMetrics(
                   entrySpan,
                   async () => {
-                    Sentry.setTag("request_id", ray);
+                    Sentry.setTags({
+                      ...(requestId ? { request_id: requestId } : {}),
+                      route: routeTemplate,
+                      workload,
+                    });
                     const readyResponse = await withErrorReporting(async () => {
                       try {
                         if (isMaintenanceMode(env))
@@ -463,7 +471,7 @@ export async function handleHttpRequest(
                                 "cubby.telemetry.schema_version":
                                   TELEMETRY_SCHEMA_VERSION,
                                 "cubby.workload": workload,
-                                "cloudflare.ray_id": ray,
+                                "cloudflare.ray_id": requestId,
                                 ...operationTraceAttributes(startTraceContext),
                               },
                             ),
@@ -534,7 +542,7 @@ export async function handleHttpRequest(
                 "http.route": routeTemplate,
                 "cubby.worker.invocation_ordinal": invocationOrdinal,
                 "cubby.worker.first_invocation": invocationOrdinal === 1,
-                "cloudflare.ray_id": ray,
+                "cloudflare.ray_id": requestId,
                 "service.version": env.CF_VERSION_METADATA.id,
                 "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
                 "cubby.workload": workload,

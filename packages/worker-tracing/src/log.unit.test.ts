@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   createLogger,
   getLogContext,
+  isStructuredLogPayload,
   originalLoggedError,
   setLogContext,
   setLogObserver,
@@ -190,6 +191,10 @@ describe("createLogger", () => {
 
     logger.error("query failed", { error: new Error("synthetic") });
     expect(out.error).toHaveBeenCalledTimes(1);
+    expect(isStructuredLogPayload(out.error.mock.calls[0]?.[0])).toBe(true);
+    expect(isStructuredLogPayload({ message: "plain console object" })).toBe(
+      false,
+    );
     expect(seen).toEqual([
       { level: "error", text: "[db] query failed", hasRawError: true },
     ]);

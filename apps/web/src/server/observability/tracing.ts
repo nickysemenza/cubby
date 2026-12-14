@@ -112,22 +112,64 @@ export const databaseTraceCaller = (): string | undefined => {
 
 const MAX_SPAN_ERROR_MESSAGE = 1_000;
 
+const safeErrorAttributes = (
+  error: unknown,
+): { type: string; message?: string; code?: string } => {
+  try {
+    const type =
+      error instanceof Error
+        ? error.name || "Error"
+        : typeof error === "string"
+          ? "string"
+          : "NonErrorThrow";
+    let rawMessage: string | undefined;
+    try {
+      rawMessage =
+        error instanceof Error
+          ? error.message
+          : typeof error === "string"
+            ? error
+            : String(error);
+    } catch {
+      // SILENT: null-prototype objects or hostile toString() must not replace the error.
+      rawMessage = "[Unserializable error]";
+    }
+    let code: string | undefined;
+    try {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof error.code === "string"
+      ) {
+        code = error.code;
+      }
+    } catch {
+      // SILENT: hostile getters on error objects must never mask the application exception.
+    }
+    return {
+      type,
+      ...(rawMessage
+        ? {
+            message: scrubCredentialValues(rawMessage).slice(
+              0,
+              MAX_SPAN_ERROR_MESSAGE,
+            ),
+          }
+        : {}),
+      ...(code ? { code } : {}),
+    };
+  } catch {
+    // SILENT: span error enrichment must never throw over the original failure.
+    return { type: "UnknownError" };
+  }
+};
+
 const recordSpanErrorDetails = (span: TraceSpan, error: unknown): void => {
-  const raw = error instanceof Error ? error.message : String(error);
-  if (raw) {
-    span.setAttribute(
-      "error.message",
-      scrubCredentialValues(raw).slice(0, MAX_SPAN_ERROR_MESSAGE),
-    );
-  }
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    typeof error.code === "string"
-  ) {
-    span.setAttribute("error.code", error.code);
-  }
+  if (!span.isRecording) return;
+  const attrs = safeErrorAttributes(error);
+  if (attrs.message) span.setAttribute("error.message", attrs.message);
+  if (attrs.code) span.setAttribute("error.code", attrs.code);
 };
 
 const sentryOpForTrace = (name: string): string => {
@@ -147,36 +189,20 @@ const setSentryErrorAttributes = (
   sentrySpan: Sentry.Span,
   error: unknown,
 ): void => {
-  sentrySpan.setAttribute(
-    "error.type",
-    error instanceof Error
-      ? error.name || "Error"
-      : typeof error === "string"
-        ? "string"
-        : "NonErrorThrow",
-  );
-  const raw = error instanceof Error ? error.message : String(error);
-  if (raw) {
-    sentrySpan.setAttribute(
-      "error.message",
-      scrubCredentialValues(raw).slice(0, MAX_SPAN_ERROR_MESSAGE),
-    );
-  }
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    typeof error.code === "string"
-  ) {
-    sentrySpan.setAttribute("error.code", error.code);
-  }
+  if (!sentrySpan.isRecording()) return;
+  const attrs = safeErrorAttributes(error);
+  sentrySpan.setAttribute("error.type", attrs.type);
+  if (attrs.message) sentrySpan.setAttribute("error.message", attrs.message);
+  if (attrs.code) sentrySpan.setAttribute("error.code", attrs.code);
 };
 
 const wrapMirroredSpan = (
   cfSpan: AppSpan,
   sentrySpan: Sentry.Span,
 ): AppSpan => ({
-  isRecording: cfSpan.isRecording || sentrySpan.isRecording(),
+  // Keep `isRecording` tied to the CF span so expensive work gated on it (such
+  // as DB row-size JSON serialization) stays at CF's 1% rate rather than 5%.
+  isRecording: cfSpan.isRecording,
   setAttribute: (key, value) => {
     cfSpan.setAttribute(key, value);
     if (value !== undefined) sentrySpan.setAttribute(key, value);

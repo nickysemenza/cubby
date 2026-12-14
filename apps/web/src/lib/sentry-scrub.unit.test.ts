@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { scrubSentryEvent } from "./sentry-scrub";
+import { scrubSentryEvent, scrubSentrySpan } from "./sentry-scrub";
 
 describe("scrubSentryEvent", () => {
   it.each([
@@ -166,5 +166,51 @@ describe("scrubSentryEvent", () => {
     });
 
     expect(event.request.url).toBe("https://cubby.example/products/:shortcode");
+  });
+});
+
+describe("scrubSentrySpan", () => {
+  it("redacts OAuth code and state in url.full and url.query while keeping ordinary params", () => {
+    const span = scrubSentrySpan({
+      name: "GET /api/auth/callback/google?code=oauth-secret&state=csrf-secret&tab=items",
+      attributes: {
+        "url.full":
+          "https://cubby.example/api/auth/callback/google?code=oauth-secret&state=csrf-secret&tab=items",
+        "url.path": "/api/auth/callback/google",
+        "url.query": "code=oauth-secret&state=csrf-secret&tab=items",
+      },
+    });
+
+    expect(span.name).not.toContain("oauth-secret");
+    expect(span.name).not.toContain("csrf-secret");
+    expect(span.name).toContain("tab=items");
+    expect(span.attributes["url.full"]).toContain("code=[REDACTED]");
+    expect(span.attributes["url.full"]).toContain("state=[REDACTED]");
+    expect(span.attributes["url.full"]).toContain("tab=items");
+    expect(span.attributes["url.query"]).toBe(
+      "code=[REDACTED]&state=[REDACTED]&tab=items",
+    );
+  });
+
+  it("redacts calendar feed credentials from span name, url.full, url.path, and segment name", () => {
+    const span = scrubSentrySpan({
+      name: "GET /api/calendar/super-secret-feed-token/meals.ics",
+      attributes: {
+        "url.full":
+          "https://cubby.example/api/calendar/super-secret-feed-token/meals.ics?view=week",
+        "url.path": "/api/calendar/super-secret-feed-token/meals.ics",
+        "sentry.segment.name":
+          "GET /api/calendar/super-secret-feed-token/meals.ics",
+      },
+    });
+
+    expect(span.name).toBe("GET /api/calendar/:token/:feed");
+    expect(span.attributes["url.full"]).toBe(
+      "https://cubby.example/api/calendar/:token/:feed?view=week",
+    );
+    expect(span.attributes["url.path"]).toBe("/api/calendar/:token/:feed");
+    expect(span.attributes["sentry.segment.name"]).toBe(
+      "GET /api/calendar/:token/:feed",
+    );
   });
 });
