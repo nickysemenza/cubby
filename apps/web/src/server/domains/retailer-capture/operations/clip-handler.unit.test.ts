@@ -1808,6 +1808,90 @@ describe("round 2 containment", () => {
       expect(out.stage).toBe("needs_review");
       expect(out.reviewReasons).toContain("extraction_warnings");
     });
+
+    it("merges verified fallback lineEvidence for uncited lines when evidenceDoc bindings are partial", async () => {
+      const p = ports({
+        orderMemory: vi.fn(async () => ({
+          ...NO_MEMORY,
+          purchase: { ...booked({ missingCoverCount: 2 }), totalMinor: 2000n },
+        })),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          total: 20,
+          subtotal: 20,
+          charges: [],
+          payments: [
+            {
+              tender: "card" as const,
+              label: "Visa ending 0000",
+              amount: 20,
+              cardLastFour: "0000",
+            },
+          ],
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic widget",
+              amount: 10,
+              sourceBlockIds: ["b1"],
+              productLinkId: "L1",
+              imageId: "I1",
+            },
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic gadget",
+              amount: 10,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+          ],
+        })),
+      });
+      const out = await run(
+        input({
+          trigger: "passive",
+          orderId: "SYN-1001",
+          compactText: "Order #SYN-1001 Total $20.00",
+          evidenceDoc: doc,
+          lineEvidence: [
+            {
+              title: "Synthetic widget",
+              amount: 10,
+              productUrl:
+                "https://shop.example.test/products/widget?variant=red",
+              imageUrl: "https://cdn.example.test/red.jpg",
+              stagedMediaKey: IMG1,
+            },
+            {
+              title: "Synthetic gadget",
+              amount: 10,
+              productUrl: "https://shop.example.test/products/gadget",
+              imageUrl: "https://cdn.example.test/gadget.jpg",
+              stagedMediaKey: IMG2,
+            },
+          ],
+        }),
+        p,
+        APPROVED,
+      );
+      expect(out.stage).toBe("updated");
+      expect(p.enrichOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lines: [
+            expect.objectContaining({
+              title: "Synthetic widget",
+              stagedMediaKey: IMG1,
+            }),
+            expect.objectContaining({
+              title: "Synthetic gadget",
+              productUrl: "https://shop.example.test/products/gadget",
+              stagedMediaKey: IMG2,
+            }),
+          ],
+        }),
+      );
+    });
   });
 
   describe("recipe clips", () => {

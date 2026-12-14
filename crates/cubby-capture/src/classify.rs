@@ -681,19 +681,37 @@ fn is_order_list(rows: &[BundleOrderRow], page: Option<&Url>, strong_count: usiz
 }
 
 /// The page's refund, return, cancellation, adjustment and status lines,
-/// lower-cased and collapsed, distinct, at most 40.
+/// lower-cased and collapsed, distinct, at most 40. Conflict cues (refunds,
+/// cancellations, voids, gift cards, store credit, etc.) are prioritized ahead
+/// of routine delivery/status cues so 40+ benign lines can never evict a refund
+/// from the client fingerprint.
 fn status_cues<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut cues: Vec<String> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut routine: Vec<String> = Vec::new();
     for line in lines {
         if STATUS_CUE.is_match(line) {
             let cue = js::collapse(&line.to_lowercase());
-            if !cues.contains(&cue) {
-                cues.push(cue);
+            let scrubbed = BOILERPLATE_CONFLICT.replace_all(line, " ");
+            let is_conflict = PAGE_CONFLICT.is_match(&scrubbed);
+            if is_conflict {
+                if !conflicts.contains(&cue) {
+                    conflicts.push(cue);
+                }
+            } else if !routine.contains(&cue) && !conflicts.contains(&cue) {
+                routine.push(cue);
             }
         }
     }
-    cues.truncate(40);
-    cues
+    conflicts.truncate(40);
+    for cue in routine {
+        if conflicts.len() >= 40 {
+            break;
+        }
+        if !conflicts.contains(&cue) {
+            conflicts.push(cue);
+        }
+    }
+    conflicts
 }
 
 /// The settlement cues `text` and `json_ld` print: which kinds, and whether
@@ -1146,6 +1164,28 @@ mod tests {
         })));
         assert!(base.status_cues.is_empty());
         assert_eq!(with_collapsed_refund.status_cues, ["refund issued $10.00"]);
+
+        // 45 routine delivery cues cannot evict a collapsed refund cue.
+        let mut noisy_lines: Vec<String> = vec!["Order #SYN-9001".to_owned()];
+        for i in 1..=45 {
+            noisy_lines.push(format!("Delivered shipment #{i}"));
+        }
+        let crowded = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/orders/SYN-9001",
+            "title": "Order SYN-9001",
+            "lines": noisy_lines,
+            "evidenceDoc": {
+                "blocks": [
+                    { "text": "Refund issued $10.00", "collapsed": true }
+                ]
+            }
+        })));
+        assert_eq!(crowded.status_cues.len(), 40);
+        assert!(
+            crowded
+                .status_cues
+                .contains(&"refund issued $10.00".to_owned())
+        );
     }
 
     #[test]

@@ -1293,9 +1293,10 @@ async function answerBeforeRead(
 }
 
 /**
- * Merge deterministic `evidenceDoc` bindings (preferred when cited) with
- * `lineEvidence` fallbacks, returning both the intake `lineLinks` map and the
- * verified lines to pass into Product enrichment.
+ * Merge deterministic `evidenceDoc` bindings (preferred per cited line) with
+ * verified `lineEvidence` fallbacks for any uncited lines, returning both the
+ * intake `lineLinks` map and the merged enrichment lines without duplicating
+ * any one-time `stagedMediaKey`.
  */
 function resolveOrderAssets(
   extracted: BrowserExtractedOrder,
@@ -1316,10 +1317,60 @@ function resolveOrderAssets(
     for (const [index, entry] of evidenceBindings.lineLinks)
       lineLinks.set(index, entry);
   }
-  const enrichmentLines =
-    evidenceBindings && hasLineLinks(evidenceBindings.boundLines)
-      ? evidenceBindings.boundLines
-      : safeLineEvidence(input.lineEvidence ?? [], host, storeHosts);
+  const safeFallback = safeLineEvidence(
+    input.lineEvidence ?? [],
+    host,
+    storeHosts,
+  );
+  if (!evidenceBindings || !hasLineLinks(evidenceBindings.boundLines)) {
+    return { lineLinks, enrichmentLines: safeFallback };
+  }
+  const usedStagedKeys = new Set(
+    evidenceBindings.boundLines
+      .map((line) => line.stagedMediaKey)
+      .filter((key): key is ImageShortcode => Boolean(key)),
+  );
+  const enrichmentLines: BrowserLineEvidence[] =
+    evidenceBindings.boundLines.map((line) => ({ ...line }));
+  const consumedBound = new Set<number>();
+  for (const fallback of safeFallback) {
+    if (!hasLineLinks([fallback])) continue;
+    const matchedIndex = enrichmentLines.findIndex(
+      (bound, index) =>
+        !consumedBound.has(index) &&
+        titlesMatch(bound.title, fallback.title) &&
+        (bound.amount === undefined ||
+          fallback.amount === undefined ||
+          centsOf(bound.amount) === centsOf(fallback.amount)),
+    );
+    if (matchedIndex >= 0) {
+      consumedBound.add(matchedIndex);
+      const target = enrichmentLines[matchedIndex]!;
+      if (!target.productUrl && fallback.productUrl)
+        target.productUrl = fallback.productUrl;
+      if (!target.imageUrl && fallback.imageUrl)
+        target.imageUrl = fallback.imageUrl;
+      if (
+        !target.stagedMediaKey &&
+        fallback.stagedMediaKey &&
+        !usedStagedKeys.has(fallback.stagedMediaKey)
+      ) {
+        usedStagedKeys.add(fallback.stagedMediaKey);
+        target.stagedMediaKey = fallback.stagedMediaKey;
+      }
+      continue;
+    }
+    const { stagedMediaKey, ...rest } = fallback;
+    const keepKey =
+      stagedMediaKey && !usedStagedKeys.has(stagedMediaKey)
+        ? stagedMediaKey
+        : undefined;
+    if (keepKey) usedStagedKeys.add(keepKey);
+    const merged: BrowserLineEvidence = keepKey
+      ? { ...rest, stagedMediaKey: keepKey }
+      : rest;
+    if (hasLineLinks([merged])) enrichmentLines.push(merged);
+  }
   return { lineLinks, enrichmentLines };
 }
 

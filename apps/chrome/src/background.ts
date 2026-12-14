@@ -279,7 +279,7 @@ async function passiveStillValid(
 async function onPageSettled(
   tabId: number,
   expectedUrl?: string,
-): Promise<string | null> {
+): Promise<{ url: string; textLength: number } | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab?.url;
   if (!url || tab.status !== "complete" || tab.pendingUrl) return null;
@@ -328,7 +328,9 @@ async function onPageSettled(
     // hydration waiting; generic shells or incomplete order pages do.
     const mayHydrateOrder =
       inspection.kind === "page" || inspection.kind === "order";
-    return policy.passiveCapture && mayHydrateOrder ? url : null;
+    return policy.passiveCapture && mayHydrateOrder
+      ? { url, textLength: bundle.bodyTextLength ?? bundle.compactText.length }
+      : null;
   }
   const fingerprint = await receiptFingerprint(inspection);
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
@@ -373,15 +375,20 @@ function cancelSettling(tabId: number) {
   tabGeneration.set(tabId, (tabGeneration.get(tabId) ?? 0) + 1);
 }
 
-async function waitAndRetrySpa(tabId: number, url: string, gen: number) {
+async function waitAndRetrySpa(
+  tabId: number,
+  initial: { url: string; textLength: number },
+  gen: number,
+) {
   const startedAt = Date.now();
   let remaining = DOM_MAX_WAIT_MS;
+  let current = initial;
   for (let attempt = 0; attempt < 3 && remaining >= DOM_QUIET_MS; attempt++) {
     if (tabGeneration.get(tabId) !== gen) return;
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (!tab || tab.url !== url || tab.pendingUrl) return;
+    if (!tab || tab.url !== current.url || tab.pendingUrl) return;
     const state = await readState();
-    if (!passivePolicy(state, url)?.passiveCapture) return;
+    if (!passivePolicy(state, current.url)?.passiveCapture) return;
     const [res] = await chrome.scripting
       .executeScript({
         target: { tabId },
@@ -391,15 +398,17 @@ async function waitAndRetrySpa(tabId: number, url: string, gen: number) {
             quietMs: DOM_QUIET_MS,
             maxWaitMs: remaining,
             waitForMutation: true,
+            previousTextLength: current.textLength,
           },
         ],
       })
       .catch(() => []);
     if (tabGeneration.get(tabId) !== gen) return;
     const outcome = res?.result;
-    if (!outcome || outcome.url !== url || !outcome.mutated) return;
-    const again = await onPageSettled(tabId, url).catch(() => null);
+    if (!outcome || outcome.url !== current.url || !outcome.mutated) return;
+    const again = await onPageSettled(tabId, current.url).catch(() => null);
     if (!again) return;
+    current = again;
     remaining = DOM_MAX_WAIT_MS - (Date.now() - startedAt);
   }
 }

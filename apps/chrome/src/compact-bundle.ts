@@ -113,6 +113,8 @@ export type PageBundle = {
   orderRows: BundleOrderRow[];
   /** Order-number query parameters of the page URL, and whether the page shows them. */
   queryOrderIds: { value: string; shown: boolean }[];
+  /** Length of `document.body.innerText` at read time; stays in the worker for SPA settle checks. */
+  bodyTextLength?: number;
   /** A sign-in, CAPTCHA or bot challenge rather than the page asked for. */
   challenge: boolean;
   /** A cart or checkout form, not a finished order. */
@@ -1356,6 +1358,23 @@ export function compactPageBundle(limits: {
     );
   };
 
+  const containsRecommendationHeading = (
+    element: Element,
+    allowHidden = false,
+  ): boolean => {
+    const readable = (candidate: Element) =>
+      allowHidden ? !candidate.closest(PRIVATE) : visible(candidate);
+    const readHeading = (candidate: Element) =>
+      allowHidden
+        ? clean(nonPrivateText(candidate))
+        : clean(visibleText(candidate));
+    for (const heading of element.querySelectorAll("h1, h2, h3, h4")) {
+      if (!readable(heading) || isProductHeading(heading)) continue;
+      if (RECOMMENDATION_HEADING.test(readHeading(heading))) return true;
+    }
+    return false;
+  };
+
   /**
    * Whether `element` sits under a recommendation heading in its own section.
    * Walks up through `document.body`, scanning preceding siblings at each
@@ -1547,20 +1566,22 @@ export function compactPageBundle(limits: {
       const label = clean(nonPrivateText(anchor));
       if (label.length < 2 || ACTION_LINK.test(label)) continue;
       let current: Element | null = anchor.parentElement;
+      const isDisallowedCollapsed = (candidate: Element) =>
+        candidate === document.body ||
+        candidate.matches("main, html, body, section, article, table") ||
+        Boolean(candidate.closest(COLLAPSED_CHROME)) ||
+        Boolean(
+          candidate.querySelector(
+            "select, table, section, article, header, footer",
+          ),
+        ) ||
+        containsRecommendationHeading(candidate, true);
       for (
         let depth = 0;
         current && depth < 7;
         depth++, current = current.parentElement
       ) {
-        if (
-          current === document.body ||
-          current.matches("main, html, body, section, article, table") ||
-          current.closest(COLLAPSED_CHROME) ||
-          current.querySelector(
-            "select, table, section, article, header, footer",
-          )
-        )
-          break;
+        if (isDisallowedCollapsed(current)) break;
         const text = clean(nonPrivateText(current));
         if (text.length > 1_000 || SUMMARY_CUE.test(text)) break;
         if (distinctProductKeys(current, false) > 1) break;
@@ -1606,7 +1627,9 @@ export function compactPageBundle(limits: {
     // collapsed shipments on the same page are both captured, checking hidden
     // recommendation headings too so collapsed promos never leak in.
     const collapsed = discoverCollapsedOrderLines().filter(
-      ({ element }) => !insideRecommendationSection(element, true),
+      ({ element }) =>
+        !insideRecommendationSection(element, true) &&
+        !containsRecommendationHeading(element, true),
     );
     const seenElements = new Set(rows.map(({ element }) => element));
     for (const entry of collapsed) {
@@ -1632,19 +1655,29 @@ export function compactPageBundle(limits: {
   const COLLAPSED_EVIDENCE_CHROME = `${NON_LINE_CHROME},header,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
 
   const collectEvidenceContainers = (): Element[] => {
-    const itemContainerSet = new Set<Element>(
+    const visibleCandidateSet = new Set<Element>(
       [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 1_500),
     );
-    discoverLinkedOrderCards(itemContainerSet);
-    discoverLinklessOrderCards(itemContainerSet);
-    for (const { element } of discoverCollapsedOrderLines())
-      itemContainerSet.add(element);
-    const validContainers = [...itemContainerSet].filter((element) => {
+    discoverLinkedOrderCards(visibleCandidateSet);
+    discoverLinklessOrderCards(visibleCandidateSet);
+    // Collapsed containers require positive order-item evidence from
+    // `discoverCollapsedOrderLines` (same-store product link + money + visible
+    // ancestor); generic hidden `<li>`/`<tr>` rows never qualify.
+    const collapsedContainerSet = new Set<Element>(
+      discoverCollapsedOrderLines().map(({ element }) => element),
+    );
+    const allCandidates = new Set<Element>([
+      ...visibleCandidateSet,
+      ...collapsedContainerSet,
+    ]);
+    const validContainers = [...allCandidates].filter((element) => {
       const isVisible = visible(element);
+      if (!isVisible && !collapsedContainerSet.has(element)) return false;
       if (
         element.closest(PRIVATE) ||
         element.closest(NON_LINE_CHROME) ||
         insideRecommendationSection(element, !isVisible) ||
+        containsRecommendationHeading(element, !isVisible) ||
         element.querySelector("select")
       )
         return false;
@@ -1668,19 +1701,30 @@ export function compactPageBundle(limits: {
     );
   };
 
+  const toggleVisible = (element: Element) => {
+    if (
+      element.closest(
+        "[hidden],[aria-hidden=true],[data-private],[data-sensitive]",
+      ) ||
+      element.closest(SITE_CHROME) ||
+      element.closest(CART_SIDEBAR)
+    )
+      return false;
+    if (typeof element.checkVisibility === "function")
+      return element.checkVisibility();
+    const style = getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden";
+  };
+
   const collectControlledDisclosures = (): Element[] => {
     const roots: Element[] = [];
     if (!document.body) return roots;
     for (const toggle of document.body.querySelectorAll(
       '[aria-expanded="false"][aria-controls]',
     )) {
-      if (
-        !visible(toggle) ||
-        toggle.closest(PRIVATE) ||
-        toggle.closest(SITE_CHROME) ||
-        toggle.closest(CART_SIDEBAR)
-      )
-        continue;
+      // Native `<button>` controls live in `PRIVATE` so button labels stay out
+      // of page text; check visibility directly so disclosure toggles work.
+      if (!toggleVisible(toggle)) continue;
       const rawIds = toggle.getAttribute("aria-controls") ?? "";
       for (const token of rawIds.split(/\s+/u)) {
         if (!token) continue;
@@ -2309,6 +2353,7 @@ export function compactPageBundle(limits: {
       : {}),
     orderRows: ordersPossible ? readOrderRows() : [],
     queryOrderIds: readQueryOrderIds(),
+    bodyTextLength: (document.body?.innerText ?? "").length,
     challenge: isChallenge(),
     checkoutForm: isCheckoutForm(),
   };
@@ -2324,6 +2369,12 @@ export function waitForStableDom(options: {
   maxWaitMs: number;
   /** When true, wait for at least one DOM mutation before starting the quiet timer. */
   waitForMutation?: boolean;
+  /**
+   * Body text length observed during the previous `compactPageBundle` read: if
+   * the page already mutated during the gap before this observer attached,
+   * treat it as mutated immediately so fast hydration never races the observer.
+   */
+  previousTextLength?: number;
 }): Promise<{ settled: boolean; url: string; mutated: boolean }> {
   return new Promise((resolve) => {
     const startUrl = location.href;
@@ -2375,7 +2426,16 @@ export function waitForStableDom(options: {
     const urlCheck = setInterval(() => {
       if (location.href !== startUrl) finish(false);
     }, 150);
-    if (!waitForMutation) bumpQuiet();
+    const currentLen = (document.body?.innerText ?? "").length;
+    if (
+      options.previousTextLength !== undefined &&
+      currentLen !== options.previousTextLength
+    ) {
+      mutated = true;
+      bumpQuiet();
+    } else if (!waitForMutation) {
+      bumpQuiet();
+    }
   });
 }
 
