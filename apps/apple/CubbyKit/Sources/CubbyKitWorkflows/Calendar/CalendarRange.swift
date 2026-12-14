@@ -42,7 +42,8 @@ extension CubbyClient {
     ) async throws -> (changed: Bool, error: String?) {
         let cutoff = Date.now.addingTimeInterval(-Double(staleAfterMinutes) * 60)
         let sources = calendars.filter { calendar in
-            guard calendar.enabled, !calendar.isCubbySubscription, calendar.unavailableAt == nil,
+            guard calendar.enabled, calendar.kind != .companyHolidays,
+                !calendar.isCubbySubscription, calendar.unavailableAt == nil,
                 calendar.sync?.syncing != true
             else { return false }
             let latest = max(

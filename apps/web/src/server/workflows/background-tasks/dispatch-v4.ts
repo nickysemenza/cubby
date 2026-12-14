@@ -458,9 +458,17 @@ async function runScheduledJob(
       case "parcel-sync":
         await runParcelSync(db, "hourly");
         break;
-      case "calendar-sync":
-        await syncGoogleCalendars(db, { trigger: "scheduled", force: manual });
+      case "calendar-sync": {
+        const { googleCalendarOAuthConfigured } =
+          await import("~/server/domains/calendar/repo/google-calendar-client");
+        if (googleCalendarOAuthConfigured()) {
+          await syncGoogleCalendars(db, {
+            trigger: "scheduled",
+            force: manual,
+          });
+        }
         break;
+      }
       case "shop-sync":
         await runDirectShopDiscovery(db);
         break;

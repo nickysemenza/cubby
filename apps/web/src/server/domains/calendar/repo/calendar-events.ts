@@ -479,8 +479,11 @@ export async function loadCalendarEventItems(
       const source = bySourceId.get(sourceId);
       if (source) contributions.push({ source: refOf(source), occurrence });
     }
-    for (const part of outsideHorizon(window, materializedHorizon(now))) {
-      for (const source of synced) {
+    for (const source of synced) {
+      // Compare against the horizon materialized when this source last synced,
+      // so a New Year rollover before the next sync falls back on demand cleanly.
+      const horizon = materializedHorizon(source.synced ?? now);
+      for (const part of outsideHorizon(window, horizon)) {
         for (const occurrence of await expandOnDemand(db, source, part))
           contributions.push({ source: refOf(source), occurrence });
       }

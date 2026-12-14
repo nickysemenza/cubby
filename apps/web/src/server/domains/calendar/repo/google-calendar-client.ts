@@ -441,6 +441,14 @@ const localCalendarEndpoints = () => {
   };
 };
 
+/** Whether Google OAuth credentials are configured in the active environment. */
+export function googleCalendarOAuthConfigured(): boolean {
+  const worker = getGmailOAuthCredentials();
+  const clientId = worker?.clientId ?? env.GOOGLE_CLIENT_ID;
+  const clientSecret = worker?.clientSecret ?? env.GOOGLE_CLIENT_SECRET;
+  return Boolean(clientId && clientSecret);
+}
+
 /**
  * A Calendar client for one exact Better Auth `account.id`, refreshing and
  * persisting its token as needed. A missing Calendar grant is a

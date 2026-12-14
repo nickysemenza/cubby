@@ -71,10 +71,14 @@ export function CalendarGoogleControls({
     const cutoff = Date.now() - SYNC_AGE_MS;
     const [first, ...rest] = sources
       .filter(
-        ({ sync: state }) =>
-          !state?.syncing &&
+        (source) =>
+          source.kind !== "company_holidays" &&
+          !source.unavailableAt &&
+          !source.sync?.syncing &&
           Date.parse(
-            state?.lastAttemptAt ?? state?.lastSuccessAt ?? "1970-01-01",
+            source.sync?.lastAttemptAt ??
+              source.sync?.lastSuccessAt ??
+              "1970-01-01",
           ) <= cutoff,
       )
       .map(({ id }) => id);
