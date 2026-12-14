@@ -67,6 +67,8 @@ const COVER_MENU = "cubby-cover";
 const SEND_MENU = "cubby-send";
 /** How long a page or an in-page route change settles before it is read. */
 const SETTLE_MS = 600;
+/** One more read this long after a settled page showed no order yet. */
+const RETRY_MS = 2_000;
 /** A receipt passive capture sent is not sent again within this window. */
 const PASSIVE_DEDUPE_MS = 6 * 60 * 60_000;
 const MAX_PASSIVE_SENT = 200;
@@ -184,50 +186,72 @@ async function recordFingerprint(fingerprint: string) {
   });
 }
 
+/** Whether `url` is on the connected Cubby itself, which is never captured. */
+function onCubby(url: string, origin: string | undefined) {
+  return Boolean(origin && URL.canParse(url) && new URL(url).origin === origin);
+}
+
 /**
  * Reads a settled page on an approved store and, when it is a finished
  * order (one unambiguous order number and receipt signals, never a list,
  * cart, checkout form, sign-in or challenge page), sends it once with
  * `trigger: "passive"`. An order list there runs quiet backfill instead.
+ * Cubby's own pages are never read.
+ *
+ * Answers the URL to read once more when the page showed no order yet (an
+ * app still hydrating), or null. `expectedUrl` is that retry's URL: a tab
+ * that has moved on since is left alone.
  */
-async function onPageSettled(tabId: number) {
+async function onPageSettled(
+  tabId: number,
+  expectedUrl?: string,
+): Promise<string | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab?.url;
-  if (!url || tab.status !== "complete" || tab.pendingUrl) return;
+  if (!url || tab.status !== "complete" || tab.pendingUrl) return null;
+  if (expectedUrl !== undefined && url !== expectedUrl) return null;
   const { runner, backfill } = await readSession();
   // The runner's and the order-list sync's own tabs are theirs to read.
-  if (runner?.tabId === tabId || backfill?.workerTabId === tabId) return;
+  if (runner?.tabId === tabId || backfill?.workerTabId === tabId) return null;
   const state = await readState();
   const config = state.config?.config;
-  if (!config || isDenied(url, state)) return;
-  if (!domainApproved(config, url)) return checkoutBadge(tabId, url);
+  if (!config || isDenied(url, state)) return null;
+  if (onCubby(url, state.connection?.origin)) return null;
+  if (!domainApproved(config, url)) {
+    await checkoutBadge(tabId, url);
+    return null;
+  }
   const policy = storePolicy(config, url);
-  if (!policy.passiveCapture && !policy.quietBackfill) return;
+  if (!policy.passiveCapture && !policy.quietBackfill) return null;
   const connection = await usableConnection();
-  if (!connection || !(await hasHostPermission(url))) return;
+  if (!connection || !(await hasHostPermission(url))) return null;
+  if (onCubby(url, connection.origin)) return null;
   const bundle = await readBundle(tabId).catch(() => null);
-  if (!bundle) return;
+  if (!bundle) return null;
   const inspection = inspectBundle(bundle);
   if (inspection.kind === "order_list") {
     if (policy.quietBackfill) await quietBackfill(tabId, url);
-    return;
+    return null;
   }
+  if (
+    inspection.challenge ||
+    inspection.checkoutForm ||
+    inspection.conflictingOrderIds
+  )
+    return null;
   if (
     !policy.passiveCapture ||
     inspection.kind !== "order" ||
     !inspection.orderId ||
-    inspection.conflictingOrderIds ||
-    !inspection.receiptSignals ||
-    inspection.challenge ||
-    inspection.checkoutForm
+    !inspection.receiptSignals
   )
-    return;
+    return policy.passiveCapture ? url : null;
   const fingerprint = await receiptFingerprint(inspection);
-  if (!fingerprint || !(await claimFingerprint(fingerprint))) return;
+  if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
   try {
     // The tab must still show the page that was read.
     const now = await chrome.tabs.get(tabId).catch(() => null);
-    if (now?.url !== url) return;
+    if (now?.url !== url) return null;
     const result = await clipBundle(connection, tabId, bundle, {
       destination: "order",
       intent: "save",
@@ -244,28 +268,50 @@ async function onPageSettled(tabId: number) {
   } finally {
     passiveInFlight.delete(fingerprint);
   }
+  return null;
 }
 
-/** One settle timer per tab: the latest load or route change wins. */
+/**
+ * One settle timer per tab: the latest load, route change or title change
+ * wins, and cancels a pending retry. A first read that found no order yet
+ * gets one more read `RETRY_MS` later, on the same URL only.
+ */
 const settling = new Map<number, ReturnType<typeof setTimeout>>();
-function scheduleSettled(tabId: number) {
+function scheduleSettled(tabId: number, retryUrl?: string) {
   clearTimeout(settling.get(tabId));
-  settling.set(
-    tabId,
-    setTimeout(() => {
-      settling.delete(tabId);
-      void onPageSettled(tabId).catch(() => {});
-    }, SETTLE_MS),
+  const timer = setTimeout(
+    () => {
+      void onPageSettled(tabId, retryUrl)
+        .then((again) => {
+          // Only the timer that ran may schedule; a newer event replaced it.
+          if (settling.get(tabId) !== timer) return;
+          settling.delete(tabId);
+          if (again && retryUrl === undefined) scheduleSettled(tabId, again);
+        })
+        .catch(() => {
+          if (settling.get(tabId) === timer) settling.delete(tabId);
+        });
+    },
+    retryUrl === undefined ? SETTLE_MS : RETRY_MS,
   );
+  settling.set(tabId, timer);
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   // A full load completes; an in-page route change (history.pushState)
-  // reports its new URL on an already complete tab.
-  const routeChange = changeInfo.url !== undefined && tab.status === "complete";
-  if (changeInfo.status !== "complete" && !routeChange) return;
+  // reports its new URL on an already complete tab, and an app that renders
+  // late often retitles it.
+  const settled = tab.status === "complete";
+  const routeChange = changeInfo.url !== undefined && settled;
+  const retitled = changeInfo.title !== undefined && settled;
+  if (changeInfo.status !== "complete" && !routeChange && !retitled) return;
   scheduleSettled(tabId);
   if (changeInfo.status === "complete") nudgeRunner();
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  clearTimeout(settling.get(tabId));
+  settling.delete(tabId);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -338,10 +384,16 @@ chrome.downloads.onChanged.addListener((delta) => {
       (item.referrer && isDenied(item.referrer, state))
     )
       return;
+    // Only the download's id, file name and origin are kept: its URL may be
+    // signed, and sending looks it up from Chrome's download history.
+    const filename = (item.filename.split(/[\\/]/u).pop() ?? "")
+      .replace(/\p{Cc}/gu, "")
+      .trim()
+      .slice(0, 200);
     await setPendingDownload({
       id: item.id,
-      filename: item.filename.split(/[\\/]/u).pop() || "document.pdf",
-      url,
+      filename: filename || "document.pdf",
+      origin: isHttpsUrl(url) ? new URL(url).origin : null,
       at: new Date().toISOString(),
     });
     await chrome.action.setBadgeText({ text: "PDF" }).catch(() => {});

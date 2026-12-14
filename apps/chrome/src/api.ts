@@ -54,7 +54,14 @@ export type ClipDestination = BrowserClipDestination;
 export type ClipIntent = BrowserClipIntent;
 export type ClipTrigger = BrowserClipTrigger;
 export type EnrichmentOutcome = BrowserEnrichmentOutcome;
-export type ClipPayload = WireInput<typeof browserClipInput>;
+/**
+ * `approveDomainScope` names the exact store scope the member saw next to
+ * "Remember"; spelled out here as well so this build typechecks against a
+ * schema with or without it.
+ */
+export type ClipPayload = WireInput<typeof browserClipInput> & {
+  approveDomainScope?: string;
+};
 export type ClipResponse = BrowserClipOut;
 export type LineEvidence = NonNullable<ClipPayload["lineEvidence"]>[number];
 export type ContextRequest = WireInput<typeof browserContextInput>;

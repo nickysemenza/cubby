@@ -243,25 +243,37 @@ export async function stageImages(
 }
 
 /**
- * Stages each distinct image URL once, up to `max` (one media-upload call),
- * and answers which staged key each URL got. A URL that redirects to a
- * denied or non-HTTPS host, or fails to fetch or decode, gets none.
+ * Stages one image per entry of `urls`, keeping each entry's place: the
+ * answer at an index is that entry's own staged key, or null. Each distinct
+ * URL is fetched once, but two entries naming the same picture (two order
+ * lines sharing a thumbnail) each get their own staged copy, so each line's
+ * enrichment consumes its own reservation. At most `max` entries are staged
+ * (one media-upload call); a URL that redirects to a denied or non-HTTPS
+ * host, or fails to fetch or decode, gets none.
  */
 export async function stageEachImage(
   connection: Connection,
-  urls: readonly string[],
+  urls: readonly (string | null | undefined)[],
   max = MAX_FILES,
-): Promise<Map<string, string>> {
-  const distinct = [...new Set(urls.filter(isHttpsUrl))].slice(
-    0,
-    Math.min(max, MAX_FILES),
+): Promise<(string | null)[]> {
+  const limit = Math.min(max, MAX_FILES);
+  const wanted: number[] = [];
+  urls.forEach((url, index) => {
+    if (url && isHttpsUrl(url) && wanted.length < limit) wanted.push(index);
+  });
+  const distinct = [...new Set(wanted.map((index) => urls[index]!))];
+  const fetched = new Map(
+    await Promise.all(
+      distinct.map(async (url) => [url, await fetchImage(url)] as const),
+    ),
   );
-  const fetched = await Promise.all(distinct.map(fetchImage));
-  const keys = await stageEach(connection, fetched);
-  const staged = new Map<string, string>();
-  distinct.forEach((url, index) => {
-    const key = keys[index];
-    if (key) staged.set(url, key);
+  const keys = await stageEach(
+    connection,
+    wanted.map((index) => fetched.get(urls[index]!) ?? null),
+  );
+  const staged: (string | null)[] = urls.map(() => null);
+  wanted.forEach((index, position) => {
+    staged[index] = keys[position] ?? null;
   });
   return staged;
 }

@@ -57,14 +57,16 @@ import {
   syncConfig,
 } from "./config-sync.ts";
 import { displayDomain, hostOf } from "./deny-list.ts";
-import { inspectBundle, orderKey } from "./inspect.ts";
+import { inspectBundle, orderKey, showsOrder } from "./inspect.ts";
 import {
   appendActivity,
   orderListKey,
   readSession,
   readState,
+  sameConnection,
   writeSession,
   type Connection,
+  type ExtensionState,
 } from "./state.ts";
 
 const RUNNER_LOCK = "cubby-runner";
@@ -368,6 +370,36 @@ function taskEnabled(config: CaptureConfig, task: CaptureTask) {
     : storePolicy(config, task.url).backgroundFetch;
 }
 
+/**
+ * Why `task` may not run now, from the current state, or null when it may:
+ * its mode must be on (the member default or the account's override), its
+ * store approved for capture in Cubby, and its page not denied. Checked
+ * before the tab opens and again before anything is sent.
+ */
+function taskBlocked(
+  state: ExtensionState,
+  task: CaptureTask,
+): TaskResult | null {
+  const config = state.config?.config;
+  if (state.paused || !config || !taskEnabled(config, task))
+    return { outcome: "skipped", reason: "other", detail: "disabled" };
+  if (isDenied(task.url, state))
+    return { outcome: "skipped", reason: "denied_domain" };
+  if (!domainApproved(config, task.url))
+    return { outcome: "skipped", reason: "other", detail: "not_approved" };
+  return null;
+}
+
+/**
+ * Whether the page in `tabId` still shows exactly `orderId`: read again
+ * after the pictures were staged, so a page that changed order in the
+ * meantime sends nothing.
+ */
+async function stillShowsOrder(tabId: number, orderId: string) {
+  const bundle = await readBundle(tabId, true).catch(() => null);
+  return Boolean(bundle && showsOrder(inspectBundle(bundle), orderId));
+}
+
 /** Whether any order task could run: the default or any one account. */
 const orderFetchEnabled = (config: CaptureConfig) =>
   config.settings.backgroundOrderFetch ||
@@ -405,12 +437,8 @@ async function runTask(
   connection: Connection,
   task: CaptureTask,
 ): Promise<TaskResult> {
-  const state = await readState();
-  const config = state.config?.config;
-  if (!config || !taskEnabled(config, task))
-    return { outcome: "skipped", reason: "other", detail: "disabled" };
-  if (isDenied(task.url, state))
-    return { outcome: "skipped", reason: "denied_domain" };
+  const blocked = taskBlocked(await readState(), task);
+  if (blocked) return blocked;
   if (!verifyTaskUrl(task, task.url))
     return { outcome: "skipped", reason: "other", detail: "unverified_url" };
   if (!(await hasHostPermission(task.url)))
@@ -463,23 +491,40 @@ async function runTask(
     if (movedEarly) return movedEarly;
     let strayed: TaskResult | null = null;
     const landedUrl = loaded.url;
+    const expectedOrderId =
+      task.kind === "order_detail" ? task.expectedOrderId : null;
     const result = await clipTab({
       tabId,
       destination: task.kind === "product_enrichment" ? "product" : "order",
       trigger: "background",
       taskId: task.id,
+      connection,
       expectedHost: task.expectedHost,
-      expectedOrderId:
-        task.kind === "order_detail" ? task.expectedOrderId : null,
+      expectedOrderId,
       targets:
         task.kind === "product_enrichment"
           ? { targetProductId: task.targetShortcode }
           : { targetPurchaseId: task.targetShortcode },
-      // Nothing is staged or clipped unless the tab and what was read are
-      // still the task's own page.
+      // Nothing is staged or clipped unless the task is still allowed, and
+      // the tab and what was read are still the task's own page, showing
+      // the task's order.
       stillValid: async (readUrl) => {
-        strayed = await strayedAfterRead(task, tabId, landedUrl, readUrl);
-        return strayed ? (strayed.detail ?? "navigated") : null;
+        strayed =
+          taskBlocked(await readState(), task) ??
+          (await strayedAfterRead(task, tabId, landedUrl, readUrl));
+        if (
+          !strayed &&
+          expectedOrderId &&
+          !(await stillShowsOrder(tabId, expectedOrderId))
+        )
+          strayed = {
+            outcome: "failed",
+            reason: "identity_mismatch",
+            detail: "page",
+          };
+        return strayed
+          ? (strayed.detail ?? strayed.reason ?? "navigated")
+          : null;
       },
     });
     return strayed ?? clipOutcome(result);
@@ -703,11 +748,52 @@ export async function startOrderSync(
   return { ok: true, started: orders.length };
 }
 
+/** The connection a batch started under: its key, origin and grant. */
+type Binding = { connection: Connection; grantId: string };
+
+/** The current connection as a batch binds to it, or null. */
+async function currentBinding(): Promise<Binding | null> {
+  const { connection, config, paused } = await readState();
+  const grantId = config?.config.grant.id;
+  if (!connection || connection.refusedAt || paused || !grantId) return null;
+  return { connection, grantId };
+}
+
+/**
+ * Why a batch's connection no longer holds: paused, disconnected, switched
+ * to another account or key, or revoked. Null while it does.
+ */
+async function bindingBroken(binding: Binding): Promise<string | null> {
+  const { connection, config, paused } = await readState();
+  if (paused) return "paused";
+  if (
+    !connection ||
+    connection.refusedAt ||
+    !sameConnection(connection, binding.connection) ||
+    config?.config.grant.id !== binding.grantId
+  )
+    return "disconnected";
+  return null;
+}
+
+/** `url` is on exactly `landed`'s origin and path. */
+function samePage(url: string, landed: URL) {
+  if (!URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  return (
+    parsed.origin === landed.origin && pagePath(parsed) === pagePath(landed)
+  );
+}
+
 /**
  * Reads each order's detail page, through the link its list row carries, in
  * one reusable background tab, and clips it with the order's intent
  * (`trigger: "backfill"`). A page that lands elsewhere or shows another
- * order is never clipped. Stops at the first sign-in or challenge page. A
+ * order is never clipped, and the page is checked again after its pictures
+ * are staged: same origin and path it landed on, same order shown. Stops at
+ * the first sign-in or challenge page. The batch is bound to the connection
+ * it started under: a disconnect, account switch, revocation or pause stops
+ * it at once, and nothing is ever sent under a replacement connection. A
  * quiet backfill, which the member did not start, also counts each detail
  * page against the rolling `dailyCap` the background runner keeps, and
  * stops when it is reached.
@@ -720,8 +806,9 @@ function syncOrders(
   quiet: { dailyCap: number } | null,
 ): Promise<{ synced: number; stopped: string | null }> {
   return navigator.locks.request(RUNNER_LOCK, async () => {
-    const { connection } = await readState();
-    if (!connection || !orders.length) return { synced: 0, stopped: null };
+    const binding = await currentBinding();
+    if (!binding || !orders.length) return { synced: 0, stopped: null };
+    const { connection } = binding;
     let stopped: string | null = null;
     let tabId: number | undefined;
     // Counts only, never order numbers or links. The sync's own tab is
@@ -752,8 +839,9 @@ function syncOrders(
     await save();
     try {
       for (const [index, order] of orders.entries()) {
-        if ((await readState()).paused) {
-          stopped = "paused";
+        const broken = await bindingBroken(binding);
+        if (broken) {
+          stopped = broken;
           break;
         }
         if (quiet) {
@@ -804,14 +892,42 @@ function syncOrders(
           });
           break;
         }
+        const pageTab = tabId;
+        const landed = new URL(loaded.url);
         const result = await clipTab({
-          tabId,
+          tabId: pageTab,
           destination: "order",
           intent: order.intent,
           trigger: "backfill",
           expectedHost: host,
           expectedOrderId: order.orderId,
+          connection,
+          // Right after the read and again after staging: still this batch's
+          // connection, still the page it landed on, still this order.
+          stillValid: async (readUrl) => {
+            const lost = await bindingBroken(binding);
+            if (lost) return lost;
+            const live = await chrome.tabs.get(pageTab).catch(() => null);
+            const state = await readState();
+            const urls = [live?.url, live?.pendingUrl, readUrl].filter(
+              (url): url is string => Boolean(url),
+            );
+            if (
+              !live?.url ||
+              urls.some((url) => isDenied(url, state)) ||
+              !urls.every((url) => samePage(url, landed))
+            )
+              return "navigated";
+            return (await stillShowsOrder(pageTab, order.orderId))
+              ? null
+              : "The page shows a different order.";
+          },
         });
+        const lost = await bindingBroken(binding);
+        if (lost) {
+          stopped = lost;
+          break;
+        }
         if (result.ok) progress.succeeded += 1;
         else progress.failed += 1;
         progress.done = index + 1;
@@ -821,10 +937,14 @@ function syncOrders(
     } finally {
       if (tabId !== undefined) await closeTab(tabId);
       progress.running = false;
-      await writeSession("backfill", {
-        ...progress,
-        ...(stopped ? { stopped } : {}),
-      });
+      // Another connection's popup never sees this batch's progress.
+      if (await bindingBroken(binding).then((lost) => lost === "disconnected"))
+        await writeSession("backfill", null);
+      else
+        await writeSession("backfill", {
+          ...progress,
+          ...(stopped ? { stopped } : {}),
+        });
     }
     return { synced: progress.succeeded, stopped };
   });

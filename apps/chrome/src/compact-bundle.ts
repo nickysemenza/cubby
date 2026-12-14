@@ -65,7 +65,10 @@ export type PageBundle = {
   candidateImageUrls: string[];
   /** Product identifiers from JSON-LD, OpenGraph and the URL, by field name. */
   identifiers: Record<string, string>;
-  /** Short visible lines naming an order, confirmation, receipt or total. */
+  /**
+   * Short visible lines naming an order, confirmation, receipt or total, or a
+   * refund, return, cancellation, adjustment or status.
+   */
   lines: string[];
   /** Repeated order-item rows with a printed amount, at most 100. */
   orderLines: BundleLine[];
@@ -98,10 +101,12 @@ export function compactPageBundle(limits: {
         return null;
       url.hash = "";
       if (!keepQuery) {
+        // Allowlisted parameters only, each redacted like the text, so an
+        // email or token riding in `id=` never leaves the browser.
         const kept = new URLSearchParams();
         for (const name of ["orderID", "orderId", "order_id", "sku", "id", "v"])
           for (const value of url.searchParams.getAll(name))
-            if (value.length <= 40) kept.append(name, value);
+            if (value.length <= 40) kept.append(name, redact(value));
         url.search = kept.toString();
       }
       return url.href;
@@ -888,7 +893,7 @@ export function compactPageBundle(limits: {
         /^\d{20,}$/u.test(id)
       )
         continue;
-      const key = id.toUpperCase().replace(/[^A-Z0-9]/gu, "");
+      const key = id.toUpperCase();
       if (!found.has(key)) found.set(key, id);
     }
     return [...found.values()];
@@ -903,7 +908,10 @@ export function compactPageBundle(limits: {
   const elementText = (element: Element) =>
     clean((element as HTMLElement).innerText ?? element.textContent ?? "");
 
-  /** Short visible lines about the order: labels, confirmations and totals. */
+  /**
+   * Short visible lines about the order: labels, confirmations, totals, and
+   * what happened since (refunds, returns, cancellations, status).
+   */
   const readLines = (): string[] => {
     const lines: string[] = [];
     const add = (raw: string) => {
@@ -925,7 +933,7 @@ export function compactPageBundle(limits: {
       if (
         text.length < 4 ||
         text.length > 300 ||
-        !/\b(?:order|confirmation|total|receipt|invoice|purchase|paid)\b/iu.test(
+        !/\b(?:order|confirmation|total|receipt|invoice|purchase|paid|refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lation)?|adjust(?:ed|ment)s?|credit(?:ed)?|status)\b/iu.test(
           text,
         )
       )
@@ -1276,7 +1284,11 @@ export function compactPageBundle(limits: {
       ".wprm-recipe-container, .tasty-recipes, .mv-create-card, [class*='recipe-card']",
     );
   const isRecipe = types.has("recipe") || Boolean(recipeRoot);
-  const title = clean(openGraph["og:title"] ?? document.title).slice(0, 300);
+  // `og:title` is redacted as it is read; the document title is redacted here.
+  const title = clean(openGraph["og:title"] ?? redact(document.title)).slice(
+    0,
+    300,
+  );
   const recipeHtml = readRecipe();
   const canonicalUrl =
     safeUrl(

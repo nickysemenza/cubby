@@ -25,8 +25,14 @@ use a disposable profile.
     referenced by its own `stagedMediaKey`.
   - **Order lists.** List rows pair an order number with a same-origin
     detail link in the same row. Action links ("Buy again", "Track
-    package") and rows that name two orders are skipped.
-  - **Product identifiers** and a SHA-256 receipt fingerprint.
+    package") and rows that name two orders are skipped. One card on an
+    order list path (`/orders`) whose link leads to its detail page is
+    still a list, never an order.
+  - **Product identifiers** and a SHA-256 receipt fingerprint over the
+    store host, order number, lines (with their product links and photos),
+    total, and any refund, return, cancellation, adjustment or status line.
+    Order numbers compare as Cubby keys them: `#AB-123` is `AB-123`, never
+    `AB123`.
 - **One clip path.** Every send goes through `clip.ts` to
   `POST /api/capture/clip`: the popup, passive capture, order-list syncs and
   background tasks, with `intent` (`save`, `itemize` or `enrich`),
@@ -35,10 +41,12 @@ use a disposable profile.
   shows another. Activity records the shortcode, stage and an enrichment
   summary such as "2 products enriched · 1 photo added".
 - **Passive capture.** On an approved store whose policy turns passive
-  capture on, an order page is sent once it settles (600 ms after load or an
-  in-page route change). Three things must hold: one strong unambiguous
-  order number, receipt signals (lines or a total), and no checkout form or
-  challenge. A revisit with the same receipt fingerprint sends nothing.
+  capture on, an order page is sent once it settles (600 ms after load, an
+  in-page route change or a title change). A page that shows no order yet
+  is read once more 2 s later, unless it navigates or closes first. Three
+  things must hold: one strong unambiguous order number, receipt signals
+  (lines or a total), and no checkout form or challenge. Cubby's own pages
+  are never read. A revisit with the same receipt fingerprint sends nothing.
 - **Live Cubby memory.** When the popup opens on a page, it asks
   `POST /api/capture/context` what Cubby already knows. It sends the page URL,
   canonical URL, order number or candidates, order locator, identifiers and
@@ -46,14 +54,18 @@ use a disposable profile.
   need Product links · 1 missing photo") with Cubby's recommended action:
   **Itemize order**, **Enrich order**, **Review in Cubby** or **View in
   Cubby** with **Refresh**. A known Product shows "Bought N× · last $X" and
-  **Update cover**. The popup skips Cubby's own pages.
+  **Update cover**. A receipt Cubby holds for review with no Purchase yet
+  shows **Held for review** with **Review in Cubby**, never **Save order**.
+  The popup skips Cubby's own pages.
 - **Universal clipper.** An unseen page gets one primary action. Orders and
   recipes save in one click. Products and PDFs show a compact preview and a
   searchable destination picker (create a Product, attach to a Project,
   Product or Purchase). An order with no Purchase gets **Save order**. On a
   store Cubby hasn't approved yet, **Remember <domain> for future captures**
-  names the scope Cubby suggests (`suggestedApprovalDomain`) and sends
-  `approveDomain: true`.
+  names the scope Cubby suggests (`suggestedApprovalDomain`), or the page's
+  own host before Cubby answers or with live memory off. It sends
+  `approveDomain: true` with `approveDomainScope` set to exactly the scope
+  shown, so Cubby never approves more than the label says.
 - **Cover photos.** **Set as Cubby Product cover photo** on any image (or
   **Update cover** in the popup) stages the image and shows a preview with a
   Product picker. The worker fetches the image itself; when the CDN refuses,
@@ -66,12 +78,20 @@ use a disposable profile.
   (orders whose lines lack Product links or photos). The sync re-reads the
   list and opens each detail link in one reusable background tab. It checks
   that the landed page is on the same store and shows the expected order.
+  After the line photos are staged, it checks again that the tab is still
+  on the origin and path it landed on and still shows that order; otherwise
+  nothing is sent. A sync is bound to the connection that started it: a
+  disconnect, account switch, revocation or pause stops it at once, and
+  nothing goes out under a replacement connection.
   It pauses between orders and stops at a sign-in. On an approved store with
   quiet backfill on, the sync starts when the page loads, within the rolling
   daily cap. The extension never stores an order list or detail links.
 - **Background tasks.** When Cubby enables background order fetch or Product
   enrichment, a one-minute alarm claims one task at a time from
-  `POST /api/capture/tasks/next`. Each task opens at most one quiet tab,
+  `POST /api/capture/tasks/next`. A task runs only while its mode is on
+  (the member default or the account's override) and its store is approved
+  and not denied, checked before the tab opens and again before sending;
+  otherwise it reports `skipped`. Each task opens at most one quiet tab,
   waits up to 15 s and closes the tab. Tasks are spaced 3–5 s apart and
   capped by `backgroundDailyCap`. The landed page must stay on the task's
   `expectedHost`, and an order page must show `expectedOrderId`. Otherwise
@@ -88,7 +108,10 @@ use a disposable profile.
   own site) in front and calls `POST /api/capture/handoffs/:id/resume`.
 - **Downloaded PDFs.** When `downloadPdfPrompt` is on, a finished PDF
   download from a readable site badges the toolbar with **PDF**. The popup
-  offers **Send <file> to Cubby** with a destination picker.
+  offers **Send <file> to Cubby** with a destination picker. Only Chrome's
+  download id, the file name and the site's origin are stored; the
+  download's URL, which may be signed, is looked up from Chrome's download
+  history when it is sent.
 - **Checkout badge.** With `checkoutBadgeDetection` on and **Allow on all
   sites** granted, an order-confirmation page on an unapproved store gets a
   `+` badge. URL, title and `schema.org/Order` cues are checked on this Mac
@@ -125,7 +148,7 @@ Locally the extension keeps only:
 - the cached config and its `ETag`;
 - the **Pause this browser** switch;
 - recent activity, with entity shortcodes and stages;
-- a pending PDF prompt;
+- a pending PDF prompt (download id, file name and origin, never its URL);
 - the rolling daily count of background tabs.
 
 In-flight work stays in `chrome.storage.session`, which Chrome clears when

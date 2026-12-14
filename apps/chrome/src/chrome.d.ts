@@ -109,7 +109,7 @@ declare namespace chrome {
     };
     type TabUpdated = (
       tabId: number,
-      changeInfo: { status?: string; url?: string },
+      changeInfo: { status?: string; url?: string; title?: string },
       tab: Tab,
     ) => void;
     const onUpdated: {

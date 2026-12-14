@@ -30,7 +30,7 @@ import {
   syncConfig,
   vendorAccountForUrl,
 } from "./config-sync.ts";
-import { displayDomain } from "./deny-list.ts";
+import { displayDomain, hostOf } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type Detected } from "./messages.ts";
 import {
@@ -510,9 +510,7 @@ function renderDownload(state: ExtensionState) {
   handle(send, "click", () => {
     send.disabled = true;
     // Ask for the PDF's site inside the click so Chrome can show its prompt.
-    const origin = URL.canParse(pending.url)
-      ? new URL(pending.url).origin + "/*"
-      : null;
+    const origin = pending.origin ? pending.origin + "/*" : null;
     const granted = origin?.startsWith("https://")
       ? chrome.permissions.request({ origins: [origin] }).catch(() => false)
       : Promise.resolve(false);
@@ -921,6 +919,24 @@ function renderMemory(origin: string, info: PageInfo) {
       outcome.classList.toggle("problem", memoryOutcome.problem);
       memory.append(outcome);
     }
+  } else if (context?.orderStatus === "held") {
+    // A clipped receipt waits for review and is on no Purchase yet: saving
+    // it again would only hold another copy.
+    const actions = element("div", { className: "actions memory-actions" });
+    actions.append(
+      link(
+        new URL("/work?tab=engineering", origin).href,
+        "Review in Cubby ↗",
+        "button-link",
+      ),
+    );
+    memory.append(
+      element("span", { className: "pill", text: "Held for review" }),
+      element("p", {
+        text: "Cubby holds this order’s receipt for your review.",
+      }),
+      actions,
+    );
   } else if (context?.product) {
     const product = context.product;
     const bought = [
@@ -995,7 +1011,10 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   const clipper = byId("clipper");
   const detected = info.detected;
   const config = state.config?.config;
-  const known = info.context?.purchase || info.context?.product;
+  const known =
+    info.context?.purchase ||
+    info.context?.product ||
+    info.context?.orderStatus === "held";
   if (!detected || !config || known || detected.kind === "order_list") {
     clipper.hidden = true;
     return;
@@ -1064,11 +1083,12 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     handle(radio, "change", drawPicker);
   drawPicker();
 
-  // Cubby names the exact store scope "Remember" approves; before it
-  // answers, the page's own domain stands in.
+  // Cubby names the exact store scope "Remember" approves; before it answers
+  // (or with live memory off) only the page's own host is offered. The scope
+  // shown is the scope sent, so Cubby never approves more than the label.
   const scope = info.context
     ? info.context.suggestedApprovalDomain
-    : displayDomain(info.url);
+    : hostOf(info.url);
   const approved = info.context
     ? info.context.domainApproved
     : domainApproved(config, info.url);
@@ -1103,8 +1123,8 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     save.disabled = true;
     const targets: ClipTargets = {
       ...targetsFor(chosen),
-      ...(byId<HTMLInputElement>("remember").checked
-        ? { approveDomain: true }
+      ...(byId<HTMLInputElement>("remember").checked && scope
+        ? { approveDomain: true, approveDomainScope: scope }
         : {}),
       ...(detected.kind === "product" &&
       byId<HTMLInputElement>("clip-note").value

@@ -55,6 +55,13 @@ export type PageInspection = {
   visibleOrders: BundleOrderRow[];
   /** The order's printed total, when the page states one. */
   total: number | null;
+  /** The page's store host, without a leading `www.`. */
+  storeHost: string | null;
+  /**
+   * Refund, return, cancellation, adjustment and status lines the page
+   * prints, normalized; part of the receipt fingerprint, never sent.
+   */
+  statusCues: string[];
   /** The page reads as a finished receipt: lines, an Order, or a total. */
   receiptSignals: boolean;
   challenge: boolean;
@@ -64,9 +71,14 @@ export type PageInspection = {
 const ORDER_LABEL =
   /\b(?:order|confirmation)\b(?:\s+(?:number|no\.?|num|id|code))?\s*(?:[:#]|is)?\s*#?\s*([A-Z0-9](?:[A-Z0-9-]{0,62}[A-Z0-9])?)/giu;
 
-/** Two spellings of one order number compare equal (`#SYN-1001`, `syn1001`). */
+/**
+ * An order number as Cubby keys it: trimmed, a leading `#` dropped,
+ * upper-cased. Hyphens and suffixes stay, so `#SYN-1001` and `syn-1001`
+ * compare equal while `SYN-1001` and `SYN1001` (or a split shipment's `-2`)
+ * stay different orders.
+ */
 export const orderKey = (value: string) =>
-  value.toUpperCase().replace(/[^A-Z0-9]/gu, "");
+  value.trim().replace(/^#\s*/u, "").toUpperCase();
 
 /** Whether `value` can be an order number rather than a word or a tracking number. */
 function plausibleOrderId(value: string) {
@@ -216,6 +228,42 @@ function lineEvidence(line: BundleLine): InspectedLine | null {
 const LIST_PATH =
   /\/(?:orders?|order-history|purchases|purchase-history)\/?$|\/account\/?$/iu;
 
+/** A line about what happened to the order after it was placed. */
+const STATUS_CUE =
+  /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lation)?|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status|shipped|delivered|partially)\b/iu;
+
+const pathOf = (url: URL) => url.pathname.replace(/\/+$/u, "") || "/";
+
+/**
+ * Whether order rows make the page an order list: two or more rows, or one
+ * row on a list path (`/orders`) whose detail link leads to another page or
+ * that names no single strong order. Such a card names its own order, never
+ * the page's.
+ */
+function isOrderList(
+  rows: readonly BundleOrderRow[],
+  page: URL | null,
+  strongCount: number,
+) {
+  if (rows.length >= 2) return true;
+  const [only] = rows;
+  if (!only || !page || !LIST_PATH.test(page.pathname)) return false;
+  const linksElsewhere =
+    URL.canParse(only.detailUrl) &&
+    pathOf(new URL(only.detailUrl)) !== pathOf(page);
+  return strongCount !== 1 || linksElsewhere;
+}
+
+/** The page's refund, return, cancellation, adjustment and status lines. */
+const statusCues = (lines: readonly string[]) =>
+  [
+    ...new Set(
+      lines
+        .filter((line) => STATUS_CUE.test(line))
+        .map((line) => line.toLowerCase().replace(/\s+/gu, " ").trim()),
+    ),
+  ].slice(0, 40);
+
 /** Ranks a page bundle's evidence into one generic inspection. */
 export function inspectBundle(bundle: PageBundle): PageInspection {
   const strong: string[] = [];
@@ -228,10 +276,7 @@ export function inspectBundle(bundle: PageBundle): PageInspection {
 
   const visibleOrders = bundle.orderRows.slice(0, 100);
   const page = URL.canParse(bundle.pageUrl) ? new URL(bundle.pageUrl) : null;
-  const listPath = page ? LIST_PATH.test(page.pathname) : false;
-  const isList =
-    visibleOrders.length >= 2 ||
-    (visibleOrders.length === 1 && listPath && strong.length !== 1);
+  const isList = isOrderList(visibleOrders, page, strong.length);
 
   // On a list every card names its own order; none of them is the page's.
   const strongIds = isList ? [] : strong;
@@ -291,6 +336,8 @@ export function inspectBundle(bundle: PageBundle): PageInspection {
     lineEvidence: kind === "order" ? lines.slice(0, 100) : [],
     visibleOrders: kind === "order_list" ? visibleOrders : [],
     total,
+    storeHost: page?.hostname.toLowerCase().replace(/^www\./u, "") ?? null,
+    statusCues: statusCues(bundle.lines),
     receiptSignals: kind === "order" && receiptSignals,
     challenge: bundle.challenge,
     checkoutForm: bundle.checkoutForm,
@@ -307,22 +354,29 @@ export function showsOrder(inspection: PageInspection, expected: string) {
 }
 
 /**
- * A deterministic SHA-256 hex digest of the receipt facts: normalized order
- * number, each line's title and amount, and the total. The same receipt read
- * twice gives the same fingerprint; a changed line, refund or total does not.
+ * A deterministic SHA-256 hex digest of the receipt facts: the store host,
+ * normalized order number, each line's title, quantity, amount, product link
+ * and photo (origin and path), the total, and every refund, return,
+ * cancellation, adjustment or status line. The same receipt read twice gives
+ * the same fingerprint; another store, a changed line or photo, a new refund
+ * or a new status does not.
  */
 export async function receiptFingerprint(
   inspection: PageInspection,
 ): Promise<string | null> {
   if (!inspection.orderId) return null;
   const facts = JSON.stringify({
+    host: inspection.storeHost,
     order: orderKey(inspection.orderId),
     lines: inspection.lineEvidence.map((line) => [
       line.title.toLowerCase().replace(/\s+/gu, " ").trim(),
       line.quantity ?? null,
       line.amount ?? null,
+      line.productUrl ?? null,
+      line.imageUrl ?? null,
     ]),
     total: inspection.total,
+    status: inspection.statusCues,
   });
   const digest = await crypto.subtle.digest(
     "SHA-256",
