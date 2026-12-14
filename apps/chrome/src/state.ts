@@ -8,7 +8,9 @@
  * - `paused`: this browser's local pause switch;
  * - `activity`: the last few captures and clips, each with Cubby's stage and
  *   entity shortcode;
- * - `pendingDownload`: a finished PDF download waiting for the member;
+ * - `pendingDownload`: a finished PDF download waiting for the member, as
+ *   Chrome's download id, its file name and its site's origin; never the
+ *   download's URL, which may be signed (it is looked up when sent);
  * - `runnerClaims`: when each background task tab of the last 24 hours
  *   opened, for the local rolling daily cap.
  *
@@ -68,12 +70,33 @@ export type CachedConfig = {
   syncedAt: string;
 };
 
+/**
+ * A finished PDF download: Chrome's download id, the file's base name and the
+ * origin it came from. The URL itself, often signed, is never stored; sending
+ * looks it up with `chrome.downloads.search({ id })`.
+ */
 export type PendingDownload = {
   id: number;
   filename: string;
-  url: string;
+  /** The download's origin, for the popup's host permission prompt. */
+  origin: string | null;
   at: string;
 };
+
+/** Only a pending download's safe fields, whatever an older build stored. */
+function pendingDownloadOf(value: unknown): PendingDownload | null {
+  const stored = value as Partial<PendingDownload> | undefined;
+  if (!stored || typeof stored.id !== "number") return null;
+  return {
+    id: stored.id,
+    filename:
+      typeof stored.filename === "string" && stored.filename
+        ? stored.filename
+        : "document.pdf",
+    origin: typeof stored.origin === "string" ? stored.origin : null,
+    at: typeof stored.at === "string" ? stored.at : new Date(0).toISOString(),
+  };
+}
 
 export type ExtensionState = {
   connection: Connection | null;
@@ -109,8 +132,7 @@ export async function readState(): Promise<ExtensionState> {
     activity: connection
       ? ((stored["activity"] as ActivityRecord[] | undefined) ?? [])
       : [],
-    pendingDownload:
-      (stored["pendingDownload"] as PendingDownload | undefined) ?? null,
+    pendingDownload: pendingDownloadOf(stored["pendingDownload"]),
   };
 }
 
@@ -140,9 +162,13 @@ export async function prepareStorage() {
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
     .catch(() => {});
   await chrome.storage.local.remove(LEGACY_KEYS);
+  // An earlier build kept the download's full URL; keep only safe fields.
+  const { pendingDownload } = await chrome.storage.local.get("pendingDownload");
+  if (pendingDownload && typeof pendingDownload === "object")
+    await setPendingDownload(pendingDownloadOf(pendingDownload));
 }
 
-const sameConnection = (
+export const sameConnection = (
   left: Pick<Connection, "origin" | "token"> | null | undefined,
   right: Pick<Connection, "origin" | "token"> | null | undefined,
 ) => left?.token === right?.token && left?.origin === right?.origin;
@@ -193,7 +219,14 @@ export function setPaused(paused: boolean) {
 
 export function setPendingDownload(pending: PendingDownload | null) {
   return pending
-    ? chrome.storage.local.set({ pendingDownload: pending })
+    ? chrome.storage.local.set({
+        pendingDownload: {
+          id: pending.id,
+          filename: pending.filename,
+          origin: pending.origin,
+          at: pending.at,
+        },
+      })
     : chrome.storage.local.remove("pendingDownload");
 }
 

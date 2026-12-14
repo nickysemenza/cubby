@@ -10,9 +10,14 @@ import {
   FIRST_ORDER,
   launch,
   LIST_URL,
+  ORDER_URL,
   orderCard,
   orderList,
+  orderPage,
+  ORDERS,
   orderUrl,
+  passiveClips,
+  pendPdfDownload,
   PNG,
   popupFor,
   quiet,
@@ -126,6 +131,8 @@ test("a background tab that lands on a denied, unrelated or different page is cl
     await harness.serve("https://other.example/orders", productPage());
     await harness.serve(wwwListing, productPage());
     harness.mock.setConfig((config) => {
+      // Background work runs only on a store approved for capture.
+      config.approvedDomains = ["shop.example"];
       config.settings.backgroundOrderFetch = true;
       config.settings.backgroundProductEnrichment = true;
     });
@@ -230,6 +237,8 @@ test("the daily cap is a rolling 24 hours kept across restarts", async () => {
   try {
     await harness.serve(PRODUCT_URL, productPage());
     harness.mock.setConfig((config) => {
+      // Background work runs only on a store approved for capture.
+      config.approvedDomains = ["shop.example"];
       config.settings.backgroundProductEnrichment = true;
       config.settings.backgroundDailyCap = 3;
     });
@@ -283,6 +292,8 @@ test("an account that turns background fetch on runs order tasks while the membe
   const harness = await launch("consented");
   try {
     harness.mock.setConfig((config) => {
+      // Background work runs only on a store approved for capture.
+      config.approvedDomains = ["shop.example"];
       config.settings.backgroundOrderFetch = false;
       config.vendorAccounts[0]!.backgroundFetch = policy(true);
     });
@@ -639,6 +650,8 @@ test("a task page that navigates to another product or order while it is read se
       return route.fulfill({ contentType: "image/png", body: PNG });
     });
     harness.mock.setConfig((config) => {
+      // Background work runs only on a store approved for capture.
+      config.approvedDomains = ["shop.example"];
       config.settings.backgroundProductEnrichment = true;
       config.settings.backgroundOrderFetch = true;
     });
@@ -874,16 +887,19 @@ test("a signed PDF link is looked up, clipped and sent from downloads without it
     expect(clipBody(harness)["stagedMediaKeys"]).toHaveLength(1);
 
     // A downloaded PDF from a signed link.
-    await harness.worker.evaluate(async (url) => {
-      await chrome.storage.local.set({
-        pendingDownload: {
-          id: 9,
-          filename: "synthetic-manual.pdf",
-          url,
-          at: new Date().toISOString(),
-        },
-      });
-    }, `${PDF_URL}${query}`);
+    await pendPdfDownload(harness, `${PDF_URL}${query}`);
+    // Local storage keeps the download's id, never its signed URL.
+    const stored = await harness.worker.evaluate(
+      async () =>
+        (await chrome.storage.local.get("pendingDownload"))["pendingDownload"],
+    );
+    expect(stored).toEqual({
+      id: expect.any(Number),
+      filename: "synthetic-manual.pdf",
+      origin: SHOP,
+      at: expect.any(String),
+    });
+    expect(JSON.stringify(stored)).not.toContain("SIGNED");
     await options.reload();
     await options.getByRole("button", { name: "Send to Cubby" }).click();
     await expect.poll(() => harness.mock.callsTo("clip").length).toBe(2);
@@ -997,6 +1013,380 @@ test("a finished sync stays with its own order list page, so the next page offer
     await expect(options.locator("#backfill-status")).toHaveText(
       "Synced 3 of 3 orders.",
     );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/** Approves `domains` for capture, as "Remember" in the popup would. */
+const approve = (harness: Harness, domains = ["shop.example"]) =>
+  harness.mock.setConfig((config) => {
+    config.approvedDomains = domains;
+    config.settings.approvedDomains = domains;
+  });
+
+/** What the worker detects on the tab showing `url`. */
+const detectOn = (options: Page, url: string) =>
+  options.evaluate(async (url) => {
+    const [tab] = (await chrome.tabs.query({})).filter(
+      (candidate) => candidate.url === url,
+    );
+    return chrome.runtime.sendMessage({
+      type: "detect",
+      tabId: tab!.id,
+    }) as Promise<{ kind: string; orderId: string | null } | null>;
+  }, url);
+
+/** The backfill progress the worker keeps in session storage. */
+const backfillState = (harness: Harness) =>
+  harness.worker.evaluate(
+    async () => (await chrome.storage.session.get("backfill"))["backfill"],
+  );
+
+/** Starts an order-list sync of `orderIds` on the tab showing `url`. */
+const syncFrom = (options: Page, url: string, orderIds: string[]) =>
+  options.evaluate(
+    async ({ url, orderIds }) => {
+      const [tab] = (await chrome.tabs.query({})).filter(
+        (candidate) => candidate.url === url,
+      );
+      return chrome.runtime.sendMessage({
+        type: "sync-orders",
+        tabId: tab!.id,
+        mode: "sync",
+        orderIds,
+      }) as Promise<{ ok: boolean; started?: number }>;
+    },
+    { url, orderIds },
+  );
+
+test("a single-card order list is a list, never a passively captured order", async () => {
+  const harness = await launch("consented");
+  try {
+    // One card on /orders, with its own total and a link to its detail page.
+    await harness.serve(
+      LIST_URL,
+      (await orderList([FIRST_ORDER])).replace(
+        "<p>Delivered January 15, 2026 · $40.10</p>",
+        "<p>Delivered January 15, 2026</p><p>Order total $40.10</p>",
+      ),
+    );
+    approve(harness);
+    const options = await connect(harness);
+    await visit(harness, LIST_URL);
+    await expect
+      .poll(async () => (await detectOn(options, LIST_URL))?.kind)
+      .toBe("order_list");
+    expect((await detectOn(options, LIST_URL))?.orderId).toBeNull();
+    // Past the settle delay and its one retry.
+    await quiet(3_500);
+    expect(harness.mock.clips).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("the passive fingerprint tells stores apart and changes when a refund appears", async () => {
+  test.setTimeout(90_000);
+  const harness = await launch("consented");
+  try {
+    const otherStore = `https://store2.example/orders/${ORDERS[FIRST_ORDER]}`;
+    await harness.serve(otherStore, await orderPage(FIRST_ORDER));
+    approve(harness, ["shop.example", "store2.example"]);
+    await connect(harness);
+    await visit(harness, orderUrl(FIRST_ORDER));
+    await expect.poll(() => passiveClips(harness).length).toBe(1);
+    // The same order number and lines on another store is another receipt.
+    await visit(harness, otherStore);
+    await expect.poll(() => passiveClips(harness).length).toBe(2);
+    const [first, other] = passiveClips(harness);
+    expect(other!.pageUrl).toBe(otherStore);
+    expect(other!.receiptFingerprint).not.toBe(first!.receiptFingerprint);
+
+    // The store issues a refund: the revisit is a new receipt, sent again.
+    await harness.serve(
+      orderUrl(FIRST_ORDER),
+      (await orderPage(FIRST_ORDER)).replace(
+        "<p>Confirmed January 15, 2026</p>",
+        "<p>Confirmed January 15, 2026</p><p>Refunded $8.50 on January 20, 2026</p>",
+      ),
+    );
+    await visit(harness, orderUrl(FIRST_ORDER));
+    await expect.poll(() => passiveClips(harness).length).toBe(3);
+    const refunded = passiveClips(harness)[2]!;
+    expect(refunded.orderId).toBe(FIRST_ORDER);
+    expect(refunded.receiptFingerprint).not.toBe(first!.receiptFingerprint);
+    expect(refunded.receiptFingerprint).not.toBe(other!.receiptFingerprint);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("an email in an allowlisted query parameter or the document title never reaches Cubby", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = `${SHOP}/pages/receipt?id=member@example.com&orderId=SYN-1001&utm_source=mail`;
+    await harness.serve(
+      /\/pages\/receipt\?/u,
+      `<!doctype html><title>Receipt for member@example.com</title><h1>Your receipt</h1><p>Thanks for shopping.</p>`,
+    );
+    const options = await connect(harness);
+    await visit(harness, page);
+    expect(await clipFrom(options, page, "auto")).toMatchObject({ ok: true });
+    const body = clipBody(harness);
+    const sent = JSON.stringify(body);
+    expect(sent).not.toContain("member@example.com");
+    expect(sent).not.toContain("member%40example.com");
+    expect(String(body["title"])).toBe("Receipt for [email]");
+    const sentUrl = new URL(String(body["pageUrl"]));
+    expect(sentUrl.searchParams.get("id")).toBe("[email]");
+    expect(sentUrl.searchParams.get("orderId")).toBe("SYN-1001");
+    expect(sentUrl.searchParams.has("utm_source")).toBe(false);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a backfill stops at once when the member switches accounts, sending nothing under the new connection", async () => {
+  test.setTimeout(90_000);
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await visit(harness, LIST_URL);
+    const pagesBefore = harness.context.pages().length;
+    expect(
+      await syncFrom(options, LIST_URL, [
+        FIRST_ORDER,
+        SECOND_ORDER,
+        THIRD_ORDER,
+      ]),
+    ).toMatchObject({ ok: true, started: 3 });
+    await expect
+      .poll(() => harness.mock.clips.length, { timeout: 30_000 })
+      .toBe(1);
+    // Another account's code is pasted while the batch pauses between pages.
+    await options.evaluate(async () => {
+      const { connection } = await chrome.storage.local.get("connection");
+      await chrome.storage.local.set({
+        connection: {
+          ...(connection as Record<string, unknown>),
+          token: `cct_${"U".repeat(43)}`,
+        },
+      });
+    });
+    await expect
+      .poll(async () => (await backfillState(harness)) ?? null, {
+        timeout: 20_000,
+      })
+      .toBeNull();
+    await quiet(6_000);
+    // Only the page read before the switch was sent, under its own key.
+    expect(harness.mock.clips).toHaveLength(1);
+    expect(harness.mock.clips[0]).toMatchObject({
+      trigger: "backfill",
+      orderId: FIRST_ORDER,
+    });
+    expect(await backfillState(harness)).toBeUndefined();
+    // The new key was never presented: Cubby never refused it.
+    expect(
+      await harness.worker.evaluate(
+        async () =>
+          (
+            (await chrome.storage.local.get("connection"))["connection"] as {
+              refusedAt: string | null;
+            }
+          ).refusedAt,
+      ),
+    ).toBeNull();
+    // Its background tab is closed.
+    await expect.poll(() => harness.context.pages().length).toBe(pagesBefore);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a backfill page that changes order or moves while its pictures stage sends nothing", async () => {
+  test.setTimeout(90_000);
+  const harness = await launch("consented");
+  try {
+    // While a line photo uploads, the first page swaps in another order in
+    // place and the second moves to another order's path.
+    await harness.context.route(
+      "https://cdn.shop.example/**",
+      async (route) => {
+        if (route.request().serviceWorker())
+          await harness.worker.evaluate(
+            async ({ first, second, elsewhere, otherHtml }) => {
+              const { backfill } = await chrome.storage.session.get("backfill");
+              const tabId = (backfill as { workerTabId?: number } | undefined)
+                ?.workerTabId;
+              if (tabId === undefined) return;
+              const { url } = await chrome.tabs.get(tabId);
+              const path = url ? new URL(url).pathname : "";
+              if (path === first)
+                await chrome.scripting.executeScript({
+                  target: { tabId },
+                  func: (html: string) => {
+                    const parsed = new DOMParser().parseFromString(
+                      html,
+                      "text/html",
+                    );
+                    document.title = parsed.title;
+                    document.body.replaceWith(parsed.body);
+                  },
+                  args: [otherHtml],
+                });
+              if (path === second) {
+                await chrome.scripting.executeScript({
+                  target: { tabId },
+                  func: (to: string) => history.pushState(null, "", to),
+                  args: [elsewhere],
+                });
+                for (let waited = 0; waited < 2_000; waited += 50) {
+                  if ((await chrome.tabs.get(tabId)).url?.endsWith(elsewhere))
+                    break;
+                  await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+              }
+            },
+            {
+              first: new URL(orderUrl(FIRST_ORDER)).pathname,
+              second: new URL(orderUrl(SECOND_ORDER)).pathname,
+              elsewhere: new URL(orderUrl(THIRD_ORDER)).pathname,
+              otherHtml: await orderPage(THIRD_ORDER),
+            },
+          );
+        return route.fulfill({ contentType: "image/png", body: PNG });
+      },
+    );
+    const options = await connect(harness);
+    await visit(harness, LIST_URL);
+    expect(
+      await syncFrom(options, LIST_URL, [FIRST_ORDER, SECOND_ORDER]),
+    ).toMatchObject({ ok: true, started: 2 });
+    await expect
+      .poll(async () => await backfillState(harness), { timeout: 45_000 })
+      .toMatchObject({ running: false, done: 2, failed: 2, succeeded: 0 });
+    // Pictures were staged, but no clip went out for either page.
+    expect(harness.mock.callsTo("media-upload").length).toBeGreaterThan(0);
+    expect(harness.mock.clips).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("an order task for AB123 never accepts a page showing AB-123", async () => {
+  const harness = await launch("consented");
+  try {
+    const hyphenated = `${ACCOUNT}/orders/8172986007799`;
+    await harness.serve(hyphenated, await orderPage("AB-123"));
+    harness.mock.setConfig((config) => {
+      config.approvedDomains = ["shop.example"];
+      config.settings.backgroundOrderFetch = true;
+    });
+    await connect(harness);
+    harness.mock.tasks.push(orderTask(61, hyphenated, "AB123"));
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() => harness.mock.reports.length, { timeout: 30_000 })
+      .toBe(1);
+    expect(harness.mock.reports[0]).toEqual({
+      id: taskId(61),
+      body: { outcome: "failed", reason: "identity_mismatch", detail: "page" },
+    });
+    expect(harness.mock.clips).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("background tasks run only on an approved store with their mode on", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.setConfig((config) => {
+      config.settings.backgroundOrderFetch = true;
+    });
+    await connect(harness);
+    // Cubby issued it, but the member never approved the store.
+    harness.mock.tasks.push(
+      orderTask(71, orderUrl(SECOND_ORDER), SECOND_ORDER),
+    );
+    const opened: string[] = [];
+    harness.context.on("page", (page) => opened.push(page.url()));
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => harness.mock.reports.length).toBe(1);
+    expect(harness.mock.reports[0]).toEqual({
+      id: taskId(71),
+      body: { outcome: "skipped", reason: "other", detail: "not_approved" },
+    });
+    expect(opened).toHaveLength(0);
+    expect(harness.mock.clips).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a receipt held for review with no Purchase offers Review in Cubby, never Save order", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.contexts.set(ORDER_URL, {
+      orderStatus: "held",
+      purchase: null,
+    });
+    const options = await connect(harness);
+    const order = await visit(harness, ORDER_URL);
+    await popupFor(options, order);
+    await expect(options.locator("#memory")).toContainText("Held for review");
+    await expect(
+      options.getByRole("link", { name: "Review in Cubby ↗" }),
+    ).toHaveAttribute("href", `${harness.mock.origin}/work?tab=engineering`);
+    await expect(options.locator("#clipper")).toBeHidden();
+    await expect(
+      options.getByRole("button", { name: "Save order" }),
+    ).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("Remember approves exactly the scope its label shows", async () => {
+  const harness = await launch("consented");
+  try {
+    const listing = "https://store.shop.example/products/synthetic-kettle";
+    await harness.serve(listing, productPage());
+    harness.mock.setConfig((config) => {
+      config.settings.livePopupMemory = false;
+    });
+    const options = await connect(harness);
+    const product = await visit(harness, listing);
+    // Without Cubby's answer, only the page's own host is offered.
+    await popupFor(options, product);
+    await options
+      .getByLabel("Remember store.shop.example for future captures")
+      .check();
+    await options.getByRole("button", { name: "Save product" }).click();
+    await expect(options.locator("#clip-result")).toContainText(
+      "Saved product",
+    );
+    expect(clipBody(harness)).toMatchObject({
+      approveDomain: true,
+      approveDomainScope: "store.shop.example",
+    });
+
+    // With live memory, Cubby's suggested scope is shown and sent.
+    harness.mock.setConfig((config) => {
+      config.settings.livePopupMemory = true;
+    });
+    await popupFor(options, product);
+    await options
+      .getByLabel("Remember shop.example for future captures")
+      .check();
+    await options.getByRole("button", { name: "Save product" }).click();
+    await expect.poll(() => harness.mock.callsTo("clip").length).toBe(2);
+    expect(clipBody(harness, 1)).toMatchObject({
+      approveDomain: true,
+      approveDomainScope: "shop.example",
+    });
   } finally {
     await harness.cleanup();
   }

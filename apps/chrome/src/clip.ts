@@ -31,7 +31,7 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
-import { displayDomain, hostOf } from "./deny-list.ts";
+import { displayDomain, hostMatches, hostOf } from "./deny-list.ts";
 import {
   inspectBundle,
   orderKey,
@@ -52,6 +52,7 @@ import {
   appendActivity,
   readSession,
   readState,
+  sameConnection,
   setPendingDownload,
   writeSession,
   type ActivityRecord,
@@ -68,6 +69,11 @@ export type ClipTargets = {
   targetProjectId?: string;
   targetPurchaseId?: string;
   approveDomain?: boolean;
+  /**
+   * The exact store scope the popup showed next to "Remember"; required with
+   * `approveDomain`, and it must cover the page's host.
+   */
+  approveDomainScope?: string;
   /** The member's variant or note, sent ahead of the page text. */
   note?: string;
 };
@@ -82,6 +88,12 @@ export type ClipRequest = {
   targets?: ClipTargets;
   /** The background task this clip answers. */
   taskId?: string;
+  /**
+   * The connection that started this clip (a backfill batch, a background
+   * task). Nothing is sent unless it is still the live connection, and the
+   * clip goes out under it, never under a replacement.
+   */
+  connection?: Connection;
   /** The order number the page must show, alone; anything else is refused. */
   expectedOrderId?: string | null;
   /** The host the page must still be on. */
@@ -187,6 +199,18 @@ const isPdfBundle = (bundle: PageBundle) =>
   (URL.canParse(bundle.pageUrl) &&
     /\.pdf$/iu.test(new URL(bundle.pageUrl).pathname));
 
+/**
+ * `approveDomain` with the exact scope the member saw, or nothing: a scope
+ * that is missing or does not cover the page's host approves nothing.
+ */
+function approvalFields(targets: ClipTargets, pageUrl: string) {
+  const scope = targets.approveDomainScope?.trim().toLowerCase();
+  const host = hostOf(pageUrl);
+  if (!targets.approveDomain || !scope || !host || !hostMatches(host, scope))
+    return {};
+  return { approveDomain: true, approveDomainScope: scope };
+}
+
 /** Only the targets a clip names, each at most once. */
 function targetFields(targets: ClipTargets) {
   return {
@@ -219,25 +243,21 @@ const bareHost = (host: string | null) => host?.replace(/^www\./u, "") ?? null;
  * (one upload per distinct image) and each line pointing at its own key.
  */
 async function orderFields(connection: Connection, inspection: PageInspection) {
-  const images = [
-    ...new Set(
-      inspection.lineEvidence
-        .map((line) => line.imageSrc)
-        .filter((src): src is string => Boolean(src)),
-    ),
-  ].slice(0, MAX_LINE_IMAGES);
-  const staged = images.length
-    ? await stageEachImage(connection, images, MAX_LINE_IMAGES)
-    : new Map<string, string>();
+  const sources = inspection.lineEvidence.map((line) => line.imageSrc ?? null);
+  const images = new Set(sources.filter((src): src is string => Boolean(src)));
+  // Each line its own staged copy, even when lines share a thumbnail.
+  const staged = images.size
+    ? await stageEachImage(connection, sources, MAX_LINE_IMAGES)
+    : sources.map(() => null);
   const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
-    ({ imageSrc, ...line }) => {
-      const key = imageSrc ? staged.get(imageSrc) : undefined;
+    ({ imageSrc: _src, ...line }, index) => {
+      const key = staged[index];
       return key ? { ...line, stagedMediaKey: key } : line;
     },
   );
   const fingerprint = await receiptFingerprint(inspection);
   return {
-    lineImages: new Set(images),
+    lineImages: images,
     fields: {
       ...(inspection.orderId
         ? { orderId: inspection.orderId.slice(0, 64) }
@@ -330,7 +350,7 @@ async function clipPayload(
     ...(images.length ? { candidateImageUrls: images } : {}),
     ...targetFields(targets),
     ...(request.taskId ? { taskId: request.taskId } : {}),
-    ...(targets.approveDomain ? { approveDomain: true } : {}),
+    ...approvalFields(targets, pageUrl),
   };
 }
 
@@ -461,13 +481,30 @@ export async function clipBundle(
   // Staging took a while: nothing is sent once the page has moved on.
   const late = await guard();
   if (late) return failure("navigated", late);
+  if (request.connection && !(await clipConnection(request.connection)))
+    return failure("refused", "The Cubby connection changed.");
   return sendClip(connection, payload, inspection);
+}
+
+/**
+ * The connection a clip goes out under: the live usable one, which must be
+ * the caller's own `connection` when it names one.
+ */
+async function clipConnection(
+  bound: Connection | undefined,
+): Promise<Connection | null> {
+  const live = await usableConnection();
+  if (!live || (bound && !sameConnection(live, bound))) return null;
+  return bound ?? live;
 }
 
 /** Reads and clips the page open in `tabId`. */
 export async function clipTab(request: ClipRequest): Promise<ClipResult> {
-  const connection = await usableConnection();
-  if (!connection) return failure("unavailable", "Connect Cubby first.");
+  const connection = await clipConnection(request.connection);
+  if (!connection)
+    return request.connection
+      ? failure("refused", "The Cubby connection changed.")
+      : failure("unavailable", "Connect Cubby first.");
   let bundle: PageBundle | null;
   try {
     bundle = await readBundle(request.tabId);
@@ -616,12 +653,24 @@ export async function sendDownload(targets: ClipTargets): Promise<ClipResult> {
   const { pendingDownload } = await readState();
   if (!connection) return failure("unavailable", "Connect Cubby first.");
   if (!pendingDownload) return failure("unreadable", "No PDF waiting.");
-  // The full, possibly signed, URL is only fetched here; Cubby is told the
-  // PDF's origin and path.
-  const pageUrl = bareUrl(pendingDownload.url);
+  // The full, possibly signed, URL was never stored: Chrome's download
+  // history has it, it is fetched here only, and Cubby is told the PDF's
+  // origin and path.
+  const [item] = await chrome.downloads
+    .search({ id: pendingDownload.id })
+    .catch(() => []);
+  const url = item ? item.finalUrl || item.url : null;
+  if (!url) {
+    await setPendingDownload(null);
+    await chrome.action.setBadgeText({ text: "" }).catch(() => {});
+    return failure("unreadable", "That download is gone from Chrome.");
+  }
+  const pageUrl = bareUrl(url);
   if (!pageUrl)
     return failure("denied", "Cubby only takes PDFs from https pages.");
-  const file = await fetchPdf(pendingDownload.url, pendingDownload.filename);
+  if (isDenied(url, await readState()))
+    return failure("denied", "Cubby doesn’t read this page.");
+  const file = await fetchPdf(url, pendingDownload.filename);
   const stagedMediaKeys = file ? await stageFiles(connection, [file]) : [];
   const result = await sendClip(connection, {
     destination: "document",

@@ -10,6 +10,7 @@ import {
   ORDER_URL,
   orderPage,
   orderUrl,
+  pendPdfDownload,
   PNG,
   popupFor,
   quiet,
@@ -439,6 +440,8 @@ test("an unseen product asks for its destination and remembers the store Cubby s
       destination: "product",
       targetProjectId: "PRJ-SYN23",
       approveDomain: true,
+      // The exact scope the label showed.
+      approveDomainScope: "shop.example",
       canonicalUrl: PRODUCT_URL,
       candidateImageUrls: [`${SHOP}/img/kettle.png`],
       openGraph: expect.objectContaining({ "og:type": "product" }),
@@ -505,17 +508,7 @@ test("a downloaded PDF waits in the popup and sends its bytes to Cubby on one cl
     // Chrome for Testing cancels downloads of routed responses, so this
     // starts from the state the downloads listener records for a finished
     // PDF from a readable site.
-    await harness.worker.evaluate(async (url) => {
-      await chrome.storage.local.set({
-        pendingDownload: {
-          id: 7,
-          filename: "synthetic-manual.pdf",
-          url,
-          at: new Date().toISOString(),
-        },
-      });
-      await chrome.action.setBadgeText({ text: "PDF" });
-    }, PDF_URL);
+    await pendPdfDownload(harness, PDF_URL);
     await options.reload();
     await expect(options.locator("#download-name")).toHaveText(
       "Send synthetic-manual.pdf to Cubby?",
@@ -767,6 +760,8 @@ test("the background runner reads tasks on any store, checks the host and order,
       }),
     );
     harness.mock.setConfig((config) => {
+      // Background work runs only on a store approved for capture.
+      config.approvedDomains = ["shop.example"];
       config.settings.backgroundOrderFetch = true;
       config.settings.backgroundProductEnrichment = true;
     });
@@ -924,6 +919,8 @@ test("a task whose page lands on another host fails as an identity mismatch, unr
     );
     await harness.serve(elsewhere, await orderPage(FIRST_ORDER));
     harness.mock.setConfig((config) => {
+      // Background work runs only on a store approved for capture.
+      config.approvedDomains = ["shop.example"];
       config.settings.backgroundOrderFetch = true;
     });
     await connect(harness);

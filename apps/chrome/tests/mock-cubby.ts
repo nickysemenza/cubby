@@ -62,7 +62,7 @@ export type MockCubby = {
   token: string;
   connectionCode: string;
   /** Every accepted clip, parsed, in order. */
-  clips: BrowserClipInput[];
+  clips: ClipInput[];
   /** Orders Cubby holds, by normalized order number; others are missing. */
   orders: Map<string, MockOrder>;
   /** Overrides for the next clip answers, first first. */
@@ -99,14 +99,27 @@ const readBody = (request: IncomingMessage) =>
 /** Shortcode body characters (no 0/O, 1/I/L), as Cubby mints them. */
 const SHORTCODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
-/** An order number as Cubby compares it (`#SYN-1001` is `SYN1001`). */
+/**
+ * An order number as Cubby compares it: trimmed, leading `#` dropped,
+ * upper-cased, hyphens kept (`#SYN-1001` is `SYN-1001`, never `SYN1001`).
+ */
 export const orderKey = (orderId: string) =>
-  orderId.toUpperCase().replaceAll(/[^A-Z0-9]/gu, "");
+  orderId.trim().replace(/^#\s*/u, "").toUpperCase();
+
+/**
+ * The clip contract, plus `approveDomainScope` (the exact store scope the
+ * popup showed next to "Remember") until the shared schema carries it.
+ */
+const clipInput = browserClipInput.extend({
+  approveDomainScope: browserClipInput.shape.title.optional(),
+});
+type ClipInput = BrowserClipInput & { approveDomainScope?: string };
 
 /** The synthetic Purchase shortcode the mock files an order under. */
 export const purchaseShortcodeFor = (orderId: string) =>
   "PUR-" +
   orderKey(orderId)
+    .replaceAll(/[^A-Z0-9]/gu, "")
     .padStart(5, "2")
     .slice(-5)
     .replaceAll(/[01]/gu, "2")
@@ -216,7 +229,7 @@ const ENTITY_PREFIX = {
 export async function startMockCubby(): Promise<MockCubby> {
   const token = `cct_${"T".repeat(43)}`;
   const state = {
-    clips: [] as BrowserClipInput[],
+    clips: [] as ClipInput[],
     orders: new Map<string, MockOrder>(),
     clipAnswers: [] as Partial<MockClipAnswer>[],
     fingerprints: new Set<string>(),
@@ -301,7 +314,7 @@ export async function startMockCubby(): Promise<MockCubby> {
 
   /** `POST /api/capture/clip`. */
   const answerClip = (path: string, body: unknown, send: Send) => {
-    const input = accept(path, browserClipInput, body, send);
+    const input: ClipInput | null = accept(path, clipInput, body, send);
     if (!input) return;
     state.clips.push(input);
     const resolved =
