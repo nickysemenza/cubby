@@ -975,7 +975,7 @@ const followsFx = (row: {
   fxStatus: string | null;
 }) => row.sourceCurrency !== null && row.fxStatus !== "manual";
 
-export async function createPurchases(
+async function createPurchases(
   tx: DrizzleTransaction,
   inputs: readonly PurchaseCreateInput[],
   actor: ActorContext,
@@ -2390,7 +2390,7 @@ export const foldChargeInto = async (
   await foldChargeContents(tx, deadId, survivorId, actor, options);
 };
 
-export const foldChargeContents = async (
+const foldChargeContents = async (
   tx: DrizzleTransaction,
   deadId: PurchaseId,
   survivorId: PurchaseId,

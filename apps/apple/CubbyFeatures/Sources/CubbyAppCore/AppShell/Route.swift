@@ -79,6 +79,14 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
     /// Settings is a sidebar destination.
     package static var primary: [PhoneTab] { [.today, .library, .find, .work] }
 
+    /// UIKit validates selection before SwiftUI can push a sidebar destination on resize.
+    /// The tab behind Capture can itself be a sidebar tab from the wider window.
+    package func visibleSelection(behindCapture: PhoneTab, compact: Bool) -> PhoneTab {
+        let selection = self == .capture ? behindCapture : self
+        guard compact, !Self.primary.contains(selection) else { return selection }
+        return Self.primary.contains(behindCapture) ? behindCapture : .today
+    }
+
     package var rootSection: AppSection {
         switch self {
         case .today: .today
