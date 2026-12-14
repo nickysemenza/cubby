@@ -2,8 +2,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { buildCalendarFilters } from "./calendar-filters";
-import { calendarRead } from "./calendar-read";
-import { calendarSearchSchema, parseCalendarRecord } from "./calendar-search";
+import { calendarRead, visibleCalendarKinds } from "./calendar-read";
+import {
+  calendarKinds,
+  calendarSearchSchema,
+  parseCalendarRecord,
+} from "./calendar-search";
 
 vi.mock("./calendar-filter-specs", () => ({
   calendarEntityFilterSpecs: () => [],
@@ -122,5 +126,48 @@ describe("calendar view scope", () => {
       kind: "timeline",
       input: { startDate: "2027-09-01", endDateExclusive: "2028-09-01" },
     });
+  });
+});
+
+describe("calendar scope isolation", () => {
+  it("projects every source mask without losing the empty set or leaking grid kinds to Schedule", () => {
+    const client = new QueryClient();
+    for (let mask = 0; mask < 2 ** calendarKinds.length; mask++) {
+      const shown = calendarKinds.filter((_, index) => mask & (1 << index));
+      const hidden = calendarKinds.filter((kind) => !shown.includes(kind));
+      for (const params of [
+        { kindsExclude: hidden.join(",") || undefined },
+        ...(shown.length ? [{ kinds: shown.join(",") }] : []),
+      ]) {
+        const filters = buildCalendarFilters(client, params);
+        const read = calendarRead({
+          anchorDate: "2026-12-14",
+          today: "2026-12-14",
+          period: "year",
+          filters,
+        });
+        expect(visibleCalendarKinds(read.input, false)).toEqual(shown);
+        expect(visibleCalendarKinds(read.input, true)).toEqual(
+          shown.filter((kind) => kind === "task" || kind === "planting"),
+        );
+        expect(read.input.includeTimed).toBe(
+          shown.includes("event") ? false : undefined,
+        );
+      }
+    }
+  });
+
+  it("does not compile view options as source fields or widen unknown links", () => {
+    const search = calendarSearchSchema.parse({
+      period: "schedule",
+      scheduleZoom: "year",
+      scheduleLayout: "arbitrary",
+      kinds: "unknown",
+    });
+    expect(search.scheduleZoom).toBeUndefined();
+    expect(search.scheduleLayout).toBeUndefined();
+    expect(
+      buildCalendarFilters(new QueryClient(), search).kindsExclude,
+    ).toEqual(calendarKinds);
   });
 });

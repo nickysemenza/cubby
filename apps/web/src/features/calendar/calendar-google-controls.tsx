@@ -153,10 +153,17 @@ export function CalendarGoogleControls({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
-          <Button variant="outline" size="xs">
+          <Button
+            variant="outline"
+            size="xs"
+            className="h-auto min-h-6 max-w-full whitespace-normal"
+          >
             Calendars
             {restrictions && (
-              <span className="text-muted-foreground"> · {restrictions}</span>
+              <span className="min-w-0 text-start text-muted-foreground">
+                {" "}
+                · {restrictions}
+              </span>
             )}
           </Button>
         }

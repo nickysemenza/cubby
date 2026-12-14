@@ -717,13 +717,17 @@ export function UnifiedCalendar({
       onDateChange(range.start);
     }
   };
-  const inspectorRoot: CalendarInspectorRoot | null = openRange
-    ? { kind: "range", range: openRange }
-    : selection.day && daysInPanel
-      ? { kind: "day", day: selection.day }
-      : selection.record
-        ? { kind: "record", record: selection.record }
-        : null;
+  // Keep selection in the URL while hidden, without reading the detail it names.
+  const inspectorRoot: CalendarInspectorRoot | null =
+    onShowEveryone || !shownKinds.length || !daysInPanel
+      ? null
+      : openRange
+        ? { kind: "range", range: openRange }
+        : selection.day
+          ? { kind: "day", day: selection.day }
+          : selection.record
+            ? { kind: "record", record: selection.record }
+            : null;
   const { cachedRange, overview, recordSeedName, loadingEvent, eventDetail } =
     useCalendarSummary(
       read,
@@ -1003,6 +1007,7 @@ function useCalendarSummary(
     recordSeedName,
     eventDetail,
     loadingEvent:
+      direct &&
       read.kind === "overview" &&
       selectedRecord?.kind === "event" &&
       ((!overview && !overviewQuery?.isError) ||
