@@ -271,6 +271,7 @@ public nonisolated enum HealthKitCatalog {
     /// Rules enforced:
     /// - Never passes `HKCorrelationType` directly (HealthKit throws `NSInvalidArgumentException`);
     ///   instead expands `.bloodPressure` and `.food` to their constituent quantity types.
+    /// - Requests medications on behalf of dose events before checking the authorization mode.
     /// - Routes types using the runtime `HKObjectType.requiresPerObjectAuthorization()` check:
     ///   types returning `true` go to `perObjectTypes` (never `bulkTypes`, where HealthKit fails
     ///   with `errorInvalidArgument`), while types returning `false` go to `bulkTypes`.
@@ -308,7 +309,7 @@ public nonisolated enum HealthKitCatalog {
             }
 
             switch descriptor.kind {
-            case .correlation, .workoutEffortRelationship:
+            case .correlation, .workoutEffortRelationship, .medicationDoseEvent:
                 for constituent in constituentReadTypes(for: identifier) {
                     if constituent.requiresPerObjectAuthorization() {
                         if seenPerObject.insert(constituent.identifier).inserted {
@@ -338,9 +339,13 @@ public nonisolated enum HealthKitCatalog {
         return (bulkTypes, perObjectTypes, skipped)
     }
 
-    /// Returns the constituent `HKObjectType`s authorized on behalf of composite catalog entries
-    /// (correlations and workout effort relationships). Empty for non-composite types.
+    /// Returns the types that grant access indirectly to correlations, workout effort or doses.
     static func constituentReadTypes(for identifier: String) -> [HKObjectType] {
+        // Dose events are queryable samples, but requesting them directly raises
+        // NSInvalidArgumentException. Access follows each authorized medication.
+        if identifier == HKObjectType.medicationDoseEventType().identifier {
+            return [HKObjectType.userAnnotatedMedicationType()]
+        }
         if identifier == HKCorrelationTypeIdentifier.bloodPressure.rawValue {
             return [
                 HKQuantityType(.bloodPressureSystolic),

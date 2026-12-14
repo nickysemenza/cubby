@@ -13,6 +13,20 @@ struct HealthKitCatalogTests {
         #expect(HealthKitCatalog.selectableDescriptors.filter { $0.id == sound }.count == 1)
     }
 
+    @Test func medicationAccessUsesTheMedicationPickerEvenForDoseOnlyRequests() {
+        let dose = HKObjectType.medicationDoseEventType()
+        let medications = HKObjectType.userAnnotatedMedicationType()
+        for ids in [[dose.identifier], HealthKitCatalog.connectionIdentifiers(supportsHealthRecords: true)] {
+            let reads = HealthKitCatalog.authorizationReadTypes(for: ids, supportsHealthRecords: true)
+            #expect(!reads.bulkTypes.contains(dose))
+            #expect(!reads.bulkTypes.contains(medications))
+            #expect(!reads.perObjectTypes.contains(dose))
+            #expect(reads.perObjectTypes.filter { $0 == medications }.count == 1)
+            #expect(!reads.skippedUnavailable.contains(dose.identifier))
+        }
+        #expect(HealthKitCatalog.sampleType(for: dose.identifier) == dose)
+    }
+
     @Test(arguments: [false, true])
     func fullSelectionResolvesBeforePresentingPermissions(clinical: Bool) {
         let ids = HealthKitCatalog.connectionIdentifiers(supportsHealthRecords: clinical)
