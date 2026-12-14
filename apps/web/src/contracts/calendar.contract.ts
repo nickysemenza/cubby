@@ -68,22 +68,29 @@ export const calendarContract = defineContract(
       note: "Compact long-period calendar: day figures, drawable records and counts",
       input: calendarRangeInput,
       output: calendarOverviewOut,
-      // Google syncs and source edits invalidate `calendarRange`, as for `range`.
-      cache: { tags: [["calendar", "range"]] },
+      cache: {
+        tags: [
+          ["calendar", "range"],
+          ["calendar", "events"],
+        ],
+      },
     }),
     detail: query({
       note: "Full records for days inside an overview window, under its roll-forward rules",
       input: calendarDetailInput,
       output: calendarRangeOut,
-      cache: { tags: [["calendar", "range"]] },
+      cache: {
+        tags: [
+          ["calendar", "range"],
+          ["calendar", "events"],
+        ],
+      },
     }),
     timeline: query({
       note: "Lean tasks and plantings for the Schedule timeline",
       input: calendarRangeInput,
       output: calendarTimelineOut,
-      // Not `calendar.range`: Google Calendar changes never touch Tasks or
-      // Plantings. Entity writes still ripple through the `calendar` root.
-      cache: { tags: [["calendar", "timeline"]] },
+      cache: { tags: [["calendar", "range"]] },
     }),
     getFeed: query({
       note: "Subscribable calendar feed URL",
@@ -139,7 +146,7 @@ export const calendarContract = defineContract(
       invalidates: ["calendarGoogle", "calendarEvents"],
     }),
     refreshStale: mutation({
-      exposure: "view",
+      exposure: "internal",
       note: "Refresh stale calendars for this viewer when opening the calendar",
       input: syncGoogleCalendarsInput.pick({ sourceIds: true }),
       output: z.object({ changed: z.boolean() }),

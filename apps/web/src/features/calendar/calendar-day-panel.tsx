@@ -159,6 +159,16 @@ function groupDayItems(items: readonly CalendarItem[]): {
   return { groups, ongoing };
 }
 
+export function LateOverflowNotice({ count }: { count?: number }) {
+  if (!count) return null;
+  return (
+    <p className="shrink-0 px-2 py-1 text-xs text-urgency">
+      {count} more overdue {count === 1 ? "item was" : "items were"} left out
+      across the household, before member filters.
+    </p>
+  );
+}
+
 function daySummaryLine(
   items: readonly CalendarItem[],
   summary: CalendarDaySummary,
@@ -340,6 +350,7 @@ export function CalendarDayPanel({
   items,
   summary,
   today,
+  lateOverflow,
   status = { kind: "ready" },
   onDayChange,
   onClose,
@@ -350,6 +361,7 @@ export function CalendarDayPanel({
   items: readonly CalendarItem[];
   summary: CalendarDaySummary;
   today: string;
+  lateOverflow?: number;
   status?: CalendarPanelStatus;
   onDayChange: (day: string) => void;
   onClose: () => void;
@@ -420,6 +432,7 @@ export function CalendarDayPanel({
         onClose={onClose}
         closeLabel="Close day panel"
       >
+        <LateOverflowNotice count={lateOverflow} />
         {status.kind !== "ready" || items.length === 0 ? (
           <PanelStatus
             status={status}
@@ -442,6 +455,7 @@ export function CalendarRangePanel({
   summaryLine,
   days,
   today,
+  lateOverflow,
   status = { kind: "ready" },
   headerRow,
   onClose,
@@ -453,6 +467,7 @@ export function CalendarRangePanel({
   headerRow?: ReactNode;
   days: readonly { day: string; items: readonly CalendarItem[] }[];
   today: string;
+  lateOverflow?: number;
   status?: CalendarPanelStatus;
   onClose: () => void;
   onInspect: (item: CalendarItem) => void;
@@ -468,6 +483,7 @@ export function CalendarRangePanel({
       onClose={onClose}
       closeLabel="Close range"
     >
+      <LateOverflowNotice count={lateOverflow} />
       {status.kind !== "ready" || filled.length === 0 ? (
         <PanelStatus
           status={status}
@@ -512,6 +528,7 @@ export function CalendarDayPeekBody({
   summary,
   today,
   onOpen,
+  lateOverflow,
   expansion: hostExpansion,
 }: {
   items: readonly CalendarItem[];
@@ -520,6 +537,7 @@ export function CalendarDayPeekBody({
   /** Opens the full record; absent, entries only expand. */
   onOpen?: (item: CalendarItem) => void;
   /** Kept by a host that re-renders the body (a popover); else its own. */
+  lateOverflow?: number;
   expansion?: CalendarEntryExpansion;
 }) {
   const ownExpansion = useCalendarEntryExpansion();
@@ -534,6 +552,7 @@ export function CalendarDayPeekBody({
       <p className="text-xs text-muted-foreground">
         {daySummaryLine(items, summary)}
       </p>
+      <LateOverflowNotice count={lateOverflow} />
       {items.length > 0 ? (
         <CalendarDayEntryList
           items={items}

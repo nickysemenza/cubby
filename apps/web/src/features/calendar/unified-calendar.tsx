@@ -107,6 +107,7 @@ import {
 import {
   type CalendarCreatableKind,
   CalendarDayPeekBody,
+  LateOverflowNotice,
 } from "./calendar-day-panel";
 import {
   calendarEventClass,
@@ -1459,9 +1460,9 @@ function OverviewRead({
       {isError && (
         <CalendarRangeError error={error} onRetry={() => void refetch()} />
       )}
-      {!items.length && !plantingSeasons?.length && (
-        <EmptyCalendarPeriod input={input} />
-      )}
+      {!Object.values(summaries).some((day) => day.itemCount > 0) &&
+        !plantingSeasons?.length && <EmptyCalendarPeriod input={input} />}
+      <LateOverflowNotice count={rollForward?.overflowCount} />
       <CalendarLongPeriod
         period={period}
         yearLayout={yearLayout}
@@ -1722,7 +1723,8 @@ function DetailedRead({
   const renderDayNote = useCallback(
     (date: Date) => {
       const day = formatPlainDate(date);
-      if (!(lateOverflow || lateShown) || day !== rolled.date) return null;
+      if (!((!adaptive && lateOverflow) || lateShown) || day !== rolled.date)
+        return null;
       return (
         <button
           type="button"
@@ -1733,11 +1735,11 @@ function DetailedRead({
           }}
         >
           {lateShown ? `${lateShown} late` : null}
-          {lateOverflow ? ` +${lateOverflow} more late` : null}
+          {!adaptive && lateOverflow ? ` +${lateOverflow} more late` : null}
         </button>
       );
     },
-    [lateOverflow, lateShown, onSelectDay, rolled.date],
+    [adaptive, lateOverflow, lateShown, onSelectDay, rolled.date],
   );
   const planDinner = useCallback(
     (day: string) =>
@@ -1769,6 +1771,7 @@ function DetailedRead({
       const summary = summaries[day];
       return summary ? (
         <CalendarDayPeekBody
+          lateOverflow={rolled.date === day ? lateOverflow : undefined}
           items={itemsOn(day)}
           summary={summary}
           today={today}
@@ -1776,7 +1779,7 @@ function DetailedRead({
         />
       ) : null;
     },
-    [itemsOn, onInspect, summaries, today],
+    [itemsOn, lateOverflow, rolled.date, onInspect, summaries, today],
   );
 
   return (
@@ -1785,6 +1788,7 @@ function DetailedRead({
       {isError && (
         <CalendarRangeError error={error} onRetry={() => void refetch()} />
       )}
+      {adaptive && <LateOverflowNotice count={lateOverflow} />}
       {surface.kind !== "agenda" &&
         !items.length &&
         !plantingSeasons?.length && <EmptyCalendarPeriod input={input} />}

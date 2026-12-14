@@ -1,13 +1,12 @@
 import {
   calendarItemKey,
   type CalendarDaySummary,
-  type CalendarDetailInput,
   type CalendarItem,
   type CalendarEventItem,
   type CalendarRangeInput,
 } from "@cubby/schemas/calendar";
 import { countLabel } from "@cubby/shared/pluralize";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
   Suspense,
@@ -362,43 +361,32 @@ function usePanelRead(
         : {}),
     };
   }, [endExclusive, input, inside, start, today]);
-  const detailInput = useMemo<CalendarDetailInput>(
-    () => ({ parent: input, startDate: start, endDateExclusive: endExclusive }),
-    [endExclusive, input, start],
-  );
-  const rangeQuery = useQuery({
-    ...calendar.range.queryOptions(rangeInput),
-    placeholderData: keepPreviousData,
-    enabled: !scoped,
+  // Validate only the operation we use. A day reached by stepping beyond
+  // the parent is a valid standalone read but an invalid detail window.
+  const [range] = useQueries({
+    queries: (scoped ? [] : [rangeInput]).map((value) =>
+      calendar.range.queryOptions(value),
+    ),
   });
-  const detailQuery = useQuery({
-    ...calendar.detail.queryOptions(detailInput),
-    placeholderData: keepPreviousData,
-    enabled: scoped,
+  const [detail] = useQueries({
+    queries: (scoped ? [input] : []).map((parent) =>
+      calendar.detail.queryOptions({
+        parent,
+        startDate: start,
+        endDateExclusive: endExclusive,
+      }),
+    ),
   });
-  const query = scoped ? detailQuery : rangeQuery;
+  const query = detail ?? range;
+  if (!query) throw new Error("Missing calendar panel query");
   const status: CalendarPanelStatus =
     query.isError && !query.data
       ? { kind: "error", onRetry: () => void query.refetch() }
       : query.data
         ? { kind: "ready" }
         : { kind: "loading" };
-  return { data: query.data, status, placeholder: query.isPlaceholderData };
+  return { data: query.data, status };
 }
-
-/**
- * Whether a read's days are this panel's own: a placeholder kept from another
- * day or range never stands in for days it does not hold.
- */
-const holdsDays = (
-  data: { days: Readonly<Record<string, unknown>> } | undefined,
-  placeholder: boolean,
-  days: readonly string[],
-) => {
-  if (!data) return false;
-  const held = data.days;
-  return !placeholder || days.every((day) => day in held);
-};
 
 /** The items whose server buckets put them on `day`. */
 function itemsOnDay(
@@ -439,7 +427,7 @@ export function CalendarDayInspector({
   onClose: () => void;
   onCreate: (kind: CalendarCreatableKind) => void;
 }) {
-  const { data, status, placeholder } = usePanelRead(
+  const { data, status } = usePanelRead(
     input,
     day,
     shiftPlainDate(day, 1),
@@ -447,12 +435,9 @@ export function CalendarDayInspector({
     overview,
   );
   const summary = data?.days[day];
-  // A step past the read shows the old read until the day's own arrives.
-  const settled =
-    status.kind === "ready" && holdsDays(data, placeholder, [day]);
   const items = useMemo(
-    () => (settled && data ? itemsOnDay(data.items, summary) : []),
-    [data, settled, summary],
+    () => (data ? itemsOnDay(data.items, summary) : []),
+    [data, summary],
   );
   const drill = useCalendarRecordDrill({
     record,
@@ -464,11 +449,16 @@ export function CalendarDayInspector({
     <>
       {drill}
       <CalendarDayPanel
+        lateOverflow={
+          data?.rollForward?.date === day
+            ? data.rollForward.overflowCount
+            : undefined
+        }
         day={day}
         items={items}
         summary={summary ?? EMPTY_DAY_SUMMARY}
         today={today}
-        status={settled ? status : { kind: "loading" }}
+        status={status}
         onDayChange={onDayChange}
         onClose={onClose}
         onCreate={onCreate}
@@ -508,11 +498,7 @@ export function CalendarRangeInspector({
     overview,
   );
   const rangeDays = useMemo(() => calendarRangeDays(range), [range]);
-  // Another range's placeholder never lists as this range's days.
-  const own = holdsDays(read.data, read.placeholder, rangeDays);
-  const data = own ? read.data : undefined;
-  const status: CalendarPanelStatus =
-    read.status.kind === "ready" && !own ? { kind: "loading" } : read.status;
+  const { data, status } = read;
   const days = useMemo(
     () =>
       rangeDays.map((day) => ({
@@ -531,6 +517,11 @@ export function CalendarRangeInspector({
     <>
       {drill}
       <CalendarRangePanel
+        lateOverflow={
+          data?.rollForward && rangeDays.includes(data.rollForward.date)
+            ? data.rollForward.overflowCount
+            : undefined
+        }
         title={calendarRangeLabel(range)}
         summaryLine={
           data ? calendarRangeSummary(range, data.days, today) : undefined
@@ -562,8 +553,6 @@ export function CalendarRangeInspector({
  * under the overview's rules, opened on intent rather than on hover. Until
  * they arrive it says what the overview already knows, and never shows another
  * day's records as this one's.
- *
- * @public Until the unified calendar wires the Space peek.
  */
 export function CalendarOverviewPeek({
   input,
@@ -577,7 +566,7 @@ export function CalendarOverviewPeek({
   today: string;
   onOpen: (item: CalendarItem) => void;
 }) {
-  const { data, status, placeholder } = usePanelRead(
+  const { data, status } = usePanelRead(
     input,
     day,
     shiftPlainDate(day, 1),
@@ -591,15 +580,17 @@ export function CalendarOverviewPeek({
   });
   const summary = data?.days[day];
   const items = useMemo(
-    () =>
-      summary && data && holdsDays(data, placeholder, [day])
-        ? itemsOnDay(data.items, summary)
-        : null,
-    [data, day, placeholder, summary],
+    () => (summary && data ? itemsOnDay(data.items, summary) : null),
+    [data, summary],
   );
   if (items && summary)
     return (
       <CalendarDayPeekBody
+        lateOverflow={
+          data?.rollForward?.date === day
+            ? data.rollForward.overflowCount
+            : undefined
+        }
         items={items}
         summary={summary}
         today={today}

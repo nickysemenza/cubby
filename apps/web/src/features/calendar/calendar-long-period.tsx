@@ -1213,9 +1213,11 @@ function longPeriodDayModel({
       : null;
   const weekdayText =
     layoutKind === "continuous" ? weekdayLabel(weekday, cellWidth) : "";
-  const fit = fitDayHeader(cellWidth, {
+  // Reserve the grid line and fractional column rounding. Tabular digits
+  // take the same space even when the proportional glyph (e.g. 1) is narrow.
+  const fit = fitDayHeader(cellWidth - 2, {
     month: monthLabel ? textWidth(monthLabel, "bold") : 0,
-    date: textWidth(String(dayOfMonth)) + (isToday ? 8 : 0),
+    date: 7 * String(dayOfMonth).length + (isToday && cellWidth >= 40 ? 8 : 0),
     today: isToday,
     weekday: weekdayText ? textWidth(weekdayText) : 0,
     dots: meals > 0 ? Math.min(3, meals) : 0,
@@ -1355,9 +1357,13 @@ const LongPeriodDay = memo(function LongPeriodDay({
         className="pointer-events-none flex items-center overflow-hidden whitespace-nowrap"
         style={{
           height: DAY_HEADER_PX,
-          gap: DAY_HEADER_GAP_PX,
-          paddingInlineStart: DAY_HEADER_PADDING_PX - 3,
-          paddingInlineEnd: 3,
+          ...(cellWidth < 40
+            ? { gap: 1, paddingInline: 1 }
+            : {
+                gap: DAY_HEADER_GAP_PX,
+                paddingInlineStart: DAY_HEADER_PADDING_PX - 3,
+                paddingInlineEnd: 3,
+              }),
         }}
       >
         {monthLabel && fit.month && (
@@ -1371,7 +1377,10 @@ const LongPeriodDay = memo(function LongPeriodDay({
             className={cn(
               "font-medium tabular-nums",
               isToday
-                ? "rounded-[4px] bg-primary px-1 font-semibold text-primary-foreground"
+                ? cn(
+                    "rounded-[4px] bg-primary font-semibold text-primary-foreground",
+                    cellWidth >= 40 && "px-1",
+                  )
                 : heat
                   ? "text-foreground"
                   : "text-foreground-secondary",
@@ -1419,7 +1428,13 @@ const LongPeriodDay = memo(function LongPeriodDay({
               "ms-auto flex-none rounded-full",
               overflowLate ? "bg-urgency" : "bg-foreground",
             )}
-            style={{ width: DAY_MARK_PX, height: DAY_MARK_PX }}
+            style={{
+              width: DAY_MARK_PX,
+              height: DAY_MARK_PX,
+              ...(cellWidth < 40 && fit.month
+                ? { position: "absolute", right: 1, top: 14 }
+                : {}),
+            }}
           />
         )}
       </span>

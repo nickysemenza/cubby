@@ -154,8 +154,10 @@ export function calendarHeatReading(
   const step = heatStep(shade, value);
   const spokenParts = [
     `${spec.label}: ${spec.spoken(value)}`,
-    planned > 0 && spec.plannedLabel
-      ? `${spec.spoken(planned)} ${spec.plannedLabel}`
+    planned !== 0 && spec.plannedLabel
+      ? shade === "spend"
+        ? `${formatCurrency(planned)} planned`
+        : `${spec.spoken(planned)} ${spec.plannedLabel}`
       : null,
   ].filter(Boolean);
   return {
@@ -164,9 +166,9 @@ export function calendarHeatReading(
     step,
     figure: value !== 0 ? heatFigure(shade, value) : null,
     /** Planned beside a recorded fill, which would otherwise hide the hatch. */
-    plannedMarker: planned > 0 && step > 0,
+    plannedMarker: planned !== 0 && step > 0,
     /** Planned with nothing recorded: the cell is hatched. */
-    hatched: planned > 0 && step === 0,
+    hatched: planned !== 0 && step === 0,
     spoken: spokenParts.join(", "),
   };
 }

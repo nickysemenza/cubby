@@ -118,6 +118,12 @@ export function fitDayHeader(
     for (let dots = parts.dots; dots >= 0; dots -= 1)
       if (width(weekday, dots, parts.figure) <= room)
         return { month, date, weekday, dots, figure: "whole" };
+  // A fallback mark still takes a slot. Recheck the month/date pair
+  // before placing it, just as for the full figure.
+  if (month && date && width(false, 0, DAY_MARK_PX) > room) {
+    if (parts.today) month = false;
+    else date = false;
+  }
   let dots = parts.dots;
   while (dots > 0 && width(false, dots, DAY_MARK_PX) > room) dots -= 1;
   return { month, date, weekday: false, dots, figure: "mark" };

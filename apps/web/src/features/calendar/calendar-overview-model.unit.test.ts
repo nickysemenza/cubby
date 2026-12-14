@@ -58,6 +58,14 @@ describe("fitDayHeader", () => {
     expect(fit.weekday).toBe(false);
   });
 
+  it("reserves room for the mark even when the month and date alone fit", () => {
+    expect(fitDayHeader(40, { ...parts, month: 22, date: 7 })).toMatchObject({
+      month: true,
+      date: false,
+      figure: "mark",
+    });
+  });
+
   it("lets the month name stand for the 1st, except on today", () => {
     const first = { ...parts, month: 24, figure: 0, dots: 0, weekday: 0 };
     const narrow = DAY_HEADER_PADDING_PX + 30;
@@ -95,8 +103,22 @@ describe("calendar heat reading", () => {
       hatched: false,
     });
     expect(reading.spoken).toMatch(
-      /^Spend: \$320(\.00)? spent, \$80(\.00)? spent planned$/,
+      /^Spend: \$320(\.00)? spent, \$80(\.00)? planned$/,
     );
+  });
+
+  it("keeps a planned credit beside recorded spend or on its own", () => {
+    for (const actualSpend of [100, 0]) {
+      const reading = calendarHeatReading(
+        "spend",
+        { ...day, actualSpend, plannedSpend: -20 },
+        "2026-11-10",
+        "2026-11-18",
+      );
+      expect(reading.spoken).toMatch(/[-−]\$20(\.00)? planned$/);
+      expect(reading.plannedMarker).toBe(actualSpend > 0);
+      expect(reading.hatched).toBe(actualSpend === 0);
+    }
   });
 
   it("hatches planned with nothing recorded and gives refunds a true minus", () => {
