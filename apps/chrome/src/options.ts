@@ -280,8 +280,10 @@ async function loadPage(state: ExtensionState) {
     type: "detect",
     tabId: tab.id,
   }).catch(() => null);
+  await render();
+  const latestConfig = (await readState()).config?.config ?? config;
   if (
-    config?.settings.livePopupMemory &&
+    latestConfig?.settings.livePopupMemory &&
     info.detected &&
     isHttpsUrl(info.detected.pageUrl)
   ) {
@@ -291,14 +293,15 @@ async function loadPage(state: ExtensionState) {
     if (response?.ok) info.context = response.body;
   }
   if (
-    config &&
-    vendorAccountForUrl(config, url)?.passiveCapture.value &&
+    latestConfig &&
+    vendorAccountForUrl(latestConfig, url)?.passiveCapture.value &&
     /\/(?:order-history|your-orders\/orders)/u.test(new URL(url).pathname)
   )
     info.missing = await sendToWorker<MissingOrdersResult>({
       type: "missing-orders",
       tabId: tab.id,
     }).catch(() => null);
+  await render();
 }
 
 let revision = 0;
@@ -884,7 +887,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     return;
   }
   clipper.hidden = false;
-  const key = info.url + detected.kind;
+  const key = `${info.url}|${detected.kind}|${info.context ? 1 : 0}`;
   if (clipKey === key) return;
   clipKey = key;
   byId("clip-kind").textContent = KIND_LABELS[detected.kind];
@@ -1259,17 +1262,25 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-/** Syncs config, reads the current page, then renders. */
+/** Syncs config and reads the current page in parallel, rendering as each finishes. */
 async function start() {
   await render();
-  const { connection } = await readState();
+  const state = await readState();
+  const { connection } = state;
   if (connection && !connection.refusedAt) {
-    // The worker syncs and reports its heartbeat; sync here if it cannot.
-    const synced = await sendToWorker<boolean>({ type: "sync-config" }).catch(
-      () => false,
-    );
-    if (!synced) await syncConfig(connection, { force: true });
-    await loadPage(await readState()).catch(() => {});
+    const sync = sendToWorker<boolean>({ type: "sync-config" })
+      .catch(() => false)
+      .then((synced) =>
+        synced ? null : syncConfig(connection, { force: true }),
+      )
+      .then(() => render())
+      .catch(() => {});
+    if (state.config?.config) {
+      await Promise.all([sync, loadPage(state).catch(() => {})]);
+    } else {
+      await sync;
+      await loadPage(await readState()).catch(() => {});
+    }
   }
   await render();
 }

@@ -466,7 +466,12 @@ describe("token-authenticated JSON routes", () => {
     }
     const { deps } = harness();
     deps.heartbeat.mockRejectedValueOnce(new Error("database down"));
-    await expect(heartbeat(deps)).rejects.toThrow("database down");
+    const unexpected = await heartbeat(deps);
+    expect(unexpected.status).toBe(500);
+    expect(unexpected.body).toMatchObject({ error: "internal_error" });
+    expect(unexpected.headers.get("access-control-allow-origin")).toBe(
+      EXTENSION,
+    );
   });
 
   it("records a heartbeat without a body", async () => {
