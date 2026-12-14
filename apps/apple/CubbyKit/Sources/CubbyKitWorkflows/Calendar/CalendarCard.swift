@@ -179,10 +179,37 @@ extension CalendarCard {
             card.detail = isETA ? shipment.etaWindow : nil
             card.people = people(purchaser: shipment.purchaser, context: nil)
 
-        case .event, .unrecognized:
+        case .event(let event):
+            return Self.event(
+                allDay: event.allDay, recurring: event.recurring, startAt: event.startAt, endAt: event.endAt,
+                location: event.location, calendars: event.calendars.map(\.name))
+        case .unrecognized:
             break
         }
         return card
+    }
+
+    static func event(
+        allDay: Bool, recurring: Bool, startAt: Date?, endAt: Date?, location: String?, calendars: [String]
+    ) -> CalendarCard {
+        var card = CalendarCard()
+        card.context = join([eventTime(allDay: allDay, startAt: startAt, endAt: endAt), location])
+        card.detail = join(calendars.map(Optional.some))
+        card.statusLabel = recurring ? "Recurring" : nil
+        if recurring { card.detail = join([card.detail, "Recurring"]) }
+        return card
+    }
+
+    public static func eventTime(allDay: Bool, startAt: Date?, endAt: Date?) -> String? {
+        if allDay { return "All day" }
+        guard let startAt else { return nil }
+        let formatter = DateIntervalFormatter()
+        formatter.timeZone = HouseholdDay.timeZone
+        formatter.dateStyle =
+            endAt.map { HouseholdDay.string(for: $0) != HouseholdDay.string(for: startAt) } == true
+            ? .medium : .none
+        formatter.timeStyle = .short
+        return formatter.string(from: startAt, to: endAt ?? startAt)
     }
 
     // MARK: Kind helpers

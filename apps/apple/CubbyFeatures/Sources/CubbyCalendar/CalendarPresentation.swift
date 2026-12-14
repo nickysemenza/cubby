@@ -27,7 +27,8 @@ enum CalendarStyle {
         switch kind {
         case .task: .incomplete
         case .planting: .planting
-        default: entitySymbol(for: kind.entity)
+        case .event: .calendar
+        default: kind.entity.map(entitySymbol(for:)) ?? .calendar
         }
     }
 
@@ -40,6 +41,7 @@ enum CalendarStyle {
         case .shipment: "Shipments"
         case .expense: "Planned spend"
         case .purchase: "Purchases"
+        case .event: "Events"
         }
     }
 
@@ -142,9 +144,17 @@ struct CalendarEntryRow: View {
     @ScaledMetric(relativeTo: .body) private var leadSize: CGFloat = 32
 
     var body: some View {
+        if entry.kind == .event {
+            CalendarEventRow(entry: entry, compact: !showsDetail, showsCalendars: showsDetail)
+        } else {
+            entityRow
+        }
+    }
+
+    private var entityRow: some View {
         let late = entry.lateDays(today: today)
         let card = entry.card(today: today)
-        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+        return HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             lead(card, late: late)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -247,7 +257,7 @@ struct CalendarEntryRow: View {
     }
 
     private func accessibilityText(_ card: CalendarCard, late: Int?) -> String {
-        var parts = [EntityCatalog[entry.kind.entity].singular, entry.title]
+        var parts = [entry.kind.entity.map { EntityCatalog[$0].singular } ?? "Event", entry.title]
         if let label = card.statusLabel { parts.append(label) }
         if let late { parts.append(CalendarStyle.lateLabel(late)) }
         if entry.isDone, card.statusLabel == nil { parts.append("done") }
@@ -309,8 +319,18 @@ struct CalendarPeople: View {
     }
 }
 
-/// The record a calendar item opens.
-extension CalendarEntry {
-    var selection: RecordSelection { RecordSelection(key: kind.entity, id: recordID) }
-    var route: Route { .entityDetail(kind.entity, id: recordID) }
+/// A destination in the day card or sheet.
+enum CalendarDetailDestination: Hashable {
+    case record(Route)
+    case event(String)
+
+    init?(_ entry: CalendarEntry) {
+        if entry.kind == .event {
+            self = .event(entry.key)
+        } else if let record = entry.record {
+            self = .record(.entityDetail(record.key, id: record.id))
+        } else {
+            return nil
+        }
+    }
 }

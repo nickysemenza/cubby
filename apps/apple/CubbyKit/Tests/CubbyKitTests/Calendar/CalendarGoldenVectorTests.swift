@@ -80,9 +80,10 @@ struct CalendarLayoutGoldenTests {
         let grid: [[String]]
     }
     private struct SegmentPlacement: Decodable {
-        let kind: String
+        let kind: String?
         let range: Range
         let weeksPerRow: Int?
+        let cols: Int?
     }
     private struct SegmentSpan: Decodable {
         let id: String
@@ -174,7 +175,9 @@ struct CalendarLayoutGoldenTests {
     private struct File: Decodable {
         let placeWeeks: [PlaceWeeks]
         let placeMonths: [PlaceMonths]
+        let placeContinuous: [PlaceMonths]
         let segment: [Segment]
+        let segmentContinuous: [Segment]
         let stackRow: [StackRow]
         let fitRows: [FitRows]
         let stackIntervals: [StackIntervals]
@@ -217,28 +220,57 @@ struct CalendarLayoutGoldenTests {
         }
     }
 
-    @Test func segment() {
+    @Test func placeContinuous() {
+        #expect(!file.placeContinuous.isEmpty)
+        for vector in file.placeContinuous {
+            let placement = CalendarLayout.placeContinuous(vector.range.days, cols: vector.cols)
+            #expect(placement.kind == .continuous, "\(vector.name)")
+            #expect(placement.cols == vector.cols, "\(vector.name)")
+            #expect(placement.rows == vector.rows, "\(vector.name)")
+            #expect(grid(placement) == vector.grid, "\(vector.name)")
+            #expect(placement.position.count == vector.range.days.count, "\(vector.name)")
+        }
+    }
+
+    @Test func segment() throws {
         #expect(!file.segment.isEmpty)
         for vector in file.segment {
             let range = vector.placement.range.days
-            let placement =
-                vector.placement.kind == "weeks"
-                ? CalendarLayout.placeWeeks(range, weeksPerRow: vector.placement.weeksPerRow ?? 1)
-                : CalendarLayout.placeMonths(range)
-            let spans = vector.spans.map {
-                CalendarLayout.Span(
-                    id: $0.id, start: CalendarDays.epochDay($0.start) ?? 0,
-                    end: CalendarDays.epochDay($0.end) ?? 0)
+            switch vector.placement.kind {
+            case "weeks":
+                let weeks = try #require(vector.placement.weeksPerRow)
+                assertSegments(vector, placement: CalendarLayout.placeWeeks(range, weeksPerRow: weeks))
+            case "months":
+                assertSegments(vector, placement: CalendarLayout.placeMonths(range))
+            default:
+                Issue.record("Unknown placement for \(vector.name)")
             }
-            let runs = CalendarLayout.segment(spans, placement: placement).map {
-                SegmentRun(
-                    id: $0.id, row: $0.row, from: $0.from, to: $0.to,
-                    firstDay: CalendarDays.plainDate($0.firstDay),
-                    lastDay: CalendarDays.plainDate($0.lastDay), clippedStart: $0.clippedStart,
-                    clippedEnd: $0.clippedEnd)
-            }
-            #expect(runs == vector.runs, "\(vector.name)")
         }
+    }
+
+    @Test func segmentContinuous() throws {
+        #expect(!file.segmentContinuous.isEmpty)
+        for vector in file.segmentContinuous {
+            let cols = try #require(vector.placement.cols)
+            let placement = CalendarLayout.placeContinuous(vector.placement.range.days, cols: cols)
+            assertSegments(vector, placement: placement)
+        }
+    }
+
+    private func assertSegments(_ vector: Segment, placement: CalendarLayout.Placement) {
+        let spans = vector.spans.map {
+            CalendarLayout.Span(
+                id: $0.id, start: CalendarDays.epochDay($0.start) ?? 0,
+                end: CalendarDays.epochDay($0.end) ?? 0)
+        }
+        let runs = CalendarLayout.segment(spans, placement: placement).map {
+            SegmentRun(
+                id: $0.id, row: $0.row, from: $0.from, to: $0.to,
+                firstDay: CalendarDays.plainDate($0.firstDay),
+                lastDay: CalendarDays.plainDate($0.lastDay), clippedStart: $0.clippedStart,
+                clippedEnd: $0.clippedEnd)
+        }
+        #expect(runs == vector.runs, "\(vector.name)")
     }
 
     @Test func stackRow() {

@@ -99,6 +99,7 @@ package enum CalendarDayMark: Hashable {
     case tasks
     /// A package is due or arrived.
     case delivery
+    case event(String?)
     /// Something is late.
     case late
 
@@ -109,6 +110,7 @@ package enum CalendarDayMark: Hashable {
         case .spend(let planned): planned ? "Planned spending" : "Spending"
         case .tasks: "Tasks due"
         case .delivery: "Delivery"
+        case .event: "Events"
         case .late: "Overdue items"
         }
     }
@@ -138,6 +140,8 @@ struct CalendarMarks: View {
                     }
                 case .tasks: dot(CalendarStyle.color(.task))
                 case .delivery: dot(CalendarStyle.color(.shipment))
+                case .event(let hex):
+                    dot(hex.flatMap { Color(calendarHex: $0) } ?? CalendarStyle.color(.event))
                 case .late: dot(CubbyTokens.urgency)
                 }
             }
@@ -175,6 +179,9 @@ extension CalendarWindow {
             marks.append(.tasks)
         }
         if entries.contains(where: { $0.kind == .shipment }) { marks.append(.delivery) }
+        if let event = self.entries(on: day, where: model.isVisible).first(where: { $0.kind == .event }) {
+            marks.append(.event(event.eventCalendars.first?.hexColor))
+        }
         if entries.contains(where: { $0.lateDays(today: today) != nil }) { marks.append(.late) }
         return marks
     }
@@ -207,7 +214,7 @@ struct CalendarRunningStrip: View {
                     Button {
                         onOpen(entry)
                     } label: {
-                        HStack(spacing: 6) {
+                        let label = HStack(spacing: 6) {
                             Image(card.statusSymbol ?? CalendarStyle.symbol(entry, today: today))
                                 .foregroundStyle(CalendarStyle.color(entry.kind))
                             Text(entry.title)
@@ -223,9 +230,17 @@ struct CalendarRunningStrip: View {
                         .padding(.horizontal, CubbyTokens.Space.md)
                         .frame(minHeight: 36)
                         .background(
-                            CalendarStyle.color(entry.kind).opacity(0.14),
+                            CalendarStyle.color(entry.kind).opacity(entry.kind == .event ? 0 : 0.14),
                             in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                         )
+                        Group {
+                            if entry.kind == .event {
+                                label.calendarEventSurface(entry)
+                                    .clipShape(.rect(cornerRadius: CubbyTokens.Radius.control))
+                            } else {
+                                label
+                            }
+                        }
                         .frame(minHeight: CubbyTokens.touchTarget)
                         .contentShape(Rectangle())
                     }

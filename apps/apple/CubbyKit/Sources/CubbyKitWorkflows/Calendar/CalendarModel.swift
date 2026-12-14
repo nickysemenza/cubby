@@ -15,6 +15,22 @@ public final class CalendarModel {
         case failed(String)
     }
 
+    public enum YearLayout: String, CaseIterable, Sendable {
+        case weeks = "Weeks"
+        case months = "Month rows"
+        case continuous = "Continuous"
+
+        public func placement(in range: DayRange) -> CalendarLayout.Placement {
+            switch self {
+            case .weeks: CalendarLayout.placeWeeks(range, weeksPerRow: 4)
+            case .months: CalendarLayout.placeMonths(range)
+            case .continuous: CalendarLayout.placeContinuous(range, cols: 28)
+            }
+        }
+
+        public var columns: Int { self == .months ? CalendarLayout.monthRowColumns : 28 }
+    }
+
     /// Narrows a read to the records a list's filters match (an entity calendar slot).
     public typealias Narrow = @MainActor (CalendarWindow) async throws -> CalendarWindow
 
@@ -25,15 +41,53 @@ public final class CalendarModel {
     public let lockedKinds: Set<CalendarEntryKind>?
     /// Kinds the member hid with the kind toggles; hidden kinds are still read.
     public var hiddenKinds: Set<CalendarEntryKind> = []
+    public private(set) var googleCalendars: [GoogleCalendarSource] = []
+    public var hiddenCalendarIDs: Set<String> = []
+    public var hideRecurring = false
+    public var yearLayout: YearLayout = .weeks
+    public private(set) var isSyncingGoogle = false
+    public private(set) var googleSyncError: String?
+    private var timedInYear = false
+    private var timedOutsideYear = true
+
+    public var showTimed: Bool {
+        get { period == .year ? timedInYear : timedOutsideYear }
+        set {
+            if period == .year { timedInYear = newValue } else { timedOutsideYear = newValue }
+        }
+    }
+
+    public var supportsGoogleCalendars: Bool { lockedKinds?.contains(.event) ?? true }
+
+    public struct WindowKey: Hashable, Sendable {
+        let range: DayRange
+        let excludedCalendarIDs: [String]
+        let includeTimed: Bool
+        let includeRecurring: Bool
+
+        func withRange(_ range: DayRange) -> Self {
+            Self(
+                range: range, excludedCalendarIDs: excludedCalendarIDs, includeTimed: includeTimed,
+                includeRecurring: includeRecurring)
+        }
+    }
+
+    public var windowKey: WindowKey {
+        WindowKey(
+            range: range.visible, excludedCalendarIDs: hiddenCalendarIDs.sorted(),
+            includeTimed: showTimed, includeRecurring: !hideRecurring)
+    }
+
     public var selectedDay: EpochDay?
     public private(set) var phase: Phase = .loading
     public private(set) var window: CalendarWindow?
 
     private let client: CubbyClient
     private let narrow: Narrow?
-    private var cache: [DayRange: CalendarWindow] = [:]
-    private var inFlight: [DayRange: Task<CalendarWindow, any Error>] = [:]
+    private var cache: [WindowKey: CalendarWindow] = [:]
+    private var inFlight: [WindowKey: Task<CalendarWindow, any Error>] = [:]
     private var generation = 0
+    private var lastGoogleRefresh: Date?
 
     public init(
         client: CubbyClient, period: CalendarViewPeriod = .month, anchor: EpochDay? = nil,
@@ -55,14 +109,20 @@ public final class CalendarModel {
         (lockedKinds ?? Set(CalendarEntryKind.allCases)).subtracting(hiddenKinds)
     }
 
-    public func isVisible(_ entry: CalendarEntry) -> Bool { visibleKinds.contains(entry.kind) }
+    public func isVisible(_ entry: CalendarEntry) -> Bool {
+        guard visibleKinds.contains(entry.kind) else { return false }
+        guard entry.kind == .event else { return true }
+        return (showTimed || entry.isAllDay) && (!hideRecurring || !entry.isRecurring)
+            && (entry.eventCalendars.isEmpty
+                || entry.eventCalendars.contains { !hiddenCalendarIDs.contains($0.id) })
+    }
 
     /// Dinners x/7 is shown only while meals are on show and the kinds are not locked.
     public var showsDinners: Bool { lockedKinds == nil && visibleKinds.contains(.meal) }
 
     /// The entities whose writes make a read stale.
     public var refreshKeys: Set<EntityKey> {
-        Set((lockedKinds ?? Set(CalendarEntryKind.allCases)).map(\.entity))
+        Set((lockedKinds ?? Set(CalendarEntryKind.allCases)).compactMap(\.entity))
     }
 
     // MARK: Navigation
@@ -107,22 +167,22 @@ public final class CalendarModel {
     /// Reads the current window (from cache when held), then prefetches its neighbours unless a
     /// glance (Today's week strip) never steps.
     public func load(prefetchingNeighbours: Bool = true) async {
-        let wanted = range.visible
+        let wanted = windowKey
         let token = generation
         if let held = cache[wanted] {
             window = held
             phase = .ready
         } else {
-            if window?.range != wanted { phase = .loading }
+            phase = .loading
             do {
                 let read = try await fetch(wanted)
-                guard token == generation, wanted == range.visible else { return }
+                guard token == generation, wanted == windowKey else { return }
                 window = read
                 phase = .ready
             } catch  where error.isCancellation {
                 return
             } catch {
-                guard token == generation, wanted == range.visible else { return }
+                guard token == generation, wanted == windowKey else { return }
                 phase = .failed(error.userMessage)
                 return
             }
@@ -133,7 +193,9 @@ public final class CalendarModel {
                 anchor: CalendarPeriodMath.shift(anchor: anchor, period: period, by: direction),
                 period: period
             ).visible
-            if cache[neighbour] == nil { _ = try? await fetch(neighbour) }
+            guard token == generation, wanted == windowKey, !Task.isCancelled else { return }
+            let key = wanted.withRange(neighbour)
+            if cache[key] == nil { _ = try? await fetch(key) }
         }
     }
 
@@ -153,24 +215,61 @@ public final class CalendarModel {
         await refresh()
     }
 
-    private func fetch(_ wanted: DayRange) async throws -> CalendarWindow {
-        if let held = cache[wanted] { return held }
-        if let running = inFlight[wanted] { return try await running.value }
+    /// Calendar events have no entity mutation key. On appearance, refresh stale Google sources.
+    public func refreshStaleGoogleCalendars() async {
+        guard lastGoogleRefresh.map({ Date.now.timeIntervalSince($0) >= 300 }) ?? true else { return }
+        await syncGoogleCalendars(force: false)
+    }
+
+    public func refreshGoogleCalendars() async {
+        await syncGoogleCalendars(force: true)
+    }
+
+    private func syncGoogleCalendars(force: Bool) async {
+        guard supportsGoogleCalendars, !isSyncingGoogle else { return }
+        isSyncingGoogle = true
+        googleSyncError = nil
+        defer { isSyncingGoogle = false }
+        do {
+            let sources = try await client.listGoogleCalendars()
+            googleCalendars = sources
+            try Task.checkCancellation()
+            let result = try await client.syncGoogle(sources, force: force, staleAfterMinutes: 5)
+            lastGoogleRefresh = .now
+            googleSyncError = result.error
+            if result.changed { await refresh() }
+        } catch  where error.isCancellation {
+            return
+        } catch {
+            googleSyncError = error.userMessage
+        }
+    }
+
+    private func fetch(_ key: WindowKey) async throws -> CalendarWindow {
+        if let held = cache[key] { return held }
+        if let running = inFlight[key] { return try await running.value }
         let client = client
         let kinds = lockedKinds.map { Array(Set($0.map(\.source))) }
-        let rollTo = wanted.contains(today) ? today : nil
+        let rollTo = key.range.contains(today) ? today : nil
         let narrow = narrow
+        let token = generation
         let task = Task { @MainActor in
-            let response = try await client.calendarRange(wanted, kinds: kinds, rollForwardTo: rollTo)
-            let read = CalendarWindow(range: wanted, response: response)
+            let response = try await client.calendarRange(
+                key.range, kinds: kinds, rollForwardTo: rollTo,
+                calendarsExclude: key.excludedCalendarIDs.isEmpty ? nil : key.excludedCalendarIDs,
+                includeTimed: key.includeTimed, includeRecurring: key.includeRecurring)
+            let read = CalendarWindow(range: key.range, response: response)
             return try await narrow?(read) ?? read
         }
-        inFlight[wanted] = task
-        defer { inFlight[wanted] = nil }
+        inFlight[key] = task
+        defer { if token == generation { inFlight[key] = nil } }
         let read = try await task.value
-        cache[wanted] = read
+        guard token == generation else { return read }
+        cache[key] = read
         // Twelve windows is a year of months or several years of weeks: plenty for back-and-forth.
-        if cache.count > 12, let far = cache.keys.max(by: { abs($0.start - anchor) < abs($1.start - anchor) })
+        if cache.count > 12,
+            let far = cache.keys.filter({ $0 != key })
+                .max(by: { abs($0.range.start - anchor) < abs($1.range.start - anchor) })
         {
             cache[far] = nil
         }

@@ -11,7 +11,7 @@ public enum CalendarLayout {
     public static let monthRowColumns = 31
 
     public struct Cell: Hashable, Sendable {
-        /// Nil only in a month row's cells past the month's last day.
+        /// Nil in unused month or continuous row cells.
         public let day: EpochDay?
         public let row: Int
         public let col: Int
@@ -20,7 +20,7 @@ public enum CalendarLayout {
     }
 
     public struct Placement: Hashable, Sendable {
-        public enum Kind: Hashable, Sendable { case weeks, months }
+        public enum Kind: Hashable, Sendable { case weeks, months, continuous }
         public let kind: Kind
         public let range: DayRange
         public let cols: Int
@@ -81,6 +81,22 @@ public enum CalendarLayout {
         }
         return Placement(
             kind: .months, range: range, cols: monthRowColumns, rows: row, cells: cells, position: position)
+    }
+
+    /// Consecutive days starting at the range's first day, with empty cells completing the last row.
+    public static func placeContinuous(_ range: DayRange, cols: Int) -> Placement {
+        let rows = cols > 0 ? (range.count + cols - 1) / cols : 0
+        var cells: [Cell] = []
+        var position: [EpochDay: Cell] = [:]
+        for index in 0..<(rows * cols) {
+            let day = range.start + index
+            let placed = day < range.end
+            let cell = Cell(day: placed ? day : nil, row: index / cols, col: index % cols, out: !placed)
+            cells.append(cell)
+            if placed { position[day] = cell }
+        }
+        return Placement(
+            kind: .continuous, range: range, cols: cols, rows: rows, cells: cells, position: position)
     }
 
     public struct Span: Hashable, Sendable {
