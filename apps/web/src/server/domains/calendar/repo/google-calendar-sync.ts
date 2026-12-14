@@ -39,11 +39,6 @@ import { ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import {
-  COMPANY_HOLIDAYS_COLOR,
-  COMPANY_HOLIDAYS_NAME,
-  COMPANY_HOLIDAYS_REMOTE_ID,
-} from "./company-holidays";
-import {
   GoogleCalendarAuthError,
   type GoogleCalendarApiEvent,
   type GoogleCalendarClient,
@@ -942,21 +937,6 @@ export async function syncGoogleCalendars(
 
 // --- Sources: list, discover, update -----------------------------------------
 
-/** The household-wide Company Holidays source; created disabled once. */
-export async function ensureCompanyHolidaysSource(db: Database) {
-  await getDb(db)
-    .insert(googleCalendarSource)
-    .values({
-      accountId: null,
-      remoteCalendarId: COMPANY_HOLIDAYS_REMOTE_ID,
-      kind: "company_holidays",
-      name: COMPANY_HOLIDAYS_NAME,
-      backgroundColor: COMPANY_HOLIDAYS_COLOR,
-      enabled: false,
-    })
-    .onConflictDoNothing();
-}
-
 type SourceRow = {
   source: Source;
   sync: SyncRow | null;
@@ -999,10 +979,12 @@ const KIND_ORDER: Record<GoogleCalendarKind, number> = {
   google: 0,
   birthdays: 1,
   us_holidays: 2,
-  company_holidays: 3,
 };
 
 async function readSourceRows(db: Database, where: SQL | undefined) {
+  const filter = where
+    ? and(isNotNull(googleCalendarSource.accountId), where)
+    : isNotNull(googleCalendarSource.accountId);
   const rows = await getDb(db)
     .select({
       source: googleCalendarSource,
@@ -1015,7 +997,7 @@ async function readSourceRows(db: Database, where: SQL | undefined) {
       eq(googleCalendarSync.sourceId, googleCalendarSource.id),
     )
     .leftJoin(ledgerParty, eq(ledgerParty.id, googleCalendarSource.memberId))
-    .where(where);
+    .where(filter);
   return rows.sort(
     (a, b) =>
       Number(b.source.primary) - Number(a.source.primary) ||
@@ -1025,29 +1007,10 @@ async function readSourceRows(db: Database, where: SQL | undefined) {
   );
 }
 
-const synthesizedCompanyHolidaysOut = (): GoogleCalendarSourceOut => ({
-  id: COMPANY_HOLIDAYS_REMOTE_ID,
-  accountId: null,
-  remoteCalendarId: COMPANY_HOLIDAYS_REMOTE_ID,
-  kind: "company_holidays",
-  name: COMPANY_HOLIDAYS_NAME,
-  color: COMPANY_HOLIDAYS_COLOR,
-  timeZone: null,
-  accessRole: null,
-  primary: false,
-  isCubbySubscription: false,
-  enabled: false,
-  memberId: null,
-  unavailableAt: null,
-  sync: null,
-});
-
 /**
- * The viewer's Google connections with every discovered calendar, other
- * members' connections with only their enabled calendars, and the
- * household-wide virtual sources. Strictly read-only so it can run on
- * `HYPERDRIVE_CACHED` (`cubby_cached_read`): if the virtual Company Holidays
- * row does not exist yet, it is synthesized disabled until a mutation writes it.
+ * The viewer's Google connections with every discovered calendar, plus other
+ * members' connections with only their enabled calendars. Strictly read-only
+ * so it runs on `HYPERDRIVE_CACHED` (`cubby_cached_read`).
  */
 export async function listGoogleCalendars(
   db: Database,
@@ -1096,16 +1059,7 @@ export async function listGoogleCalendars(
         accounts.find((r) => r.id === a.accountId)?.userId === actorUserId,
       ),
   );
-  const householdSources = sources
-    .filter((entry) => entry.source.accountId === null)
-    .map((entry) => sourceOut(entry, now));
-  if (!householdSources.some((entry) => entry.kind === "company_holidays")) {
-    householdSources.push(synthesizedCompanyHolidaysOut());
-  }
-  return {
-    connections,
-    householdSources,
-  };
+  return { connections };
 }
 
 /** The live household member a user is, when there is one. */
@@ -1138,7 +1092,6 @@ export async function discoverGoogleCalendars(
   db: Database,
   actorUserId: string,
 ): Promise<ListGoogleCalendarsOut> {
-  await ensureCompanyHolidaysSource(db);
   const accounts = await getDb(db)
     .select({ id: account.id, scope: account.scope })
     .from(account)
@@ -1146,6 +1099,8 @@ export async function discoverGoogleCalendars(
       and(eq(account.providerId, "google"), eq(account.userId, actorUserId)),
     );
   const ownerMemberId = await memberIdForUser(db, actorUserId);
+  let discoveredAny = false;
+  let lastFailure: { code: string; message: string } | null = null;
   for (const row of accounts) {
     if (
       !hasGoogleCalendarReadonlyScope(
@@ -1158,14 +1113,24 @@ export async function discoverGoogleCalendars(
       const client = await googleCalendarClientForAccount(db, row.id);
       calendars = await client.listCalendars();
     } catch (error) {
-      if (error instanceof GoogleCalendarAuthError) {
-        log.warn("google_calendar_discovery_auth_required", {
-          accountId: row.id,
-        });
-        continue;
-      }
-      throw error;
+      const safe = safeGoogleCalendarError(error);
+      log.warn("google_calendar_discovery_failed", {
+        accountId: row.id,
+        code: safe.code,
+        status:
+          error instanceof GoogleCalendarAuthError ||
+          (typeof error === "object" && error !== null && "status" in error)
+            ? ((error as { status?: number | null }).status ?? null)
+            : null,
+        reason:
+          typeof error === "object" && error !== null && "reason" in error
+            ? ((error as { reason?: string | null }).reason ?? null)
+            : null,
+      });
+      lastFailure = safe;
+      continue;
     }
+    discoveredAny = true;
     const now = new Date();
     await withTransactionDatabase(db, async (tx) => {
       for (const calendar of calendars) {
@@ -1219,6 +1184,12 @@ export async function discoverGoogleCalendars(
       calendars: calendars.length,
     });
   }
+  if (!discoveredAny && lastFailure) {
+    throw createAppError(
+      "GOOGLE_CALENDAR_DISCOVERY_FAILED",
+      lastFailure.message,
+    );
+  }
   return listGoogleCalendars(db, actorUserId);
 }
 
@@ -1240,9 +1211,9 @@ export type UpdateGoogleCalendarOptions = {
 };
 
 /**
- * Enable a calendar or assign it to a member (`null` = shared). A member
- * edits only calendars on their own Google accounts, plus the household-wide
- * Company Holidays. A newly enabled calendar that never synced starts syncing.
+ * Enable a calendar or assign it to a member (`null` = shared). A member edits
+ * only calendars on their own Google accounts. A newly enabled calendar that
+ * never synced starts syncing.
  */
 export async function updateGoogleCalendar(
   db: Database,
@@ -1250,31 +1221,21 @@ export async function updateGoogleCalendar(
   input: UpdateGoogleCalendarInput,
   options: UpdateGoogleCalendarOptions = {},
 ): Promise<ListGoogleCalendarsOut> {
-  const isSynthesizedCompanyHolidays = input.id === COMPANY_HOLIDAYS_REMOTE_ID;
-  if (isSynthesizedCompanyHolidays) {
-    await ensureCompanyHolidaysSource(db);
-  }
   const [row] = await getDb(db)
     .select({ source: googleCalendarSource, ownerUserId: account.userId })
     .from(googleCalendarSource)
     .leftJoin(account, eq(account.id, googleCalendarSource.accountId))
     .where(
-      isSynthesizedCompanyHolidays
-        ? and(
-            isNull(googleCalendarSource.accountId),
-            eq(
-              googleCalendarSource.remoteCalendarId,
-              COMPANY_HOLIDAYS_REMOTE_ID,
-            ),
-          )
-        : sql`${googleCalendarSource.id}::text = ${input.id}`,
+      and(
+        isNotNull(googleCalendarSource.accountId),
+        sql`${googleCalendarSource.id}::text = ${input.id}`,
+      ),
     )
     .limit(1);
   if (!row)
     throw createAppError("CONSTRAINT_VIOLATION", "Google calendar not found.");
   const { source } = row;
-  const householdWide = source.kind === "company_holidays";
-  if (!householdWide && row.ownerUserId !== actorUserId)
+  if (row.ownerUserId !== actorUserId)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Only the member who connected this Google calendar can change it.",
@@ -1312,7 +1273,7 @@ export async function updateGoogleCalendar(
       .where(eq(googleCalendarSource.id, source.id));
     await bumpRevision(tx, source.id);
   });
-  if (newlyEnabled && !householdWide) {
+  if (newlyEnabled) {
     const [sync] = await getDb(db)
       .select({ lastSuccessAt: googleCalendarSync.lastSuccessAt })
       .from(googleCalendarSync)

@@ -43,12 +43,11 @@ const calendarItemKind = z
 export type CalendarItemKind = z.infer<typeof calendarItemKind>;
 
 /**
- * @public `google` is an ordinary calendar on a connected account; `birthdays` and
- * `us_holidays` are Google's built-in calendars; `company_holidays` is the
- * household-wide virtual source with no account.
+ * @public `google` is an ordinary calendar on a connected account; `birthdays`
+ * and `us_holidays` are Google's built-in calendars.
  */
 export const googleCalendarKindSchema = z
-  .enum(["google", "birthdays", "us_holidays", "company_holidays"])
+  .enum(["google", "birthdays", "us_holidays"])
   .meta({ id: "GoogleCalendarKind" });
 export type GoogleCalendarKind = z.infer<typeof googleCalendarKindSchema>;
 

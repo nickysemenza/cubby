@@ -40,9 +40,16 @@ const GOOGLE_SPECIAL_CALENDARS = [
 /** The Calendar grant is missing, revoked or refused (401, 403 insufficientPermissions). */
 export class GoogleCalendarAuthError extends Error {
   readonly code = "auth_required";
-  constructor(message: string) {
+  readonly status: number | null;
+  readonly reason: string | null;
+  constructor(
+    message: string,
+    options: { status?: number | null; reason?: string | null } = {},
+  ) {
     super(message);
     this.name = "GoogleCalendarAuthError";
+    this.status = options.status ?? null;
+    this.reason = options.reason ?? null;
   }
 }
 
@@ -66,20 +73,25 @@ export class GoogleCalendarNotFoundError extends Error {
 
 /** Any other API failure; `transient` for 429 and 5xx. */
 class GoogleCalendarApiError extends Error {
-  readonly code: "rate_limited" | "api_error";
+  readonly code: "api_not_enabled" | "rate_limited" | "api_error";
   readonly status: number;
+  readonly reason: string | null;
   readonly transient: boolean;
   readonly retryAfterMs: number | null;
   constructor(options: {
     status: number;
     message: string;
+    code?: "api_not_enabled" | "rate_limited" | "api_error";
+    reason?: string | null;
     retryAfterMs?: number | null;
   }) {
     super(options.message);
     this.name = "GoogleCalendarApiError";
     this.status = options.status;
+    this.reason = options.reason ?? null;
     this.transient = options.status === 429 || options.status >= 500;
-    this.code = options.status === 429 ? "rate_limited" : "api_error";
+    this.code =
+      options.code ?? (options.status === 429 ? "rate_limited" : "api_error");
     this.retryAfterMs = options.retryAfterMs ?? null;
   }
 }
@@ -92,6 +104,8 @@ class GoogleCalendarApiError extends Error {
 const GOOGLE_CALENDAR_ERRORS = {
   auth_required:
     "Google Calendar authorization is required. Reconnect Google in Settings.",
+  api_not_enabled:
+    "Google Calendar API is not enabled in this Google Cloud project.",
   calendar_unavailable: "This Google calendar is no longer accessible.",
   rate_limited: "Google Calendar rate limit reached; retrying later.",
   sync_token_expired: "Sync cursor expired; restarting full import.",
@@ -290,13 +304,27 @@ async function toApiError(
   const { status } = response;
   if (status === 410) return new GoogleCalendarSyncExpiredError(message);
   if (
+    status === 403 &&
+    (reason === "accessNotConfigured" ||
+      /has not been used in project|is disabled/i.test(message))
+  )
+    return new GoogleCalendarApiError({
+      status,
+      code: "api_not_enabled",
+      reason: reason ?? "accessNotConfigured",
+      message,
+    });
+  if (
     status === 401 ||
     (status === 403 &&
       (reason === "insufficientPermissions" ||
         reason === "authError" ||
         !context.calendarScoped))
   )
-    return new GoogleCalendarAuthError(message);
+    return new GoogleCalendarAuthError(message, {
+      status,
+      reason: reason ?? null,
+    });
   if (
     context.calendarScoped &&
     (status === 404 || (status === 403 && reason === "forbidden"))
@@ -308,6 +336,7 @@ async function toApiError(
   )
     return new GoogleCalendarApiError({
       status: 429,
+      reason,
       message,
       retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
     });
@@ -315,6 +344,7 @@ async function toApiError(
     return new GoogleCalendarNotFoundError(message);
   return new GoogleCalendarApiError({
     status,
+    reason: reason ?? null,
     message,
     retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
   });

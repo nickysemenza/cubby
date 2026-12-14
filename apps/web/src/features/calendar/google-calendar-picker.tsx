@@ -1,6 +1,7 @@
 import type { GoogleCalendarSourceOut } from "@cubby/schemas/calendar";
 import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
@@ -76,6 +77,25 @@ export function GoogleCalendarPicker({
     onSuccess: setSourceList,
     error: "Could not refresh the Google calendar list",
   });
+  const autoDiscovered = useRef<string | null>(null);
+  const needsInitialDiscovery =
+    query.data?.connections
+      .filter(
+        ({ canManage, calendarScopeGranted, sources }) =>
+          canManage && calendarScopeGranted && sources.length === 0,
+      )
+      .map(({ accountId }) => accountId)
+      .join(",") ?? "";
+  useEffect(() => {
+    if (
+      !query.isSuccess ||
+      !needsInitialDiscovery ||
+      autoDiscovered.current === needsInitialDiscovery
+    )
+      return;
+    autoDiscovered.current = needsInitialDiscovery;
+    discover.mutate(undefined);
+  }, [discover, needsInitialDiscovery, query.isSuccess]);
   const update = useActionMutation({
     mutationFn: calendar.updateGoogleCalendar.mutationOptions,
     onSuccess: setSourceList,
@@ -99,7 +119,7 @@ export function GoogleCalendarPicker({
 
   /**
    * One calendar row. `editable` is false on another member's connection:
-   * only its owner changes it (Company Holidays stays editable by anyone).
+   * only its owner changes it.
    */
   const sourceRow = (source: GoogleCalendarSourceOut, editable: boolean) => {
     const blocked = source.isCubbySubscription || Boolean(source.unavailableAt);
@@ -121,6 +141,7 @@ export function GoogleCalendarPicker({
         <Picker
           mode="choose"
           compact
+          className="w-36 shrink-0"
           label={`Member for ${source.name}`}
           disabled={!editable || busy || blocked}
           clearable={false}
@@ -204,36 +225,36 @@ export function GoogleCalendarPicker({
           onRetry={() => void query.refetch()}
         />
       )}
-      {query.data?.connections.map((connection) => (
-        <div key={connection.accountId}>
-          {connection.email && (
-            <p className="text-xs font-medium text-muted-foreground">
-              {connection.email}
-            </p>
-          )}
-          {connection.sources.length > 0 && (
-            <ul>
-              {connection.sources.map((source) =>
-                sourceRow(source, connection.canManage),
-              )}
-            </ul>
-          )}
-          {connection.canManage &&
-            connection.calendarScopeGranted &&
-            connection.sources.length === 0 && (
-              <p className="text-xs text-muted-foreground">
-                Refresh the calendar list to find calendars.
+      {query.data?.connections
+        .filter(
+          (connection) =>
+            connection.calendarScopeGranted || connection.sources.length > 0,
+        )
+        .map((connection) => (
+          <div key={connection.accountId}>
+            {connection.email && (
+              <p className="text-xs font-medium text-muted-foreground">
+                {connection.email}
               </p>
             )}
-        </div>
-      ))}
-      {Boolean(query.data?.householdSources.length) && (
-        <ul>
-          {query.data?.householdSources.map((source) =>
-            sourceRow(source, true),
-          )}
-        </ul>
-      )}
+            {connection.sources.length > 0 && (
+              <ul>
+                {connection.sources.map((source) =>
+                  sourceRow(source, connection.canManage),
+                )}
+              </ul>
+            )}
+            {connection.canManage &&
+              connection.calendarScopeGranted &&
+              connection.sources.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {discover.isPending
+                    ? "Loading calendars…"
+                    : "Refresh the calendar list to find calendars."}
+                </p>
+              )}
+          </div>
+        ))}
     </div>
   );
 }

@@ -32,8 +32,7 @@ const fk = (table: string, column: string, target: string) =>
 const utc = (name: string) => timestamp(name, { withTimezone: true });
 
 /**
- * One Google calendar a connected account can read, or the household-wide
- * virtual `company_holidays` source (the only row with no `accountId`).
+ * One Google calendar a connected account can read.
  * Discovery inserts sources disabled; a member opts each one in.
  */
 export const googleCalendarSource = pgTable(

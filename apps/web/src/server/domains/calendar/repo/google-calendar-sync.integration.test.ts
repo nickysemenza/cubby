@@ -25,7 +25,6 @@ import {
 import {
   listGoogleCalendars,
   syncGoogleCalendars,
-  updateGoogleCalendar,
 } from "./google-calendar-sync";
 
 const november = { startDate: "2026-11-01", endDateExclusive: "2026-12-01" };
@@ -211,24 +210,8 @@ describe("Google Calendar sync", () => {
       .where(eq(googleCalendarSync.sourceId, source!.id));
     expect((await sync()).results).toEqual([]);
 
-    // Company Holidays is household-wide and computed on read.
     const listed = await listGoogleCalendars(ctx.db, ctx.actor.userId);
     expect(listed.connections[0]?.calendarScopeGranted).toBe(true);
-    const holidays = listed.householdSources.find(
-      (entry) => entry.kind === "company_holidays",
-    );
-    expect(holidays?.enabled).toBe(false);
-    await updateGoogleCalendar(ctx.db, ctx.actor.userId, {
-      id: holidays!.id,
-      enabled: true,
-    });
-    range = events((await getCalendarRange(ctx.db, november)).items);
-    expect(range.map((item) => [item.startDate, item.title])).toEqual([
-      ["2026-11-20", "Synthetic trip"],
-      ["2026-11-26", "Thanksgiving"],
-      ["2026-11-27", "Day After Thanksgiving"],
-    ]);
-    expect(range[1]).toMatchObject({ shared: true, memberIds: [] });
     expect(
       events(
         (
@@ -446,30 +429,12 @@ describe("Google Calendar sync", () => {
     ).toEqual([["2031-06-15", "Synthetic bounded"]]);
   });
 
-  it("keeps listGoogleCalendars read-only and materializes Company Holidays on first toggle", async () => {
+  it("keeps listGoogleCalendars strictly read-only", async () => {
     const before = await listGoogleCalendars(ctx.db, ctx.actor.userId);
-    const holidays = before.householdSources.find(
-      (entry) => entry.kind === "company_holidays",
-    );
-    expect(holidays).toMatchObject({
-      id: "virtual:company-holidays",
-      enabled: false,
-    });
-    // Zero rows were written by the read-only list query.
+    expect(before.connections).toHaveLength(0);
     const storedBefore = await getDb(ctx.db)
       .select()
       .from(googleCalendarSource);
     expect(storedBefore).toHaveLength(0);
-
-    // Enabling via the synthesized id creates and enables the row cleanly.
-    const after = await updateGoogleCalendar(ctx.db, ctx.actor.userId, {
-      id: holidays!.id,
-      enabled: true,
-    });
-    const enabled = after.householdSources.find(
-      (entry) => entry.kind === "company_holidays",
-    );
-    expect(enabled?.enabled).toBe(true);
-    expect(enabled?.id).not.toBe("virtual:company-holidays");
   });
 });
