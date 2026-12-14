@@ -32,7 +32,10 @@ function fail(message: string): never {
 
 /** Loopback and private-name hosts a store build must never point at. */
 function isLocalHost(hostname: string) {
-  const host = hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+  const host = hostname
+    .replace(/^\[|\]$/gu, "")
+    .replace(/\.+$/u, "")
+    .toLowerCase();
   return (
     host === "localhost" ||
     host.endsWith(".localhost") ||
@@ -40,7 +43,10 @@ function isLocalHost(hostname: string) {
     host === "0.0.0.0" ||
     host === "::1" ||
     host === "::" ||
-    /^127\.\d+\.\d+\.\d+$/u.test(host)
+    host === "0:0:0:0:0:0:0:1" ||
+    host === "0:0:0:0:0:0:0:0" ||
+    /^127\.\d+\.\d+\.\d+$/u.test(host) ||
+    /^::ffff:(?:127\.|0\.0\.0\.0$|7f[0-9a-f]{2}:|0:0$)/u.test(host)
   );
 }
 
@@ -105,6 +111,10 @@ async function verifyRelease(origins: string[]) {
   const built = await readFile(join(dist, "capture-origins.js"), "utf8");
   if (!built.includes(JSON.stringify(origins)))
     fail("dist/capture-origins.js does not match CUBBY_CAPTURE_ORIGINS");
+  if (!built.includes("export const ALLOW_LOCAL_ORIGINS = false;"))
+    fail(
+      "dist/capture-origins.js must disable local origins in release builds",
+    );
 }
 
 function workingTreeDirty() {
@@ -124,6 +134,10 @@ const origins = release ? releaseOrigins() : [];
 
 const build = spawnSync(process.execPath, [join(root, "scripts/build.ts")], {
   stdio: "inherit",
+  env: {
+    ...process.env,
+    ...(release ? { CUBBY_CAPTURE_RELEASE: "1" } : {}),
+  },
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 

@@ -89,6 +89,12 @@ export function compactPageBundle(limits: {
 }): PageBundle {
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
+  /** Slice up to `max` UTF-16 code units without splitting a surrogate pair. */
+  const sliceSafe = (value: string, max: number) => {
+    if (value.length <= max) return value;
+    const last = value.charCodeAt(max - 1);
+    return value.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+  };
   const redact = (value: string) =>
     value
       .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
@@ -1246,7 +1252,7 @@ export function compactPageBundle(limits: {
   const BASE_LINE_SELECTOR =
     "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']";
   const SUMMARY_CUE =
-    /\b(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)\s*:)/iu;
+    /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*:|\s+(?:[$€£¥]|US\$|CA\$|AU\$)?\d))/iu;
   const RECOMMENDATION_HEADING =
     /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
 
@@ -1259,9 +1265,15 @@ export function compactPageBundle(limits: {
     ) {
       let precedingHeading: Element | null = null;
       for (const heading of current.querySelectorAll("h1, h2, h3, h4")) {
-        // Ignore a heading that wraps `element` itself (e.g. `<h3><a>Item</a></h3>`)
-        // so it never masks the section's preceding `<h2>` recommendation title.
-        if (!visible(heading) || heading.contains(element)) continue;
+        // Ignore a heading that wraps `element` itself or any sibling product
+        // link (e.g. `<h3><a href="/dp/...">Item</a></h3>`) so product titles
+        // never mask a section's preceding `<h2>` recommendation heading.
+        if (
+          !visible(heading) ||
+          heading.contains(element) ||
+          heading.querySelector("a[href]")
+        )
+          continue;
         if (
           (heading.compareDocumentPosition(element) &
             Node.DOCUMENT_POSITION_FOLLOWING) !==
@@ -1587,10 +1599,14 @@ export function compactPageBundle(limits: {
     ])
       for (const raw of params.getAll(name)) {
         const value = raw.trim();
+        const forms = decodeStrict(value);
         if (
           value.length < 3 ||
           value.length > 64 ||
           !/^[\w-]+$/u.test(value) ||
+          secretValue(value) ||
+          !forms ||
+          forms.some((form) => form.includes("@")) ||
           ids.some((id) => id.value === value)
         )
           continue;
@@ -1657,8 +1673,8 @@ export function compactPageBundle(limits: {
     );
   const isRecipe = types.has("recipe") || Boolean(recipeRoot);
   // `og:title` is redacted as it is read; the document title is redacted here.
-  const title = clean(openGraph["og:title"] ?? redact(document.title)).slice(
-    0,
+  const title = sliceSafe(
+    clean(openGraph["og:title"] ?? redact(document.title)),
     300,
   );
   const recipeHtml = readRecipe();
@@ -1667,7 +1683,19 @@ export function compactPageBundle(limits: {
       document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href,
       false,
     ) ?? undefined;
-  const pageUrl = safeUrl(location.href) ?? location.origin + location.pathname;
+  const sanitizePathFallback = (pathname: string) =>
+    pathname
+      .split("/")
+      .map((segment) => {
+        const forms = decodeStrict(segment);
+        if (!forms || forms.some((form) => form.includes("@")))
+          return "[redacted]";
+        return redact(segment);
+      })
+      .join("/");
+  const pageUrl =
+    safeUrl(location.href) ??
+    location.origin + sanitizePathFallback(location.pathname);
   const path = location.pathname.toLowerCase();
   const kind = (): BundleKind =>
     document.contentType === "application/pdf" || path.endsWith(".pdf")

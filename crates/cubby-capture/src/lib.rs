@@ -37,25 +37,65 @@ pub use jsonld::{scrub_json_ld, scrub_open_graph};
 pub use order_id::{extract_order_numbers, normalize_order_key, plausible_order_id};
 pub use redact::{decode_strict, redact_text, sanitize_url, secret_value};
 
-/// Compiles a pattern that is a constant of this crate. Every pattern is
-/// covered by unit tests, so the fallback (a regex matching nothing) is never
-/// reached; it exists so a typo can never panic across the wasm boundary.
-pub(crate) fn pattern(source: &str) -> regex::Regex {
-    match regex::Regex::new(source) {
-        Ok(compiled) => compiled,
-        Err(_) => matches_nothing(),
+/// A compiled constant pattern that degrades to matching nothing instead of
+/// panicking across the wasm boundary. Every constant pattern is checked by
+/// unit tests, so the `None` branch is never reached in practice.
+pub(crate) struct StaticRegex(Option<regex::Regex>);
+
+impl StaticRegex {
+    pub(crate) fn new(source: &str) -> Self {
+        Self(regex::Regex::new(source).ok())
+    }
+
+    pub(crate) fn is_match(&self, haystack: &str) -> bool {
+        self.0.as_ref().is_some_and(|re| re.is_match(haystack))
+    }
+
+    pub(crate) fn captures<'h>(&self, haystack: &'h str) -> Option<regex::Captures<'h>> {
+        self.0.as_ref().and_then(|re| re.captures(haystack))
+    }
+
+    pub(crate) fn captures_iter<'r, 'h>(
+        &'r self,
+        haystack: &'h str,
+    ) -> impl Iterator<Item = regex::Captures<'h>> + 'r
+    where
+        'h: 'r,
+    {
+        self.0
+            .as_ref()
+            .into_iter()
+            .flat_map(move |re| re.captures_iter(haystack))
+    }
+
+    pub(crate) fn replace<'h>(&self, haystack: &'h str, rep: &str) -> std::borrow::Cow<'h, str> {
+        match &self.0 {
+            Some(re) => re.replace(haystack, rep),
+            None => std::borrow::Cow::Borrowed(haystack),
+        }
+    }
+
+    pub(crate) fn replace_all<'h>(
+        &self,
+        haystack: &'h str,
+        rep: &str,
+    ) -> std::borrow::Cow<'h, str> {
+        match &self.0 {
+            Some(re) => re.replace_all(haystack, rep),
+            None => std::borrow::Cow::Borrowed(haystack),
+        }
     }
 }
 
-#[allow(clippy::unwrap_used)]
-fn matches_nothing() -> regex::Regex {
-    regex::Regex::new(r"\z.").unwrap()
+/// Compiles a constant pattern into a non-panicking [`StaticRegex`].
+pub(crate) fn pattern(source: &str) -> StaticRegex {
+    StaticRegex::new(source)
 }
 
 /// A lazily compiled constant pattern.
 macro_rules! lazy_regex {
     ($name:ident, $source:expr) => {
-        static $name: std::sync::LazyLock<regex::Regex> =
+        static $name: std::sync::LazyLock<$crate::StaticRegex> =
             std::sync::LazyLock::new(|| $crate::pattern(&$source));
     };
 }

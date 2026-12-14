@@ -71,9 +71,9 @@ The plain `pnpm --dir apps/chrome package` (no flag) still writes
 `out/cubby-capture-<version>.zip` for a local **Load unpacked** install and
 checks nothing.
 
-Every build accepts a local development server (`localhost`, `127.0.0.1`) at
-runtime as well. `--release` only checks the origins that are baked into the
-build.
+Local development builds accept `localhost` and `127.0.0.1` at runtime.
+`--release` sets `ALLOW_LOCAL_ORIGINS = false` so store builds only connect to
+the `https://` origins baked into `CUBBY_CAPTURE_ORIGINS`.
 
 ## Submission form
 

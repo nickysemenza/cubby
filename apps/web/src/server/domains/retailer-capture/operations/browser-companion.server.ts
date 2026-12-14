@@ -21,18 +21,18 @@ import { readMemberSettings, updateMemberSettings } from "../repo/settings";
 import { directCaptureMember, readCaptureMember } from "./session-member";
 
 /**
- * The Cubby origin a connection code points the extension at: the host this
- * request addressed, so local dev and preview deploys hand out codes for
- * themselves.
+ * The Cubby origin a connection code points the extension at: the server's
+ * own authenticated request origin established by `authenticate.ts` (never
+ * trusting forwarded host headers).
  */
 function requestAppOrigin(headers: Headers): string {
-  const host = headers.get("x-forwarded-host") ?? headers.get("host");
-  if (!host) return APP_ORIGIN;
-  const protocol =
-    headers.get("x-forwarded-proto") ??
-    (/^(localhost|127\.0\.0\.1)(:|$)/u.test(host) ? "http" : "https");
-  const candidate = `${protocol}://${host}`;
-  return URL.canParse(candidate) ? new URL(candidate).origin : APP_ORIGIN;
+  const origin = headers.get("origin");
+  if (origin && URL.canParse(origin)) {
+    const parsed = new URL(origin);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:")
+      return parsed.origin;
+  }
+  return APP_ORIGIN;
 }
 
 export const browserCompanionHandlers = implementOperationDomain(

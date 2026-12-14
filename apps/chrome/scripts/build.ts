@@ -98,9 +98,10 @@ await writeFile(
   join(dist, "browser-domains.js"),
   await toJs(join(repo, "packages/shared/src/browser-domains.ts")),
 );
+const allowLocalOrigins = process.env["CUBBY_CAPTURE_RELEASE"] !== "1";
 await writeFile(
   join(dist, "capture-origins.js"),
-  `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};\n`,
+  `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};\nexport const ALLOW_LOCAL_ORIGINS = ${JSON.stringify(allowLocalOrigins)};\n`,
 );
 await mkdir(join(dist, "wasm"));
 for (const file of CAPTURE_FILES)

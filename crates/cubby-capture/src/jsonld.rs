@@ -6,7 +6,7 @@
 //! keep only origin and path; every other string is redacted. Scrubbing
 //! scrubbed output changes nothing.
 
-use crate::redact::{redact_identifier, redact_text, resolve};
+use crate::redact::{decode_strict, redact_identifier, redact_text, resolve};
 use crate::{js, lazy_regex};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -307,10 +307,15 @@ lazy_regex!(QUERY, r"\?[^#]*");
 lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
 
 /// `raw` as origin and path, resolved against `base_url`, for the given
-/// schemes; `None` when it is not such a URL.
+/// schemes; `None` when it is not such a URL or when its path carries
+/// malformed percent-encoding or an email address (single- or double-encoded).
 fn bare(raw: &str, base_url: Option<&str>, schemes: &[&str]) -> Option<String> {
     let url = resolve(raw, base_url)?;
     if !schemes.contains(&url.scheme()) || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let decoded = decode_strict(url.path())?;
+    if decoded.iter().any(|form| form.contains('@')) {
         return None;
     }
     Some(format!(
@@ -409,9 +414,13 @@ impl Scrubber<'_> {
         // Only a script's own top level names its vocabulary.
         if field.is_empty()
             && let Some(Value::String(context)) = record.get("@context")
-            && VOCABULARY.is_match(&format!("{context}/"))
+            && let Some(clean_context) = bare(context, None, &["https", "http"])
+            && VOCABULARY.is_match(&format!("{clean_context}/"))
         {
-            out.insert("@context".to_owned(), Value::String(context.clone()));
+            out.insert(
+                "@context".to_owned(),
+                Value::String(clean_context.trim_end_matches('/').to_owned()),
+            );
         }
         if read_as.is_empty() {
             // An untyped top level is a container for its `@graph`, nothing else.
@@ -607,13 +616,24 @@ mod tests {
             ),
             [json!({"@type": "Order", "orderStatus": {"@id": "https://schema.org/OrderReturned"}})]
         );
-        // Non-URL text in a URL field drops; email in text redacts.
+        // Non-URL text in a URL field drops; email in text redacts; double-encoded
+        // email URLs drop and `@context` strips query secrets.
         assert_eq!(
             scrub_json_ld(
-                &[json!({"@type": "Product", "name": "a@b.co", "url": "javascript:alert(1)"})],
+                &[json!({
+                    "@context": "https://schema.org/?token=SECRET12345678901234567890",
+                    "@type": "Product",
+                    "name": "a@b.co",
+                    "url": "https://shop.example/u/alice%2540example.com",
+                    "image": "javascript:alert(1)"
+                })],
                 BASE
             ),
-            [json!({"@type": "Product", "name": "[email]"})]
+            [json!({
+                "@context": "https://schema.org",
+                "@type": "Product",
+                "name": "[email]"
+            })]
         );
     }
 

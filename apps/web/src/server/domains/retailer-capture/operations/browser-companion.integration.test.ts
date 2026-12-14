@@ -463,7 +463,10 @@ describe("Browser Companion operations", () => {
       userId: actor.userId,
       name: "Synthetic operations member",
     });
-    const headers = new Headers({ host: "cubby.example.test" });
+    const headers = new Headers({
+      origin: "https://cubby.example.test",
+      "x-forwarded-host": "attacker.example.test",
+    });
     const request = {
       headers,
       signal: new AbortController().signal,
@@ -528,18 +531,38 @@ describe("Browser Companion operations", () => {
       }),
     ).toMatchObject(refused);
 
-    const created = await create({ data: label, request });
+    const keyedHeaders = new Headers(request.headers);
+    keyedHeaders.set("idempotency-key", "synthetic-create-grant-key");
+    const created = await create({
+      data: label,
+      request: {
+        ...request,
+        headers: keyedHeaders,
+        principal: {
+          ...request.principal,
+          context: { ...request.principal.context, headers: keyedHeaders },
+        },
+      },
+    });
     if (!created.ok) throw new Error("Member could not issue a key");
     const issued = created.data as {
       grant: { id: string; deviceLabel: string };
       connectionCode: string;
     };
     expect(issued.grant.deviceLabel).toBe("Synthetic studio Chrome");
-    // The code points the extension at the Cubby host the member asked.
+    // The code points the extension at the server-established origin, never a
+    // spoofed x-forwarded-host, and never persists plaintext codes in the
+    // replay ledger even when Idempotency-Key is sent.
     const [, encodedOrigin] = issued.connectionCode.split(".");
     expect(Buffer.from(encodedOrigin!, "base64url").toString()).toBe(
       "https://cubby.example.test",
     );
+    const { runOperation } = await import("~/server/db/schema");
+    const replayRows = await repositoryQueries(ctx.db)
+      .select({ id: runOperation.id })
+      .from(runOperation)
+      .where(eq(runOperation.operationId, "synthetic-create-grant-key"));
+    expect(replayRows).toEqual([]);
 
     const updated = await update({
       data: { quietOrderListBackfill: true, backgroundDailyCap: 7 },

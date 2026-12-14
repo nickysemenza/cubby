@@ -683,7 +683,7 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
           </div>
           <div class="orphan-wrapper">
             <div class="unpriced-link"><a href="/dp/SYN0000099">Synthetic Unpriced Note</a></div>
-            <div class="summary-block">Total: $109.00</div>
+            <div class="summary-block">Subtotal $109.00</div>
           </div>
           <div class="orphan-section-wrapper">
             <div class="unpriced-link"><a href="/dp/SYN0000098">Synthetic Second Unpriced</a></div>
@@ -695,6 +695,10 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
             <div class="rec-card">
               <h3><a href="/dp/REC0000088">Synthetic Suggested Grinder</a></h3>
               <span>$59.00</span>
+            </div>
+            <div class="rec-card">
+              <h3><a href="/dp/REC0000089">Synthetic Suggested Scale</a></h3>
+              <span>$39.00</span>
             </div>
           </div>
         </main>

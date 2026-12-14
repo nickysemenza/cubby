@@ -12,6 +12,7 @@
 use crate::order_id::{
     add_order_id, extract_order_numbers, normalize_order_key, plausible_order_id,
 };
+use crate::redact::{decode_strict, secret_value};
 use crate::{js, lazy_regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -195,7 +196,7 @@ pub(crate) const PAGE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:cancel(?:l)?ed|ca
 lazy_regex!(PAGE_CONFLICT, PAGE_CONFLICT_SOURCE);
 
 /// Each cue kind and the words that print it.
-static CUE_KINDS: LazyLock<Vec<(&'static str, regex::Regex)>> = LazyLock::new(|| {
+static CUE_KINDS: LazyLock<Vec<(&'static str, crate::StaticRegex)>> = LazyLock::new(|| {
     [
         ("refund", r"refund(?:ed|s)?"),
         ("return", r"return(?:ed|s)?"),
@@ -670,8 +671,14 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
             add_order_id(&mut strong, &id);
         }
     }
+    let safe_query_id = |value: &str| {
+        plausible_order_id(value)
+            && !secret_value(value)
+            && decode_strict(value)
+                .is_some_and(|forms| !forms.iter().any(|form| form.contains('@')))
+    };
     for query in &bundle.query_order_ids {
-        if query.shown && plausible_order_id(&query.value) {
+        if query.shown && safe_query_id(&query.value) {
             add_order_id(&mut strong, &query.value);
         }
     }
@@ -691,7 +698,7 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
 
     let mut candidates = strong_ids.clone();
     for query in &bundle.query_order_ids {
-        if plausible_order_id(&query.value) {
+        if safe_query_id(&query.value) {
             add_order_id(&mut candidates, &query.value);
         }
     }
@@ -704,7 +711,7 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     if let Some(path_id) = path_id.as_deref()
         && !is_list
         && strong_ids.is_empty()
-        && plausible_order_id(path_id)
+        && safe_query_id(path_id)
     {
         add_order_id(&mut candidates, path_id);
     }
@@ -1031,5 +1038,20 @@ mod tests {
         assert_eq!(bare_url(Some("http://shop.example/a")), None);
         assert!(!is_https_url(Some("https://u@shop.example/")));
         assert!(!is_https_url(None));
+    }
+
+    #[test]
+    fn secret_query_order_ids_are_never_ranked_as_candidates() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/orders/view",
+            "title": "Order",
+            "queryOrderIds": [
+                {"value": "0123456789abcdef0123456789abcdef", "shown": true},
+                {"value": "alice%40example.com", "shown": false},
+                {"value": "SYN-4201", "shown": false}
+            ]
+        })));
+        assert_eq!(inspection.order_id, None);
+        assert_eq!(inspection.candidate_order_ids, ["SYN-4201"]);
     }
 }
