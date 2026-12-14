@@ -1,8 +1,13 @@
-import { QueryClient } from "@tanstack/react-query";
+import type { CalendarRangeOut } from "@cubby/schemas/calendar";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { buildCalendarFilters } from "./calendar-filters";
-import { calendarRead, visibleCalendarKinds } from "./calendar-read";
+import {
+  calendarRead,
+  desktopRangeOptions,
+  visibleCalendarKinds,
+} from "./calendar-read";
 import {
   calendarKinds,
   calendarSearchSchema,
@@ -185,4 +190,35 @@ describe("calendar scope isolation", () => {
       buildCalendarFilters(new QueryClient(), search).kindsExclude,
     ).toEqual(calendarKinds);
   });
+});
+
+it("keeps a late response from replacing the selected event mask", async () => {
+  const client = new QueryClient();
+  const window = { startDate: "2026-12-01", endDateExclusive: "2027-01-01" };
+  const earlier = desktopRangeOptions({ ...window, includeTimed: false });
+  const current = desktopRangeOptions({ ...window, includeTimed: true });
+  const slow = Promise.withResolvers<CalendarRangeOut>();
+  const cancelled = vi.fn();
+  const observer = new QueryObserver(client, {
+    ...earlier,
+    queryFn: ({ signal }) => {
+      signal.addEventListener("abort", cancelled);
+      return slow.promise;
+    },
+  });
+  const stop = observer.subscribe(() => undefined);
+  try {
+    const selected = { items: [], days: {}, plantingSeasons: [] };
+    observer.setOptions({ ...current, queryFn: async () => selected });
+    await observer.refetch();
+    expect(cancelled).toHaveBeenCalledOnce();
+    slow.resolve({ items: [], days: {} });
+    await slow.promise;
+    expect(observer.getCurrentResult().data).toEqual(selected);
+    expect(client.getQueryData(earlier.queryKey)).toBeUndefined();
+    expect(client.getQueryData(current.queryKey)).toEqual(selected);
+  } finally {
+    stop();
+    client.clear();
+  }
 });

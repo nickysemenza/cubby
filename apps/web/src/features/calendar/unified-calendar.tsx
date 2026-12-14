@@ -729,13 +729,19 @@ export function UnifiedCalendar({
           : selection.record
             ? { kind: "record", record: selection.record }
             : null;
-  const { cachedRange, overview, recordSeedName, loadingEvent, eventDetail } =
-    useCalendarSummary(
-      read,
-      selection.record,
-      inspectorRoot?.kind === "record",
-      recordNames.current,
-    );
+  const {
+    cachedRange,
+    overview,
+    timeline,
+    recordSeedName,
+    loadingEvent,
+    eventDetail,
+  } = useCalendarSummary(
+    read,
+    selection.record,
+    inspectorRoot?.kind === "record",
+    recordNames.current,
+  );
   const panelTitle = inspectorRoot
     ? calendarInspectorTitle(inspectorRoot, recordSeedName)
     : "Calendar inspector";
@@ -803,13 +809,18 @@ export function UnifiedCalendar({
     return cell?.getBoundingClientRect() ?? null;
   }, [panelDay]);
 
-  const kindCounts = useMemo(
-    () =>
-      read.kind === "range"
-        ? periodKindCounts(cachedRange, activePeriod, shownKinds)
-        : overview?.kindCounts,
-    [activePeriod, cachedRange, read.kind, shownKinds, overview],
-  );
+  const kindCounts = useMemo(() => {
+    if (read.kind === "range")
+      return periodKindCounts(cachedRange, activePeriod, shownKinds);
+    if (read.kind === "overview") return overview?.kindCounts;
+    if (!timeline) return;
+    return {
+      task: shownKinds.includes("task") ? timeline.tasks.length : undefined,
+      planting: shownKinds.includes("planting")
+        ? timeline.plantings.length
+        : undefined,
+    };
+  }, [activePeriod, cachedRange, read.kind, shownKinds, overview, timeline]);
   return (
     <div
       data-calendar-surface=""
@@ -971,6 +982,12 @@ function useCalendarSummary(
       enabled: false,
     })),
   });
+  const [timelineQuery] = useQueries({
+    queries: (read.kind === "timeline" ? [read.input] : []).map((input) => ({
+      ...calendar.timeline.queryOptions(input),
+      enabled: false,
+    })),
+  });
   const cachedRange = hydrated ? rangeQuery?.data : undefined;
   const overview = hydrated ? overviewQuery?.data : undefined;
 
@@ -1005,6 +1022,7 @@ function useCalendarSummary(
   return {
     cachedRange,
     overview,
+    timeline: hydrated ? timelineQuery?.data : undefined,
     recordSeedName,
     eventDetail,
     loadingEvent:

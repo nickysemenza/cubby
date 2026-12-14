@@ -144,7 +144,7 @@ export function CalendarFilterBar({
           renderSuffix={(value) => {
             const source = calendarKinds.find((kind) => kind === value);
             const count = source ? kindCounts?.[source] : undefined;
-            return mode === "schedule" ? null : (
+            return (
               <span
                 className={
                   !count
