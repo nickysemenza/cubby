@@ -4,6 +4,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildEventIndex,
+  compactWeekBars,
+  fitAdaptiveWeeks,
   getDayKey,
   getViewDateRange,
   toZoned,
@@ -77,6 +79,27 @@ describe("week row span lanes", () => {
     ]);
   });
 
+  it("keeps starts and ends ahead of carryovers and counts each hidden occurrence once", () => {
+    const [, middle] = rows([
+      span("carryover", "2026-03-01", "2026-03-16", 100),
+      span("ending", "2026-03-04", "2026-03-10"),
+      span("starting", "2026-03-12", "2026-03-15"),
+      span("overlap", "2026-03-12", "2026-03-16", -1),
+    ]);
+    const spans = middle!.spans;
+    const layout = compactWeekBars([...spans, spans[0]!], 7);
+    expect(layout.bars.map((bar) => bar.occurrence.eventId).sort()).toEqual([
+      "ending",
+      "starting",
+    ]);
+    expect(layout.hidden.map((bar) => bar.occurrence.eventId).sort()).toEqual([
+      "carryover",
+      "overlap",
+    ]);
+    expect(layout.spans).toHaveLength(4);
+    expect(layout.lanes).toBe(1);
+  });
+
   it("lets a one-column bar's label spill into a free cell after it", () => {
     const [first, second] = rows([
       span("weekend", "2026-03-07", "2026-03-09"),
@@ -97,6 +120,43 @@ describe("week row span lanes", () => {
     expect(
       rows([span("weekend", "2026-03-07", "2026-03-09")])[1]?.bars[0],
     ).toMatchObject({ colSpan: 1, labelSpan: 2 });
+  });
+});
+
+describe("adaptive week height budget", () => {
+  const weeks = Array.from({ length: 5 }, () => ({
+    days: [
+      { records: 8, extras: 0 },
+      { records: 0, extras: 1 },
+    ],
+    rail: 0,
+    spanLines: 0,
+    disclosure: true,
+    boundaryLine: true,
+  }));
+
+  it("protects a daily title even when six weeks exceed the viewport", () => {
+    expect(fitAdaptiveWeeks([...weeks, weeks[0]!], 350)).toEqual(
+      Array.from({ length: 6 }, () => ({ lines: 1, showBoundary: false })),
+    );
+  });
+
+  it("accounts for gutters and controls before adding titles and boundary bars", () => {
+    const [withRail, withControls] = fitAdaptiveWeeks(
+      [
+        { ...weeks[0]!, rail: 80 },
+        { ...weeks[1]!, days: [{ records: 8, extras: 2 }] },
+      ],
+      232,
+    );
+    expect(withRail).toEqual({ lines: 2, showBoundary: false });
+    expect(withControls).toEqual({ lines: 2, showBoundary: false });
+  });
+
+  it("uses spare space for a second title and a boundary lane on every row", () => {
+    expect(fitAdaptiveWeeks(weeks, 550)).toEqual(
+      Array.from({ length: 5 }, () => ({ lines: 2, showBoundary: true })),
+    );
   });
 });
 

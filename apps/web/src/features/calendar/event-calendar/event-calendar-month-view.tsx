@@ -9,6 +9,8 @@ import { cn } from "cn";
 import { addDays, format } from "date-fns";
 import {
   type CSSProperties,
+  type KeyboardEvent,
+  useId,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -42,6 +44,8 @@ import {
   restoreEventCalendarChipFocus,
 } from "~/features/calendar/event-calendar/event-calendar-focus";
 import {
+  compactWeekBars,
+  fitAdaptiveWeeks,
   getDayKey,
   getRangeKey,
   toZoned,
@@ -54,9 +58,12 @@ import type {
   EventCalendarDateRange,
   EventCalendarDensity,
   EventCalendarDragState,
+  EventCalendarSegment,
 } from "~/features/calendar/event-calendar/event-calendar-types";
 import { formatPlainDate } from "~/lib/plain-date";
 import { Skeleton } from "~/ui/primitives/skeleton";
+
+import "../calendar-event.css";
 
 // Layout-effect on the client (restore focus before paint), plain effect on
 // the server (never runs there) to avoid the SSR useLayoutEffect warning.
@@ -67,7 +74,9 @@ const DAY_MS = 86_400_000;
 // A single-day occurrence can still be 25h long across a fall-back day.
 const SINGLE_DAY_MS = 25 * 3_600_000;
 
-interface EventCalendarMonthViewProps extends useRender.ComponentProps<"div"> {}
+interface EventCalendarMonthViewProps extends useRender.ComponentProps<"div"> {
+  adaptive?: boolean;
+}
 
 /** Month and 4 weeks fold each day to "+N more" so the period fits one screen. */
 const FOLDS: ReadonlySet<CalendarPeriod> = new Set(["4-weeks", "month"]);
@@ -120,14 +129,92 @@ function useFoldHeight(enabled: boolean) {
   return { ref, height: enabled ? height : null };
 }
 
+function useAdaptiveGridSpace(
+  enabled: boolean,
+  rangeKey: string,
+  railed: boolean,
+) {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [space, setSpace] = useState({
+    frame: null as number | null,
+    header: 0,
+    rails: [] as number[],
+  });
+
+  useIsoLayoutEffect(() => {
+    const frame = frameRef.current;
+    const header = headerRef.current;
+    const body = bodyRef.current;
+    if (!enabled || !frame || !header || !body) return;
+
+    const surface = frame.closest("[data-calendar-surface]");
+    const toolbar = surface?.querySelector('[data-slot="calendar-toolbar"]');
+    // Account for a scrolling app shell as well as a document viewport.
+    let viewport = frame.parentElement;
+    while (viewport && viewport !== document.body) {
+      if (/auto|scroll/.test(getComputedStyle(viewport).overflowY)) break;
+      viewport = viewport.parentElement;
+    }
+    if (viewport === document.body) viewport = null;
+
+    const measure = () => {
+      const box = viewport?.getBoundingClientRect();
+      const bottom = Math.min(window.innerHeight, box?.bottom ?? Infinity);
+      const top = frame.getBoundingClientRect().top;
+      const scroll = viewport?.scrollTop ?? window.scrollY;
+      const frameHeight = Math.max(
+        0,
+        Math.floor(bottom - (top + scroll) - FOLD_BOTTOM_GAP),
+      );
+      const headerHeight = Math.ceil(header.getBoundingClientRect().height);
+      const rails: number[] = [];
+      body
+        .querySelectorAll<HTMLElement>("[data-ec-rail-row]")
+        .forEach((rail) => {
+          rails[Number(rail.dataset.ecRailRow)] = Math.ceil(
+            rail.getBoundingClientRect().height + WEEK_ROW.pad * 2,
+          );
+        });
+      setSpace((current) =>
+        current.frame === frameHeight &&
+        current.header === headerHeight &&
+        current.rails.length === rails.length &&
+        rails.every((height, index) => height === current.rails[index])
+          ? current
+          : { frame: frameHeight, header: headerHeight, rails },
+      );
+    };
+
+    const resize =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(measure);
+    for (const element of [frame, header, body, toolbar, surface, viewport]) {
+      if (element) resize?.observe(element);
+    }
+    body
+      .querySelectorAll("[data-ec-rail-row]")
+      .forEach((rail) => resize?.observe(rail));
+    measure();
+    window.addEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      resize?.disconnect();
+    };
+  }, [enabled, rangeKey, railed]);
+
+  return { frameRef, headerRef, bodyRef, ...space };
+}
+
 /**
  * The day grid for a week (with the next week compact below), a fortnight,
- * four weeks or a month. Spans stack first, in up to three lanes per week;
- * records follow in each day. Week and 2 weeks grow to fit every record; 4
- * weeks and Month share the screen's height between their rows and fold what
- * does not fit into a "+N more" that opens the day.
+ * four weeks or a month. The adaptive view keeps fuller weeks scrollable
+ * and fits four-week and month rows to the space left under the toolbar.
  */
 function EventCalendarMonthView({
+  adaptive = false,
   className,
   render,
   ...props
@@ -167,48 +254,74 @@ function EventCalendarMonthView({
   });
 
   const instance = useEventCalendar();
+  const [previewOpen, setPreviewOpen] = useState(true);
+  const previewId = useId();
+  const openPreview = useCallback(() => setPreviewOpen(true), []);
   const slots = useEventCalendarMonthSlots();
   const railed = Boolean(slots.renderWeekRail);
+  const measure = useAdaptiveGridSpace(
+    adaptive,
+    getRangeKey(visibleRange),
+    railed,
+  );
+  const loading = useEventCalendarSelector((state) => state.loading);
   const gridTemplateColumns = `repeat(${headerDays.length}, minmax(0, 1fr))${
     railed ? " var(--ec-week-rail-w, 8.5rem)" : ""
   }`;
-  // Each row's busiest day, its span lanes and its hidden spans, as one
-  // string so the selector stays referentially stable between unrelated
-  // store updates. A day's note (such as "+2 more late") takes a line.
-  const rowDemands = useEventCalendarSelector(
-    () => {
-      const index = instance.internals.getIndex();
-      return weeks
-        .map((week, rowIndex) => {
-          const busiest = Math.max(
-            0,
-            ...week.map(
-              (day) =>
-                (index.byDay.get(getDayKey(day, settings.timeZone))?.singles
-                  .length ?? 0) + (slots.renderDayNote?.(day) == null ? 0 : 1),
-            ),
-          );
-          const row = index.weekRows.find((item) => item.rowIndex === rowIndex);
-          return `${busiest}:${row?.lanes ?? 0}:${row?.hiddenSpans ?? 0}`;
-        })
-        .join(",");
-    },
-    { calendar: instance },
-  );
-  const demands = rowDemands.split(",").map((demand) => {
-    const [busiest = 0, lanes = 0, hiddenSpans = 0] = demand
-      .split(":")
-      .map(Number);
-    return { busiest, lanes, hiddenSpans };
+  const index = useEventCalendarSelector(() => instance.internals.getIndex(), {
+    calendar: instance,
   });
+  const rowPlans = useMemo(
+    () =>
+      weeks.map((week, rowIndex) => {
+        const indexed = index.weekRows.find((row) => row.rowIndex === rowIndex);
+        const days = week.map((day) => {
+          const note = Number(slots.renderDayNote?.(day) != null);
+          const slot = Number(
+            adaptive && (loading || slots.renderDaySlot?.(day) != null),
+          );
+          const records =
+            index.byDay.get(getDayKey(day, settings.timeZone))?.singles
+              .length ?? 0;
+          return { records, note, extras: note + slot };
+        });
+        return {
+          days,
+          busiest: Math.max(
+            0,
+            ...days.map(({ records, note }) => records + note),
+          ),
+          lanes: indexed?.lanes ?? 0,
+          hiddenSpans: indexed?.hiddenSpans ?? 0,
+          compact: adaptive
+            ? compactWeekBars(indexed?.spans ?? [], week.length)
+            : null,
+        };
+      }),
+    [adaptive, index, loading, settings.timeZone, slots, weeks],
+  );
   const folds = FOLDS.has(period);
-  const fold = useFoldHeight(folds);
+  const fold = useFoldHeight(folds && !adaptive);
+  const adaptiveFit =
+    adaptive && folds
+      ? fitAdaptiveWeeks(
+          rowPlans.map(({ days, compact }, row) => ({
+            days,
+            rail: measure.rails[row] ?? 0,
+            spanLines:
+              compact && compact.hidden.length === 0 ? compact.lanes : 0,
+            disclosure: Boolean(compact?.hidden.length),
+            boundaryLine: Boolean(compact?.lanes && compact.hidden.length),
+          })),
+          (measure.frame ?? 0) - measure.header,
+        )
+      : null;
   const rowFixed = WEEK_ROW.header + WEEK_ROW.pad + 1;
   const fitted =
     fold.height === null
       ? null
       : fitRows(
-          demands.map(({ busiest, lanes }) => ({
+          rowPlans.map(({ busiest, lanes }) => ({
             lanes: lanes + busiest,
             fixed: rowFixed,
           })),
@@ -218,27 +331,60 @@ function EventCalendarMonthView({
             minLanes: MIN_FOLD_LINES,
           },
         );
-  const gridTemplateRows = fitted
-    ? fitted.heights.map((height) => `${Math.floor(height)}px`).join(" ")
-    : weekRowMinHeights(
-        demands.map((demand, row) => ({
-          ...demand,
-          recordPx:
-            rowDensity(period, row) === "card" ? WEEK_ROW.card : WEEK_ROW.line,
-        })),
-      )
-        .map((height) => `minmax(${height}px, auto)`)
-        .join(" ");
+  const gridTemplateRows = adaptive
+    ? undefined
+    : fitted
+      ? fitted.heights.map((height) => `${Math.floor(height)}px`).join(" ")
+      : weekRowMinHeights(
+          rowPlans.map((demand, row) => ({
+            ...demand,
+            recordPx:
+              rowDensity(period, row) === "card"
+                ? WEEK_ROW.card
+                : WEEK_ROW.line,
+          })),
+        )
+          .map((height) => `minmax(${height}px, auto)`)
+          .join(" ");
+
+  const openPreviewOnArrow = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (previewOpen || event.altKey || event.ctrlKey || event.metaKey) return;
+    const cell = event.target;
+    if (!(cell instanceof HTMLElement) || !cell.matches("[data-calendar-day]"))
+      return;
+    const lastDay = weeks[0]?.at(-1);
+    if (
+      event.key === "ArrowDown" ||
+      (event.key === "ArrowRight" &&
+        lastDay &&
+        cell.dataset.calendarDay === formatPlainDate(lastDay))
+    )
+      openPreview();
+  };
 
   const defaultProps = {
     "data-slot": "event-calendar-month-view",
     "data-view": period,
+    "data-adaptive": adaptive || undefined,
+    ref: adaptive ? measure.frameRef : undefined,
+    style:
+      adaptive && measure.frame !== null
+        ? {
+            maxHeight: Math.max(
+              measure.frame,
+              measure.header + WEEK_ROW.header + WEEK_ROW.line,
+            ),
+          }
+        : undefined,
+    onKeyDownCapture:
+      adaptive && period === "week" ? openPreviewOnArrow : undefined,
     role: "grid",
     "aria-label": title,
     className: cn("flex flex-col", className),
     children: (
       <>
         <div
+          ref={adaptive ? measure.headerRef : undefined}
           role="row"
           data-slot="event-calendar-month-header"
           // @container scopes the narrow-label breakpoint to the header row
@@ -277,38 +423,98 @@ function EventCalendarMonthView({
           )}
         </div>
         <div
-          ref={fold.ref}
+          ref={adaptive ? measure.bodyRef : fold.ref}
           data-slot="event-calendar-month-body"
           data-folded={fitted ? "" : undefined}
-          className="grid"
+          className={adaptive ? "shrink-0" : "grid"}
           style={{ gridTemplateRows }}
         >
           {weeks.map((week, rowIndex) => {
-            const demand = demands[rowIndex];
+            const demand = rowPlans[rowIndex];
             const height = fitted?.heights[rowIndex];
-            return (
+            const compact = demand?.compact;
+            const fit = adaptiveFit?.[rowIndex];
+            const showBoundary =
+              compact &&
+              (!fit || fit.showBoundary || compact.hidden.length === 0);
+            const preview = adaptive && period === "week" && rowIndex === 1;
+            const row = (
               <EventCalendarMonthWeek
                 key={week[0]!.getTime()}
                 week={week}
                 rowIndex={rowIndex}
                 gridTemplateColumns={gridTemplateColumns}
-                // Two fortnight rows are two WEEKS - the boundary the reader
-                // plans against - and earn the ledger's band rule.
                 divider={period === "fortnight" ? "rule" : "hairline"}
                 density={rowDensity(period, rowIndex)}
-                lanes={demand?.lanes ?? 0}
-                hiddenSpans={demand?.hiddenSpans ?? 0}
+                lanes={
+                  compact
+                    ? showBoundary
+                      ? compact.lanes
+                      : 0
+                    : (demand?.lanes ?? 0)
+                }
+                compactBars={
+                  compact ? (showBoundary ? compact.bars : []) : undefined
+                }
+                collapsedSpans={
+                  compact
+                    ? showBoundary
+                      ? compact.hidden
+                      : compact.spans
+                    : undefined
+                }
+                hiddenSpans={adaptive ? 0 : (demand?.hiddenSpans ?? 0)}
                 lines={
-                  height === undefined
+                  fit?.lines ??
+                  (height === undefined
                     ? null
                     : Math.max(
                         1,
                         Math.floor((height - rowFixed) / WEEK_ROW.line) -
                           (demand?.lanes ?? 0),
-                      )
+                      ))
                 }
                 isFirstRow={rowIndex === 0}
+                onSelected={preview ? openPreview : undefined}
               />
+            );
+            if (!preview) return row;
+            return (
+              <div key={week[0]!.getTime()} role="rowgroup">
+                <div role="row" className="ec-week-disclosure">
+                  <div
+                    role="gridcell"
+                    aria-colspan={headerDays.length + Number(railed)}
+                  >
+                    <CalendarGridDisclosure
+                      expanded={previewOpen}
+                      controls={previewId}
+                      onToggle={(button) => {
+                        if (previewOpen) {
+                          const body = measure.bodyRef.current;
+                          const tabStop = body?.querySelector(
+                            `[id="${previewId}"] [data-calendar-day][tabindex="0"]`,
+                          );
+                          if (tabStop) {
+                            body
+                              ?.querySelector<HTMLElement>(
+                                "[data-calendar-day]",
+                              )
+                              ?.focus({ preventScroll: true });
+                            button.focus({ preventScroll: true });
+                          }
+                        }
+                        setPreviewOpen(!previewOpen);
+                      }}
+                    >
+                      Next week <span>{formatWeekDates(week, settings)}</span>
+                    </CalendarGridDisclosure>
+                  </div>
+                </div>
+                <div id={previewId} hidden={!previewOpen} role="presentation">
+                  {row}
+                </div>
+              </div>
             );
           })}
         </div>
@@ -323,6 +529,93 @@ function EventCalendarMonthView({
   });
 }
 
+function formatWeekDates(
+  days: Date[],
+  settings: ReturnType<typeof useEventCalendarSettings>,
+) {
+  const label = (day: Date) =>
+    format(toZoned(day, settings.timeZone), "MMM d", {
+      locale: settings.locale,
+    });
+  return `${label(days[0]!)} – ${label(days.at(-1)!)}`;
+}
+
+function CalendarGridDisclosure({
+  controls,
+  expanded,
+  children,
+  onToggle,
+}: {
+  controls: string;
+  expanded: boolean;
+  children: React.ReactNode;
+  onToggle: (button: HTMLButtonElement) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="ec-disclosure-button"
+      aria-controls={controls}
+      aria-expanded={expanded}
+      onClick={(event) => onToggle(event.currentTarget)}
+    >
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12">
+        <path
+          d="M4 2.5 7.5 6 4 9.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+      </svg>
+      {children}
+    </button>
+  );
+}
+
+function EventCalendarWeekDisclosure({
+  spans,
+  week,
+  columns,
+}: {
+  spans: EventCalendarSegment[];
+  week: Date[];
+  columns: number;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const settings = useEventCalendarSettings();
+  return (
+    <div role="row" className="ec-week-disclosure">
+      <div role="gridcell" aria-colspan={columns}>
+        <CalendarGridDisclosure
+          expanded={open}
+          controls={id}
+          onToggle={() => setOpen(!open)}
+        >
+          {spans.length} ongoing <span>{formatWeekDates(week, settings)}</span>
+        </CalendarGridDisclosure>
+        <div id={id} hidden={!open}>
+          {open &&
+            spans.map((span) => (
+              <div className="ec-ongoing-entry" key={span.occurrence.key}>
+                <EventCalendarEvent segment={{ ...span, lane: 0 }} />
+                <span>
+                  {formatWeekDates(
+                    [
+                      span.occurrence.start,
+                      new Date(span.occurrence.end.getTime() - 1),
+                    ],
+                    settings,
+                  )}
+                </span>
+              </div>
+            ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function EventCalendarMonthWeek({
   week,
   rowIndex,
@@ -331,8 +624,11 @@ function EventCalendarMonthWeek({
   density,
   lanes,
   hiddenSpans,
+  compactBars,
+  collapsedSpans,
   lines,
   isFirstRow,
+  onSelected,
 }: {
   week: Date[];
   rowIndex: number;
@@ -343,14 +639,20 @@ function EventCalendarMonthWeek({
   lanes: number;
   /** Spans past the lane cap, for the week gutter. */
   hiddenSpans: number;
+  compactBars?: EventCalendarSegment[];
+  collapsedSpans?: EventCalendarSegment[];
   /** Record lines each cell has room for, or null when the row grows to fit. */
   lines: number | null;
   isFirstRow: boolean;
+  onSelected?: () => void;
 }) {
   const settings = useEventCalendarSettings();
   const slots = useEventCalendarMonthSlots();
   const firstDay = week[0]!;
-  const { bars, rowStart } = useEventCalendarWeek(firstDay);
+  const legacy = useEventCalendarWeek(firstDay);
+  const { rowStart } = legacy;
+  const adaptive = compactBars !== undefined;
+  const bars = compactBars ?? legacy.bars;
   const rowStartMs = zonedStartOfDay(
     rowStart ?? firstDay,
     settings.timeZone,
@@ -437,12 +739,13 @@ function EventCalendarMonthWeek({
       0)
     : 0;
 
-  return (
+  const days = (
     <div
       role="row"
       data-slot="event-calendar-month-row"
       className={cn(
-        "relative grid min-h-0 border-b border-border last:border-b-0",
+        "relative grid min-h-0 border-b border-border",
+        !adaptive && "last:border-b-0",
         divider === "rule" && "border-b-foreground",
       )}
       style={{ gridTemplateColumns }}
@@ -451,7 +754,9 @@ function EventCalendarMonthWeek({
         <EventCalendarMonthCell
           key={day.getTime()}
           day={day}
-          lanes={lanes}
+          lanes={adaptive && ghostPos ? Math.max(lanes, 1) : lanes}
+          adaptive={adaptive}
+          onSelected={onSelected}
           lines={lines}
           density={density}
           isFirst={isFirstRow && col === 0}
@@ -464,7 +769,13 @@ function EventCalendarMonthWeek({
           data-slot="event-calendar-month-week-rail"
           className="min-w-0 border-s px-1.5 py-1"
         >
-          {slots.renderWeekRail(week, { rowIndex, hiddenSpans })}
+          {adaptive ? (
+            <div data-ec-rail-row={rowIndex}>
+              {slots.renderWeekRail(week, { rowIndex, hiddenSpans })}
+            </div>
+          ) : (
+            slots.renderWeekRail(week, { rowIndex, hiddenSpans })
+          )}
         </div>
       )}
       {/* Continuous bar overlay: one element per bar, placed by grid-column so
@@ -535,6 +846,20 @@ function EventCalendarMonthWeek({
       )}
     </div>
   );
+
+  if (!adaptive) return days;
+  return (
+    <div role="presentation">
+      {days}
+      {Boolean(collapsedSpans?.length) && collapsedSpans && (
+        <EventCalendarWeekDisclosure
+          spans={collapsedSpans}
+          week={week}
+          columns={week.length + Number(Boolean(slots.renderWeekRail))}
+        />
+      )}
+    </div>
+  );
 }
 
 function EventCalendarMonthCell({
@@ -544,6 +869,8 @@ function EventCalendarMonthCell({
   density,
   isFirst,
   isLast,
+  adaptive,
+  onSelected,
 }: {
   day: Date;
   /** Bar lanes the row draws over every cell before its own events. */
@@ -558,6 +885,8 @@ function EventCalendarMonthCell({
    *  because the bar overlay renders after the cells, so `:last-child` is
    *  unreliable on rows that have bars. */
   isLast: boolean;
+  adaptive: boolean;
+  onSelected?: () => void;
 }) {
   const settings = useEventCalendarSettings();
   const drop = useEventCalendarDrop(day, true);
@@ -569,6 +898,10 @@ function EventCalendarMonthCell({
   const loading = useEventCalendarSelector((state) => state.loading);
   // The calendar shell's selection, keys, peek and range drag, when mounted.
   const dayCell = useCalendarDayCell(formatPlainDate(day));
+  const selected = dayCell?.["aria-selected"];
+  useIsoLayoutEffect(() => {
+    if (selected) onSelected?.();
+  }, [selected, onSelected]);
 
   const dayStart = zonedStartOfDay(day, settings.timeZone);
   const dayEnd = addDays(toZoned(dayStart, settings.timeZone), 1);
@@ -641,19 +974,41 @@ function EventCalendarMonthCell({
   const singles = segments.singles;
   const noteLines = note === null ? 0 : 1;
   const fits = lines === null || singles.length + noteLines <= lines;
-  const shown = fits
-    ? singles
-    : singles.slice(0, Math.max(0, (lines ?? 0) - 1 - noteLines));
+  const shown = adaptive
+    ? singles.slice(0, lines ?? singles.length)
+    : fits
+      ? singles
+      : singles.slice(0, Math.max(0, (lines ?? 0) - 1 - noteLines));
   const hidden = singles.length - shown.length;
   const showSlot =
     slot !== null &&
-    (lines === null || singles.length + noteLines + 1 <= lines);
+    (adaptive || lines === null || singles.length + noteLines + 1 <= lines);
   // Only a month's leading and trailing days are outside its period; Week's
   // next week is a preview of the same plan, not padding.
   const outside = isOutside && period === "month";
   const dayLabel = format(zonedDay, settings.i18n.formats.monthCellAriaLabel, {
     locale: settings.locale,
   });
+
+  const more = hidden > 0 && !loading && (
+    <button
+      type="button"
+      data-slot="event-calendar-month-more"
+      aria-label={`${hidden} more on ${dayLabel}`}
+      className={cn(
+        "flex shrink-0 cursor-pointer items-center rounded-sm px-1 text-start font-medium text-muted-foreground outline-none hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary",
+        adaptive ? "ec-day-overflow" : "h-5 text-2xs",
+      )}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (adaptive && dayCell) dayCell.onClick(event);
+        else settings.onSlotClick?.({ date: day, allDay: true, period }, event);
+      }}
+    >
+      +{hidden}
+      {!adaptive && " more"}
+    </button>
+  );
 
   return (
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events jsx-a11y/interactive-supports-focus -- Clicking empty cell space is a pointer shortcut; in the calendar shell the focusable cell's Enter is the keyboard path to the same action.
@@ -680,25 +1035,41 @@ function EventCalendarMonthCell({
       }}
     >
       <div
-        className="flex shrink-0 items-center gap-1 px-1.5"
+        className={cn(
+          "flex shrink-0 items-center",
+          adaptive
+            ? "ec-day-header justify-between gap-0.5 px-1"
+            : "gap-1 px-1.5",
+        )}
         style={{ height: WEEK_ROW.header }}
       >
         <span
           data-slot="event-calendar-month-day-number"
           className={cn(
-            "flex h-5 min-w-5 shrink-0 items-center justify-center rounded-chip px-1 text-xs font-medium tabular-nums",
+            "flex h-5 items-center justify-center rounded-chip px-1 text-xs font-medium tabular-nums",
+            adaptive ? "min-w-0" : "min-w-5 shrink-0",
             outside && "text-muted-foreground",
             // the fill marks today; a lighter weight cancels the way white
             // digits on the fill read bolder than the digits around them
             isToday && "bg-primary font-normal text-primary-foreground",
           )}
         >
-          {zonedDay.getDate() === 1 || isFirst
+          {adaptive && (zonedDay.getDate() === 1 || isFirst) && (
+            <span
+              className={
+                hidden ? "ec-day-month ec-day-month-with-count" : "ec-day-month"
+              }
+            >
+              {format(zonedDay, "MMM", { locale: settings.locale })}
+            </span>
+          )}
+          {!adaptive && (zonedDay.getDate() === 1 || isFirst)
             ? format(zonedDay, "MMM d", { locale: settings.locale })
             : format(zonedDay, settings.i18n.formats.monthCellDay, {
                 locale: settings.locale,
               })}
         </span>
+        {adaptive && more}
       </div>
       <div
         data-slot="event-calendar-month-cell-content"
@@ -707,7 +1078,10 @@ function EventCalendarMonthCell({
         {lanes > 0 && (
           <div
             aria-hidden
-            className="shrink-0"
+            className={cn(
+              "shrink-0",
+              adaptive && density === "line" && "ec-adaptive-line",
+            )}
             style={{ height: lanes * WEEK_ROW.line }}
           />
         )}
@@ -733,21 +1107,15 @@ function EventCalendarMonthCell({
           />
         ))}
         {note}
-        {hidden > 0 && (
-          <button
-            type="button"
-            data-slot="event-calendar-month-more"
-            aria-label={`${hidden} more on ${dayLabel}`}
-            className="flex h-5 shrink-0 cursor-pointer items-center rounded-sm px-1 text-start text-2xs font-medium text-muted-foreground outline-none hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary"
-            onClick={(e) => {
-              e.stopPropagation();
-              settings.onSlotClick?.({ date: day, allDay: true, period }, e);
-            }}
-          >
-            +{hidden} more
-          </button>
+        {!adaptive && more}
+        {loading && (
+          <Skeleton
+            className={cn(
+              "shrink-0 rounded-sm",
+              adaptive && density === "line" ? "h-5" : "h-9",
+            )}
+          />
         )}
-        {loading && <Skeleton className="h-9 shrink-0 rounded-sm" />}
         {inlineDrop && (
           <EventCalendarDropPlaceholder
             color={inlineDrop.color}

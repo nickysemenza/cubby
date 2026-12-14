@@ -31,6 +31,7 @@ interface EventCalendarRootProps<TData = unknown>
       | "loading"
       | "timeZone"
       | "activation"
+      | "eventOrder"
       | "onEventClick"
       | "onEventUpdate"
       | "canDropEvent"
@@ -49,7 +50,10 @@ type EventCalendarGridProps<TData = unknown> = Omit<
   EventCalendarRootProps<TData>,
   "children"
 > &
-  EventCalendarMonthSlots;
+  EventCalendarMonthSlots & {
+    /** Fit the desktop calendar to its viewport and offer weekly disclosures. */
+    adaptive?: boolean;
+  };
 
 function EventCalendarRoot<TData = unknown>({
   period,
@@ -60,6 +64,7 @@ function EventCalendarRoot<TData = unknown>({
   loading,
   timeZone,
   activation,
+  eventOrder,
   onEventClick,
   onEventUpdate,
   canDropEvent,
@@ -78,6 +83,7 @@ function EventCalendarRoot<TData = unknown>({
     loading,
     timeZone,
     activation,
+    eventOrder,
     onEventClick,
     onEventUpdate,
     canDropEvent,
@@ -136,6 +142,7 @@ function EventCalendarGrid<TData = unknown>({
   weekRailLabel,
   renderDayNote,
   renderDaySlot,
+  adaptive = false,
   ...props
 }: EventCalendarGridProps<TData>) {
   const slots = useMemo(
@@ -145,7 +152,7 @@ function EventCalendarGrid<TData = unknown>({
   return (
     <EventCalendarRoot {...props}>
       <EventCalendarMonthSlotsContext.Provider value={slots}>
-        <EventCalendarMonthView />
+        <EventCalendarMonthView adaptive={adaptive} />
       </EventCalendarMonthSlotsContext.Provider>
     </EventCalendarRoot>
   );

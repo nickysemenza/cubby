@@ -179,6 +179,7 @@ interface EventCalendarDayBucket<TData = unknown> {
 interface EventCalendarWeekRow<TData = unknown> {
   rowIndex: number;
   rowStart: Date;
+  spans: EventCalendarSegment<TData>[];
   /** Laned bar segments (one per occurrence per row), only those given a lane. */
   bars: EventCalendarSegment<TData>[];
   /** Lanes the bars use, at most `SPAN_LANE_CAP`. */
@@ -304,64 +305,164 @@ function buildEventIndex<TData>(
   }
   const weekRows: EventCalendarWeekRow<TData>[] = [];
   for (const [rowIndex, runs] of runsByRow) {
-    const stacked = stackRow(
-      runs.map((run) => ({
-        id: run.id,
-        from: run.from,
-        to: run.to,
-        priority: barOccurrences.get(run.id)?.event.priority ?? 0,
-      })),
-      [],
-      placement.cols,
-      SPAN_LANE_CAP,
-    );
-    const taken = Array.from({ length: stacked.used }, () =>
-      Array.from({ length: placement.cols }, () => false),
-    );
-    for (const run of stacked.runs)
-      for (let col = run.from; col < run.to; col += 1)
-        if (run.lane >= 0) taken[run.lane]![col] = true;
-    const bars: EventCalendarSegment<TData>[] = [];
-    stacked.runs.forEach((placed, index) => {
-      const run = runs[index];
-      const occurrence = barOccurrences.get(placed.id);
-      if (!run || !occurrence || placed.lane < 0) return;
-      // A short bar's label spills into the free cells after it in its lane.
-      let labelTo = placed.to;
-      while (
-        labelTo < placement.cols &&
-        labelTo - placed.from < LABEL_SPILL_COLUMNS &&
-        !taken[placed.lane]![labelTo]
-      )
-        labelTo += 1;
-      bars.push({
-        occurrence,
-        day:
-          segmentDays.get(
-            `${occurrence.key}@${plainDateOfEpochDay(run.firstDay)}`,
-          ) ?? addWeeks(firstRowStart, rowIndex),
-        isStart: !run.clippedStart,
-        isEnd: !run.clippedEnd,
-        continuesBefore: run.clippedStart,
-        continuesAfter: run.clippedEnd,
-        lane: placed.lane,
-        rowIndex,
-        colStart: placed.from,
-        colSpan: placed.to - placed.from,
-        labelSpan: labelTo - placed.from,
-      });
+    const rowStart = addWeeks(firstRowStart, rowIndex);
+    const spans = runs.flatMap((run) => {
+      const occurrence = barOccurrences.get(run.id);
+      if (!occurrence) return [];
+      return [
+        {
+          occurrence,
+          day:
+            segmentDays.get(
+              `${occurrence.key}@${plainDateOfEpochDay(run.firstDay)}`,
+            ) ?? rowStart,
+          isStart: !run.clippedStart,
+          isEnd: !run.clippedEnd,
+          continuesBefore: run.clippedStart,
+          continuesAfter: run.clippedEnd,
+          rowIndex,
+          colStart: run.from,
+          colSpan: run.to - run.from,
+        },
+      ];
     });
+    const layout = packWeekBars(spans, placement.cols, SPAN_LANE_CAP);
     weekRows.push({
       rowIndex,
-      rowStart: addWeeks(firstRowStart, rowIndex),
-      bars,
-      lanes: stacked.used,
-      hiddenSpans: stacked.overflow.reduce((sum, count) => sum + count, 0),
+      rowStart,
+      spans,
+      bars: layout.bars,
+      lanes: layout.lanes,
+      hiddenSpans: spans.length - layout.bars.length,
     });
   }
   weekRows.sort((a, b) => a.rowIndex - b.rowIndex);
 
   return { occurrences, byDay, weekRows };
+}
+
+function packWeekBars<TData>(
+  spans: EventCalendarSegment<TData>[],
+  columns: number,
+  cap: number,
+) {
+  const stacked = stackRow(
+    spans.map((span) => {
+      const from = span.colStart ?? 0;
+      return {
+        id: span.occurrence.key,
+        from,
+        to: from + (span.colSpan ?? 1),
+        priority: span.occurrence.event.priority ?? 0,
+      };
+    }),
+    [],
+    columns,
+    cap,
+  );
+  const taken = Array.from({ length: stacked.used }, () =>
+    Array.from({ length: columns }, () => false),
+  );
+  for (const run of stacked.runs) {
+    if (run.lane < 0) continue;
+    for (let col = run.from; col < run.to; col += 1)
+      taken[run.lane]![col] = true;
+  }
+  const bars = stacked.runs.flatMap((placed, index) => {
+    if (placed.lane < 0) return [];
+    let labelTo = placed.to;
+    while (
+      labelTo < columns &&
+      labelTo - placed.from < LABEL_SPILL_COLUMNS &&
+      !taken[placed.lane]![labelTo]
+    )
+      labelTo += 1;
+    return [
+      {
+        ...spans[index]!,
+        lane: placed.lane,
+        labelSpan: labelTo - placed.from,
+      },
+    ];
+  });
+  return { bars, lanes: stacked.used };
+}
+
+function compactWeekBars(spans: EventCalendarSegment[], columns: number) {
+  const unique = [
+    ...new Map(spans.map((span) => [span.occurrence.key, span])).values(),
+  ];
+  const packed = packWeekBars(
+    unique.filter((span) => span.isStart || span.isEnd),
+    columns,
+    1,
+  );
+  const shown = new Set(packed.bars.map((bar) => bar.occurrence.key));
+  return {
+    ...packed,
+    spans: unique,
+    hidden: unique.filter((span) => !shown.has(span.occurrence.key)),
+  };
+}
+
+interface AdaptiveWeekDemand {
+  days: { records: number; extras: number }[];
+  rail: number;
+  spanLines: number;
+  disclosure: boolean;
+  /** Additional line for boundary bars when a disclosure line is needed too. */
+  boundaryLine: boolean;
+}
+
+/** Keep the first title and day controls, then spend spare height on more titles and bars. */
+function fitAdaptiveWeeks(rows: AdaptiveWeekDemand[], height: number) {
+  const layout = rows.map(({ days, rail, spanLines, disclosure }) => {
+    const floor =
+      WEEK_ROW.header + WEEK_ROW.pad + 1 + spanLines * WEEK_ROW.line;
+    const peak = (lines: number) =>
+      Math.max(
+        0,
+        ...days.map(({ records, extras }) => Math.min(records, lines) + extras),
+      );
+    const heightAt = (lines: number, boundary: boolean) =>
+      Math.max(
+        rail + 1,
+        floor + (peak(lines) + Number(boundary)) * WEEK_ROW.line,
+      ) + (disclosure ? WEEK_ROW.line + 1 : 0);
+    return {
+      heightAt,
+      lines: 1,
+      showBoundary: false,
+      busiest: Math.max(0, ...days.map((day) => day.records)),
+    };
+  });
+  let room =
+    height - layout.reduce((sum, row) => sum + row.heightAt(1, false), 0);
+  const fitTitles = (lines: number) => {
+    for (const row of layout) {
+      if (row.lines !== lines - 1 || lines > row.busiest) continue;
+      const cost =
+        row.heightAt(lines, row.showBoundary) -
+        row.heightAt(row.lines, row.showBoundary);
+      if (cost > Math.max(0, room)) continue;
+      row.lines = lines;
+      room -= cost;
+    }
+  };
+  fitTitles(2);
+  for (const [index, row] of layout.entries()) {
+    if (!rows[index]?.boundaryLine) continue;
+    const cost = row.heightAt(row.lines, true) - row.heightAt(row.lines, false);
+    if (cost > Math.max(0, room)) continue;
+    row.showBoundary = true;
+    room -= cost;
+  }
+  const mostTitles = Math.max(0, ...layout.map((row) => row.busiest));
+  for (let lines = 3; lines <= mostTitles; lines += 1) {
+    fitTitles(lines);
+    if (layout.every((row) => row.lines < lines)) break;
+  }
+  return layout.map(({ lines, showBoundary }) => ({ lines, showBoundary }));
 }
 
 /**
@@ -394,7 +495,9 @@ function getRangeKey(range: EventCalendarDateRange): string {
 export type { EventCalendarDayBucket, EventCalendarIndex, WeekStartsOn };
 export {
   buildEventIndex,
+  compactWeekBars,
   defaultEventOrder,
+  fitAdaptiveWeeks,
   getDayKey,
   getRangeKey,
   getViewDateRange,
