@@ -57,6 +57,7 @@ export type LinkLineProductOutcome =
       hasCover: boolean;
     }
   | { kind: "ambiguous" }
+  | { kind: "defer_proposal" }
   | { kind: "skipped" };
 
 const centsOf = (value: number) => BigInt(Math.round(value * 100));
@@ -269,6 +270,17 @@ export async function enrichOrderLines(
             linkedProducts.add(outcome.productId);
             enriched.add(outcome.productId);
           }
+        } else if (outcome.kind === "defer_proposal") {
+          if (storeUrl || stagedMediaKey || row.sku)
+            proposals.push({
+              expenseId: line.expenseId,
+              title: line.name,
+              productUrl: storeUrl,
+              sku: row.sku ?? null,
+              stagedMediaKey,
+            });
+          else skipped++;
+          continue;
         } else if (outcome.kind === "ambiguous") {
           if (storeUrl || stagedMediaKey || row.sku)
             proposals.push({

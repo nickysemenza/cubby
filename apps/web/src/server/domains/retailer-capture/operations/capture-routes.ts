@@ -775,6 +775,12 @@ function clipPorts(
               let hasCover =
                 matched.kind === "matched" ? matched.hasCover : false;
               if (!nextProductId || !nextShortcode) {
+                // If a row carries a vendor SKU without a listing URL, that SKU
+                // cannot be persisted to `BrowserProductEvidence` (`url` is
+                // required), so defer to a `lineLinkProposal` rather than
+                // creating a Product whose SKU identity would be lost on races.
+                if (lineInput.sku && !lineInput.url)
+                  return { kind: "defer_proposal" };
                 const parsedSource = URL.parse(lineInput.sourcePageUrl);
                 const bareSource = parsedSource
                   ? `${parsedSource.origin}${parsedSource.pathname}`
