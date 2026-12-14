@@ -308,6 +308,7 @@ function TableInspectorLayout({
       title={inspector.title}
       onClose={inspector.onClose}
       selection={currentRowBox}
+      className="md:has-[>dialog[data-peek-popover]]:[--floating-inspector-inset:calc(min(var(--side-panel-width),60vw)+2.5rem)]"
     >
       {children}
     </FloatingInspectorLayout>

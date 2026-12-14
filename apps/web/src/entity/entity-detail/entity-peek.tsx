@@ -11,6 +11,7 @@ import { entityLabel } from "~/entity/entities";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { InspectorResizeHandle } from "~/ui/surfaces/floating-inspector";
 import { PeekPopover } from "~/ui/surfaces/peek-popover";
 import { useTableRowStep } from "~/ui/surfaces/side-panel";
 import { MonogramTile } from "~/ui/surfaces/sunroom";
@@ -69,6 +70,8 @@ export function EntityPeek({
   return (
     <PeekPopover
       label={`${label} peek`}
+      style={{ width: "min(var(--side-panel-width), 60vw)" }}
+      resizeHandle={<InspectorResizeHandle />}
       leading={
         <EntityIdentityMark
           entity={entity}

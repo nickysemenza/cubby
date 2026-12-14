@@ -110,7 +110,7 @@ function useDialogFocus(
 }
 
 /**
- * Level 1 of the detail continuum: a 380px floating card over the list's
+ * Level 1 of the detail continuum: a floating card over the list's
  * top-right edge. Modeless — the list stays live under it, so a click on
  * another row or J/K re-targets the peek without closing it. Enter expands
  * to the Nested Sheet, ⌘Enter opens the full dossier, Esc closes.
@@ -127,6 +127,7 @@ export function PeekPopover({
   expandLabel = "Expand sheet",
   onOpenFull,
   style,
+  resizeHandle,
   children,
 }: {
   /** Accessible name of the card ("Product peek"). */
@@ -146,6 +147,7 @@ export function PeekPopover({
   onOpenFull?: () => void;
   /** Places the card beside its opener instead of the list's top-right edge. */
   style?: CSSProperties;
+  resizeHandle?: ReactNode;
   children?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -172,6 +174,7 @@ export function PeekPopover({
         style={style}
         className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
       >
+        {resizeHandle}
         {activeDrill ? (
           <>
             <div className="-mx-3.5 -mt-3.5">

@@ -265,9 +265,9 @@ function useListInitialColumnVisibility(
       // while it is the sort.
       createdAt: false,
       updatedAt: false,
-      // A Run already shows its own state and reason; the generic machinery
-      // stage duplicates that state and can disagree with it.
-      ...(entity === "run" ? { machineryStage: false } : {}),
+      // Stage is operational evidence. Keep it available in Display while
+      // leaving the daily comparison and the Run's own status unobstructed.
+      machineryStage: false,
       ...overrides,
     }),
     [entity, overrides, queryClient],

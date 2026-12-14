@@ -122,7 +122,7 @@ const gripSign = (card: HTMLElement | null) =>
  * The card's content-side grip: drag, or focus and use the arrow keys;
  * double-click or Home/0 restores the default width.
  */
-function InspectorResizeHandle() {
+export function InspectorResizeHandle() {
   const { width, setWidth } = useInspectorWidth();
   const drag = useRef<{
     x: number;
@@ -137,7 +137,7 @@ function InspectorResizeHandle() {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const card = event.currentTarget.closest<HTMLElement>(
-      "[data-floating-inspector]",
+      "[data-floating-inspector], [data-peek-popover]",
     );
     drag.current = {
       x: event.clientX,
@@ -176,7 +176,7 @@ function InspectorResizeHandle() {
     if (toward === 0) return;
     event.preventDefault();
     const card = event.currentTarget.closest<HTMLElement>(
-      "[data-floating-inspector]",
+      "[data-floating-inspector], [data-peek-popover]",
     );
     const step = toward * gripSign(card) * KEYBOARD_STEP_PX;
     setWidth((card?.getBoundingClientRect().width ?? DEFAULT_WIDTH_PX) + step);

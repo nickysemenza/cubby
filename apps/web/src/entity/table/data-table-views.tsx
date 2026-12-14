@@ -317,7 +317,6 @@ function ViewTabs({
             <Picker
               presentation="inline"
               label={label}
-              placeholder="Find a view…"
               options={tabs.map((tab) => ({
                 value: tab.key,
                 label: tab.label,
