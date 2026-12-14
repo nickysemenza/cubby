@@ -135,10 +135,11 @@ describe("domains", () => {
     });
   });
 
-  it("never approves a whole shared platform", () => {
-    for (const platform of ["myshopify.com", "etsy.com", "square.site"])
+  it("never approves a whole shared hosting platform", () => {
+    for (const platform of ["myshopify.com", "bigcommerce.com", "square.site"])
       expect(approveDomain(settings, platform).approved).toBe(false);
     expect(isApprovableDomain("acme.myshopify.com")).toBe(true);
+    expect(isApprovableDomain("etsy.com")).toBe(true);
   });
 
   it("never approves a private suffix root", () => {
@@ -680,7 +681,7 @@ describe("store scope", () => {
         vendorDomains: ["etsy.com"],
         deniedDomains,
       }),
-    ).toBeNull();
+    ).toBe("etsy.com");
     expect(sameStoreOrigin("acme.myshopify.com", "other.myshopify.com")).toBe(
       false,
     );
