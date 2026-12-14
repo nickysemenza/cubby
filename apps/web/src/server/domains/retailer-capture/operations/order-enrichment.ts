@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import type { BrowserLineLinkProposal } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -19,7 +20,7 @@ import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/rep
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
-import { sameStoreOrigin, verifiedPageUrl } from "../policy/domain-scope";
+import { sameStoreOrigin } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
 import { orderMemoryKey, recordLineLinkProposals } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
@@ -79,10 +80,12 @@ function pairLines(
  * exactly one existing line gives that line's Product a literal listing URL
  * on the store's own origin and, when the Product has no cover, the row's
  * staged thumbnail (consumed from this browser's reservation under the key's
- * fence). Catalog and cover lookups are queued for the paired Products. A
- * paired line with no Product yet is never skipped silently: its row's
- * listing URL, SKU and staged thumbnail key are staged as a Product-link
- * proposal on the order's memory, counted as queued.
+ * fence) when the row's image URL is on an allowed image host. Catalog and
+ * cover lookups are queued for the paired Products. A paired line with no
+ * Product yet is never skipped silently: its row's listing URL, SKU (alone
+ * if that is all it has) and staged thumbnail key are staged as a
+ * Product-link proposal on the order's memory, counted as queued; a row with
+ * none of them is counted unmatched, never matched.
  *
  * Money is out of reach by construction: nothing here writes a Purchase, an
  * Expense, an allocation or a settlement; only Product evidence, images,
@@ -150,6 +153,10 @@ export async function enrichOrderLines(
   // cover only the first Product, never fail the second on a spent key.
   const promoted = new Set<string>();
 
+  // Rows paired to a line but carrying nothing usable (an unlinked line with
+  // no store URL, no safe thumbnail and no SKU) enrich nothing: they are
+  // counted as unmatched, never as matched.
+  let skipped = 0;
   for (const [rowIndex, lineIndex] of pairs) {
     const row = input.lines[rowIndex]!;
     const line = lines[lineIndex]!;
@@ -158,15 +165,24 @@ export async function enrichOrderLines(
       productUrl && sameStoreOrigin(new URL(productUrl).hostname, pageHost)
         ? productUrl
         : null;
+    // A staged thumbnail is promoted only with the row's own image URL, which
+    // the caller kept only on the store's allowed image hosts.
+    const stagedMediaKey =
+      row.stagedMediaKey && row.imageUrl && verifiedPageUrl(row.imageUrl)
+        ? row.stagedMediaKey
+        : null;
     if (!line.productId || !line.productShortcode) {
-      if (storeUrl || row.stagedMediaKey)
+      // A SKU alone is still evidence: it is staged as a proposal under this
+      // exact Vendor, never compared against a sibling store's SKUs.
+      if (storeUrl || stagedMediaKey || row.sku)
         proposals.push({
           expenseId: line.expenseId,
           title: line.name,
           productUrl: storeUrl,
           sku: row.sku ?? null,
-          stagedMediaKey: row.stagedMediaKey ?? null,
+          stagedMediaKey,
         });
+      else skipped++;
       continue;
     }
     const productId = parseEntityId("product", line.productId);
@@ -184,16 +200,16 @@ export async function enrichOrderLines(
     )
       enriched.add(line.productId);
     if (
-      row.stagedMediaKey &&
+      stagedMediaKey &&
       !line.hasCover &&
       !covered.has(line.productId) &&
-      !promoted.has(row.stagedMediaKey)
+      !promoted.has(stagedMediaKey)
     ) {
-      promoted.add(row.stagedMediaKey);
+      promoted.add(stagedMediaKey);
       attachedMedia.push(
         await deps.attachCover(
           parseShortcodeFor("product", line.productShortcode),
-          row.stagedMediaKey,
+          stagedMediaKey,
           input.pageUrl,
         ),
       );
@@ -221,9 +237,9 @@ export async function enrichOrderLines(
       )
     : 0;
   return {
-    matchedLineCount: pairs.size,
+    matchedLineCount: pairs.size - skipped,
     ambiguousLineCount: ambiguous,
-    unmatchedLineCount: unmatched,
+    unmatchedLineCount: unmatched + skipped,
     enrichedProductsCount: enriched.size,
     attachedCoversCount: covered.size,
     queuedEnrichmentCount: queued.requestedCovers.length + staged,

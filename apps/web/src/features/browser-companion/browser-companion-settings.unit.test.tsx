@@ -139,7 +139,19 @@ describe("BrowserCompanionSettings", () => {
     renderSettings();
     expect(
       await screen.findByText(
-        "No stores yet. Nothing is captured until you approve a store.",
+        "No stores yet. Nothing is captured automatically until you approve a store.",
+      ),
+    ).toBeVisible();
+    // Approval gates automatic capture only; a member's own save needs none.
+    expect(
+      screen.getByText(
+        /Saving a page yourself from the extension works on any site that isn't blocked/u,
+      ),
+    ).toBeVisible();
+    // Quiet backfill opens only missing and unitemized orders.
+    expect(
+      screen.getByText(
+        /open each order Cubby is missing or hasn't itemized in a background tab, up to your daily page limit\. Other orders aren't opened\./u,
       ),
     ).toBeVisible();
     expect(screen.queryByRole("list", { name: "Approved stores" })).toBeNull();

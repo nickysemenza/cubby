@@ -1,12 +1,12 @@
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
-import { verifiedPageUrl } from "../policy/domain-scope";
 import type { CaptureMember } from "./grants";
 
 /**
@@ -74,20 +74,27 @@ export async function productEvidenceUrls(
 }
 
 /**
- * Live Products this member's browser saw at these Vendors under a listing
- * URL or a Vendor-scoped SKU. A SKU is compared only within the page's Vendor
- * (and its sibling retailers), never across stores or members.
+ * Live Products this member's browser saw under a listing URL at the page's
+ * Vendor family (`vendorIds`, siblings included), or under a SKU at exactly
+ * the page's own Vendor (`exactVendorIds`): a sibling retailer's identical
+ * SKU names another item, so a SKU is never compared across stores, sibling
+ * or not, or across members.
  */
 export async function productsByEvidence(
   db: Database,
   member: CaptureMember,
-  vendorIds: readonly VendorId[],
+  scope: {
+    vendorIds: readonly VendorId[];
+    exactVendorIds: readonly VendorId[];
+  },
   input: { urls: readonly string[]; skus: readonly string[] },
 ): Promise<string[]> {
   const urls = input.urls
     .map(verifiedPageUrl)
     .filter((url): url is string => url !== null);
-  if (!vendorIds.length || (!urls.length && !input.skus.length)) return [];
+  const skus = scope.exactVendorIds.length ? input.skus : [];
+  const byUrl = scope.vendorIds.length ? urls : [];
+  if (!byUrl.length && !skus.length) return [];
   const rows = await repositoryQueries(db)
     .selectDistinct({ productId: browserProductEvidence.productId })
     .from(browserProductEvidence)
@@ -101,11 +108,20 @@ export async function productsByEvidence(
     .where(
       and(
         eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
-        inArray(browserProductEvidence.vendorId, [...vendorIds]),
         or(
-          urls.length ? inArray(browserProductEvidence.url, urls) : undefined,
-          input.skus.length
-            ? inArray(browserProductEvidence.sku, [...input.skus])
+          byUrl.length
+            ? and(
+                inArray(browserProductEvidence.vendorId, [...scope.vendorIds]),
+                inArray(browserProductEvidence.url, byUrl),
+              )
+            : undefined,
+          skus.length
+            ? and(
+                inArray(browserProductEvidence.vendorId, [
+                  ...scope.exactVendorIds,
+                ]),
+                inArray(browserProductEvidence.sku, [...skus]),
+              )
             : undefined,
         ),
       ),

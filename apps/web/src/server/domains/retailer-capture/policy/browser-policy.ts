@@ -29,11 +29,36 @@ const domainList = (values: unknown): string[] =>
       ].sort()
     : [];
 
-/** The member's effective defaults, with domain lists normalized. */
+/**
+ * Only approvals that are safe to act on: a real registrable or tenant
+ * domain (never a bare suffix, a private-suffix root like `cloudfront.net`
+ * or a whole shared platform) that no built-in or member deny list covers.
+ * Applied on every read, so an entry stored before a rule tightened grants
+ * nothing.
+ */
+function safeApprovals(
+  approved: readonly string[],
+  memberDenied: readonly string[],
+): string[] {
+  const denied = [
+    ...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
+    ...memberDenied,
+  ];
+  return approved.filter(
+    (domain) =>
+      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, denied),
+  );
+}
+
+/**
+ * The member's effective defaults, with domain lists normalized and unsafe
+ * approvals dropped (see {@link safeApprovals}).
+ */
 export function resolveBrowserSettings(
   row: SettingsRow,
 ): BrowserCompanionSettings {
   const merged = { ...DEFAULT_BROWSER_COMPANION_SETTINGS, ...row };
+  const deniedDomains = domainList(merged.deniedDomains);
   return {
     passiveOrderCapture: merged.passiveOrderCapture,
     quietOrderListBackfill: merged.quietOrderListBackfill,
@@ -45,8 +70,11 @@ export function resolveBrowserSettings(
     backgroundOrderFetch: merged.backgroundOrderFetch,
     backgroundDailyCap: merged.backgroundDailyCap,
     macSignInNotifications: merged.macSignInNotifications,
-    approvedDomains: domainList(merged.approvedDomains),
-    deniedDomains: domainList(merged.deniedDomains),
+    approvedDomains: safeApprovals(
+      domainList(merged.approvedDomains),
+      deniedDomains,
+    ),
+    deniedDomains,
   };
 }
 

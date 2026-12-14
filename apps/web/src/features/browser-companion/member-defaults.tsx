@@ -276,10 +276,10 @@ export function MemberDefaults({
         <Stack gap="md">
           <DomainList
             label="Approved stores"
-            description="The extension captures and clips only on these stores and their subdomains. Check “Remember … for future captures” when you save from a store's page in the extension, or add it here."
+            description="Automatic order capture and background sync run only on these stores and their subdomains. Saving a page yourself from the extension works on any site that isn't blocked, with no approval needed. Check “Remember … for future captures” when you save from a store's page, or add it here."
             domains={settings.approvedDomains}
             placeholder="example.com"
-            emptyText="No stores yet. Nothing is captured until you approve a store."
+            emptyText="No stores yet. Nothing is captured automatically until you approve a store."
             pending={update.isPending}
             check={(domain) =>
               isDeniedBrowserHost(domain, [

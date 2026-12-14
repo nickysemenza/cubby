@@ -289,7 +289,7 @@ export const CAPTURE_TOGGLES: readonly SettingToggle[] = [
     key: "quietOrderListBackfill",
     label: "Find missing orders",
     description:
-      "When you view a store's order list, automatically open each order Cubby is missing or hasn't itemized in a background tab, up to your daily page limit, and add product links and photos to the rest without changing amounts. Off until you turn it on.",
+      "When you view an approved store's order list, open each order Cubby is missing or hasn't itemized in a background tab, up to your daily page limit. Other orders aren't opened. Off until you turn it on.",
   },
   {
     key: "checkoutBadgeDetection",

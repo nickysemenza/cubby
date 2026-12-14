@@ -24,24 +24,34 @@ import { browserHoldSql } from "./purchase-state";
 /**
  * The member's unreleased held observation of this receipt, or null: one held
  * at the Vendor or any of its sibling retailers under one of the clip's keys,
- * or for the same order number compared as `normalizeOrderKey` compares it
- * (`#AB123`, `ab123` and `AB123` are one order, from any page URL or host).
- * A re-clip of a held receipt waits for the member's release however its
- * gates read now: only {@link releaseHeldReceipt} lifts a hold.
+ * under any durable replay alias the held observation recorded (its page,
+ * canonical or locator URL, or an order key; see `replayAliases`), or for the
+ * same order number compared as `normalizeOrderKey` compares it (`#AB123`,
+ * `ab123` and `AB123` are one order, from any page URL or host). A receipt
+ * held numberless at one URL is thus still found when it returns numbered at
+ * its canonical or locator URL, or at a sibling. A re-clip of a held receipt
+ * waits for the member's release however its gates read now: only
+ * {@link releaseHeldReceipt} lifts a hold.
  */
 export async function findUnreleasedHold(
   db: Database,
   member: CaptureMember,
   receipt: {
     vendorIds: readonly string[];
-    externalKey: string;
+    externalKey: string | null;
     alternateExternalKeys?: readonly string[];
     orderId: string | null;
+    aliases?: readonly string[];
   },
 ): Promise<string | null> {
   const externalKeys = [
-    ...new Set([receipt.externalKey, ...(receipt.alternateExternalKeys ?? [])]),
+    ...new Set(
+      [receipt.externalKey, ...(receipt.alternateExternalKeys ?? [])].filter(
+        (key): key is string => !!key,
+      ),
+    ),
   ];
+  const aliases = [...new Set(receipt.aliases ?? [])];
   const vendorIds = [...new Set(receipt.vendorIds)].map((id) =>
     parseEntityId("vendor", id),
   );
@@ -56,13 +66,22 @@ export async function findUnreleasedHold(
         eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
         inArray(sourceOrderObservation.vendorId, vendorIds),
         or(
-          inArray(sourceOrderObservation.sourceExternalKey, externalKeys),
+          externalKeys.length
+            ? inArray(sourceOrderObservation.sourceExternalKey, externalKeys)
+            : undefined,
+          aliases.length
+            ? sql`jsonb_exists_any(coalesce(${sourceOrderObservation.extraction} -> 'browserReviewHold' -> 'aliases', '[]'::jsonb), ARRAY[${sql.join(
+                aliases.map((alias) => sql`${alias}`),
+                sql`, `,
+              )}]::text[])`
+            : undefined,
           orderKey
             ? and(
                 sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
                 vendorOrderIdsSql(orderSuffix, [orderKey]),
               )
             : undefined,
+          sql`false`,
         ),
         browserHoldSql(),
       ),

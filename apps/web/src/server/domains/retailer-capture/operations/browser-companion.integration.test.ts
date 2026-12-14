@@ -38,7 +38,9 @@ import {
   toBinding,
 } from "../repo/grants";
 import { updateMemberSettings } from "../repo/settings";
-import { captureForDatabase } from "./capture-routes";
+import { createCaptureHandlers } from "./capture-endpoint";
+import { captureDepsForDatabase } from "./capture-routes";
+import { printedReceiptReader } from "./printed-receipt.fixtures";
 
 const ORIGIN = "https://cubby.example.test";
 const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
@@ -79,7 +81,12 @@ describe("Browser Companion", () => {
       "Synthetic laptop",
       tokenHash,
     );
-    const endpoint = captureForDatabase(db);
+    const printed = new Map<string, Record<string, unknown>>();
+    const endpoint = createCaptureHandlers(
+      captureDepsForDatabase(db, {
+        extractOrder: printedReceiptReader(printed),
+      }),
+    );
     const headers = {
       authorization: `CubbyCapture ${token}`,
       origin: EXTENSION,
@@ -121,6 +128,7 @@ describe("Browser Companion", () => {
       member,
       grant,
       tokenHash,
+      printed,
       endpoint,
       getConfig,
       postJson,
@@ -359,30 +367,33 @@ describe("Browser Companion", () => {
       postedDate: "2026-02-01",
       merchant: "Synthetic shop",
     });
-    const clip = (orderId: string, total: string) =>
-      t.postJson(t.endpoint.clip, "/api/capture/clip", {
-        destination: "auto",
-        pageUrl: `https://shop.example.test/orders/${orderId}`,
-        title: `Order ${orderId}`,
-        jsonLd: [
+    // The page prints its receipt, card payment amount included, as text;
+    // the synthetic model reads it (a `paymentMethod` alone never pays).
+    const clip = (orderId: string, total: string) => {
+      const pageUrl = `https://shop.example.test/orders/${orderId}`;
+      t.printed.set(pageUrl, {
+        "@context": "https://schema.org",
+        "@type": "Order",
+        orderNumber: orderId,
+        orderDate: "2026-02-01",
+        seller: { "@type": "Organization", name: "Synthetic shop" },
+        totalPaymentDue: { price: total, priceCurrency: "USD" },
+        acceptedOffer: [
           {
-            "@context": "https://schema.org",
-            "@type": "Order",
-            orderNumber: orderId,
-            orderDate: "2026-02-01",
-            seller: { "@type": "Organization", name: "Synthetic shop" },
-            paymentMethod: "https://schema.org/CreditCard",
-            totalPaymentDue: { price: total, priceCurrency: "USD" },
-            acceptedOffer: [
-              {
-                "@type": "Offer",
-                price: "10.00",
-                itemOffered: { "@type": "Product", name: "Synthetic gadget" },
-              },
-            ],
+            "@type": "Offer",
+            price: "10.00",
+            itemOffered: { "@type": "Product", name: "Synthetic gadget" },
           },
         ],
       });
+      return t.postJson(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        pageUrl,
+        title: `Order ${orderId}`,
+        orderId,
+        compactText: `Order ${orderId} Synthetic gadget $10.00 Total $${total}`,
+      });
+    };
 
     const clean = await clip("SYN-1001", "10.00");
     expect(clean.status).toBe(200);

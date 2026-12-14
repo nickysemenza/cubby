@@ -11,6 +11,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { ExternalFetchError } from "@cubby/shared/external-fetch";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -73,13 +74,19 @@ export async function resolveProductPublicUrls(
     urls.push(candidate);
   };
 
+  // An identifier's recorded URL is opened later, so it passes the same
+  // strict verifier as any page Cubby reopens: HTTPS, no credentials, no
+  // redirect, action, token or email parameter. An ASIN's canonical URL is
+  // built, not recorded, and passes it by construction.
+  const pushVerified = (candidate: string | null | undefined) =>
+    push(candidate ? verifiedPageUrl(candidate) : null);
   for (const row of externalIds) {
     const parsedKind = externalIdKind.safeParse(row.kind);
     if (!parsedKind.success) {
-      push(row.url);
+      pushVerified(row.url);
       continue;
     }
-    push(
+    pushVerified(
       canonicalExternalIdUrl({
         source: row.source,
         kind: parsedKind.data,

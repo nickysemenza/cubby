@@ -503,6 +503,13 @@ function clipPorts(
           null,
       };
     },
+    findHold: async ({ vendorIds, orderId, aliases }) =>
+      (await findUnreleasedHold(db, member, {
+        vendorIds,
+        externalKey: null,
+        orderId,
+        aliases,
+      })) !== null,
     rememberOrder: (input) =>
       withGrantFence(db, grant, (tx) => recordOrderMemory(tx, member, input)),
     readPurchase: async (shortcode) =>
@@ -577,6 +584,11 @@ function clipPorts(
         passiveCapture:
           approved &&
           (policy ? policy.passiveCapture.value : settings.passiveOrderCapture),
+        quietBackfill:
+          approved &&
+          (policy
+            ? policy.quietBackfill.value
+            : settings.quietOrderListBackfill),
         backgroundFetch:
           approved &&
           (policy
@@ -619,6 +631,7 @@ function clipPorts(
       order,
       externalKey,
       alternateExternalKeys,
+      replayAliases,
       gateReasons,
       lineLinks,
     }) =>
@@ -680,6 +693,7 @@ function clipPorts(
             externalKey,
             alternateExternalKeys,
             orderId: order.orderId,
+            aliases: replayAliases,
           })
         )
           return {
@@ -713,7 +727,11 @@ function clipPorts(
             externalKey,
             ...(lineLinks ? { lineLinks } : {}),
           }),
-          reviewHold ? { reviewHold } : undefined,
+          // The hold carries every durable replay alias of the receipt, so
+          // a later clip from any of its URLs, numbered or not, finds it.
+          reviewHold
+            ? { reviewHold: { detail: reviewHold, aliases: replayAliases } }
+            : undefined,
         );
         const item = out.items[0]!;
         let purchaseId: string | null = null;
@@ -763,6 +781,7 @@ function clipPorts(
       identifiers,
       title,
       vendorIds,
+      exactVendorIds,
     }) => {
       const found = await matchProduct(
         db,
@@ -773,7 +792,7 @@ function clipPorts(
           identifiers: identifiers.slice(0, 10),
           ...(title ? { title } : {}),
         },
-        vendorIds,
+        { vendorIds, exactVendorIds },
       );
       return found ? { shortcode: found.shortcode, name: found.name } : null;
     },
@@ -829,25 +848,28 @@ function clipPorts(
         await resolveStoreVendor(db, member, host),
         settings,
       );
-      let scope = computed;
-      if (requestedScope !== undefined) {
-        // Exactly the domain the member saw, and never a broader one.
-        const requested = requestedApprovalScope(host, requestedScope, {
-          computedScope: computed,
-          deniedDomains: effectiveDeniedDomains(settings),
-        });
-        if (requested.kind === "denied")
-          throw new ClipRefusal(
-            "domain_denied",
-            "Cubby never remembers a denied store.",
-          );
-        if (requested.kind === "invalid")
-          throw new ClipRefusal(
-            "invalid_payload",
-            "That domain does not match this page's store.",
-          );
-        scope = requested.scope;
-      }
+      // Exactly the domain the member saw, and never a broader one: a clip
+      // that does not name it approves nothing.
+      if (requestedScope === undefined)
+        throw new ClipRefusal(
+          "invalid_payload",
+          "Name the exact store domain to remember.",
+        );
+      const requested = requestedApprovalScope(host, requestedScope, {
+        computedScope: computed,
+        deniedDomains: effectiveDeniedDomains(settings),
+      });
+      if (requested.kind === "denied")
+        throw new ClipRefusal(
+          "domain_denied",
+          "Cubby never remembers a denied store.",
+        );
+      if (requested.kind === "invalid")
+        throw new ClipRefusal(
+          "invalid_payload",
+          "That domain does not match this page's store.",
+        );
+      const scope = requested.scope;
       return scope
         ? withGrantFence(db, grant, (tx) =>
             approveBrowserDomain(tx, member, scope),
@@ -1048,9 +1070,12 @@ export function captureDepsForDatabase(
         // A page that read back as a receipt held for review (or whose clip
         // did not settle, or was not the claimed page) parks the task with
         // that outcome recorded; it never counts as completed.
+        // The browser reports a held page as `failed` with reason
+        // `held_for_review`; a `completed` report is checked too.
         const heldForReview =
-          input.outcome === "completed" &&
-          (row.reason === "held_for_review" ||
+          (input.outcome === "completed" || input.outcome === "failed") &&
+          (input.reason === "held_for_review" ||
+            row.reason === "held_for_review" ||
             (await targetHeldForReview(tx, grant.member, row)));
         const stillEligible = heldForReview
           ? false

@@ -24,6 +24,7 @@ import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import {
   browserCaptureCoordination,
+  memberBrowserCompanionSettings,
   browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
@@ -60,6 +61,7 @@ import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
+import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
   claimNextTask,
@@ -94,7 +96,9 @@ import {
   orderFetchEnabled,
   targetHeldForReview,
 } from "./background-tasks";
+import { createCaptureHandlers } from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
+import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
 import { findMissingOrders } from "./missing-orders";
@@ -162,7 +166,9 @@ describe("Browser Companion guards", () => {
       name: "Synthetic shop",
       browserDomains: [SHOP_HOST],
     });
-    const endpoint = captureForDatabase(db);
+    const endpoint = createCaptureHandlers(
+      captureDepsForDatabase(db, { extractOrder: printedReceiptReader }),
+    );
 
     /** One member with a login, a shop account, a card and a browser key. */
     async function member(userId: UserId, name: string) {
@@ -297,16 +303,48 @@ describe("Browser Companion guards", () => {
           ],
   });
 
+  /**
+   * Receipts a clip's page prints, by page URL: what the synthetic model
+   * reads. A page's `paymentMethod` alone never pays its total, so a receipt
+   * that settles prints its one card payment with an amount; `paid: false`
+   * prints none.
+   */
+  const printedReceipts = new Map<string, Parameters<typeof jsonLdOrder>[0]>();
+
+  async function printedReceiptReader(bundle: { pageUrl: string }) {
+    const order = printedReceipts.get(bundle.pageUrl);
+    if (!order) return null;
+    const read = orderFromJsonLd([jsonLdOrder(order)]);
+    if (!read || order.paid === false || read.total === null) return read;
+    return {
+      ...read,
+      tender: "single_payment" as const,
+      tenderNotes: [],
+      payments: [
+        {
+          tender: "card" as const,
+          label: "https://schema.org/CreditCard",
+          amount: read.total,
+          cardLastFour: null,
+        },
+      ],
+    };
+  }
+
+  /** Clip an order page that prints its receipt as text, read by the model. */
   const clipOrder = async (
     endpoint: ReturnType<typeof captureForDatabase>,
     who: Member,
     order: Parameters<typeof jsonLdOrder>[0],
   ) => {
+    const pageUrl = `https://${SHOP_HOST}/orders/${order.orderId}`;
+    printedReceipts.set(pageUrl, order);
     const response = await who.post(endpoint.clip, "/api/capture/clip", {
       destination: "order",
-      pageUrl: `https://${SHOP_HOST}/orders/${order.orderId}`,
+      pageUrl,
       title: `Order ${order.orderId}`,
-      jsonLd: [jsonLdOrder(order)],
+      orderId: order.orderId,
+      compactText: `Order ${order.orderId} Synthetic gadget ${order.orderId} Total $${order.total}`,
     });
     expect(response.status).toBe(200);
     return response.body as BrowserClipOut;
@@ -1372,6 +1410,7 @@ describe("Browser Companion guards", () => {
       const { db, first: a } = t;
       await a.charge(10, "2026-02-01", "Synthetic shop");
       const locator = `https://${SHOP_HOST}/account/orders/5550001234567`;
+      printedReceipts.set(locator, { orderId: "#103565", total: "10.00" });
       const clip = (trigger: "manual" | "passive") =>
         a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
@@ -1379,7 +1418,7 @@ describe("Browser Companion guards", () => {
           pageUrl: locator,
           orderLocatorUrl: locator,
           title: "Order #103565",
-          jsonLd: [jsonLdOrder({ orderId: "#103565", total: "10.00" })],
+          compactText: "Order #103565 Synthetic gadget Total $10.00",
         });
       const first = await clip("manual");
       expect(first.status).toBe(200);
@@ -1562,6 +1601,9 @@ describe("Browser Companion guards", () => {
             title: "Synthetic gadget",
             amount: 12,
             productUrl: `https://${SHOP_HOST}/products/synthetic-gadget`,
+            // The thumbnail's own image link, on the store: a staged cover is
+            // promoted only beside one.
+            imageUrl: `https://${SHOP_HOST}/img/synthetic-gadget.png`,
             stagedMediaKey: staged,
           },
           {
@@ -1841,13 +1883,15 @@ describe("Browser Companion guards", () => {
           expectedUrl: url,
           expectedOrderId: "SYN-1401",
         });
+        printedReceipts.set(url, { orderId: "SYN-1401", total: "21.00" });
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           trigger: "background",
           taskId: claimed.row.id,
           pageUrl: url,
           title: "Order SYN-1401",
-          jsonLd: [jsonLdOrder({ orderId: "SYN-1401", total: "21.00" })],
+          orderId: "SYN-1401",
+          compactText: "Order SYN-1401 Synthetic gadget Total $21.00",
         });
         expect(out.status).toBe(200);
         const body = out.body as BrowserClipOut;
@@ -1883,14 +1927,15 @@ describe("Browser Companion guards", () => {
           new Map(),
         );
         const vendorIds = [parseEntityId("vendor", shop.id)];
+        const scope = { vendorIds, exactVendorIds: vendorIds };
         expect(
-          await productsByEvidence(db, b.key, vendorIds, {
+          await productsByEvidence(db, b.key, scope, {
             urls: [url],
             skus: ["SKU-PRIVATE"],
           }),
         ).toEqual([]);
         expect(
-          await productsByEvidence(db, a.key, vendorIds, {
+          await productsByEvidence(db, a.key, scope, {
             urls: [url],
             skus: [],
           }),
@@ -1963,8 +2008,18 @@ describe("Browser Companion guards", () => {
           pageUrl: `https://${SHOP_HOST}/account/orders/5550007101`,
           title: "Order SYN-7101",
           lineEvidence: [
-            { title: "Synthetic gadget", amount: 12, stagedMediaKey: shared },
-            { title: "Synthetic widget", amount: 8, stagedMediaKey: shared },
+            {
+              title: "Synthetic gadget",
+              amount: 12,
+              imageUrl: `https://${SHOP_HOST}/img/shared.png`,
+              stagedMediaKey: shared,
+            },
+            {
+              title: "Synthetic widget",
+              amount: 8,
+              imageUrl: `https://${SHOP_HOST}/img/shared.png`,
+              stagedMediaKey: shared,
+            },
             {
               title: "Synthetic loose item",
               amount: 3,
@@ -1993,6 +2048,262 @@ describe("Browser Companion guards", () => {
           }),
         ]);
       });
+    });
+  });
+
+  describe("round 2 containment", () => {
+    it("catches a numberless hold when the receipt returns numbered at its canonical URL", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const pageUrl = `https://${SHOP_HOST}/orders/view?id=5551777`;
+      const canonicalUrl = `https://${SHOP_HOST}/orders/receipt-5551777`;
+      await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
+      // The page names no order number: the read has none either.
+      printedReceipts.set(canonicalUrl, { orderId: "", total: "17.00" });
+      const numberless = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        pageUrl,
+        canonicalUrl,
+        title: "Your order",
+        compactText: "Your order Synthetic gadget Total $17.00",
+      });
+      expect(numberless.status).toBe(200);
+      expect(numberless.body).toMatchObject({ stage: "needs_review" });
+      const [held] = await repositoryQueries(db)
+        .select({ extraction: sourceOrderObservation.extraction })
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.ledgerPartyId, a.party.id));
+      const canonicalAlias = (await replayAliases([canonicalUrl], []))[0]!;
+      expect(held?.extraction).toMatchObject({
+        browserReviewHold: {
+          aliases: expect.arrayContaining([canonicalAlias]),
+        },
+      });
+
+      // Every gate would pass now, and the receipt prints its number at the
+      // canonical URL: the durable alias still finds the hold.
+      await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
+      await a.charge(17, "2026-02-01", "Synthetic shop");
+      printedReceipts.set(canonicalUrl, {
+        orderId: "SYN-1777",
+        total: "17.00",
+      });
+      const numbered = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        pageUrl: canonicalUrl,
+        orderId: "SYN-1777",
+        title: "Order SYN-1777",
+        compactText: "Order SYN-1777 Synthetic gadget Total $17.00",
+      });
+      expect(numbered.body).toMatchObject({
+        stage: "needs_review",
+        entity: null,
+        reviewReasons: ["existing_browser_hold"],
+      });
+      expect(await purchasesFor(db, ["SYN-1777"])).toEqual([]);
+      // Another member's identical aliases never match this member's hold.
+      expect(
+        await findUnreleasedHold(db, t.second.key, {
+          vendorIds: [t.shop.id],
+          externalKey: null,
+          orderId: null,
+          aliases: [canonicalAlias],
+        }),
+      ).toBeNull();
+    });
+
+    it("parks a task on the browser's failed held_for_review report", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const claimFor = async (orderId: string) => {
+        const target = await a.ownPurchase(orderId);
+        const claimed = await withTransactionDatabase(db, (tx) =>
+          claimNextTask(
+            tx,
+            a.key,
+            a.grant.grantId,
+            [
+              {
+                kind: "order_detail",
+                targetEntityId: target.id,
+                targetKey: target.id,
+                targetShortcode: target.shortcode,
+                url: `https://${SHOP_HOST}/orders/${orderId}`,
+                expectedHost: SHOP_HOST,
+                expectedOrderId: orderId,
+                vendorAccountId: parseEntityId("vendorAccount", a.account.id),
+                pauseScopeKey: `account:${a.account.id}`,
+              },
+            ],
+            50,
+          ),
+        );
+        if (claimed.kind !== "claimed") throw new Error("expected a claim");
+        return claimed.row.id;
+      };
+      const report = (taskId: string, body: Record<string, unknown>) =>
+        a.post(
+          t.endpoint.taskReport,
+          `/api/capture/tasks/${taskId}/report`,
+          body,
+          { taskId },
+        );
+      const statusOf = async (taskId: string) => {
+        const [row] = await repositoryQueries(db)
+          .select({
+            status: browserCaptureCoordination.status,
+            reason: browserCaptureCoordination.reason,
+          })
+          .from(browserCaptureCoordination)
+          .where(eq(browserCaptureCoordination.id, taskId));
+        return row;
+      };
+
+      // The extension's actual payload for a page held for review.
+      const failed = await claimFor("SYN-1801");
+      expect(
+        (await report(failed, { outcome: "failed", reason: "held_for_review" }))
+          .body,
+      ).toEqual({
+        accepted: true,
+        stillEligible: false,
+        status: "cooldown",
+        heldForReview: true,
+      });
+      expect(await statusOf(failed)).toEqual({
+        status: "cooldown",
+        reason: "held_for_review",
+      });
+
+      // Defense in depth: a `completed` report carrying the hold reason
+      // parks the task too, never completing it.
+      const completed = await claimFor("SYN-1802");
+      expect(
+        (
+          await report(completed, {
+            outcome: "completed",
+            reason: "held_for_review",
+          })
+        ).body,
+      ).toMatchObject({ heldForReview: true, status: "cooldown" });
+      expect(await statusOf(completed)).toEqual({
+        status: "cooldown",
+        reason: "held_for_review",
+      });
+
+      // An ordinary failure is still just a failure.
+      const network = await claimFor("SYN-1803");
+      expect(
+        (await report(network, { outcome: "failed", reason: "network" })).body,
+      ).toMatchObject({ heldForReview: false, status: "cooldown" });
+      expect(await statusOf(network)).toMatchObject({ reason: "network" });
+    });
+
+    it("ignores and strips stored unsafe approvals, and never approves one", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      await updateMemberSettings(db, a.key, { approvedDomains: [SHOP_HOST] });
+      // Entries stored before the rule tightened, written past validation.
+      await repositoryQueries(db)
+        .update(memberBrowserCompanionSettings)
+        .set({
+          approvedDomains: [
+            "cloudfront.net",
+            "myshopify.com",
+            "com",
+            SHOP_HOST,
+          ],
+        })
+        .where(eq(memberBrowserCompanionSettings.userId, a.key.userId));
+      expect((await readMemberSettings(db, a.key)).approvedDomains).toEqual([
+        SHOP_HOST,
+      ]);
+      await updateMemberSettings(db, a.key, { passiveOrderCapture: true });
+      const [stored] = await repositoryQueries(db)
+        .select({
+          approvedDomains: memberBrowserCompanionSettings.approvedDomains,
+        })
+        .from(memberBrowserCompanionSettings)
+        .where(eq(memberBrowserCompanionSettings.userId, a.key.userId));
+      expect(stored?.approvedDomains).toEqual([SHOP_HOST]);
+      expect(await approveBrowserDomain(db, a.key, "cloudfront.net")).toBe(
+        false,
+      );
+    });
+
+    it("refuses a remembered store without its exact scope, or with a widened one", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const clip = (extra: Record<string, unknown>) =>
+        a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "product",
+          pageUrl: `https://www.${SHOP_HOST}/products/widget`,
+          title: "Synthetic widget",
+          approveDomain: true,
+          ...extra,
+        });
+      expect((await clip({})).status).toBe(422);
+      expect(
+        (await clip({ approveDomainScope: `www.${SHOP_HOST}` })).status,
+      ).toBe(422);
+      expect((await readMemberSettings(db, a.key)).approvedDomains).toEqual([]);
+    });
+
+    it("counts only lines that enriched, staging a SKU-only row, never a bare one", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const gadget = await insert(db, "product", { name: "Synthetic gadget" });
+      const order = await a.ownPurchase("SYN-7201");
+      const lines = new Map<string, string>();
+      for (const [name, cost, productId] of [
+        ["Synthetic gadget", 1200n, gadget.id],
+        ["Synthetic sku item", 400n, null],
+        ["Synthetic bare item", 300n, null],
+      ] as const) {
+        const row = await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name,
+          cost,
+          date: "2026-04-01",
+          costType: "materials",
+          purchaseId: order.id,
+          ...(productId ? { productId } : {}),
+        });
+        lines.set(name, (row as { id: string }).id);
+      }
+      const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        intent: "enrich",
+        orderId: "SYN-7201",
+        pageUrl: `https://${SHOP_HOST}/account/orders/5550007201`,
+        title: "Order SYN-7201",
+        lineEvidence: [
+          { title: "Synthetic gadget", amount: 12 },
+          { title: "Synthetic sku item", amount: 4, sku: "SKU-7201" },
+          {
+            title: "Synthetic bare item",
+            amount: 3,
+            productUrl: "https://elsewhere-shop.test/products/bare",
+          },
+        ],
+      });
+      expect(out.status).toBe(200);
+      expect((out.body as BrowserClipOut).enrichment).toMatchObject({
+        matchedLineCount: 2,
+        ambiguousLineCount: 0,
+        unmatchedLineCount: 1,
+      });
+      const [memory] = await repositoryQueries(db)
+        .select({ proposals: browserOrderLocator.lineLinkProposals })
+        .from(browserOrderLocator)
+        .where(eq(browserOrderLocator.orderKey, "order:SYN-7201"));
+      expect(memory?.proposals).toEqual([
+        expect.objectContaining({
+          expenseId: lines.get("Synthetic sku item"),
+          productUrl: null,
+          sku: "SKU-7201",
+        }),
+      ]);
     });
   });
 });

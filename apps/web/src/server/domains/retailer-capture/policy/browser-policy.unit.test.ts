@@ -1,6 +1,7 @@
 import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
 import { describe, expect, it } from "vite-plus/test";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { purchaseStateOf } from "../repo/purchase-state";
@@ -26,7 +27,6 @@ import {
   registrableDomain,
   requestedApprovalScope,
   sameStoreOrigin,
-  verifiedPageUrl,
 } from "./domain-scope";
 
 const settings = DEFAULT_BROWSER_COMPANION_SETTINGS;
@@ -397,7 +397,9 @@ describe("AI receipt gates", () => {
     ]);
     expect(unstated).toMatchObject({
       currency: null,
-      tender: "single_payment",
+      // A named method is a note, never a payment of the total.
+      tender: "not_printed",
+      payments: [],
     });
     expect(conservationRefusal(unstated!)).toBe("missing_currency");
   });

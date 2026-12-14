@@ -125,15 +125,27 @@ async function vendorIssuedProducts(
 }
 
 /**
+ * The Vendors a Product match may read: the page's Vendor family (siblings
+ * included) for listing-URL evidence, and exactly the page's own Vendor for
+ * store-issued SKU, MPN and variant ids.
+ */
+export type ProductMatchScope = {
+  vendorIds: readonly VendorId[];
+  exactVendorIds: readonly VendorId[];
+};
+
+const NO_VENDOR: ProductMatchScope = { vendorIds: [], exactVendorIds: [] };
+
+/**
  * The live Products a page names, by identity that holds across stores
- * (ASIN, barcode, a recorded listing URL) or, within the page's Vendor only,
- * by a store-issued SKU or variant id.
+ * (ASIN, barcode, a recorded listing URL) or, within exactly the page's own
+ * Vendor (never a sibling), by a store-issued SKU, MPN or variant id.
  */
 async function productCandidates(
   db: Database,
   member: CaptureMember,
   input: ProductQuery,
-  vendorIds: readonly VendorId[],
+  scope: ProductMatchScope,
 ): Promise<string[]> {
   const q = repositoryQueries(db);
   const identifiers = input.identifiers ?? [];
@@ -187,12 +199,12 @@ async function productCandidates(
       ),
     )
     .limit(3);
-  const scoped = vendorIds.length
-    ? [
-        ...(await productsByEvidence(db, member, vendorIds, { urls, skus })),
-        ...(skus.length ? await vendorIssuedProducts(db, vendorIds, skus) : []),
-      ]
-    : [];
+  const scoped = [
+    ...(await productsByEvidence(db, member, scope, { urls, skus })),
+    ...(skus.length && scope.exactVendorIds.length
+      ? await vendorIssuedProducts(db, scope.exactVendorIds, skus)
+      : []),
+  ];
   return [...new Set([...global.map((row) => row.id as string), ...scoped])];
 }
 
@@ -205,10 +217,10 @@ export async function matchProduct(
   db: Database,
   member: CaptureMember,
   input: ProductQuery,
-  vendorIds: readonly VendorId[] = [],
+  scope: ProductMatchScope = NO_VENDOR,
 ): Promise<BrowserContextOut["product"]> {
   const q = repositoryQueries(db);
-  const candidates = await productCandidates(db, member, input, vendorIds);
+  const candidates = await productCandidates(db, member, input, scope);
   let productId = candidates.length === 1 ? candidates[0]! : null;
   if (!productId && candidates.length === 0 && input.title) {
     const byName = await q
@@ -411,7 +423,10 @@ export async function lookupContext(
   const vendorIds = resolved?.vendor.vendorIds ?? [];
   const [order, productMatch, recent] = await Promise.all([
     matchOrder(db, member, vendorIds, input),
-    matchProduct(db, member, input, vendorIds),
+    matchProduct(db, member, input, {
+      vendorIds,
+      exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
+    }),
     recentTargets(db),
   ]);
   const account = resolved?.account ?? null;

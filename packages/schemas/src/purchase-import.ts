@@ -311,6 +311,12 @@ export const importExtractionReviewReason = z.enum([
  */
 const browserReviewHold = z.object({
   detail: z.string().trim().min(1).max(2_000),
+  /**
+   * Durable replay aliases of the held receipt (hashed page, canonical and
+   * locator URLs, normalized order keys): a later clip of the same receipt
+   * from any of them, at its Vendor or a sibling, finds this hold.
+   */
+  aliases: z.array(z.string().min(1).max(200)).max(20).optional(),
 });
 
 export const importExtractionOutcome = z

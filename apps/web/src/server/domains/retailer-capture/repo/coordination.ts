@@ -307,27 +307,31 @@ export async function settleClaim(
     updatedAt: now,
   } as const;
   const where = eq(browserCaptureCoordination.id, row.id);
+  // A page that read back as a receipt Cubby held for the member's review
+  // parks the target with that reason until the member decides, whether the
+  // browser reported it completed or (as it does) failed `held_for_review`.
+  if (
+    options.heldForReview &&
+    (report.outcome === "completed" || report.outcome === "failed")
+  ) {
+    await q
+      .update(browserCaptureCoordination)
+      .set({
+        ...released,
+        status: "cooldown",
+        reason: "held_for_review",
+        cooldownUntil: new Date(now.getTime() + SKIPPED_COOLDOWN_MS),
+      })
+      .where(where);
+    return {
+      accepted: true,
+      stillEligible: false,
+      status: "cooldown",
+      heldForReview: true,
+    };
+  }
   switch (report.outcome) {
     case "completed": {
-      if (options.heldForReview) {
-        // The page read back as a receipt Cubby held for the member's
-        // review: park the target with that reason until the member decides.
-        await q
-          .update(browserCaptureCoordination)
-          .set({
-            ...released,
-            status: "cooldown",
-            reason: "held_for_review",
-            cooldownUntil: new Date(now.getTime() + SKIPPED_COOLDOWN_MS),
-          })
-          .where(where);
-        return {
-          accepted: true,
-          stillEligible: false,
-          status: "cooldown",
-          heldForReview: true,
-        };
-      }
       if (!stillEligible) {
         await q
           .update(browserCaptureCoordination)

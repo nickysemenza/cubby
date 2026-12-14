@@ -1,5 +1,5 @@
 import {
-  browserClipInput,
+  browserClipRequest,
   browserClipOut,
   browserCompanionConfig,
   browserCompanionGrantStatus,
@@ -661,7 +661,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   );
 
   const clip = tokenPost(
-    browserClipInput,
+    browserClipRequest,
     browserClipOut,
     (grant, input, request) => deps.clip(grant, input, request),
     { limit: MAX_CLIP_BODY_BYTES },

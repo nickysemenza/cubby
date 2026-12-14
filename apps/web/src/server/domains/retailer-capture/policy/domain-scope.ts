@@ -209,53 +209,6 @@ export function requestedApprovalScope(
 export const isApprovableDomain = (domain: string): boolean =>
   !isMultiMerchantDomain(domain) && registrableDomain(domain) !== null;
 
-/**
- * The only query parameters a stored or reopened page may carry: read-only
- * identifiers of an order, listing or variant. Any other parameter (a token,
- * signature, email, tracking tag, redirect target, or an action such as
- * `action=cancel`) refuses the URL.
- */
-const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
-  "id",
-  "orderid",
-  "order_id",
-  "ordernumber",
-  "order_number",
-  "sku",
-  "v",
-  "variant",
-  "region_country",
-]);
-const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
-/** A path segment that performs an action rather than showing a page. */
-const ACTION_PATH =
-  /\/(?:cancel|delete|remove|logout|log-out|signout|sign-out|unsubscribe|return-items?|start-return)(?:[/_.-]|$)/iu;
-
-/**
- * A URL Cubby may store or open later: HTTPS, no credentials or port, not a
- * redirect, click-tracking or action path, and only allowlisted read-only
- * query parameters (see {@link READ_ONLY_PARAMS}). Returns the URL without
- * its fragment, or null.
- */
-export function verifiedPageUrl(value: string): string | null {
-  const url = URL.parse(value);
-  if (
-    !url ||
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.port ||
-    !normalizeBrowserDomain(url.hostname)
-  )
-    return null;
-  if (REDIRECT_PATH.test(url.pathname) || ACTION_PATH.test(url.pathname))
-    return null;
-  for (const name of url.searchParams.keys())
-    if (!READ_ONLY_PARAMS.has(name.toLowerCase())) return null;
-  url.hash = "";
-  return url.href;
-}
-
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
 export function sameStoreOrigin(left: string, right: string): boolean {
   const a = normalizeBrowserDomain(left);

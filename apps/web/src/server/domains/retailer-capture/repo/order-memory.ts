@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import {
   browserOrderLocator,
@@ -19,7 +20,6 @@ import {
 } from "~/server/domains/purchase-money/repo/order-identity";
 import { purchase } from "~/server/generated/entity-table-definitions.gen";
 
-import { verifiedPageUrl } from "../policy/domain-scope";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 import {

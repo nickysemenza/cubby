@@ -15,7 +15,9 @@ import {
   listMemberGrants,
   revokeMemberGrant,
 } from "../repo/grants";
-import { captureForDatabase } from "./capture-routes";
+import { createCaptureHandlers } from "./capture-endpoint";
+import { captureDepsForDatabase } from "./capture-routes";
+import { printedReceiptReader } from "./printed-receipt.fixtures";
 
 const SHOP_HOST = "shop.example.test";
 
@@ -54,9 +56,31 @@ describe("Member-bound capture", () => {
       "Synthetic browser",
       await captureTokenHash(token),
     );
-    const endpoint = captureForDatabase(db);
-    const clip = (orderId: string, total = "10.00") =>
-      endpoint.clip.POST({
+    // Each page prints its receipt, card payment amount included, as text;
+    // the synthetic model reads it (a `paymentMethod` alone never pays).
+    const printed = new Map<string, Record<string, unknown>>();
+    const endpoint = createCaptureHandlers(
+      captureDepsForDatabase(db, {
+        extractOrder: printedReceiptReader(printed),
+      }),
+    );
+    const clip = (orderId: string, total = "10.00") => {
+      const pageUrl = `https://${SHOP_HOST}/orders/${orderId}`;
+      printed.set(pageUrl, {
+        "@context": "https://schema.org",
+        "@type": "Order",
+        orderNumber: orderId,
+        orderDate: "2026-01-15",
+        totalPaymentDue: { price: total, priceCurrency: "USD" },
+        acceptedOffer: [
+          {
+            "@type": "Offer",
+            price: total,
+            itemOffered: { "@type": "Product", name: "Synthetic Widget" },
+          },
+        ],
+      });
+      return endpoint.clip.POST({
         params: {},
         request: new Request("https://cubby.example.test/api/capture/clip", {
           method: "POST",
@@ -67,31 +91,14 @@ describe("Member-bound capture", () => {
           },
           body: JSON.stringify({
             destination: "order",
-            pageUrl: `https://${SHOP_HOST}/orders/${orderId}`,
+            pageUrl,
             title: `Order ${orderId}`,
-            jsonLd: [
-              {
-                "@context": "https://schema.org",
-                "@type": "Order",
-                orderNumber: orderId,
-                orderDate: "2026-01-15",
-                paymentMethod: "https://schema.org/CreditCard",
-                totalPaymentDue: { price: total, priceCurrency: "USD" },
-                acceptedOffer: [
-                  {
-                    "@type": "Offer",
-                    price: total,
-                    itemOffered: {
-                      "@type": "Product",
-                      name: "Synthetic Widget",
-                    },
-                  },
-                ],
-              },
-            ],
+            orderId,
+            compactText: `Order ${orderId} Synthetic Widget Total $${total}`,
           }),
         }),
       });
+    };
     const observations = (orderId: string) =>
       repositoryQueries(db)
         .select({ party: sourceOrderObservation.ledgerPartyId })

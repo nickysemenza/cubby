@@ -12,6 +12,7 @@ import {
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import { and, eq, inArray, isNull, not, sql } from "drizzle-orm";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -32,7 +33,7 @@ import {
   resolveAccountPolicy,
   vendorDomainsOf,
 } from "../policy/browser-policy";
-import { approvalScope, verifiedPageUrl } from "../policy/domain-scope";
+import { approvalScope } from "../policy/domain-scope";
 import {
   accountPauseScope,
   domainPauseScope,

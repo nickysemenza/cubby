@@ -1,5 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -28,7 +28,7 @@ import { memberOwnsPurchase } from "../repo/purchase-scope";
 const DATE_WINDOW_DAYS = 5;
 /** An order Email dated further than this from the receipt contradicts it. */
 const MAIL_DATE_WINDOW_DAYS = 2;
-/** Order Emails read for one order number. */
+/** Order Emails read for one order number; more is never corroboration. */
 const MAX_MAIL_CANDIDATES = 10;
 /** More same-amount charges than this in the window is never one match. */
 const MAX_CHARGE_CANDIDATES = 20;
@@ -60,6 +60,28 @@ function mailAgrees(
       return false;
   }
   return true;
+}
+
+/**
+ * What the member's order Emails for one order number say about a clip, read
+ * at most `MAX_MAIL_CANDIDATES + 1` of them: null when there are none; false
+ * when there are more than can all be checked (never proof that none
+ * contradicts it) or any prints another total or a date days away; true when
+ * every one agrees.
+ */
+export function mailVerdict(
+  rows: readonly { extraction: unknown }[],
+  input: { orderedAt: string | null; total: number },
+): boolean | null {
+  if (!rows.length) return null;
+  if (rows.length > MAX_MAIL_CANDIDATES) return false;
+  return rows.every((row) =>
+    mailAgrees(
+      (row.extraction as { candidate?: Record<string, unknown> } | null)
+        ?.candidate ?? null,
+      input,
+    ),
+  );
 }
 
 /**
@@ -115,17 +137,12 @@ export async function ledgerCorroborates(
           ),
         ),
       )
-      .limit(MAX_MAIL_CANDIDATES);
-    // Every Email for the order must agree with the receipt: one printing
-    // another total or date contradicts it, and nothing is corroborated.
-    if (mail.length)
-      return mail.every((row) =>
-        mailAgrees(
-          (row.extraction as { candidate?: Record<string, unknown> } | null)
-            ?.candidate ?? null,
-          input,
-        ),
-      );
+      .orderBy(asc(sourceOrderObservation.id))
+      // One more than is read: more Emails for one order than can all be
+      // checked is never proof that none contradicts the receipt.
+      .limit(MAX_MAIL_CANDIDATES + 1);
+    const verdict = mailVerdict(mail, input);
+    if (verdict !== null) return verdict;
   }
   if (!input.orderedAt || !Number.isFinite(input.total) || input.total <= 0)
     return false;

@@ -14,6 +14,7 @@ import {
 import type { ImageShortcode, VendorId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type {
   BrowserClipBundle,
   BrowserExtractedOrder,
@@ -27,6 +28,7 @@ import {
 import {
   autoSettleDecision,
   conservationRefusal,
+  jsonLdOrderIds,
   orderFromJsonLd,
   pageConflictCues,
   previewOnlyReasons,
@@ -34,7 +36,7 @@ import {
   tenderClean,
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
-import { sameStoreOrigin, verifiedPageUrl } from "../policy/domain-scope";
+import { sameStoreOrigin } from "../policy/domain-scope";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
@@ -96,6 +98,7 @@ export type ClipTask = {
 /** Whether the member's modes let an automatic clip read this store. */
 type AutomaticModes = {
   passiveCapture: boolean;
+  quietBackfill: boolean;
   backgroundFetch: boolean;
   backgroundProductEnrichment: boolean;
 };
@@ -125,6 +128,17 @@ export type ClipPorts = {
     pageKey: string;
     urls: readonly string[];
   }): Promise<ClipOrderMemory>;
+  /**
+   * The member's unreleased Browser Companion hold on this receipt, at the
+   * store's Vendor or any sibling: by normalized order number, or by any
+   * durable replay alias (page, canonical or locator URL, order key) a held
+   * observation recorded. Checked before any enrichment or dedup shortcut.
+   */
+  findHold(input: {
+    vendorIds: readonly VendorId[];
+    orderId: string | null;
+    aliases: readonly string[];
+  }): Promise<boolean>;
   /** Record the verified locator, Purchase and receipt fingerprint. */
   rememberOrder(input: {
     vendorId: VendorId;
@@ -166,6 +180,12 @@ export type ClipPorts = {
     order: BrowserExtractedOrder;
     externalKey: string;
     alternateExternalKeys?: readonly string[];
+    /**
+     * Durable replay aliases persisted on a held observation, so a later clip
+     * of the same receipt from any of its URLs, numbered or not, at this
+     * Vendor or a sibling, finds the hold.
+     */
+    replayAliases: readonly string[];
     gateReasons: string[];
     lineLinks?: ReadonlyMap<number, LineLinks>;
   }): Promise<
@@ -188,7 +208,10 @@ export type ClipPorts = {
     canonicalUrl?: string;
     identifiers: BrowserExtractedProduct["identifiers"];
     title: string | null;
+    /** The store's Vendor family, siblings included: listing-URL evidence. */
     vendorIds: readonly VendorId[];
+    /** Exactly the store's own Vendor: SKU, MPN and variant ids. */
+    exactVendorIds: readonly VendorId[];
   }): Promise<{ shortcode: string; name: string } | null>;
   createProduct(input: {
     name: string;
@@ -327,7 +350,12 @@ export async function handleClip(
       domainApproved,
       destination,
     });
-  } else if (input.approveDomain && !domainApproved)
+  } else if (input.approveDomain && input.taskId)
+    throw new ClipRefusal(
+      "conflict",
+      "A clip answering a background task never remembers a store.",
+    );
+  else if (input.approveDomain && !domainApproved)
     domainApproved = await context.ports.approveDomain(
       input.pageUrl,
       input.approveDomainScope,
@@ -361,8 +389,10 @@ export async function handleClip(
 /**
  * Refuse an automatic clip unless the host is approved and not denied right
  * now, and the member's mode for that trigger is on: passive capture for a
- * passive visit; background order fetch or Product enrichment (by the page's
- * destination) for a background task.
+ * passive visit to an order page; quiet backfill for an order detail page the
+ * order list opened (a verified page URL, never an action, sign-in or
+ * tokenized link; no task needed); background order fetch or Product
+ * enrichment (by the page's destination) for a claimed background task.
  */
 async function requireAutomaticAllowed(
   context: ClipContext,
@@ -379,49 +409,79 @@ async function requireAutomaticAllowed(
       "domain_denied",
       "Cubby reads pages automatically only on stores you approved.",
     );
+  if (
+    trigger === "backfill" &&
+    [input.pageUrl, input.orderLocatorUrl].some(
+      (url) => url !== undefined && !verifiedPageUrl(url),
+    )
+  )
+    throw new ClipRefusal(
+      "invalid_payload",
+      "Quiet backfill reads only plain order pages.",
+    );
   const modes = await context.ports.automaticModes(host);
   const allowed =
     trigger === "passive"
       ? page.destination === "order" && modes.passiveCapture
-      : !!input.taskId &&
-        (page.destination === "order"
-          ? modes.backgroundFetch
-          : page.destination === "product" &&
-            modes.backgroundProductEnrichment);
+      : trigger === "backfill"
+        ? page.destination === "order" && modes.quietBackfill
+        : !!input.taskId &&
+          (page.destination === "order"
+            ? modes.backgroundFetch
+            : page.destination === "product" &&
+              modes.backgroundProductEnrichment);
   if (!allowed)
     throw new ClipRefusal(
       "conflict",
       trigger === "passive"
         ? "Passive capture is off for this store."
-        : "Background work is off for this store, or this clip answers no task.",
+        : trigger === "backfill"
+          ? "Quiet backfill is off for this store."
+          : "Background work is off for this store, or this clip answers no task.",
     );
 }
 
-/** A URL's host and path as a claim compares them, or null. */
-const pagePathKey = (value: string): string | null => {
+/**
+ * Query parameters that only track a visit, never name what a page shows:
+ * dropped before a claimed URL is compared. Every other parameter (`id`,
+ * `order`, `sku`, `variant`, …) must match exactly.
+ */
+const TRACKING_PARAM =
+  /^(?:utm_.*|fbclid|gclid|dclid|msclkid|yclid|mc_.*|_ga|_gl|ref|ref_|referrer|source|campaign|igshid|si)$/iu;
+
+/**
+ * A URL as a claim compares it: normalized host, path without trailing
+ * slashes, and every non-tracking query parameter, sorted. Null when it is
+ * not a URL.
+ */
+export function claimUrlKey(value: string): string | null {
   const url = URL.parse(value);
   const host = url ? normalizeBrowserDomain(url.hostname) : null;
-  return url && host ? `${host}${url.pathname.replace(/\/+$/u, "")}` : null;
-};
+  if (!url || !host) return null;
+  const params = [...url.searchParams]
+    .filter(([name]) => !TRACKING_PARAM.test(name))
+    .map(([name, param]) => `${name.toLowerCase()}=${param}`)
+    .toSorted();
+  return `${url.protocol}//${host}${url.pathname.replace(/\/+$/u, "")}?${params.join("&")}`;
+}
 
 /**
  * Whether the clipped page is the page a claimed task opened: the same host
- * the claim recorded, and the claim's URL path as the page, canonical or
- * locator URL. A claim recorded without either never matches.
+ * the claim recorded, and the page's own URL (never a canonical or locator
+ * URL the client supplied) equal to the claim's URL in host, path and every
+ * identifying query parameter. A claim recorded without either never matches.
  */
-function taskPageMatches(
+export function taskPageMatches(
   task: Pick<ClipTask, "expectedHost" | "expectedUrl">,
-  input: Pick<BrowserClipInput, "pageUrl" | "canonicalUrl" | "orderLocatorUrl">,
+  input: Pick<BrowserClipInput, "pageUrl">,
   host: string,
 ): boolean {
   const expectedHost = task.expectedHost
     ? normalizeBrowserDomain(task.expectedHost)
     : null;
-  const expectedPath = task.expectedUrl ? pagePathKey(task.expectedUrl) : null;
-  if (!expectedHost || !expectedPath || host !== expectedHost) return false;
-  return [input.pageUrl, input.canonicalUrl, input.orderLocatorUrl].some(
-    (url) => !!url && pagePathKey(url) === expectedPath,
-  );
+  const expected = task.expectedUrl ? claimUrlKey(task.expectedUrl) : null;
+  if (!expectedHost || !expected || host !== expectedHost) return false;
+  return claimUrlKey(input.pageUrl) === expected;
 }
 
 type ClipBody = Omit<
@@ -531,6 +591,56 @@ export function lineLinksFor(
   return links;
 }
 
+/**
+ * Line evidence as enrichment may read it: a product link kept only on the
+ * store's own origin, an image link only on the store, a domain its Vendor
+ * records or the member approved (never a denied host), and a staged
+ * thumbnail only beside such an image link, so a cover is never promoted
+ * from an unverified image host. Titles, amounts and SKUs are kept as read.
+ */
+export function safeLineEvidence(
+  lines: readonly BrowserLineEvidence[],
+  pageHost: string,
+  store: { vendorDomains: readonly string[]; deniedDomains: readonly string[] },
+): BrowserLineEvidence[] {
+  return lines.map((line) => {
+    const {
+      productUrl: rawProduct,
+      imageUrl: rawImage,
+      stagedMediaKey: rawStaged,
+      ...rest
+    } = line;
+    const productUrl = safeStoreUrl(rawProduct, pageHost, store, false);
+    const imageUrl = safeStoreUrl(rawImage, pageHost, store, true);
+    return {
+      ...rest,
+      ...(productUrl ? { productUrl } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(imageUrl && rawStaged ? { stagedMediaKey: rawStaged } : {}),
+    };
+  });
+}
+
+/** A verified link on the store (or, for images, its Vendor's allowed hosts). */
+function safeStoreUrl(
+  value: string | undefined,
+  pageHost: string,
+  store: { vendorDomains: readonly string[]; deniedDomains: readonly string[] },
+  allowVendorDomains: boolean,
+): string | null {
+  const url = value ? verifiedPageUrl(value) : null;
+  const linkHost = url ? normalizeBrowserDomain(new URL(url).hostname) : null;
+  if (!url || !linkHost || isDeniedBrowserHost(linkHost, store.deniedDomains))
+    return null;
+  return sameStoreOrigin(linkHost, pageHost) ||
+    (allowVendorDomains &&
+      store.vendorDomains.some((domain) =>
+        browserHostMatchesDomain(linkHost, domain),
+      ))
+    ? url
+    : null;
+}
+
 const hasLineLinks = (lines: readonly BrowserLineEvidence[] | undefined) =>
   !!lines?.some((line) => line.productUrl || line.stagedMediaKey);
 
@@ -623,6 +733,7 @@ const detailUrlOf = (input: BrowserClipInput, host: string) =>
 async function enrichExisting(
   ports: ClipPorts,
   input: BrowserClipInput,
+  lines: readonly BrowserLineEvidence[],
   vendor: ClipStoreVendor | null,
   existing: ClipPurchase | null,
   detailUrl: string,
@@ -635,7 +746,7 @@ async function enrichExisting(
   const { attachedMedia, ...enrichment } = await ports.enrichOrder({
     purchase: existing,
     vendor,
-    lines: input.lineEvidence ?? [],
+    lines,
     pageUrl: input.pageUrl,
   });
   if (existing.orderId)
@@ -661,12 +772,15 @@ async function enrichExisting(
 
 /** A passive revisit with unchanged receipt facts, answered without a read. */
 function dedupedRevisit(memory: ClipOrderMemory): ClipBody {
+  const held = memory.held || !memory.purchase;
   return {
-    stage: memory.purchase?.state.stage ?? "needs_review",
+    stage: held
+      ? "needs_review"
+      : (memory.purchase?.state.stage ?? "needs_review"),
     entity: memory.purchase ? purchaseEntity(memory.purchase.shortcode) : null,
     preview: { summary: "Already in Cubby; nothing changed on this page." },
     attachedMedia: [],
-    reviewReasons: memory.purchase ? [] : ["existing_browser_hold"],
+    reviewReasons: held ? ["existing_browser_hold"] : [],
     deduped: true,
   };
 }
@@ -718,6 +832,45 @@ async function captureKeys(
   };
 }
 
+/** A URL as a replay alias compares it: host, path and sorted parameters. */
+const aliasUrlOf = (value: string): string | null => {
+  const url = URL.parse(value);
+  const host = url ? normalizeBrowserDomain(url.hostname) : null;
+  if (!url || !host) return null;
+  const params = [...url.searchParams]
+    .map(([name, param]) => `${name.toLowerCase()}=${param}`)
+    .toSorted();
+  return `${host}${url.pathname.replace(/\/+$/u, "")}?${params.join("&")}`;
+};
+
+/**
+ * Every durable replay alias of a receipt: each of its normalized page,
+ * canonical and locator URLs, and each normalized order number it is known
+ * by. Persisted on a held observation and matched across the store's whole
+ * Vendor family, so a receipt held numberless at one URL is still caught
+ * when it returns numbered at its canonical or locator URL, or at a sibling.
+ */
+export async function replayAliases(
+  urls: readonly (string | null | undefined)[],
+  orderIds: readonly (string | null | undefined)[],
+): Promise<string[]> {
+  const urlAliases = await Promise.all(
+    [
+      ...new Set(
+        urls.flatMap((url) => {
+          const key = url ? aliasUrlOf(url) : null;
+          return key ? [key] : [];
+        }),
+      ),
+    ].map(async (key) => `url:${(await sha256Hex(key)).slice(0, 40)}`),
+  );
+  const orderAliases = orderIds.flatMap((id) => {
+    const key = id ? normalizeOrderKey(id) : "";
+    return key ? [`order:${key}`] : [];
+  });
+  return [...new Set([...urlAliases, ...orderAliases])].toSorted();
+}
+
 const refusalMessage = (
   reason: "grant_revoked" | "binding_invalid" | "account_conflict",
 ) =>
@@ -731,6 +884,7 @@ const refusalMessage = (
 async function afterBooking(
   ports: ClipPorts,
   input: BrowserClipInput,
+  lines: readonly BrowserLineEvidence[],
   vendor: ClipStoreVendor,
   purchaseShortcode: string | null,
 ): Promise<{
@@ -748,14 +902,13 @@ async function afterBooking(
         sourcePageUrl: input.pageUrl,
       }),
     );
-  if (!hasLineLinks(input.lineEvidence))
-    return { attachedMedia, enrichment: null };
+  if (!hasLineLinks(lines)) return { attachedMedia, enrichment: null };
   const booked = await ports.readPurchase(purchaseShortcode);
   if (!booked?.state.itemized) return { attachedMedia, enrichment: null };
   const { attachedMedia: covers, ...enrichment } = await ports.enrichOrder({
     purchase: booked,
     vendor,
-    lines: input.lineEvidence ?? [],
+    lines,
     pageUrl: input.pageUrl,
   });
   attachedMedia.push(...covers);
@@ -788,16 +941,18 @@ const cannotIngest = (reasons: readonly string[]) =>
 
 /**
  * Every strong order identity the page itself supplies (the order number the
- * browser read, the page's own Order markup), canonical. Null when they
- * disagree with each other: the page names two orders.
+ * browser read, and every order number any of the page's JSON-LD `Order`
+ * nodes prints), canonical. Null when they disagree with each other: the
+ * page names two orders.
  */
 function pageOrderIdentity(
   input: BrowserClipInput,
-  tier1: BrowserExtractedOrder | null,
 ): { orderId: string | null; ids: string[] } | null {
   const ids = [
     canonicalOrderId(input.orderId ?? null),
-    canonicalOrderId(tier1?.orderId ?? null),
+    ...(input.jsonLd?.length ? jsonLdOrderIds(input.jsonLd) : []).map((id) =>
+      canonicalOrderId(id),
+    ),
   ].filter((id): id is string => !!id && normalizeOrderKey(id) !== "");
   if (ids.some((id) => !sameOrder(id, ids[0]!))) return null;
   return { orderId: ids[0] ?? null, ids };
@@ -813,23 +968,100 @@ function readMatchesIdentity(
   return !!readOrderId && ids.every((id) => sameOrder(id, readOrderId));
 }
 
+/**
+ * Everything a clip may be answered with before any model read, in order:
+ * an unreleased hold (by order number or any durable alias, at the store's
+ * Vendor or a sibling) answers first, so a held receipt is never enriched,
+ * read, ingested or recorded; then metadata-only enrichment of an unchanged
+ * receipt with no conflict cue; then a passive revisit with the same receipt
+ * facts; then a passive visit to an unknown store. Null when the page must
+ * be read.
+ */
+async function answerBeforeRead(
+  { ports, settings, deniedDomains }: ClipContext,
+  input: BrowserClipInput,
+  host: string,
+  page: {
+    cues: readonly string[];
+    memory: ClipOrderMemory;
+    existing: ClipPurchase | null;
+    vendor: ClipStoreVendor | null;
+    storeKind: ClipStore["kind"];
+    knownOrderId: string | null;
+    aliases: readonly string[];
+    fingerprint: string | null;
+    printed: BrowserExtractedOrder | null;
+    tier1: BrowserExtractedOrder | null;
+    detailUrl: string;
+  },
+): Promise<ClipBody | null> {
+  const intent: BrowserClipIntent = input.intent ?? "save";
+  const passive = (input.trigger ?? "manual") === "passive";
+  const { memory, vendor, fingerprint } = page;
+  const unchanged = fingerprint !== null && memory.fingerprint === fingerprint;
+  const held =
+    memory.held ||
+    (vendor !== null &&
+      (await ports.findHold({
+        vendorIds: vendor.vendorIds,
+        orderId: page.knownOrderId,
+        aliases: page.aliases,
+      })));
+  if (held)
+    return passive && unchanged
+      ? dedupedRevisit({ ...memory, held: true })
+      : heldBody(["existing_browser_hold"], page.printed);
+  // A page carrying a conflict cue is never metadata-only enrichment: it is
+  // read and ingested as a receipt, and held.
+  if (
+    page.cues.length === 0 &&
+    wantsEnrichment(intent, page.existing, input, {
+      fingerprint,
+      recorded: memory.fingerprint,
+    })
+  )
+    return enrichExisting(
+      ports,
+      input,
+      safeLineEvidence(input.lineEvidence ?? [], host, {
+        vendorDomains: [
+          ...(vendor?.domains ?? []),
+          ...settings.approvedDomains,
+        ],
+        deniedDomains,
+      }),
+      vendor,
+      page.existing,
+      page.detailUrl,
+    );
+  // A passive revisit of an order Cubby already holds, with the same receipt
+  // facts (conflict cues included in the fingerprint, so a new cue is never
+  // the same receipt), is answered here, before any AI call.
+  if (passive && unchanged && memory.purchase) return dedupedRevisit(memory);
+  // Nothing an unknown store's order could be filed under: a passive visit
+  // stops here rather than paying for a read that can only be a preview.
+  if (!vendor && passive)
+    return heldBody([`vendor_${page.storeKind}`], page.tier1);
+  return null;
+}
+
 async function clipOrder(
   { ports, settings, deniedDomains }: ClipContext,
   input: BrowserClipInput,
   host: string,
 ): Promise<ClipBody> {
-  const intent: BrowserClipIntent = input.intent ?? "save";
-  const trigger: BrowserClipTrigger = input.trigger ?? "manual";
   const printed = input.jsonLd?.length ? orderFromJsonLd(input.jsonLd) : null;
-  // The page's own Order markup stands as a Tier 1 read only when nothing in
-  // the bundle contradicts it (a lifecycle status, a refund, cancellation,
-  // stored-value, split tender or charge cue); otherwise the model reads the
-  // whole page, and a Tier 1 read that still stands is held.
+  // The bundle's deterministic conflicts (every lifecycle status any Order
+  // node prints, markup naming two orders, several payment methods, or a
+  // cancellation, refund, void, stored-value, split tender or charge cue),
+  // read once, before and independently of any model read. They hold the
+  // receipt whichever tier reads it: a clean model read never clears one.
   const cues = pageConflictCues(input);
   const tier1: BrowserExtractedOrder | null =
     printed && cues.length && printed.confidence === "high"
       ? { ...printed, confidence: "medium" }
       : printed;
+  // The claimed task or picked Purchase is validated before anything else.
   const { target, expectedOrderId } = await orderTarget(ports, input, host);
 
   const store = await ports.resolveStore(host);
@@ -840,8 +1072,15 @@ async function clipOrder(
       "This page belongs to another store than that Purchase.",
     );
 
-  const identity = pageOrderIdentity(input, printed);
-  if (!identity) return heldBody(["identity_mismatch"], printed);
+  const identity = pageOrderIdentity(input);
+  if (!identity)
+    return heldBody(
+      [
+        "identity_mismatch",
+        ...cues.filter((cue) => cue === "order_identity_conflict"),
+      ],
+      printed,
+    );
   const pageOrderId = identity.orderId;
   const pageKey = `page:${(await sha256Hex(input.canonicalUrl ?? input.pageUrl)).slice(0, 40)}`;
   const memory = vendor
@@ -854,6 +1093,14 @@ async function clipOrder(
         ),
       })
     : emptyMemory;
+  // A verified locator naming another order than the page prints: the page
+  // is not the order Cubby recorded there.
+  if (
+    pageOrderId &&
+    memory.locatedOrderId &&
+    !sameOrder(pageOrderId, memory.locatedOrderId)
+  )
+    return heldBody(["identity_mismatch"], printed);
   const knownOrderId = pageOrderId ?? memory.locatedOrderId;
   if (
     expectedOrderId &&
@@ -866,36 +1113,36 @@ async function clipOrder(
     );
   const existing = target ?? (memory.ambiguous ? null : memory.purchase);
   const detailUrl = detailUrlOf(input, host);
+  const aliases = await replayAliases(
+    [input.pageUrl, input.canonicalUrl, input.orderLocatorUrl],
+    [knownOrderId, ...identity.ids],
+  );
 
   // The receipt's facts are compared before anything else: a save of a
   // changed receipt is never swallowed as a metadata-only enrichment.
   const fingerprint =
     (await receiptFingerprint(input, knownOrderId)) ??
     (input.receiptFingerprint ? `client:${input.receiptFingerprint}` : null);
-  if (
-    wantsEnrichment(intent, existing, input, {
-      fingerprint,
-      recorded: memory.fingerprint,
-    })
-  )
-    return enrichExisting(ports, input, vendor, existing, detailUrl);
 
-  // A passive revisit of an order Cubby already holds, with the same receipt
-  // facts, is answered here, before any AI call.
-  if (
-    trigger === "passive" &&
-    fingerprint &&
-    memory.fingerprint === fingerprint &&
-    (memory.purchase || memory.held)
-  )
-    return dedupedRevisit(memory);
-  // A receipt held for the member's review stays held: only their release
-  // books it, so a re-clip never reads, ingests or records anything.
-  if (memory.held) return heldBody(["existing_browser_hold"], printed);
-  // Nothing an unknown store's order could be filed under: a passive visit
-  // stops here rather than paying for a read that can only be a preview.
-  if (!vendor && trigger === "passive")
-    return heldBody([`vendor_${store.kind}`], tier1);
+  const answered = await answerBeforeRead(
+    { ports, settings, deniedDomains },
+    input,
+    host,
+    {
+      cues,
+      memory,
+      existing,
+      vendor,
+      storeKind: store.kind,
+      knownOrderId,
+      aliases,
+      fingerprint,
+      printed,
+      tier1,
+      detailUrl,
+    },
+  );
+  if (answered) return answered;
 
   const read = await readOrder(ports, input, tier1);
   if (!read) return heldBody(["unreadable"]);
@@ -904,8 +1151,8 @@ async function clipOrder(
     orderId: canonicalOrderId(read.orderId) ?? pageOrderId,
   };
   // The order read must be the order every strong identity names (the page's
-  // printed number, its markup, a verified locator, a claimed target):
-  // otherwise nothing is corroborated, ingested or remembered.
+  // printed number, every Order node's markup, a verified locator, a claimed
+  // target): otherwise nothing is corroborated, ingested or remembered.
   if (
     !readMatchesIdentity(extracted.orderId, [
       ...identity.ids,
@@ -946,6 +1193,10 @@ async function clipOrder(
     warnings: extracted.warnings,
     refundPresent: extracted.refunds.length > 0,
   });
+  const storeHosts = {
+    vendorDomains: [...account.vendor.domains, ...settings.approvedDomains],
+    deniedDomains,
+  };
   const outcome = await ports.ingestOrder({
     vendor: account,
     order: extracted,
@@ -955,18 +1206,23 @@ async function clipOrder(
       account.vendor.vendorId,
       extracted.orderId,
     )),
-    // A Tier 1 read the bundle contradicts, with no model read over it, is
-    // held whatever its own gates say.
+    replayAliases: [
+      ...new Set([
+        ...aliases,
+        ...(await replayAliases([], [extracted.orderId])),
+      ]),
+    ].toSorted(),
+    // Deterministic conflicts hold the receipt whichever tier read it.
     gateReasons: [
       ...decision.reasons,
-      ...(read === tier1
-        ? cues.filter((cue) => !decision.reasons.includes(cue))
-        : []),
+      ...cues.filter((cue) => !decision.reasons.includes(cue)),
     ],
-    lineLinks: lineLinksFor(extracted, input.lineEvidence ?? [], host, {
-      vendorDomains: [...account.vendor.domains, ...settings.approvedDomains],
-      deniedDomains,
-    }),
+    lineLinks: lineLinksFor(
+      extracted,
+      input.lineEvidence ?? [],
+      host,
+      storeHosts,
+    ),
   });
   if (outcome.kind === "refused")
     throw new ClipRefusal(outcome.reason, refusalMessage(outcome.reason));
@@ -978,11 +1234,17 @@ async function clipOrder(
     orderId: extracted.orderId,
     purchaseId: outcome.purchaseId,
     detailUrl: extracted.orderId ? detailUrl : null,
-    fingerprint,
+    // Recorded under the order number the read established, as a revisit
+    // through the now-recorded locator will compute it.
+    fingerprint:
+      extracted.orderId && extracted.orderId !== knownOrderId
+        ? ((await receiptFingerprint(input, extracted.orderId)) ?? fingerprint)
+        : fingerprint,
   });
   const { attachedMedia, enrichment } = await afterBooking(
     ports,
     input,
+    safeLineEvidence(input.lineEvidence ?? [], host, storeHosts),
     account.vendor,
     outcome.purchaseShortcode,
   );
@@ -1042,24 +1304,8 @@ async function clipProduct(
     .filter(Boolean)
     .join(" · ");
 
-  if (input.targetProjectId && !input.targetProductId) {
-    return {
-      stage: "attached",
-      entity: {
-        kind: "project",
-        shortcode: input.targetProjectId,
-        title: null,
-      },
-      preview: { summary },
-      attachedMedia: await attachAll(
-        ports,
-        "project",
-        input.targetProjectId,
-        input,
-      ),
-      reviewReasons: [],
-    };
-  }
+  // A claimed Product task is validated before any side effect, a media
+  // attachment included.
   let targetProductId: string | undefined = input.targetProductId;
   if (input.taskId) {
     const task = await ports.readTask(input.taskId);
@@ -1082,6 +1328,24 @@ async function clipProduct(
     }
     targetProductId = task.targetShortcode;
   }
+  if (input.targetProjectId && !targetProductId) {
+    return {
+      stage: "attached",
+      entity: {
+        kind: "project",
+        shortcode: input.targetProjectId,
+        title: null,
+      },
+      preview: { summary },
+      attachedMedia: await attachAll(
+        ports,
+        "project",
+        input.targetProjectId,
+        input,
+      ),
+      reviewReasons: [],
+    };
+  }
   const store = await ports.resolveStore(host);
   const existing = targetProductId
     ? { shortcode: targetProductId, name }
@@ -1091,6 +1355,8 @@ async function clipProduct(
         identifiers,
         title: extracted?.title ?? null,
         vendorIds: store.kind === "resolved" ? store.vendor.vendorIds : [],
+        exactVendorIds:
+          store.kind === "resolved" ? [store.vendor.vendorId] : [],
       });
   const productRef =
     existing ??

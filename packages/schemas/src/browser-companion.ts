@@ -127,6 +127,20 @@ const browserDomain = z
     return domain;
   });
 
+/**
+ * A domain exactly as spelled: already lowercase, trimmed, with no scheme,
+ * port, path or leading `www.`. Nothing is normalized away, so a scope the
+ * member saw as `www.shop.example` is refused rather than widened.
+ */
+const exactBrowserDomain = z
+  .string()
+  .max(300)
+  .refine(
+    (value) =>
+      !value.startsWith("www.") && normalizeBrowserDomain(value) === value,
+    { message: "Not an exact domain." },
+  );
+
 const browserDomainList = z
   .array(browserDomain)
   .max(200)
@@ -587,9 +601,25 @@ export const browserClipInput = z.strictObject({
    * approves a broader one: it must cover the page, be approvable, undenied
    * and no wider than the store scope Cubby computes, or the clip is refused.
    */
-  approveDomainScope: browserDomain.optional(),
+  approveDomainScope: exactBrowserDomain.optional(),
 });
 export type BrowserClipInput = z.infer<typeof browserClipInput>;
+
+/**
+ * The clip request as the server accepts it: `browserClipInput`, and a clip
+ * that remembers its store (`approveDomain: true`) always names the exact
+ * domain the member saw. Kept apart from the object so clients may extend it.
+ */
+export const browserClipRequest = browserClipInput.superRefine(
+  (input, context) => {
+    if (input.approveDomain === true && input.approveDomainScope === undefined)
+      context.addIssue({
+        code: "custom",
+        message: "Remembering a store names the exact domain to remember.",
+        path: ["approveDomainScope"],
+      });
+  },
+);
 
 /** How far an order has converged in Cubby. */
 const browserOrderStage = z.enum([
@@ -646,10 +676,14 @@ const browserClipEntityKind = z.enum([
  * counted apart; no count here ever moved money.
  */
 const browserEnrichmentOutcome = z.object({
-  /** Submitted lines matched to exactly one existing order line. */
+  /**
+   * Submitted lines matched to exactly one existing order line that was
+   * already linked or gained a proposal; never a row skipped as unusable.
+   */
   matchedLineCount: z.int().nonnegative(),
   /** Lines that matched more than one order line, left for review. */
   ambiguousLineCount: z.int().nonnegative(),
+  /** Lines that matched no order line, or matched one but carried nothing usable. */
   unmatchedLineCount: z.int().nonnegative(),
   /** Products that gained a browser-observed listing URL or a cover. */
   enrichedProductsCount: z.int().nonnegative(),

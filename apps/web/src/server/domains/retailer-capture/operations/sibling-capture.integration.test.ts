@@ -1,4 +1,5 @@
 import type { PurchaseId } from "@cubby/schemas/identifiers";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -20,6 +21,11 @@ import { seedBankTransaction } from "~/server/domains/financial-transaction/repo
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import { insertMemberGrant } from "../repo/grants";
+import {
+  productsByEvidence,
+  recordProductEvidence,
+} from "../repo/product-evidence";
+import { updateMemberSettings } from "../repo/settings";
 import { createCaptureHandlers } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 
@@ -203,8 +209,33 @@ describe("Sibling retailer captures and observed Products", () => {
             notDeleted(entityExternalId),
           ),
         );
+    /** Clip a raw page body with this read, as the extension would. */
+    const clipPage = async (
+      body: Record<string, unknown>,
+      pageRead: BrowserExtractedOrder | null,
+    ) => {
+      read = pageRead;
+      const response = await endpoint.clip.POST({
+        params: {},
+        request: new Request("https://cubby.example.test/api/capture/clip", {
+          method: "POST",
+          headers: {
+            Authorization: "CubbyCapture " + token,
+            origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+      });
+      return {
+        status: response.status,
+        body: (await response.json()) as Record<string, unknown>,
+      };
+    };
     return {
       db,
+      member,
+      clipPage,
       party,
       other,
       amazon,
@@ -430,5 +461,116 @@ describe("Sibling retailer captures and observed Products", () => {
     expect(booked?.vendorId).toBe(s.grocery.id);
     const [line] = await s.linesOf(booked!.id);
     expect(line?.name).toBe("Synthetic Apples (1.2 lb)");
+  });
+
+  it("finds a numberless hold from its sibling store's numbered page at the same URL", async () => {
+    const s = await setup();
+    await updateMemberSettings(s.db, s.member, { aiReceiptAutoSettle: false });
+    const shared = `https://${GROCER_HOST}/orders/receipt-5552001`;
+    const read = (orderId: string | null): BrowserExtractedOrder => ({
+      orderId,
+      orderedAt: "2026-03-01",
+      merchantName: null,
+      currency: "USD",
+      subtotal: null,
+      total: 10,
+      lines: [
+        {
+          title: "Synthetic produce",
+          quantity: 1,
+          unit: null,
+          unitPrice: null,
+          amount: 10,
+          sku: null,
+        },
+      ],
+      charges: [],
+      payments: [
+        {
+          tender: "card",
+          label: "Card ending 0000",
+          amount: 10,
+          cardLastFour: "0000",
+        },
+      ],
+      refunds: [],
+      tenderNotes: [],
+      tender: "single_payment",
+      confidence: "high",
+      warnings: [],
+    });
+    // Held numberless at the marketplace, canonical on the grocer's host.
+    const held = await s.clipPage(
+      {
+        destination: "order",
+        pageUrl: "https://www.amazon.com/orders/view?id=5552001",
+        canonicalUrl: shared,
+        title: "Your order",
+        compactText: "Your order Synthetic produce $10.00",
+      },
+      read(null),
+    );
+    expect(held.body).toMatchObject({ stage: "needs_review" });
+    await updateMemberSettings(s.db, s.member, { aiReceiptAutoSettle: true });
+    // The sibling grocer's page, numbered, at that canonical URL.
+    const later = await s.clipPage(
+      {
+        destination: "order",
+        pageUrl: shared,
+        orderId: "SYN-5552001",
+        title: "Order SYN-5552001",
+        compactText: "Order SYN-5552001 Synthetic produce $10.00",
+      },
+      read("SYN-5552001"),
+    );
+    expect(later.body).toMatchObject({
+      stage: "needs_review",
+      reviewReasons: ["existing_browser_hold"],
+    });
+    expect(await s.purchasesOf("SYN-5552001")).toEqual([]);
+  });
+
+  it("matches a SKU only at the exact store Vendor, never its sibling", async () => {
+    const s = await setup();
+    const listed = await insert(s.db, "product", {
+      name: "Synthetic sibling listing",
+    });
+    const amazonId = parseEntityId("vendor", s.amazon.id);
+    const groceryId = parseEntityId("vendor", s.grocery.id);
+    const url = "https://www.amazon.com/products/synthetic-listing";
+    await recordProductEvidence(s.db, s.member, {
+      vendorId: amazonId,
+      productId: parseEntityId("product", listed.id),
+      url,
+      sku: "SKU-SIBLING",
+    });
+    const family = [groceryId, amazonId];
+    // On the grocer's page, the marketplace's identical SKU names nothing.
+    expect(
+      await productsByEvidence(
+        s.db,
+        s.member,
+        { vendorIds: family, exactVendorIds: [groceryId] },
+        { urls: [], skus: ["SKU-SIBLING"] },
+      ),
+    ).toEqual([]);
+    // A recorded listing URL still holds across the sibling family.
+    expect(
+      await productsByEvidence(
+        s.db,
+        s.member,
+        { vendorIds: family, exactVendorIds: [groceryId] },
+        { urls: [url], skus: [] },
+      ),
+    ).toEqual([listed.id]);
+    // At the marketplace itself, its own SKU matches.
+    expect(
+      await productsByEvidence(
+        s.db,
+        s.member,
+        { vendorIds: family, exactVendorIds: [amazonId] },
+        { urls: [], skus: ["SKU-SIBLING"] },
+      ),
+    ).toEqual([listed.id]);
   });
 });

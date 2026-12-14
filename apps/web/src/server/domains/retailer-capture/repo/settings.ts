@@ -97,33 +97,53 @@ export async function lockMemberSettings(
 }
 
 /**
- * Approved domains on a built-in or member deny list never stand, and a newly
- * approved entry is never a whole shared platform (`shopify.com`); entries a
- * member already holds are kept as stored.
+ * Approved domains on a built-in or member deny list never stand, and no
+ * entry is ever a whole shared platform (`shopify.com`), a private-suffix
+ * root or a bare suffix: nothing stored is grandfathered.
  */
 const withoutDeniedApprovals = (
   settings: BrowserCompanionSettings,
-  current: BrowserCompanionSettings,
 ): BrowserCompanionSettings => ({
   ...settings,
   approvedDomains: settings.approvedDomains.filter(
     (domain) =>
       !isBuiltInDeniedDomain(domain) &&
       !settings.deniedDomains.includes(domain) &&
-      (current.approvedDomains.includes(domain) || isApprovableDomain(domain)),
+      isApprovableDomain(domain),
   ),
 });
 
-/** Write only the columns whose value changed, under the caller's row lock. */
+/** The approved list exactly as stored, before any read-time filtering. */
+async function storedApprovedDomains(
+  db: Database,
+  member: CaptureMember,
+): Promise<unknown> {
+  const [row] = await repositoryQueries(db)
+    .select({ approvedDomains: memberBrowserCompanionSettings.approvedDomains })
+    .from(memberBrowserCompanionSettings)
+    .where(memberRow(member))
+    .limit(1);
+  return row?.approvedDomains ?? [];
+}
+
+/**
+ * Write only the columns whose value changed, under the caller's row lock.
+ * The approved list is compared with the stored row, so an unsafe entry the
+ * read already ignores is also stripped from storage on the next write.
+ */
 async function writeChangedSettings(
   db: Database,
   member: CaptureMember,
   current: BrowserCompanionSettings,
   next: BrowserCompanionSettings,
 ) {
+  const stored = {
+    ...current,
+    approvedDomains: await storedApprovedDomains(db, member),
+  };
   const changed = Object.fromEntries(
     (Object.keys(next) as (keyof BrowserCompanionSettings)[]).flatMap((key) =>
-      JSON.stringify(next[key]) === JSON.stringify(current[key])
+      JSON.stringify(next[key]) === JSON.stringify(stored[key])
         ? []
         : [[key, next[key]]],
     ),
@@ -156,7 +176,6 @@ export function updateMemberSettings(
           Object.entries(patch).filter(([, value]) => value !== undefined),
         ),
       }),
-      current,
     );
     await writeChangedSettings(tx, member, current, next);
     return next;
