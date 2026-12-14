@@ -273,7 +273,7 @@ describe("Mail claim handoff", () => {
     const handoff = result.control?.handoff;
     expect(handoff && handoffWork(handoff)).toMatchObject({
       ...next,
-      importTool: expect.any(String),
+      importTool: "purchase_import.prepare",
     });
     expect(JSON.stringify(result.output)).not.toContain(
       "Synthetic claimed body",

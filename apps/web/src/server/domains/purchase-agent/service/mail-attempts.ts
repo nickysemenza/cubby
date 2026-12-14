@@ -1,6 +1,7 @@
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { mailMessageRef } from "@cubby/schemas/mailbox-research";
 import type { ToolCall } from "@earendil-works/pi-ai";
+import type { AgentState } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
 import type { EscalationStore } from "./escalation";
@@ -65,6 +66,27 @@ export function claimImportTool(claimed: unknown) {
   return completeClaim.safeParse(claimed).success
     ? EXTRACT_ORDER_TOOL
     : "purchase_import.prepare";
+}
+
+/** Forget discoveries from the last Email and select the current writer.
+ * The coordinator uses Pi's default tool set. Respect explicit allowlists. */
+export function mailClaimTools(
+  previous: AgentState["modelTools"],
+  discovered: ReadonlySet<string>,
+  ordinary: boolean,
+): AgentState["modelTools"] {
+  if (Array.isArray(previous))
+    return previous.filter(
+      (name) =>
+        !discovered.has(name) && (ordinary || name !== EXTRACT_ORDER_TOOL),
+    );
+  const remove = new Set(previous?.remove);
+  if (ordinary) remove.delete(EXTRACT_ORDER_TOOL);
+  else remove.add(EXTRACT_ORDER_TOOL);
+  return {
+    remove: [...remove],
+    add: (previous?.add ?? []).filter((name) => !discovered.has(name)),
+  };
 }
 
 /** Semantic attempts belong to source evidence, not a claim, model turn or tool name. */

@@ -34,6 +34,8 @@ recovery when Code Mode is unavailable.
    itemizes that same Purchase. Other related lifecycle and duplicate confirmation Emails
    reach you even when their Purchase is already itemized: inspect and record
    their package evidence before resolving them.
+   Follow the claim's `importTool` when extracting. Even one omitted link
+   requires `purchase_import.prepare`. Check Purchase identity first.
 2. The claim's `read` is the Email's first `mcp__cubby__purchase_import_read` `mail_read`
    read; `readError` instead names why Cubby could not read it. Call
    `purchase_import_read` `mail_read` only for an attachment's original (`attachmentId`,
@@ -56,11 +58,12 @@ recovery when Code Mode is unavailable.
      `member_decision` with a typed question when the offered actions can
      resolve the remaining choice.
      - After commit refuses `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`,
-       add `question: "purchaser"` for a choice about who purchased.
+       set `disposition.question` to `"purchaser"` for a choice about who purchased.
      - When the choice is whether this source belongs to an existing Purchase
-       or is distinct, set `question: "purchase_link"` and name the Email's
-       sole order ID and Vendor in `waitingOn`. Use the Email's Link or Mark
-       distinct action to save a supported answer. Mark distinct returns the unchanged
+       or is distinct, set `disposition.question` to `"purchase_link"` and name the Email's
+       sole order ID and Vendor in `disposition.waitingOn`. Keep `question`
+       inside `disposition`. The member can use Link or Mark distinct to
+       save a supported answer. Mark distinct returns the unchanged
        source to Agent research and authorizes a later import as a new Purchase;
        it does not authorize linking to that candidate or resolving the Email
        unrelated. A link remains blocked until an accepted source observation
@@ -88,11 +91,18 @@ recovery when Code Mode is unavailable.
      Vendor that may already be this order: `basis: "thread"` when
      another Email in this Gmail thread produced or links it, and
      `basis: "statement_lump"` when a card or bank booking holds it as one
-     unitemized line near this Email's date. Candidacy is not proof. Compare the
-     identifier, lines, total and date in this Email with each candidate: the
-     same order is the import's target Purchase, never a second Purchase; an
-     order you confirm is different goes in `distinctFromPurchases`. Without a
-     matching order id, an import beside an unreviewed candidate is refused.
+     unitemized line near this Email's date. Compare identifiers, lines,
+     totals and dates. A nearby statement entry alone does not prove a match
+     or require a member decision. If only statement candidates with different
+     amounts appear, submit the printed total to prepare for the full duplicate
+     check. Leave an absent printed order date null. Cubby can use the
+     verified Email's received date.
+
+     A delegated Run cannot mark candidates distinct. Omit `distinctFromPurchases`
+     even when a shared tool describes it. Use a proven target. If prepare
+     identifies a plausible duplicate and the link remains ambiguous, use
+     the typed Purchase question above when the Email proves a sole order
+     and Vendor. Never create a second Purchase to bypass review.
      For a candidate returned by prepare or commit, compare the accepted source,
      purchaser and exact line evidence before linking it. Preserve existing
      member decisions. A similar total and a nearby date cannot prove identity.
@@ -125,9 +135,9 @@ recovery when Code Mode is unavailable.
      For an ordinary complete Email body without attachments or omitted content,
      call `import_extracted_order` once with `source` (kind `mail`, the claim's mailboxId,
      messageId and read checksum), the Vendor, the target Purchase when
-     `known.purchases` holds this order (otherwise
-     `distinctFromPurchases` for each reviewed candidate it is not),
-     `extraction` and `products`. Include `candidate.sourceReferences`: literal
+     `known.purchases` proves this order,
+     `extraction` and top-level `products`. Include `extraction.candidate.payments`
+     (an empty array when no payments are printed). Include `candidate.sourceReferences`: literal
      excerpts for the order ID, order date, printed total, and one per line and
      payment in order. Use null when the corresponding optional fact is absent.
      Supply one Product decision per extracted line,
@@ -147,7 +157,11 @@ recovery when Code Mode is unavailable.
      recover its durable receipt before changing facts. Incomplete evidence must
      stay incomplete, never a generic invented merchandise line.
 
-     Attachments, supporting originals and multi-order sources use the exception
+     Copy a line's optional `productUrl` verbatim from the claimed
+     `read.content.links[].href` or omit it. Never reconstruct it from a
+     product ID, web search or redirect.
+
+     Omitted content, attachments, supporting originals and multi-order sources use the exception
      flow: `purchase_import` `prepare` the order from this Email
      (`source.kind: "mail_message"`, `externalKey`
      `gmail:<mailboxId>:<messageId>`, the read `checksum` as both source and

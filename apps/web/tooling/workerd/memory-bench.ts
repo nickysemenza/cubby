@@ -77,6 +77,7 @@ const CASES: Record<string, string> = {
   "mail-mcp-list": "turn,mcp-list",
   "mail-attachments": "turn,attachments",
   "mail-pair": "pair",
+  "mail-routing": "routing",
   "mail-x3": "turn,turn,turn",
   "call-entity-read": "call:entity_read.get",
   "call-purchase-import-read": "call:purchase_import_read.mail_read",
@@ -149,13 +150,30 @@ async function digest(value){
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
   return {bytes:bytes.length,sha256:[...hash.slice(0,8)].map(b=>b.toString(16).padStart(2,'0')).join('')}
 }
-function scriptedModel(calls){
+// A handoff resets the conversation. Inspect the tools actually sent to the
+// model on each side of a change from incomplete to complete Email evidence.
+function routingClaim(turn){
+  if(turn>2)return {kind:'none'}
+  const checksum='a'.repeat(64)
+  return {kind:'email',email:{mailboxId:'synthetic',messageId:'message-'+turn,checksum},
+    evidenceVersion:'synthetic',read:{checksum,boundToRun:true,attachments:[],content:{
+      bodyText:'Synthetic order',truncated:false,nextByteOffset:null,bodyShortened:false,
+      headersOmitted:false,linksOmitted:turn===1?2:0,imagesOmitted:0,structuredDataOmitted:0}}}
+}
+function scriptedModel(calls,routing){
   return async req=>{
     const i=++calls.n
     calls.bodies.push(req.request.body.length)
     if(i>3)throw new Error('scripted model exhausted')
+    if(routing&&i>1){
+      const body=JSON.parse(req.request.body)
+      const tools=[...(body.tools??[]),...(body.input??[]).flatMap(item=>item.tools??[])]
+      const names=new Set(tools.map(tool=>tool.name))
+      if(!names.has('mcp__cubby__purchase_import')||names.has('import_extracted_order')!==(i===3))
+        throw Error('Incorrect import tools after synthetic Email claim '+(i-1))
+    }
     const item=i<=2
-      ?{type:'function_call',id:'fc_'+i,call_id:'call_'+i,name:'tool_search',arguments:JSON.stringify({query:i===1?'mail purchase':'shipments',limit:3}),status:'completed'}
+      ?{type:'function_call',id:'fc_'+i,call_id:'call_'+i,name:routing?'claim_next_import_work':'tool_search',arguments:JSON.stringify(routing?{}:{query:i===1?'mail purchase':'shipments',limit:3}),status:'completed'}
       :{type:'message',role:'assistant',id:'msg_'+i,content:[{type:'output_text',text:'Done',annotations:[]}],status:'completed'}
     const response={id:'resp_'+i,status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}
     const events=[{type:'response.created',response:{id:response.id}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}]
@@ -198,11 +216,12 @@ export class Probe extends PurchaseImportRunAgent{
       return Response.json({step,count:agent.attachmentImages.size})
     }
     if(step==='catalog'){const tools=await agent.agentEnv.mcpTools('mail_import');return Response.json({step,tools:tools.length,...await digest(tools)})}
-    if(step==='turn'){
+    if(step==='turn'||step==='routing'){
+      const routing=step==='routing'
       const calls={n:0,bodies:[]}
       const generation=crypto.randomUUID()
-      agent.agentEnv.services=new Proxy({},{get(_,k){return async()=>{if(k==='loadScope')return {generation,purpose:'mail_import'};if(k==='claimNextWork')return {kind:'done'}}}})
-      agent.agentEnv.modelTurn=scriptedModel(calls)
+      agent.agentEnv.services=new Proxy({},{get(_,k){return async()=>{if(k==='loadScope')return {generation,purpose:'mail_import'};if(k==='claimNextWork')return routing?routingClaim(calls.n):{kind:'done'};if(k==='updateAgentProgress')return {recorded:true}}}})
+      agent.agentEnv.modelTurn=scriptedModel(calls,routing)
       await agent.__unsafe_ensureInitialized()
       await agent.dispatch({identity:{runId:new URL(req.url).searchParams.get('id')??RUN_ID,purpose:'mail_import'},operationId:generation,generation,signal:{type:'purchase-import.start_or_resume',attributes:{eventId:generation},body:'synthetic'}})
       await agent.alarm()
