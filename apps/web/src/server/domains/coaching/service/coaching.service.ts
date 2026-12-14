@@ -81,7 +81,6 @@ import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-hel
 import { createAppError } from "~/server/errors/app-error";
 
 export type MealNutritionRangeOut = z.output<typeof mealNutritionOut>;
-type FoodIntakeState = "planned" | "logged" | "assumed" | "skipped";
 
 export interface CoachingServiceDeps {
   repo: CoachingRepository;
@@ -184,19 +183,6 @@ function extractEstimateValue(estimate: MeasureEstimate): number | null {
   return null;
 }
 
-function readFoodState(food: Record<string, unknown>): FoodIntakeState {
-  const raw = food["state"];
-  if (
-    raw === "planned" ||
-    raw === "logged" ||
-    raw === "assumed" ||
-    raw === "skipped"
-  ) {
-    return raw;
-  }
-  return "logged";
-}
-
 function extractDiaryByDate(
   nutritionByDate: ReadonlyMap<string, MealNutritionRangeOut>,
   memberShortcode: LedgerPartyShortcode,
@@ -212,8 +198,8 @@ function extractDiaryByDate(
     let eatenHasEstimates = person.hasEstimates;
 
     for (const food of person.foods) {
-      const state = readFoodState(food as Record<string, unknown>);
-      if (state === "logged" || state === "assumed") {
+      const state = food.intakeState;
+      if (state === "logged" || state === "assumed_eaten") {
         eatenFoodCount++;
         if (food.isEstimate) eatenHasEstimates = true;
       } else if (state === "planned") {

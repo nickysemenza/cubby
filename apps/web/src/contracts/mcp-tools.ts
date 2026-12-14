@@ -258,6 +258,12 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Inspect and repair operational state when the member asks. These actions can read diagnostics, retry work, or change retained support data.",
   },
+  coaching_read: {
+    description: "Review authorized nutrition history, trends and coaching decisions.",
+  },
+  coaching: {
+    description: "Preview and apply authorized historical nutrition batches. Use a dry run before writing.",
+  },
   health: {
     description:
       "Read health measurements and series for an authorized health or fitness request. Requires the record owner's explicit grant for this client.",

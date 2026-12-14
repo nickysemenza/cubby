@@ -15,6 +15,12 @@ const { definition, readSchemas } = defineEntityModel({
       "HealthCoverage",
       "HealthSample",
       "HealthSamplePart",
+      "CoachingProgram",
+      "CoachingDayReview",
+      "CoachingCheckIn",
+      "CoachingDailyState",
+      "CoachingHistoryRecord",
+      "CoachingHistoryBatch",
     ].map((table, index) =>
       fkEdge({
         column: `${table}.memberId`,

@@ -581,7 +581,7 @@ function makeNutritionDay(
           totals,
           isEstimate: f.isEstimate ?? false,
           nutrients: { kcal },
-          state: f.state,
+          intakeState: f.state === "assumed" ? "assumed_eaten" : f.state,
         })) as unknown as MealNutritionRangeOut["people"][number]["foods"],
       },
     ],

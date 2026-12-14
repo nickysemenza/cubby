@@ -782,6 +782,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           // Health batches are idempotent by sample identity. Every retry must
           // recheck the current installation and consent before acknowledging.
           !definition.id.startsWith("health.") &&
+          !definition.id.startsWith("coaching.") &&
           supplied !== null &&
           !NO_REPLAY_OPERATIONS.has(definition.id) &&
           !context.actorContext.receiptRunId &&
