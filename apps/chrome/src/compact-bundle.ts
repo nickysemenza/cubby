@@ -36,7 +36,7 @@ type BundleTable = { caption?: string; rows: string[][] };
 type BundleLink = { href: string; text?: string };
 
 /** One order row the page printed, with the link and picture it carries. */
-export type BundleLine = {
+type BundleLine = {
   title: string;
   variant?: string;
   quantity?: number;

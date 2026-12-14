@@ -18,7 +18,10 @@ crate-type = ["cdylib", "rlib"]
 # Small regex build: no Unicode class tables (patterns spell JavaScript's ASCII
 # `\d`/`\w`/`\b` explicitly), only case folding for `(?i)`, and no `perf`
 # (inputs are page lines; it cost ~250 KB of wasm).
-regex = { version = "1.13", default-features = false, features = ["std", "unicode-case"] }
+regex = { version = "1.13", default-features = false, features = [
+  "std",
+  "unicode-case",
+] }
 serde.workspace = true
 # `preserve_order` keeps JSON-LD and OpenGraph keys in page order, as
 # `Object.entries` reads them in the extension.
