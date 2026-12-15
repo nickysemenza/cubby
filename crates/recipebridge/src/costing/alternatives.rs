@@ -116,6 +116,8 @@ pub(super) struct Alternative {
     pub price: Option<f64>,
     /// Nutrient units this product knows only as label-inferred zeros.
     pub inferred_units: HashSet<String>,
+    /// Supplier of a nutrient filled from another verified package.
+    pub supplied_by: HashMap<String, String>,
 }
 
 pub(super) struct ProductAlternatives {
@@ -230,6 +232,12 @@ impl ProductAlternatives {
                     graphs: ProductGraphs::single(edges, pairs.package.clone()),
                     price: product.price,
                     inferred_units: inferred.iter().map(|e| e.unit.clone()).collect(),
+                    supplied_by: measured
+                        .iter()
+                        .chain(&inferred)
+                        .filter(|e| e.product_id != product.id)
+                        .map(|e| (e.unit.clone(), e.product_id.to_owned()))
+                        .collect(),
                 }
             })
             .collect();

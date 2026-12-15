@@ -198,8 +198,19 @@ fn nutrient_evidence_is_shared_only_inside_a_formulation() {
 
     let verified = log(
         grams(100.0),
-        &[formulation(silent, "same"), formulation(iron, "same")],
+        &[
+            formulation(silent.clone(), "same"),
+            formulation(iron.clone(), "same"),
+        ],
     );
+    let pinned = recipe(
+        json!([{"id":"food","products":[formulation(silent,"same"),formulation(iron,"same")]}]),
+        json!([{"id":"root","rows":[line("row","food",grams(100.0))]}]),
+        json!({"row":{"product_id":"silent"}}),
+    );
+    let filled = nutrient(&pinned["estimates"], "303");
+    assert_eq!(filled["coverage"]["lowerProductId"], "iron");
+    assert_eq!(filled["coverage"]["upperProductId"], "iron");
     let estimate = nutrient(&verified["totals"], "303");
     assert_eq!(estimate["lower"], 4.0);
     assert_eq!(estimate["upper"], Value::Null);

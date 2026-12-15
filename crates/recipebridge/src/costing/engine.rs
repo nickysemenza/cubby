@@ -1264,6 +1264,7 @@ impl<'a> Engine<'a> {
     /// behind `1 each`) it has no single value to average.
     fn nutrient_across(
         index: usize,
+        unit: &str,
         formulation_count: usize,
         measured: &[ProductMeasures<'_>],
     ) -> Option<(MeasureVal, AlternativeEvidence)> {
@@ -1273,7 +1274,10 @@ impl<'a> Engine<'a> {
                 Some((m.product, value))
             })
         };
-        let span = ProductSpan::over(known().map(|(product, value)| (product.id.as_str(), value)))?;
+        let span = ProductSpan::over(known().map(|(product, value)| {
+            let supplier = product.supplied_by.get(unit).unwrap_or(&product.id);
+            (supplier.as_str(), value)
+        }))?;
         let formulations: Vec<Option<f64>> = (0..formulation_count)
             .filter_map(|formulation| {
                 let one = ProductSpan::over(
@@ -1364,7 +1368,12 @@ impl<'a> Engine<'a> {
                 if opted_out.contains(&target.code) {
                     return None;
                 }
-                Self::nutrient_across(index, alternatives.formulation_count, &measured)
+                Self::nutrient_across(
+                    index,
+                    &target.unit,
+                    alternatives.formulation_count,
+                    &measured,
+                )
             }));
         let resolved = |code: &str| matches!(&nutrients, Ok(entries) if entries.iter().any(|entry| entry.code == code));
         let unresolved_alternatives = self
