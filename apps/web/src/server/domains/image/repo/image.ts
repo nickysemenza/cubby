@@ -16,6 +16,7 @@ import type {
   ProductId,
   ProjectId,
   RecipeId,
+  UserId,
 } from "@cubby/schemas/identifiers";
 import {
   parseEntityId,
@@ -90,6 +91,7 @@ import { imageRepositoryReadSchema } from "~/entity/generated/entity-schema-bind
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import { browserMediaReservation } from "~/server/db/browser-companion-schema";
 import {
   type ImageReadScope,
   imageScopeEmpty,
@@ -1743,6 +1745,52 @@ export const cullPendingImages = async (
 };
 
 /**
+ * Delete unconsumed PENDING browser-companion uploads belonging to one member
+ * and browser grant. Never touches uploaded images, referenced images, consumed
+ * reservations, or another member/grant's staged uploads.
+ */
+export const deleteUnconsumedPendingBrowserImages = async (
+  db: Database,
+  owner: { userId: UserId; ledgerPartyId: LedgerPartyId; grantId: string },
+  shortcodes: readonly ImageShortcode[],
+): Promise<{ deletedIds: ImageId[]; deletedKeys: string[] }> => {
+  if (shortcodes.length === 0) return { deletedIds: [], deletedKeys: [] };
+  const candidateIds = await resolveAllPresent(db, "image", shortcodes);
+  if (candidateIds.length === 0) return { deletedIds: [], deletedKeys: [] };
+  return withTransaction(db, async (tx) => {
+    const pendingImages = await tx
+      .select({ id: image.id })
+      .from(image)
+      .innerJoin(
+        browserMediaReservation,
+        eq(browserMediaReservation.imageId, image.id),
+      )
+      .where(
+        and(
+          inArray(image.id, candidateIds),
+          eq(image.status, "PENDING"),
+          notDeleted(image),
+          not(anyForeignKeyImageReferenceCondition(image)),
+          eq(browserMediaReservation.userId, owner.userId),
+          eq(browserMediaReservation.ledgerPartyId, owner.ledgerPartyId),
+          eq(browserMediaReservation.grantId, owner.grantId),
+          isNull(browserMediaReservation.consumedAt),
+        ),
+      )
+      .orderBy(asc(image.id))
+      .for("update", { skipLocked: true });
+    const deleted = await deleteImagesTx(
+      tx,
+      pendingImages.map((img) => img.id),
+    );
+    return {
+      deletedIds: deleted.deletedIds,
+      deletedKeys: deleted.deletedKeys,
+    };
+  });
+};
+
+/**
  * How to clear each of `image`'s incoming edges (`INCOMING_EDGES.image`)
  * before the hard delete below. `Record` over that literal-union key type
  * requires every declared edge to have an entry, so a new edge on `image` is a
@@ -2010,6 +2058,9 @@ const deleteImagesTx = async (
 
   await softDeleteEntitySearchArtifactsTx(tx, "image", ids);
   await tombstoneEntityIdentities(tx, ids);
+  await tx
+    .delete(browserMediaReservation)
+    .where(inArray(browserMediaReservation.imageId, ids));
   await tx.delete(image).where(inArray(image.id, ids));
   await recordChange(tx, {
     kind: "source",

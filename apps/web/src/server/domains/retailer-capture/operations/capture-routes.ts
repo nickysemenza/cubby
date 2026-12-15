@@ -3,6 +3,7 @@ import {
   BROWSER_MEDIA_CONTENT_TYPES,
   BROWSER_MEDIA_MAX_BYTES,
   normalizeBrowserDomain,
+  type BrowserClipInput,
   type BrowserTask,
   type BrowserTaskClaimOut,
 } from "@cubby/schemas/browser-companion";
@@ -37,6 +38,7 @@ import {
   linkBoundImageUpload,
   presignStagedUpload,
   releaseBoundImageUpload,
+  releaseUnusedBrowserUploads,
   stageBrowserUpload,
 } from "~/server/domains/image/repo/image-storage";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
@@ -378,11 +380,26 @@ async function attachStagedMedia(
   return linked.imageId;
 }
 
+function collectSubmittedStagedMediaKeys(
+  input: BrowserClipInput,
+): ImageShortcode[] {
+  const keys = new Set<ImageShortcode>();
+  for (const key of input.stagedMediaKeys ?? []) keys.add(key);
+  for (const line of input.lineEvidence ?? []) {
+    if (line.stagedMediaKey) keys.add(line.stagedMediaKey);
+  }
+  for (const img of input.evidenceDoc?.images ?? []) {
+    if (img.stagedMediaKey) keys.add(img.stagedMediaKey);
+  }
+  return [...keys];
+}
+
 function clipPorts(
   db: Database,
   grant: ActiveGrant,
   actor: ActorContext,
   request: Request,
+  onRetainStagedMedia?: (key: ImageShortcode) => void,
 ): ClipPorts {
   const { member } = grant;
   const ai = (operation: string) => ({
@@ -555,6 +572,7 @@ function clipPorts(
         {
           db,
           member,
+          onRetainStagedMedia,
           attachCover: async (productShortcode, uploadId, sourcePageUrl) => {
             const imageId = await attachStagedMedia(db, grant, actor, {
               entityKind: "product",
@@ -1125,22 +1143,41 @@ export function captureDepsForDatabase(
     clip: async (grant, input) => {
       const settings = await readMemberSettings(db, grant.member);
       const actor = actorFor(grant.member);
-      return handleClip(
-        {
-          settings,
-          deniedDomains: effectiveDeniedDomains(settings),
-          ports: {
-            ...clipPorts(
-              db,
-              grant,
-              actor,
-              new Request("https://cubby.invalid/"),
-            ),
-            ...readers,
+      const retainedStagedKeys = new Set<ImageShortcode>();
+      try {
+        return await handleClip(
+          {
+            settings,
+            deniedDomains: effectiveDeniedDomains(settings),
+            ports: {
+              ...clipPorts(
+                db,
+                grant,
+                actor,
+                new Request("https://cubby.invalid/"),
+                (key) => retainedStagedKeys.add(key),
+              ),
+              ...readers,
+            },
           },
-        },
-        input,
-      );
+          input,
+        );
+      } finally {
+        const unused = collectSubmittedStagedMediaKeys(input).filter(
+          (key) => !retainedStagedKeys.has(key),
+        );
+        if (unused.length > 0) {
+          await releaseUnusedBrowserUploads(
+            db,
+            {
+              userId: grant.member.userId,
+              ledgerPartyId: grant.member.ledgerPartyId,
+              grantId: grant.grantId,
+            },
+            unused,
+          ).catch(() => undefined);
+        }
+      }
     },
     context: async (grant, input) => {
       const settings = await readMemberSettings(db, grant.member);
