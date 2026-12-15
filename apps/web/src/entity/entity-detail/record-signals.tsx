@@ -676,9 +676,11 @@ export function RecordGlance<E extends GenericDetailEntity>({
         {lead.map((item, index) =>
           countsOnly ? (
             <div key={item.id} className="flex items-baseline gap-1.5 text-sm">
-              <dt className="text-muted-foreground">{item.label}</dt>
+              <dt className="text-muted-foreground">
+                <GlanceLabel item={item} />
+              </dt>
               <dd className="font-mono tabular-nums">
-                <GlanceValue item={item} />
+                {item.value}
               </dd>
             </div>
           ) : (
