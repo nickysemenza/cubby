@@ -51,11 +51,11 @@ const occurrence = (
 });
 
 describe("effective planned recipe totals", () => {
-  it("keeps published legacy decision totals visible while requesting live refresh", () => {
+  it("keeps published legacy decision totals visible until catch-up publishes a replacement", () => {
     const { calculationVersion: _, ...legacy } = adjustedTotals;
     const entry = occurrence({ decisionTotals: legacy });
     expect(effectiveMealRecipeTotals(entry).totals).toBe(legacy);
-    expect(needsLiveDecisionTotals(entry)).toBe(true);
+    expect(needsLiveDecisionTotals(entry)).toBe(false);
     const totals = rollupMealTotals([
       {
         ...entry,
@@ -86,16 +86,31 @@ describe("effective planned recipe totals", () => {
 
   it("treats subRecipeMode on_hand as totals-affecting", () => {
     const entry = occurrence({ decisions: onHandOnly, decisionTotals: null });
-    expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
+    expect(effectiveMealRecipeTotals(entry).totals).toBeNull();
     expect(needsLiveDecisionTotals(entry)).toBe(true);
   });
 
-  it("falls back to recipe totals until the drain stores decision totals", () => {
+  it("keeps a substitution pending until the drain publishes its own totals", () => {
     const entry = occurrence({
+      decisions: {
+        "line-a": {
+          substituteIngredientId: testShortcode("ingredient", "substitute"),
+        },
+      },
       decisionTotals: null,
       decisionTotalsComputedAt: null,
     });
-    expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
+    const totals = rollupMealTotals([
+      {
+        ...entry,
+        deletedAt: null,
+        scale: 1,
+        recipe: { ...entry.recipe, deletedAt: null },
+      },
+    ]);
+    expect(totals.nutrition.kcal).toMatchObject({
+      status: "pending",
+    });
     expect(needsLiveDecisionTotals(entry)).toBe(true);
   });
 

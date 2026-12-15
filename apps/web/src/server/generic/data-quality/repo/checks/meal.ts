@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
+import { effectiveMealRecipeCostSql } from "~/server/db/helpers/meal-recipe-totals";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { meal } from "~/server/db/retained-tables";
@@ -16,6 +17,10 @@ const partialCost = sqlEnumConstant(costStatus, costStatus.enum.partial);
 const unavailableCost = sqlEnumConstant(
   costStatus,
   costStatus.enum.unavailable,
+);
+const mealRecipeCost = effectiveMealRecipeCostSql(
+  "dq_meal_cost",
+  "dq_recipe_cost",
 );
 
 const MEAL_QUALITY_RULES_VERSION = 2;
@@ -78,12 +83,10 @@ async function loadMealQualityRecords(
           AND ${notDeleted("dq_meal_cost")}
           AND ${notDeleted("dq_recipe_cost")}
           AND (
-            -- Decision-adjusted totals (stored only while decisions affect
-            -- cost) replace the recipe's own for this occurrence.
-            COALESCE(dq_meal_cost."decisionTotals", dq_recipe_cost."totals") -> 'cost' ->> 'status' = ${partialCost}
+            ${mealRecipeCost} ->> 'status' = ${partialCost}
             OR (
-              COALESCE(dq_meal_cost."decisionTotals", dq_recipe_cost."totals") -> 'cost' ->> 'status' = ${unavailableCost}
-              AND COALESCE((COALESCE(dq_meal_cost."decisionTotals", dq_recipe_cost."totals") #>> '{cost,coverage,total}')::int, 0) > 0
+              ${mealRecipeCost} ->> 'status' = ${unavailableCost}
+              AND COALESCE((${mealRecipeCost} #>> '{coverage,total}')::int, 0) > 0
             )
           )
       )`,

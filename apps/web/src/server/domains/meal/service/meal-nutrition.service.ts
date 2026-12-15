@@ -262,8 +262,8 @@ async function hydrateMealNutritionRows(
     decisions: RecipeDecisions;
   }> = [];
   const seenDecisionMealRecipes = new Set<string>();
-  // Stored decision totals serve fresh occurrences; only ones the drain has
-  // not reached yet pay for a live engine call.
+  // Only occurrences without published totals for their decisions need a
+  // live engine call.
   for (const p of rows.portions) {
     if (
       !seenDecisionMealRecipes.has(p.mealRecipeId) &&

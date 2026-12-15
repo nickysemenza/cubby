@@ -5,7 +5,7 @@
  * exclusions, option picks, product picks, amount overrides, retained fractions) stores its
  * own unscaled totals so meal reads, list filters and data-quality checks never
  * run the costing engine per read. `decisionTotals` is non-null only while the
- * decisions affect totals; readers fall back to `Recipe.totals` otherwise.
+ * decisions affect totals and a calculation succeeds.
  *
  * The derived catch-up drains rows with decisions and a missing timestamp
  * or an outdated calculation version. Rows go stale when their decisions
@@ -25,6 +25,7 @@ import { sql } from "drizzle-orm";
 
 import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import type { Database } from "~/server/db/database";
+import { mealRecipeAffectingDecisionsSql } from "~/server/db/helpers/meal-recipe-totals";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -36,12 +37,12 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 
 type Db = RepositoryQueryInput;
 
-// Non-affecting decisions may have a fresh timestamp and no stored payload.
+// A previously failed calculation could have been stamped with a null result.
 const decisionTotalsAreStale = sql`(
-  mr."decisionTotalsComputedAt" IS NULL OR (
-    mr."decisionTotals" IS NOT NULL AND
-    mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
-  )
+  mr."decisionTotalsComputedAt" IS NULL OR CASE
+    WHEN mr."decisionTotals" IS NULL THEN ${mealRecipeAffectingDecisionsSql(sql`mr.decisions`)}
+    ELSE mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
+  END
 )`;
 
 /**
@@ -81,19 +82,30 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
     ids: readonly string[];
     previous?: Readonly<Record<string, readonly string[]>>;
   },
+  broad = false,
 ): Promise<number> => {
+  const previousIngredientIds =
+    write.table === "Product" ? (write.previous?.ingredientId ?? []) : [];
   const previousProductIds =
     write.table === "ProductUnitMapping"
       ? (write.previous?.productId ?? [])
       : [];
-  if (write.ids.length === 0 && previousProductIds.length === 0) return 0;
+  if (
+    !broad &&
+    write.ids.length === 0 &&
+    previousIngredientIds.length === 0 &&
+    previousProductIds.length === 0
+  )
+    return 0;
   const baseIngredientIds =
     write.table === "Ingredient"
       ? sql`SELECT id FROM "Ingredient" WHERE id = ANY(${uuidArrayParam(write.ids)})`
       : write.table === "Product"
         ? sql`SELECT p."ingredientId" AS id FROM "Product" p
             WHERE p.id = ANY(${uuidArrayParam(write.ids)})
-              AND p."ingredientId" IS NOT NULL`
+              AND p."ingredientId" IS NOT NULL
+            UNION
+            SELECT unnest(${uuidArrayParam(previousIngredientIds)}) AS id`
         : write.table === "ProductUnitMapping"
           ? previousProductIds.length > 0
             ? sql`SELECT p."ingredientId" AS id FROM "ProductUnitMapping" m
@@ -136,8 +148,12 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
       AND ${notDeleted("mr")}
       AND EXISTS (
         SELECT 1 FROM jsonb_each(mr.decisions) d
-        WHERE lower(d.value ->> 'substituteIngredientId') IN (SELECT code FROM codes)
-           OR lower(d.value ->> 'productId') IN (SELECT code FROM picked_products)
+        WHERE ${
+          broad
+            ? sql`d.value ?| ARRAY['substituteIngredientId', 'productId']`
+            : sql`lower(d.value ->> 'substituteIngredientId') IN (SELECT code FROM codes)
+                 OR lower(d.value ->> 'productId') IN (SELECT code FROM picked_products)`
+        }
       )
     RETURNING mr.id`);
   return result.rows.length;
@@ -152,9 +168,11 @@ export const enumerateStaleMealRecipeDecisionTotals = async (
   const { rows } = await getDb(db).execute<{ id: string }>(sql`
     SELECT mr.id::text AS id
     FROM "MealRecipe" mr
+    JOIN "Recipe" r ON r.id = mr."recipeId"
     WHERE mr.decisions IS NOT NULL
       AND ${decisionTotalsAreStale}
       AND ${notDeleted("mr")}
+      AND ${notDeleted("r")}
       ${afterId ? sql`AND mr.id > ${afterId}::uuid` : sql``}
     ORDER BY mr.id
     LIMIT ${limit}`);
@@ -193,7 +211,8 @@ export const prepareMealRecipeDecisionTotals = async (
     WHERE mr.id = ANY(${uuidArrayParam(ids)})
       AND mr.decisions IS NOT NULL
       AND ${decisionTotalsAreStale}
-      AND ${notDeleted("mr")}`);
+      AND ${notDeleted("mr")}
+      AND ${notDeleted("r")}`);
   const affecting = rows.filter((row) =>
     hasNutritionAffectingDecisions(row.decisions),
   );
@@ -209,12 +228,14 @@ export const prepareMealRecipeDecisionTotals = async (
   const totalsById = new Map(
     affecting.map((row, index) => [row.id, computed.get(index) ?? null]),
   );
-  return rows.map((row) => ({
-    id: row.id,
-    decisions: row.decisions,
-    recipeTotalsPublishedAt: row.recipeTotalsPublishedAt,
-    totals: totalsById.get(row.id) ?? null,
-  }));
+  return rows.flatMap((row) => {
+    const totals = totalsById.get(row.id) ?? null;
+    // An absent engine result leaves the row eligible for a future catch-up.
+    // The current catch-up still advances past this ID.
+    if (totals == null && hasNutritionAffectingDecisions(row.decisions))
+      return [];
+    return [{ ...row, totals }];
+  });
 };
 
 /**
@@ -247,6 +268,7 @@ export const commitMealRecipeDecisionTotals = async (
       AND r.id = mr."recipeId"
       AND ${decisionTotalsAreStale}
       AND ${notDeleted("mr")}
+      AND ${notDeleted("r")}
       AND mr.decisions IS NOT DISTINCT FROM input.decisions
       AND r."totalsPublishedAt"::text IS NOT DISTINCT FROM input."recipeTotalsPublishedAt"
     RETURNING mr.id`);

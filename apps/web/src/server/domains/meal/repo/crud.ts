@@ -44,6 +44,7 @@ import {
   updateAndReturn,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
+import { effectiveMealRecipeCostSql } from "~/server/db/helpers/meal-recipe-totals";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
@@ -188,6 +189,10 @@ const unavailableMealRecipeCost = sqlEnumConstant(
   mealRecipeCostStatus,
   mealRecipeCostStatus.enum.unavailable,
 );
+const mealRecipeCost = effectiveMealRecipeCostSql(
+  "meal_cost_recipe",
+  "recipe_cost",
+);
 
 // `mealType` must sort by slot, not by slug: a plain text ordering puts
 // dessert before dinner, which reads as a broken table. `mealTypeValues`
@@ -208,12 +213,10 @@ export const mealScaffold = listScaffold("meal", meal, {
         AND ${notDeleted("meal_cost_recipe")}
         AND ${notDeleted("recipe_cost")}
         AND (
-          -- Decision-adjusted totals (stored only while decisions affect
-          -- cost) replace the recipe's own for this occurrence.
-          COALESCE(meal_cost_recipe."decisionTotals", recipe_cost."totals") -> 'cost' ->> 'status' = ${partialMealRecipeCost}
+          ${mealRecipeCost} ->> 'status' = ${partialMealRecipeCost}
           OR (
-            COALESCE(meal_cost_recipe."decisionTotals", recipe_cost."totals") -> 'cost' ->> 'status' = ${unavailableMealRecipeCost}
-            AND COALESCE((COALESCE(meal_cost_recipe."decisionTotals", recipe_cost."totals") #>> '{cost,coverage,total}')::int, 0) > 0
+            ${mealRecipeCost} ->> 'status' = ${unavailableMealRecipeCost}
+            AND COALESCE((${mealRecipeCost} #>> '{coverage,total}')::int, 0) > 0
           )
         )
     )`,

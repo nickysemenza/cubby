@@ -716,7 +716,7 @@ async function runBackgroundJobV4(
               for (const id of ids) await reconcileEmail(database, id);
             },
           },
-          afterRefresh: async (writes) => {
+          afterRefresh: async (writes, broadTables) => {
             // A substitute ingredient sits outside its recipe's inputs, so
             // its change reaches planned decision totals only through this
             // match; recipe totals and decision totals drain in catch-up.
@@ -725,6 +725,7 @@ async function runBackgroundJobV4(
               stale += await markMealRecipeDecisionTotalsStaleForWrite(
                 db,
                 write,
+                broadTables.includes(write.table),
               );
             if (
               stale > 0 ||
