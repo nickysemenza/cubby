@@ -22,6 +22,7 @@ export { oauthContract } from "./connected-apps.contract";
 export { cookbookContract } from "./cookbook.contract";
 export { dashboardContract } from "./dashboard.contract";
 export { dataQualityContract } from "./data-quality.contract";
+export { diaryContract } from "./diary.contract";
 export { entityDetailContract } from "./entity-detail.contract";
 export { entityFilterOptionsContract } from "./entity-filter-options.contract";
 export { entityGraphContract } from "./entity-graph.contract";

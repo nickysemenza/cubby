@@ -159,6 +159,7 @@
     "./inventory": "./src/inventory.ts",
     "./inventory-fields": "./src/inventory-fields.ts",
     "./meal": "./src/meal.ts",
+    "./diary": "./src/diary.ts",
     "./meal-fields": "./src/meal-fields.ts",
     "./ledger-party-fields": "./src/ledger-party-fields.ts",
     "./ledger-party": "./src/ledger-party.ts",

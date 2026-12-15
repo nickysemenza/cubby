@@ -1,3 +1,4 @@
+import type { DiaryWeekOut } from "@cubby/schemas/diary";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   LedgerPartyShortcode,
@@ -22,7 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -30,7 +31,7 @@ import { useMemberToneLookup } from "~/entity/components/member-full-name";
 import { entityDetailLink } from "~/entity/entities";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { NutritionTrend } from "~/features/coaching/nutrition-trend";
-import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
+import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -62,10 +63,11 @@ import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet, Well } from "~/ui/surfaces/sunroom";
+import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import { AddFoodDialog } from "./add-food-dialog";
-import { BothBudgetsOverview, DiaryBudgetStrip } from "./diary-budget-strip";
+import { DiaryBudgetStrip } from "./diary-budget-strip";
+import { DiaryDayReview } from "./diary-day-review";
 import {
   computeDiaryPersonBudget,
   DIARY_STATUS_LABELS,
@@ -75,8 +77,9 @@ import {
   sortMealsChronologically,
   type DiaryFoodStatus,
   type DiaryPersonBudget,
-  type DiaryTargetsByParty,
 } from "./diary-model";
+import { DiaryTransferDialog } from "./diary-transfer-dialog";
+import { DiaryWeekStrip } from "./diary-week-strip";
 import { FastLogSheet, type FastLogMode } from "./fast-log-sheet";
 import { FoodAmountReadout } from "./food-amount-editor";
 import { MealNutritionEstimates } from "./meal-nutrition";
@@ -145,18 +148,13 @@ function statusBadgeVariant(
 
 function FoodTitleLink({ food }: { food: MealNutritionFood }) {
   if (food.sourceKind === "manual") return <span>{food.name}</span>;
-  return (
-    <Link
-      {...(food.sourceKind === "recipe"
-        ? entityDetailLink("recipe", food.recipeId)
-        : food.sourceKind === "ingredient"
-          ? entityDetailLink("ingredient", food.ingredientId)
-          : entityDetailLink("product", food.productId))}
-      className="hover:underline"
-    >
-      {food.name}
-    </Link>
-  );
+  const ref =
+    food.sourceKind === "recipe"
+      ? { entity: "recipe" as const, id: food.recipeId }
+      : food.sourceKind === "ingredient"
+        ? { entity: "ingredient" as const, id: food.ingredientId }
+        : { entity: "product" as const, id: food.productId };
+  return <EntityRefLink {...ref} name={food.name} />;
 }
 
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
@@ -281,55 +279,40 @@ function Diary({
     return householdMembers[0]?.id ?? "both";
   }, [selectedView, householdMembers, signedInPartyCode]);
 
-  const weekday = (["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const)[
-    new Date(selectedDate + "T12:00:00Z").getUTCDay()
-  ]!;
-  const targetsByParty = useQueries({
+  const weekday = new Date(selectedDate + "T12:00:00Z").getUTCDay();
+  const weekStart = shiftPlainDate(selectedDate, -((weekday + 6) % 7));
+  const householdWeeks = useQueries({
     queries: householdMembers.map(({ id }) => ({
-      ...coaching.getProgram.queryOptions({
-        memberId: id,
-        includeHistory: true,
-      }),
-      gcTime: 0,
+      ...diary.week.queryOptions({ ledgerPartyId: id, from: weekStart }),
       refetchOnReconnect: "always" as const,
+      refetchInterval: ({ state }: { state: { data?: DiaryWeekOut } }) => {
+        const next = state.data?.nextTransitionAt;
+        return next ? Math.max(1000, next.getTime() - Date.now() + 250) : false;
+      },
     })),
-    combine: (programs): DiaryTargetsByParty =>
-      Object.fromEntries(
-        programs.map(({ data }, index) => {
-          const program = data?.history.find(
-            (p) =>
-              p.effectiveFrom <= selectedDate &&
-              (!p.effectiveTo || p.effectiveTo >= selectedDate),
-          );
-          const target = program?.activeMacroTargets?.byDay[weekday];
-          return [
-            householdMembers[index]!.id,
-            target
-              ? {
-                  kcal: target.kcal,
-                  protein: target.proteinG,
-                  carbs: target.carbsG,
-                  fat: target.fatG,
-                  fiber: null,
-                  source: "program" as const,
-                }
-              : undefined,
-          ];
-        }),
-      ),
+    combine: (results) =>
+      results.map(({ data, isError }) => ({ data, isError })),
   });
   const budgets = useMemo<DiaryPersonBudget[]>(() => {
     const peopleById = new Map(
       (nutritionQuery.data?.people ?? []).map((p) => [p.eater.id, p]),
     );
-    return householdMembers.map((member) =>
-      computeDiaryPersonBudget(
+    return householdMembers.map((member, index) => {
+      const targets = householdWeeks[index]?.data?.days.find(
+        (day) => day.date === selectedDate,
+      )?.targets;
+      return computeDiaryPersonBudget(
         peopleById.get(member.id) ?? null,
         member,
-        targetsByParty[member.id],
-      ),
-    );
-  }, [householdMembers, nutritionQuery.data?.people, targetsByParty]);
+        targets ? { ...targets, fiber: null, source: "program" } : undefined,
+      );
+    });
+  }, [
+    householdMembers,
+    householdWeeks,
+    nutritionQuery.data?.people,
+    selectedDate,
+  ]);
 
   const activeBudget =
     activeView === "both"
@@ -340,8 +323,14 @@ function Diary({
     mode: FastLogMode;
     mealId?: MealShortcode | null;
     mealType?: MealType | null;
+    who?: MemberView;
   } | null>(null);
   const [repeatOpen, setRepeatOpen] = useState(false);
+  const [transfer, setTransfer] = useState<{
+    food: MealNutritionFood;
+    memberId: LedgerPartyShortcode;
+    action: "move" | "copy";
+  } | null>(null);
   const [editingFood, setEditingFood] =
     useState<Parameters<typeof AddFoodDialog>[0]["editing"]>();
   const [recipeFoodTarget, setRecipeFoodTarget] = useState<{
@@ -458,8 +447,7 @@ function Diary({
   };
 
   return (
-    <Stack gap="lg">
-      {/* Top date navigation & member switcher */}
+    <Stack gap="md">
       <Row justify="between" align="center" gap="md" wrap>
         <Row gap="sm" align="center" wrap>
           <PrevNextButtons
@@ -530,75 +518,105 @@ function Diary({
               </button>
             </fieldset>
           ) : null}
-
-          <Button
-            type="button"
-            className="min-h-11"
-            onClick={() => setFastLog({ mode: "recent" })}
-          >
-            <AddIcon className="size-4" />
-            Log food
-          </Button>
         </Row>
       </Row>
 
-      {/* Fast-entry action bar */}
-      <Row gap="xs" align="center" wrap>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setFastLog({ mode: "quick" })}
+      <DiaryWeekStrip
+        date={selectedDate}
+        today={today}
+        members={peopleToRender.map(({ member }) => member)}
+        weeks={peopleToRender.map(
+          ({ member }) =>
+            householdWeeks[householdMembers.indexOf(member)] ?? {
+              isError: false,
+            },
+        )}
+        from={weekStart}
+        onSelect={onDateChange}
+      />
+
+      <div className="sticky top-0 z-10 grid gap-2 bg-canvas">
+        <Row
+          gap="xs"
+          align="center"
+          wrap
+          as="fieldset"
+          aria-label="Food logging"
+          className="min-w-0 py-1"
         >
-          <CaloriesIcon className="size-3.5" />
-          Quick macros
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setFastLog({ mode: "barcode" })}
-        >
-          <LabelsIcon className="size-3.5" />
-          Barcode
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setFastLog({ mode: "photo" })}
-        >
-          <CameraIcon className="size-3.5" />
-          Photo
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setFastLog({ mode: "voice" })}
-        >
-          <ActivityIcon className="size-3.5" />
-          Voice
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setFastLog({ mode: "leftovers" })}
-        >
-          <CookIcon className="size-3.5" />
-          Leftovers
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setRepeatOpen(true)}
-        >
-          <CopyIcon className="size-3.5" />
-          Repeat day / meal
-        </Button>
-      </Row>
+          <Button type="button" onClick={() => setFastLog({ mode: "recent" })}>
+            <AddIcon className="size-4" />
+            Search food
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setFastLog({ mode: "barcode" })}
+          >
+            <LabelsIcon className="size-3.5" />
+            Barcode
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setFastLog({ mode: "photo" })}
+          >
+            <CameraIcon className="size-3.5" />
+            Photo
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setFastLog({ mode: "voice" })}
+          >
+            <ActivityIcon className="size-3.5" />
+            Voice
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setFastLog({ mode: "quick" })}
+          >
+            <CaloriesIcon className="size-3.5" />
+            Quick macros
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setFastLog({ mode: "leftovers" })}
+          >
+            <CookIcon className="size-3.5" />
+            Leftovers
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setRepeatOpen(true)}
+          >
+            <CopyIcon className="size-3.5" />
+            Repeat day or meal
+          </Button>
+        </Row>
+
+        {nutritionQuery.data ? (
+          <DiaryBudgetStrip
+            budgets={
+              activeView === "both"
+                ? budgets
+                : activeBudget
+                  ? [activeBudget]
+                  : []
+            }
+            showMembers={activeView === "both"}
+          />
+        ) : null}
+      </div>
 
       {nutritionQuery.error ? (
         <Row gap="sm" align="center">
@@ -620,28 +638,12 @@ function Diary({
         <LoadingLine label="Loading diary…" />
       ) : (
         <>
-          {/* Budget & projection strip */}
-          {activeView === "both" ? (
-            <BothBudgetsOverview
-              budgets={budgets}
-              onSelectMember={(partyId) => setSelectedView(partyId)}
-            />
-          ) : activeBudget ? (
-            <DiaryBudgetStrip
-              budget={activeBudget}
-              allBudgets={budgets}
-              onOpenBothComparison={
-                budgets.length > 1 ? () => setSelectedView("both") : undefined
-              }
-            />
-          ) : null}
-
           {/* Diary meal timeline */}
           <div
             className={cn(
               "grid gap-6",
               activeView === "both" && peopleToRender.length > 1
-                ? "xl:grid-cols-2"
+                ? "lg:grid-cols-2"
                 : "grid-cols-1",
             )}
           >
@@ -651,6 +653,15 @@ function Diary({
               return (
                 <MemberDiaryTimeline
                   key={member.id}
+                  review={
+                    member.id === signedInPartyCode && selectedDate <= today ? (
+                      <DiaryDayReview
+                        key={selectedDate}
+                        date={selectedDate}
+                        memberId={member.id}
+                      />
+                    ) : null
+                  }
                   member={member}
                   partner={partner}
                   showMemberHeader={activeView === "both"}
@@ -658,10 +669,13 @@ function Diary({
                   dayMeals={dayMeals}
                   presentSlotTypes={presentSlotTypes}
                   onAddToMeal={(mealId) =>
-                    setFastLog({ mode: "recent", mealId })
+                    setFastLog({ mode: "recent", mealId, who: member.id })
                   }
                   onAddToSlot={(mealType) =>
-                    setFastLog({ mode: "recent", mealType })
+                    setFastLog({ mode: "recent", mealType, who: member.id })
+                  }
+                  onTransferFood={(food, action) =>
+                    setTransfer({ food, memberId: member.id, action })
                   }
                   onEditFood={(food) => {
                     if (food.sourceKind === "recipe") {
@@ -705,7 +719,7 @@ function Diary({
         initialMode={fastLog?.mode ?? "recent"}
         initialMealId={fastLog?.mealId ?? null}
         initialMealType={fastLog?.mealType ?? null}
-        initialWho={activeView}
+        initialWho={fastLog?.who ?? activeView}
         dayMeals={dayMeals}
         budgets={budgets}
         onClose={() => setFastLog(null)}
@@ -714,6 +728,10 @@ function Diary({
         }
         onOpenBalancer={(target) => setBalancerTarget(target)}
       />
+
+      {transfer ? (
+        <DiaryTransferDialog {...transfer} onClose={() => setTransfer(null)} />
+      ) : null}
 
       <RepeatDiaryDialog
         open={repeatOpen}
@@ -758,6 +776,7 @@ function Diary({
 
 function MemberDiaryTimeline({
   member,
+  review,
   partner,
   showMemberHeader,
   person,
@@ -766,10 +785,12 @@ function MemberDiaryTimeline({
   onAddToMeal,
   onAddToSlot,
   onEditFood,
+  onTransferFood,
   onRemoveFood,
   onCopyToPartner,
   onBalanceRecipe,
 }: {
+  review: ReactNode;
   member: { id: LedgerPartyShortcode; name: string };
   partner: { id: LedgerPartyShortcode; name: string } | null;
   showMemberHeader: boolean;
@@ -778,6 +799,7 @@ function MemberDiaryTimeline({
   presentSlotTypes: ReadonlySet<MealType>;
   onAddToMeal: (mealId: MealShortcode) => void;
   onAddToSlot: (mealType: MealType) => void;
+  onTransferFood: (food: MealNutritionFood, action: "move" | "copy") => void;
   onEditFood: (food: MealNutritionFood) => void;
   onRemoveFood: (
     food: Exclude<MealNutritionFood, { sourceKind: "recipe" }>,
@@ -831,16 +853,14 @@ function MemberDiaryTimeline({
           </h3>
         ) : null}
 
+        {review}
+
         {dayMeals.length === 0 ? (
-          <SunroomSheet className="p-4">
+          <div className="border-y border-border py-3">
             <Stack gap="sm">
               <p className="text-sm font-medium text-foreground-strong">
-                No meals logged for this day yet.
+                No meals yet.
               </p>
-              <Description size="xs">
-                Pick a meal occasion to start logging, or use Repeat day to copy
-                a previous day’s plan.
-              </Description>
               <Row gap="xs" wrap>
                 {QUICK_SLOTS.map((slot) => {
                   const Icon = mealTypeIcon(slot);
@@ -859,7 +879,7 @@ function MemberDiaryTimeline({
                 })}
               </Row>
             </Stack>
-          </SunroomSheet>
+          </div>
         ) : (
           dayMeals.map((m) => {
             const mealType = fieldValueOf(m.fields.mealType);
@@ -878,10 +898,17 @@ function MemberDiaryTimeline({
             const fatText = summary
               ? compactEstimateText(summary.totals.nutrition.fat, "macro")
               : "0";
+            const projectedKcal =
+              summary && foods.some((food) => food.intakeState === "planned")
+                ? compactEstimateText(
+                    summary.projectedTotals.nutrition.kcal,
+                    "kcal",
+                  )
+                : null;
 
             return (
               <SunroomSheet key={m.id} className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-well/40 px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
                   <Row align="center" gap="xs" wrap className="min-w-0">
                     <SlotIcon className="size-4 shrink-0 text-muted-foreground" />
                     <h4 className="truncate text-sm font-semibold text-foreground-strong">
@@ -908,12 +935,18 @@ function MemberDiaryTimeline({
                         </strong>{" "}
                         kcal · P {grams(proteinText)} · C {grams(carbsText)} · F{" "}
                         {grams(fatText)}
+                        {projectedKcal != null ? (
+                          <span className="block text-2xs tabular-nums">
+                            {projectedKcal} kcal with plans
+                          </span>
+                        ) : null}
                       </span>
                     ) : null}
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
+                      aria-label={`Add food to ${mealSlotDisplayName(m)} for ${member.name}`}
                       onClick={() => onAddToMeal(m.id)}
                     >
                       <AddIcon className="size-3" />
@@ -923,17 +956,9 @@ function MemberDiaryTimeline({
                 </div>
 
                 {foods.length === 0 ? (
-                  <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs text-muted-foreground">
-                    <span>No portions for {member.name} in this meal yet.</span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => onAddToMeal(m.id)}
-                    >
-                      Add portion
-                    </Button>
-                  </div>
+                  <p className="px-3 py-2 text-xs text-muted-foreground">
+                    No portions yet.
+                  </p>
                 ) : (
                   <ul className="m-0 flex list-none flex-col divide-y divide-border p-0">
                     {foods.map((food) => {
@@ -957,13 +982,7 @@ function MemberDiaryTimeline({
                       const prefix = food.isEstimate && kcal !== "—" ? "~" : "";
 
                       return (
-                        <li
-                          key={diaryFoodKey(food)}
-                          className={cn(
-                            "px-3 py-2.5",
-                            status === "skipped" && "opacity-60",
-                          )}
-                        >
+                        <li key={diaryFoodKey(food)} className="px-3 py-2.5">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
                               <Row align="center" gap="xs" wrap>
@@ -1028,13 +1047,18 @@ function MemberDiaryTimeline({
                           </div>
 
                           <Disclosure
-                            summary="Details, micronutrients & actions"
+                            summary="Nutrition source and actions"
                             keepFolded
                             className="mt-1.5 text-2xs"
                           >
-                            <Well className="mt-2 flex flex-col gap-2.5 p-2.5">
+                            <div className="mt-2 flex flex-col gap-2.5 border-t border-border pt-2.5">
                               <Description size="xs">
                                 {sourceEstimateCopy(food)}
+                                {food.intakeSource === "planned_elapsed"
+                                  ? " Counted as eaten after the meal’s usual time. Change the status below if needed."
+                                  : food.intakeSource === "legacy_inferred"
+                                    ? " Meal timing determines the status of this older entry."
+                                    : null}
                               </Description>
                               <Row gap="xs" wrap>
                                 {(
@@ -1092,6 +1116,24 @@ function MemberDiaryTimeline({
                                     ? "Adjust portion"
                                     : "Edit amount"}
                                 </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  onClick={() => onTransferFood(food, "move")}
+                                >
+                                  Move
+                                </Button>
+                                {food.sourceKind !== "recipe" && (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    onClick={() => onTransferFood(food, "copy")}
+                                  >
+                                    Copy
+                                  </Button>
+                                )}
                                 {food.sourceKind === "recipe" ? (
                                   <Button
                                     type="button"
@@ -1140,7 +1182,7 @@ function MemberDiaryTimeline({
                                   </Link>
                                 ) : null}
                               </Row>
-                            </Well>
+                            </div>
                           </Disclosure>
                         </li>
                       );

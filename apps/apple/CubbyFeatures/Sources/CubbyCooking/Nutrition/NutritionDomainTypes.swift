@@ -363,7 +363,7 @@ struct BudgetImpactPreview: Identifiable, Sendable {
     }
 
     var remainingProteinAfter: Double? {
-        target.map { $0.protein - resultingProtein }
+        target.flatMap { $0.protein > 0 ? $0.protein - resultingProtein : nil }
     }
 }
 

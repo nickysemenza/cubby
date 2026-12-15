@@ -7,19 +7,25 @@ import SwiftUI
 struct RepeatMealDaySheet: View {
     let model: NutritionDiaryModel
     let focusedMeal: NutritionMeal?
+    let onRepeatFoods: ([DiaryLogDraft], DiaryMealSlot, String) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var sourceDay: String
     @State private var targetDay: String
     @State private var sourceMeals: [EntityRow] = []
+    @State private var sourceNutrition: MealNutritionOut?
     @State private var isLoadingPreview = false
     @State private var isCopying = false
     @State private var errorMessage: String?
 
-    init(model: NutritionDiaryModel, focusedMeal: NutritionMeal? = nil) {
+    init(
+        model: NutritionDiaryModel, focusedMeal: NutritionMeal? = nil,
+        onRepeatFoods: @escaping ([DiaryLogDraft], DiaryMealSlot, String) -> Void = { _, _, _ in }
+    ) {
         self.model = model
         self.focusedMeal = focusedMeal
+        self.onRepeatFoods = onRepeatFoods
         let defaultSource = NutritionFormat.shiftDay(model.day, by: -1) ?? model.day
         _sourceDay = State(initialValue: focusedMeal?.date.rawValue ?? defaultSource)  // state-init-ok
         _targetDay = State(initialValue: model.day)  // state-init-ok
@@ -68,6 +74,13 @@ struct RepeatMealDaySheet: View {
                             Task { await copySingleMeal(meal) }
                         }
                         .disabled(isCopying)
+                        if !drafts(forMealID: meal.id).isEmpty {
+                            CubbyButton(
+                                "Choose foods and amounts…", icon: .checkbox, role: .quiet, fullWidth: true
+                            ) {
+                                chooseFoods(mealID: meal.id, slot: DiaryMealSlot.from(meal: meal))
+                            }
+                        }
                     }
                 } else {
                     Section("Copy from day") {
@@ -116,10 +129,21 @@ struct RepeatMealDaySheet: View {
                                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                                     }
                                     Spacer()
-                                    CubbyButton("Copy meal", role: .quiet) {
-                                        Task { await copyMealID(row.id) }
+                                    Menu {
+                                        Button("Copy whole meal", systemImage: CubbyIcon.copy.systemName) {
+                                            Task { await copyMealID(row.id) }
+                                        }
+                                        Button("Choose foods…", systemImage: CubbyIcon.checkbox.systemName) {
+                                            chooseFoods(mealID: row.id, slot: slot)
+                                        }
+                                        .disabled(drafts(forMealID: row.id).isEmpty)
+                                    } label: {
+                                        Text("Repeat")
+                                            .font(.subheadline.weight(.medium))
+                                            .frame(minHeight: CubbyTokens.hitTarget)
                                     }
                                     .disabled(isCopying)
+                                    .accessibilityLabel("Repeat \(row.title)")
                                 }
                             }
                         }
@@ -152,10 +176,39 @@ struct RepeatMealDaySheet: View {
                 }
             }
             .task(id: sourceDay) {
-                guard focusedMeal == nil else { return }
-                await loadSourcePreview()
+                if focusedMeal == nil { await loadSourcePreview() }
+                sourceNutrition = try? await model.client.mealNutrition(on: sourceDay)
             }
         }
+    }
+
+    /// Direct foods on a source meal for the person being viewed (everyone in Both).
+    private func drafts(forMealID mealID: String) -> [DiaryLogDraft] {
+        guard let sourceNutrition else { return [] }
+        let personIDs: Set<String> =
+            switch model.scope {
+            case .person(let id): [id]
+            case .both: Set(model.people.map(\.id))
+            }
+        return sourceNutrition.people
+            .filter { personIDs.contains($0.id) }
+            .flatMap { person in
+                person.foods
+                    .filter { $0.meal?.id == mealID && $0.diaryState != .skipped }
+                    .compactMap { DiaryLogDraft(food: $0, personID: person.id) }
+                    .map { draft in
+                        DiaryLogDraft(
+                            id: "\(draft.id)|\(person.id)", name: draft.name, source: draft.source,
+                            personID: person.id, amount: draft.amount, isEstimate: draft.isEstimate)
+                    }
+            }
+    }
+
+    private func chooseFoods(mealID: String, slot: DiaryMealSlot) {
+        let picked = drafts(forMealID: mealID)
+        guard !picked.isEmpty else { return }
+        dismiss()
+        onRepeatFoods(picked, slot == .unslotted ? DiaryMealSlot.defaultForCurrentTime() : slot, targetDay)
     }
 
     private func loadSourcePreview() async {

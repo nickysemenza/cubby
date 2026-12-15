@@ -1,0 +1,194 @@
+import CubbyAppCore
+import CubbyAppServices
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// Open on demand so browsing the catalog never loads each person's Diary.
+package struct FoodHistoryButton: View {
+    let subject: DiaryHistorySubject
+    @State private var showingHistory = false
+
+    package init(subject: DiaryHistorySubject) {
+        self.subject = subject
+    }
+
+    package var body: some View {
+        Button("Food history") { showingHistory = true }
+            .buttonStyle(.borderless)
+            .sheet(isPresented: $showingHistory) {
+                FoodHistorySheet(subject: subject)
+            }
+    }
+}
+
+private struct FoodHistorySheet: View {
+    let subject: DiaryHistorySubject
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var history: DiaryFoodHistoryOut?
+    @State private var failure: String?
+    @State private var revision = 0
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let failure {
+                    Text(failure).foregroundStyle(CubbyTokens.destructive)
+                    Button("Try again") { revision += 1 }
+                } else if let history {
+                    Section {
+                        Text(history.name).font(.headline)
+                        Text("Direct servings recorded in the Diary over the last 180 days.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if history.people.isEmpty {
+                        Text("No servings recorded in this period.").foregroundStyle(.secondary)
+                    }
+                    ForEach(history.people, id: \.eater.id) { person in
+                        Section(person.eater.name) {
+                            LabeledContent("Times eaten", value: String(person.timesEaten))
+                            if person.timesPlanned > 0 {
+                                LabeledContent("Planned", value: String(person.timesPlanned))
+                            }
+                            if let amount = person.typicalAmount {
+                                LabeledContent(
+                                    "Usual serving",
+                                    value: ValueFormat.amount(unit: amount.unit, value: amount.value))
+                                if canRepeat {
+                                    NavigationLink("Log again") {
+                                        RepeatServing(subject: subject, person: person, amount: amount) {
+                                            revision += 1
+                                        }
+                                    }
+                                }
+                            }
+                            ForEach(person.entries, id: \.self) { entry in
+                                NavigationLink {
+                                    DailyNutritionView(day: entry.date.rawValue)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                        Text(
+                                            DatePresentation.format(day: entry.date.rawValue, as: .dateShort)
+                                                ?? entry.date.rawValue)
+                                        Text(entryCaption(entry)).font(.subheadline).foregroundStyle(
+                                            .secondary)
+                                    }
+                                }
+                            }
+                            if person.truncated {
+                                Text("Showing the latest \(person.entries.count) entries.").font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("Loading food history")
+                }
+            }
+            .sunroomListCanvas()
+            .navigationTitle("Food history")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .task(id: revision) {
+                failure = nil
+                do {
+                    let result = try await appModel.client.diaryFoodHistory(.init(subject: subject))
+                    guard !Task.isCancelled else { return }
+                    history = result
+                } catch  where !Task.isCancelled { failure = error.userMessage } catch { return }
+            }
+        }
+        #if os(macOS)
+            .frame(minWidth: 420, minHeight: 420)
+        #endif
+    }
+
+    private var canRepeat: Bool {
+        if case .recipe = subject { return false }
+        return true
+    }
+
+    private func entryCaption(_ entry: DiaryHistoryEntry) -> String {
+        let state: String =
+            switch entry.intakeState {
+            case .logged: "Logged"
+            case .planned: "Planned"
+            case .skipped: "Skipped"
+            case .assumedEaten: "Assumed eaten"
+            case .unrecognized: "Unknown"
+            }
+        return [
+            entry.mealType.map { DiaryMealSlot.from(mealType: $0.rawValue).title },
+            entry.amount.map { ValueFormat.amount(unit: $0.unit, value: $0.value) }, state,
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+private struct RepeatServing: View {
+    let subject: DiaryHistorySubject
+    let person: DiaryPersonHistory
+    let amount: MealFoodAmount
+    let onSave: () -> Void
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var slot = DiaryMealSlot.defaultForCurrentTime()
+    @State private var quantity = ""
+    @State private var saving = false
+    @State private var failure: String?
+
+    private var value: Double? { try? Double(quantity, format: .number) }
+
+    var body: some View {
+        Form {
+            Section("Today · \(person.eater.name)") {
+                Picker("Meal", selection: $slot) {
+                    ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                TextField("Amount (\(amount.unit))", text: $quantity)
+                    #if os(iOS)
+                        .keyboardType(.decimalPad)
+                    #endif
+            }
+            if let failure { Text(failure).foregroundStyle(CubbyTokens.destructive) }
+            Button("Log serving") {
+                guard let value, !saving else { return }
+                saving = true
+                Task { await save(value) }
+            }.disabled((value ?? 0) <= 0 || value?.isFinite != true)
+        }
+        .disabled(saving)
+        .navigationTitle("Log again")
+        .onAppear { quantity = amount.value.formatted(.number.precision(.fractionLength(0...6))) }
+    }
+
+    private func save(_ value: Double) async {
+        defer { saving = false }
+        guard let wireType = slot.wireMealType else { return }
+        let entry: DiaryFoodDraftInput
+        let serving = MealFoodAmountInput(value: value, unit: amount.unit)
+        switch subject {
+        case .product(let product):
+            entry = .product(
+                .init(
+                    ledgerPartyId: person.eater.id, productId: product.productId, amount: serving,
+                    isEstimate: false))
+        case .ingredient(let ingredient):
+            entry = .ingredient(
+                .init(
+                    ledgerPartyId: person.eater.id, ingredientId: ingredient.ingredientId, amount: serving,
+                    isEstimate: false))
+        case .recipe, .unrecognized: return
+        }
+        do {
+            _ = try await appModel.client.logDiaryFoods(
+                .init(
+                    date: PlainDate(rawValue: HouseholdDay.string(for: .now)),
+                    mealType: MealType(rawValue: wireType), entries: [entry]))
+            appModel.recordEntityMutation(keys: [.meal])
+            onSave()
+            dismiss()
+        } catch { failure = error.userMessage }
+    }
+}

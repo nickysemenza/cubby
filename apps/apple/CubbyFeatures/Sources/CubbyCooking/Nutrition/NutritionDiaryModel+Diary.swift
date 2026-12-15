@@ -1,0 +1,341 @@
+import CubbyAppCore
+import CubbyAppServices
+import CubbyKit
+import Foundation
+
+/// Week strip, food marks, suggestions, moves, batch copies, and day reviews over the typed
+/// `diary.*` and `coaching.*DayReview` operations.
+extension NutritionDiaryModel {
+    // MARK: - Week
+
+    /// Seven days around `day` for the person being viewed, with stored day reviews and targets.
+    func loadWeek(generation expected: Int) async {
+        guard let personID = activePersonID,
+            let start = DiaryWeekMath.weekStart(for: day)
+        else { return }
+        do {
+            let out = try await client.diaryWeek(
+                DiaryWeekInput(ledgerPartyId: personID, from: PlainDate(rawValue: start)))
+            guard personID == activePersonID, expected == generation, !Task.isCancelled else { return }
+            applyWeek(start: start, personID: personID, days: out.days.map(Self.weekDay(from:)))
+        } catch is CancellationError {
+            // Superseded.
+        } catch {
+            guard personID == activePersonID, expected == generation else { return }
+            applyWeekFailure(start: start, personID: personID, message: error.userMessage)
+            Diagnostics.report(error, context: "nutrition.diary.week")
+        }
+    }
+
+    var weekDays: [String] {
+        guard let weekStart = weekStart ?? DiaryWeekMath.weekStart(for: day) else { return [] }
+        return DiaryWeekMath.days(from: weekStart)
+    }
+
+    func weekDay(_ date: String) -> DiaryWeekDaySummary? {
+        guard activePersonID == weekPersonID else { return nil }
+        return week.first(where: { $0.date == date })
+    }
+
+    /// The selected day's summary for the person being viewed.
+    var selectedWeekDay: DiaryWeekDaySummary? { weekDay(day) }
+
+    /// Calorie target for one strip day: only the program active on that date.
+    func stripCalorieTarget(for date: String) -> Double? {
+        if let kcal = weekDay(date)?.targetKcal, kcal > 0 { return kcal }
+        return nil
+    }
+
+    static func weekDay(from day: DiaryWeekDay) -> DiaryWeekDaySummary {
+        let status: DiaryWeekDaySummary.Status =
+            switch day.status {
+            case .planned: .planned
+            case .logged: .logged
+            case .partial: .partial
+            default: .empty
+            }
+        let eaten = DiaryCompact(day.nutrition.kcal)
+        let projected = DiaryCompact(day.projectedNutrition.kcal)
+        return DiaryWeekDaySummary(
+            date: day.date.rawValue, status: status, entries: day.entries, eaten: day.eaten,
+            planned: day.planned, skipped: day.skipped, eatenKcal: eaten.lower,
+            projectedKcal: projected.lower, eatenKcalIsPartial: eaten.isPartial,
+            hasEstimates: day.hasEstimates || day.projectedHasEstimates,
+            review: day.review?.completeness, reviewNote: day.review?.note,
+            targetKcal: day.targets?.kcal)
+    }
+
+    // MARK: - Day review
+
+    /// Stores the viewed person's completeness review for `day` (`coaching.saveDayReview`).
+    func saveDayReview(_ completeness: DayCompletenessReview, note: String?) async throws {
+        guard canReviewDay, let personID = activePersonID else { return }
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await client.saveCoachingDayReview(
+            SaveCoachingDayReviewInput(
+                memberId: personID, date: PlainDate(rawValue: day), completeness: completeness,
+                note: .value(trimmed?.isEmpty == false ? trimmed : nil)))
+        onDiaryMutation(banner: "Day marked \(CoachingFormat.reviewOptionLabel(completeness).lowercased()).")
+        await loadWeek(generation: generation)
+    }
+
+    /// Removes the stored review so the day's completeness is inferred again.
+    func clearDayReview() async throws {
+        guard canReviewDay, let personID = activePersonID else { return }
+        _ = try await client.clearCoachingDayReview(
+            ClearCoachingDayReviewInput(memberId: personID, date: PlainDate(rawValue: day)))
+        onDiaryMutation(banner: "Day review cleared.")
+        await loadWeek(generation: generation)
+    }
+
+    // MARK: - Food marks
+
+    /// Loads covers and emoji for every product, ingredient, and recipe on the day in one read per kind.
+    func loadFoodMarks(extra: [DiaryFoodMarkKey] = []) async {
+        var keys = Set(extra)
+        for person in summary?.people ?? [] {
+            for food in person.foods {
+                if let key = food.markKey { keys.insert(key) }
+            }
+        }
+        let missing = keys.subtracting(requestedMarkKeysSnapshot)
+        guard !missing.isEmpty else { return }
+        markRequested(missing)
+        let grouped = Dictionary(grouping: missing, by: \.entity)
+        for (entity, entityKeys) in grouped {
+            let descriptor = EntityCatalog[entity]
+            let fields = ["displayCover", descriptor.recordEmojiField].compactMap { $0 }
+            do {
+                let rows = try await client.rows(
+                    descriptor, ids: entityKeys.map(\.id), fields: fields)
+                var marks: [DiaryFoodMarkKey: DiaryFoodMark] = [:]
+                for row in rows {
+                    marks[DiaryFoodMarkKey(entity: entity, id: row.id)] = DiaryFoodMark(
+                        imageURL: row.imageURL, emoji: descriptor.recordEmoji(in: row))
+                }
+                mergeMarks(marks)
+            } catch is CancellationError {
+                return
+            } catch {
+                Diagnostics.report(error, context: "nutrition.diary.marks")
+            }
+        }
+    }
+
+    func mark(for key: DiaryFoodMarkKey?) -> DiaryFoodMark? {
+        key.flatMap { foodMarks[$0] }
+    }
+
+    // MARK: - Suggestions
+
+    /// Personalized foods and combinations for `slot` on the selected day.
+    func loadSuggestions(slot: DiaryMealSlot, personID: String) async {
+        guard let mealType = slot.wireMealType else {
+            applySuggestions(key: nil, foods: [], combinations: [], error: nil)
+            return
+        }
+        let typed = MealType(rawValue: mealType)
+        let key = "\(personID)|\(mealType)|\(day)"
+        do {
+            let out = try await client.diarySuggestions(
+                DiarySuggestionsInput(
+                    ledgerPartyId: personID, mealType: typed, date: PlainDate(rawValue: day), limit: 12))
+            guard !Task.isCancelled else { return }
+            let foods = out.foods.compactMap(Self.suggestion(from:))
+            let combinations = out.combinations.compactMap(Self.combination(from:))
+            applySuggestions(key: key, foods: foods, combinations: combinations, error: nil)
+            await loadFoodMarks(
+                extra: foods.compactMap(\.draft.markKey)
+                    + combinations.flatMap { $0.drafts.compactMap(\.markKey) })
+        } catch is CancellationError {
+            // Superseded.
+        } catch {
+            applySuggestions(key: key, foods: [], combinations: [], error: error.userMessage)
+        }
+    }
+
+    private static func suggestion(from item: DiaryFoodSuggestion) -> DiaryFoodSuggestionItem? {
+        guard let draft = draft(from: item.draft, key: item.key, name: item.name) else { return nil }
+        return DiaryFoodSuggestionItem(
+            key: item.key, name: item.name,
+            reason: item.reason == .frequent ? .frequent : .recent,
+            usualAmount: item.usualAmount.map { DiaryAmount(value: $0.value, unit: $0.unit) },
+            timesLogged: item.timesLogged, timesInMealType: item.timesInMealType,
+            lastLoggedOn: item.lastLoggedOn.rawValue,
+            onHand: item.inventory?.onHand, stockEntries: item.inventory?.stockEntries,
+            draft: draft)
+    }
+
+    private static func combination(from item: DiaryCombinationSuggestion) -> DiaryCombinationItem? {
+        let drafts = zip(item.foods, item.drafts).compactMap { food, draft in
+            Self.draft(from: draft, key: "\(item.key)|\(food.key)", name: food.name)
+        }
+        guard drafts.count >= 2 else { return nil }
+        return DiaryCombinationItem(
+            key: item.key, name: item.name, timesLogged: item.timesLogged,
+            lastLoggedOn: item.lastLoggedOn.rawValue, drafts: drafts)
+    }
+
+    private static func draft(from draft: DiaryFoodDraft, key: String, name: String) -> DiaryLogDraft? {
+        switch draft {
+        case .product(let value):
+            return DiaryLogDraft(
+                id: key, name: name, source: .product(id: value.productId.rawValue),
+                personID: value.ledgerPartyId,
+                amount: DiaryAmount(value: value.amount.value, unit: value.amount.unit),
+                isEstimate: value.isEstimate)
+        case .ingredient(let value):
+            return DiaryLogDraft(
+                id: key, name: name, source: .ingredient(id: value.ingredientId),
+                personID: value.ledgerPartyId,
+                amount: DiaryAmount(value: value.amount.value, unit: value.amount.unit),
+                isEstimate: value.isEstimate)
+        case .manual(let value):
+            return DiaryLogDraft(
+                id: key, name: value.name, source: .manual(nutrients: value.nutrients),
+                personID: value.ledgerPartyId,
+                amount: value.amount.map { DiaryAmount(value: $0.value, unit: $0.unit) },
+                isEstimate: value.isEstimate)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: - Move, copy, delete
+
+    /// Moves diary lines to `slot` on `targetDay`, keeping amounts and intake intent (`diary.move`).
+    func moveEntries(
+        _ entries: [DiaryEntrySelection], to targetDay: String, slot: DiaryMealSlot, targetMealID: String?
+    ) async throws {
+        guard let wireType = slot.wireMealType else { return }
+        let mealType = MealType(rawValue: wireType)
+        beginMutation()
+        defer { endMutation() }
+        var moved = 0
+        do {
+            for selection in entries {
+                guard let mealID = selection.food.meal?.id else { continue }
+                let entry: DiaryEntryRef
+                switch selection.food {
+                case .recipe(let r):
+                    entry = .recipePortion(
+                        .init(mealRecipeId: r.mealRecipeId, mealId: mealID, ledgerPartyId: selection.personID)
+                    )
+                default:
+                    guard let id = selection.food.foodEntryID else { continue }
+                    entry = .food(.init(mealId: mealID, id: id))
+                }
+                _ = try await client.moveDiaryEntry(
+                    DiaryMoveInput(
+                        entry: entry, date: PlainDate(rawValue: targetDay), mealType: mealType,
+                        targetMealId: targetMealID))
+                moved += 1
+            }
+        } catch {
+            if moved > 0 {
+                onDiaryMutation(
+                    banner:
+                        "Moved \(moved) of \(entries.count) entries. Check the remaining entries before retrying."
+                )
+                await load(forceHistory: true)
+            }
+            throw error
+        }
+        onDiaryMutation(
+            banner: moved == 1
+                ? "Moved to \(Self.destination(slot: slot, day: targetDay, from: day))."
+                : "Moved \(moved) entries to \(Self.destination(slot: slot, day: targetDay, from: day)).")
+        await load(forceHistory: true)
+    }
+
+    /// Logs drafts into `slot` on `targetDay` in one `diary.log` batch.
+    func saveDrafts(
+        _ drafts: [DiaryLogDraft], originals: [String: DiaryAmount] = [:], to targetDay: String,
+        slot: DiaryMealSlot, planned: Bool, targetMealID: String?, banner: String? = nil
+    ) async throws {
+        let ready = drafts.filter(\.isComplete)
+        guard !ready.isEmpty else { return }
+        beginMutation()
+        defer { endMutation() }
+        let entries = ready.map { $0.entry(originalAmount: originals[$0.id]) }
+        try await submitFoods(entries, slot: slot, date: targetDay, mealID: targetMealID, planned: planned)
+        onDiaryMutation(
+            banner: banner ?? (planned ? "Copied as planned." : nil)
+                ?? (ready.count == 1
+                    ? "Logged to \(Self.destination(slot: slot, day: targetDay, from: day))."
+                    : "Logged \(ready.count) foods to \(Self.destination(slot: slot, day: targetDay, from: day)).")
+        )
+        await load(forceHistory: true)
+    }
+
+    /// Removes direct food entries; recipe portions are removed through their preparation.
+    func removeEntries(_ entries: [DiaryEntrySelection]) async throws {
+        beginMutation()
+        defer { endMutation() }
+        var removed = 0
+        do {
+            for selection in entries {
+                if case .recipe(let r) = selection.food {
+                    _ = try await client.executeCommand(
+                        operation: "meal.savePreparation",
+                        body: .object([
+                            "mealRecipeId": .string(r.mealRecipeId),
+                            "changes": .array([
+                                .object([
+                                    "action": .string("remove"),
+                                    "mealId": .string(r.meal.id),
+                                    "ledgerPartyId": .string(selection.personID),
+                                ])
+                            ]),
+                        ]))
+                    removed += 1
+                    continue
+                }
+                guard let mealID = selection.food.meal?.id, let id = selection.food.foodEntryID else {
+                    continue
+                }
+                _ = try await client.executeCommand(
+                    operation: "meal.removeFood",
+                    body: .object(["mealId": .string(mealID), "id": .string(id)]))
+                removed += 1
+            }
+        } catch {
+            if removed > 0 {
+                onDiaryMutation(
+                    banner:
+                        "Removed \(removed) of \(entries.count) entries. Check the remaining entries before retrying."
+                )
+                await load(forceHistory: true)
+            }
+            throw error
+        }
+        onDiaryMutation(banner: removed == 1 ? "Removed 1 entry." : "Removed \(removed) entries.")
+        await load(forceHistory: true)
+    }
+
+    static func destination(slot: DiaryMealSlot, day target: String, from current: String) -> String {
+        if target == current { return slot.title.lowercased() }
+        let date = DatePresentation.format(day: target, as: .weekdayMonthDay) ?? target
+        return "\(slot.title.lowercased()), \(date)"
+    }
+}
+
+/// Reads a `diary.*` compact estimate: one number, bounds with a partial flag, pending, or none.
+struct DiaryCompact {
+    let lower: Double?
+    let isPartial: Bool
+
+    init(_ estimate: CompactNutrientEstimate?) {
+        switch estimate {
+        case .value1(let value):
+            lower = value
+            isPartial = false
+        case .value3(let value):
+            lower = value.lower
+            isPartial = value.partial
+        default:
+            lower = nil
+            isPartial = false
+        }
+    }
+}

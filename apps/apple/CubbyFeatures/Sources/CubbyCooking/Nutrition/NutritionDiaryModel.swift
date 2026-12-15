@@ -68,14 +68,26 @@ final class NutritionDiaryModel {
     private(set) var isMutating = false
     private(set) var bannerMessage: String?
 
+    // Week strip, food marks, and personalized suggestions (`diary.*`).
+    private(set) var week: [DiaryWeekDaySummary] = []
+    private(set) var weekStart: String?
+    private(set) var weekPersonID: String?
+    private(set) var weekError: String?
+    private(set) var foodMarks: [DiaryFoodMarkKey: DiaryFoodMark] = [:]
+    private(set) var suggestionFoods: [DiaryFoodSuggestionItem] = []
+    private(set) var suggestionCombinations: [DiaryCombinationItem] = []
+    private(set) var suggestionsKey: String?
+    private(set) var suggestionsError: String?
+    private var requestedMarkKeys: Set<DiaryFoodMarkKey> = []
+
     var scope: DiaryScope = .both
     private var targets: [String: NutritionBudgetTarget] = [:]
     private var activeMemberID: String?
     private var scopeSelected = false
 
-    private let client: CubbyClient
+    let client: CubbyClient
     private let onMealMutation: () -> Void
-    private var generation = 0
+    private(set) var generation = 0
     private var historyLoadedForDay: String?
 
     init(
@@ -95,9 +107,17 @@ final class NutritionDiaryModel {
 
     func target(for personID: String) -> NutritionBudgetTarget? { targets[personID] }
 
+    var canReviewDay: Bool { activeMemberID != nil && activeMemberID == activePersonID }
+
     func selectScope(_ next: DiaryScope) {
         scope = next
         scopeSelected = true
+        if let person = activePersonID, person != weekPersonID {
+            week = []
+            weekError = nil
+            weekPersonID = nil
+            Task { await loadWeek(generation: generation) }
+        }
     }
 
     func setIntent(_ intent: MealIntakeIntent, food: MealNutritionFood, personID: String) async {
@@ -184,6 +204,52 @@ final class NutritionDiaryModel {
         bannerMessage = nil
     }
 
+    // MARK: - State Writes for Diary Extensions
+
+    func applyWeek(start: String, personID: String, days: [DiaryWeekDaySummary]) {
+        weekStart = start
+        weekPersonID = personID
+        week = days
+        weekError = nil
+    }
+
+    func applyWeekFailure(start: String, personID: String, message: String) {
+        if weekStart != start || weekPersonID != personID {
+            week = []
+        }
+        weekStart = start
+        weekPersonID = personID
+        weekError = message
+    }
+
+    var requestedMarkKeysSnapshot: Set<DiaryFoodMarkKey> { requestedMarkKeys }
+
+    func markRequested(_ keys: Set<DiaryFoodMarkKey>) {
+        requestedMarkKeys.formUnion(keys)
+    }
+
+    func mergeMarks(_ marks: [DiaryFoodMarkKey: DiaryFoodMark]) {
+        foodMarks.merge(marks) { _, new in new }
+    }
+
+    func applySuggestions(
+        key: String?, foods: [DiaryFoodSuggestionItem], combinations: [DiaryCombinationItem],
+        error: String?
+    ) {
+        suggestionsKey = key
+        suggestionFoods = foods
+        suggestionCombinations = combinations
+        suggestionsError = error
+    }
+
+    func beginMutation() { isMutating = true }
+    func endMutation() { isMutating = false }
+
+    func onDiaryMutation(banner: String?) {
+        onMealMutation()
+        if let banner { bannerMessage = banner }
+    }
+
     // MARK: - Loading
 
     func load(day newDay: String? = nil, forceHistory: Bool = false) async {
@@ -211,25 +277,28 @@ final class NutritionDiaryModel {
             dayMealRows = mealsPage.items
             ensureValidScope()
             targets = [:]
-            for person in people {
-                let program = try? await client.coachingProgram(
-                    .init(memberId: person.id, includeHistory: true))
-                guard generation == currentGeneration, !Task.isCancelled else { return }
-                guard
-                    let days = program?.history.first(where: {
-                        $0.effectiveFrom.rawValue <= targetDay
-                            && ($0.effectiveTo?.rawValue ?? "9999-12-31") >= targetDay
-                    })?.activeMacroTargets?.byDay, let date = HouseholdDay.date(from: targetDay)
-                else { continue }
-                var calendar = Calendar(identifier: .gregorian)
-                calendar.timeZone = HouseholdDay.timeZone
-                let macros = [days.sun, days.mon, days.tue, days.wed, days.thu, days.fri, days.sat][
-                    calendar.component(.weekday, from: date) - 1]
-                targets[person.id] = NutritionBudgetTarget(
-                    calories: Double(macros.kcal), protein: Double(macros.proteinG),
-                    carbs: Double(macros.carbsG), fat: Double(macros.fatG))
-            }
             isLoading = false
+            if let start = DiaryWeekMath.weekStart(for: targetDay) {
+                for person in people.sorted(by: { $0.id == activePersonID && $1.id != activePersonID }) {
+                    let response = try? await client.diaryWeek(
+                        .init(ledgerPartyId: person.id, from: PlainDate(rawValue: start)))
+                    guard generation == currentGeneration, !Task.isCancelled else { return }
+                    if let response, person.id == activePersonID {
+                        applyWeek(
+                            start: start, personID: person.id, days: response.days.map(Self.weekDay(from:)))
+                    } else if response == nil && person.id == activePersonID {
+                        applyWeekFailure(
+                            start: start, personID: person.id,
+                            message: "Couldn’t load this week. Pull to refresh.")
+                    }
+                    guard let t = response?.days.first(where: { $0.date.rawValue == targetDay })?.targets
+                    else { continue }
+                    targets[person.id] = NutritionBudgetTarget(
+                        calories: Double(t.kcal), protein: Double(t.protein ?? 0),
+                        carbs: Double(t.carbs ?? 0), fat: Double(t.fat ?? 0))
+                }
+            }
+            await loadFoodMarks()
 
             if forceHistory || historyLoadedForDay != targetDay {
                 await refreshHistory(around: targetDay, generation: currentGeneration)
@@ -324,15 +393,24 @@ final class NutritionDiaryModel {
     }
 
     /// Finds an existing meal ID in `slot` on `day`, or creates a fresh `Meal` row via `entity.mutate`.
-    func ensureMealID(for slot: DiaryMealSlot, mealKind: String = "cooked") async throws -> String {
-        if let existing = mealRows(in: slot).first {
-            return existing.id
-        }
-        if let existing = meals(in: slot).first {
+    func ensureMealID(
+        for slot: DiaryMealSlot, on targetDay: String? = nil, mealKind: String = "cooked"
+    ) async throws -> String {
+        let targetDay = targetDay ?? day
+        if targetDay == day {
+            if let existing = mealRows(in: slot).first {
+                return existing.id
+            }
+            if let existing = meals(in: slot).first {
+                return existing.id
+            }
+        } else if let existing = try await previewMeals(on: targetDay).first(where: { row in
+            DiaryMealSlot.from(mealType: row.raw.recordValue("mealType")?.stringValue) == slot
+        }) {
             return existing.id
         }
         var body: [String: JSONValue] = [
-            "date": .string(day),
+            "date": .string(targetDay),
             "mealKind": .string(mealKind),
         ]
         if let wireType = slot.wireMealType {
@@ -361,17 +439,9 @@ final class NutritionDiaryModel {
         isMutating = true
         defer { isMutating = false }
 
-        let mealID: String
-        if let existingMealID {
-            mealID = existingMealID
-        } else {
-            mealID = try await ensureMealID(for: slot)
-        }
-
         var entries: [JSONValue] = []
         for assignment in assignments {
             var body: [String: JSONValue] = [
-                "mealId": .string(mealID),
                 "ledgerPartyId": .string(assignment.personID),
                 "sourceKind": .string(sourceKind),
                 "isEstimate": .bool(isEstimate),
@@ -403,6 +473,7 @@ final class NutritionDiaryModel {
                     scaled[key] = .number((adjusted * 10).rounded() / 10)
                 }
                 body["nutrients"] = .object(scaled)
+                body["amount"] = .null
                 if let amount = assignment.amount {
                     body["amount"] = .object([
                         "value": .number(amount.value),
@@ -414,12 +485,39 @@ final class NutritionDiaryModel {
             }
             entries.append(.object(body))
         }
-        try await saveBatch(entries)
+        try await saveBatch(entries, slot: slot, mealID: existingMealID)
     }
 
-    func saveBatch(_ entries: [JSONValue]) async throws {
+    func submitFoods(
+        _ entries: [JSONValue], slot: DiaryMealSlot, date: String, mealID: String? = nil,
+        planned: Bool = false
+    ) async throws {
+        if mealID == nil, let type = slot.wireMealType {
+            var body: [String: JSONValue] = [
+                "entries": .array(entries), "date": .string(date), "mealType": .string(type),
+            ]
+            if planned { body["intakeIntent"] = .string("planned") }
+            _ = try await client.executeCommand(operation: "diary.log", body: .object(body))
+            return
+        }
+        let destination: String
+        if let mealID {
+            destination = mealID
+        } else {
+            destination = try await ensureMealID(for: slot, on: date)
+        }
+        let foods = entries.map { entry -> JSONValue in
+            var fields = entry.objectValue ?? [:]
+            fields["mealId"] = .string(destination)
+            if planned { fields["intakeIntent"] = .string("planned") }
+            return .object(fields)
+        }
         _ = try await client.executeCommand(
-            operation: "meal.saveFoods", body: .object(["entries": .array(entries)]))
+            operation: "meal.saveFoods", body: .object(["entries": .array(foods)]))
+    }
+
+    func saveBatch(_ entries: [JSONValue], slot: DiaryMealSlot, mealID: String?) async throws {
+        try await submitFoods(entries, slot: slot, date: day, mealID: mealID)
 
         onMealMutation()
         await load(forceHistory: true)

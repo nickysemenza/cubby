@@ -7,16 +7,20 @@ package struct DailyNutritionView: View {
     private enum PresentedSheet: Identifiable {
         case quickLog(
             mode: QuickLogFoodSheet.Mode, slot: DiaryMealSlot, mealID: String?,
-            editing: QuickLogFoodSheet.EditingContext?)
+            editing: QuickLogFoodSheet.EditingContext?, focusSearch: Bool = false)
         case barcode(slot: DiaryMealSlot, mealID: String?)
         case photoVoice(mode: PhotoVoiceEstimateSheet.Mode, slot: DiaryMealSlot, mealID: String?)
         case sharedPortions(slot: DiaryMealSlot, mealID: String?, mealRecipeID: String?)
         case repeatSheet(focusedMeal: NutritionMeal?)
+        case moveCopy(
+            mode: DiaryMoveCopySheet.Mode, entries: [DiaryEntrySelection], drafts: [DiaryLogDraft],
+            slot: DiaryMealSlot?)
+        case dayReview
         case targets
 
         var id: String {
             switch self {
-            case .quickLog(let mode, let slot, let mealID, let editing):
+            case .quickLog(let mode, let slot, let mealID, let editing, _):
                 return "quickLog:\(mode):\(slot.rawValue):\(mealID ?? ""):\(editing?.id.uuidString ?? "")"
             case .barcode(let slot, let mealID):
                 return "barcode:\(slot.rawValue):\(mealID ?? "")"
@@ -26,6 +30,11 @@ package struct DailyNutritionView: View {
                 return "portions:\(slot.rawValue):\(mealID ?? ""):\(mealRecipeID ?? "")"
             case .repeatSheet(let meal):
                 return "repeat:\(meal?.id ?? "day")"
+            case .moveCopy(let mode, let entries, let drafts, _):
+                return
+                    "moveCopy:\(mode):\(entries.map(\.id).joined(separator: ",")):\(drafts.map(\.id).joined(separator: ","))"
+            case .dayReview:
+                return "dayReview"
             case .targets:
                 return "targets"
             }
@@ -37,7 +46,8 @@ package struct DailyNutritionView: View {
     @State private var diary: NutritionDiaryModel?
     @State private var choosingDate = false
     @State private var activeSheet: PresentedSheet?
-    @State private var pendingDeleteFood: MealNutritionFood?
+    @State private var pendingDelete: [DiaryEntrySelection] = []
+    @State private var selection: Set<String>?
     @State private var actionError: String?
 
     package init(day: String) {
@@ -65,6 +75,7 @@ package struct DailyNutritionView: View {
         #endif
         .toolbar { dayControls }
         .safeAreaInset(edge: .top, spacing: 0) { dateControls }
+        .onChange(of: selectedDay) { _, _ in selection = nil }
         .task(id: selectedDay) {
             if let existing = diary {
                 await existing.load(day: selectedDay)
@@ -96,22 +107,27 @@ package struct DailyNutritionView: View {
                     .restorePresentationColorScheme()
             }
         }
-        .alert(
-            "Remove food entry?",
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+        .confirmationDialog(
+            pendingDelete.count == 1 ? "Remove this entry?" : "Remove \(pendingDelete.count) entries?",
             isPresented: Binding(
-                get: { pendingDeleteFood != nil },
-                set: { if !$0 { pendingDeleteFood = nil } }
+                get: { !pendingDelete.isEmpty },
+                set: { if !$0 { pendingDelete = [] } }
             ),
-            presenting: pendingDeleteFood
-        ) { food in
-            Button("Remove", role: .destructive) {
-                Task { await confirmDelete(food) }
+            titleVisibility: .visible
+        ) {
+            Button(pendingDelete.count == 1 ? "Remove" : "Remove \(pendingDelete.count)", role: .destructive)
+            {
+                let entries = pendingDelete
+                Task { await confirmDelete(entries) }
             }
-            Button("Cancel", role: .cancel) {
-                pendingDeleteFood = nil
+            Button("Cancel", role: .cancel) { pendingDelete = [] }
+        } message: {
+            if pendingDelete.count == 1, let entry = pendingDelete.first {
+                Text("\(entry.food.name) (\(entry.food.amountDescription)) leaves this meal.")
+            } else {
+                Text("The selected foods and portions leave their meals.")
             }
-        } message: { food in
-            Text("Remove \(food.name) (\(food.amountDescription)) from this meal?")
         }
     }
 
@@ -160,6 +176,11 @@ package struct DailyNutritionView: View {
                         await diary.load()
                     }
                 case .loaded:
+                    if diary.canReviewDay, let reviewed = diary.selectedWeekDay, reviewed.isReviewedIncomplete
+                    {
+                        DiaryDayReviewBanner(summary: reviewed) { activeSheet = .dayReview }
+                    }
+
                     DiaryBudgetHeaderView(
                         model: diary,
                         onEditTargets: { activeSheet = .targets },
@@ -168,58 +189,25 @@ package struct DailyNutritionView: View {
                         }
                     )
 
-                    DiaryQuickCaptureBar(
-                        hasLeftovers: !diary.openPreparations.isEmpty,
-                        onLogFood: {
-                            activeSheet = .quickLog(
-                                mode: .search, slot: defaultSlot, mealID: nil, editing: nil)
-                        },
-                        onBarcode: {
-                            activeSheet = .barcode(slot: defaultSlot, mealID: nil)
-                        },
-                        onQuickMacros: {
-                            activeSheet = .quickLog(
-                                mode: .quickMacros, slot: defaultSlot, mealID: nil, editing: nil)
-                        },
-                        onPhotoEstimate: {
-                            activeSheet = .photoVoice(mode: .photo, slot: defaultSlot, mealID: nil)
-                        },
-                        onVoiceEstimate: {
-                            activeSheet = .photoVoice(mode: .voice, slot: defaultSlot, mealID: nil)
-                        },
-                        onLeftovers: {
-                            activeSheet = .sharedPortions(slot: defaultSlot, mealID: nil, mealRecipeID: nil)
-                        },
-                        onRepeatDay: {
-                            activeSheet = .repeatSheet(focusedMeal: nil)
-                        }
-                    )
+                    if selection == nil {
+                        DiaryQuickCaptureBar(
+                            hasLeftovers: !diary.openPreparations.isEmpty,
+                            onQuickMacros: {
+                                activeSheet = .quickLog(
+                                    mode: .quickMacros, slot: defaultSlot, mealID: nil, editing: nil)
+                            },
+                            onLeftovers: {
+                                activeSheet = .sharedPortions(
+                                    slot: defaultSlot, mealID: nil, mealRecipeID: nil)
+                            },
+                            onRepeatDay: {
+                                activeSheet = .repeatSheet(focusedMeal: nil)
+                            },
+                            onSelect: { selection = [] }
+                        )
+                    }
 
-                    DiaryMealListView(
-                        model: diary,
-                        onLogInSlot: { slot, mealID in
-                            activeSheet = .quickLog(mode: .search, slot: slot, mealID: mealID, editing: nil)
-                        },
-                        onEditFood: { food, personID in
-                            let slot = food.meal.map(DiaryMealSlot.from(meal:)) ?? defaultSlot
-                            activeSheet = .quickLog(
-                                mode: .search, slot: slot, mealID: food.meal?.id,
-                                editing: .init(food: food, personID: personID))
-                        },
-                        onLogAgainForOtherPerson: { food, currentPersonID in
-                            Task { await duplicateFoodForOtherPerson(food, from: currentPersonID) }
-                        },
-                        onAdjustSharedPortions: { slot, mealID, mealRecipeID in
-                            activeSheet = .sharedPortions(
-                                slot: slot, mealID: mealID, mealRecipeID: mealRecipeID)
-                        },
-                        onRepeatMeal: { meal in
-                            activeSheet = .repeatSheet(focusedMeal: meal)
-                        },
-                        onDeleteFood: { food in
-                            pendingDeleteFood = food
-                        }
-                    )
+                    DiaryMealListView(model: diary, actions: rowActions, selection: $selection)
                 }
             }
             .padding(CubbyTokens.Space.md)
@@ -233,13 +221,14 @@ package struct DailyNutritionView: View {
 
     @ViewBuilder private func sheetContent(_ sheet: PresentedSheet, diary: NutritionDiaryModel) -> some View {
         switch sheet {
-        case .quickLog(let mode, let slot, let mealID, let editing):
+        case .quickLog(let mode, let slot, let mealID, let editing, let focusSearch):
             QuickLogFoodSheet(
                 model: diary,
                 initialMode: mode,
                 initialSlot: slot,
                 initialMealID: mealID,
                 editing: editing,
+                focusSearch: focusSearch,
                 onOpenBarcode: {
                     activeSheet = .barcode(slot: slot, mealID: mealID)
                 },
@@ -252,6 +241,11 @@ package struct DailyNutritionView: View {
                 onOpenRecipePortions: { recipeSlot, resolvedMealID, mealRecipeID in
                     activeSheet = .sharedPortions(
                         slot: recipeSlot, mealID: resolvedMealID, mealRecipeID: mealRecipeID)
+                },
+                onOpenCombination: { combination, comboSlot in
+                    activeSheet = .moveCopy(
+                        mode: .repeatFoods(title: "Repeat combination"), entries: [],
+                        drafts: combination.drafts, slot: comboSlot)
                 }
             )
         case .barcode(let slot, let mealID):
@@ -264,7 +258,17 @@ package struct DailyNutritionView: View {
                 model: diary, initialSlot: slot, initialMealID: mealID,
                 preselectedMealRecipeID: mealRecipeID)
         case .repeatSheet(let focusedMeal):
-            RepeatMealDaySheet(model: diary, focusedMeal: focusedMeal)
+            RepeatMealDaySheet(
+                model: diary, focusedMeal: focusedMeal,
+                onRepeatFoods: { drafts, slot, destination in
+                    activeSheet = .moveCopy(
+                        mode: .repeatFoods(title: "Repeat foods", day: destination), entries: [],
+                        drafts: drafts, slot: slot)
+                })
+        case .moveCopy(let mode, let entries, let drafts, let slot):
+            DiaryMoveCopySheet(model: diary, mode: mode, entries: entries, drafts: drafts, initialSlot: slot)
+        case .dayReview:
+            DiaryDayReviewSheet(model: diary)
         case .targets:
             NavigationStack {
                 NutritionTrendView(initialMemberId: diary.activePersonID).toolbar {
@@ -278,19 +282,82 @@ package struct DailyNutritionView: View {
 
     // MARK: - Inline Quick Actions
 
-    private func confirmDelete(_ food: MealNutritionFood) async {
-        defer { pendingDeleteFood = nil }
-        guard let diary, let mealID = food.meal?.id else { return }
-        let entryID: String?
-        switch food {
-        case .product(let p): entryID = p.id
-        case .ingredient(let i): entryID = i.id
-        case .manual(let m): entryID = m.id
-        case .recipe, .unrecognized: entryID = nil
+    private var rowActions: DiaryRowActions {
+        DiaryRowActions(
+            onLogInSlot: { slot, mealID in
+                activeSheet = .quickLog(mode: .search, slot: slot, mealID: mealID, editing: nil)
+            },
+            onEditFood: { food, personID in
+                let slot = food.meal.map(DiaryMealSlot.from(meal:)) ?? defaultSlot
+                activeSheet = .quickLog(
+                    mode: .search, slot: slot, mealID: food.meal?.id,
+                    editing: .init(food: food, personID: personID))
+            },
+            onLogAgainForOtherPerson: { food, currentPersonID in
+                Task { await duplicateFoodForOtherPerson(food, from: currentPersonID) }
+            },
+            onAdjustSharedPortions: { slot, mealID, mealRecipeID in
+                activeSheet = .sharedPortions(slot: slot, mealID: mealID, mealRecipeID: mealRecipeID)
+            },
+            onRepeatMeal: { meal in
+                activeSheet = .repeatSheet(focusedMeal: meal)
+            },
+            onMoveOrCopy: { entries, mode in
+                activeSheet = .moveCopy(mode: mode, entries: entries, drafts: [], slot: nil)
+            },
+            onDeleteFood: { food, personID in
+                pendingDelete = [DiaryEntrySelection(food: food, personID: personID)]
+            }
+        )
+    }
+
+    /// Diary lines currently selected, in on-screen order.
+    private var selectedEntries: [DiaryEntrySelection] {
+        guard let diary, let selection, !selection.isEmpty else { return [] }
+        return diary.people.flatMap { person in
+            (diary.summary?.people.first(where: { $0.id == person.id })?.foods ?? []).map {
+                DiaryEntrySelection(food: $0, personID: person.id)
+            }
         }
-        guard let entryID else { return }
+        .filter { selection.contains($0.id) }
+    }
+
+    @ViewBuilder private var bottomBar: some View {
+        if diary?.summary != nil {
+            if selection != nil {
+                let entries = selectedEntries
+                DiarySelectionBar(
+                    count: entries.count,
+                    canRepeat: entries.allSatisfy { $0.food.foodEntryID != nil },
+                    onMove: { activeSheet = .moveCopy(mode: .move, entries: entries, drafts: [], slot: nil) },
+                    onCopy: {
+                        activeSheet = .moveCopy(
+                            mode: .copy, entries: entries.filter { $0.food.foodEntryID != nil }, drafts: [],
+                            slot: nil)
+                    },
+                    onDelete: { pendingDelete = entries },
+                    onDone: { selection = nil }
+                )
+            } else {
+                DiaryCaptureBar(
+                    onSearch: {
+                        activeSheet = .quickLog(
+                            mode: .search, slot: defaultSlot, mealID: nil, editing: nil, focusSearch: true)
+                    },
+                    onBarcode: { activeSheet = .barcode(slot: defaultSlot, mealID: nil) },
+                    onPhoto: { activeSheet = .photoVoice(mode: .photo, slot: defaultSlot, mealID: nil) },
+                    onVoice: { activeSheet = .photoVoice(mode: .voice, slot: defaultSlot, mealID: nil) }
+                )
+            }
+        }
+    }
+
+    private func confirmDelete(_ entries: [DiaryEntrySelection]) async {
+        defer { pendingDelete = [] }
+        guard let diary, !entries.isEmpty else { return }
         do {
-            try await diary.removeFood(mealID: mealID, entryID: entryID)
+            try await diary.removeEntries(entries)
+            selection = nil
             actionError = nil
         } catch {
             actionError = error.userMessage
@@ -335,17 +402,26 @@ package struct DailyNutritionView: View {
 
     // MARK: - Toolbar & Date Helpers
 
-    /// Previous and next day (⌘← and ⌘→), Today, calendar picker, and Quick Log (⌘N).
+    /// Date title with previous/next day (⌘← and ⌘→), a calendar popover, and the week strip
+    /// (⌥⌘← and ⌥⌘→ change week).
     private var dateControls: some View {
-        HStack {
-            Button("Previous day", systemImage: CubbyIcon.chevronLeft.systemName) { moveDay(by: -1) }
-                .keyboardShortcut(.leftArrow, modifiers: .command)
-            Spacer(minLength: 0)
-            Button {
-                choosingDate = true
-            } label: {
-                Text(displayDate).font(.headline).multilineTextAlignment(.center)
-            }.accessibilityHint("Choose date")
+        VStack(spacing: CubbyTokens.Space.xs) {
+            HStack {
+                Button("Previous day", systemImage: CubbyIcon.chevronLeft.systemName) { moveDay(by: -1) }
+                    .keyboardShortcut(.leftArrow, modifiers: .command)
+                Spacer(minLength: 0)
+                Button {
+                    choosingDate = true
+                } label: {
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        Text(displayDate).font(.headline).multilineTextAlignment(.center)
+                        Image(.calendar)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityHint("Choose date")
                 .popover(isPresented: $choosingDate) {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         DatePicker("Date", selection: selectedDate, displayedComponents: .date)
@@ -363,24 +439,63 @@ package struct DailyNutritionView: View {
                     .presentationCompactAdaptation(.popover)
                     .restorePresentationColorScheme()
                 }
-            Spacer(minLength: 0)
-            Button("Next day", systemImage: CubbyIcon.chevronRight.systemName) { moveDay(by: 1) }
-                .keyboardShortcut(.rightArrow, modifiers: .command)
+                Spacer(minLength: 0)
+                Button("Next day", systemImage: CubbyIcon.chevronRight.systemName) { moveDay(by: 1) }
+                    .keyboardShortcut(.rightArrow, modifiers: .command)
+            }
+            .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
+            .controlSize(.large)
+            .frame(minHeight: CubbyTokens.hitTarget)
+
+            if let diary {
+                DiaryWeekStrip(
+                    model: diary,
+                    selectedDay: selectedDay,
+                    onSelect: { selectedDay = $0 },
+                    onShiftWeek: { moveDay(by: $0 * 7) }
+                )
+            }
         }
-        .buttonStyle(.borderless)
-        .labelStyle(.iconOnly)
-        .controlSize(.large)
         .padding(.horizontal, CubbyTokens.Space.md)
-        .frame(minHeight: CubbyTokens.hitTarget)
+        .padding(.bottom, CubbyTokens.Space.xs)
+        .frame(maxWidth: CubbyTokens.readingWidth)
+        .frame(maxWidth: .infinity)
         .background(.bar)
     }
 
     @ToolbarContentBuilder private var dayControls: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             Button("Log food", systemImage: CubbyIcon.add.systemName) {
-                activeSheet = .quickLog(mode: .search, slot: defaultSlot, mealID: nil, editing: nil)
+                activeSheet = .quickLog(
+                    mode: .search, slot: defaultSlot, mealID: nil, editing: nil, focusSearch: true)
             }
             .keyboardShortcut("n", modifiers: .command)
+            Menu("More", systemImage: CubbyIcon.more.systemName) {
+                Button("Review day…", systemImage: CubbyIcon.partial.systemName) {
+                    activeSheet = .dayReview
+                }
+                .disabled(diary?.canReviewDay != true)
+                Button(
+                    selection == nil ? "Select entries" : "Done selecting",
+                    systemImage: CubbyIcon.checkbox.systemName
+                ) {
+                    selection = selection == nil ? [] : nil
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                Button("Repeat day or meal…", systemImage: CubbyIcon.copy.systemName) {
+                    activeSheet = .repeatSheet(focusedMeal: nil)
+                }
+                Button("Today", systemImage: CubbyIcon.calendar.systemName) {
+                    selectedDay = HouseholdDay.string(for: .now)
+                }
+                .keyboardShortcut("t", modifiers: .command)
+                .disabled(isToday)
+                Divider()
+                Button("Trend and program", systemImage: CubbyIcon.trend.systemName) {
+                    activeSheet = .targets
+                }
+            }
         }
     }
 

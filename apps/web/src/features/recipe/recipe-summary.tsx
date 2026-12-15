@@ -21,6 +21,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { AddToMeal } from "../meal/add-to-meal";
+import { FoodHistory } from "../nutrition/food-history";
 import { IngredientComponentGrid } from "./ingredient-component-grid";
 import { RecipeCookSpread } from "./recipe-cook-spread";
 import { RecipeFormulaView } from "./recipe-formula-view";
@@ -193,6 +194,7 @@ export const RecipeSummary: EntitySummaryComponent<"recipe"> = ({
           }}
         />
         <Row align="center" gap="sm" wrap>
+          <FoodHistory subject={{ kind: "recipe", recipeId: recipe.id }} />
           <AddToMeal
             recipeId={recipe.id}
             recipeName={recipe.name}

@@ -9,6 +9,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { AddToMeal } from "~/features/meal/add-to-meal";
+import { FoodHistory } from "~/features/nutrition/food-history";
 import { CopyRecipeParseButton } from "~/features/recipe/copy-corpus-button";
 import RecipeDetail, {
   type RecipeViewMode,
@@ -97,6 +98,7 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
       <DetailAction>
         <RecipeActions record={recipe} scale={scale} decisions={decisions} />
       </DetailAction>
+      <FoodHistory subject={{ kind: "recipe", recipeId: recipe.id }} />
       <RecipeDetail
         recipe={recipe}
         openCostingGap={openCostingGap}

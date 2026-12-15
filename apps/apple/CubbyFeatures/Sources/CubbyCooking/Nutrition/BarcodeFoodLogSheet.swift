@@ -259,7 +259,8 @@ struct BarcodeFoodLogSheet: View {
         }
         do {
             try await model.saveFoodEntries(
-                slot: selectedSlot, existingMealID: initialMealID, sourceKind: "product",
+                slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                sourceKind: "product",
                 productID: productID, assignments: assignments, isEstimate: false)
             dismiss()
         } catch {

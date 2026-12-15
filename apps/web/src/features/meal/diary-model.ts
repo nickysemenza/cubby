@@ -52,10 +52,6 @@ export type DiaryTargets = {
   source: "program";
 };
 
-export type DiaryTargetsByParty = Readonly<
-  Record<string, DiaryTargets | undefined>
->;
-
 export function resolveFoodStatus(
   food: Pick<MealNutritionFood, "intakeState">,
 ): DiaryFoodStatus {
@@ -97,7 +93,7 @@ export type DiaryMacroBudgetRow = {
   isMissing: boolean;
 };
 
-export type DiaryDayCompleteness =
+type DiaryDayCompleteness =
   | "empty"
   | "planned_only"
   | "in_progress"

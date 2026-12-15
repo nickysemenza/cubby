@@ -18,7 +18,16 @@ enum DetailSlotRegistry {
         case .deviceInstalls:
             return AnyView(DeviceInstallsDetailSlot(row: row))
         case .productNutrition:
-            return AnyView(ProductNutritionDetailSlot(row: row))
+            return AnyView(
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    if row.raw.recordValue("ingredient")?.objectValue != nil
+                        || row.raw.recordValue("labelNutrition")?.objectValue != nil
+                        || row.raw.recordValue("food")?.objectValue != nil
+                    {
+                        FoodHistoryButton(subject: .product(.init(productId: ProductCode(row.id))))
+                    }
+                    ProductNutritionDetailSlot(row: row)
+                })
         case .productUnitMappings:
             return AnyView(ProductUnitMappingsDetailSlot(row: row))
         case .productOwnership:
@@ -29,7 +38,11 @@ enum DetailSlotRegistry {
         case .recipeWorkflow:
             return AnyView(RecipeWorkflowDetailSlot(row: row))
         case .ingredientNutritionProduct:
-            return AnyView(IngredientNutritionProductSlot(row: row))
+            return AnyView(
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    FoodHistoryButton(subject: .ingredient(.init(ingredientId: row.id)))
+                    IngredientNutritionProductSlot(row: row)
+                })
         case .cookbookToc:
             return AnyView(
                 CookbookContentsSlot(

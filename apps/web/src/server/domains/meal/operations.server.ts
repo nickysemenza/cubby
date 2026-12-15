@@ -20,7 +20,6 @@ import {
   MEAL_KIND_LABELS,
 } from "@cubby/schemas/meal-classification";
 import {
-  type MeasureEstimate,
   nutrientKey,
   type NutritionTotals,
   type NutritionTotalsPartial,
@@ -31,7 +30,6 @@ import type { z } from "zod";
 
 import {
   type addRecipeNutritionDetail,
-  type compactEstimate,
   type dailyIntakeInput,
   type mealCopyRangeInput,
   type mealDuplicateInput,
@@ -41,6 +39,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { countsAsActualIntake } from "~/lib/meal-intake";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { compactEstimateValue as compactValue } from "~/server/domains/diary/service/diary.service";
 import { copyMealRange, duplicateMeal } from "~/server/domains/meal/repo/copy";
 import {
   addRecipeToMeal,
@@ -516,21 +515,6 @@ export const mealHandlers = implementOperationDomain(mealContract, {
 });
 
 const macroKeys = ["kcal", "protein", "carbs", "fat", "fiber"] as const;
-
-function compactValue(value: MeasureEstimate): z.infer<typeof compactEstimate> {
-  if (value.status === "unavailable") return null;
-  if (value.status === "pending") return "pending";
-  if (
-    value.status === "complete" &&
-    (value.upper === null || value.upper === value.lower)
-  )
-    return value.lower;
-  return {
-    lower: value.lower,
-    upper: value.upper,
-    partial: value.status === "partial",
-  };
-}
 
 function compactTotals(totals: NutritionTotals, detail: "macros" | "full") {
   const keys = detail === "macros" ? macroKeys : nutrientKey.options;

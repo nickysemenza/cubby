@@ -389,12 +389,14 @@ async function clipPayload(
     ? await orderFields(connection, bundle, inspection, bundle.pageUrl)
     : null;
   // A line's photo is staged once, on its line, never again for the page.
+  // Stage at most one hero image per clip so fallback DOM candidates cannot
+  // attach unrelated banners or cross-sell thumbnails alongside the cover.
   const stagedMediaKeys = await stageImages(
     connection,
     fetchableUrls(bundle.candidateImageUrls).filter(
       (url) => !orderPart?.lineImages.has(url),
     ),
-    destination === "recipe" || destination === "product" ? 3 : 1,
+    1,
   );
   // The page reader already bounded and allowlisted the page; the worker
   // applies the same `cubby-capture` JSON-LD / OpenGraph rules before sending.

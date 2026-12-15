@@ -55,15 +55,20 @@ export const saveMealFoods = (
   db: Database,
   entries: SaveMealFoodInput[],
   actor: ActorContext,
-) =>
-  withTransaction(db, async (tx) => {
-    await lockLedgerPartiesForReference(
-      tx,
-      [...new Set(entries.map((entry) => entry.ledgerPartyId))].sort(),
-    );
-    for (const entry of entries) await writeFood(tx, entry, actor);
-    return { saved: entries.length };
-  });
+) => withTransaction(db, (tx) => saveMealFoodsTx(tx, entries, actor));
+
+export async function saveMealFoodsTx(
+  tx: DrizzleTransaction,
+  entries: SaveMealFoodInput[],
+  actor: ActorContext,
+) {
+  await lockLedgerPartiesForReference(
+    tx,
+    [...new Set(entries.map((entry) => entry.ledgerPartyId))].sort(),
+  );
+  for (const entry of entries) await writeFood(tx, entry, actor);
+  return { saved: entries.length };
+}
 
 async function writeFood(
   tx: DrizzleTransaction,
