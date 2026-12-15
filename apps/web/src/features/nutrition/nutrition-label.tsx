@@ -9,8 +9,14 @@ import {
   TIER1_NUTRIENTS,
 } from "@cubby/usda";
 import { cn } from "cn";
+import type { ReactNode } from "react";
 
 import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
+import {
+  DisclosureRoot,
+  DisclosureTrigger,
+  DisclosureBody,
+} from "~/ui/surfaces/disclosure";
 
 /**
  * FDA label order for the macro block — Total Fat (Saturated Fat), Cholesterol,
@@ -58,10 +64,14 @@ const formatDailyValue = (
   if (!hasKnownEstimate(estimate)) {
     return { label: "—", title: estimateStatusText(estimate) ?? undefined };
   }
-  if (estimate.status === "partial") {
+  if (
+    estimate.status === "partial" ||
+    estimate.coverage.alternativesCovered !==
+      estimate.coverage.alternativesTotal
+  ) {
     return {
       label: "—",
-      title: "Daily Value omitted because the nutrient estimate is partial",
+      title: "Daily Value omitted because the nutrient estimate is incomplete",
     };
   }
 
@@ -76,42 +86,68 @@ const formatDailyValue = (
   };
 };
 
+function Fact({
+  children,
+  evidence,
+}: {
+  children: ReactNode;
+  evidence?: ReactNode;
+}) {
+  if (!evidence) return children;
+  return (
+    <DisclosureRoot state={{}}>
+      <DisclosureTrigger className="w-full [&>span]:flex-1">
+        {children}
+      </DisclosureTrigger>
+      <DisclosureBody className="space-y-1 py-2 font-sans">
+        {evidence}
+      </DisclosureBody>
+    </DisclosureRoot>
+  );
+}
+
 function NutrientRow({
   nutrientKey,
   estimate,
+  evidence,
 }: {
+  evidence?: ReactNode;
   nutrientKey: NutrientKey;
   estimate: NutritionEstimate[NutrientKey];
 }) {
   const info = TIER1_NUTRIENTS[nutrientKey];
   const indented = SUB_NUTRIENTS.has(nutrientKey);
-  const amount = formatAmount(estimate, info.unit.toLowerCase());
+  const amount = formatAmount(
+    estimate,
+    info.unit === "UG" ? "µg" : info.unit.toLowerCase(),
+  );
   const status = estimateStatusText(estimate);
   const dailyValue = formatDailyValue(nutrientKey, estimate);
 
   return (
     <section
       aria-label={info.displayName}
-      className={cn(
-        "flex items-baseline justify-between gap-2 border-t border-border py-1 text-sm",
-        indented && "pl-4",
-      )}
+      className={cn("border-t border-border py-1 text-sm", indented && "pl-4")}
     >
-      <span className={indented ? "text-muted-foreground" : "font-medium"}>
-        {info.displayName}{" "}
-        <span
-          className="font-mono text-xs text-muted-foreground tabular-nums"
-          title={status ?? undefined}
-        >
-          {amount}
+      <Fact evidence={evidence}>
+        <span className="flex items-baseline justify-between gap-2">
+          <span className={indented ? "text-muted-foreground" : "font-medium"}>
+            {info.displayName}{" "}
+            <span
+              className="font-mono text-xs text-muted-foreground tabular-nums"
+              title={status ?? undefined}
+            >
+              {amount}
+            </span>
+          </span>
+          <span
+            className="font-mono font-semibold tabular-nums"
+            title={dailyValue.title}
+          >
+            {dailyValue.label}
+          </span>
         </span>
-      </span>
-      <span
-        className="font-mono font-semibold tabular-nums"
-        title={dailyValue.title}
-      >
-        {dailyValue.label}
-      </span>
+      </Fact>
     </section>
   );
 }
@@ -127,10 +163,12 @@ export function NutritionLabel({
   estimates,
   servingLabel,
   note,
+  explain,
 }: {
   estimates: NutritionEstimate;
   servingLabel: string;
   note?: string;
+  explain?: (key: NutrientKey) => ReactNode;
 }) {
   const kcalEstimate = estimates.kcal;
   const rows = ROW_ORDER.filter((key) => {
@@ -143,7 +181,7 @@ export function NutritionLabel({
   });
 
   return (
-    <div className="max-w-sm border-4 border-foreground bg-background p-4 font-mono text-foreground">
+    <div className="w-full max-w-sm border-4 border-foreground bg-background p-4 font-mono text-foreground">
       <div className="border-b-8 border-foreground pb-1">
         <h3 className="text-2xl leading-tight font-black tracking-tight">
           Nutrition Facts
@@ -151,13 +189,21 @@ export function NutritionLabel({
         <p className="text-xs text-muted-foreground">{servingLabel}</p>
       </div>
 
-      <div className="flex items-baseline justify-between border-b-4 border-foreground py-1">
-        <span className="text-lg font-bold">Calories</span>
-        <span className="text-2xl font-bold tabular-nums">
-          <span title={estimateStatusText(kcalEstimate) ?? undefined}>
-            {formatEstimate(kcalEstimate, "kcal")}
+      <div className="border-b-4 border-foreground py-1">
+        <Fact evidence={explain?.("kcal")}>
+          <span className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <span className="text-lg font-bold">Calories</span>
+            <span className="text-xl font-bold tabular-nums sm:text-2xl">
+              <span title={estimateStatusText(kcalEstimate) ?? undefined}>
+                {formatEstimate(
+                  kcalEstimate,
+                  "kcal",
+                  explain ? "kcal" : undefined,
+                )}
+              </span>
+            </span>
           </span>
-        </span>
+        </Fact>
       </div>
 
       <div className="flex justify-end border-b border-border py-1 text-xs font-medium text-muted-foreground">
@@ -165,7 +211,12 @@ export function NutritionLabel({
       </div>
 
       {rows.map((key) => (
-        <NutrientRow key={key} nutrientKey={key} estimate={estimates[key]} />
+        <NutrientRow
+          key={key}
+          nutrientKey={key}
+          estimate={estimates[key]}
+          evidence={explain?.(key)}
+        />
       ))}
 
       <p className="border-t-4 border-foreground pt-1 text-2xs text-muted-foreground">

@@ -1,10 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
-import {
-  TIER1_NUTRIENTS,
-  TIER1_NUTRIENT_KEYS,
-  type NutrientKey,
-} from "@cubby/usda";
+import { TIER1_NUTRIENTS, type NutrientKey } from "@cubby/usda";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -16,6 +12,7 @@ import {
   computeNutrientDensityFigures,
   NutrientDensityStats,
 } from "~/features/nutrition/nutrient-density-stats";
+import { NutritionLabel } from "~/features/nutrition/nutrition-label";
 import { ProductNutritionLabel } from "~/features/nutrition/product-nutrition-label";
 import { RecipeUsagesTable } from "~/features/recipe/recipe-usages-table";
 import { useReparseUsage } from "~/features/recipe/use-reparse-usage";
@@ -47,8 +44,6 @@ function ratioText(
     ? range
     : `${values.length === 1 ? "Proxy" : "Coverage"} ${values.length}/${total} · ${range}`;
 }
-
-const mainNutrients: NutrientKey[] = ["kcal", "protein", "carbs", "fat"];
 
 export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
   record: ingredient,
@@ -124,33 +119,13 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         : meta.unit === "UG"
           ? "µg"
           : meta.unit.toLowerCase();
-    if (!hasKnownEstimate(estimate))
-      return (
-        <Description key={key}>
-          {meta.displayName} · {formatEstimate(estimate, "macro")}
-        </Description>
-      );
+    if (!hasKnownEstimate(estimate)) return null;
     const { lower, upper, coverage } = estimate;
     const source = (id?: string) => products.find((p) => p.id === id);
     const low = source(coverage.lowerProductId);
     const high = source(coverage.upperProductId);
     return (
-      <Disclosure
-        keepFolded
-        key={key}
-        summary={
-          <span className="tabular-nums">
-            {meta.displayName} ·{" "}
-            <strong>
-              {formatEstimate(
-                estimate,
-                key === "kcal" ? "kcal" : "macro",
-                suffix,
-              )}
-            </strong>
-          </span>
-        }
-      >
+      <>
         <Description>
           {Number(lower.toPrecision(6))} {suffix}
           {low && (
@@ -184,7 +159,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
             {Number(coverage.mean.toPrecision(5))} {suffix}
           </Description>
         )}
-      </Disclosure>
+      </>
     );
   };
   return (
@@ -205,9 +180,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
             if (next) setView(next);
           }}
         />
-      ) : (
-        <Description>Per 100 {unit}</Description>
-      )}
+      ) : null}
       {products.length === 0 ? (
         <Description>
           Link a product with a package label or USDA food to calculate
@@ -215,7 +188,11 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         </Description>
       ) : (
         <>
-          {mainNutrients.map(detail)}
+          <NutritionLabel
+            estimates={nutrition}
+            servingLabel={`Per ${amount.value} ${unit} · ${products.length} ${products.length === 1 ? "product" : "products"}`}
+            explain={detail}
+          />
           {density.length > 0 && (
             <Description>
               {ratioText(density, products.length, trimAmount)} g protein / 100
@@ -239,11 +216,6 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
               doesn’t tell us how much is in a package.
             </Description>
           )}
-          <Disclosure keepFolded summary="Other nutrients">
-            {TIER1_NUTRIENT_KEYS.filter(
-              (key) => !mainNutrients.includes(key),
-            ).map(detail)}
-          </Disclosure>
           <Disclosure
             keepFolded
             summary={
