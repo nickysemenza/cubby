@@ -297,13 +297,6 @@ function OverviewView({
             : undefined,
       },
       {
-        // `estimateTotal` is null when NOTHING in scope has a `costEstimate`
-        // (nullable end-to-end — see dashboard-summary.ts) — "—", not "$0",
-        // for the same reason a per-project budget never shows a $0
-        // estimate it doesn't have. A PARTIAL population still sums (real
-        // money from the projects that DO have one) but discloses which
-        // slice of the portfolio that is, rather than presenting it as a
-        // complete total.
         label: "Estimate",
         value:
           data.summary.estimateTotal != null
@@ -313,7 +306,7 @@ function OverviewView({
         context:
           data.summary.estimateCoverage.projectsWithEstimate <
           data.summary.estimateCoverage.projectsInScope
-            ? `across ${data.summary.estimateCoverage.projectsWithEstimate} of ${data.summary.estimateCoverage.projectsInScope} projects`
+            ? `covers ${data.summary.estimateCoverage.projectsWithEstimate} of ${data.summary.estimateCoverage.projectsInScope} projects`
             : undefined,
       },
       {
@@ -548,10 +541,8 @@ function ProjectCard({
   const rollup = fieldValueOf(project.fields.rollup);
   const dateWindow = fieldValueOf(project.fields.dateWindow);
   const spent = rollup?.subtree.actualSpent;
-  // Compare against the subtree estimate to match the subtree spend scope. No
-  // `?? project.costEstimate` fallback: the subtree estimate is seeded FROM
-  // the project's own, so it is null only when the own estimate is too.
-  const estimate = rollup?.subtree.costEstimate;
+  // Only an entered budget covers the whole subtree shown on the card.
+  const estimate = project.costEstimate;
   const hasEstimate = estimate != null;
   const overBudget = estimate != null && spent != null && spent > estimate;
   // Same subtree scope as the spend badge: a parent card counts its

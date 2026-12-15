@@ -27,7 +27,7 @@ import { formatPlainDate } from "~/lib/date-format";
 import { formatDateSpan } from "~/lib/date-span";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
-import { formatCurrency, formatPercent } from "~/lib/number-format";
+import { formatCurrency } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { SparkBars } from "~/ui/data-ink/spark-bars";
 import { Image } from "~/ui/domain/image";
@@ -767,6 +767,7 @@ function ReportMode({
   dateSpan,
   model,
   budget,
+  budgetNotes,
   contribution,
   analytics,
   photos,
@@ -778,13 +779,13 @@ function ReportMode({
   dateSpan: string | null;
   model: ScheduleModel | null;
   budget: BudgetFigures | null;
+  budgetNotes: ReactNode;
   contribution: ProjectContributionOut | undefined;
   analytics: ExpenseAnalyticsOut | undefined;
   photos: readonly ProjectImage[];
   notes: ReturnType<typeof parseProjectNotes>;
   onOpenPhotos: () => void;
 }) {
-  const spent = budget ? budget.actual - budget.credits : null;
   const [pull, ...restDecisions] = notes.decisions;
   return (
     <div className="flex flex-col gap-8">
@@ -817,17 +818,17 @@ function ReportMode({
       {budget && (
         <HairlineStrip>
           <Figure
-            label="Estimate"
-            value={budget.estimate == null ? "—" : money(budget.estimate)}
-          />
-          <Figure
-            label="Spent"
-            value={spent == null ? "—" : money(spent)}
+            label="Recorded charges"
+            value={money(budget.actual)}
             hint={
-              budget.estimate
-                ? `${formatPercent((spent ?? 0) / budget.estimate)} of estimate`
+              budget.credits > 0
+                ? `${money(-budget.credits)} in credits`
                 : undefined
             }
+          />
+          <Figure
+            label="Estimate"
+            value={budget.estimate == null ? "—" : money(budget.estimate)}
           />
           <Figure
             label="Remaining"
@@ -851,6 +852,7 @@ function ReportMode({
           )}
         </HairlineStrip>
       )}
+      {budgetNotes}
 
       {(notes.body || pull) && (
         <section
@@ -1200,11 +1202,13 @@ function ContributionTable({ data }: { data: ProjectContributionOut }) {
 
 function FinancialsMode({
   budget,
+  budgetNotes,
   model,
   analytics,
   contribution,
 }: {
   budget: BudgetFigures | null;
+  budgetNotes: ReactNode;
   model: ScheduleModel | null;
   analytics: ExpenseAnalyticsOut | undefined;
   contribution: ProjectContributionOut | undefined;
@@ -1235,10 +1239,14 @@ function FinancialsMode({
         <HairlineStrip>
           <Figure
             size="compact"
+            label="Recorded charges"
+            value={money(budget.actual)}
+          />
+          <Figure
+            size="compact"
             label="Estimate"
             value={estimate == null ? "—" : money(estimate)}
           />
-          <Figure size="compact" label="Actual" value={money(budget.actual)} />
           <Figure
             size="compact"
             label="Committed"
@@ -1264,6 +1272,7 @@ function FinancialsMode({
           />
         </HairlineStrip>
       )}
+      {budgetNotes}
 
       <section className="flex flex-col gap-3" aria-label="Budget breakdown">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1428,6 +1437,15 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
   const budgetBlocks = blocksOf("project.budget");
   const scheduleBlocks = blocksOf("project.schedule");
   const budget = budgetFigures(budgetBlocks);
+  const budgetNotes = budgetBlocks.flatMap((block) =>
+    block.kind === "note"
+      ? [
+          <p key={block.text} className="my-0 text-sm text-muted-foreground">
+            {block.text}
+          </p>,
+        ]
+      : [],
+  );
   const scheduleBlock = scheduleBlocks.find(
     (block) => block.kind === "schedule",
   );
@@ -1496,6 +1514,7 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
           dateSpan={dateSpan}
           model={model}
           budget={budget}
+          budgetNotes={budgetNotes}
           contribution={contribution.data}
           analytics={analytics.data}
           photos={photos}
@@ -1505,6 +1524,7 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
       ) : (
         <FinancialsMode
           budget={budget}
+          budgetNotes={budgetNotes}
           model={model}
           analytics={analytics.data}
           contribution={contribution.data}

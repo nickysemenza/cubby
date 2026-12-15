@@ -90,7 +90,7 @@ const composeExpenseSettlementSection = (
       siblings.length === 0
         ? ["This is the only expense in the purchase."]
         : [],
-    footer: `${countLabel(lines.length, "expense")} · ${formatCurrency(totalCents / 100)}${
+    footer: `${countLabel(lines.length, "expense")} · ${formatCurrency(totalCents / 100)} recorded${
       unpriced > 0 ? ` · ${unpriced} without a cost` : ""
     }`,
     actions,

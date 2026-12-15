@@ -153,11 +153,13 @@ export function CashFlowChart({
   data,
   onOpen,
   legend,
+  showNet,
 }: {
   data: CashFlowProjectionOut;
   onOpen: (target: CashFlowSegmentTarget) => void;
   /** The series key, drawn inside the card under the plot. */
   legend?: ReactNode;
+  showNet: boolean;
 }) {
   const view = useMemo(() => {
     const segments = cashFlowSegments(data);
@@ -186,7 +188,7 @@ export function CashFlowChart({
     const extent = rows.flatMap((row) => [
       stack(row, 1),
       stack(row, -1),
-      row.net,
+      ...(showNet ? [row.net] : []),
     ]);
     const totals = segments.flatMap((segment) => {
       const value = rows.reduce(
@@ -221,13 +223,17 @@ export function CashFlowChart({
         nice: true,
       },
     };
-  }, [data]);
+  }, [data, showNet]);
 
   const stride = Math.ceil(view.rows.length / 12);
   return (
     <NivoChartCard
-      title="Monthly outflow and net"
-      meta="Spending stacks above $0, scenario inflow sits below, and the line is each month's net."
+      title={showNet ? "Monthly what-if cash flow" : "Monthly current plan"}
+      meta={
+        showNet
+          ? "The line shows modeled net. Inflows and credits appear below $0."
+          : "Costs appear above $0 and credits below $0."
+      }
       legend={
         legend == null ? undefined : (
           <div className="mt-2 border-t border-border pt-2">{legend}</div>
@@ -259,7 +265,9 @@ export function CashFlowChart({
           : undefined,
       }))}
       rowsLabel="Projected cash flow by series across the horizon"
-      totalLabel="Outflow net of scenario inflow"
+      totalLabel={
+        showNet ? "Outflow less scenario inflow" : "Current plan outflow"
+      }
     >
       <div className="h-[340px]">
         <ResponsiveBar<MonthDatum>
@@ -295,7 +303,13 @@ export function CashFlowChart({
               },
             },
           ]}
-          layers={["grid", "axes", "bars", "markers", view.netLine]}
+          layers={[
+            "grid",
+            "axes",
+            "bars",
+            "markers",
+            ...(showNet ? [view.netLine] : []),
+          ]}
           onClick={(datum) => {
             const target = view.byKey.get(String(datum.id))?.target;
             if (target) onOpen(target);
@@ -319,22 +333,27 @@ export function CashFlowChart({
                     {segment?.label ?? id}
                   </RecordBucketLabel>
                   <strong className="ml-auto tabular-nums">
-                    {formatCurrency(Math.abs(value ?? 0))}
+                    {formatCurrency(
+                      (value ?? 0) *
+                        (segment?.key === "scenarioInflow" ? -1 : 1),
+                    )}
                   </strong>
                 </div>
-                <div className="mt-1 border-t border-border pt-1 text-xs text-muted-foreground tabular-nums">
-                  Net{" "}
-                  <span
-                    className={
-                      row.net < 0
-                        ? "font-mono text-destructive"
-                        : "font-mono text-foreground"
-                    }
-                  >
-                    {formatCurrency(row.net)}
-                  </span>
-                  {segment?.target ? " · Click to open" : ""}
-                </div>
+                {showNet && (
+                  <div className="mt-1 border-t border-border pt-1 text-xs text-muted-foreground tabular-nums">
+                    Modeled net{" "}
+                    <span
+                      className={
+                        row.net < 0
+                          ? "font-mono text-destructive"
+                          : "font-mono text-foreground"
+                      }
+                    >
+                      {formatCurrency(row.net)}
+                    </span>
+                    {segment?.target ? " · Click to open" : ""}
+                  </div>
+                )}
               </ChartTooltip>
             );
           }}

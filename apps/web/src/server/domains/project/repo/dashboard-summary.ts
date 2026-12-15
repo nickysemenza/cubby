@@ -59,6 +59,7 @@ import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
 import {
   collectDescendantIds,
   loadProjectSubtreeRollups,
+  projectEstimateCoverage,
   projectCompletionYear,
 } from "./subtree";
 
@@ -365,29 +366,17 @@ export async function projectDashboardSummary(
     scopeRoots,
     (id) => subtreeOf(id).committedSpent,
   );
-  // `costEstimate` is nullable end-to-end on purpose (see helpers.ts's
-  // `EMPTY_PROJECT_SUBTREE_ROLLUP` doc comment) — an unestimated subtree is
-  // UNKNOWN, not zero. Unlike actual/committedSpend (where "no expenses" really
-  // does mean zero spend), collapsing a missing estimate to 0 and summing it in
-  // would understate the total for the wrong reason: measured on production,
-  // 26 of 69 live projects (38%) have no estimate. So this tracks coverage
-  // alongside the sum — `estimateTotal` is null when NOTHING in scope has an
-  // estimate, and the covered/total counts let the UI disclose the population
-  // ("across N of M projects") instead of silently presenting a partial sum as
-  // if it were complete. Same "footnote, don't exclude" convention as the
-  // allocation-estimate caveat: https://github.com/nickysemenza/cubby/issues/2356.
-  // Same population as actual/committed above, or the "across N of M projects"
-  // caption stops describing the number printed beside it.
-  const projectsWithEstimate = scopeRoots.filter(
-    (id) => subtreeOf(id).costEstimate !== null,
+  const budgets = scopeRoots.map((id) =>
+    projectEstimateCoverage(subtreeLoad, id),
   );
+  const estimatedBudgets = budgets.filter((budget) => budget.estimate !== null);
   const estimateTotal =
-    projectsWithEstimate.length > 0
-      ? sumBy(projectsWithEstimate, (id) => subtreeOf(id).costEstimate ?? 0)
+    estimatedBudgets.length > 0
+      ? sumBy(estimatedBudgets, (budget) => budget.estimate ?? 0)
       : null;
   const estimateCoverage = {
-    projectsWithEstimate: projectsWithEstimate.length,
-    projectsInScope: scopeRoots.length,
+    projectsWithEstimate: sumBy(budgets, (budget) => budget.projectsCovered),
+    projectsInScope: sumBy(budgets, (budget) => budget.projectsInScope),
   };
   const forwardCommittedSpend = forwardCommittedRows[0] ?? {
     in30Days: 0,
