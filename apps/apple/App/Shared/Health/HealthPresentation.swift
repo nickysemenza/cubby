@@ -58,6 +58,11 @@ struct HealthLiveSyncProgress: Equatable, Sendable {
     let totalUploadedSamples: Int
     let types: [HealthLiveTypeSnapshot]
 
+    /// A long import is under way. Auto-lock would suspend the app and stop it.
+    var isImporting: Bool {
+        isRunning && isRefreshing && (run.phase == .recent || run.phase == .history)
+    }
+
     var typesByIdentifier: [String: HealthLiveTypeSnapshot] {
         Dictionary(uniqueKeysWithValues: types.map { ($0.identifier, $0) })
     }
@@ -364,7 +369,9 @@ struct HealthSyncNarrative: Equatable, Sendable {
         freshnessLine = freshness
         if run.phase == .recent || run.phase == .history {
             keepOpenLine =
-                "Keep Cubby open on your iPhone. Importing pauses when you switch apps or lock it."
+                summary.isUsingLiveSession
+                ? "Keep this page open and the screen stays on. Importing pauses when you switch apps or lock your iPhone."
+                : "Keep Health open in Cubby on your iPhone. Importing pauses when you switch apps or lock it."
         }
     }
 
@@ -816,7 +823,10 @@ nonisolated enum HealthPresentation {
             let hours = (Double(value) / 60 * 2).rounded() / 2
             return "\(HealthPresentation.formatNumber(hours)) h"
         }
-        if isLowerBound { return "At least \(text(low)) left" }
+        // Past the estimate with little known work left, a floor would stay at 1 min to the end.
+        if isLowerBound {
+            return low < 60 ? "Still importing, time left unknown" : "At least \(text(low)) left"
+        }
         if high < 45 { return "Less than a minute left" }
         let lowText = text(low)
         let highText = text(high)
