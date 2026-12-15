@@ -1,11 +1,13 @@
 import { projectShortcode } from "@cubby/schemas/identifiers";
 import { expenseFiltersSchema } from "@cubby/schemas/project";
+import { dollars } from "@cubby/shared";
 
 import {
   expenseAnalytics,
   expenseSpendSummary,
 } from "~/server/domains/expense/repo/analytics";
 import { prepareExpenseDerivedRead } from "~/server/domains/expense/repo/lookup";
+import { projectRateEstimatedCents } from "~/server/domains/project/repo/analytics";
 import type { ProjectReportContext } from "~/server/domains/project/repo/report-project";
 import {
   collectDescendantIds,
@@ -49,6 +51,14 @@ const projectExpenseRead = reportDependency(async (execution) => {
 export const projectAnalytics = reportDependency(async (execution) => {
   const { filters, read } = await execution.read(projectExpenseRead);
   return expenseAnalytics(execution.request.db, filters, read);
+});
+export const projectRateEstimatedSpend = reportDependency(async (execution) => {
+  const { projectIds } = await execution.read(projectContext);
+  const byProject = await projectRateEstimatedCents(
+    execution.request.db,
+    projectIds,
+  );
+  return dollars([...byProject.values()].reduce((sum, row) => sum + row, 0));
 });
 export const projectSpend = reportDependency(async (execution) => {
   if (execution.request.slots.includes("project.analytics"))

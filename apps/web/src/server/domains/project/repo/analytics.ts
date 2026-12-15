@@ -1,4 +1,5 @@
 import type { ExpenseId, ProjectId } from "@cubby/schemas/identifiers";
+import { fxStatusSchema } from "@cubby/schemas/money";
 import { and, count, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
@@ -20,6 +21,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
  * per project.
  */
 import { task } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   expenseDerivedReadSql,
   expenseProjectMembershipSql,
@@ -43,6 +45,7 @@ type ProjectExpenseStatsRow = {
   committedSpent: number;
   credits: number;
   expenseCount: number;
+  unpricedExpenseIds: string[] | null;
   contentStart: string | null;
   contentEnd: string | null;
 };
@@ -58,6 +61,7 @@ const projectExpenseStats = async (
         (coalesce(sum(allocation."attributedCents"::bigint) filter (where ${sql.raw(plannedExpenseSql("e"))}), 0) / 100.0)::double precision AS "committedSpent",
         (coalesce(sum(-allocation."attributedCents"::bigint) filter (where ${sql.raw(actualExpenseSql("e"))} and e."costMinor" < 0), 0) / 100.0)::double precision AS "credits",
         count(distinct allocation."expenseId")::int AS "expenseCount",
+        array_agg(distinct allocation."expenseId"::text) filter (where e."costMinor" is null) AS "unpricedExpenseIds",
         min(e."date") AS "contentStart", max(e."date") AS "contentEnd"
       FROM (${expenseDerivedReadSql("projects")}) allocation
       JOIN "Expense" e ON e."id" = allocation."expenseId"
@@ -152,6 +156,8 @@ const mergeProjectContentDates = (
 export async function projectRollupsAndContentDates(db: Database): Promise<{
   ownRollups: Map<ProjectId, ProjectOwnRollup>;
   contentDates: Map<ProjectId, ProjectContentDates>;
+  /** Expenses with no recorded cost, counted in no money figure. */
+  unpricedExpenseIds: Map<ProjectId, string[]>;
 }> {
   const [expenseRows, taskRows] = await Promise.all([
     projectExpenseStats(db),
@@ -168,7 +174,45 @@ export async function projectRollupsAndContentDates(db: Database): Promise<{
       taskRows,
     ),
     contentDates: mergeProjectContentDates(taskRows, expenseRows),
+    unpricedExpenseIds: new Map(
+      expenseRows.flatMap((row) =>
+        row.projectId && row.unpricedExpenseIds
+          ? [[row.projectId, row.unpricedExpenseIds] as const]
+          : [],
+      ),
+    ),
   };
+}
+
+/**
+ * Net spend, in cents per project, that a foreign Purchase still prices from
+ * an estimated exchange rate (`fxStatus`). It is already inside every spend
+ * figure; this only says how much may move when the charge settles.
+ */
+export async function projectRateEstimatedCents(
+  db: Database,
+  projectIds?: readonly ProjectId[],
+): Promise<Map<ProjectId, number>> {
+  if (projectIds?.length === 0) return new Map();
+  const { rows } = await getDb(db).execute<{
+    projectId: ProjectId;
+    cents: string;
+  }>(sql`
+    SELECT allocation."projectId",
+      sum(allocation."attributedCents"::bigint)::text AS cents
+    FROM (${expenseDerivedReadSql("projects", {
+      scope: projectIds ? { projectIds: [...projectIds] } : undefined,
+      expenseIds: {
+        select: sql`SELECT e."id" AS id FROM "Expense" e
+          JOIN "Purchase" p ON p."id" = e."purchaseId" AND ${notDeleted("p")}
+          WHERE ${notDeleted("e")} AND e."costMinor" IS NOT NULL
+            AND p."fxStatus" = ${sqlEnumConstant(fxStatusSchema, fxStatusSchema.enum.estimated)} AND e."sourceCurrency" = p."sourceCurrency"`,
+      },
+    })}) allocation
+    WHERE allocation."projectId" IS NOT NULL
+    GROUP BY allocation."projectId"
+  `);
+  return new Map(rows.map((row) => [row.projectId, Number(row.cents)]));
 }
 
 /**

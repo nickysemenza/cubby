@@ -11,6 +11,7 @@ import {
 import {
   projectContext,
   projectAnalytics,
+  projectRateEstimatedSpend,
   projectSpend,
 } from "~/server/domains/project/repo/report-project-dependencies";
 import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
@@ -22,6 +23,7 @@ export const reportBindings = {
   },
   "project.budget": reportDependency(async (execution) => {
     const context = await execution.read(projectContext);
+    const rateEstimated = await execution.read(projectRateEstimatedSpend);
     // Per-child rollups need the grouped analytics read; leaf projects skip it.
     const hasSubProjects =
       (context.tree.childrenByParent.get(context.id)?.length ?? 0) > 0;
@@ -30,6 +32,8 @@ export const reportBindings = {
         blocks: await projectBudgetReport(
           context,
           await execution.read(projectSpend),
+          undefined,
+          rateEstimated,
         ),
       };
     const analytics = await execution.read(projectAnalytics);
@@ -38,6 +42,7 @@ export const reportBindings = {
         context,
         analytics.summary,
         analytics.byProject,
+        rateEstimated,
       ),
     };
   }),

@@ -6,7 +6,7 @@ import {
   projectShortcode,
   spendingCategoryShortcode,
 } from "./identifiers";
-import { money, wholeCentAmount } from "./money";
+import { money, moneyNullable, wholeCentAmount } from "./money";
 import { projectStatusSchema } from "./project-fields";
 
 export const cashFlowHorizonSchema = z.union([
@@ -94,10 +94,18 @@ const projectRef = {
   emoji: z.string().nullable(),
   status: projectStatusSchema,
   estimate: money,
+  /** Top of the estimate range; null when none is recorded. */
+  estimateUpper: moneyNullable,
   actual: money,
   committed: money,
   remaining: money,
   budgetBalance: money,
+  /** `remaining` if the upper estimate is reached; null without one. */
+  remainingUpper: moneyNullable,
+  /** Expenses with no recorded cost; they draw nothing from the envelope. */
+  unpricedExpenseCount: z.number().int().nonnegative(),
+  /** Net spend priced from an estimated exchange rate, inside `actual` and `committed`. */
+  rateEstimatedSpend: money,
   endDate: plainDate.nullable(),
 };
 
@@ -149,8 +157,17 @@ export const cashFlowProjectionOut = z.object({
   baseline: z.array(cashFlowBaselineRow),
   history: z.object({
     months: z.array(historicalMonth),
+    /**
+     * Lowest and highest months among those with a priced entry, a recorded
+     * $0 included. With no such month both are the window's first month and
+     * `recordedMonths` is 0.
+     */
     minimum: historicalMonth,
     maximum: historicalMonth,
+    /** Months with at least one priced entry. */
+    recordedMonths: z.number().int().nonnegative(),
+    /** Months holding an unpriced Expense, so their total is incomplete. */
+    incompleteMonths: z.number().int().nonnegative(),
     recordedTotal: money,
   }),
   estimateCoverage: z.object({
@@ -178,6 +195,8 @@ export const cashFlowProjectionOut = z.object({
     horizonOutflow: money,
     horizonInflow: money,
     unscheduledTotal: money,
+    /** Further project cost if every recorded upper estimate is reached. */
+    upperEstimateExtra: money,
     /** Envelope remainder scheduled past the horizon. */
     beyondHorizon: money,
     /** Committed Expenses dated past the horizon. */

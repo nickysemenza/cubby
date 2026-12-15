@@ -622,10 +622,12 @@ function CashFlowProjection({
         <ProjectTable
           rows={data.envelopes.map((row) => ({
             ...row,
-            note:
+            note: projectNote(
+              row,
               row.beyondHorizon > 0
                 ? `${formatCurrency(row.beyondHorizon)} beyond horizon`
                 : null,
+            ),
           }))}
         />
       ),
@@ -634,7 +636,10 @@ function CashFlowProjection({
       count: data.unscheduled.length,
       content: (
         <ProjectTable
-          rows={data.unscheduled.map((row) => ({ ...row, note: null }))}
+          rows={data.unscheduled.map((row) => ({
+            ...row,
+            note: projectNote(row),
+          }))}
         />
       ),
     },
@@ -710,9 +715,12 @@ function CashFlowProjection({
         Project estimates cover {data.estimateCoverage.projectsCovered} of{" "}
         {data.estimateCoverage.projectsInScope} eligible projects.{" "}
         {countLabel(data.estimateCoverage.excludedProjects, "project")} excluded
-        by status or the not-started filter. An included parent estimate covers
-        its subtree. Remaining scheduled costs and commitments are included
-        once.
+        by status or the not-started filter. A counted parent estimate covers
+        its sub-projects unless one is marked extra. Remaining scheduled costs
+        and commitments are included once.
+        {data.totals.upperEstimateExtra > 0
+          ? ` The plan uses cost estimates; reaching every upper estimate would add ${money(data.totals.upperEstimateExtra)}.`
+          : null}
       </Description>
 
       <IndexedSections
@@ -798,17 +806,59 @@ function ScenarioComparison({
   );
 }
 
+/** An observed month's total, marked when unpriced expenses leave it short. */
+const observedMonth = (
+  month: CashFlowProjectionOut["history"]["minimum"],
+): string =>
+  `${money(month.recorded)} in ${monthLabel(month.month)}${month.hasUnpricedExpenses ? " (incomplete)" : ""}`;
+
+/** What a project row's figures leave out or may still change. */
+const projectNote = (
+  row: Pick<
+    CashFlowProjectionOut["unscheduled"][number],
+    | "estimateUpper"
+    | "remainingUpper"
+    | "unpricedExpenseCount"
+    | "rateEstimatedSpend"
+  >,
+  schedule: string | null = null,
+): string | null =>
+  [
+    schedule,
+    row.estimateUpper === null || row.remainingUpper === null
+      ? null
+      : `Up to ${money(row.estimateUpper)}, ${money(row.remainingUpper)} still schedulable`,
+    row.unpricedExpenseCount > 0
+      ? `${countLabel(row.unpricedExpenseCount, "unpriced expense")} not counted`
+      : null,
+    row.rateEstimatedSpend === 0
+      ? null
+      : `${money(row.rateEstimatedSpend)} at an estimated exchange rate`,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ") || null;
+
 function HistoricalSpending({ data }: { data: CashFlowProjectionOut }) {
   const { history } = data;
   return (
     <Stack gap="sm">
       <Description className="my-0">
-        {money(history.recordedTotal)} recorded across the 12 complete months.
-        Observed monthly totals ranged from {money(history.minimum.recorded)} in{" "}
-        {monthLabel(history.minimum.month)} to {money(history.maximum.recorded)}{" "}
-        in {monthLabel(history.maximum.month)}. Months without priced entries
-        contribute zero to the baseline. Import completeness is unknown.
-        Project-envelope spending and commitments are outside this history.
+        {money(history.recordedTotal)} recorded across the 12 complete months.{" "}
+        {history.recordedMonths > 0 ? (
+          <>
+            The {countLabel(history.recordedMonths, "month")} with priced
+            entries ranged from {observedMonth(history.minimum)} to{" "}
+            {observedMonth(history.maximum)}.
+          </>
+        ) : (
+          "No month has a priced entry, so there is no observed range."
+        )}{" "}
+        {history.incompleteMonths > 0
+          ? `${countLabel(history.incompleteMonths, "month")} ${history.incompleteMonths === 1 ? "is" : "are"} incomplete because of unpriced expenses. `
+          : null}
+        Months without priced entries contribute zero to the baseline. Import
+        completeness is unknown. Project-envelope spending and commitments are
+        outside this history.
       </Description>
       <StaticTable
         rows={history.months}

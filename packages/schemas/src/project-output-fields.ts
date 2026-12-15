@@ -39,7 +39,7 @@ export const projectRollup = projectExpenseTotals.extend({
   subtree: projectExpenseTotals.extend({
     projectCount: z.number().int().describe("Live descendant project count"),
     costEstimate: moneyNullable.describe(
-      "SUM of non-null costEstimates; null when the subtree has none",
+      "The subtree budget: each inclusive estimate once, plus sub-projects marked extra; null when the subtree has none",
     ),
   }),
 });

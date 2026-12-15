@@ -20,11 +20,14 @@ import { formatCurrency } from "~/lib/number-format";
 import { buildDetailScheduleRows } from "~/lib/project-schedule";
 import type { Database } from "~/server/db";
 import { projectContribution } from "~/server/domains/household-contribution/repo/reports";
+import {
+  projectBudgetBalance,
+  projectEstimateCoverage,
+} from "~/server/domains/project/repo/budget";
 import { readProjectById } from "~/server/domains/project/repo/crud";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
 import {
   collectDescendantIds,
-  projectEstimateCoverage,
   type ProjectTree,
 } from "~/server/domains/project/repo/subtree";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
@@ -44,9 +47,6 @@ const unpricedNote = (count: number): ReportBlock => ({
   text: `${countLabel(count, "expense")} ${count === 1 ? "has" : "have"} no recorded cost and ${count === 1 ? "is" : "are"} not in these figures.`,
 });
 
-const knownBudgetBalance = (estimate: number | null, net: number) =>
-  estimate === null ? null : dollars(cents(estimate) - cents(net));
-
 /**
  * One row per direct child, each rolled up over its own subtree. `byProject`
  * groups spend by the expense's own project, so a child sums its descendants.
@@ -54,7 +54,7 @@ const knownBudgetBalance = (estimate: number | null, net: number) =>
 function subProjectBudgetTable(
   { id, tree }: ProjectReportContext,
   byProject: readonly ExpenseProjectAggregate[],
-  hasUnknownAmounts: boolean,
+  unpricedCount: number,
 ): Extract<ReportBlock, { kind: "table" }> | null {
   const children = tree.childrenByParent.get(id) ?? [];
   if (children.length === 0) return null;
@@ -69,7 +69,7 @@ function subProjectBudgetTable(
   const rows = byName.flatMap((childId) => {
     const child = tree.rowsById.get(childId);
     if (!child) return [];
-    const split = { actual: 0, committed: 0, credits: 0, net: 0 };
+    const split = { actual: 0, committed: 0, net: 0 };
     for (const projectId of [
       childId,
       ...collectDescendantIds(tree.childrenByParent, childId),
@@ -77,25 +77,26 @@ function subProjectBudgetTable(
       const shortcode = tree.shortcodeById.get(projectId);
       const row = shortcode ? spendByShortcode.get(shortcode) : undefined;
       if (!row) continue;
-      split.actual += row.actual;
-      split.committed += row.committed;
-      split.credits += row.credits;
-      split.net += row.net;
+      split.actual += cents(row.actual);
+      split.committed += cents(row.committed);
+      split.net += cents(row.net);
     }
     const scope = projectEstimateCoverage(tree, childId);
-    const remaining =
-      !hasUnknownAmounts && scope.projectsCovered === scope.projectsInScope
-        ? knownBudgetBalance(scope.estimate, split.net)
-        : null;
+    const remaining = projectBudgetBalance(
+      scope,
+      dollars(split.net),
+      unpricedCount,
+    );
     return [
       {
         id: child.shortcode,
         cells: [
           child.name,
           money(scope.estimate),
-          money(split.actual),
-          money(split.committed),
+          money(dollars(split.actual)),
+          money(dollars(split.committed)),
           money(remaining),
+          child.estimateMode === "extra" ? "Extra to parent" : "Included",
         ],
         ref: { entity: "project" as const, id: child.shortcode },
       },
@@ -104,7 +105,14 @@ function subProjectBudgetTable(
   return {
     kind: "table",
     title: "Sub-projects",
-    columns: ["Sub-project", "Estimate", "Actual", "Committed", "Remaining"],
+    columns: [
+      "Sub-project",
+      "Estimate",
+      "Actual",
+      "Committed",
+      "Remaining",
+      "Parent estimate",
+    ],
     rows,
   };
 }
@@ -117,10 +125,12 @@ export async function projectBudgetReport(
   context: ProjectReportContext,
   spend: ExpenseAnalyticsOut["summary"],
   byProject?: readonly ExpenseProjectAggregate[],
+  rateEstimatedSpend = 0,
 ): Promise<ReportBlock[]> {
   const { id, tree } = context;
-  const { estimate, projectsCovered, projectsInScope } =
-    projectEstimateCoverage(tree, id);
+  const coverage = projectEstimateCoverage(tree, id);
+  const { estimate, estimateUpper, projectsCovered, projectsInScope } =
+    coverage;
   const priced = spend.count - spend.unpricedCount;
   if (estimate == null && priced === 0)
     return [
@@ -131,14 +141,22 @@ export async function projectBudgetReport(
             text: "No estimate or spend yet — set a cost estimate or log the first expense.",
           },
     ];
-  const remaining =
-    spend.unpricedCount === 0 && projectsCovered === projectsInScope
-      ? knownBudgetBalance(estimate, spend.net)
-      : null;
+  const remaining = projectBudgetBalance(
+    coverage,
+    spend.net,
+    spend.unpricedCount,
+  );
   const figures: Extract<ReportBlock, { kind: "stats" }>["figures"] = [
     { label: "Actual", value: spend.actual, format: "money", tone: "positive" },
     { label: "Estimate", value: estimate, format: "money" },
   ];
+  if (estimateUpper !== null)
+    figures.push({
+      label: "Upper estimate",
+      value: estimateUpper,
+      format: "money",
+      tone: "muted",
+    });
   const series: Extract<ReportBlock, { kind: "chart" }>["series"] = [
     { label: "Actual", value: spend.actual, tone: "positive" },
   ];
@@ -178,15 +196,19 @@ export async function projectBudgetReport(
   if (estimate != null && estimate > 0) chart.marker = estimate;
   const blocks: ReportBlock[] = [{ kind: "stats", figures }, chart];
   if (spend.unpricedCount > 0) blocks.push(unpricedNote(spend.unpricedCount));
+  if (rateEstimatedSpend !== 0)
+    blocks.push({
+      kind: "note",
+      text: `${formatCurrency(rateEstimatedSpend)} of this spend uses an estimated exchange rate and may change when the charge settles.`,
+    });
   if (projectsInScope > 1 || projectsCovered < projectsInScope) {
     blocks.push({
       kind: "note",
-      text: `Estimate covers ${projectsCovered} of ${projectsInScope} projects in this subtree. A parent estimate includes its sub-projects.`,
+      text: `Estimate covers ${projectsCovered} of ${projectsInScope} projects in this subtree. A parent estimate includes its sub-projects, except any marked extra.`,
     });
   }
   const subProjects =
-    byProject &&
-    subProjectBudgetTable(context, byProject, spend.unpricedCount > 0);
+    byProject && subProjectBudgetTable(context, byProject, spend.unpricedCount);
   if (subProjects) blocks.push(subProjects);
   return blocks;
 }

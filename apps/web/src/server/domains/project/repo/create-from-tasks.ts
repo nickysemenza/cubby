@@ -35,6 +35,7 @@ import {
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { readProjectById } from "./crud";
+import { upperEstimateToStore } from "./helpers";
 
 export async function createProjectFromTasks(
   db: Database,
@@ -74,6 +75,8 @@ export async function createProjectFromTasks(
           (projectInput.locations.length ? "explicit" : "inherit"),
         defaultTrade: projectInput.defaultTrade,
         costEstimate: projectInput.costEstimate,
+        costEstimateUpper: upperEstimateToStore(null, projectInput),
+        estimateMode: projectInput.estimateMode,
         parentProjectId,
         startDate: projectInput.dates?.start ?? null,
         endDate: projectInput.dates?.end ?? null,

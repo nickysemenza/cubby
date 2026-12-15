@@ -66,6 +66,7 @@ import {
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { projectDependencyIds } from "./analytics";
+import { upperEstimateToStore } from "./helpers";
 import { projectScaffold } from "./lookup";
 
 /** `projectUpdateData` has no standalone type export — derive it from the input. */
@@ -157,6 +158,8 @@ export const createProject = defineMutationWriter({
             (data.locations.length ? "explicit" : "inherit"),
           defaultTrade: data.defaultTrade,
           costEstimate: data.costEstimate,
+          costEstimateUpper: upperEstimateToStore(null, data),
+          estimateMode: data.estimateMode,
           parentProjectId,
           startDate:
             data.dates === undefined ? undefined : (data.dates?.start ?? null),
@@ -325,6 +328,8 @@ export const updateProject = defineMutationWriter({
         kind: data.kind,
         ...settings,
         costEstimate: data.costEstimate,
+        costEstimateUpper: upperEstimateToStore(before, data),
+        estimateMode: data.estimateMode,
         parentProjectId,
         startDate:
           data.dates === undefined ? undefined : (data.dates?.start ?? null),

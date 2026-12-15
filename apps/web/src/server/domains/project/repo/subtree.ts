@@ -14,6 +14,7 @@ import {
   type ProjectDateWindow,
   type ProjectStatus,
 } from "@cubby/schemas/project";
+import type { ProjectEstimateMode } from "@cubby/schemas/project-fields";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import type { RawProjectOut } from "@cubby/schemas/work-raw-read";
 import { cents, dollars } from "@cubby/shared";
@@ -36,6 +37,7 @@ import {
   projectContentDates,
   projectRollupsAndContentDates,
 } from "./analytics";
+import { projectEstimateCoverage } from "./budget";
 import {
   EMPTY_PROJECT_CONTENT_DATES,
   EMPTY_PROJECT_OWN_ROLLUP,
@@ -53,6 +55,8 @@ export type ProjectParentRow = {
   name: string;
   parentProjectId: ProjectId | null;
   costEstimate: number | null;
+  costEstimateUpper: number | null;
+  estimateMode: ProjectEstimateMode;
   /** Manual overrides on the derived window — see `aggregateSubtreeDates`. */
   startDate: string | null;
   endDate: string | null;
@@ -103,6 +107,8 @@ async function allProjectParentRows(db: Database): Promise<ProjectParentRow[]> {
       name: project.name,
       parentProjectId: project.parentProjectId,
       costEstimate: project.costEstimate,
+      costEstimateUpper: project.costEstimateUpper,
+      estimateMode: project.estimateMode,
       startDate: project.startDate,
       endDate: project.endDate,
       status: project.status,
@@ -208,70 +214,58 @@ export function collectDescendantIds(
  * `ownRollups` fetch.
  */
 function aggregateSubtreeRollups(
-  projects: ReadonlyArray<
-    Pick<ProjectParentRow, "id" | "parentProjectId" | "costEstimate">
-  >,
+  tree: Pick<ProjectTree, "rowsById" | "childrenByParent">,
   ownRollups: Map<ProjectId, ProjectOwnRollup>,
 ): Map<ProjectId, ProjectSubtreeRollup> {
-  const childrenByParent = buildChildrenMap(projects);
-  const estimateById = new Map(projects.map((p) => [p.id, p.costEstimate]));
-  const memo = new Map<ProjectId, ProjectSubtreeRollup>();
+  type Accumulated = Omit<ProjectSubtreeRollup, "costEstimate">;
+  // Money accumulates in whole cents so deep trees cannot drift.
+  const memo = new Map<ProjectId, Accumulated>();
 
-  function computeFor(id: ProjectId, depth: number): ProjectSubtreeRollup {
+  function computeFor(id: ProjectId, depth: number): Accumulated {
     const cached = memo.get(id);
     if (cached) return cached;
 
     const own = ownRollups.get(id) ?? EMPTY_PROJECT_OWN_ROLLUP;
-    let spent = own.spent;
-    let actualSpent = own.actualSpent;
-    let committedSpent = own.committedSpent;
-    let credits = own.credits;
-    let expenseCount = own.expenseCount;
-    let taskCount = own.taskCount;
-    let doneTaskCount = own.doneTaskCount;
-    let projectCount = 0;
-    // costEstimate is nullable end-to-end: an unestimated subtree stays null
-    // rather than collapsing to a misleading $0.
-    const ownEstimate = estimateById.get(id) ?? null;
-    let estimateCents = cents(ownEstimate ?? 0);
-    let hasEstimate = ownEstimate !== null;
+    const result: Accumulated = {
+      spent: cents(own.spent),
+      actualSpent: cents(own.actualSpent),
+      committedSpent: cents(own.committedSpent),
+      credits: cents(own.credits),
+      expenseCount: own.expenseCount,
+      taskCount: own.taskCount,
+      doneTaskCount: own.doneTaskCount,
+      projectCount: 0,
+    };
 
     if (depth < MAX_PROJECT_TREE_DEPTH) {
-      for (const childId of childrenByParent.get(id) ?? []) {
+      for (const childId of tree.childrenByParent.get(id) ?? []) {
         const child = computeFor(childId, depth + 1);
-        spent += child.spent;
-        actualSpent += child.actualSpent;
-        committedSpent += child.committedSpent;
-        credits += child.credits;
-        expenseCount += child.expenseCount;
-        taskCount += child.taskCount;
-        doneTaskCount += child.doneTaskCount;
-        projectCount += 1 + child.projectCount;
-        if (ownEstimate === null && child.costEstimate !== null) {
-          estimateCents += cents(child.costEstimate);
-          hasEstimate = true;
-        }
+        result.spent += child.spent;
+        result.actualSpent += child.actualSpent;
+        result.committedSpent += child.committedSpent;
+        result.credits += child.credits;
+        result.expenseCount += child.expenseCount;
+        result.taskCount += child.taskCount;
+        result.doneTaskCount += child.doneTaskCount;
+        result.projectCount += 1 + child.projectCount;
       }
     }
-
-    const result: ProjectSubtreeRollup = {
-      spent,
-      actualSpent,
-      committedSpent,
-      credits,
-      expenseCount,
-      taskCount,
-      doneTaskCount,
-      projectCount,
-      costEstimate: hasEstimate ? dollars(estimateCents) : null,
-    };
     memo.set(id, result);
     return result;
   }
 
   const out = new Map<ProjectId, ProjectSubtreeRollup>();
-  for (const p of projects) {
-    out.set(p.id, computeFor(p.id, 0));
+  for (const id of tree.rowsById.keys()) {
+    const subtree = computeFor(id, 0);
+    out.set(id, {
+      ...subtree,
+      spent: dollars(subtree.spent),
+      actualSpent: dollars(subtree.actualSpent),
+      committedSpent: dollars(subtree.committedSpent),
+      credits: dollars(subtree.credits),
+      // Nullable end-to-end: an unestimated subtree is never a misleading $0.
+      costEstimate: projectEstimateCoverage(tree, id).estimate,
+    });
   }
   return out;
 }
@@ -372,40 +366,6 @@ export type ProjectTree = {
 };
 
 /**
- * An entered estimate covers its entire subtree. Descendant estimates inside
- * that envelope describe portions of it. Only branches without an estimated
- * ancestor contribute separate envelopes to the total.
- */
-export function projectEstimateCoverage(
-  tree: Pick<ProjectTree, "rowsById" | "childrenByParent">,
-  id: ProjectId,
-) {
-  let totalCents: number | null = null;
-  let projectsCovered = 0;
-  let projectsInScope = 0;
-  const seen = new Set<ProjectId>();
-  const visit = (id: ProjectId, covered: boolean, depth: number) => {
-    const row = tree.rowsById.get(id);
-    if (!row || seen.has(id)) return;
-    seen.add(id);
-    projectsInScope++;
-    if (!covered && row.costEstimate !== null)
-      totalCents = (totalCents ?? 0) + cents(row.costEstimate);
-    const hasCoverage = covered || row.costEstimate !== null;
-    if (hasCoverage) projectsCovered++;
-    if (depth < MAX_PROJECT_TREE_DEPTH)
-      for (const child of tree.childrenByParent.get(id) ?? [])
-        visit(child, hasCoverage, depth + 1);
-  };
-  visit(id, false, 0);
-  return {
-    estimate: totalCents === null ? null : dollars(totalCents),
-    projectsCovered,
-    projectsInScope,
-  };
-}
-
-/**
  * {@link ProjectTree} plus the OWN and SUBTREE rollups for the loaded ids, and
  * the folded date window ({@link aggregateSubtreeDates}) for every project in
  * the tree.
@@ -417,6 +377,19 @@ export type ProjectSubtreeRollups = ProjectTree & {
   subtreeRollups: Map<ProjectId, ProjectSubtreeRollup>;
   dateWindows: Map<ProjectId, ProjectDateWindow>;
 };
+
+/** The live load also names each project's unpriced Expenses. */
+export type LiveProjectSubtreeRollups = ProjectSubtreeRollups & {
+  unpricedExpenseIds: ReadonlyMap<ProjectId, readonly string[]>;
+};
+
+/** Distinct unpriced Expenses over these projects: a shared line counts once. */
+export const countUnpricedExpenses = (
+  load: Pick<LiveProjectSubtreeRollups, "unpricedExpenseIds">,
+  projectIds: readonly ProjectId[],
+): number =>
+  new Set(projectIds.flatMap((id) => load.unpricedExpenseIds.get(id) ?? []))
+    .size;
 
 /** The existing History definition, centralized for every server read. */
 export function projectCompletionYear(
@@ -486,7 +459,7 @@ export async function loadProjectSubtreeRollups(
   db: Database,
   ids?: ProjectId[],
   tree?: ProjectTree | Promise<ProjectTree>,
-): Promise<ProjectSubtreeRollups> {
+): Promise<LiveProjectSubtreeRollups> {
   // Rollup inputs do not need the tree. Read them beside it, then apply the
   // descendant scope in memory so a list does not add a third SQL stage.
   const [loaded, inputs] = await Promise.all([
@@ -514,8 +487,9 @@ export async function loadProjectSubtreeRollups(
     ...loaded,
     ownRollups,
     ownContentDates: contentDates,
-    subtreeRollups: aggregateSubtreeRollups(loaded.allRows, ownRollups),
+    subtreeRollups: aggregateSubtreeRollups(loaded, ownRollups),
     dateWindows: aggregateSubtreeDates(loaded.allRows, contentDates),
+    unpricedExpenseIds: inputs.unpricedExpenseIds,
   };
 }
 

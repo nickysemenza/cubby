@@ -86,6 +86,7 @@ const seriesColor = (index: number) =>
 
 interface BudgetFigures {
   estimate: number | null;
+  estimateUpper: number | null;
   actual: number;
   committed: number;
   credits: number;
@@ -101,6 +102,7 @@ function budgetFigures(blocks: readonly ReportBlock[]): BudgetFigures | null {
     stats.figures.find((figure) => figure.label === label)?.value ?? null;
   return {
     estimate: value("Estimate"),
+    estimateUpper: value("Upper estimate"),
     actual: value("Actual") ?? 0,
     committed: value("Committed") ?? 0,
     // The budget block reports credits as a negative adjustment.
@@ -108,6 +110,11 @@ function budgetFigures(blocks: readonly ReportBlock[]): BudgetFigures | null {
     remaining: value("Remaining"),
   };
 }
+
+const upperHint = (budget: BudgetFigures) =>
+  budget.estimateUpper == null
+    ? undefined
+    : `up to ${money(budget.estimateUpper)}`;
 
 interface SpendSplit {
   actual: number;
@@ -130,6 +137,8 @@ interface SubProject extends SpendSplit {
   /** Server-composed `Sub-projects` cells (subtree estimate and remaining). */
   estimateText: string | null;
   remainingText: string | null;
+  /** Whether the parent estimate includes this sub-project. */
+  parentEstimateText: string | null;
 }
 
 interface ScheduleModel {
@@ -207,6 +216,7 @@ function scheduleModel(
       ...spend,
       estimateText: cells?.[1] ?? null,
       remainingText: cells?.[4] ?? null,
+      parentEstimateText: cells?.[5] ?? null,
     });
   });
   const tasks = rows.filter((row) => row.entity === "task");
@@ -829,6 +839,7 @@ function ReportMode({
           <Figure
             label="Estimate"
             value={budget.estimate == null ? "—" : money(budget.estimate)}
+            hint={upperHint(budget)}
           />
           <Figure
             label="Remaining"
@@ -965,6 +976,10 @@ function SubProjectRow({
           />
           <SubFact label="Net" value={columnMoney(sub.net)} />
           <SubFact label="Remaining" value={sub.remainingText ?? "—"} />
+          <SubFact
+            label="Parent estimate"
+            value={sub.parentEstimateText ?? "—"}
+          />
         </dl>
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
           {sub.tasksTotal > 0 && (
@@ -1246,6 +1261,7 @@ function FinancialsMode({
             size="compact"
             label="Estimate"
             value={estimate == null ? "—" : money(estimate)}
+            hint={upperHint(budget)}
           />
           <Figure
             size="compact"

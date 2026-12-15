@@ -71,7 +71,9 @@ const projectBudgetRow = z.object({
   estimate: z
     .number()
     .nullable()
-    .describe("Budget envelope in dollars (subtree sum); null when unbudgeted"),
+    .describe(
+      "Budget in dollars: inclusive estimates once, plus extra sub-projects; null when unbudgeted",
+    ),
   actual: z.number().describe("Money already spent (subtree)"),
   committed: z.number().describe("Planned, not-yet-spent expenses (subtree)"),
   projected: z.number().describe("actual + committed"),
@@ -84,6 +86,24 @@ const projectBudgetRow = z.object({
     .nullable()
     .describe("Whole-percent projected/estimate; null without an estimate"),
   overBudget: z.boolean().describe("projected exceeds estimate"),
+  estimateUpper: z
+    .number()
+    .nullable()
+    .describe("Top of the estimate range; null when none is recorded"),
+  credits: z.number().describe("Refunds and price adjustments (subtree)"),
+  budgetBalance: z
+    .number()
+    .nullable()
+    .describe(
+      "estimate − (projected − credits), matching the project's own budget; null while coverage or pricing is incomplete",
+    ),
+  unpricedExpenseCount: z
+    .number()
+    .int()
+    .describe("Expenses with no recorded cost, in no figure here"),
+  rateEstimatedSpend: z
+    .number()
+    .describe("Net spend priced from an estimated exchange rate"),
 });
 
 const projectBudgetOut = z.object({
