@@ -119,7 +119,9 @@ final class HealthSyncCoordinator {
             uploader: { batch in
                 guard await self.active == token else { throw HealthSyncControlError.scopeSuperseded }
                 do {
-                    try await HealthUpload.send(try Self.envelope(batch, scope.generation), to: client)
+                    try await HealthUpload.send(
+                        try Self.envelope(batch, scope.generation),
+                        historyImported: batch.historyImported, to: client)
                 } catch let error as CubbyAPIError {
                     switch error.status {
                     case 401, 403:

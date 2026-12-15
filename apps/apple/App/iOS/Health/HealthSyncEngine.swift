@@ -1165,7 +1165,8 @@ public actor HealthSyncEngine {
                 samples: page.samples,
                 deleted: page.deleted,
                 maxBatchSize: limits.maxBatchSize,
-                isFinalPage: isFinalPage || checkpoint.backfillComplete,
+                isFinalPage: isFinalPage,
+                historyImported: checkpoint.backfillComplete,
                 emitEmptyCompletion: isFinalPage && !checkpoint.backfillComplete,
                 scope: scope,
                 uploader: uploader
@@ -1316,6 +1317,7 @@ public actor HealthSyncEngine {
             deleted: [],
             maxBatchSize: limits.maxBatchSize,
             isFinalPage: false,
+            historyImported: false,
             emitEmptyCompletion: false,
             scope: scope,
             uploader: uploader
@@ -1445,6 +1447,7 @@ public actor HealthSyncEngine {
             deleted: [],
             maxBatchSize: Self.syncLimits(for: descriptor.kind).maxBatchSize,
             isFinalPage: true,
+            historyImported: checkpoint.backfillComplete,
             emitEmptyCompletion: !checkpoint.backfillComplete,
             scope: scope,
             uploader: uploader
@@ -1551,7 +1554,8 @@ public actor HealthSyncEngine {
                     type: identifier,
                     samples: slice.map(\.0),
                     deleted: [],
-                    complete: isLast || checkpoint.backfillComplete
+                    complete: isLast || checkpoint.backfillComplete,
+                    historyImported: checkpoint.backfillComplete
                 )
                 try await emitBatch(batch, scope: scope, uploader: uploader)
                 if checkpointReplaced(identifier, since: revision) { return }
@@ -1609,6 +1613,7 @@ public actor HealthSyncEngine {
         deleted: [String],
         maxBatchSize: Int = HealthSyncConfiguration.maxSamplesPerBatch,
         isFinalPage: Bool,
+        historyImported: Bool,
         emitEmptyCompletion: Bool,
         scope: HealthSyncScope,
         uploader: HealthBatchUploader
@@ -1645,7 +1650,8 @@ public actor HealthSyncEngine {
                 type: type,
                 samples: s,
                 deleted: d,
-                complete: isFinalPage && isLastBatch
+                complete: historyImported || (isFinalPage && isLastBatch),
+                historyImported: historyImported
             )
             try await emitBatch(batch, scope: scope, uploader: uploader)
             samplesSent += s.count

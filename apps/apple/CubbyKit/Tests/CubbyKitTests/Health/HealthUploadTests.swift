@@ -19,12 +19,13 @@ struct HealthUploadTests {
             complete: true)
     }
 
-    @Test func preservesBytesAndOnlyCompletesLastEnvelope() async throws {
+    @Test(arguments: [(false, [false, true]), (true, [true, true])])
+    func preservesBytesAndCompletion(historyImported: Bool, completion: [Bool]) async throws {
         let input = page()
         var parts: [HealthPart] = []
         var batches: [HealthBatch] = []
         try await HealthUpload.send(
-            input,
+            input, historyImported: historyImported,
             stage: {
                 parts.append($0); return true
             },
@@ -34,7 +35,7 @@ struct HealthUploadTests {
         #expect(parts.map(\.index) == [0, 1, 2])
         #expect(parts.allSatisfy { $0.data.utf8.count <= 96000 })
         #expect(parts.map(\.data).joined().utf8.elementsEqual(input.samples[0].detail?.utf8 ?? "".utf8))
-        #expect(batches.map(\.complete) == [false, true])
+        #expect(batches.map(\.complete) == completion)
         #expect(batches.flatMap(\.deleted) == input.deleted)
         #expect(batches.flatMap(\.samples).map(\.uuid) == input.samples.map(\.uuid))
         #expect(batches.first?.samples.first?.parts == 3)
@@ -44,7 +45,7 @@ struct HealthUploadTests {
     @Test func stopsAtFirstUnacknowledgedPart() async {
         do {
             try await HealthUpload.send(
-                page(), stage: { $0.index == 0 },
+                page(), historyImported: false, stage: { $0.index == 0 },
                 commit: { _ in
                     Issue.record("Committed a partial series")
                     return true
