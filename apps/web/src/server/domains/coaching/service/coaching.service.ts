@@ -73,7 +73,6 @@ import {
   type CoachingCheckInRow,
   type CoachingDailyStateRow,
   type CoachingDayReviewRow,
-  type CoachingDiaryDayRow,
   type CoachingHistoryRecordRow,
   type CoachingProgramRow,
   type CoachingRepository,
@@ -269,13 +268,6 @@ function extractDiaryDay(
       skippedFoodCount,
       hasEstimates: eatenHasEstimates,
       mealSlots: [...slots].sort(),
-      kcalCoverage:
-        eaten && kcalEst.status === "partial"
-          ? {
-              covered: kcalEst.coverage.covered,
-              total: kcalEst.coverage.total,
-            }
-          : null,
     },
     settlesAt: person.nextTransitionAt ?? null,
   };
@@ -555,7 +547,6 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     member: ResolvedCoachingMember,
     from: string,
     to: string,
-    options: { force?: boolean } = {},
   ): Promise<Map<string, DiaryDayInput>> {
     const diaryByDate = new Map<string, DiaryDayInput>();
     if (from > to) return diaryByDate;
@@ -570,9 +561,8 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
     const [stamps, cachedRows] = await Promise.all([
       deps.getDiaryDayStamps(member.id, from, to),
-      options.force
-        ? Promise.resolve([] as CoachingDiaryDayRow[])
-        : deps.repo.listDiaryDayCache(member.id, from, to),
+      // Include earlier rows so deleting the first evidence also removes its cache.
+      deps.repo.listDiaryDayCache(member.id, "0001-01-01", to),
     ]);
     const now = getNow();
     const cached = new Map(cachedRows.map((row) => [row.date, row]));
@@ -688,12 +678,8 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       programs: rawPrograms,
       reviews,
     });
-    let computeFrom =
-      anchor != null && anchor < params.requestedFrom
-        ? anchor
-        : params.requestedFrom;
-    if (computeFrom > params.toDate) computeFrom = params.toDate;
-
+    const computeFrom =
+      anchor && anchor <= params.toDate ? anchor : params.requestedFrom;
     if (params.forceDiaryFrom != null) {
       await deps.repo.deleteDiaryDayCache(memberId, {
         from: params.forceDiaryFrom,
@@ -709,7 +695,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       ]);
 
     const reviewsByDate = new Map(reviews.map((r) => [r.date, r]));
-    const allStates = computeCoachingSeries({
+    const seriesInputs = {
       from: computeFrom,
       to: params.toDate,
       asOfToday: getToday(),
@@ -730,10 +716,21 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           { date: r.date, completeness: r.completeness, note: r.note },
         ]),
       ),
-    });
-
-    const requestedStates = allStates.filter(
-      (s) => s.date >= params.requestedFrom && s.date <= params.toDate,
+    };
+    const allStates = computeCoachingSeries(seriesInputs);
+    // Chart padding must never contribute to the rolling evidence window.
+    const padding =
+      params.requestedFrom < computeFrom
+        ? computeCoachingSeries({
+            ...seriesInputs,
+            from: params.requestedFrom,
+            to: shiftPlainDate(computeFrom, -1),
+          })
+        : [];
+    const requestedStates = padding.concat(
+      allStates.filter(
+        (s) => s.date >= params.requestedFrom && s.date <= params.toDate,
+      ),
     );
     return {
       allStates,
@@ -754,22 +751,21 @@ export function createCoachingService(deps: CoachingServiceDeps) {
   async function persistReplay(
     member: ResolvedCoachingMember,
     from: string,
-    options: { forceDiaryFrom?: string } = {},
+    options: { forceDiaryFrom?: string; to?: string } = {},
   ): Promise<number> {
     const today = getToday();
-    const to = today >= from ? today : from;
+    const to = options.to ?? (today >= from ? today : from);
     const computed = await replay({
       member,
       requestedFrom: from,
       toDate: to,
       forceDiaryFrom: options.forceDiaryFrom,
     });
-    const first = computed.allStates[0]?.date ?? from;
-    const existing = await deps.repo.listDailyStates(member.id, first, to);
+    const existing = await deps.repo.listDailyStates(member.id, from, to);
     const existingKey = new Map(
       existing.map((row) => [row.date, persistedStateKey(row)]),
     );
-    const changed = computed.allStates.filter(
+    const changed = computed.requestedStates.filter(
       (state) => existingKey.get(state.date) !== persistedStateKey(state),
     );
     await deps.repo.upsertDailyStates(member.id, changed);
@@ -1346,12 +1342,21 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const to = input.to ?? today;
       const historySummary = await deps.repo.getHistorySummary(member.id);
       const from =
-        input.from ?? historySummary.earliestDate ?? shiftPlainDate(to, -29);
+        input.from ??
+        (historySummary.earliestDate && historySummary.earliestDate <= to
+          ? historySummary.earliestDate
+          : shiftPlainDate(to, -29));
+      if (from > to)
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          "Start date must be on or before the end date.",
+        );
 
       // An explicit recompute also rebuilds cached Diary days in the range,
       // covering any catalog dependency the evidence stamp cannot see.
       const recomputedDays = await persistReplay(member, from, {
         forceDiaryFrom: from,
+        to,
       });
 
       return {
@@ -1359,10 +1364,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         algorithmVersion: COACHING_ALGORITHM_VERSION,
         from,
         to,
-        recomputedDays: Math.min(
-          recomputedDays,
-          enumeratePlainDates(from, to).length,
-        ),
+        recomputedDays,
       };
     },
 

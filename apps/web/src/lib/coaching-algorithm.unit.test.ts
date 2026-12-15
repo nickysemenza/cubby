@@ -688,14 +688,13 @@ describe("coaching-algorithm meal coverage and replay cost", () => {
     expect(day.intakeKcal).toBe(1500);
   });
 
-  it("accepts one uncounted item on an otherwise whole day as an estimate", () => {
+  it("keeps incomplete calories partial even with all usual meals and a high total", () => {
     const diary = patternedDiary();
     diary.set(
       "2026-03-15",
       makeDiaryDay("2026-03-15", 2250, {
         kcalStatus: "partial",
         mealSlots: ALL_SLOTS,
-        kcalCoverage: { covered: 6, total: 7 },
       }),
     );
     diary.set(
@@ -703,13 +702,12 @@ describe("coaching-algorithm meal coverage and replay cost", () => {
       makeDiaryDay("2026-03-16", 2250, {
         kcalStatus: "partial",
         mealSlots: ALL_SLOTS,
-        kcalCoverage: { covered: 4, total: 7 },
       }),
     );
     const series = runSeries(diary);
-    const upgraded = series.find((d) => d.date === "2026-03-15")!;
-    expect(upgraded.dayCompleteness).toBe("complete");
-    expect(upgraded.hasEstimates).toBe(true);
+    const partialDay = series.find((d) => d.date === "2026-03-15")!;
+    expect(partialDay.dayCompleteness).toBe("partial");
+    expect(partialDay.needsReview).toBe(true);
     const stillPartial = series.find((d) => d.date === "2026-03-16")!;
     expect(stillPartial.dayCompleteness).toBe("partial");
     expect(stillPartial.reviewReason).toBe("incomplete_food_nutrition");

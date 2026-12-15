@@ -342,7 +342,8 @@ enum CoachingFormat {
 
     static func uncertainDayShortReason(for day: CoachingUncertainDay) -> String {
         guard let reason = day.reason else { return "Needs classification" }
-        switch reason {
+        return switch reason {
+        case .missingUsualMeal: "A usual meal is missing"
         case .unusuallyLowIntake: "Well below usual intake"
         case .singleEntryLowIntake: "Single low-calorie item"
         case .incompleteFoodNutrition: "Some items missing calories"

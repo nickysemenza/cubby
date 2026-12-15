@@ -1208,6 +1208,37 @@ describe("coaching incremental replay", () => {
     };
   }
 
+  it("does not feed chart padding into the first sparse week", async () => {
+    const fx = makeReplayFixture({ from: "2026-05-24", to: "2026-05-31" });
+    for (const date of ["2026-05-25", "2026-05-27", "2026-05-29"]) {
+      fx.versions.delete(date);
+      fx.kcalByDate.delete(date);
+    }
+    const read = (rangeDays: number) =>
+      fx.service.getOverview(fx.owner, { asOfDate: "2026-05-31", rangeDays });
+    const week = await read(7);
+    const month = await read(30);
+    expect(month.series).toHaveLength(30);
+    expect(month.series.slice(-7)).toEqual(week.series);
+  });
+
+  it("recomputes only the requested slice after warming the cache", async () => {
+    const fx = makeReplayFixture({ from: "2026-05-01", to: "2026-05-31" });
+    await fx.service.getOverview(fx.owner, {
+      asOfDate: "2026-05-31",
+      rangeDays: 30,
+    });
+    fx.hydrations.length = 0;
+    const range = { from: "2026-05-10", to: "2026-05-12" };
+    expect((await fx.service.recompute(fx.owner, range)).recomputedDays).toBe(
+      3,
+    );
+    expect(fx.hydrations).toEqual([range]);
+    expect(fx.store.dailyStateWrites).toEqual(
+      enumeratePlainDates(range.from, range.to),
+    );
+  });
+
   it("returns the same state for a day whatever chart range asked for it", async () => {
     const fx = makeReplayFixture({ from: "2026-01-01", to: "2026-05-31" });
     const asOfDate = "2026-05-31";
@@ -1274,6 +1305,13 @@ describe("coaching incremental replay", () => {
     const deletedDay = deleted.series.find((s) => s.date === "2026-05-21")!;
     expect(deletedDay.intakeKcal).toBeNull();
     expect(deletedDay.dayCompleteness).toBe("untracked");
+
+    // The first cached date falls outside the new evidence range after deletion.
+    fx.versions.delete("2026-02-01");
+    fx.kcalByDate.delete("2026-02-01");
+    fx.weights.delete("2026-02-01");
+    await read();
+    expect(fx.store.diaryCache.has(`${MEMBER_A_ID}|2026-02-01`)).toBe(false);
 
     // Health changes need no Diary work but still move later estimates.
     fx.hydrations.length = 0;

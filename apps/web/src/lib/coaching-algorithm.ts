@@ -141,8 +141,6 @@ export interface DiaryDayInput {
   hasEstimates: boolean;
   /** Main meal slots with at least one eaten food; omitted when unknown. */
   mealSlots?: readonly CoachingMealSlot[];
-  /** Calorie coverage of eaten foods when `kcalStatus` is `partial`. */
-  kcalCoverage?: { covered: number; total: number } | null;
 }
 
 export interface HistoricalRecordInput {
@@ -471,8 +469,6 @@ const MEAL_PATTERN_LOOKBACK_DAYS = 28;
 const MEAL_PATTERN_MIN_REFERENCE_DAYS = 6;
 const MEAL_PATTERN_USUAL_SHARE = 0.8;
 const MISSING_USUAL_MEAL_KCAL_SHARE = 0.85;
-const PARTIAL_UPGRADE_MIN_COVERED = 3;
-const PARTIAL_UPGRADE_MIN_KCAL_SHARE = 0.75;
 
 /** Slots logged on at least 80% of recent reference days (strictly causal). */
 function usualMealSlots(
@@ -543,8 +539,6 @@ function inferDiaryCompleteness(
   completeness: DayCompletenessKind;
   needsReview: boolean;
   reviewReason: DayReviewReason | null;
-  /** True when a small calorie gap was accepted as an estimate. */
-  upgradedFromPartial?: boolean;
 } {
   const isPastDay = date < asOfToday;
   const missingSlots = missingUsualSlots(diary, usualSlots);
@@ -579,27 +573,6 @@ function inferDiaryCompleteness(
   }
 
   if (diary.kcalStatus === "partial") {
-    // One uncounted item among several counted ones (water, a spice, a
-    // condiment) should not void an otherwise whole past day. Upgrade only
-    // when the usual meals are present and the total looks like a full day.
-    const coverage = diary.kcalCoverage;
-    if (
-      isPastDay &&
-      coverage != null &&
-      coverage.total - coverage.covered <= 1 &&
-      coverage.covered >= PARTIAL_UPGRADE_MIN_COVERED &&
-      missingSlots.length === 0 &&
-      diary.kcal >=
-        Math.max(lowThreshold, PARTIAL_UPGRADE_MIN_KCAL_SHARE * referenceKcal)
-    ) {
-      return {
-        intakeKcal: diary.kcal,
-        completeness: "complete",
-        needsReview: false,
-        reviewReason: null,
-        upgradedFromPartial: true,
-      };
-    }
     return {
       intakeKcal: diary.kcal,
       completeness: "partial",
@@ -827,8 +800,7 @@ function selectDayIntake(params: {
           intakeSource: params.diary.eatenFoodCount > 0 ? "cubby_diary" : null,
           dayCompleteness: inferred.completeness,
           completenessSource: "inferred",
-          hasEstimates:
-            params.diary.hasEstimates || inferred.upgradedFromPartial === true,
+          hasEstimates: params.diary.hasEstimates,
           needsReview: inferred.needsReview,
           reviewReason: inferred.reviewReason,
         };
