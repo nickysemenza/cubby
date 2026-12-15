@@ -3,15 +3,18 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type {
   HistoricalMealBatchInput,
   HistoricalMealBatchOut,
 } from "~/contracts/historical-meal.schemas";
+import type { FoodAmountSource } from "~/lib/meal-food-nutrition";
 import type { DrizzleTransaction } from "~/server/db";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { requestedRows } from "~/server/db/helpers/requested";
 import {
   ingredient,
   meal,
@@ -26,7 +29,10 @@ import {
   externalIdKey,
   findProductsByExternalIds,
 } from "~/server/domains/product/repo/find-by-external-ids";
+import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { sourceRowFingerprint } from "~/server/mcp/source-row";
+
+import { loadMealFoodCatalog } from "./food-catalog";
 
 type Food = HistoricalMealBatchInput["slots"][number]["rows"][number]["food"];
 type Reference = NonNullable<
@@ -37,6 +43,7 @@ export async function loadHistoricalFoodReferences(
   tx: DrizzleTransaction,
   foods: Food[],
   lock: boolean,
+  usdaClient: UsdaFoodBatchPort,
 ) {
   const ids = foods.flatMap((food) =>
     food.sourceKind === "productExternalId" ? [food.identifier] : [],
@@ -87,6 +94,9 @@ export async function loadHistoricalFoodReferences(
       name: recipe.name,
       yield: recipe.yield,
       servings: recipe.servings,
+      totals: recipe.totals,
+      totalsComputedAt: recipe.totalsComputedAt,
+      updatedAt: recipe.updatedAt,
     })
     .from(recipe)
     .where(and(inArray(recipe.shortcode, recipeCodes), notDeleted(recipe)))
@@ -116,12 +126,26 @@ export async function loadHistoricalFoodReferences(
     ? await findProductsByExternalIds(tx, ids)
     : initialExternalIds;
 
+  const catalog = await loadMealFoodCatalog(
+    databaseForTransaction(tx),
+    usdaClient,
+    [...productRows.keys()],
+    [...ingredientRows.values()]
+      .filter((row) => !row.recipeId)
+      .map((row) => row.id),
+  );
+
   return (
     food: Food,
   ): {
     reference: Reference | null;
     identity?: string;
-    recipe?: Pick<typeof recipe.$inferSelect, "yield" | "servings">;
+    recipe?: Pick<
+      typeof recipe.$inferSelect,
+      "yield" | "servings" | "totals" | "totalsComputedAt"
+    >;
+    amountSource?: FoodAmountSource;
+    revision?: unknown;
     error?: string;
   } => {
     switch (food.sourceKind) {
@@ -142,19 +166,21 @@ export async function loadHistoricalFoodReferences(
         const code =
           food.sourceKind === "product" ? food.productId : hits?.[0]?.shortcode;
         const row = code ? productRows.get(code) : undefined;
-        return row
-          ? {
-              reference: {
-                sourceKind: "product",
-                id: parseShortcodeFor("product", row.shortcode),
-                name: row.name,
-              },
-              identity: row.id,
-            }
-          : {
-              reference: null,
-              error: "No live Product matches this reference.",
-            };
+        if (!row)
+          return {
+            reference: null,
+            error: "No live Product matches this reference.",
+          };
+        const id = parseShortcodeFor("product", row.shortcode);
+        const item = catalog.productById.get(id);
+        return {
+          reference: { sourceKind: "product", id, name: row.name },
+          identity: row.id,
+          amountSource: item
+            ? { kind: "product", product: item }
+            : { kind: "unavailable" },
+          revision: item,
+        };
       }
       case "ingredient": {
         const row = ingredientRows.get(food.ingredientId);
@@ -168,13 +194,17 @@ export async function loadHistoricalFoodReferences(
             reference: null,
             error: "Use a recipe portion for this recipe-backed Ingredient.",
           };
+        const id = parseShortcodeFor("ingredient", row.shortcode);
+        const amountSource = catalog.ingredientSource(id);
         return {
           reference: {
             sourceKind: "ingredient",
-            id: parseShortcodeFor("ingredient", row.shortcode),
+            id,
             name: row.name,
           },
           identity: row.id,
+          amountSource,
+          revision: amountSource,
         };
       }
       case "recipe": {
@@ -188,6 +218,7 @@ export async function loadHistoricalFoodReferences(
               },
               identity: row.id,
               recipe: row,
+              revision: row,
             }
           : {
               reference: null,
@@ -240,7 +271,11 @@ export async function loadHistoricalMealState(
         ),
       ),
     );
-  const dates = [...new Set(input.slots.map((slot) => slot.date))];
+  const slots = requestedRows(
+    input.slots,
+    { date: "text", mealType: "text" },
+    "requested_meal_slots",
+  );
   const mealQuery = tx
     .select(mealFields)
     .from(meal)
@@ -248,7 +283,11 @@ export async function loadHistoricalMealState(
       and(
         notDeleted(meal),
         or(
-          inArray(meal.date, dates),
+          sql`EXISTS (
+            SELECT 1 FROM ${slots.from}
+            WHERE ${meal.date} = ${slots.col("date")}::date
+              AND (${meal.mealType} = ${slots.col("mealType")} OR ${meal.mealType} IS NULL)
+          )`,
           inArray(
             meal.id,
             receipts.map((row) => row.mealId),
@@ -276,7 +315,7 @@ export async function loadHistoricalMealState(
       entry: mealFoodEntry,
       productName: product.name,
       ingredientName: ingredient.name,
-      provenance: mealSourceReceipt.provenance,
+      receiptSource: mealSourceReceipt.source,
       receiptMemberId: mealSourceReceipt.memberId,
     })
     .from(mealFoodEntry)
@@ -284,7 +323,13 @@ export async function loadHistoricalMealState(
     .leftJoin(product, eq(product.id, mealFoodEntry.productId))
     // includes-deleted: retain the overlapping food label even if the catalog entry was removed.
     .leftJoin(ingredient, eq(ingredient.id, mealFoodEntry.ingredientId))
-    .leftJoin(mealSourceReceipt, eq(mealSourceReceipt.foodId, mealFoodEntry.id))
+    .leftJoin(
+      mealSourceReceipt,
+      and(
+        eq(mealSourceReceipt.foodId, mealFoodEntry.id),
+        eq(mealSourceReceipt.memberId, mealFoodEntry.ledgerPartyId),
+      ),
+    )
     .where(
       and(
         notDeleted(mealFoodEntry),
@@ -308,7 +353,7 @@ export async function loadHistoricalMealState(
       entry: mealRecipePortion,
       occurrence: occurrenceFields,
       label: recipe.name,
-      provenance: mealSourceReceipt.provenance,
+      receiptSource: mealSourceReceipt.source,
       receiptMemberId: mealSourceReceipt.memberId,
     })
     .from(mealRecipePortion)
@@ -327,7 +372,10 @@ export async function loadHistoricalMealState(
     .innerJoin(recipe, eq(recipe.id, mealRecipe.recipeId))
     .leftJoin(
       mealSourceReceipt,
-      eq(mealSourceReceipt.portionId, mealRecipePortion.id),
+      and(
+        eq(mealSourceReceipt.portionId, mealRecipePortion.id),
+        eq(mealSourceReceipt.memberId, mealRecipePortion.ledgerPartyId),
+      ),
     )
     .where(
       and(
@@ -408,13 +456,8 @@ export async function loadHistoricalMealState(
           const entries = [
             ...direct
               .filter(({ entry }) => entry.ledgerPartyId === memberId)
-              .map(({ entry, provenance, productName, ingredientName }) => ({
-                label:
-                  entry.name ??
-                  productName ??
-                  ingredientName ??
-                  provenance?.label ??
-                  "Food",
+              .map(({ entry, productName, ingredientName }) => ({
+                label: entry.name ?? productName ?? ingredientName ?? "Food",
                 amount: optionalAmountFromColumns(entry),
                 intakeIntent: entry.intakeIntent,
                 nutrients: entry.nutrients ?? undefined,
@@ -444,9 +487,8 @@ export async function loadHistoricalMealState(
               entries,
             },
             sourceOwned: [...direct, ...related].every(
-              ({ provenance, receiptMemberId }) =>
-                provenance?.source === input.source &&
-                receiptMemberId === memberId,
+              ({ receiptSource, receiptMemberId }) =>
+                receiptSource === input.source && receiptMemberId === memberId,
             ),
             revision: [target, direct, related, owned],
           };

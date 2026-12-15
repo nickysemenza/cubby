@@ -638,6 +638,8 @@ describe("executeOperation", () => {
 it.each([
   "health.upload",
   "coaching.upsertHistoryBatch",
+  "meal.previewHistoricalBatch",
+  "meal.applyHistoricalBatch",
   "ai.estimateMealFood",
 ])("keeps SQL parameters out of %s failures", (operation) => {
   const sentinel = "synthetic-private-sample";

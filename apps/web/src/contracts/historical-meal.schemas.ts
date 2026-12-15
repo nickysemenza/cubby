@@ -16,8 +16,10 @@ import { mealTypeSchema } from "@cubby/schemas/meal-classification";
 import { mealRecipeInput } from "@cubby/schemas/meal-fields";
 import {
   mealSourceEvidence,
+  mealSourceProvenance,
   sourceRowIdentity,
 } from "@cubby/schemas/meal-source";
+import { measureEstimate, nutritionEstimate } from "@cubby/schemas/nutrition";
 import { z } from "zod";
 
 const productExternalId = externalIdInput
@@ -167,6 +169,22 @@ export const historicalMealBatchOut = z.object({
         z.object({
           incoming: row,
           reference: sourceReference.nullable(),
+          recordedEvidence: mealSourceProvenance
+            .optional()
+            .describe(
+              "Original receipt evidence returned only in an authorized preview.",
+            ),
+          contribution: z
+            .object({
+              nutrition: nutritionEstimate,
+              weight: measureEstimate,
+              batchShare: measureEstimate,
+            })
+            .nullable()
+            .describe(
+              "Diary contribution from the current catalog or manual totals. Compare with the incoming evidence.",
+            ),
+          warnings: z.array(z.string()),
           status: z.enum([
             "ready",
             "applied",
@@ -180,6 +198,7 @@ export const historicalMealBatchOut = z.object({
             "invalid_portion",
             "ineligible_meal",
             "future_date",
+            "invalid_time",
           ]),
           detail: z.string().optional(),
           mealId: mealShortcode.nullable(),

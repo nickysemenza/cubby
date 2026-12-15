@@ -21,7 +21,7 @@ export const mealSourceEvidence = z.strictObject({
     .union([z.iso.datetime({ offset: true, local: true }), z.iso.time()])
     .optional()
     .describe(
-      "Original source timestamp or local wall-clock time. The supplied meal date and slot govern diary placement.",
+      "Original source timestamp or household wall-clock time. A time without a date uses the supplied meal date. The supplied date and slot govern diary placement.",
     ),
   nutrients: mealFoodNutrients
     .optional()
@@ -37,6 +37,12 @@ export const mealSourceEvidence = z.strictObject({
       "Source export or record locator and any relevant evidence notes.",
     ),
 });
+
+/** Shared diary reads only indicate that an entry originated in an import. */
+export const mealSourceAttribution = z.strictObject({
+  kind: z.literal("historical_import"),
+});
+export type MealSourceAttribution = z.infer<typeof mealSourceAttribution>;
 
 export const mealSourceProvenance = sourceRowIdentity
   .extend(mealSourceEvidence.shape)

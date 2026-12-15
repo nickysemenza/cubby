@@ -280,7 +280,9 @@ export function normalizeOperationError<TError>(
   // original exception, validation input or cause chain to private operations.
   if (
     context &&
-    /^(health\.|coaching\.|ai\.estimateMealFood$)/.test(context.operation)
+    /^(health\.|coaching\.|meal\.(preview|apply)HistoricalBatch$|ai\.estimateMealFood$)/.test(
+      context.operation,
+    )
   ) {
     const classified = normalizePublicError(
       error,
@@ -797,11 +799,11 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         const supplied =
           context.headers.get("idempotency-key") ??
           options.request.headers.get("idempotency-key");
-        // Operations that return one-time plaintext credentials (such as a
-        // Browser Companion connection code) must never persist their output
-        // in the replay ledger, preserving the hash-only storage guarantee.
+        // Keep plaintext credentials out of the replay ledger. Historical
+        // meals use source receipts and must recheck consent on every retry.
         const NO_REPLAY_OPERATIONS = new Set<string>([
           "browserCompanion.createGrant",
+          "meal.applyHistoricalBatch",
         ]);
         const isSessionWrite =
           state.mutationStarted &&

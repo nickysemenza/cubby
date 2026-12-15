@@ -1,10 +1,15 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
 import { countLabel } from "@cubby/shared/pluralize";
-import { count, eq } from "drizzle-orm";
+import { and, count, eq, isNotNull, or } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { mealSourceReceipt } from "~/server/db/schema";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  mealFoodEntry,
+  mealRecipePortion,
+  mealSourceReceipt,
+} from "~/server/db/schema";
 import { messageIntakeOperatorReport } from "~/server/domains/message-intake/repo/operator-provenance";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -17,15 +22,36 @@ export async function mealOperatorReport(
     entity: "meal",
     id: code,
   });
-  const sources = await getDb(db)
-    .select({ source: mealSourceReceipt.source, count: count() })
+  const [sources] = await getDb(db)
+    .select({ count: count() })
     .from(mealSourceReceipt)
-    .where(eq(mealSourceReceipt.mealId, id))
-    .groupBy(mealSourceReceipt.source)
-    .orderBy(mealSourceReceipt.source);
+    .leftJoin(
+      mealFoodEntry,
+      and(
+        eq(mealSourceReceipt.foodId, mealFoodEntry.id),
+        eq(mealSourceReceipt.memberId, mealFoodEntry.ledgerPartyId),
+        eq(mealFoodEntry.mealId, id),
+        notDeleted(mealFoodEntry),
+      ),
+    )
+    .leftJoin(
+      mealRecipePortion,
+      and(
+        eq(mealSourceReceipt.portionId, mealRecipePortion.id),
+        eq(mealSourceReceipt.memberId, mealRecipePortion.ledgerPartyId),
+        eq(mealRecipePortion.mealId, id),
+        notDeleted(mealRecipePortion),
+      ),
+    )
+    .where(
+      and(
+        eq(mealSourceReceipt.mealId, id),
+        or(isNotNull(mealFoodEntry.id), isNotNull(mealRecipePortion.id)),
+      ),
+    );
 
-  if (!sources.length) return intake;
-  const total = sources.reduce((sum, row) => sum + row.count, 0);
+  const total = sources?.count ?? 0;
+  if (!total) return intake;
   return {
     blocks: [
       ...intake.blocks,
@@ -34,13 +60,15 @@ export async function mealOperatorReport(
         key: "operator:meal-history",
         title: "Historical meal sources",
         empty: "No historical source rows were applied.",
-        rows: sources.map(({ source, count }) => ({
-          entity: null,
-          id: null,
-          title: source,
-          trailing: countLabel(count, "source row"),
-          lines: [],
-        })),
+        rows: [
+          {
+            entity: null,
+            id: null,
+            title: "Historical import",
+            trailing: countLabel(total, "source row"),
+            lines: [],
+          },
+        ],
       },
     ],
     operator: intake.operator ?? {

@@ -1,18 +1,29 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
+  type LedgerPartyId,
   type MealId,
   type MealShortcode,
 } from "@cubby/schemas/identifiers";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
+import { isNutrientKey } from "@cubby/usda";
+import { TZDate } from "@date-fns/tz";
 import { and, eq } from "drizzle-orm";
 
 import type {
   HistoricalMealBatchInput,
   HistoricalMealBatchOut,
 } from "~/contracts/historical-meal.schemas";
-import { householdLocalDate } from "~/lib/household-date";
+import {
+  HOUSEHOLD_TIMEZONE,
+  householdDateTime,
+  householdLocalDate,
+} from "~/lib/household-date";
+import {
+  calculateFoodAmount,
+  type FoodAmountSource,
+} from "~/lib/meal-food-nutrition";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLocks } from "~/server/db/advisory-lock";
 import {
@@ -20,12 +31,11 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  ledgerParty,
-  mealRecipePortion,
-  mealSourceReceipt,
-} from "~/server/db/schema";
+import { mealRecipePortion, mealSourceReceipt } from "~/server/db/schema";
+import { requireHealthAccess } from "~/server/domains/health/repo/archive";
+import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
+import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
@@ -42,6 +52,7 @@ import {
   writtenMealEntryHash,
 } from "./historical-meal-reads";
 import {
+  batchTotalsFor,
   definiteRecipePortionShare,
   recipePortionExceedsBatch,
   saveMealRecipePreparation,
@@ -53,14 +64,93 @@ type BatchRow = HistoricalMealBatchOut["slots"][number]["rows"][number];
 type PlannedRow = {
   result: BatchRow;
   sourceHash: string;
+  confirmedAt: Date | null;
   referenceRevision?: unknown;
 };
 type Target = { id: MealId; shortcode: MealShortcode };
 
-function sourceInstant(time: string | undefined) {
-  return time && /(?:Z|[+-]\d{2}:\d{2})$/u.test(time)
-    ? new Date(time)
-    : undefined;
+function sourceInstant(date: string, time: string | undefined): Date | null {
+  if (!time) return householdDateTime(date);
+  if (/(?:Z|[+-]\d{2}:\d{2})$/u.test(time)) {
+    const instant = new Date(time);
+    return Number.isFinite(instant.getTime()) ? instant : null;
+  }
+  const [day, clock] = time.includes("T") ? time.split("T") : [date, time];
+  const [hour, minute, second = "00"] = clock!.split(":");
+  const minutes = Number(hour) * 60 + Number(minute);
+  const [wholeSeconds, fraction = ""] = second.split(".");
+  const milliseconds = Number(fraction.slice(0, 3).padEnd(3, "0"));
+  const instant = householdDateTime(
+    day!,
+    minutes,
+    Number(wholeSeconds),
+    milliseconds,
+  );
+  const zoned = new TZDate(instant.getTime(), HOUSEHOLD_TIMEZONE);
+  // The timezone conversion can normalize a wall time in the spring DST gap.
+  return householdLocalDate(instant) === day &&
+    zoned.getHours() === Number(hour) &&
+    zoned.getMinutes() === Number(minute) &&
+    zoned.getSeconds() === Number(wholeSeconds)
+    ? instant
+    : null;
+}
+
+function reviewContribution(
+  incoming: BatchRow["incoming"],
+  resolved: ReturnType<
+    Awaited<ReturnType<typeof loadHistoricalFoodReferences>>
+  >,
+): Pick<BatchRow, "contribution" | "warnings"> {
+  const { food, evidence } = incoming;
+  let source: FoodAmountSource | undefined = resolved.amountSource;
+  if (food.sourceKind === "manual" && evidence.nutrients)
+    source = { kind: "manual", nutrients: evidence.nutrients };
+  if (food.sourceKind === "recipe" && resolved.recipe) {
+    const { recipe } = resolved;
+    const scale = Math.fround(food.scale);
+    source = {
+      kind: "recipe",
+      batch: batchTotalsFor(recipe.totals, recipe.totalsComputedAt, scale),
+      yieldBasis: yieldBasisFor(
+        null,
+        food.estimatedYieldGrams ?? null,
+        recipe.yield,
+        scale,
+      ),
+      recipeYield: recipe.yield,
+      servings: recipe.servings,
+      scale,
+    };
+  }
+  if (!source) return { contribution: null, warnings: [] };
+
+  const { totals, weight, batchShare } = calculateFoodAmount(
+    food.amount ?? null,
+    source,
+  );
+  const warnings: string[] = [];
+  const resolvedAmount = source.kind === "recipe" ? batchShare : weight;
+  if (resolvedAmount.status === "unavailable")
+    warnings.push(
+      "The amount could not be converted using current catalog data.",
+    );
+  const missingReportedNutrients = Object.entries(
+    evidence.nutrients ?? {},
+  ).some(
+    ([key, value]) =>
+      value != null &&
+      isNutrientKey(key) &&
+      totals.nutrition[key]?.status !== "complete",
+  );
+  if (missingReportedNutrients)
+    warnings.push(
+      "Some reported nutrients lack a complete current calculation.",
+    );
+  return {
+    contribution: { nutrition: totals.nutrition, weight, batchShare },
+    warnings,
+  };
 }
 
 async function saveHistoricalRow(
@@ -68,7 +158,7 @@ async function saveHistoricalRow(
   db: Database,
   actor: ActorContext,
   member: {
-    id: typeof ledgerParty.$inferSelect.id;
+    id: LedgerPartyId;
     shortcode: HistoricalMealBatchInput["memberId"];
   },
   source: string,
@@ -109,7 +199,7 @@ async function saveHistoricalRow(
         changes: [{ ...common, action: "set", amount: food.amount }],
       },
       actor,
-      sourceInstant(evidence.sourceTime),
+      planned.confirmedAt ?? undefined,
     );
     const [portion] = await tx
       .select({ id: mealRecipePortion.id })
@@ -155,6 +245,7 @@ export async function historicalMealBatch(
   db: Database,
   actor: ActorContext,
   input: HistoricalMealBatchInput,
+  usdaClient: UsdaFoodBatchPort,
   previewToken?: string,
 ): Promise<HistoricalMealBatchOut> {
   const apply = previewToken !== undefined;
@@ -162,36 +253,38 @@ export async function historicalMealBatch(
     db,
     async (tx) => {
       const transactionDb = databaseForTransaction(tx);
-      // Serialize imports into each household slot across sources and members.
-      // Row locks below also keep ordinary diary edits off the reviewed meals.
-      if (apply) {
-        await advisoryXactLocks(tx, "source", [
-          JSON.stringify(["historical-meal-member", input.memberId]),
-        ]);
-        await lockMealSlots(tx, input.slots);
-      }
-      const parties = apply
-        ? await lockLedgerPartiesForReference(tx, [input.memberId])
-        : await tx
-            .select({ id: ledgerParty.id, kind: ledgerParty.kind })
-            .from(ledgerParty)
-            .where(
-              and(
-                eq(ledgerParty.shortcode, input.memberId),
-                notDeleted(ledgerParty),
-              ),
-            );
-      const [member] = parties;
-      if (member?.kind !== "member")
+      const owner = await currentMemberLedgerParty(transactionDb, actor);
+      if (!owner || owner.shortcode !== input.memberId)
         throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Choose a live household member for historical meals.",
+          "HOUSEHOLD_MEMBER_REQUIRED",
+          "This action requires an authorized Health connection.",
         );
+      await requireHealthAccess(transactionDb, actor, owner.id, "history");
+
+      if (apply) {
+        await lockMealSlots(tx, input.slots);
+        // A member's receipt keys also span slots and sources.
+        await advisoryXactLocks(tx, "source", [
+          JSON.stringify(["historical-meal-member", owner.id]),
+        ]);
+        const [locked] = await lockLedgerPartiesForReference(tx, [
+          owner.shortcode,
+        ]);
+        if (locked?.id !== owner.id || locked.kind !== "member")
+          throw createAppError(
+            "HOUSEHOLD_MEMBER_REQUIRED",
+            "This action requires an authorized Health connection.",
+          );
+        // Check again after lock waits so a revoked grant stops the write.
+        await requireHealthAccess(transactionDb, actor, owner.id, "history");
+      }
+      const member = owner;
 
       const resolveReference = await loadHistoricalFoodReferences(
         tx,
         input.slots.flatMap((slot) => slot.rows.map((row) => row.food)),
         apply,
+        usdaClient,
       );
       const state = await loadHistoricalMealState(tx, input, member.id, apply);
       const now = new Date();
@@ -215,6 +308,7 @@ export async function historicalMealBatch(
         for (const incoming of slot.rows) {
           const { rowKey, evidence, food, decision } = incoming;
           const receipt = state.receiptByKey.get(rowKey);
+          const confirmedAt = sourceInstant(date, evidence.sourceTime);
           const resolved = resolveReference(food);
           const sourceHash = await sourceRowFingerprint({
             date,
@@ -225,6 +319,7 @@ export async function historicalMealBatch(
           });
           const result: BatchRow = {
             incoming,
+            ...reviewContribution(incoming, resolved),
             reference: resolved.reference,
             status: "ready",
             mealId: target ?? null,
@@ -247,10 +342,11 @@ export async function historicalMealBatch(
               : null;
           } else if (decision === "skip") {
             result.status = "skipped";
-          } else if (
-            date > today ||
-            (sourceInstant(evidence.sourceTime)?.getTime() ?? 0) > now.getTime()
-          ) {
+          } else if (!confirmedAt) {
+            result.status = "invalid_time";
+            result.detail =
+              "The reported time does not exist in the household timezone.";
+          } else if (date > today || confirmedAt > now) {
             result.status = "future_date";
           } else if (resolved.error) {
             result.status = "invalid_reference";
@@ -287,7 +383,8 @@ export async function historicalMealBatch(
           rows.push({
             result,
             sourceHash,
-            referenceRevision: resolved.recipe,
+            confirmedAt,
+            referenceRevision: resolved.revision,
           });
         }
         const output = {
@@ -314,7 +411,15 @@ export async function historicalMealBatch(
         previewToken: token,
         slots: plans.map(({ output }) => output),
       };
-      if (!apply) return result;
+      if (!apply) {
+        for (const { rows } of plans) {
+          for (const { result: row } of rows) {
+            const receipt = state.receiptByKey.get(row.incoming.rowKey);
+            if (receipt) row.recordedEvidence = receipt.provenance;
+          }
+        }
+        return result;
+      }
 
       const rows = plans.flatMap((plan) => plan.rows);
       const allowed = new Set<BatchRow["status"]>([

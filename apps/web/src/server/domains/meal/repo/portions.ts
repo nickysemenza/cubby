@@ -20,7 +20,7 @@ import {
   setMealIntakeIntentOut,
 } from "@cubby/schemas/meal";
 import type { MealKind, MealType } from "@cubby/schemas/meal-classification";
-import type { MealSourceProvenance } from "@cubby/schemas/meal-source";
+import type { MealSourceAttribution } from "@cubby/schemas/meal-source";
 import { type NutritionTotals } from "@cubby/schemas/nutrition";
 import type {
   RecipeDecisions,
@@ -69,6 +69,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { mealSourceAttribution } from "./food";
 import { effectiveMealRecipeTotals, needsLiveDecisionTotals } from "./helpers";
 
 type PortionRow = {
@@ -85,7 +86,7 @@ type PortionRow = {
   ledgerPartyKind: "member" | "guest" | "household";
   amount: MealFoodAmount;
   confirmedAt: Date | null;
-  provenance: MealSourceProvenance | null;
+  provenance: MealSourceAttribution | null;
   intakeIntent: MealIntakeIntent | null;
   intakeUpdatedAt: Date | null;
 };
@@ -812,7 +813,7 @@ const getMealPreparationsRaw = async (
       decisionTotals: mealRecipe.decisionTotals,
       decisionTotalsComputedAt: mealRecipe.decisionTotalsComputedAt,
       portionId: mealRecipePortion.id,
-      provenance: mealSourceReceipt.provenance,
+      provenance: mealSourceAttribution,
       targetMealId: targetMeal.id,
       targetMealShortcode: targetMeal.shortcode,
       targetMealDate: targetMeal.date,
@@ -846,7 +847,10 @@ const getMealPreparationsRaw = async (
     )
     .leftJoin(
       mealSourceReceipt,
-      eq(mealSourceReceipt.portionId, mealRecipePortion.id),
+      and(
+        eq(mealSourceReceipt.portionId, mealRecipePortion.id),
+        eq(mealSourceReceipt.memberId, mealRecipePortion.ledgerPartyId),
+      ),
     )
     .leftJoin(
       targetMeal,

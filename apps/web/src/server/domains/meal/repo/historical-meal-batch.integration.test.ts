@@ -1,5 +1,6 @@
+import { buildActorContext } from "@cubby/schemas/context";
 import { diaryLogInput } from "@cubby/schemas/diary";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import { count, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -8,15 +9,21 @@ import {
   historicalMealBatchInput,
   historicalMealBatchOut,
 } from "~/contracts/historical-meal.schemas";
+import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
+  healthClientGrant,
   meal,
+  product as catalogProduct,
   mealFoodEntry,
   mealRecipePortion,
   mealSourceReceipt,
 } from "~/server/db/schema";
 import { logDiaryFoodsTx } from "~/server/domains/diary/repo/move";
+import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { createMcpServer } from "~/server/mcp/server";
 import {
@@ -35,7 +42,7 @@ import { removeMealFood, saveMealFood } from "./food";
 import { historicalMealBatch } from "./historical-meal-batch";
 
 describe("historical Meal batches", () => {
-  const ctx = withTestDb("mcp");
+  const ctx = withTestDb();
   const date = "2026-01-19";
   const source = "fixture-diary";
   const seedMember = async (name: string) =>
@@ -48,6 +55,11 @@ describe("historical Meal batches", () => {
         })
       ).shortcode,
     );
+  const owner = async () => {
+    const member = await seedMember("Fixture owner");
+    await setMemberLoginParty(ctx.db, ctx.actor.userId, member, ctx.actor);
+    return (await currentMemberLedgerParty(ctx.db, ctx.actor))!;
+  };
   const manual = (rowKey: string) => ({
     rowKey,
     evidence: {
@@ -71,12 +83,22 @@ describe("historical Meal batches", () => {
       source,
       slots: [{ date, mealType: "breakfast", rows, ...slot }],
     });
-  const run = (input: ReturnType<typeof batch>, token?: string) =>
-    historicalMealBatch(ctx.db, ctx.actor, input, token);
+  const run = (
+    input: ReturnType<typeof batch>,
+    token?: string,
+    actor = ctx.actor,
+  ) =>
+    historicalMealBatch(
+      ctx.db,
+      actor,
+      input,
+      createTestRequestContext(ctx.db).usdaClient,
+      token,
+    );
   const tableRows = () => getDb(ctx.db).select().from(mealSourceReceipt);
 
-  it("previews and applies through MCP, coalesces identical servings, and reads their evidence from daily intake", async () => {
-    const memberId = await seedMember("Historical eater");
+  it("previews and applies through MCP, coalesces identical servings, and returns attribution on daily intake and evidence in authorized preview", async () => {
+    const memberId = (await owner()).shortcode;
     const recipe = await createRecipeFixture(
       ctx.db,
       makeRecipeInput({ name: "Fixture soup" }),
@@ -87,7 +109,7 @@ describe("historical Meal batches", () => {
       evidence: {
         ...manual("soup-1").evidence,
         label: "Source soup",
-        sourceTime: "2026-01-19T07:40:00-08:00",
+        sourceTime: "07:40:21.123",
       },
       food: {
         sourceKind: "recipe",
@@ -154,7 +176,7 @@ describe("historical Meal batches", () => {
       2,
     );
     expect(portions[0]?.confirmedAt?.toISOString()).toBe(
-      "2026-01-19T15:40:00.000Z",
+      "2026-01-19T15:40:21.123Z",
     );
     const daily = await call("nutrition_read", "daily_intake", {
       date,
@@ -167,25 +189,55 @@ describe("historical Meal batches", () => {
           foods: expect.arrayContaining([
             expect.objectContaining({
               intakeState: "logged",
-              provenance: {
-                source,
-                rowKey: "toast-1",
-                ...manual("toast-1").evidence,
-              },
+              provenance: { kind: "historical_import" },
             }),
             expect.objectContaining({
               intakeState: "logged",
               sourceKind: "recipe",
-              provenance: { source, rowKey: "soup-2", ...recipeRow.evidence },
+              provenance: { kind: "historical_import" },
             }),
           ]),
         },
       ],
     });
+    expect(JSON.stringify(daily)).not.toContain(
+      manual("toast-1").evidence.evidence,
+    );
+    expect(retry.slots[0]?.rows[0]?.recordedEvidence).toBeUndefined();
+    expect((await run(input)).slots[0]?.rows[0]?.recordedEvidence).toEqual({
+      source,
+      rowKey: "toast-1",
+      ...manual("toast-1").evidence,
+    });
+
+    const other = await seedMember("New eater");
+    const receipt = (await tableRows()).find(
+      (item) => item.rowKey === "toast-1",
+    )!;
+    await saveMealFood(
+      ctx.db,
+      {
+        id: receipt.foodId!,
+        mealId: applied.slots[0]!.targetMealId!,
+        ledgerPartyId: other,
+        sourceKind: "manual",
+        name: "Fixture toast",
+        nutrients: { kcal: 66 },
+        isEstimate: false,
+      },
+      ctx.actor,
+    );
+    const reassigned = await call("nutrition_read", "daily_intake", {
+      date,
+      partyId: other,
+      includeFoods: true,
+    });
+    expect(JSON.stringify(reassigned)).toContain("Fixture toast");
+    expect(JSON.stringify(reassigned)).not.toContain("historical_import");
   }, 90_000);
 
   it("blocks changed input, edited entries, deleted entries, and key reuse within one member", async () => {
-    const memberId = await seedMember("Retry eater");
+    const memberId = (await owner()).shortcode;
     const input = batch(memberId, [manual("stable")]);
     const preview = await run(input);
     const applied = await run(input, preview.previewToken);
@@ -221,16 +273,16 @@ describe("historical Meal batches", () => {
       (await run(input, preview.previewToken)).slots[0]?.rows[0]?.status,
     ).toBe("deleted_entry");
     const other = await seedMember("Other eater");
-    expect(
-      (await run(batch(other, [manual("stable")]))).slots[0]?.rows[0]?.status,
-    ).toBe("overlap");
+    await expect(run(batch(other, [manual("stable")]))).rejects.toThrow(
+      "authorized Health connection",
+    );
     expect(() => batch(memberId, [manual("repeat"), manual("repeat")])).toThrow(
       /unique/u,
     );
   });
 
   it("resolves exact external IDs and appends a reviewed new row to the prior source meal", async () => {
-    const memberId = await seedMember("Catalog eater");
+    const memberId = (await owner()).shortcode;
     const identifier = {
       source: "gtin",
       kind: "gtin_14" as const,
@@ -241,6 +293,11 @@ describe("historical Meal batches", () => {
       makeProductInput({
         name: "Fixture granola",
         externalIds: [identifier],
+        labelNutrition: {
+          servingGrams: 20,
+          nutrients: { kcal: 100 },
+          source: "Fixture label",
+        },
       }),
       ctx.actor,
     );
@@ -279,7 +336,32 @@ describe("historical Meal batches", () => {
       id: product.id,
       name: "Fixture granola",
     });
-    const applied = await run(input, preview.previewToken);
+    expect(
+      preview.slots[0]?.rows[0]?.contribution?.nutrition.kcal,
+    ).toMatchObject({
+      status: "complete",
+      lower: 50,
+    });
+    await getDb(ctx.db)
+      .update(catalogProduct)
+      .set({
+        labelNutrition: {
+          servingGrams: 20,
+          nutrients: { kcal: 120 },
+          source: "Fixture label",
+        },
+      })
+      .where(eq(catalogProduct.shortcode, product.id));
+    const stale = await run(input, preview.previewToken);
+    expect(stale.outcome).toBe("stale_preview");
+    expect(stale.slots[0]?.rows[0]?.contribution?.nutrition.kcal).toMatchObject(
+      {
+        status: "complete",
+        lower: 60,
+      },
+    );
+    expect(await tableRows()).toHaveLength(0);
+    const applied = await run(input, stale.previewToken);
     const originalMeal = applied.slots[0]!.targetMealId;
     const append = batch(memberId, [{ ...manual("extra-1"), decision: "add" }]);
     const appendPreview = await run(append);
@@ -293,7 +375,7 @@ describe("historical Meal batches", () => {
   });
 
   it("serializes a concurrent Diary log and a historical apply into one empty slot", async () => {
-    const memberId = await seedMember("Concurrent eater");
+    const memberId = (await owner()).shortcode;
     const input = batch(memberId, [manual("historical")]);
     const preview = await run(input);
     const current = diaryLogInput.parse({
@@ -334,7 +416,7 @@ describe("historical Meal batches", () => {
   });
 
   it("requires review for overlap and rejects a stale preview without touching plans or other eaters", async () => {
-    const memberId = await seedMember("Shared slot eater");
+    const memberId = (await owner()).shortcode;
     const other = await seedMember("Other slot eater");
     const input = batch(memberId, [manual("new-row")]);
     const before = await run(input);
@@ -415,5 +497,166 @@ describe("historical Meal batches", () => {
     ).toMatchObject([
       { id: entry!.id, intakeIntent: "planned", nutrients: { kcal: 9 } },
     ]);
+  });
+  it("rechecks the owner's history grant on preview, apply and keyed retry", async () => {
+    const member = await owner();
+    const client = "test-history-client";
+    const actor = buildActorContext(ctx.actor.userId, "mcp", {
+      oauthClientId: client,
+      agentId: `member-session:${client}`,
+    });
+    const input = batch(member.shortcode, [manual("granted")]);
+    const other = await seedMember("Other fixture member");
+    const otherInput = batch(other, [manual("private")]);
+    const request = createTestRequestContext(ctx.db, {
+      auth: { userId: ctx.actor.userId },
+      headers: new Headers({ "Idempotency-Key": "fixture-history-retry" }),
+    });
+    const kernel = entityKernelContextSchema.parse({
+      ...request,
+      actorContext: actor,
+    });
+    const call = (
+      tool: "nutrition" | "nutrition_read",
+      action: string,
+      value: Record<string, unknown>,
+    ) =>
+      callMcpTool(
+        createMcpServer(),
+        tool,
+        { action, input: value },
+        {
+          ...kernelRequestContext(kernel),
+          headers: request.headers,
+        },
+        { entityKernel: kernel },
+      );
+
+    const preview = await run(input);
+    const apply = { ...input, previewToken: preview.previewToken };
+    await expect(run(input, undefined, actor)).rejects.toThrow(
+      "authorized Health connection",
+    );
+    await getDb(ctx.db).insert(healthClientGrant).values({
+      memberId: member.id,
+      client,
+      read: true,
+      history: false,
+    });
+    expect(
+      (await call("nutrition_read", "preview_historical_batch", input)).isError,
+    ).toBe(true);
+    expect(
+      (await call("nutrition", "apply_historical_batch", apply)).isError,
+    ).toBe(true);
+    await getDb(ctx.db).update(healthClientGrant).set({ history: true });
+    await expect(run(otherInput, undefined, actor)).rejects.toThrow(
+      "authorized Health connection",
+    );
+    await expect(run(otherInput, preview.previewToken, actor)).rejects.toThrow(
+      "authorized Health connection",
+    );
+    expect(
+      (await call("nutrition_read", "preview_historical_batch", input)).isError,
+    ).not.toBe(true);
+    const applied = await call("nutrition", "apply_historical_batch", apply);
+    expect(applied.structuredContent).toMatchObject({ outcome: "applied" });
+    const retry = await call("nutrition", "apply_historical_batch", apply);
+    expect(retry.structuredContent).toMatchObject({
+      outcome: "applied",
+      slots: [{ rows: [{ status: "already_applied" }] }],
+    });
+    await getDb(ctx.db).delete(healthClientGrant);
+    expect(
+      (await call("nutrition", "apply_historical_batch", apply)).isError,
+    ).toBe(true);
+    expect(
+      (await call("nutrition_read", "preview_historical_batch", input)).isError,
+    ).toBe(true);
+    expect(await tableRows()).toHaveLength(1);
+  });
+
+  it("serializes competing previews for the same slot across sources and eaters", async () => {
+    const member = await owner();
+    const otherUser = userId.parse("fixture-second-meal-login");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUser,
+      name: "Fixture second user",
+      email: "second-meal@example.com",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const otherMember = await seedMember("Fixture second eater");
+    await setMemberLoginParty(ctx.db, otherUser, otherMember, ctx.actor);
+    const otherActor = buildActorContext(otherUser);
+    const first = batch(member.shortcode, [
+      { ...manual("first"), decision: "add" },
+    ]);
+    const second = {
+      ...batch(otherMember, [{ ...manual("second"), decision: "add" }]),
+      source: "fixture-second-source",
+    };
+    const [previewFirst, previewSecond] = await Promise.all([
+      run(first),
+      run(second, undefined, otherActor),
+    ]);
+    const outcomes = await Promise.all([
+      run(first, previewFirst.previewToken),
+      run(second, previewSecond.previewToken, otherActor),
+    ]);
+    expect(outcomes.map(({ outcome }) => outcome).sort()).toEqual([
+      "applied",
+      "stale_preview",
+    ]);
+    expect(await tableRows()).toHaveLength(1);
+  });
+
+  it("checks source wall times in the household zone and warns when weight is unavailable", async () => {
+    const member = await owner();
+    const future = new Date(Date.now() + 5 * 60_000);
+    const sourceTime = new Intl.DateTimeFormat("en-GB", {
+      timeZone: HOUSEHOLD_TIMEZONE,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).format(future);
+    const futureInput = batch(
+      member.shortcode,
+      [
+        {
+          ...manual("future"),
+          evidence: { ...manual("future").evidence, sourceTime },
+        },
+      ],
+      { date: householdLocalDate(future) },
+    );
+    const preview = await run(futureInput);
+    expect(preview.slots[0]?.rows[0]).toMatchObject({
+      status: "future_date",
+      warnings: [
+        "The amount could not be converted using current catalog data.",
+      ],
+    });
+    expect((await run(futureInput, preview.previewToken)).outcome).toBe(
+      "blocked",
+    );
+
+    const gap = batch(
+      member.shortcode,
+      [
+        {
+          ...manual("dst-gap"),
+          evidence: {
+            ...manual("dst-gap").evidence,
+            sourceTime: "2026-03-08T02:31:57",
+          },
+        },
+      ],
+      { date: "2026-03-08" },
+    );
+    expect((await run(gap)).slots[0]?.rows[0]?.status).toBe("invalid_time");
+    expect(await tableRows()).toHaveLength(0);
   });
 });

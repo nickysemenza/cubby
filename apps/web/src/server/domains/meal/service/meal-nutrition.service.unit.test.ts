@@ -283,7 +283,7 @@ describe("meal nutrition intake unification", () => {
           [dinnerId, dinnerMeal],
         ]),
         productById: new Map(),
-        ingredientById: new Map(),
+        ingredientSource: () => ({ kind: "unavailable" }),
         decisionTotalsByMealRecipeId: new Map(),
       },
       clock,

@@ -490,9 +490,20 @@ export const mealHandlers = implementOperationDomain(mealContract, {
   savePreparation: (context, input) =>
     saveMealRecipePreparationWorkflow(context, input),
   previewHistoricalBatch: (context, input) =>
-    historicalMealBatch(context.db, context.actorContext, input),
+    historicalMealBatch(
+      context.db,
+      context.actorContext,
+      input,
+      context.usdaClient,
+    ),
   applyHistoricalBatch: (context, { previewToken, ...input }) =>
-    historicalMealBatch(context.db, context.actorContext, input, previewToken),
+    historicalMealBatch(
+      context.db,
+      context.actorContext,
+      input,
+      context.usdaClient,
+      previewToken,
+    ),
   dailyIntake: async (context, input) =>
     dailyIntake(
       await getMealNutrition(

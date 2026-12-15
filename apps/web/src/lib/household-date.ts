@@ -36,7 +36,7 @@ export function comparePlainDatesDescending(
  */
 
 /**
- * The instant at which `minutes` past midnight on `plainDate` occurs in the
+ * The instant at which the given wall-clock time on `plainDate` occurs in the
  * household's timezone — e.g. `householdDateTime("2026-08-15", 19 * 60)` is
  * 7pm PDT that day.
  *
@@ -45,7 +45,12 @@ export function comparePlainDatesDescending(
  * the range the calendar feed publishes. A hardcoded offset is wrong for months
  * at a time.
  */
-export function householdDateTime(plainDate: string, minutes = 0): Date {
+export function householdDateTime(
+  plainDate: string,
+  minutes = 0,
+  seconds = 0,
+  milliseconds = 0,
+): Date {
   const [year, month, day] = plainDate.split("-").map(Number);
   if (year == null || month == null || day == null) {
     throw new Error(`Not a plain date: "${plainDate}"`);
@@ -56,6 +61,8 @@ export function householdDateTime(plainDate: string, minutes = 0): Date {
     day,
     Math.floor(minutes / 60),
     minutes % 60,
+    seconds,
+    milliseconds,
     HOUSEHOLD_TIMEZONE,
   );
   // Re-wrapped as a plain Date on purpose: a TZDate serializes to its own
