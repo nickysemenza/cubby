@@ -4,6 +4,7 @@ import { type FieldValues, useFormContext } from "react-hook-form";
 import { useStructuredSchema } from "~/entity/editing/structured-schema";
 import { childSchema } from "~/entity/editing/structured-value";
 import { StructuredValueField } from "~/entity/editing/structured-value-field";
+import { GrabRecipeWithChromeButton } from "~/features/browser-companion/chrome-actions";
 import { roundTo } from "~/lib/round-to";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
@@ -181,6 +182,10 @@ function ScrapeImportPanel({
             )}
             Scrape
           </Button>
+          <GrabRecipeWithChromeButton
+            url={urlValue}
+            disabled={scrapePending || isResolving}
+          />
         </Row>
         {isResolving && progress.total > 0 ? (
           <Description size="xs">

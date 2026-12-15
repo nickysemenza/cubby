@@ -1366,6 +1366,8 @@ test("listing URLs without structured metadata detect as products cleanly and kn
       recipe: {
         shortcode: "RCP-SYN42",
         title: "Synthetic Cookies",
+        cookCount: 2,
+        lastCookedAt: "2026-11-10",
         hasCover: false,
       },
     });
@@ -1387,16 +1389,123 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     await popupFor(options, articleTab);
     await expect(options.locator("#clip-kind")).toHaveText("Page");
 
-    // Known recipes show Cubby memory and offer Add cover photo when missing.
+    // Known recipes show Cubby memory, cook count, and offer Add cover photo when missing.
     const recipeTab = await visit(harness, recipeUrl);
     await popupFor(options, recipeTab);
     await expect(options.locator("#memory")).toContainText("In Cubby");
     await expect(options.locator("#memory")).toContainText("RCP-SYN42");
     await expect(options.locator("#memory")).toContainText("Synthetic Cookies");
+    await expect(options.locator("#memory")).toContainText("Cooked 2×");
     await expect(
       options.getByRole("button", { name: "Add cover photo" }),
     ).toBeVisible();
     await expect(options.locator("#clipper")).toBeHidden();
+
+    // Collapsed debug inspector opens on demand and displays parsed metadata + text.
+    const debugDrawer = options.locator("#debug-drawer");
+    await expect(debugDrawer).toBeVisible();
+    await expect(debugDrawer).not.toHaveAttribute("open", "");
+    await debugDrawer.locator("summary").click();
+    await expect(options.locator("#debug-meta")).toContainText("recipe");
+    await expect(options.locator("#debug-meta")).toContainText("RCP-SYN42");
+    await expect(options.locator("#debug-evidence")).toContainText(
+      "Synthetic Cookies",
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and answers ping", async () => {
+  const harness = await launch("consented");
+  try {
+    const cubbyPage = await harness.context.newPage();
+    await cubbyPage.goto(harness.mock.origin + "/settings", {
+      waitUntil: "domcontentloaded",
+    });
+    await expect
+      .poll(() =>
+        cubbyPage.evaluate(
+          () => document.documentElement.dataset["cubbyCaptureVersion"] ?? null,
+        ),
+      )
+      .toBe("0.13.0");
+
+    const bridgeCall = (
+      command: string,
+      payload: Record<string, unknown> = {},
+    ) =>
+      cubbyPage.evaluate(
+        ({ cmd, data }) =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            const requestId = `req-${Date.now()}-${Math.random()}`;
+            const onMessage = (event: MessageEvent) => {
+              const msg = event.data as Record<string, unknown> | null;
+              if (
+                event.source === window &&
+                msg?.["channel"] === "cubby-capture-bridge" &&
+                msg?.["direction"] === "ext-to-web" &&
+                msg?.["requestId"] === requestId
+              ) {
+                window.removeEventListener("message", onMessage);
+                resolve(msg);
+              }
+            };
+            window.addEventListener("message", onMessage);
+            window.postMessage(
+              {
+                channel: "cubby-capture-bridge",
+                direction: "web-to-ext",
+                requestId,
+                command: cmd,
+                payload: data,
+              },
+              window.location.origin,
+            );
+          }),
+        { cmd: command, data: payload },
+      );
+
+    const before = await bridgeCall("ping");
+    expect(before).toMatchObject({
+      ok: true,
+      data: { installed: true, version: "0.13.0", connected: false },
+    });
+
+    // A syntactically valid connection code minted for another allowed origin
+    // is rejected by the bridge's same-origin guard.
+    const wrongOriginCode = `cubbycap1.${Buffer.from("http://127.0.0.1:9").toString("base64url")}.cct_${"Z".repeat(43)}`;
+    const rejected = await bridgeCall("connect", {
+      connectionCode: wrongOriginCode,
+    });
+    expect(rejected).toMatchObject({
+      ok: false,
+      error: "Connection code origin does not match this Cubby page.",
+    });
+
+    // A same-origin code pairs immediately with zero manual copy/paste.
+    const connected = await bridgeCall("connect", {
+      connectionCode: harness.mock.connectionCode,
+    });
+    expect(connected).toMatchObject({
+      ok: true,
+      data: { connected: true, version: "0.13.0" },
+    });
+
+    const after = await bridgeCall("ping");
+    expect(after).toMatchObject({
+      ok: true,
+      data: { installed: true, connected: true, origin: harness.mock.origin },
+    });
+
+    // Malformed vendorAccountId is rejected rather than running unrestricted.
+    const badAccount = await bridgeCall("runTasks", {
+      vendorAccountId: "NOT-VALID",
+    });
+    expect(badAccount).toMatchObject({
+      ok: false,
+      error: "Invalid vendor account id.",
+    });
   } finally {
     await harness.cleanup();
   }

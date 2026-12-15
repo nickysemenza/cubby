@@ -11,8 +11,15 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
-import { isHttpsUrl } from "./api.ts";
 import {
+  bareUrl,
+  cubby,
+  isHttpsUrl,
+  type ClipDestination,
+  type ClipIntent,
+} from "./api.ts";
+import {
+  captureUrlInBackground,
   findMissingOrders,
   nudgeRunner,
   quietBackfill,
@@ -20,7 +27,14 @@ import {
   runBackgroundTasks,
   startOrderSync,
 } from "./background-tasks.ts";
-import { clipBundle, clipTab, readBundle, usableConnection } from "./clip.ts";
+import {
+  clipBundle,
+  clipDirectMedia,
+  clipTab,
+  readBundle,
+  usableConnection,
+  type ClipTargets,
+} from "./clip.ts";
 import { looksLikeCheckout, waitForStableDom } from "./compact-bundle.ts";
 import {
   domainApproved,
@@ -32,12 +46,16 @@ import {
 } from "./config-sync.ts";
 import { hostOf } from "./deny-list.ts";
 import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
-import type { Detected, WorkerRequest } from "./messages.ts";
+import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
+import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  isAllowedCaptureOrigin,
+  parseConnectionCode,
   prepareStorage,
   readSession,
   readState,
   sameConnection,
+  writeConnection,
   type CachedConfig,
   type Connection,
   type ExtensionState,
@@ -55,13 +73,64 @@ const DOM_MAX_WAIT_MS = 6_000;
 const PASSIVE_DEDUPE_MS = 6 * 60 * 60_000;
 const MAX_PASSIVE_SENT = 200;
 
+const MENU_SAVE_PAGE = "cubby-save-page";
+const MENU_SAVE_IMAGE = "cubby-save-image";
+const MENU_SAVE_PDF = "cubby-save-pdf";
+const NATIVE_HOST_NAME = "com.cubby.capture";
+
+function setupContextMenus() {
+  if (
+    typeof chrome.contextMenus?.removeAll !== "function" ||
+    typeof chrome.contextMenus?.create !== "function"
+  )
+    return;
+  try {
+    chrome.contextMenus.removeAll(() => {
+      if (chrome.runtime.lastError) return;
+      const ignore = () => {
+        if (chrome.runtime.lastError) return;
+      };
+      chrome.contextMenus.create?.(
+        {
+          id: MENU_SAVE_PAGE,
+          title: "Save page to Cubby",
+          contexts: ["page"],
+        },
+        ignore,
+      );
+      chrome.contextMenus.create?.(
+        {
+          id: MENU_SAVE_IMAGE,
+          title: "Save image to Cubby",
+          contexts: ["image"],
+        },
+        ignore,
+      );
+      chrome.contextMenus.create?.(
+        {
+          id: MENU_SAVE_PDF,
+          title: "Save PDF to Cubby",
+          contexts: ["link"],
+          targetUrlPatterns: ["*://*/*.pdf", "*://*/*.pdf?*"],
+        },
+        ignore,
+      );
+    });
+  } catch {
+    // Context menus unavailable in this environment.
+  }
+}
+
 async function startup() {
   await prepareStorage();
+  setupContextMenus();
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
     await chrome.alarms.create(CONFIG_ALARM, { periodInMinutes: 15 });
   if (!(await chrome.alarms.get(TASKS_ALARM)))
     await chrome.alarms.create(TASKS_ALARM, { periodInMinutes: 1 });
-  await refreshConfig();
+  const state = await readState();
+  if (!isQuietHoursNow(state.config?.config.quietHours)) await refreshConfig();
+  connectNativeHost();
 }
 
 async function refreshConfig() {
@@ -80,11 +149,49 @@ chrome.runtime.onStartup.addListener(() => {
 // Every worker start, not only install and browser start.
 void prepareStorage()
   .then(recoverInterruptedWork)
+  .then(() => {
+    connectNativeHost();
+  })
   .catch(() => {});
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === CONFIG_ALARM) void refreshConfig().catch(() => {});
-  if (alarm.name === TASKS_ALARM) void runBackgroundTasks().catch(() => {});
+  void (async () => {
+    const state = await readState();
+    // Honor Cubby's server-defined quiet hours on background alarm ticks so
+    // overnight polling never wakes Neon. Manual actions always run anytime.
+    if (isQuietHoursNow(state.config?.config.quietHours)) return;
+    if (alarm.name === CONFIG_ALARM) await refreshConfig();
+    if (alarm.name === TASKS_ALARM) await runBackgroundTasks();
+  })().catch(() => {});
+});
+
+chrome.contextMenus?.onClicked?.addListener((info, tab) => {
+  const tabId = tab?.id;
+  if (tabId === undefined) return;
+  void (async () => {
+    if (info.menuItemId === MENU_SAVE_PAGE) {
+      const outcome = await clipTab({
+        tabId,
+        destination: "auto",
+        trigger: "manual",
+      });
+      await setBadge(tabId, outcome.ok);
+    } else if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
+      const outcome = await clipDirectMedia({
+        tabId,
+        mediaUrl: info.srcUrl,
+        mediaKind: "image",
+      });
+      await setBadge(tabId, outcome.ok);
+    } else if (info.menuItemId === MENU_SAVE_PDF && info.linkUrl) {
+      const outcome = await clipDirectMedia({
+        tabId,
+        mediaUrl: info.linkUrl,
+        mediaKind: "pdf",
+      });
+      await setBadge(tabId, outcome.ok);
+    }
+  })().catch(() => {});
 });
 
 /** The local-only first-visit checkout badge. Sends nothing anywhere. */
@@ -121,6 +228,30 @@ async function setBadge(tabId: number, ok: boolean) {
   await chrome.action
     .setBadgeBackgroundColor({ tabId, color: ok ? "#15803d" : "#b45309" })
     .catch(() => {});
+}
+
+async function applyTabBadge(
+  tabId: number,
+  badge: "known" | "order" | "clear",
+  title?: string,
+) {
+  if (badge === "clear") {
+    await chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    await chrome.action
+      .setTitle({ tabId, title: title ?? "Cubby Capture" })
+      .catch(() => {});
+    return;
+  }
+  await chrome.action
+    .setBadgeText({ tabId, text: badge === "known" ? "✓" : "+" })
+    .catch(() => {});
+  await chrome.action
+    .setBadgeBackgroundColor({
+      tabId,
+      color: badge === "known" ? "#15803d" : "#2563eb",
+    })
+    .catch(() => {});
+  if (title) await chrome.action.setTitle({ tabId, title }).catch(() => {});
 }
 
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
@@ -468,6 +599,358 @@ async function detect(tabId: number): Promise<Detected | null> {
   };
 }
 
+/** Builds a readable debug snapshot of what Cubby parses from `tabId`. */
+async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const state = await readState();
+  if (!tab?.url || isDenied(tab.url, state)) return null;
+  const bundle = await readBundle(tabId, false).catch(() => null);
+  if (!bundle) return null;
+  const inspection = await inspectBundle(bundle);
+  const blocks = bundle.evidenceDoc?.blocks ?? [];
+  const links = bundle.evidenceDoc?.links ?? [];
+  const docImages = bundle.evidenceDoc?.images ?? [];
+  const evidencePreview = blocks
+    .slice(0, 80)
+    .map((block) => {
+      const tags = [
+        block.groupId ? `#${block.groupId}` : null,
+        block.collapsed ? "collapsed" : null,
+        block.linkIds?.length ? `links:${block.linkIds.join(",")}` : null,
+        block.imageIds?.length ? `imgs:${block.imageIds.join(",")}` : null,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `[${block.id}${tags ? " " + tags : ""}] ${block.text}`;
+    })
+    .join("\n")
+    .slice(0, 6_000);
+  const rawImages =
+    bundle.candidateImageDebug && bundle.candidateImageDebug.length
+      ? bundle.candidateImageDebug
+      : bundle.candidateImageUrls.slice(0, 6).map((url) => ({
+          url,
+          width: 0,
+          height: 0,
+          source: "candidate",
+        }));
+  const images = rawImages
+    .map((img) => {
+      const safe = bareUrl(img.url);
+      return safe ? { ...img, url: safe } : null;
+    })
+    .filter((img): img is NonNullable<typeof img> => img !== null);
+  return {
+    title: bundle.title,
+    pageUrl: bundle.pageUrl,
+    canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,
+    kind: inspection.kind,
+    orderId: inspection.orderId,
+    candidateOrderIds: inspection.candidateOrderIds,
+    orderLocatorUrl: inspection.orderLocatorUrl,
+    receiptSignals: inspection.receiptSignals,
+    checkoutForm: inspection.checkoutForm,
+    challenge: inspection.challenge,
+    conflictingOrderIds: inspection.conflictingOrderIds,
+    identifiers: inspection.identifiers,
+    visibleOrderCount: inspection.visibleOrders.length,
+    lineEvidenceCount: inspection.lineEvidence.length,
+    compactTextChars: bundle.compactText.length,
+    evidenceBlockCount: blocks.length,
+    evidenceLinkCount: links.length,
+    evidenceImageCount: docImages.length,
+    images,
+    evidencePreview,
+    compactTextPreview: bundle.compactText.slice(0, 4_000),
+  };
+}
+
+type BridgeResponse =
+  | { ok: true; data: unknown }
+  | { ok: false; error: string };
+
+async function bridgeConnect(
+  data: Record<string, unknown>,
+  senderOrigin: string | null,
+  manifestVersion: string,
+): Promise<BridgeResponse> {
+  const code =
+    typeof data["connectionCode"] === "string" ? data["connectionCode"] : "";
+  const parsed = parseConnectionCode(code);
+  if (!parsed) return { ok: false, error: "Not a valid connection code." };
+  // Same-origin guard: a Cubby web tab can only pair the extension to its
+  // own origin and cannot silently overwrite an active connection to another
+  // Cubby deployment.
+  if (senderOrigin && parsed.origin !== senderOrigin)
+    return {
+      ok: false,
+      error: "Connection code origin does not match this Cubby page.",
+    };
+  if (senderOrigin) {
+    const existing = (await readState()).connection;
+    if (existing && !existing.refusedAt && existing.origin !== senderOrigin)
+      return {
+        ok: false,
+        error:
+          "Cubby Capture is already connected to another Cubby deployment. Disconnect it in the extension first.",
+      };
+  }
+  const candidate: Connection = {
+    ...parsed,
+    refusedAt: null,
+    refusal: null,
+  };
+  // Verify the code against Cubby before replacing any existing connection.
+  const probe = await cubby<{
+    grant?: { deviceLabel?: string | null };
+    member?: { name?: string | null };
+  }>(candidate, "config").catch(() => null);
+  if (!probe)
+    return { ok: false, error: "Couldn’t reach Cubby to verify the code." };
+  if (probe.revoked)
+    return { ok: false, error: "That connection code was already revoked." };
+  if (!probe.ok)
+    return { ok: false, error: "Couldn’t verify that connection code." };
+  const bound: Connection = {
+    ...candidate,
+    deviceLabel: probe.body?.grant?.deviceLabel ?? null,
+  };
+  const wrote = await writeConnection(
+    bound,
+    senderOrigin ? { onlyForOrigin: senderOrigin } : {},
+  );
+  if (!wrote)
+    return {
+      ok: false,
+      error:
+        "Cubby Capture is already connected to another Cubby deployment. Disconnect it in the extension first.",
+    };
+  const sync = await syncConfig(bound, { force: true });
+  if (sync.status === "ok") await sendHeartbeat(bound);
+  return {
+    ok: true,
+    data: {
+      connected: true,
+      version: manifestVersion,
+      deviceLabel: bound.deviceLabel,
+      memberName: probe.body?.member?.name ?? null,
+    },
+  };
+}
+
+async function bridgeCaptureUrl(
+  data: Record<string, unknown>,
+): Promise<BridgeResponse> {
+  const url = typeof data["url"] === "string" ? data["url"] : "";
+  const destRaw = data["destination"];
+  const destination: ClipDestination =
+    destRaw === "order" ||
+    destRaw === "product" ||
+    destRaw === "recipe" ||
+    destRaw === "auto"
+      ? destRaw
+      : "auto";
+  const intentRaw = data["intent"];
+  const intent: ClipIntent | undefined =
+    intentRaw === "save" || intentRaw === "itemize" || intentRaw === "enrich"
+      ? intentRaw
+      : undefined;
+  const targets: ClipTargets = {};
+  if (typeof data["targetProductId"] === "string")
+    targets.targetProductId = data["targetProductId"];
+  if (typeof data["targetPurchaseId"] === "string")
+    targets.targetPurchaseId = data["targetPurchaseId"];
+  if (typeof data["targetRecipeId"] === "string")
+    targets.targetRecipeId = data["targetRecipeId"];
+  const outcome = await captureUrlInBackground({
+    url,
+    destination,
+    ...(intent ? { intent } : {}),
+    ...(Object.keys(targets).length ? { targets } : {}),
+    openVisible: data["openVisible"] === true,
+  });
+  return outcome.ok
+    ? { ok: true, data: outcome }
+    : { ok: false, error: outcome.message };
+}
+
+/** Handles typed commands from the Cubby web app bridge or local native host. */
+async function handleBridgeCommand(
+  command: string,
+  payload: unknown,
+  senderOrigin: string | null,
+): Promise<BridgeResponse> {
+  const data =
+    payload && typeof payload === "object"
+      ? (payload as Record<string, unknown>)
+      : {};
+  const manifestVersion = chrome.runtime.getManifest().version;
+
+  switch (command) {
+    case "ping": {
+      const state = await readState();
+      const config = state.config?.config ?? null;
+      const active = Boolean(state.connection && !state.connection.refusedAt);
+      const originMatches =
+        senderOrigin === null ||
+        !state.connection ||
+        state.connection.origin === senderOrigin;
+      if (!originMatches) {
+        return {
+          ok: true,
+          data: {
+            installed: true,
+            version: manifestVersion,
+            connected: false,
+            origin: null,
+            deviceLabel: null,
+            memberName: null,
+            paused: false,
+            approvedDomains: [],
+          },
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          installed: true,
+          version: manifestVersion,
+          connected: active,
+          origin: state.connection?.origin ?? null,
+          deviceLabel:
+            state.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
+          memberName: config?.member.name ?? null,
+          paused: state.paused,
+          approvedDomains: config?.approvedDomains ?? [],
+        },
+      };
+    }
+
+    case "connect":
+      return bridgeConnect(data, senderOrigin, manifestVersion);
+
+    case "runTasks": {
+      const state = await readState();
+      if (
+        senderOrigin !== null &&
+        (!state.connection ||
+          state.connection.refusedAt ||
+          state.connection.origin !== senderOrigin)
+      )
+        return {
+          ok: false,
+          error: "Cubby Capture is not connected to this Cubby origin.",
+        };
+      const rawAccount = data["vendorAccountId"];
+      let vendorAccountId: string | undefined;
+      if (rawAccount !== undefined) {
+        if (
+          typeof rawAccount !== "string" ||
+          !/^VACCT-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4,8}$/u.test(rawAccount)
+        )
+          return { ok: false, error: "Invalid vendor account id." };
+        vendorAccountId = rawAccount;
+      }
+      const summary = await runBackgroundTasks({
+        ...(vendorAccountId ? { vendorAccountId } : {}),
+        force: true,
+        maxTasks: 5,
+      });
+      return { ok: true, data: summary };
+    }
+
+    case "captureUrl": {
+      const state = await readState();
+      if (
+        senderOrigin !== null &&
+        (!state.connection ||
+          state.connection.refusedAt ||
+          state.connection.origin !== senderOrigin)
+      )
+        return {
+          ok: false,
+          error: "Cubby Capture is not connected to this Cubby origin.",
+        };
+      return bridgeCaptureUrl(data);
+    }
+
+    case "inspectActiveTab": {
+      // Only exposed over local nativeMessaging (never web pages).
+      if (senderOrigin !== null)
+        return { ok: false, error: "Not permitted from web pages." };
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (tab?.id === undefined)
+        return { ok: false, error: "No active tab found." };
+      const snapshot = await inspectDebug(tab.id);
+      if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
+      return { ok: true, data: snapshot };
+    }
+
+    default:
+      return { ok: false, error: `Unknown bridge command: ${command}` };
+  }
+}
+
+let nativePort: chrome.runtime.NativePort | null = null;
+let nativeHostMissing = false;
+
+/**
+ * Optionally connects to the local `com.cubby.capture` native messaging host
+ * so local scripts/agents can talk to the extension without Chrome CDP prompts.
+ * Silent no-op when the host is not installed on this machine.
+ */
+function connectNativeHost() {
+  if (
+    nativePort ||
+    nativeHostMissing ||
+    typeof chrome.runtime.connectNative !== "function"
+  )
+    return;
+  try {
+    const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    nativePort = port;
+    port.onMessage.addListener((raw) => {
+      const msg =
+        raw && typeof raw === "object"
+          ? (raw as Record<string, unknown>)
+          : null;
+      const id = typeof msg?.["id"] === "string" ? msg["id"] : null;
+      const command =
+        typeof msg?.["command"] === "string" ? msg["command"] : null;
+      if (!id || !command) return;
+      void handleBridgeCommand(command, msg?.["payload"], null)
+        .then((res) => {
+          try {
+            port.postMessage({ id, ...res });
+          } catch {
+            // Port closed while processing.
+          }
+        })
+        .catch((error: unknown) => {
+          try {
+            port.postMessage({
+              id,
+              ok: false,
+              error: error instanceof Error ? error.message : "Host error.",
+            });
+          } catch {
+            // Port closed.
+          }
+        });
+    });
+    port.onDisconnect.addListener(() => {
+      const reason = chrome.runtime.lastError?.message ?? "";
+      nativePort = null;
+      if (/not found|forbidden/iu.test(reason)) nativeHostMissing = true;
+    });
+  } catch {
+    nativeHostMissing = true;
+  }
+}
+
 async function handle(request: WorkerRequest): Promise<unknown> {
   switch (request.type) {
     case "clip":
@@ -480,6 +963,11 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       });
     case "detect":
       return detect(request.tabId);
+    case "inspect-debug":
+      return inspectDebug(request.tabId);
+    case "set-tab-badge":
+      await applyTabBadge(request.tabId, request.badge, request.title);
+      return true;
     case "missing-orders":
       return findMissingOrders(request.tabId);
     case "sync-orders":
@@ -493,15 +981,37 @@ async function handle(request: WorkerRequest): Promise<unknown> {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  // Only the extension's own pages; there are no content scripts.
   if (
     sender.id !== chrome.runtime.id ||
-    !sender.url?.startsWith(chrome.runtime.getURL("")) ||
     !message ||
     typeof message !== "object" ||
     !("type" in message)
   )
     return;
+  const typed = message as {
+    type?: unknown;
+    command?: unknown;
+    payload?: unknown;
+  };
+  if (typed.type === "bridge" && typeof typed.command === "string") {
+    const tabUrl = sender.tab?.url;
+    if (!tabUrl || !URL.canParse(tabUrl)) {
+      reply({ ok: false, error: "Origin not allowed." });
+      return;
+    }
+    const senderOrigin = new URL(tabUrl).origin;
+    if (!isAllowedCaptureOrigin(senderOrigin)) {
+      reply({ ok: false, error: "Origin not allowed." });
+      return;
+    }
+    void handleBridgeCommand(typed.command, typed.payload, senderOrigin).then(
+      reply,
+      () => reply({ ok: false, error: "Extension request failed." }),
+    );
+    return true;
+  }
+  // All other messages come strictly from the extension's own pages.
+  if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
   void handle(message as WorkerRequest).then(reply, () => reply(null));
   return true;
 });

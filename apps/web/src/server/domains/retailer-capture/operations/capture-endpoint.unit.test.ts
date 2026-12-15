@@ -84,6 +84,7 @@ const config: BrowserCompanionConfig = {
   settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
   approvedDomains: DEFAULT_BROWSER_COMPANION_SETTINGS.approvedDomains,
   effectiveDeniedDomains: [],
+  quietHours: { timeZone: "America/Los_Angeles", startHour: 23, endHour: 7 },
 };
 
 const unexpected = () => {

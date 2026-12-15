@@ -80,11 +80,12 @@ export type TaskReportResponse = BrowserTaskReportOut;
 export type TaskOutcome = TaskReportRequest["outcome"];
 export type TaskFailureReason = BrowserTaskFailureReason;
 
-/** Content types `POST /api/capture/media-upload` accepts for images. */
+/** Content types `POST /api/capture/media-upload` accepts. */
 export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [
   "image/jpeg",
   "image/png",
   "image/webp",
+  "application/pdf",
 ];
 
 const plural = (count: number, one: string, many = one + "s") =>

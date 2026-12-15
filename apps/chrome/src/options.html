@@ -100,6 +100,31 @@
         <p id="captures-empty">Nothing captured yet.</p>
       </section>
 
+      <details id="debug-drawer" hidden>
+        <summary>Inspect page</summary>
+        <div id="debug-body" class="debug-body">
+          <div class="debug-actions">
+            <button id="debug-refresh" class="secondary" type="button">
+              Refresh
+            </button>
+            <button id="debug-copy" class="secondary" type="button">
+              Copy JSON
+            </button>
+          </div>
+          <dl id="debug-meta" class="debug-meta"></dl>
+          <div id="debug-images-wrap" hidden>
+            <h3 class="debug-heading">Ranked images</h3>
+            <ol id="debug-images" class="debug-images"></ol>
+          </div>
+          <div id="debug-evidence-wrap" hidden>
+            <h3 class="debug-heading" id="debug-evidence-heading">
+              Parsed structure
+            </h3>
+            <pre id="debug-evidence" class="debug-pre"></pre>
+          </div>
+        </div>
+      </details>
+
       <details id="settings" hidden>
         <summary>Capture settings</summary>
         <ul id="permission-settings">

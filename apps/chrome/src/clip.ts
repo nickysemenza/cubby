@@ -27,7 +27,9 @@ import {
   type ClipPayload,
   type ClipResponse,
   type ClipTrigger,
+  type ContextRequest,
   type LineEvidence,
+  type PageContext,
 } from "./api.ts";
 import { compactPageBundle, type PageBundle } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
@@ -40,7 +42,7 @@ import {
   type PageInspection,
 } from "./inspect.ts";
 import { captureWasm, type CaptureWasm } from "./wasm.ts";
-import { stageEachImage, stageImages } from "./media-upload.ts";
+import { stageEachImage, stageImages, stagePdf } from "./media-upload.ts";
 import {
   appendActivity,
   readState,
@@ -101,6 +103,8 @@ export type ClipRequest = {
    * a reason stops the clip with nothing sent.
    */
   stillValid?: (readUrl: string) => Promise<string | null>;
+  /** Explicit staged media keys (e.g. from right-click image/PDF menu). */
+  stagedMediaKeys?: string[];
 };
 
 type ClipFailure =
@@ -395,13 +399,17 @@ async function clipPayload(
   // A line's photo is staged once, on its line, never again for the page.
   // Stage at most one hero image per clip so fallback DOM candidates cannot
   // attach unrelated banners or cross-sell thumbnails alongside the cover.
-  const stagedMediaKeys = await stageImages(
-    connection,
-    fetchableUrls(bundle.candidateImageUrls).filter(
-      (url) => !orderPart?.lineImages.has(url),
-    ),
-    1,
-  );
+  const stagedMediaKeys = request.stagedMediaKeys?.length
+    ? request.stagedMediaKeys
+    : order && request.intent === "enrich"
+      ? []
+      : await stageImages(
+          connection,
+          fetchableUrls(bundle.candidateImageUrls).filter(
+            (url) => !orderPart?.lineImages.has(url),
+          ),
+          1,
+        );
   // The page reader already bounded and allowlisted the page; the worker
   // applies the same `cubby-capture` JSON-LD / OpenGraph rules before sending.
   const wasm = await captureWasm();
@@ -688,4 +696,82 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
   return clipBundle(connection, request.tabId, bundle, request);
+}
+
+/**
+ * Stages a right-clicked image or PDF link and attaches it to whatever Cubby
+ * entity the current page already matches (or clips the page with that media).
+ */
+export async function clipDirectMedia(options: {
+  tabId: number;
+  mediaUrl: string;
+  mediaKind: "image" | "pdf";
+}): Promise<ClipResult> {
+  const connection = await usableConnection();
+  if (!connection) return failure("unavailable", "Connect Cubby first.");
+  const state = await readState();
+  if (!isHttpsUrl(options.mediaUrl) || isDenied(options.mediaUrl, state))
+    return failure("denied", "Cubby doesn’t read media from this address.");
+  let bundle: PageBundle | null;
+  try {
+    bundle = await readBundle(options.tabId);
+  } catch {
+    return failure("unreadable", "Chrome didn’t let Cubby read this page.");
+  }
+  if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
+  const staged =
+    options.mediaKind === "pdf"
+      ? await stagePdf(connection, options.mediaUrl).then((key) =>
+          key ? [key] : [],
+        )
+      : await stageImages(connection, [options.mediaUrl], 1);
+  if (!staged.length)
+    return failure(
+      "unreadable",
+      options.mediaKind === "pdf"
+        ? "Couldn’t fetch or verify that PDF."
+        : "Couldn’t fetch or decode that image.",
+    );
+  const inspection = await inspectBundle(bundle);
+  const contextBody: ContextRequest = {
+    url: bundle.pageUrl,
+    ...(isHttpsUrl(bundle.canonicalUrl)
+      ? { canonicalUrl: bundle.canonicalUrl }
+      : {}),
+    ...(inspection.orderId ? { orderId: inspection.orderId } : {}),
+    ...(inspection.identifiers.length
+      ? { identifiers: inspection.identifiers.slice(0, 10) }
+      : {}),
+    ...(bundle.title ? { title: bundle.title.slice(0, 500) } : {}),
+  };
+  const contextRes = await cubby<PageContext>(connection, "context", {
+    body: contextBody,
+  }).catch(() => null);
+  const ctx = contextRes?.ok ? contextRes.body : null;
+  let destination: ClipDestination = "product";
+  let intent: ClipIntent | undefined;
+  let targets: ClipTargets | undefined;
+  if (ctx?.recipe) {
+    destination = "recipe";
+    targets = { targetRecipeId: ctx.recipe.shortcode };
+  } else if (ctx?.product) {
+    destination = "product";
+    targets = { targetProductId: ctx.product.shortcode };
+  } else if (ctx?.purchase) {
+    destination = "order";
+    intent = "enrich";
+    targets = { targetPurchaseId: ctx.purchase.shortcode };
+  } else if (inspection.kind === "recipe") {
+    destination = "recipe";
+  }
+  const outcome = await clipBundle(connection, options.tabId, bundle, {
+    destination,
+    trigger: "manual",
+    ...(intent ? { intent } : {}),
+    ...(targets ? { targets } : {}),
+    stagedMediaKeys: staged,
+  });
+  if (outcome.ok && outcome.response.attachedMedia.length === 0)
+    return failure("refused", "Cubby didn’t attach that media to the record.");
+  return outcome;
 }

@@ -28,6 +28,17 @@ declare namespace chrome {
     };
     function sendMessage(message: unknown): Promise<unknown>;
     function openOptionsPage(): Promise<void>;
+    interface NativePort {
+      postMessage(message: unknown): void;
+      disconnect(): void;
+      onMessage: {
+        addListener(callback: (message: unknown) => void): void;
+      };
+      onDisconnect: {
+        addListener(callback: () => void): void;
+      };
+    }
+    const connectNative: ((application: string) => NativePort) | undefined;
   }
 
   namespace storage {
@@ -86,6 +97,12 @@ declare namespace chrome {
     function get(tabId: number): Promise<Tab>;
     function update(tabId: number, options: { url: string }): Promise<Tab>;
     function remove(tabId: number): Promise<void>;
+    const group:
+      | ((options: {
+          tabIds: number | number[];
+          groupId?: number;
+        }) => Promise<number>)
+      | undefined;
     interface Tab {
       active: boolean;
       windowId?: number;
@@ -161,5 +178,65 @@ declare namespace chrome {
     const onAlarm: {
       addListener(callback: (alarm: Alarm) => void): void;
     };
+  }
+
+  namespace tabGroups {
+    interface TabGroup {
+      id: number;
+      title?: string;
+      collapsed?: boolean;
+      windowId: number;
+    }
+    const query:
+      | ((queryInfo: {
+          title?: string;
+          windowId?: number;
+        }) => Promise<TabGroup[]>)
+      | undefined;
+    const update:
+      | ((
+          groupId: number,
+          updateProperties: {
+            title?: string;
+            color?:
+              | "grey"
+              | "blue"
+              | "red"
+              | "yellow"
+              | "green"
+              | "pink"
+              | "purple"
+              | "cyan"
+              | "orange";
+            collapsed?: boolean;
+          },
+        ) => Promise<TabGroup>)
+      | undefined;
+  }
+
+  namespace contextMenus {
+    interface CreateProperties {
+      id: string;
+      title: string;
+      contexts?: ("page" | "image" | "link" | "selection")[];
+      targetUrlPatterns?: string[];
+    }
+    interface OnClickData {
+      menuItemId: string | number;
+      srcUrl?: string;
+      linkUrl?: string;
+      pageUrl?: string;
+    }
+    const removeAll: ((callback?: () => void) => void) | undefined;
+    const create:
+      | ((createProperties: CreateProperties, callback?: () => void) => void)
+      | undefined;
+    const onClicked:
+      | {
+          addListener(
+            callback: (info: OnClickData, tab?: tabs.Tab) => void,
+          ): void;
+        }
+      | undefined;
   }
 }

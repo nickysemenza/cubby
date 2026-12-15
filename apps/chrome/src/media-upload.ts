@@ -232,6 +232,45 @@ async function stageFiles(
   );
 }
 
+/** Fetches and stages a single PDF URL (verified by `%PDF-` header), or null. */
+export async function stagePdf(
+  connection: Connection,
+  url: string,
+): Promise<string | null> {
+  try {
+    const response = await readableFetch(url, {
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT),
+    });
+    if (!response) return null;
+    const blob = await response.blob();
+    if (blob.size === 0 || blob.size > MAX_FILE_BYTES) return null;
+    const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+    const isPdfHeader =
+      head[0] === 0x25 &&
+      head[1] === 0x50 &&
+      head[2] === 0x44 &&
+      head[3] === 0x46 &&
+      head[4] === 0x2d;
+    if (!isPdfHeader) return null;
+    let filename = "document.pdf";
+    try {
+      const segment = new URL(url).pathname.split("/").filter(Boolean).at(-1);
+      if (segment && /\.pdf$/iu.test(segment))
+        filename = decodeURIComponent(segment).slice(0, 200);
+    } catch {
+      // Fall back to default filename.
+    }
+    const keys = await stageFiles(connection, [
+      { blob, contentType: "application/pdf", filename },
+    ]);
+    return keys[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fetches and stages up to `max` images, trying ranked fallbacks when an
  * earlier URL fails to fetch or decode, never throwing.

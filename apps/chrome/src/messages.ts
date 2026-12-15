@@ -22,6 +22,31 @@ export type Detected = {
   visibleOrderCount: number;
 };
 
+/** Debug payload returned for the popup's collapsed "Inspect page" drawer. */
+export type DebugSnapshot = {
+  title: string;
+  pageUrl: string;
+  canonicalUrl: string | null;
+  kind: PageKind;
+  orderId: string | null;
+  candidateOrderIds: string[];
+  orderLocatorUrl: string | null;
+  receiptSignals: boolean;
+  checkoutForm: boolean;
+  challenge: boolean;
+  conflictingOrderIds: boolean;
+  identifiers: ProductIdentifier[];
+  visibleOrderCount: number;
+  lineEvidenceCount: number;
+  compactTextChars: number;
+  evidenceBlockCount: number;
+  evidenceLinkCount: number;
+  evidenceImageCount: number;
+  images: { url: string; width: number; height: number; source: string }[];
+  evidencePreview: string;
+  compactTextPreview: string;
+};
+
 export type WorkerRequest =
   | {
       type: "clip";
@@ -31,6 +56,13 @@ export type WorkerRequest =
       targets?: ClipTargets;
     }
   | { type: "detect"; tabId: number }
+  | { type: "inspect-debug"; tabId: number }
+  | {
+      type: "set-tab-badge";
+      tabId: number;
+      badge: "known" | "order" | "clear";
+      title?: string;
+    }
   | { type: "missing-orders"; tabId: number }
   /**
    * `sync` saves the list's missing orders and itemizes its unitemized ones;

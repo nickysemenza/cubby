@@ -258,6 +258,12 @@ export const browserCompanionConfig = z.object({
   approvedDomains: z.array(z.string()),
   /** Built-in banks, mail, work and medical hosts plus the member's own. */
   effectiveDeniedDomains: z.array(z.string()),
+  /** Server-owned quiet hours window so background polling lets Neon sleep. */
+  quietHours: z.object({
+    timeZone: z.string().min(1).max(100),
+    startHour: z.int().min(0).max(23),
+    endHour: z.int().min(0).max(23),
+  }),
 });
 export type BrowserCompanionConfig = z.infer<typeof browserCompanionConfig>;
 
@@ -693,6 +699,10 @@ export const browserContextOut = z.object({
       purchaseCount: z.int().nonnegative(),
       lastPurchasedAt: z.string().nullable(),
       lastPrice: z.number().nullable(),
+      stockCount: z.number().nullable(),
+      stockUnit: z.string().nullable(),
+      primaryLocation: z.string().nullable(),
+      otherLocationCount: z.int().nonnegative(),
       hasCover: z.boolean(),
     })
     .nullable(),
@@ -700,6 +710,8 @@ export const browserContextOut = z.object({
     .object({
       shortcode: recipeShortcode,
       title: z.string(),
+      cookCount: z.int().nonnegative(),
+      lastCookedAt: z.string().nullable(),
       hasCover: z.boolean(),
     })
     .nullable(),
@@ -784,6 +796,8 @@ export type BrowserMissingOrdersOut = z.infer<typeof browserMissingOrdersOut>;
 /** `POST /api/capture/tasks/next`. */
 export const browserTaskClaimInput = z.strictObject({
   kinds: z.array(browserTaskKind).min(1).max(2).optional(),
+  /** Scope claims to one of the member's own VendorAccounts (e.g. from its detail page). */
+  vendorAccountId: vendorAccountShortcode.optional(),
 });
 export type BrowserTaskClaimInput = z.infer<typeof browserTaskClaimInput>;
 

@@ -106,7 +106,27 @@ await writeFile(
 await mkdir(join(dist, "wasm"));
 for (const file of CAPTURE_FILES)
   await cp(join(captureWeb, file), join(dist, "wasm", file));
-await cp(manifestPath, join(dist, "manifest.json"));
+const manifestObj = JSON.parse(await readFile(manifestPath, "utf8")) as Record<
+  string,
+  unknown
+>;
+const cubbyMatches = [
+  ...captureOrigins.map((origin) => `${origin}/*`),
+  ...(allowLocalOrigins ? ["http://localhost/*", "http://127.0.0.1/*"] : []),
+];
+if (cubbyMatches.length) {
+  manifestObj["content_scripts"] = [
+    {
+      matches: cubbyMatches,
+      js: ["cubby-bridge.js"],
+      run_at: "document_start",
+    },
+  ];
+}
+await writeFile(
+  join(dist, "manifest.json"),
+  JSON.stringify(manifestObj, null, 2) + "\n",
+);
 await cp(
   join(repo, "packages/design-tokens/brand.css"),
   join(dist, "brand.css"),

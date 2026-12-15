@@ -19,6 +19,7 @@ import {
   useCreateBrowserGrant,
   useRevokeBrowserGrant,
 } from "./browser-companion-data";
+import { connectChromeBridge, useChromeBridgeStatus } from "./chrome-bridge";
 
 const DEFAULT_DEVICE_LABEL = "MacBook Chrome";
 
@@ -42,14 +43,43 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
     deviceLabel: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [pairedDirect, setPairedDirect] = useState<{
+    deviceLabel: string;
+    version: string | null;
+  } | null>(null);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
   const create = useCreateBrowserGrant();
+  const bridge = useChromeBridgeStatus();
 
   const submit = () => {
     const label = deviceLabel.trim() || DEFAULT_DEVICE_LABEL;
+    setBridgeError(null);
+    setPairedDirect(null);
     create.mutate(
       { deviceLabel: label },
       {
         onSuccess: (out) => {
+          if (bridge.status?.installed) {
+            void connectChromeBridge(out.connectionCode).then((reply) => {
+              if (reply.ok) {
+                setPairedDirect({
+                  deviceLabel: reply.data.deviceLabel ?? out.grant.deviceLabel,
+                  version: reply.data.version,
+                });
+                setDeviceLabel("");
+                bridge.refresh();
+              } else {
+                setBridgeError(reply.error);
+                setIssued({
+                  code: out.connectionCode,
+                  deviceLabel: out.grant.deviceLabel,
+                });
+                setCopied(false);
+                setDeviceLabel("");
+              }
+            });
+            return;
+          }
           setIssued({
             code: out.connectionCode,
             deviceLabel: out.grant.deviceLabel,
@@ -60,6 +90,33 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
       },
     );
   };
+
+  if (pairedDirect)
+    return (
+      <output
+        aria-label="Connected browser"
+        className="flex flex-col gap-2 rounded-sm border border-border bg-well/40 p-3"
+      >
+        <p className="text-sm font-medium">
+          Connected {pairedDirect.deviceLabel}
+          {pairedDirect.version ? ` (v${pairedDirect.version})` : ""} in one
+          click.
+        </p>
+        <Description size="xs">
+          Cubby Capture is paired in this browser and ready to use.
+        </Description>
+        <Row gap="sm">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setPairedDirect(null)}
+          >
+            Done
+          </Button>
+        </Row>
+      </output>
+    );
 
   if (issued)
     return (
@@ -137,9 +194,22 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
           />
         </div>
         <Button type="submit" disabled={create.isPending}>
-          {create.isPending ? "Connecting…" : "Connect a browser"}
+          {create.isPending
+            ? "Connecting…"
+            : bridge.status?.installed
+              ? "Connect this Chrome"
+              : "Connect a browser"}
         </Button>
       </form>
+      {bridge.status?.installed ? (
+        <Description size="xs">
+          Cubby Capture v{bridge.status.version} detected in this browser
+          {bridge.status.connected
+            ? ` (connected as ${bridge.status.deviceLabel ?? "this browser"}).`
+            : " — pairs in one click with no code copy/paste."}
+        </Description>
+      ) : null}
+      {bridgeError ? <Description size="xs">{bridgeError}</Description> : null}
       {create.isError ? (
         <ActionFailureNotice
           title="Couldn't connect a browser"

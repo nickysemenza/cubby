@@ -12,20 +12,35 @@ import {
   type ProductShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
   entityExternalId,
   externalSource,
 } from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense } from "~/server/db/schema";
+import { expense, mealRecipe } from "~/server/db/schema";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadVendorDomains } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { findLiveRecipesBySourceUrls } from "~/server/domains/recipe/repo/source-url";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
+  inventoryEntry,
+  location,
+  meal,
   project,
   purchase,
 } from "~/server/generated/entity-table-definitions.gen";
@@ -120,9 +135,27 @@ async function matchRecipe(
     input.url,
   ]);
   if (result.kind !== "matched") return null;
+  const today = householdLocalDate();
+  const [cooked] = await repositoryQueries(db)
+    .select({
+      cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
+      lastCookedAt: sql<string | null>`max(${meal.date})`,
+    })
+    .from(mealRecipe)
+    .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
+    .where(
+      and(
+        eq(mealRecipe.recipeId, result.recipe.id as never),
+        isNull(mealRecipe.deletedAt),
+        isNull(meal.deletedAt),
+        lte(meal.date, today),
+      ),
+    );
   return {
     shortcode: result.recipe.shortcode,
     title: result.recipe.title,
+    cookCount: cooked?.cookCount ?? 0,
+    lastCookedAt: cooked?.lastCookedAt ?? null,
     hasCover: result.recipe.hasCover,
   };
 }
@@ -374,7 +407,7 @@ export async function matchProduct(
     isNull(purchase.deletedAt),
     memberOwnsPurchase(member),
   );
-  const [[history], [latest]] = await Promise.all([
+  const [[history], [latest], stockRows] = await Promise.all([
     q
       .select({
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
@@ -389,7 +422,39 @@ export async function matchProduct(
       .where(ownedExpense)
       .orderBy(desc(expense.date))
       .limit(1),
+    q
+      .select({
+        locationId: location.id,
+        locationName: location.name,
+        amountUnit: inventoryEntry.amountUnit,
+        amountSum: sql<number>`sum(${inventoryEntry.amountValue})::double precision`,
+      })
+      .from(inventoryEntry)
+      .innerJoin(location, eq(location.id, inventoryEntry.locationId))
+      .where(
+        and(
+          eq(inventoryEntry.productId, productId as never),
+          eq(inventoryEntry.placement, "stock"),
+          isNull(inventoryEntry.deletedAt),
+          isNull(location.deletedAt),
+          gt(inventoryEntry.amountValue, 0),
+        ),
+      )
+      .groupBy(location.id, location.name, inventoryEntry.amountUnit)
+      .orderBy(
+        desc(sql`sum(${inventoryEntry.amountValue})`),
+        asc(location.name),
+        asc(inventoryEntry.amountUnit),
+      ),
   ]);
+  const primary = stockRows[0] ?? null;
+  const primaryUnits = primary
+    ? stockRows.filter((row) => row.locationId === primary.locationId)
+    : [];
+  const distinctLocations = new Set(stockRows.map((row) => row.locationId));
+  // Only report a numeric count alongside `primaryLocation` when that location
+  // holds a single unit so incompatible units and other rooms are never merged.
+  const singlePrimaryUnit = primaryUnits.length === 1 ? primaryUnits[0]! : null;
   return {
     shortcode: found.shortcode,
     name: found.name,
@@ -399,6 +464,12 @@ export async function matchProduct(
       latest?.cost === undefined || latest.cost === null
         ? null
         : Number(latest.cost) / 100,
+    stockCount: singlePrimaryUnit
+      ? Math.round(singlePrimaryUnit.amountSum * 100) / 100
+      : null,
+    stockUnit: singlePrimaryUnit ? singlePrimaryUnit.amountUnit : null,
+    primaryLocation: primary?.locationName ?? null,
+    otherLocationCount: Math.max(0, distinctLocations.size - 1),
     hasCover: found.hasCover,
   };
 }
