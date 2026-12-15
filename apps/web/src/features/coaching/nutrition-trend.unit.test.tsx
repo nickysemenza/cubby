@@ -7,13 +7,15 @@ import {
 import { testShortcode } from "@cubby/schemas/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
+import * as nivo from "~/ui/data-ink/nivo-responsive";
 
 import {
   EXPENDITURE_SERIES_ID,
+  ExpenditureIntakeChart,
   LOGGED_INTAKE_SERIES_ID,
   SCALE_WEIGHT_SERIES_ID,
   WEIGHT_TREND_SERIES_ID,
@@ -56,6 +58,35 @@ function makeDailyRow(
 }
 
 describe("NutritionTrend", () => {
+  it("includes zero for fasting while keeping missing intake out of the scale", () => {
+    const line = vi.spyOn(nivo, "ResponsiveLine");
+    try {
+      const chart = (dayCompleteness: "fasting" | "untracked") => {
+        const day = makeDailyRow("2026-04-04", {
+          dayCompleteness,
+          intakeKcal: null,
+        });
+        return (
+          <ExpenditureIntakeChart
+            series={[day]}
+            activeTargetKcal={2100}
+            latestState={day}
+          />
+        );
+      };
+      const { rerender } = render(chart("untracked"));
+      expect(line.mock.lastCall?.[0].yScale).toMatchObject({
+        min: expect.any(Number),
+      });
+      expect(line.mock.lastCall?.[0].yScale).not.toMatchObject({ min: 0 });
+      rerender(chart("fasting"));
+      expect(line.mock.lastCall?.[0].yScale).toMatchObject({ min: 0 });
+      expect(screen.getByText(/Current weekly average/)).toBeTruthy();
+    } finally {
+      line.mockRestore();
+    }
+  });
+
   it("renders owner trends, weekly review, replay benchmarks, and switches cleanly to a shared held member", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { refetchOnMount: false } },

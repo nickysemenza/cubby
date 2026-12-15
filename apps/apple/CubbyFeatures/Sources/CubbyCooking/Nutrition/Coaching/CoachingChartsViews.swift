@@ -304,9 +304,15 @@ struct WeightTrendChartView: View {
             }
         }
         .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Weight trend chart")
-        .accessibilityValue(accessibilitySummary)
+        .accessibilityRepresentation {
+            VStack {
+                Text("Weight trend chart")
+                    .accessibilityValue(accessibilitySummary)
+                ForEach(points) { point in
+                    selectionReadout(point)
+                }
+            }
+        }
     }
 
     private var legend: some View {
@@ -483,7 +489,9 @@ struct ExpenditureIntakeChartView: View {
             if let exp = point.expenditure { values.append(exp) }
             if let low = point.lowBand { values.append(low) }
             if let high = point.highBand { values.append(high) }
-            if let intake = point.intake, intake > 0 { values.append(intake) }
+            if let intake = point.intake, intake > 0 || point.completeness == .fasting {
+                values.append(intake)
+            }
             if showImportedBenchmark, let bench = point.benchmarkExpenditure { values.append(bench) }
         }
         if let activeTargetKcal, !values.isEmpty {
@@ -619,7 +627,7 @@ struct ExpenditureIntakeChartView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(CubbyTokens.foregroundSecondary)
                     } else {
-                        Text("Untracked · Missing day stays blank")
+                        Text("\(CoachingFormat.completenessLabel(point.completeness)) · No calories recorded")
                             .font(.caption2)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
@@ -635,14 +643,9 @@ struct ExpenditureIntakeChartView: View {
     private var chart: some View {
         Chart {
             if let activeTargetKcal {
-                RuleMark(y: .value("Target", Double(activeTargetKcal)))
+                RuleMark(y: .value("Current weekly average", Double(activeTargetKcal)))
                     .foregroundStyle(CubbyTokens.graphiteSecondary.opacity(0.65))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .annotation(position: .top, alignment: .trailing) {
-                        Text("Target \(CoachingFormat.kcal(activeTargetKcal))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
             }
 
             if let selected = selectedPoint {
@@ -704,7 +707,7 @@ struct ExpenditureIntakeChartView: View {
                 if point.completeness == .fasting {
                     PointMark(
                         x: .value("Date", point.date),
-                        y: .value("Fasting", yDomain.lowerBound)
+                        y: .value("Fasting", 0.0)
                     )
                     .symbol(.diamond)
                     .symbolSize(isSelected ? 54 : 30)
@@ -781,9 +784,15 @@ struct ExpenditureIntakeChartView: View {
             }
         }
         .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Adaptive expenditure and daily intake chart")
-        .accessibilityValue(accessibilitySummary)
+        .accessibilityRepresentation {
+            VStack {
+                Text("Adaptive expenditure and daily intake chart")
+                    .accessibilityValue(accessibilitySummary)
+                ForEach(points) { point in
+                    selectionReadout(point)
+                }
+            }
+        }
     }
 
     private var legend: some View {
@@ -800,6 +809,13 @@ struct ExpenditureIntakeChartView: View {
             if partialOrUncertainCount > 0 {
                 legendItem(
                     color: CubbyTokens.warning, label: "Partial / uncertain", style: .dashedRing)
+            }
+            if let activeTargetKcal {
+                legendItem(
+                    color: CubbyTokens.graphiteSecondary,
+                    label: "Current weekly average \(CoachingFormat.kcal(activeTargetKcal))",
+                    style: .dashed
+                )
             }
             if points.contains(where: { $0.completeness == .fasting }) {
                 legendItem(color: CubbyTokens.info, label: "Fasting (0 kcal)", style: .diamond)

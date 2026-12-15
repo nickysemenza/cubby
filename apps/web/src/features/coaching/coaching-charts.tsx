@@ -989,7 +989,7 @@ export function ExpenditureIntakeChart({
           numericValues.push(low, high);
         }
       }
-      if (intake != null && !isFasting) {
+      if (intake != null) {
         numericValues.push(intake);
       }
       if (bench != null) {
@@ -1090,7 +1090,7 @@ export function ExpenditureIntakeChart({
       xTicks: selectSparseDateTicks(dates, 5),
       yBounds: paddedBounds(numericValues, 400, 0.14),
       hasBenchmark: hasBench,
-      hasAnyEnergy: numericValues.length > 0 || fastingDateSet.size > 0,
+      hasAnyEnergy: numericValues.length > 0,
       validIntakeDays: validDays,
       estimatedDaysCount: estimatedDateSet.size,
       partialDaysCount: partialDateSet.size,
@@ -1212,6 +1212,12 @@ export function ExpenditureIntakeChart({
                 Partial / uncertain
               </span>
             )}
+            {activeTargetKcal != null && (
+              <span className="inline-flex items-center gap-1.5">
+                <LineSwatch color="var(--muted-foreground)" dashed />
+                Current weekly average {formatKcal(activeTargetKcal)}
+              </span>
+            )}
             {fastingDaysCount > 0 && (
               <span className="inline-flex items-center gap-1.5">
                 <DiamondSwatch color="var(--info)" />
@@ -1296,13 +1302,6 @@ export function ExpenditureIntakeChart({
                         stroke: "var(--muted-foreground)",
                         strokeWidth: 1,
                         strokeDasharray: "4 4",
-                      },
-                      legend: `Target ${formatKcal(activeTargetKcal)}`,
-                      legendPosition: "top-left",
-                      textStyle: {
-                        fill: "var(--muted-foreground)",
-                        fontSize: 11,
-                        fontFamily: "var(--font-mono)",
                       },
                     },
                   ]
