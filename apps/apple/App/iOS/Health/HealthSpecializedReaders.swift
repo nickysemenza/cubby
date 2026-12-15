@@ -11,6 +11,60 @@ nonisolated enum HealthSpecializedReaders {
         return value
     }
 
+    // MARK: - Page Serialization
+
+    /// Serializes one anchored or recent page. Quantity series for the whole page come from a
+    /// single `HKQuantitySeriesSampleQuery` instead of one query per sample.
+    static func serializePage(
+        _ samples: [HKSample],
+        descriptor: HealthTypeDescriptor,
+        healthStore: HKHealthStore,
+        preferredUnitString: String?,
+        expandQuantitySeries: Bool
+    ) async throws -> [HealthSyncSample] {
+        let series =
+            expandQuantitySeries
+            ? try await readQuantitySeries(
+                samples.compactMap { $0 as? HKQuantitySample }.filter { $0.count > 1 },
+                healthStore: healthStore)
+            : [:]
+        var encoded: [HealthSyncSample] = []
+        encoded.reserveCapacity(samples.count)
+        for sample in samples {
+            try Task.checkCancellation()
+            if let quantitySample = sample as? HKQuantitySample {
+                encoded.append(
+                    serializeQuantitySample(
+                        quantitySample, descriptor: descriptor, preferredUnitString: preferredUnitString,
+                        series: series[quantitySample.uuid]))
+            } else {
+                encoded.append(
+                    try await serializeSample(
+                        sample, descriptor: descriptor, healthStore: healthStore,
+                        preferredUnitString: preferredUnitString, expandQuantitySeries: expandQuantitySeries))
+            }
+        }
+        return encoded
+    }
+
+    private static func readQuantitySeries(
+        _ samples: [HKQuantitySample], healthStore: HKHealthStore
+    ) async throws -> [UUID: [(DateInterval, HKQuantity)]] {
+        guard let type = samples.first?.quantityType else { return [:] }
+        let predicate = HKQuery.predicateForObjects(with: Set(samples.map(\.uuid)))
+        let descriptor = HKQuantitySeriesSampleQueryDescriptor(
+            predicate: .quantitySample(type: type, predicate: predicate),
+            options: [.orderByQuantitySampleStartDate]
+        )
+        var points: [UUID: [(DateInterval, HKQuantity)]] = [:]
+        for try await datum in descriptor.results(for: healthStore) {
+            try Task.checkCancellation()
+            guard let owner = datum.sample else { continue }
+            points[owner.uuid, default: []].append((datum.dateInterval, datum.quantity))
+        }
+        return points
+    }
+
     // MARK: - Generic HKSample Dispatch
 
     static func serializeSample(
@@ -21,12 +75,16 @@ nonisolated enum HealthSpecializedReaders {
         expandQuantitySeries: Bool
     ) async throws -> HealthSyncSample {
         if let quantitySample = sample as? HKQuantitySample {
-            return try await serializeQuantitySample(
+            let series =
+                expandQuantitySeries && quantitySample.count > 1
+                ? try await readQuantitySeries([quantitySample], healthStore: healthStore)[
+                    quantitySample.uuid]
+                : nil
+            return serializeQuantitySample(
                 quantitySample,
                 descriptor: descriptor,
-                healthStore: healthStore,
                 preferredUnitString: preferredUnitString,
-                expandQuantitySeries: expandQuantitySeries
+                series: series
             )
         }
         if let categorySample = sample as? HKCategorySample {
@@ -76,10 +134,9 @@ nonisolated enum HealthSpecializedReaders {
     private static func serializeQuantitySample(
         _ sample: HKQuantitySample,
         descriptor: HealthTypeDescriptor,
-        healthStore: HKHealthStore,
         preferredUnitString: String?,
-        expandQuantitySeries: Bool
-    ) async throws -> HealthSyncSample {
+        series: [(DateInterval, HKQuantity)]?
+    ) -> HealthSyncSample {
         let qtyID = HKQuantityTypeIdentifier(rawValue: sample.quantityType.identifier)
         let canonical = HealthKitCatalog.canonicalUnit(for: qtyID)
         let resolvedUnit: HKUnit
@@ -143,25 +200,16 @@ nonisolated enum HealthSpecializedReaders {
             }
         }
 
-        if expandQuantitySeries, sample.count > 1 {
-            let predicate = HKQuery.predicateForObject(with: sample.uuid)
-            let seriesDescriptor = HKQuantitySeriesSampleQueryDescriptor(
-                predicate: .quantitySample(type: sample.quantityType, predicate: predicate),
-                options: [.orderByQuantitySampleStartDate]
-            )
-            var seriesPoints: [HealthJSONValue] = []
-            for try await datum in seriesDescriptor.results(for: healthStore) {
-                try Task.checkCancellation()
-                guard datum.quantity.is(compatibleWith: resolvedUnit),
-                    let value = finiteDouble(datum.quantity.doubleValue(for: resolvedUnit))
-                else { continue }
-                seriesPoints.append(
-                    .object([
-                        "start": .string(HealthISO8601.string(from: datum.dateInterval.start)),
-                        "end": .string(HealthISO8601.string(from: datum.dateInterval.end)),
-                        "value": .number(value),
-                    ])
-                )
+        if let series {
+            let seriesPoints: [HealthJSONValue] = series.compactMap { interval, quantity in
+                guard quantity.is(compatibleWith: resolvedUnit),
+                    let value = finiteDouble(quantity.doubleValue(for: resolvedUnit))
+                else { return nil }
+                return .object([
+                    "start": .string(HealthISO8601.string(from: interval.start)),
+                    "end": .string(HealthISO8601.string(from: interval.end)),
+                    "value": .number(value),
+                ])
             }
             if !seriesPoints.isEmpty {
                 detail["series"] = .array(seriesPoints)

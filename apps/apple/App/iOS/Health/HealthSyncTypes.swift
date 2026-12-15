@@ -36,7 +36,7 @@ public nonisolated struct HealthSyncSample: Sendable, Hashable, Codable {
 }
 
 /// A single-type upload batch emitted by `HealthSyncEngine`.
-/// `samples` is always bounded to at most `HealthSyncConfiguration.maxSamplesPerBatch` (200).
+/// `samples` is always bounded to at most `HealthSyncConfiguration.maxSamplesPerBatch`.
 public nonisolated struct HealthSyncBatch: Sendable, Hashable, Codable {
     public let type: String
     public let samples: [HealthSyncSample]
@@ -106,11 +106,14 @@ public nonisolated struct HealthSyncScope: Sendable, Hashable, Codable {
 
 /// Tunable runtime parameters for `HealthSyncEngine`.
 public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
-    /// Hard upper bound on samples in any emitted `HealthSyncBatch`.
-    public static let maxSamplesPerBatch = 200
+    /// Hard upper bound on samples in any emitted `HealthSyncBatch` (`healthBatchSampleLimit` on the server).
+    public static let maxSamplesPerBatch = 2000
 
     /// Hard upper bound on deleted UUIDs in any emitted `HealthSyncBatch`.
-    public static let maxDeletionsPerBatch = 200
+    public static let maxDeletionsPerBatch = 2000
+
+    /// Number of types read and uploaded at once. The server locks each type separately.
+    public let typeConcurrency: Int
 
     /// Number of days included in the recent-first priority pass before draining full history.
     public let recentPriorityDays: Int
@@ -140,8 +143,10 @@ public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
         maxRetryBackoffSeconds: TimeInterval = 3600,
         observeApplicationLifecycle: Bool = true,
         expandQuantitySeries: Bool = true,
-        timeZoneIdentifier: String = TimeZone.current.identifier
+        timeZoneIdentifier: String = TimeZone.current.identifier,
+        typeConcurrency: Int = 4
     ) {
+        self.typeConcurrency = min(8, max(1, typeConcurrency))
         self.recentPriorityDays = max(1, recentPriorityDays)
         self.staleAfterSeconds = staleAfterSeconds.isFinite ? max(60, staleAfterSeconds) : 6 * 3600
         let safeInitial = initialRetryBackoffSeconds.isFinite ? max(1, initialRetryBackoffSeconds) : 15
@@ -350,6 +355,43 @@ public nonisolated struct HealthTypeSyncStatus: Sendable, Hashable, Codable, Ide
     }
 }
 
+/// What the current sync run is doing. Separate from durable history coverage: a refresh
+/// re-checks types that already finished their backfill without un-counting them.
+public nonisolated enum HealthSyncRunPhase: String, Sendable, Hashable, Codable {
+    /// Nothing running.
+    case idle
+    /// First 30 days of each newly connected type.
+    case recent
+    /// Draining older history for types whose backfill is incomplete.
+    case history
+    /// Every type has its history; checking for additions and deletions since the last anchor.
+    case catchUp
+    /// Waiting for unlock, consent, or a retry.
+    case paused
+}
+
+/// Non-PHI aggregate progress for the active run. ETA bounds are wide on purpose: HealthKit
+/// has no cheap per-type count, so history size is extrapolated from recent density.
+public nonisolated struct HealthSyncRunProgress: Sendable, Hashable, Codable {
+    public let phase: HealthSyncRunPhase
+    public let startedAt: Date?
+    public let typesPlanned: Int
+    public let typesDone: Int
+    public let historyComplete: Int
+    public let historyTotal: Int
+    public let samples: Int
+    public let deletions: Int
+    public let samplesPerSecond: Double?
+    public let etaLowSeconds: Double?
+    public let etaHighSeconds: Double?
+    public let etaIsLowerBound: Bool
+    public let active: [String]
+    public let next: String?
+    public let pausedReason: String?
+    public let nextRetryAt: Date?
+    public let lastSuccessAt: Date?
+}
+
 /// Overall state snapshot of `HealthSyncEngine`.
 public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
     public let isRunning: Bool
@@ -365,6 +407,7 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
     public let gapCount: Int
     public let pausedReason: String?
     public let types: [HealthTypeSyncStatus]
+    public let run: HealthSyncRunProgress
 
     public init(
         isRunning: Bool,
@@ -379,7 +422,8 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
         failedCount: Int,
         gapCount: Int,
         pausedReason: String?,
-        types: [HealthTypeSyncStatus]
+        types: [HealthTypeSyncStatus],
+        run: HealthSyncRunProgress
     ) {
         self.isRunning = isRunning
         self.isRefreshing = isRefreshing
@@ -394,6 +438,7 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
         self.gapCount = gapCount
         self.pausedReason = pausedReason
         self.types = types
+        self.run = run
     }
 }
 

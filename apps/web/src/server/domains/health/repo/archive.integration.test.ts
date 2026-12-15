@@ -584,6 +584,36 @@ describe("Health archive", () => {
       { type: activity, earliest: time, latest: time },
       { type, earliest: start, latest: start },
     ]);
+    const run = {
+      phase: "history" as const,
+      startedAt: time,
+      typesPlanned: 2,
+      typesDone: 1,
+      historyComplete: 1,
+      historyTotal: 2,
+      samples: 4,
+      deletions: 0,
+      samplesPerSecond: 2,
+      etaLowSeconds: 30,
+      etaHighSeconds: 120,
+      etaIsLowerBound: false,
+      active: [activity],
+      next: null,
+      pausedReason: null,
+      nextRetryAt: null,
+      lastSuccessAt: time,
+    };
+    await uploadHealth(phone, { generation, checks: [], run });
+    const reported = await healthStatus(phone);
+    expect(reported.run).toEqual(run);
+    expect(reported.reportedAt).not.toBeNull();
+    await expect(
+      uploadHealth(phone, {
+        generation,
+        checks: [],
+        run: { ...run, active: ["HKQuantityTypeIdentifierStepCount"] },
+      }),
+    ).rejects.toThrow("authorized Health connection");
     expect(
       (
         await healthSeries(

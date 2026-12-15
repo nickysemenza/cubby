@@ -4,6 +4,11 @@ import Foundation
 /// Each page is safe to resend after interruption. Only the final envelope marks a type caught up.
 public enum HealthUpload {
     enum Failure: Error { case rejected }
+    /// Matches `healthBatchSampleLimit`. Fewer, larger commits dominate backfill speed: each
+    /// commit is a network round trip plus one server transaction.
+    static let maxSamples = 2000
+    /// Keeps one commit's body to a few MB however large individual details are.
+    static let maxInlineBytes = 3_000_000
 
     static func chunks(_ text: String, limit: Int = 96000) -> [String] {
         let scalars = text.unicodeScalars
@@ -54,7 +59,7 @@ public enum HealthUpload {
                 sample.parts = parts.count
             }
             let inline = sample.detail?.utf8.count ?? 0
-            if bytes + inline > 320000 || pending.samples.count == 200 {
+            if bytes + inline > maxInlineBytes || pending.samples.count == maxSamples {
                 guard try await commit(pending) else { throw Failure.rejected }
                 pending.samples.removeAll(keepingCapacity: true)
                 pending.deleted = []

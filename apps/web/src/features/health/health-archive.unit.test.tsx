@@ -25,6 +25,8 @@ it("distinguishes a stale empty read from denial and clears the filter when swit
     generation: null,
     grants: [],
     checks: [],
+    run: null,
+    reportedAt: null,
     connected: true,
     types: [type],
     coverage: [
@@ -91,6 +93,8 @@ it("shows an unlock pause even when an incomplete batch just arrived", () => {
     generation: null,
     grants: [],
     checks: [{ type, state: "waitingForUnlock" }],
+    run: null,
+    reportedAt: null,
     connected: true,
     types: [type],
     coverage: [
@@ -118,8 +122,9 @@ it("shows an unlock pause even when an incomplete batch just arrived", () => {
       <HealthArchive />
     </QueryClientProvider>,
   );
-  expect(screen.getByText(/Sync paused · Unlock iPhone/)).toBeTruthy();
-  expect(screen.queryByText("Syncing from iPhone")).toBeNull();
+  expect(screen.getByText("Paused")).toBeTruthy();
+  expect(screen.getByText(/Unlock your iPhone to continue/)).toBeTruthy();
+  expect(screen.queryByText(/Importing|Checking/)).toBeNull();
   expect(screen.queryByText("No samples returned")).toBeNull();
   view.unmount();
   client.clear();

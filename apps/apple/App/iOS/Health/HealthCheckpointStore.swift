@@ -1,5 +1,6 @@
 import Foundation
 import HealthKit
+import os
 
 /// Persisted per-type sync checkpoint. Contains ONLY opaque HealthKit anchors, sync timestamps,
 /// counters, non-PHI error codes, and SHA-256 digests of deterministic snapshot UUIDs — NEVER
@@ -24,6 +25,10 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
     /// CDA documents): maps deterministic UUID -> SHA-256 digest of serialized sample so changes
     /// and removals are detected without storing any health data on disk.
     var snapshotDigests: [String: String] = [:]
+    /// Rough total for the history drain, extrapolated from recent density. ETA only.
+    var estimatedSampleCount: Int?
+    /// Samples and deletions processed by the history drain since the anchor was last reset.
+    var drainedCount: Int = 0
 
     init() {}
 
@@ -53,6 +58,8 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
             try container.decodeIfPresent(Bool.self, forKey: .deferredForInteractiveSync) ?? false
         self.snapshotDigests =
             try container.decodeIfPresent([String: String].self, forKey: .snapshotDigests) ?? [:]
+        self.estimatedSampleCount = try container.decodeIfPresent(Int.self, forKey: .estimatedSampleCount)
+        self.drainedCount = try container.decodeIfPresent(Int.self, forKey: .drainedCount) ?? 0
     }
 
     func decodedAnchor() -> HKQueryAnchor? {
@@ -89,6 +96,8 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
 /// first unlock while nothing is ever backed up to iCloud/iTunes.
 nonisolated final class HealthCheckpointStore: Sendable {
     private let rootURL: URL
+    /// Scope directories already created and excluded from backup this process.
+    private let preparedScopes = OSAllocatedUnfairLock(initialState: Set<String>())
 
     init(baseDirectory: URL? = nil) {
         if let baseDirectory {
@@ -116,11 +125,13 @@ nonisolated final class HealthCheckpointStore: Sendable {
 
     func save(_ checkpoint: HealthTypeCheckpoint, scope: HealthSyncScope, identifier: String) {
         do {
-            let namespaceDir = namespaceDirectoryURL(scope: scope)
             let scopeDir = scopeDirectoryURL(scope: scope)
-            try ensureExcludedDirectory(rootURL)
-            try ensureExcludedDirectory(namespaceDir)
-            try ensureExcludedDirectory(scopeDir)
+            if !preparedScopes.withLock({ $0.contains(scopeDir.path) }) {
+                try ensureExcludedDirectory(rootURL)
+                try ensureExcludedDirectory(namespaceDirectoryURL(scope: scope))
+                try ensureExcludedDirectory(scopeDir)
+                preparedScopes.withLock { _ = $0.insert(scopeDir.path) }
+            }
 
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
@@ -150,6 +161,7 @@ nonisolated final class HealthCheckpointStore: Sendable {
     }
 
     func clearScope(_ scope: HealthSyncScope) {
+        preparedScopes.withLock { $0.removeAll() }
         let fm = FileManager.default
         try? fm.removeItem(at: scopeDirectoryURL(scope: scope))
         try? fm.removeItem(at: legacyScopeDirectoryURL(scope: scope))
@@ -179,12 +191,14 @@ nonisolated final class HealthCheckpointStore: Sendable {
             return
         }
         let keepName = scope.generationStorageKey
+        preparedScopes.withLock { $0.removeAll() }
         for child in children where child.lastPathComponent != keepName {
             try? fm.removeItem(at: child)
         }
     }
 
     func clearAllScopes() {
+        preparedScopes.withLock { $0.removeAll() }
         try? FileManager.default.removeItem(at: rootURL)
     }
 
