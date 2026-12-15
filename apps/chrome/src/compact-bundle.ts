@@ -656,12 +656,62 @@ export function compactPageBundle(limits: {
     return links;
   };
 
+  const SVG_IMAGE_PATH = /\.svg$/iu;
+  const DIRECT_IMAGE_PATH = /\.(?:png|jpe?g|webp|avif|gif|bmp)$/iu;
+  const AD_OR_CHROME_IMAGE = [
+    SITE_CHROME,
+    CART_SIDEBAR,
+    "header,dialog,aside,[role='banner'],[role='complementary'],[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']",
+    "[class*='recently-viewed' i],[id*='recently-viewed' i],[class*='related-product' i],[id*='similarities' i]",
+    "[class*='sponsored' i],[id*='sponsored' i],[aria-label*='sponsored' i],[aria-label*='advertisement' i],[data-ad]:not([data-ad='false']):not([data-ad='0']),[data-ad-slot]",
+  ].join(",");
+  const IMAGE_TITLE_STOPWORDS = new Set([
+    "shop",
+    "store",
+    "market",
+    "online",
+    "official",
+    "brand",
+    "product",
+    "item",
+    "image",
+    "photo",
+    "picture",
+    "with",
+    "from",
+    "this",
+    "that",
+    "pack",
+    "count",
+    "ounce",
+    "ounces",
+    "inch",
+    "inches",
+  ]);
+  const titleTokensOf = (
+    raw: string,
+    extraStopwords?: ReadonlySet<string>,
+  ): Set<string> => {
+    const out = new Set<string>();
+    for (const token of raw.toLowerCase().match(/[a-z0-9]{4,}/gu) ?? []) {
+      if (!IMAGE_TITLE_STOPWORDS.has(token) && !extraStopwords?.has(token))
+        out.add(token);
+    }
+    return out;
+  };
+
   const readImages = (): string[] => {
     const images: string[] = [];
     const addImage = (raw: unknown) => {
       if (typeof raw !== "string" || images.length >= 8) return;
       const url = safeUrl(raw, true);
-      if (url && !images.includes(url)) images.push(url);
+      if (!url) return;
+      try {
+        if (SVG_IMAGE_PATH.test(new URL(url).pathname)) return;
+      } catch {
+        return;
+      }
+      if (!images.includes(url)) images.push(url);
     };
     addImage(openGraphImages[0]);
     const ldImages = (node: unknown, depth = 0) => {
@@ -687,19 +737,133 @@ export function compactPageBundle(limits: {
       ldImages(record["@graph"], depth + 1);
     };
     ldImages(jsonLd);
-    const sized = [...document.images]
-      .filter(
-        (image) =>
-          visible(image) &&
-          image.naturalWidth >= 200 &&
-          image.naturalHeight >= 200,
+
+    let pageHost = "";
+    let pagePath = "";
+    const hostStopwords = new Set<string>();
+    try {
+      const parsed = new URL(pageUrl);
+      pageHost = parsed.hostname.toLowerCase();
+      pagePath = parsed.pathname;
+      for (const label of pageHost.split(".")) {
+        if (label.length >= 4) hostStopwords.add(label);
+      }
+    } catch {
+      // Ignore malformed location URLs in synthetic tests.
+    }
+    const visibleH1s = [...document.querySelectorAll("h1")]
+      .filter((h) => visible(h) && !h.closest(AD_OR_CHROME_IMAGE))
+      .map((h) => clean(walkText(h)))
+      .filter(Boolean)
+      .slice(0, 2);
+    const pageTokens = titleTokensOf(
+      [title, ...visibleH1s].join(" "),
+      hostStopwords,
+    );
+
+    const domImages = [...document.images];
+    const hasLayout = domImages.some((img) => {
+      const r = img.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+
+    const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
+    for (const image of domImages) {
+      if (
+        !visible(image) ||
+        image.naturalWidth < 200 ||
+        image.naturalHeight < 200
       )
-      .sort(
-        (left, right) =>
-          right.naturalWidth * right.naturalHeight -
-          left.naturalWidth * left.naturalHeight,
-      );
-    for (const image of sized) addImage(image.currentSrc || image.src);
+        continue;
+      if (
+        image.closest(AD_OR_CHROME_IMAGE) ||
+        insideRecommendationSection(image, false, {
+          stopAtMain: true,
+          h1Resets: true,
+        }) ||
+        isInSupportLinkCluster(image)
+      )
+        continue;
+
+      const natRatio =
+        Math.max(image.naturalWidth, image.naturalHeight) /
+        Math.min(image.naturalWidth, image.naturalHeight);
+      if (natRatio > 5.0) continue;
+
+      const rect = image.getBoundingClientRect();
+      if (hasLayout) {
+        if (rect.width < 100 || rect.height < 100) continue;
+        const renRatio =
+          Math.max(rect.width, rect.height) / Math.min(rect.width, rect.height);
+        if (renRatio > 4.5) continue;
+      }
+
+      const anchor = image.closest<HTMLAnchorElement>("a[href]");
+      let linkPenalty = 1.0;
+      if (anchor) {
+        const rawHref = (anchor.getAttribute("href") ?? "").trim();
+        if (RECOMMENDATION_LINK.test(rawHref)) continue;
+        if (
+          rawHref &&
+          !rawHref.startsWith("#") &&
+          !/^(?:javascript|mailto|tel):/iu.test(rawHref)
+        ) {
+          try {
+            const dest = new URL(anchor.href, pageUrl);
+            const isWebNav =
+              (dest.protocol === "http:" || dest.protocol === "https:") &&
+              !DIRECT_IMAGE_PATH.test(dest.pathname);
+            if (isWebNav) {
+              if (pageHost && dest.hostname.toLowerCase() !== pageHost) {
+                linkPenalty = 0.2;
+              } else {
+                const prodKey = productLinkKey(anchor);
+                if (prodKey && dest.pathname !== pagePath) linkPenalty = 0.2;
+              }
+            }
+          } catch {
+            // Ignore unparseable hrefs.
+          }
+        }
+      }
+
+      const renRatio = hasLayout
+        ? Math.max(rect.width, rect.height) / Math.min(rect.width, rect.height)
+        : natRatio;
+      const area = hasLayout
+        ? Math.min(rect.width * rect.height, 400_000) / 1000
+        : Math.min(image.naturalWidth * image.naturalHeight, 1_000_000) / 1000;
+      const framing =
+        renRatio <= 1.45
+          ? 1.25
+          : renRatio <= 2.2
+            ? 1.0
+            : renRatio <= 3.2
+              ? 0.55
+              : 0.25;
+      const docTop = hasLayout ? rect.top + window.scrollY : 0;
+      const position = !hasLayout
+        ? 1.0
+        : docTop <= 1000
+          ? 1.6
+          : docTop <= 1800
+            ? 1.0
+            : docTop <= 3000
+              ? 0.45
+              : 0.2;
+
+      let overlap = 0;
+      if (pageTokens.size > 0 && image.alt) {
+        for (const token of titleTokensOf(image.alt, hostStopwords)) {
+          if (pageTokens.has(token)) overlap += 1;
+        }
+      }
+      const titleBonus = overlap >= 2 ? 250 : overlap === 1 ? 100 : 0;
+      const score = (area * framing * position + titleBonus) * linkPenalty;
+      ranked.push({ image, score });
+    }
+    ranked.sort((left, right) => right.score - left.score);
+    for (const { image } of ranked) addImage(image.currentSrc || image.src);
     return images;
   };
 
@@ -1392,6 +1556,7 @@ export function compactPageBundle(limits: {
   const insideRecommendationSection = (
     element: Element,
     allowHiddenHeadings = false,
+    options?: { stopAtMain?: boolean; h1Resets?: boolean },
   ): boolean => {
     let child: Element | null = element;
     for (
@@ -1399,6 +1564,7 @@ export function compactPageBundle(limits: {
       child && child.parentElement && depth < 10;
       depth++, child = child.parentElement
     ) {
+      if (options?.stopAtMain && child.matches("main")) break;
       let sibling = child.previousElementSibling;
       while (sibling) {
         if (readableElement(sibling, allowHiddenHeadings)) {
@@ -1406,6 +1572,7 @@ export function compactPageBundle(limits: {
             const kind = classifyHeading(sibling, allowHiddenHeadings);
             if (kind === "recommendation") return true;
             if (kind === "order") return false;
+            if (options?.h1Resets && sibling.matches("h1")) return false;
           } else if (!sibling.matches("section, article, aside, nav")) {
             // Scan unsealed headings inside `sibling` backward until hitting a
             // recommendation or order-section boundary (skipping product-card
@@ -1417,9 +1584,11 @@ export function compactPageBundle(limits: {
               return !sealed || !sibling!.contains(sealed);
             });
             for (let i = headings.length - 1; i >= 0; i--) {
-              const kind = classifyHeading(headings[i]!, allowHiddenHeadings);
+              const heading = headings[i]!;
+              const kind = classifyHeading(heading, allowHiddenHeadings);
               if (kind === "recommendation") return true;
               if (kind === "order") return false;
+              if (options?.h1Resets && heading.matches("h1")) return false;
             }
           }
         }

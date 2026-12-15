@@ -118,6 +118,16 @@ async function readableFetch(
   return null;
 }
 
+/** Whether a fetched image blob is accepted by Cubby's media-upload contract. */
+function isStageableFile(file: StagedFile | null): file is StagedFile {
+  return (
+    file !== null &&
+    MEDIA_CONTENT_TYPES.includes(file.contentType as MediaContentType) &&
+    file.blob.size > 0 &&
+    file.blob.size <= MAX_FILE_BYTES
+  );
+}
+
 /** Fetches an image from the worker; null on any network or type failure. */
 async function fetchImage(
   url: string,
@@ -137,10 +147,15 @@ async function fetchImage(
     const blob = await response.blob();
     if (!blob.type.startsWith("image/") || blob.size === 0) return null;
     const encoded = await encodeImage(blob);
-    if (encoded) return { blob: encoded, contentType: encoded.type };
-    return blob.size <= MAX_RAW_IMAGE_BYTES
-      ? { blob, contentType: blob.type }
-      : null;
+    if (encoded) {
+      const file = { blob: encoded, contentType: encoded.type };
+      return isStageableFile(file) ? file : null;
+    }
+    const raw =
+      blob.size <= MAX_RAW_IMAGE_BYTES
+        ? { blob, contentType: blob.type }
+        : null;
+    return isStageableFile(raw) ? raw : null;
   } catch {
     return null;
   }
@@ -158,14 +173,8 @@ async function stageEach(
   // Cubby stages only JPEG, PNG and WebP images; anything else stays a URL.
   const accepted = files
     .map((file, index) => ({ file, index }))
-    .filter(
-      (entry): entry is { file: StagedFile; index: number } =>
-        entry.file !== null &&
-        MEDIA_CONTENT_TYPES.includes(
-          entry.file.contentType as MediaContentType,
-        ) &&
-        entry.file.blob.size > 0 &&
-        entry.file.blob.size <= MAX_FILE_BYTES,
+    .filter((entry): entry is { file: StagedFile; index: number } =>
+      isStageableFile(entry.file),
     )
     .slice(0, MAX_FILES);
   const keys: (string | null)[] = files.map(() => null);
@@ -223,19 +232,24 @@ async function stageFiles(
   );
 }
 
-/** Fetches and stages up to `max` images, never throwing. */
+/**
+ * Fetches and stages up to `max` images, trying ranked fallbacks when an
+ * earlier URL fails to fetch or decode, never throwing.
+ */
 export async function stageImages(
   connection: Connection,
   urls: readonly string[],
-  max = 3,
+  max = 1,
 ): Promise<string[]> {
-  const fetched = await Promise.all(
-    urls.slice(0, max).map((url) => fetchImage(url)),
-  );
-  return stageFiles(
-    connection,
-    fetched.filter((file): file is StagedFile => file !== null),
-  );
+  const limit = Math.min(Math.max(0, max), MAX_FILES);
+  if (limit === 0) return [];
+  const fetched: StagedFile[] = [];
+  for (const url of urls.slice(0, Math.min(urls.length, limit + 2))) {
+    if (fetched.length >= limit) break;
+    const file = await fetchImage(url);
+    if (file) fetched.push(file);
+  }
+  return stageFiles(connection, fetched);
 }
 
 /**

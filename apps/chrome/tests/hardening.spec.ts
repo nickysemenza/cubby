@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { deflateSync } from "node:zlib";
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -194,8 +195,8 @@ test("worker image fetches drop redirects to denied sites, and Cubby never sees 
     await harness.serve(
       PRODUCT_URL,
       productPage(
-        `<meta property="og:image" content="${SHOP}/img/kettle.png?sig=SIGNED-SECRET-1#frag" />
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Synthetic Kettle","image":"${SHOP}/img/moved.png"}</script>`,
+        `<meta property="og:image" content="${SHOP}/img/moved.png" />
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Synthetic Kettle","image":"${SHOP}/img/kettle.png?sig=SIGNED-SECRET-1#frag"}</script>`,
       ),
     );
     await harness.context.route(
@@ -210,8 +211,8 @@ test("worker image fetches drop redirects to denied sites, and Cubby never sees 
     });
     const body = clipBody(harness);
     expect(body["candidateImageUrls"]).toEqual([
-      `${SHOP}/img/kettle.png`,
       `${SHOP}/img/moved.png`,
+      `${SHOP}/img/kettle.png`,
     ]);
     expect(JSON.stringify(body)).not.toContain("SIGNED");
     // The signed picture staged; the one that redirected to a denied site
@@ -1181,6 +1182,156 @@ test("Remember approves exactly the scope its label shows", async () => {
       approveDomain: true,
       approveDomainScope: "shop.example",
     });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/** Minimal valid solid-color RGBA PNG with arbitrary dimensions for layout tests. */
+function makePng(width: number, height: number): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, "ascii");
+    data.copy(out, 8);
+    let crc = 0xffffffff;
+    for (let i = 4; i < 8 + data.length; i++)
+      crc = crcTable[(crc ^ out[i]!) & 0xff]! ^ (crc >>> 8);
+    out.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const row = Buffer.alloc(1 + width * 4);
+  for (let x = 0; x < width; x++) {
+    row[1 + x * 4] = 80;
+    row[1 + x * 4 + 1] = 140;
+    row[1 + x * 4 + 2] = 100;
+    row[1 + x * 4 + 3] = 255;
+  }
+  const raw = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("product image selection prefers the hero photo over banners, logos and ads and stages one cover", async () => {
+  const harness = await launch("consented");
+  try {
+    const heroUrl = `${SHOP}/img/kettle-hero.png`;
+    const bannerAdUrl = `${SHOP}/img/other-brand-banner.png`;
+    const logoUrl = `${SHOP}/img/store-logo.png`;
+    const svgUrl = `${SHOP}/img/assistant.svg`;
+    const relatedUrl = `${SHOP}/img/related-item.png`;
+    const heroPng = makePng(600, 600);
+    const bannerPng = makePng(1600, 820);
+    const logoPng = makePng(2000, 220);
+    const relatedPng = makePng(480, 480);
+    const svgBody = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800"><rect width="800" height="800" fill="#222"/></svg>`;
+
+    const fetched: string[] = [];
+    await harness.context.route(`${SHOP}/img/**`, async (route) => {
+      const url = route.request().url();
+      fetched.push(url);
+      if (url === heroUrl)
+        return route.fulfill({
+          status: 200,
+          contentType: "image/png",
+          body: heroPng,
+        });
+      if (url === bannerAdUrl)
+        return route.fulfill({
+          status: 200,
+          contentType: "image/png",
+          body: bannerPng,
+        });
+      if (url === logoUrl)
+        return route.fulfill({
+          status: 200,
+          contentType: "image/png",
+          body: logoPng,
+        });
+      if (url === relatedUrl)
+        return route.fulfill({
+          status: 200,
+          contentType: "image/png",
+          body: relatedPng,
+        });
+      if (url === svgUrl)
+        return route.fulfill({
+          status: 200,
+          contentType: "image/svg+xml",
+          body: svgBody,
+        });
+      return route.fulfill({ status: 404 });
+    });
+
+    await harness.serve(
+      PRODUCT_URL,
+      productPage(
+        "",
+        `
+        <div id="recent-strip">
+          <h2>Recently viewed</h2>
+        </div>
+        <div id="delivery-badge">
+          <img src="${logoUrl}" alt="Example Market" style="width:124px;height:13px;" />
+        </div>
+        <div id="assistant-icon">
+          <img src="${svgUrl}" alt="Shop Assistant" style="width:24px;height:24px;" />
+        </div>
+        <main data-ad="false">
+          <div class="product-carousel">
+            <a href="https://cdn.example/kettle-hero-full.jpg">
+              <img src="${heroUrl}" alt="Synthetic Kettle stainless steel pour-over" style="width:500px;height:500px;" />
+            </a>
+          </div>
+        </main>
+        <section>
+          <h2>Sponsored products related to this item</h2>
+          <a href="/products/other-mug">
+            <img src="${relatedUrl}" alt="Synthetic Kettle companion mug" style="width:200px;height:200px;" />
+          </a>
+        </section>
+        <div style="margin-top:3600px;">
+          <a href="/products/other-brand-promo">
+            <img src="${bannerAdUrl}" alt="Other Brand Snacks" style="width:387px;height:202px;" />
+          </a>
+        </div>
+        `,
+      ),
+    );
+
+    const options = await connect(harness);
+    const product = await visit(harness, PRODUCT_URL);
+    await popupFor(options, product);
+    await options.getByRole("button", { name: "Save product" }).click();
+    await expect(options.locator("#clip-result")).toContainText(
+      "Saved product",
+    );
+
+    const body = clipBody(harness);
+    const candidates = (body["candidateImageUrls"] ?? []) as string[];
+    expect(candidates[0]).toBe(heroUrl);
+    expect(candidates).not.toContain(logoUrl);
+    expect(candidates).not.toContain(svgUrl);
+    expect(candidates).not.toContain(relatedUrl);
+    expect(body["stagedMediaKeys"]).toHaveLength(1);
+    expect(
+      fetched.filter((url) => url === heroUrl).length,
+    ).toBeGreaterThanOrEqual(1);
   } finally {
     await harness.cleanup();
   }
