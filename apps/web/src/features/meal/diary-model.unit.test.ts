@@ -12,6 +12,7 @@ import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 
 import {
   computeBudgetImpact,
+  pointDelta,
   computeDiaryPersonBudget,
   extractRecentAndFrequentFoods,
   impliedMacroKcal,
@@ -178,10 +179,24 @@ describe("diary-model", () => {
 
     const budget = computeDiaryPersonBudget(person, ALEX, targets);
 
-    expect(budget.macros.kcal.actualValue).toBe(600);
-    expect(budget.macros.kcal.projectedValue).toBe(1100);
-    expect(budget.macros.kcal.remaining).toBe(1400);
-    expect(budget.macros.kcal.projectedRemaining).toBe(900);
+    expect(budget.macros.kcal.actual).toMatchObject({
+      status: "complete",
+      lower: 600,
+    });
+    expect(budget.macros.kcal.projected).toMatchObject({
+      status: "complete",
+      lower: 1100,
+    });
+    expect(budget.macros.kcal.actualGoal).toEqual({
+      status: "Goal status uncertain",
+      headroom: null,
+    });
+    expect(budget.macros.kcal.projectedGoal?.headroom).toEqual({
+      lower: null,
+      upper: 1500,
+    });
+    expect(budget.macros.fiber.actual).toMatchObject({ status: "unavailable" });
+    expect(suggestBalancedPortionGrams(400, [budget]).size).toBe(0);
     expect(budget.counts.logged).toBe(1);
     expect(budget.counts.planned).toBe(1);
     expect(budget.hasEstimates).toBe(true);
@@ -206,22 +221,28 @@ describe("diary-model", () => {
       isEstimate: false,
     };
     const missingBudget = computeDiaryPersonBudget(
-      {
-        eater: ALEX,
-        totals: unavailableTotals(),
-        projectedTotals: unavailableTotals(),
-        projectedHasEstimates: false,
-        nextTransitionAt: null,
-        hasEstimates: false,
-        meals: [],
-        foods: [missingFood],
-      },
+      { foods: [missingFood] },
       ALEX,
       targets,
     );
-    expect(missingBudget.macros.kcal.actualValue).toBeNull();
-    expect(missingBudget.macros.kcal.isMissing).toBe(true);
-    expect(missingBudget.macros.kcal.remaining).toBeNull();
+    expect(missingBudget.macros.kcal.actual).toMatchObject({
+      status: "unavailable",
+    });
+    expect(missingBudget.macros.kcal.actualGoal?.headroom).toBeNull();
+
+    const partialBudget = computeDiaryPersonBudget(
+      { foods: [missingFood, { ...loggedLunch, isEstimate: false }] },
+      ALEX,
+      { ...targets, kcal: 500 },
+    );
+    expect(partialBudget.macros.kcal.actual).toMatchObject({
+      status: "partial",
+      lower: 600,
+    });
+    expect(partialBudget.macros.kcal.actualGoal).toEqual({
+      status: "Goal reached",
+      headroom: { lower: null, upper: -100 },
+    });
     expect(missingBudget.completeness).toBe("partial_nutrients");
   });
 
@@ -272,15 +293,13 @@ describe("diary-model", () => {
     expect(split.get(ALEX.id)).toBe(400);
     expect(split.get(SAM.id)).toBe(200);
 
-    const impact = computeBudgetImpact(alexBudget, {
-      kcal: 550,
-      protein: 42,
-      carbs: 40,
-      fat: 18,
+    const impact = computeBudgetImpact(alexBudget, pointDelta(550, 42));
+    expect(impact.kcal.estimate).toMatchObject({
+      status: "complete",
+      lower: 550,
     });
-    expect(impact.afterProjectedKcal).toBe(550);
-    expect(impact.afterRemainingKcal).toBe(1850);
-    expect(impact.afterRemainingProtein).toBe(118);
+    expect(impact.kcal.goal?.headroom).toEqual({ lower: 1850, upper: 1850 });
+    expect(impact.protein.goal?.headroom).toEqual({ lower: 118, upper: 118 });
   });
 
   it("extracts recent and frequent foods deduplicated across meals", () => {

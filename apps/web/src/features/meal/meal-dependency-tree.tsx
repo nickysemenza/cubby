@@ -1,5 +1,6 @@
 import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
+import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import type { ExpandedState } from "@tanstack/react-table";
@@ -12,7 +13,6 @@ import {
 } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
-import { compactEstimateText } from "~/lib/nutrition-format";
 import type { UnitSystemPreference } from "~/lib/quantity-presentation";
 import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
 import {
@@ -47,7 +47,9 @@ import {
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
 
+import { SpokenMeasure } from "./meal-contributions";
 import { formatAmount, statusClass } from "./meal-format";
+import { mealEstimateText } from "./meal-measurement";
 import { formatCostEstimate } from "./meal-nutrition";
 import type { MealTreeRow } from "./meal-tree-model";
 import {
@@ -367,7 +369,7 @@ export function MealDependencyTree({
         (row) =>
           row.kind === "recipe" &&
           row.scaledTotals != null &&
-          compactEstimateText(row.scaledTotals.nutrition.kcal, "kcal") !== "—",
+          hasKnownEstimate(row.scaledTotals.nutrition.kcal),
       ),
     [mode, rows],
   );
@@ -767,13 +769,14 @@ export function MealDependencyTree({
                 cell: (info) => {
                   const row = info.row.original;
                   if (row.kind === "recipe" && row.scaledTotals) {
-                    const text = compactEstimateText(
+                    const text = mealEstimateText(
                       row.scaledTotals.nutrition.kcal,
+                      "kcal",
                       "kcal",
                     );
                     return (
                       <span className="font-mono text-xs tabular-nums">
-                        {text}
+                        <SpokenMeasure {...text} />
                       </span>
                     );
                   }

@@ -10,7 +10,6 @@ import { toast } from "sonner";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
-import { compactEstimateText } from "~/lib/nutrition-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { CopyIcon } from "~/ui/icons/copy.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -23,6 +22,8 @@ import { Stack } from "~/ui/surfaces/stack";
 import { Well } from "~/ui/surfaces/sunroom";
 
 import { mealSlotDisplayName, sortMealsChronologically } from "./diary-model";
+import { SpokenMeasure } from "./meal-contributions";
+import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
 import { mealTypeIcon } from "./meal-options";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -196,15 +197,33 @@ function RepeatDiaryContent({
                   const foods = person.foods.filter(
                     (food) => food.meal.id === m.id,
                   );
+                  const eaten = foods.filter(
+                    (food) =>
+                      food.intakeState === "logged" ||
+                      food.intakeState === "assumed_eaten",
+                  );
                   return {
                     eater: person.eater,
-                    kcal: compactEstimateText(
+                    kcal: mealEstimateText(
                       summary.totals.nutrition.kcal,
                       "kcal",
+                      "kcal",
+                      {
+                        rough: summary.hasEstimates,
+                        incompleteAlternatives: eaten.some((food) =>
+                          hasMissingAlternatives(food.totals.nutrition.kcal),
+                        ),
+                      },
                     ),
-                    protein: compactEstimateText(
+                    protein: mealEstimateText(
                       summary.totals.nutrition.protein,
                       "macro",
+                      "g",
+                      {
+                        incompleteAlternatives: eaten.some((food) =>
+                          hasMissingAlternatives(food.totals.nutrition.protein),
+                        ),
+                      },
                     ),
                     foodCount: foods.length,
                   };
@@ -234,8 +253,9 @@ function RepeatDiaryContent({
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
                         {perPerson.map((row) => (
                           <span key={row.eater.id}>
-                            {row.eater.name}: {row.kcal} kcal · P {row.protein}g
-                            ({countLabel(row.foodCount, "item")})
+                            {row.eater.name} · <SpokenMeasure {...row.kcal} /> ·
+                            Protein <SpokenMeasure {...row.protein} />(
+                            {countLabel(row.foodCount, "item")})
                           </span>
                         ))}
                       </div>

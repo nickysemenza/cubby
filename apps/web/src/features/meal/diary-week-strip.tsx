@@ -7,9 +7,25 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 
-function lowerBound(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
-  if (typeof value === "number") return value;
-  return typeof value === "object" && value != null ? value.lower : null;
+import { amountRange } from "./meal-measurement";
+
+function bounds(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
+  if (typeof value === "number")
+    return { lower: value, upper: value, partial: false };
+  return typeof value === "object" && value != null
+    ? { ...value, upper: value.upper ?? value.lower }
+    : null;
+}
+
+function describeCalories(
+  value: DiaryWeekDay["nutrition"]["kcal"],
+  target: number | undefined,
+) {
+  const interval = bounds(value);
+  if (!interval)
+    return value === "pending" ? "Calories pending" : "No calorie data";
+  const result = amountRange(interval.lower, interval.upper, 0, target);
+  return `${result.spoken} kilocalories${target == null ? "" : ` of ${formatCount(target)} target`}${interval.partial ? ", known subtotal" : ""}`;
 }
 
 const DAY_LABELS = {
@@ -20,7 +36,6 @@ const DAY_LABELS = {
 } satisfies Record<DiaryWeekDay["status"], string>;
 
 function describeDay(day: DiaryWeekDay) {
-  const calories = lowerBound(day.nutrition.kcal);
   return [
     day.review
       ? REVIEW_CHOICE_LABELS[day.review.completeness]
@@ -29,8 +44,11 @@ function describeDay(day: DiaryWeekDay) {
     day.planned > 0 ? `${formatCount(day.planned)} planned` : null,
     day.skipped > 0 ? `${formatCount(day.skipped)} skipped` : null,
     day.hasEstimates ? "includes estimates" : null,
-    day.targets?.kcal && calories != null
-      ? `${formatCount(calories, 0)} of ${formatCount(day.targets.kcal, 0)} calories`
+    day.eaten > 0
+      ? describeCalories(day.nutrition.kcal, day.targets?.kcal)
+      : null,
+    day.planned > 0
+      ? `With plans, ${describeCalories(day.projectedNutrition.kcal, day.targets?.kcal)}`
       : null,
   ]
     .filter(Boolean)
@@ -118,15 +136,24 @@ export function DiaryWeekStrip({
               >
                 {details.map(({ id, day }) => {
                   const target = day?.targets?.kcal ?? 0;
-                  const actual = lowerBound(day?.nutrition.kcal);
-                  const projected = lowerBound(day?.projectedNutrition.kcal);
+                  const actual = bounds(day?.nutrition.kcal);
+                  const projected = bounds(day?.projectedNutrition.kcal);
                   const hasTarget =
                     target > 0 && (actual != null || projected != null);
                   const eaten = hasTarget
-                    ? Math.min(target, actual ?? 0)
+                    ? Math.min(target, actual?.lower ?? 0)
                     : (day?.eaten ?? 0);
+                  const spread =
+                    hasTarget && actual && !actual.partial
+                      ? Math.max(0, Math.min(target, actual.upper) - eaten)
+                      : 0;
                   const planned = hasTarget
-                    ? Math.max(0, Math.min(target, projected ?? 0) - eaten)
+                    ? Math.max(
+                        0,
+                        Math.min(target, projected?.upper ?? 0) -
+                          eaten -
+                          spread,
+                      )
                     : (day?.planned ?? 0);
                   return (
                     <span
@@ -139,6 +166,12 @@ export function DiaryWeekStrip({
                             className="bg-primary"
                             style={{ flexGrow: eaten }}
                           />
+                          {spread > 0 ? (
+                            <span
+                              className="bg-primary/60"
+                              style={{ flexGrow: spread }}
+                            />
+                          ) : null}
                           <span
                             className="bg-primary/35"
                             style={{ flexGrow: planned }}
@@ -146,7 +179,10 @@ export function DiaryWeekStrip({
                           {hasTarget ? (
                             <span
                               style={{
-                                flexGrow: Math.max(0, target - eaten - planned),
+                                flexGrow: Math.max(
+                                  0,
+                                  target - eaten - spread - planned,
+                                ),
                               }}
                             />
                           ) : null}

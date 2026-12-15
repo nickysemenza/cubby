@@ -101,7 +101,7 @@ export function MaintenanceView({
                 aria-label="Recorded maintenance cadence"
                 columns={[
                   { id: "last", label: "Last completed" },
-                  { id: "interval", label: "Observed interval" },
+                  { id: "interval", label: "Time between completions" },
                   { id: "history", label: "History" },
                 ]}
               >
@@ -133,14 +133,16 @@ export function MaintenanceView({
                       },
                       {
                         id: "interval",
-                        label: "Observed interval",
+                        label: "Time between completions",
                         value:
                           group.medianIntervalDays === null ? (
                             <span className="text-muted-foreground">
                               Insufficient history
                             </span>
+                          ) : group.completedDates.length === 2 ? (
+                            `${countLabel(group.medianIntervalDays, "day")} (1 observed interval)`
                           ) : (
-                            `About ${Math.round(group.medianIntervalDays)} days`
+                            `Median ${countLabel(group.medianIntervalDays, "day")} across ${countLabel(group.completedDates.length - 1, "interval")}`
                           ),
                       },
                       {
@@ -155,9 +157,12 @@ export function MaintenanceView({
                           >
                             <Stack gap="xs">
                               <span>
-                                {group.medianIntervalDays === null
+                                {group.completedDates.length < 2
                                   ? "No interval yet"
-                                  : `Median of ${countLabel(group.completedDates.length - 1, "interval")}`}
+                                  : countLabel(
+                                      group.completedDates.length - 1,
+                                      "recorded interval",
+                                    )}
                               </span>
                               {group.completedDates.map((date) => (
                                 <DateDisplay key={date} start={date} />

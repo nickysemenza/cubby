@@ -36,10 +36,6 @@ import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
-import {
-  compactEstimateText,
-  estimateStatusText,
-} from "~/lib/nutrition-format";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
@@ -86,6 +82,13 @@ import {
   FoodNutritionFixLink,
   FoodAmountReadout,
 } from "./food-amount-editor";
+import {
+  EstimateEvidence,
+  MealMacroInline,
+  MealTotalDisclosure,
+  SpokenMeasure,
+} from "./meal-contributions";
+import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
 import { MealNutritionEstimates } from "./meal-nutrition";
 import { NutritionSummary } from "./meal-nutrition-summary";
 import { mealTypeIcon } from "./meal-options";
@@ -166,10 +169,6 @@ function FoodTitleLink({ food }: { food: MealNutritionFood }) {
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
 const readOnline = () => onlineManager.isOnline() && navigator.onLine;
 const serverOnline = () => true;
-
-function grams(value: string) {
-  return value === "—" ? value : value + "g";
-}
 
 export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
   const online = useSyncExternalStore(
@@ -871,23 +870,27 @@ function MemberDiaryTimeline({
             const SlotIcon = mealTypeIcon(mealType);
             const foods = foodsByMealId.get(m.id) ?? [];
             const summary = mealSummaryById.get(m.id);
-            const kcalText = summary
-              ? compactEstimateText(summary.totals.nutrition.kcal, "kcal")
-              : "0";
-            const proteinText = summary
-              ? compactEstimateText(summary.totals.nutrition.protein, "macro")
-              : "0";
-            const carbsText = summary
-              ? compactEstimateText(summary.totals.nutrition.carbs, "macro")
-              : "0";
-            const fatText = summary
-              ? compactEstimateText(summary.totals.nutrition.fat, "macro")
-              : "0";
+            const actualFoods = foods.filter(
+              (food) =>
+                food.intakeState === "logged" ||
+                food.intakeState === "assumed_eaten",
+            );
+            const projectedFoods = foods.filter(
+              (food) => food.intakeState !== "skipped",
+            );
+            const hasPlans = projectedFoods.length > actualFoods.length;
             const projectedKcal =
-              summary && foods.some((food) => food.intakeState === "planned")
-                ? compactEstimateText(
+              summary && hasPlans
+                ? mealEstimateText(
                     summary.projectedTotals.nutrition.kcal,
                     "kcal",
+                    "kcal",
+                    {
+                      rough: summary.projectedHasEstimates,
+                      incompleteAlternatives: projectedFoods.some((food) =>
+                        hasMissingAlternatives(food.totals.nutrition.kcal),
+                      ),
+                    },
                   )
                 : null;
 
@@ -914,15 +917,21 @@ function MemberDiaryTimeline({
                   <Row align="center" gap="sm" wrap>
                     {summary ? (
                       <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                        <strong className="font-semibold text-foreground-strong">
-                          {summary.hasEstimates && kcalText !== "—" ? "~" : ""}
-                          {kcalText}
-                        </strong>{" "}
-                        kcal · P {grams(proteinText)} · C {grams(carbsText)} · F{" "}
-                        {grams(fatText)}
-                        {projectedKcal != null ? (
-                          <span className="block text-2xs tabular-nums">
-                            {projectedKcal} kcal with plans
+                        {actualFoods.length > 0 ? (
+                          <MealMacroInline
+                            nutrition={summary.totals.nutrition}
+                            foods={actualFoods}
+                            rough={summary.hasEstimates}
+                          />
+                        ) : (
+                          "Nothing logged"
+                        )}
+                        {projectedKcal ? (
+                          <span className="block text-2xs">
+                            <SpokenMeasure
+                              text={`With plans · ${projectedKcal.text}`}
+                              spoken={`With plans. ${projectedKcal.spoken}`}
+                            />
                           </span>
                         ) : null}
                       </span>
@@ -940,6 +949,22 @@ function MemberDiaryTimeline({
                   </Row>
                 </div>
 
+                {summary && projectedFoods.length > 0 ? (
+                  <div className="px-3 pt-1">
+                    <MealTotalDisclosure
+                      totals={summary.totals}
+                      foods={actualFoods}
+                    />
+                    {hasPlans ? (
+                      <MealTotalDisclosure
+                        totals={summary.projectedTotals}
+                        foods={projectedFoods}
+                        projected
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
+
                 {foods.length === 0 ? (
                   <p className="px-3 py-2 text-xs text-muted-foreground">
                     No portions yet.
@@ -948,24 +973,6 @@ function MemberDiaryTimeline({
                   <ul className="m-0 flex list-none flex-col divide-y divide-border p-0">
                     {foods.map((food) => {
                       const status = resolveFoodStatus(food);
-                      const kcal = compactEstimateText(
-                        food.totals.nutrition.kcal,
-                        "kcal",
-                      );
-                      const p = compactEstimateText(
-                        food.totals.nutrition.protein,
-                        "macro",
-                      );
-                      const c = compactEstimateText(
-                        food.totals.nutrition.carbs,
-                        "macro",
-                      );
-                      const f = compactEstimateText(
-                        food.totals.nutrition.fat,
-                        "macro",
-                      );
-                      const prefix = food.isEstimate && kcal !== "—" ? "~" : "";
-
                       return (
                         <li key={diaryFoodKey(food)} className="px-3 py-2.5">
                           <div className="flex items-start justify-between gap-3">
@@ -996,22 +1003,10 @@ function MemberDiaryTimeline({
                                   </Badge>
                                 ) : null}
                               </Row>
-                              <div
-                                className="mt-0.5 font-mono text-2xs text-muted-foreground tabular-nums"
-                                title={
-                                  estimateStatusText(
-                                    food.totals.nutrition.kcal,
-                                  ) ?? undefined
-                                }
-                              >
-                                <span className="font-medium text-foreground">
-                                  {prefix}
-                                  {hasKnownEstimate(food.totals.nutrition.kcal)
-                                    ? `${kcal} kcal`
-                                    : "Calories unavailable"}
-                                </span>
-                                {" · "}P {grams(p)} · C {grams(c)} · F{" "}
-                                {grams(f)}
+                              <div className="mt-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
+                                <MealMacroInline
+                                  nutrition={food.totals.nutrition}
+                                />
                               </div>
                             </div>
 
@@ -1056,6 +1051,27 @@ function MemberDiaryTimeline({
                                     ? " Meal timing determines the status of this older entry."
                                     : null}
                               </Description>
+                              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                {(
+                                  [
+                                    "kcal",
+                                    "protein",
+                                    "carbs",
+                                    "fat",
+                                    "fiber",
+                                  ] as const
+                                ).map((key) => (
+                                  <div key={key}>
+                                    <span className="text-xs capitalize">
+                                      {key === "kcal" ? "Calories" : key}
+                                    </span>
+                                    <EstimateEvidence
+                                      estimate={food.totals.nutrition[key]}
+                                      unit={key === "kcal" ? "kcal" : "g"}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
                               <Row gap="xs" wrap>
                                 {(
                                   ["logged", "planned", "skipped"] as const

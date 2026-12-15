@@ -501,7 +501,7 @@ describe("NutritionTrend", () => {
     expect(within(summaryRegion).getByText("2,450 kcal")).toBeTruthy();
     expect(
       within(summaryRegion).getByText(
-        "High confidence · ±105 kcal · Updated Apr 13",
+        "High model confidence · Heuristic uncertainty ±105 kcal · Updated Apr 13",
       ),
     ).toBeTruthy();
     expect(within(summaryRegion).getByText("2,000 kcal")).toBeTruthy();
@@ -536,12 +536,12 @@ describe("NutritionTrend", () => {
     expect(within(explanation).getByText(/-385 kcal\/day/)).toBeTruthy();
     expect(within(explanation).getByText(/gain 0.4/)).toBeTruthy();
 
-    expect(screen.getByText("Goal pace (projected)")).toBeTruthy();
+    expect(screen.getByText("Configured goal pace")).toBeTruthy();
     const weightChartProps = line.mock.calls.find(([props]) =>
       props.data.some(({ id }) => id === WEIGHT_TREND_SERIES_ID),
     )![0];
     expect(
-      weightChartProps.data.find(({ id }) => id === "Goal pace (projected)")
+      weightChartProps.data.find(({ id }) => id === "Configured goal pace")
         ?.data,
     ).toEqual([
       { x: "2026-04-14", y: 75.3 },
@@ -553,7 +553,7 @@ describe("NutritionTrend", () => {
     );
     expect(
       chart.container
-        .querySelector('path[data-series="Goal pace (projected)"]')
+        .querySelector('path[data-series="Configured goal pace"]')
         ?.getAttribute("stroke-dasharray"),
     ).toBe("1 4");
     chart.unmount();

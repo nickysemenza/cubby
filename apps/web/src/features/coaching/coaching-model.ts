@@ -124,16 +124,17 @@ export const PROTEIN_MODE_LABELS: Record<ProteinTargetMode, string> = {
 };
 
 export const CONFIDENCE_LABELS: Record<CoachingConfidence, string> = {
-  high: "High confidence",
-  medium: "Moderate confidence",
+  high: "High model confidence",
+  medium: "Moderate model confidence",
   low: "Early estimate",
   none: "No estimate yet",
 };
 
 export const CONFIDENCE_DETAILS: Record<CoachingConfidence, string> = {
   high: "Steady recent intake and weigh-ins.",
-  medium: "Good recent coverage; uncertainty narrows with more days.",
-  low: "Building baseline; wide uncertainty range.",
+  medium:
+    "Good recent coverage; the model narrows its uncertainty estimate with more data.",
+  low: "Building baseline with a wide heuristic uncertainty band.",
   none: "Needs paired intake and weigh-ins to estimate.",
 };
 
@@ -492,7 +493,7 @@ export function evaluateSwitchReadiness(
         program?.coachingMode === "manual"
           ? "Manual mode is selected; adaptive updates stay paused by choice."
           : adaptiveStable && latest?.expenditureKcal != null
-            ? `${formatKcal(latest.expenditureKcal)}/day (±${formatCount(Math.round(latest.expenditureUncertaintyKcal ?? 0))} kcal · ${CONFIDENCE_LABELS[latest.confidence]}).`
+            ? `${formatKcal(latest.expenditureKcal)}/day (${CONFIDENCE_LABELS[latest.confidence]}${latest.expenditureUncertaintyKcal != null ? ` · Heuristic uncertainty ±${formatKcal(latest.expenditureUncertaintyKcal)}` : ""}).`
             : unmet[0]
               ? formatResumeCriterion(unmet[0])
               : "Waiting for enough recent intake and scale weight to establish an adaptive estimate.",
