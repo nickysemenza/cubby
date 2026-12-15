@@ -259,6 +259,7 @@ package struct CoachingReplayComparisonView: View {
                     }
                 }
                 .frame(height: dynamicTypeSize.isAccessibilitySize ? 160 : 128)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Trend weight replay comparison chart")
                 .accessibilityValue(
@@ -346,6 +347,7 @@ package struct CoachingReplayComparisonView: View {
                     }
                 }
                 .frame(height: dynamicTypeSize.isAccessibilitySize ? 160 : 128)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Expenditure replay comparison chart")
                 .accessibilityValue(

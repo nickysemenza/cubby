@@ -76,7 +76,8 @@ package struct NutritionTrendView: View {
                     existingProgram: overview.program,
                     latestWeightKg: overview.latestState?.trendWeightKg
                         ?? overview.latestState?.scaleWeightKg,
-                    weightUnit: weightUnit
+                    weightUnit: weightUnit,
+                    hasHistoricalData: CoachingFormat.hasImportedHistoryContext(for: overview)
                 ) {
                     await model.refresh()
                 }
@@ -126,17 +127,22 @@ package struct NutritionTrendView: View {
                     .sunroomRowOnPhone()
                 }
             case .loaded(let overview):
+                let showMigrationTools = CoachingFormat.hasImportedHistoryContext(for: overview)
                 controlsSection(model: model, overview: overview)
                 if overview.member.isOwner,
                     overview.pendingCheckIn != nil || !overview.uncertainDays.isEmpty
                 {
                     actionableReviewSection(overview: overview)
                 }
-                trendAndExpenditureSection(overview: overview)
+                trendAndExpenditureSection(
+                    overview: overview, hasHistoricalData: showMigrationTools)
                 targetsSection(overview: overview)
-                programSection(overview: overview)
+                programSection(
+                    model: model, overview: overview, showMigrationTools: showMigrationTools)
                 checkInsSection(overview: overview)
-                replayAndReadinessSection(model: model, overview: overview)
+                if showMigrationTools {
+                    replayAndReadinessSection(model: model, overview: overview)
+                }
                 disclaimerSection(overview: overview)
             }
         }
@@ -283,6 +289,31 @@ package struct NutritionTrendView: View {
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     }
+
+                    if !overview.uncertainDays.isEmpty {
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                            ForEach(overview.uncertainDays.prefix(3), id: \.date.rawValue) { day in
+                                Text(
+                                    "\(CoachingFormat.shortDay(day.date)) · \(day.loggedKcal.map(CoachingFormat.kcal) ?? "no kcal")"
+                                )
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                                .padding(.horizontal, CubbyTokens.Space.sm)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(
+                                        cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                    )
+                                    .fill(CubbyTokens.well)
+                                )
+                            }
+                            if overview.uncertainDays.count > 3 {
+                                Text("+\(overview.uncertainDays.count - 3) more")
+                                    .font(.caption2)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            }
+                        }
+                    }
                 }
                 .padding(.vertical, CubbyTokens.Space.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,7 +328,10 @@ package struct NutritionTrendView: View {
 
     // MARK: - Weight Trend & Energy Expenditure
 
-    private func trendAndExpenditureSection(overview: CoachingOverviewOut) -> some View {
+    private func trendAndExpenditureSection(
+        overview: CoachingOverviewOut,
+        hasHistoricalData: Bool
+    ) -> some View {
         let latest = overview.latestState
         let trendContext: String? = {
             var parts: [String] = []
@@ -312,13 +346,14 @@ package struct NutritionTrendView: View {
 
         let expenditureContext: String? = {
             guard let latest else { return "Awaiting intake and weigh-ins" }
+            let uncPart = latest.expenditureUncertaintyKcal.map { "± \(CoachingFormat.kcal($0))" }
             if latest.isHeld {
-                return CoachingFormat.holdBadgeLabel(latest.holdReason)
+                let badge = CoachingFormat.holdBadgeLabel(latest.holdReason)
+                return [badge, uncPart].compactMap { $0 }.joined(separator: " · ")
             }
-            if let unc = latest.expenditureUncertaintyKcal {
-                return "± \(CoachingFormat.kcal(unc)) · \(CoachingFormat.confidenceLabel(latest.confidence))"
-            }
-            return CoachingFormat.confidenceLabel(latest.confidence)
+            return [uncPart, CoachingFormat.confidenceLabel(latest.confidence)]
+                .compactMap { $0 }
+                .joined(separator: " · ")
         }()
 
         let expenditureTone: SummaryTone? = {
@@ -360,14 +395,16 @@ package struct NutritionTrendView: View {
             WeightTrendChartView(
                 series: overview.series,
                 targetWeightKg: overview.program?.targetWeightKg,
-                weightUnit: weightUnit
+                weightUnit: weightUnit,
+                hasHistoricalData: hasHistoricalData
             )
             .padding(.vertical, CubbyTokens.Space.xs)
             .sunroomRowOnPhone()
 
             ExpenditureIntakeChartView(
                 series: overview.series,
-                latestState: latest
+                latestState: latest,
+                activeTargetKcal: overview.program?.activeTargetKcal
             )
             .padding(.vertical, CubbyTokens.Space.xs)
             .sunroomRowOnPhone()
@@ -419,19 +456,43 @@ package struct NutritionTrendView: View {
                 DisclosureGroup("Weekly schedule (avg \(CoachingFormat.kcal(weekly.average.kcal)))") {
                     ForEach(CoachingFormat.orderedDayTargets(weekly), id: \.day) { entry in
                         let isToday = entry.day == todayItem
-                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                            Text(CoachingFormat.shortWeekday(entry.day))
-                                .font(isToday ? .subheadline.weight(.semibold) : .subheadline)
-                                .foregroundStyle(isToday ? CubbyTokens.interaction : CubbyTokens.foreground)
-                                .frame(minWidth: 38, alignment: .leading)
-                            Text(CoachingFormat.kcal(entry.target.kcal))
-                                .font(.cubbyData.weight(isToday ? .semibold : .regular))
-                            Spacer(minLength: CubbyTokens.Space.xs)
-                            Text(
-                                "P \(entry.target.proteinG) · C \(entry.target.carbsG) · F \(entry.target.fatG)"
-                            )
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                                        Text(CoachingFormat.shortWeekday(entry.day))
+                                            .font(isToday ? .subheadline.weight(.semibold) : .subheadline)
+                                            .foregroundStyle(
+                                                isToday ? CubbyTokens.interaction : CubbyTokens.foreground)
+                                        Text(CoachingFormat.kcal(entry.target.kcal))
+                                            .font(.cubbyData.weight(isToday ? .semibold : .regular))
+                                    }
+                                    Text(
+                                        "P \(entry.target.proteinG) · C \(entry.target.carbsG) · F \(entry.target.fatG)"
+                                    )
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                }
+                            } else {
+                                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                                    Text(CoachingFormat.shortWeekday(entry.day))
+                                        .font(isToday ? .subheadline.weight(.semibold) : .subheadline)
+                                        .foregroundStyle(
+                                            isToday
+                                                ? CubbyTokens.interaction
+                                                : CubbyTokens.foreground
+                                        )
+                                        .frame(minWidth: 38, alignment: .leading)
+                                    Text(CoachingFormat.kcal(entry.target.kcal))
+                                        .font(.cubbyData.weight(isToday ? .semibold : .regular))
+                                    Spacer(minLength: CubbyTokens.Space.xs)
+                                    Text(
+                                        "P \(entry.target.proteinG) · C \(entry.target.carbsG) · F \(entry.target.fatG)"
+                                    )
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                }
+                            }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(
@@ -446,7 +507,11 @@ package struct NutritionTrendView: View {
 
     // MARK: - Program
 
-    private func programSection(overview: CoachingOverviewOut) -> some View {
+    private func programSection(
+        model: NutritionTrendModel,
+        overview: CoachingOverviewOut,
+        showMigrationTools: Bool
+    ) -> some View {
         Section("Program") {
             if let program = overview.program {
                 LabeledContent("Goal") {
@@ -506,6 +571,30 @@ package struct NutritionTrendView: View {
                 )
             }
             .sunroomRowOnPhone()
+
+            if overview.member.isOwner, !showMigrationTools {
+                if let recomputeError = model.recomputeError {
+                    ActionFailureNotice(title: "Couldn’t recompute trend", message: recomputeError)
+                        .sunroomRowOnPhone()
+                }
+                if let recomputeNotice = model.recomputeNotice {
+                    Label(recomputeNotice, icon: .approve)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.positive)
+                        .sunroomRowOnPhone()
+                }
+                Button {
+                    Task { await model.recomputeHistory() }
+                } label: {
+                    if model.isRecomputing {
+                        LoadingIndicator(label: "Recomputing trend")
+                    } else {
+                        Label("Recompute trend", icon: .sync)
+                    }
+                }
+                .disabled(model.isRecomputing)
+                .sunroomRowOnPhone()
+            }
         }
     }
 

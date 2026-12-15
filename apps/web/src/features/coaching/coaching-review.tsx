@@ -18,6 +18,8 @@ import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { NumberInput, draftNumber, numberDraft } from "~/ui/forms/number-input";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { PausedIcon } from "~/ui/icons/paused.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -36,13 +38,17 @@ import {
   CHECK_IN_RECOMMENDATION_LABELS,
   CHECK_IN_STATUS_LABELS,
   COMPLETENESS_LABELS,
+  CONFIDENCE_DETAILS,
   CONFIDENCE_LABELS,
   DAY_REVIEW_REASON_LABELS,
+  HOLD_REASON_DETAILS,
   HOLD_REASON_LABELS,
   INTAKE_SOURCE_LABELS,
+  REVIEW_CHOICE_HINTS,
   REVIEW_CHOICE_LABELS,
   SAFETY_ADJUSTMENT_LABELS,
   type WeightUnit,
+  confidenceBadgeVariant,
   formatGrams,
   formatKcal,
   formatWeight,
@@ -98,6 +104,7 @@ export function UncertainDaysReview({
   const [noteOpenByDate, setNoteOpenByDate] = useState<Record<string, boolean>>(
     {},
   );
+  const [savingDate, setSavingDate] = useState<string | null>(null);
   const [allDaysOpen, setAllDaysOpen] = useState(false);
   const noteListId = useId();
 
@@ -117,6 +124,9 @@ export function UncertainDaysReview({
         });
         onMutated();
       },
+      onSettled: () => {
+        setSavingDate(null);
+      },
     }),
   );
 
@@ -127,6 +137,9 @@ export function UncertainDaysReview({
           `Reverted ${formatCalendarDay(result.date, "monthDay")} to inferred status`,
         );
         onMutated();
+      },
+      onSettled: () => {
+        setSavingDate(null);
       },
     }),
   );
@@ -147,6 +160,7 @@ export function UncertainDaysReview({
     completeness: DayCompletenessReview,
   ) => {
     const trimmed = (notesByDate[date] ?? "").trim();
+    setSavingDate(date);
     saveReview.mutate({
       memberId,
       date,
@@ -160,12 +174,20 @@ export function UncertainDaysReview({
       title="Uncertain days review"
       headingAs="h3"
       count={uncertainDays.length}
-      caption="Days with low or incomplete calories are flagged here. Only explicit fasting counts as 0 kcal."
+      caption={
+        uncertainDays.length > 0
+          ? "Low or incomplete days need quick classification. Only Fasting counts as 0 kcal."
+          : "Only explicit fasting counts as 0 kcal; untracked days stay blank."
+      }
     >
       {uncertainDays.length === 0 ? (
-        <EmptyState size="inline">
-          No uncertain days need review in the current weekly window.
-        </EmptyState>
+        <Row align="center" gap="xs" className="py-1 text-sm text-foreground">
+          <CheckIcon
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-positive"
+          />
+          <span>No uncertain days need review in this weekly window.</span>
+        </Row>
       ) : (
         <Stack gap="xs">
           <ul
@@ -176,6 +198,8 @@ export function UncertainDaysReview({
               const noteValue = notesByDate[day.date] ?? "";
               const noteOpen = Boolean(noteOpenByDate[day.date]);
               const noteInputId = `${noteListId}-note-${day.date}`;
+              const isSavingThisDay =
+                saveReview.isPending && savingDate === day.date;
               const busy = saveReview.isPending;
               const foodCounts = [
                 `${formatCount(day.eatenFoodCount)} eaten`,
@@ -190,12 +214,18 @@ export function UncertainDaysReview({
                 .join(" · ");
 
               return (
-                <li key={day.date} className="py-2.5">
+                <li key={day.date} className="py-2">
                   <Stack gap="xs">
-                    <Row justify="between" align="center" gap="sm" wrap>
-                      <Row align="center" gap="xs" wrap>
+                    <Row justify="between" align="baseline" gap="sm" wrap>
+                      <Row align="center" gap="xs" wrap className="min-w-0">
                         <span className="text-sm font-medium text-foreground-strong">
                           {formatCalendarDay(day.date, "weekdayMonthDay")}
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {day.reason
+                            ? DAY_REVIEW_REASON_LABELS[day.reason]
+                            : "Needs classification"}{" "}
+                          · {foodCounts}
                         </span>
                         {day.completeness !== "uncertain" && (
                           <Badge variant="warning" size="xs">
@@ -208,24 +238,20 @@ export function UncertainDaysReview({
                           </Badge>
                         )}
                       </Row>
-                      <span className="font-mono text-sm text-foreground-strong tabular-nums">
+                      <span className="shrink-0 font-mono text-sm text-foreground-strong tabular-nums">
                         {day.loggedKcal != null
                           ? formatKcal(day.loggedKcal)
                           : "No calories"}
                       </span>
                     </Row>
 
-                    <Description size="xs">
-                      {day.reason
-                        ? DAY_REVIEW_REASON_LABELS[day.reason]
-                        : "Needs classification"}{" "}
-                      · {foodCounts}
-                    </Description>
-
                     {isOwner && (
-                      <Stack gap="xs" className="pt-0.5">
+                      <Stack gap="xs">
                         <Row justify="between" align="center" gap="xs" wrap>
-                          <Row gap="xs" wrap>
+                          <fieldset
+                            aria-label={`Classify ${formatCalendarDay(day.date, "dateShort")}`}
+                            className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+                          >
                             {REVIEW_CHOICES.map((choice) => (
                               <Button
                                 key={choice}
@@ -236,33 +262,41 @@ export function UncertainDaysReview({
                                     ? "secondary"
                                     : "outline"
                                 }
+                                title={REVIEW_CHOICE_HINTS[choice]}
                                 disabled={busy}
                                 onClick={() => handleClassify(day.date, choice)}
                               >
                                 {REVIEW_CHOICE_LABELS[choice]}
                               </Button>
                             ))}
+                          </fieldset>
+                          <Row align="center" gap="xs">
+                            {isSavingThisDay && (
+                              <output className="text-2xs text-muted-foreground">
+                                Saving…
+                              </output>
+                            )}
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              aria-expanded={noteOpen}
+                              aria-controls={noteInputId}
+                              onClick={() =>
+                                setNoteOpenByDate((prev) => ({
+                                  ...prev,
+                                  [day.date]: !prev[day.date],
+                                }))
+                              }
+                            >
+                              {noteOpen
+                                ? "Hide note"
+                                : noteValue.trim().length > 0
+                                  ? "Edit note"
+                                  : "Add note"}
+                            </Button>
                           </Row>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            disabled={busy}
-                            aria-expanded={noteOpen}
-                            aria-controls={noteInputId}
-                            onClick={() =>
-                              setNoteOpenByDate((prev) => ({
-                                ...prev,
-                                [day.date]: !prev[day.date],
-                              }))
-                            }
-                          >
-                            {noteOpen
-                              ? "Hide note"
-                              : noteValue.trim().length > 0
-                                ? "Edit note"
-                                : "Add note"}
-                          </Button>
                         </Row>
 
                         {noteOpen && (
@@ -430,19 +464,23 @@ function ProposalBreakdown({
   return (
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm" wrap>
-        <Row align="center" gap="sm" wrap>
+        <Row align="center" gap="xs" wrap>
           <Badge variant={proposal.isHeld ? "warning" : "secondary"} size="sm">
             {CHECK_IN_RECOMMENDATION_LABELS[proposal.recommendation]}
           </Badge>
-          {proposal.isHeld && proposal.holdReason ? (
+          {proposal.isHeld && proposal.holdReason && (
             <Badge variant="warning" size="sm">
-              Paused: {HOLD_REASON_LABELS[proposal.holdReason]}
-            </Badge>
-          ) : (
-            <Badge variant="outline" size="sm">
-              {CONFIDENCE_LABELS[proposal.confidence]}
+              <PausedIcon className="size-2.5" />
+              Paused · {HOLD_REASON_LABELS[proposal.holdReason]}
             </Badge>
           )}
+          <Badge
+            variant={confidenceBadgeVariant(proposal.confidence)}
+            size="sm"
+            title={CONFIDENCE_DETAILS[proposal.confidence]}
+          >
+            {CONFIDENCE_LABELS[proposal.confidence]}
+          </Badge>
         </Row>
         <span className="font-mono text-xs text-muted-foreground tabular-nums">
           {formatCalendarDay(proposal.windowFrom, "monthDay")} –{" "}
@@ -450,6 +488,13 @@ function ProposalBreakdown({
           {proposal.algorithmVersion}
         </span>
       </Row>
+
+      {proposal.isHeld && proposal.holdReason && (
+        <p className="flex items-start gap-1.5 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
+          <PausedIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span>{HOLD_REASON_DETAILS[proposal.holdReason]}</span>
+        </p>
+      )}
 
       <div className="grid gap-3 border-y border-border py-3 sm:grid-cols-3">
         <div>
@@ -704,11 +749,17 @@ export function WeeklyCheckInSection({
           their program.
         </EmptyState>
       ) : !pendingCheckIn ? (
-        <Stack gap="sm">
-          <EmptyState size="inline">
-            No pending weekly check-in right now. Accepted targets stay locked
-            until the next check-in decision.
-          </EmptyState>
+        <Stack gap="xs">
+          <Row align="center" gap="xs" className="py-1 text-sm text-foreground">
+            <CheckIcon
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-positive"
+            />
+            <span>
+              No pending check-in. Accepted targets stay locked until your next
+              check-in.
+            </span>
+          </Row>
           <Disclosure
             summary="Preview current week proposal"
             keepFolded
@@ -782,11 +833,14 @@ export function WeeklyCheckInSection({
 
             {isOwner ? (
               <Stack gap="md" className="border-t border-border pt-3">
-                <Row as="fieldset" gap="xs" wrap aria-label="Check-in decision">
+                <fieldset
+                  aria-label="Check-in decision"
+                  className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
+                >
                   <Button
                     type="button"
                     size="sm"
-                    variant={actionMode === "accept" ? "default" : "outline"}
+                    variant={actionMode === "accept" ? "outline" : "ghost"}
                     aria-pressed={actionMode === "accept"}
                     onClick={() => {
                       setActionMode("accept");
@@ -798,7 +852,7 @@ export function WeeklyCheckInSection({
                   <Button
                     type="button"
                     size="sm"
-                    variant={actionMode === "edit" ? "default" : "outline"}
+                    variant={actionMode === "edit" ? "outline" : "ghost"}
                     aria-pressed={actionMode === "edit"}
                     onClick={() => {
                       setActionMode("edit");
@@ -810,7 +864,7 @@ export function WeeklyCheckInSection({
                   <Button
                     type="button"
                     size="sm"
-                    variant={actionMode === "skip" ? "default" : "outline"}
+                    variant={actionMode === "skip" ? "outline" : "ghost"}
                     aria-pressed={actionMode === "skip"}
                     onClick={() => {
                       setActionMode("skip");
@@ -819,7 +873,7 @@ export function WeeklyCheckInSection({
                   >
                     Skip week
                   </Button>
-                </Row>
+                </fieldset>
 
                 {actionMode === "edit" && (
                   <div className="grid gap-3 sm:grid-cols-3">

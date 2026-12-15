@@ -20,6 +20,7 @@ import {
   type CoachingChartSeries,
   createMeasurementDotsLayer,
   createTrendLinesLayer,
+  createUncertaintyBandLayer,
   selectSparseDateTicks,
 } from "./coaching-charts";
 import { NutritionTrend } from "./nutrition-trend";
@@ -353,7 +354,8 @@ describe("NutritionTrend", () => {
     expect(screen.getByRole("button", { name: "Save program" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    // Switch to shared member: read-only, paused state visible, owner edit/decision buttons hidden
+    // Switch to shared Diary-only member: read-only, paused state visible, owner buttons hidden,
+    // and migration-specific replay/readiness clutter omitted
     fireEvent.click(screen.getByRole("button", { name: "Member Two" }));
     expect(screen.getByText("Shared · Read-only")).toBeTruthy();
     expect(
@@ -362,8 +364,9 @@ describe("NutritionTrend", () => {
     expect(screen.queryByRole("button", { name: "Edit program" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept target" })).toBeNull();
     expect(
-      screen.getByText(/No imported trend or expenditure benchmarks/),
-    ).toBeTruthy();
+      screen.queryByText("Replay comparison (imported vs computed)"),
+    ).toBeNull();
+    expect(screen.queryByText("Independent switch readiness")).toBeNull();
 
     view.unmount();
     client.clear();
@@ -453,6 +456,14 @@ describe("NutritionTrend", () => {
         "Classify each day below so expenditure updates stay accurate.",
       ),
     ).toBeTruthy();
+    // Paused reason remains surfaced alongside uncertain-day attention and Diary-only history omits migration sections
+    expect(
+      screen.getAllByText(/Paused · Not enough logged days/).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByText("Independent switch readiness")).toBeNull();
+    expect(
+      screen.queryByText("Replay comparison (imported vs computed)"),
+    ).toBeNull();
 
     view.unmount();
     client.clear();
@@ -665,5 +676,137 @@ describe("NutritionTrend", () => {
     // Keep exported series type referenced cleanly
     const _typeCheck: CoachingChartSeries[] = [];
     expect(_typeCheck).toHaveLength(0);
+  });
+
+  it("distinguishes measured dots from estimate rings, partial markers, fasting diamonds, and draws uncertainty bands", () => {
+    const Dots = createMeasurementDotsLayer({
+      dotSeriesId: LOGGED_INTAKE_SERIES_ID,
+      estimatedDates: new Set(["2026-04-02"]),
+      partialDates: new Set(["2026-04-03"]),
+      fastingDates: new Set(["2026-04-04"]),
+    });
+    const Band = createUncertaintyBandLayer({
+      seriesId: EXPENDITURE_SERIES_ID,
+      bandByDate: new Map([
+        ["2026-04-01", { low: 2200, high: 2600 }],
+        ["2026-04-02", { low: 2250, high: 2550 }],
+      ]),
+    });
+
+    const series: Parameters<typeof Band>[0]["series"] = [
+      {
+        id: EXPENDITURE_SERIES_ID,
+        color: "var(--chart-1)",
+        data: [
+          { data: { x: "2026-04-01", y: 2400 }, position: { x: 0, y: 60 } },
+          { data: { x: "2026-04-02", y: 2400 }, position: { x: 40, y: 60 } },
+        ],
+      },
+    ];
+
+    const points: Parameters<typeof Dots>[0]["points"] = [
+      {
+        id: "in.0",
+        indexInSeries: 0,
+        absIndex: 0,
+        seriesIndex: 0,
+        seriesId: LOGGED_INTAKE_SERIES_ID,
+        seriesColor: "var(--chart-3)",
+        x: 0,
+        y: 90,
+        color: "var(--chart-3)",
+        borderColor: "var(--chart-3)",
+        data: {
+          x: "2026-04-01",
+          y: 2100,
+          xFormatted: "2026-04-01",
+          yFormatted: "2100",
+        },
+      },
+      {
+        id: "in.1",
+        indexInSeries: 1,
+        absIndex: 1,
+        seriesIndex: 0,
+        seriesId: LOGGED_INTAKE_SERIES_ID,
+        seriesColor: "var(--chart-3)",
+        x: 40,
+        y: 88,
+        color: "var(--chart-3)",
+        borderColor: "var(--chart-3)",
+        data: {
+          x: "2026-04-02",
+          y: 2150,
+          xFormatted: "2026-04-02",
+          yFormatted: "2150",
+        },
+      },
+      {
+        id: "in.2",
+        indexInSeries: 2,
+        absIndex: 2,
+        seriesIndex: 0,
+        seriesId: LOGGED_INTAKE_SERIES_ID,
+        seriesColor: "var(--chart-3)",
+        x: 80,
+        y: 140,
+        color: "var(--chart-3)",
+        borderColor: "var(--chart-3)",
+        data: {
+          x: "2026-04-03",
+          y: 750,
+          xFormatted: "2026-04-03",
+          yFormatted: "750",
+        },
+      },
+      {
+        id: "in.3",
+        indexInSeries: 3,
+        absIndex: 3,
+        seriesIndex: 0,
+        seriesId: LOGGED_INTAKE_SERIES_ID,
+        seriesColor: "var(--chart-3)",
+        x: 120,
+        y: 180,
+        color: "var(--chart-3)",
+        borderColor: "var(--chart-3)",
+        data: {
+          x: "2026-04-04",
+          y: 0,
+          xFormatted: "2026-04-04",
+          yFormatted: "0",
+        },
+      },
+    ];
+
+    const layerProps = {
+      series,
+      points,
+      yScale: (v: number) => 200 - v / 20,
+      currentSlice: null,
+    } as unknown as Parameters<typeof Dots>[0];
+
+    const svg = render(
+      <svg>
+        <Band {...layerProps} />
+        <Dots {...layerProps} />
+      </svg>,
+    );
+
+    expect(
+      svg.container.querySelectorAll('g[data-uncertainty-band="true"] path'),
+    ).toHaveLength(1);
+    const measured = svg.container.querySelector('[data-dot-kind="measured"]');
+    const estimate = svg.container.querySelector('[data-dot-kind="estimate"]');
+    const partial = svg.container.querySelector('[data-dot-kind="partial"]');
+    const fasting = svg.container.querySelector('[data-dot-kind="fasting"]');
+    expect(measured?.getAttribute("fill")).toBe("var(--chart-3)");
+    expect(estimate?.getAttribute("fill")).toBe("var(--card)");
+    expect(estimate?.getAttribute("stroke")).toBe("var(--chart-3)");
+    expect(partial?.getAttribute("stroke")).toBe("var(--warning)");
+    expect(partial?.getAttribute("stroke-dasharray")).toBe("2.2 1.5");
+    expect(fasting?.tagName.toLowerCase()).toBe("path");
+    expect(fasting?.getAttribute("fill")).toBe("var(--info)");
+    svg.unmount();
   });
 });

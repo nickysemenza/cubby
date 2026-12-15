@@ -8,9 +8,11 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  confidenceBadgeVariant,
   evaluateSwitchReadiness,
   formatSignedWeightDelta,
   formatWeight,
+  hasImportedHistoryContext,
   summarizeReplayComparison,
   summarizeWindowCoverage,
 } from "./coaching-model";
@@ -237,5 +239,59 @@ describe("coaching-model", () => {
       { healthConnected: false, unit: "kg" },
     );
     expect(setupNeeded.overall).toBe("setup_needed");
+  });
+
+  it("detects imported history context cleanly so Diary-only profiles avoid migration clutter", () => {
+    expect(hasImportedHistoryContext(makeOverview())).toBe(false);
+    expect(
+      hasImportedHistoryContext(
+        makeOverview({
+          historySummary: {
+            hasHistoricalData: true,
+            earliestDate: "2026-04-01",
+            latestDate: "2026-04-14",
+            dailyIntakeCount: 5,
+            foodEntryCount: 0,
+            bodyMeasurementCount: 0,
+            targetSnapshotCount: 0,
+            trendBenchmarkCount: 0,
+            expenditureBenchmarkCount: 0,
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      hasImportedHistoryContext(
+        makeOverview({
+          program: {
+            ...makeOverview().program!,
+            cutoverDate: "2026-04-10",
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      hasImportedHistoryContext(
+        makeOverview({
+          series: [
+            makeDay("2026-04-14", {
+              benchmarks: {
+                trendWeightKg: 75.0,
+                trendSource: "synthetic_ref",
+                expenditureKcal: null,
+                expenditureSource: null,
+                historicalTargetKcal: null,
+                historicalTargetSource: null,
+              },
+            }),
+          ],
+        }),
+      ),
+    ).toBe(true);
+
+    expect(confidenceBadgeVariant("high")).toBe("positive");
+    expect(confidenceBadgeVariant("medium")).toBe("secondary");
+    expect(confidenceBadgeVariant("low")).toBe("warning");
+    expect(confidenceBadgeVariant("none")).toBe("outline");
   });
 });

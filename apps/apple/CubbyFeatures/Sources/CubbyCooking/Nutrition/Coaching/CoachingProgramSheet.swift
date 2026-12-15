@@ -12,6 +12,7 @@ package struct CoachingProgramEditorSheet: View {
     package let existingProgram: CoachingProgramOut?
     package let latestWeightKg: Double?
     package let weightUnit: CoachingWeightUnit
+    package let hasHistoricalData: Bool
     package let onSaved: @MainActor () async -> Void
 
     @Environment(AppModel.self) private var appModel
@@ -31,6 +32,7 @@ package struct CoachingProgramEditorSheet: View {
         existingProgram: CoachingProgramOut?,
         latestWeightKg: Double?,
         weightUnit: CoachingWeightUnit,
+        hasHistoricalData: Bool = false,
         onSaved: @escaping @MainActor () async -> Void
     ) {
         self.memberId = memberId
@@ -39,6 +41,7 @@ package struct CoachingProgramEditorSheet: View {
         self.existingProgram = existingProgram
         self.latestWeightKg = latestWeightKg
         self.weightUnit = weightUnit
+        self.hasHistoricalData = hasHistoricalData
         self.onSaved = onSaved
     }
 
@@ -398,6 +401,10 @@ package struct CoachingProgramEditorSheet: View {
         }
     }
 
+    private var showCutoverInline: Bool {
+        hasHistoricalData || draft.hasCutoverDate || existingProgram?.cutoverDate != nil
+    }
+
     private var scheduleAndCutoverSection: some View {
         Section {
             if isOwner {
@@ -414,30 +421,42 @@ package struct CoachingProgramEditorSheet: View {
                 )
                 .environment(\.timeZone, HouseholdDay.timeZone)
 
-                Toggle("Set individual cutover date", isOn: $draft.hasCutoverDate)
+                if showCutoverInline {
+                    Toggle("Set individual cutover date", isOn: $draft.hasCutoverDate)
 
-                if draft.hasCutoverDate {
-                    DatePicker(
-                        "Cutover date",
-                        selection: $draft.cutoverDate,
-                        displayedComponents: .date
-                    )
-                    .environment(\.timeZone, HouseholdDay.timeZone)
+                    if draft.hasCutoverDate {
+                        DatePicker(
+                            "Cutover date",
+                            selection: $draft.cutoverDate,
+                            displayedComponents: .date
+                        )
+                        .environment(\.timeZone, HouseholdDay.timeZone)
+                    }
+                } else {
+                    DisclosureGroup("Source cutover (optional)") {
+                        Toggle("Set individual cutover date", isOn: $draft.hasCutoverDate)
+                        Text(
+                            "Only needed if you import historical records later and want imported days before a date to take precedence over Cubby diary."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
                 }
             } else if let program = existingProgram {
                 LabeledContent("Check-in day", value: CoachingFormat.weekdayName(program.checkInWeekday))
                 LabeledContent("Effective from", value: CoachingFormat.fullDate(program.effectiveFrom))
-                LabeledContent(
-                    "Cutover date",
-                    value: program.cutoverDate.map(CoachingFormat.fullDate) ?? "Not set"
-                )
+                if let cutover = program.cutoverDate {
+                    LabeledContent("Cutover date", value: CoachingFormat.fullDate(cutover))
+                }
             }
         } header: {
-            Text("Check-in & cutover")
+            Text(showCutoverInline ? "Check-in & cutover" : "Check-in schedule")
         } footer: {
-            Text(
-                "Cutover is per member and independent of Apple Health backfill: days before prefer imported history; days on/after prefer Cubby diary."
-            )
+            if showCutoverInline {
+                Text(
+                    "Cutover is per member and independent of Apple Health backfill: days before prefer imported history; days on/after prefer Cubby diary."
+                )
+            }
         }
     }
 

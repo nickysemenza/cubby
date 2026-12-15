@@ -18,6 +18,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { EditIcon } from "~/ui/icons/edit.gen";
+import { PausedIcon } from "~/ui/icons/paused.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
@@ -51,6 +52,7 @@ import {
   formatKcal,
   formatWeight,
   formatWeightVelocity,
+  hasImportedHistoryContext,
   summarizeWindowCoverage,
   weekdayLabelFromIndex,
 } from "./coaching-model";
@@ -106,12 +108,14 @@ function ProgramSummarySection({
   asOfDate,
   isOwner,
   unit,
+  showMigrationDetails,
   onEdit,
 }: {
   program: CoachingProgramOut | null;
   asOfDate: string;
   isOwner: boolean;
   unit: WeightUnit;
+  showMigrationDetails: boolean;
   onEdit: () => void;
 }) {
   const todayDay: DayOfWeek = useMemo(
@@ -175,15 +179,23 @@ function ProgramSummarySection({
                   program.proteinTargetMode === "g_per_kg"
                     ? `${formatCount(program.proteinTargetValue, 2)} g/kg`
                     : `${formatCount(program.proteinTargetValue, 0)} g/day`,
-                context: `${formatCount(program.fatSharePct, 0)}% fat · ${distributionSummary(program)}`,
+                context: showMigrationDetails
+                  ? `${formatCount(program.fatSharePct, 0)}% fat · ${distributionSummary(program)}`
+                  : `${formatCount(program.fatSharePct, 0)}% fat share`,
               },
-              {
-                label: "Cutover & sources",
-                value: program.cutoverDate
-                  ? formatCalendarDay(program.cutoverDate, "dateShort")
-                  : "Not set",
-                context: `Post: ${precedenceLabel(program.sourcePrecedence.intake)}`,
-              },
+              showMigrationDetails
+                ? {
+                    label: "Cutover & sources",
+                    value: program.cutoverDate
+                      ? formatCalendarDay(program.cutoverDate, "dateShort")
+                      : "Not set",
+                    context: `Post: ${precedenceLabel(program.sourcePrecedence.intake)}`,
+                  }
+                : {
+                    label: "Weekly schedule",
+                    value: distributionSummary(program),
+                    context: `${weekdayLabelFromIndex(program.checkInWeekday)} check-ins`,
+                  },
             ]}
           />
 
@@ -418,6 +430,10 @@ function CoachingMemberContent({
 
   const needsOwnerAttention =
     overview.uncertainDays.length > 0 || overview.pendingCheckIn != null;
+  const showMigrationTools = useMemo(
+    () => hasImportedHistoryContext(overview),
+    [overview],
+  );
   const programVersionKey = program?.updatedAt
     ? program.updatedAt.toISOString()
     : "new";
@@ -487,9 +503,19 @@ function CoachingMemberContent({
       {needsOwnerAttention && (
         <Alert variant="default">
           <AlertTitle>
-            {overview.pendingCheckIn
-              ? "Weekly check-in ready"
-              : `${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day needs" : "days need"} review`}
+            <Row align="center" gap="xs" wrap>
+              <span>
+                {overview.pendingCheckIn
+                  ? "Weekly check-in ready"
+                  : `${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day needs" : "days need"} review`}
+              </span>
+              {latest?.isHeld && latest.holdReason && (
+                <Badge variant="warning" size="xs">
+                  <PausedIcon className="size-2.5" />
+                  Paused · {HOLD_REASON_LABELS[latest.holdReason]}
+                </Badge>
+              )}
+            </Row>
           </AlertTitle>
           <AlertDescription>
             <Row justify="between" align="center" gap="sm" wrap>
@@ -522,6 +548,7 @@ function CoachingMemberContent({
           series={overview.series}
           unit={unit}
           targetWeightKg={program?.targetWeightKg ?? null}
+          hasHistoricalData={showMigrationTools}
         />
         <ExpenditureIntakeChart
           series={overview.series}
@@ -554,18 +581,21 @@ function CoachingMemberContent({
         asOfDate={overview.asOfDate}
         isOwner={isOwner}
         unit={unit}
+        showMigrationDetails={showMigrationTools}
         onEdit={() => setEditorOpen(true)}
       />
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <ReplayComparisonSection overview={overview} unit={unit} />
-        <SwitchReadinessSection
-          overview={overview}
-          healthConnected={healthConnected}
-          unit={unit}
-          onEditProgram={isOwner ? () => setEditorOpen(true) : undefined}
-        />
-      </div>
+      {showMigrationTools && (
+        <div className="grid gap-6 xl:grid-cols-2">
+          <ReplayComparisonSection overview={overview} unit={unit} />
+          <SwitchReadinessSection
+            overview={overview}
+            healthConnected={healthConnected}
+            unit={unit}
+            onEditProgram={isOwner ? () => setEditorOpen(true) : undefined}
+          />
+        </div>
+      )}
 
       <CheckInHistory
         memberId={overview.member.id}
@@ -595,6 +625,7 @@ function CoachingMemberContent({
           }
           latestExpenditureKcal={latest?.expenditureKcal ?? null}
           unit={unit}
+          hasHistoricalData={showMigrationTools}
           onSaved={onRefresh}
         />
       )}
@@ -663,35 +694,43 @@ export function NutritionTrend() {
         </Row>
 
         <Row align="center" gap="sm" wrap>
-          <Row as="fieldset" gap="xs" aria-label="Trend window">
+          <fieldset
+            aria-label="Trend window"
+            className="m-0 inline-flex items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
+          >
             {RANGE_OPTIONS.map((option) => (
               <Button
                 key={option.days}
                 type="button"
                 size="xs"
-                variant={rangeDays === option.days ? "secondary" : "ghost"}
+                variant={rangeDays === option.days ? "outline" : "ghost"}
                 aria-pressed={rangeDays === option.days}
+                title={`${option.days} days`}
                 onClick={() => setRangeDays(option.days)}
               >
                 {option.label}
               </Button>
             ))}
-          </Row>
+          </fieldset>
 
-          <Row as="fieldset" gap="xs" aria-label="Weight unit">
+          <fieldset
+            aria-label="Weight unit"
+            className="m-0 inline-flex items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
+          >
             {(["kg", "lb"] as const).map((candidate) => (
               <Button
                 key={candidate}
                 type="button"
                 size="xs"
-                variant={unit === candidate ? "secondary" : "ghost"}
+                variant={unit === candidate ? "outline" : "ghost"}
                 aria-pressed={unit === candidate}
+                title={candidate === "kg" ? "Kilograms" : "Pounds"}
                 onClick={() => setUnit(candidate)}
               >
                 {candidate}
               </Button>
             ))}
-          </Row>
+          </fieldset>
         </Row>
       </Row>
 

@@ -28,6 +28,7 @@ package struct CoachingCheckInSheet: View {
     @State private var savingDayDate: String?
     @State private var dayReviewError: String?
     @State private var dayNotes: [String: String] = [:]
+    @State private var expandedNoteDates: Set<String> = []
 
     @State private var decision: DecideCoachingCheckInInputDecision = .accept
     @State private var editedKcalText = ""
@@ -36,6 +37,7 @@ package struct CoachingCheckInSheet: View {
     @State private var useCustomFatShare = false
     @State private var editedFatSharePct = 28
     @State private var decisionReason = ""
+    @State private var showAcceptNote = false
     @State private var isDeciding = false
     @State private var decisionError: String?
     @State private var didSeedDecisionFields = false
@@ -206,73 +208,62 @@ package struct CoachingCheckInSheet: View {
     private func uncertainDayRow(_ day: CoachingUncertainDay) -> some View {
         let key = day.date.rawValue
         let isBusy = savingDayDate == key
-        return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            HStack(alignment: .firstTextBaseline) {
+        let noteOpen = expandedNoteDates.contains(key)
+        let currentNote = dayNotes[key] ?? ""
+        let summaryFacts: String = {
+            var parts: [String] = [
+                CoachingFormat.uncertainDayShortReason(for: day),
+                "\(day.eatenFoodCount) eaten",
+            ]
+            if day.plannedFoodCount > 0 { parts.append("\(day.plannedFoodCount) planned") }
+            if day.skippedFoodCount > 0 { parts.append("\(day.skippedFoodCount) skipped") }
+            if day.hasEstimates { parts.append("includes estimates") }
+            return parts.joined(separator: " · ")
+        }()
+
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Text(CoachingFormat.weekdayDay(day.date))
                     .font(.cubbyTitle)
-                Spacer()
-                StatusPill(
-                    text: CoachingFormat.completenessLabel(day.completeness),
-                    tone: CoachingFormat.completenessTone(day.completeness)
-                )
+                Spacer(minLength: CubbyTokens.Space.xs)
+                Text(day.loggedKcal.map(CoachingFormat.kcal) ?? "No kcal")
+                    .font(.cubbyData)
+                    .foregroundStyle(CubbyTokens.foreground)
+                if day.completeness != .uncertain {
+                    StatusPill(
+                        text: CoachingFormat.completenessLabel(day.completeness),
+                        tone: CoachingFormat.completenessTone(day.completeness)
+                    )
+                }
             }
 
-            Text(CoachingFormat.uncertainDayReasonText(for: day))
+            Text(summaryFacts)
                 .font(.caption)
                 .foregroundStyle(CubbyTokens.foregroundSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
-                Text(
-                    day.loggedKcal.map { "Logged \(CoachingFormat.kcal($0))" } ?? "No calories logged"
-                )
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-
-                Text("\(day.eatenFoodCount) eaten")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-
-                if day.plannedFoodCount > 0 {
-                    Text("\(day.plannedFoodCount) planned")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-                if day.skippedFoodCount > 0 {
-                    Text("\(day.skippedFoodCount) skipped")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-                if day.hasEstimates {
-                    Text("Includes estimates")
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-            }
-
             if isOwner {
-                TextField(
-                    "Optional note (e.g., ate out, intentional fast)",
-                    text: Binding(
-                        get: { dayNotes[key] ?? "" },
-                        set: { dayNotes[key] = $0 }
-                    )
-                )
-                .font(.caption)
-
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     ForEach(DayCompletenessReview.allCases, id: \.self) { option in
                         Button {
                             Task { await saveDayReview(date: day.date, completeness: option) }
                         } label: {
                             Text(CoachingFormat.reviewOptionLabel(option))
-                                .font(.caption.weight(.semibold))
+                                .font(.caption.weight(option == .complete ? .semibold : .medium))
                                 .foregroundStyle(CubbyTokens.foreground)
                                 .padding(.horizontal, CubbyTokens.Space.sm)
                                 .frame(minHeight: CubbyTokens.hitTarget)
-                                .background(Capsule().fill(CubbyTokens.well))
+                                .background(
+                                    RoundedRectangle(
+                                        cornerRadius: CubbyTokens.Radius.control, style: .continuous
+                                    )
+                                    .fill(option == .complete ? CubbyTokens.well : CubbyTokens.surface)
+                                )
                                 .overlay(
-                                    Capsule().strokeBorder(
+                                    RoundedRectangle(
+                                        cornerRadius: CubbyTokens.Radius.control, style: .continuous
+                                    )
+                                    .strokeBorder(
                                         CubbyTokens.hairlineStrong,
                                         lineWidth: CubbyTokens.hairlineWidth
                                     )
@@ -280,8 +271,45 @@ package struct CoachingCheckInSheet: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isBusy)
+                        .accessibilityLabel(
+                            "Mark \(CoachingFormat.weekdayDay(day.date)) as \(CoachingFormat.reviewOptionLabel(option))"
+                        )
                         .accessibilityHint(CoachingFormat.reviewOptionDetail(option))
                     }
+
+                    Button {
+                        if noteOpen {
+                            expandedNoteDates.remove(key)
+                        } else {
+                            expandedNoteDates.insert(key)
+                        }
+                    } label: {
+                        Text(
+                            noteOpen
+                                ? "Hide note"
+                                : (currentNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? "Add note" : "Edit note")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .padding(.horizontal, CubbyTokens.Space.xs)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                }
+                .padding(.top, 2)
+
+                if noteOpen {
+                    TextField(
+                        "Optional note (e.g., ate out, intentional fast)",
+                        text: Binding(
+                            get: { dayNotes[key] ?? "" },
+                            set: { dayNotes[key] = $0 }
+                        )
+                    )
+                    .font(.caption)
+                    .disabled(isBusy)
                 }
                 if isBusy {
                     LoadingIndicator(label: "Updating day and recomputing")
@@ -352,28 +380,34 @@ package struct CoachingCheckInSheet: View {
 
     private func proposalSummarySection(_ proposal: CheckInProposalSnapshot) -> some View {
         Section {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(
-                        "Window \(CoachingFormat.dateRange(from: proposal.windowFrom, to: proposal.windowTo))"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    Text(CoachingFormat.recommendationLabel(proposal.recommendation))
-                        .font(.cubbyHeadline)
-                }
-                Spacer()
-                StatusPill(
-                    text: CoachingFormat.confidenceLabel(proposal.confidence),
-                    tone: CoachingFormat.confidenceTone(proposal.confidence)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(
+                    "Window \(CoachingFormat.dateRange(from: proposal.windowFrom, to: proposal.windowTo))"
                 )
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                Text(CoachingFormat.recommendationLabel(proposal.recommendation))
+                    .font(.cubbyHeadline)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                    if proposal.isHeld {
+                        StatusPill(
+                            text: CoachingFormat.holdBadgeLabel(proposal.holdReason),
+                            tone: .warning,
+                            symbol: .paused
+                        )
+                    }
+                    StatusPill(
+                        text: CoachingFormat.confidenceLabel(proposal.confidence),
+                        tone: CoachingFormat.confidenceTone(proposal.confidence)
+                    )
+                }
             }
 
             if proposal.isHeld {
                 WellInset {
                     Label(CoachingFormat.holdReasonLabel(proposal.holdReason), icon: .paused)
                         .font(.caption)
-                        .foregroundStyle(CubbyTokens.warning)
+                        .foregroundStyle(CubbyTokens.warningInk)
                 }
             }
 
@@ -534,12 +568,20 @@ package struct CoachingCheckInSheet: View {
                 }
             }
 
-            TextField(
-                reasonPlaceholder,
-                text: $decisionReason,
-                axis: .vertical
-            )
-            .lineLimit(2...4)
+            if decision == .accept, !showAcceptNote, decisionReason.isEmpty {
+                Button("Add optional note") {
+                    showAcceptNote = true
+                }
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.interaction)
+            } else {
+                TextField(
+                    reasonPlaceholder,
+                    text: $decisionReason,
+                    axis: .vertical
+                )
+                .lineLimit(2...4)
+            }
 
             if let errorText = decisionValidationError {
                 Label(errorText, icon: .warning)

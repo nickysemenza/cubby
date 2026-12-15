@@ -128,6 +128,30 @@ export const CONFIDENCE_LABELS: Record<CoachingConfidence, string> = {
   none: "No estimate yet",
 };
 
+export const CONFIDENCE_DETAILS: Record<CoachingConfidence, string> = {
+  high: "Steady recent intake and weigh-ins.",
+  medium: "Good recent coverage; uncertainty narrows with more days.",
+  low: "Building baseline; wide uncertainty range.",
+  none: "Needs paired intake and weigh-ins to estimate.",
+};
+
+export type ConfidenceTone = "positive" | "secondary" | "warning" | "outline";
+
+export function confidenceBadgeVariant(
+  confidence: CoachingConfidence,
+): ConfidenceTone {
+  switch (confidence) {
+    case "high":
+      return "positive";
+    case "medium":
+      return "secondary";
+    case "low":
+      return "warning";
+    case "none":
+      return "outline";
+  }
+}
+
 export const HOLD_REASON_LABELS: Record<CoachingHoldReason, string> = {
   insufficient_history: "Building 7-day baseline",
   sparse_intake: "Not enough logged days",
@@ -162,6 +186,13 @@ export const REVIEW_CHOICE_LABELS: Record<DayCompletenessReview, string> = {
   partial: "Partial",
   fasting: "Fasting (0 kcal)",
   untracked: "Untracked",
+};
+
+export const REVIEW_CHOICE_HINTS: Record<DayCompletenessReview, string> = {
+  complete: "Logged all food eaten that day",
+  partial: "Some food wasn’t logged — exclude from energy balance",
+  fasting: "Intentional 0 kcal day",
+  untracked: "Not logged — treated as missing, never zero",
 };
 
 export const DAY_REVIEW_REASON_LABELS: Record<DayReviewReason, string> = {
@@ -210,6 +241,20 @@ export const WEIGHT_SOURCE_LABELS: Record<WeightEvidenceSource, string> = {
   health_archive: "Apple Health",
   historical_import: "Historical import",
 };
+
+export function hasImportedHistoryContext(
+  overview: CoachingOverviewOut,
+): boolean {
+  if (overview.historySummary.hasHistoricalData) return true;
+  if (overview.program?.cutoverDate != null) return true;
+  return overview.series.some(
+    (day) =>
+      day.benchmarks != null &&
+      (day.benchmarks.trendWeightKg != null ||
+        day.benchmarks.expenditureKcal != null ||
+        day.benchmarks.historicalTargetKcal != null),
+  );
+}
 
 export interface WindowCoverageSummary {
   windowDays: number;
