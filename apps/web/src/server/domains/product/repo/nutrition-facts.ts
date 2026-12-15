@@ -81,7 +81,7 @@ export async function loadStoredNutritionProducts(
   });
 }
 
-export const kcalFact = (kcal: number, per: string) =>
+const kcalFact = (kcal: number, per: string) =>
   `${wasmServerFormat.format_number(Math.round(kcal))} kcal/${per}`;
 
 export const provenanceFact = (provenance: NutritionProvenance): string =>

@@ -123,7 +123,7 @@ describe("meal recipe decision totals catch-up", () => {
     });
     const occurrence = (
       decisions: RecipeDecisions,
-      decisionTotals: typeof computed | null,
+      decisionTotals: ReturnType<typeof toStoredTotals> | null,
     ) =>
       insertAndReturn(ctx.db, mealRecipe, {
         mealId: meal.id,
@@ -135,7 +135,7 @@ describe("meal recipe decision totals catch-up", () => {
       });
     const legacy = await occurrence(
       { changed: { excluded: false } },
-      { ...computed, calculationVersion: 0 },
+      { ...toStoredTotals(computed), calculationVersion: 1 },
     );
     const missing = await occurrence({ missing: { optionIndex: 0 } }, null);
     await occurrence({ default: { subRecipeMode: "expand" } }, null);

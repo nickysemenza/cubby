@@ -80,7 +80,7 @@ export const PROJECT_STATUS_LABELS = {
 } as const satisfies Record<ProjectStatus, string>;
 
 /** How a sub-project's budget relates to its parent's inclusive estimate. */
-export const projectEstimateModeValues = ["included", "extra"] as const;
+const projectEstimateModeValues = ["included", "extra"] as const;
 export const projectEstimateModeSchema = z.enum(projectEstimateModeValues);
 export type ProjectEstimateMode = z.infer<typeof projectEstimateModeSchema>;
 

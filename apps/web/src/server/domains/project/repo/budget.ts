@@ -29,7 +29,7 @@ export type ProjectBudgetTree<Row extends ProjectBudgetRow> = {
   childrenByParent: ReadonlyMap<ProjectId, ProjectId[]>;
 };
 
-export type ProjectBudgetEnvelope = {
+type ProjectBudgetEnvelope = {
   id: ProjectId;
   estimateCents: number;
   /** Null when this project has no upper estimate. */
