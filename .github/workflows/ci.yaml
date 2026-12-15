@@ -5,10 +5,6 @@ on:
     branches: [main]
   push:
     branches: [main]
-  schedule:
-    # Nightly starts every lane, catching what path filters and declared
-    # toolchains miss; unchanged tasks still replay from the Nx cache.
-    - cron: "23 8 * * *"
   workflow_dispatch:
     inputs:
       fresh:
@@ -52,7 +48,7 @@ env:
   NX_CACHE_TOKEN: ${{ secrets.NX_CACHE_TOKEN }}
 
 # Linux validation and web shards run every time and replay unchanged tasks
-# from Nx. Only nightly and manual runs use a Mac.
+# from Nx. Apple PRs and manual runs also use one Mac.
 # `CI passed` is the one required check (docs/adr/0020-cache-routed-ci.md).
 jobs:
   plan:
@@ -60,21 +56,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      # Nightly and manual runs start every filtered lane.
-      rust: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
-      chrome: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
-      apple: &run-apple ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      # Manual runs start every filtered lane.
+      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
+      chrome: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
+      apple: &run-apple ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.apple == 'true') }}
       purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
     steps:
       # A push diffs against its `before` commit with git; a pull request
       # lists its files through the API.
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: filter
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
+            apple:
+              - 'apps/apple/**'
             rust:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
@@ -110,6 +108,8 @@ jobs:
               - 'apps/web/src/server/mcp/purchase-agent-protocol.ts'
               - '.agents/skills/purchase-import/**'
               - 'packages/schemas/src/purchase*'
+      - if: *run-apple
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - if: *run-apple
         uses: ./.github/actions/setup-node-with-deps
         with:
@@ -343,7 +343,7 @@ jobs:
 
   # Host tests and the simulator build share one macOS runner: checkout, Xcode
   # selection, package clones, and the content-addressed compilation cache are
-  # restored once. PRs and pushes run only the Linux checks.
+  # restored once. Pushes to main never start this job.
   apple:
     name: Apple (host tests and simulator build)
     needs: plan

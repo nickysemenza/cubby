@@ -23,12 +23,12 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 - Validation and four shards each of Vitest and Playwright start alongside
   `Select checks`. The Nx remote cache replays unchanged tasks.
 - `Select checks` filters Rust and Chrome with `dorny/paths-filter` against
-  the PR base or the push's `before` commit. Nightly and manual runs start
-  every lane.
+  the PR base or the push's `before` commit. Manual runs start every lane.
 - PRs and pushes to main generate Apple files, check the generated directories
-  and lint Swift on Linux. They skip macOS even when Swift changes.
-- Nightly and manual CI run the host tests and compile the simulator targets
-  on one Mac with a shared compiler cache. TestFlight runs independently.
+  and lint Swift on Linux. Only PRs that touch `apps/apple/**` and manual
+  dispatches also run the Mac job.
+- Host tests and simulator compilation share one Mac and one compiler
+  cache. TestFlight runs independently.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside
   the merge gate.
 - One required check, `CI passed`, accepts a skip only for an unselected lane.
@@ -46,5 +46,5 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 
 - A docs-only PR starts every Linux lane; each replays from the cache after
   about a minute of setup.
-- Native compile and host test failures can reach main. Run CI manually
-  for native feedback before the next nightly run.
+- Changes outside `apps/apple/**` can affect generated Swift or Rust bindings.
+  Run CI manually to check their native compatibility. CI has no nightly run.
