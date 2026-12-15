@@ -39,6 +39,14 @@ declare namespace chrome {
       };
     }
     const connectNative: ((application: string) => NativePort) | undefined;
+    const sendNativeMessage:
+      | ((
+          application: string,
+          message: unknown,
+          responseCallback?: (response: unknown) => void,
+        ) => void)
+      | undefined;
+    function reload(): void;
   }
 
   namespace storage {

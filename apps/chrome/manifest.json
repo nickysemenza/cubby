@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.16.0",
+  "version": "2.72.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn5IO+4xJ9d6VFCCZjdWAu6bvEzZGNeoAbI5JgZ8a5gLO2qHEq5TeFZUXciQEsH+8D81SxTlv3TpDBtSJ54DWnl3iqaYZZ2H7Aq34KJlraC5mrbU5F9MGJfxYTJz0bw+EUXVY6pGqRBYIhcipHhpoUsyGXBnUeYvP9AVH2iWfgfxpoJ0uDpJKNAWeIli20eiqM5GeLu2IMXMj2eFPFnpjiBlsiNeqzNnJLM22kxuDS6MsWJhfXiF+uvLfFgcmsNhHgETuciZo5QsGxQzq/vWD+x0mXyORj4gGc3rvhkBy96xZ5YPWVI/C5CDeq4BwRFISKBFntZ4H5FHbuo6x4Z5PawIDAQAB",
   "description": "Saves orders, products, and recipes to Cubby and investigates household purchases with Pi.",
   "minimum_chrome_version": "120",
   "permissions": [

@@ -21,9 +21,11 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
 const args = process.argv.slice(2).filter((arg) => arg !== "--");
-const unknown = args.filter((arg) => arg !== "--release");
+const allowedArgs = new Set(["--release", "--json"]);
+const unknown = args.filter((arg) => !allowedArgs.has(arg));
 if (unknown.length > 0) fail(`unknown argument ${unknown.join(" ")}`);
 const release = args.includes("--release");
+const jsonOut = args.includes("--json");
 
 function fail(message: string): never {
   console.error(`package: ${message}`);
@@ -82,9 +84,15 @@ async function listFiles(dir: string): Promise<string[]> {
 async function verifyRelease(origins: string[]) {
   const manifest = JSON.parse(
     await readFile(join(dist, "manifest.json"), "utf8"),
-  ) as { content_security_policy?: { extension_pages?: string } };
+  ) as {
+    key?: string;
+    content_security_policy?: { extension_pages?: string };
+  };
+  if (typeof manifest.key !== "string" || manifest.key.length < 100)
+    fail("dist/manifest.json is missing the pinned public key");
   const required = [
     "manifest.json",
+    "build-info.json",
     "brand.css",
     "orchard.css",
     "browser-domains.js",
@@ -116,6 +124,8 @@ async function verifyRelease(origins: string[]) {
     fail(
       "dist/capture-origins.js must disable local origins in release builds",
     );
+  if (!built.includes("export const UPDATER_ENABLED = true;"))
+    fail("dist/capture-origins.js must enable the updater in release builds");
 }
 
 function workingTreeDirty() {
@@ -134,13 +144,16 @@ function workingTreeDirty() {
 const origins = release ? releaseOrigins() : [];
 
 const build = spawnSync(process.execPath, [join(root, "scripts/build.ts")], {
-  stdio: "inherit",
+  stdio: jsonOut ? ["ignore", "pipe", "inherit"] : "inherit",
   env: {
     ...process.env,
     ...(release ? { CUBBY_CAPTURE_RELEASE: "1" } : {}),
   },
 });
-if (build.status !== 0) process.exit(build.status ?? 1);
+if (build.status !== 0) {
+  if (jsonOut && build.stdout) process.stderr.write(build.stdout);
+  process.exit(build.status ?? 1);
+}
 
 if (release) await verifyRelease(origins);
 
@@ -148,30 +161,47 @@ const { version } = JSON.parse(
   await readFile(join(dist, "manifest.json"), "utf8"),
 ) as { version: string };
 const out = join(root, "out");
-const archive = join(
+const stagingArchive = join(
   out,
-  `cubby-capture-${version}${release ? "-store" : ""}.zip`,
+  `cubby-capture-${version}${release ? "-release" : ""}.zip`,
 );
 await mkdir(out, { recursive: true });
-await rm(archive, { force: true });
-const zip = spawnSync("zip", ["-r", "-X", "-q", archive, "."], {
+await rm(stagingArchive, { force: true });
+const zip = spawnSync("zip", ["-r", "-X", "-q", stagingArchive, "."], {
   cwd: dist,
   stdio: "inherit",
 });
 if (zip.status !== 0) process.exit(zip.status ?? 1);
 
 if (!release) {
-  console.log(archive);
+  console.log(stagingArchive);
 } else {
-  const sha256 = createHash("sha256")
-    .update(await readFile(archive))
-    .digest("hex");
-  if (workingTreeDirty())
+  const bytes = await readFile(stagingArchive);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const digestArchive = join(out, `cubby-capture-${sha256}.zip`);
+  await rm(digestArchive, { force: true });
+  const { rename } = await import("node:fs/promises");
+  await rename(stagingArchive, digestArchive);
+  if (workingTreeDirty() && !jsonOut)
     console.warn(
       "package: warning: the working tree has uncommitted changes, so the build label says dirty",
     );
-  console.log(`zip:     ${archive}`);
-  console.log(`sha256:  ${sha256}`);
-  console.log(`version: ${version}`);
-  console.log(`origins: ${origins.join(", ")}`);
+  if (jsonOut) {
+    console.log(
+      JSON.stringify({
+        zip: digestArchive,
+        assetName: `cubby-capture-${sha256}.zip`,
+        sha256,
+        size: bytes.length,
+        version,
+        origins,
+      }),
+    );
+  } else {
+    console.log(`zip:     ${digestArchive}`);
+    console.log(`sha256:  ${sha256}`);
+    console.log(`size:    ${bytes.length}`);
+    console.log(`version: ${version}`);
+    console.log(`origins: ${origins.join(", ")}`);
+  }
 }

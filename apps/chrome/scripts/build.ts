@@ -12,6 +12,7 @@
  * server is accepted.
  */
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
@@ -59,9 +60,28 @@ function gitBuildLabel() {
 }
 
 const manifestPath = join(root, "manifest.json");
-const { version } = JSON.parse(await readFile(manifestPath, "utf8")) as {
-  version: string;
-};
+const rawManifest = JSON.parse(await readFile(manifestPath, "utf8")) as Record<
+  string,
+  unknown
+>;
+const versionOverride = process.env["CUBBY_CAPTURE_VERSION"]?.trim();
+if (versionOverride && !/^\d{1,5}(?:\.\d{1,5}){0,3}$/u.test(versionOverride)) {
+  throw new Error(
+    `CUBBY_CAPTURE_VERSION: ${versionOverride} is not a valid Chrome extension version`,
+  );
+}
+if (versionOverride) {
+  const parts = versionOverride.split(".").map(Number);
+  if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 65_535)) {
+    throw new Error(
+      `CUBBY_CAPTURE_VERSION: ${versionOverride} has a segment outside 0..65535`,
+    );
+  }
+}
+const version = versionOverride || String(rawManifest["version"] ?? "2.72.0");
+const buildId =
+  process.env["CUBBY_CAPTURE_BUILD_ID"]?.trim() ||
+  `${version}-${randomBytes(4).toString("hex")}`;
 const buildLabel = `v${version} · ${gitBuildLabel()}`;
 
 const captureOrigins = (process.env["CUBBY_CAPTURE_ORIGINS"] ?? "")
@@ -112,17 +132,25 @@ await writeFile(
   await toJs(join(repo, "packages/shared/src/sha256.ts")),
 );
 const allowLocalOrigins = process.env["CUBBY_CAPTURE_RELEASE"] !== "1";
+const updaterEnabled =
+  process.env["CUBBY_CAPTURE_UPDATER"] === "1" ||
+  process.env["CUBBY_CAPTURE_RELEASE"] === "1";
 await writeFile(
   join(dist, "capture-origins.js"),
-  `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};\nexport const ALLOW_LOCAL_ORIGINS = ${JSON.stringify(allowLocalOrigins)};\n`,
+  [
+    `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};`,
+    `export const ALLOW_LOCAL_ORIGINS = ${JSON.stringify(allowLocalOrigins)};`,
+    `export const UPDATER_ENABLED = ${JSON.stringify(updaterEnabled)};`,
+    `export const BUILD_ID = ${JSON.stringify(buildId)};`,
+  ].join("\n") + "\n",
 );
 await mkdir(join(dist, "wasm"));
 for (const file of CAPTURE_FILES)
   await cp(join(captureWeb, file), join(dist, "wasm", file));
-const manifestObj = JSON.parse(await readFile(manifestPath, "utf8")) as Record<
-  string,
-  unknown
->;
+const manifestObj: Record<string, unknown> = {
+  ...rawManifest,
+  version,
+};
 const cubbyMatches = [
   ...captureOrigins.map((origin) => `${origin}/*`),
   ...(allowLocalOrigins ? ["http://localhost/*", "http://127.0.0.1/*"] : []),
@@ -139,6 +167,18 @@ if (cubbyMatches.length) {
 await writeFile(
   join(dist, "manifest.json"),
   JSON.stringify(manifestObj, null, 2) + "\n",
+);
+await writeFile(
+  join(dist, "build-info.json"),
+  JSON.stringify(
+    {
+      version,
+      buildId,
+      builtAt: new Date().toISOString(),
+    },
+    null,
+    2,
+  ) + "\n",
 );
 await cp(
   join(repo, "packages/design-tokens/brand.css"),

@@ -24,7 +24,11 @@ import type {
 } from "./api.ts";
 import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
-import { CAPTURE_ORIGINS } from "./capture-origins.ts";
+import {
+  BUILD_ID,
+  CAPTURE_ORIGINS,
+  UPDATER_ENABLED,
+} from "./capture-origins.ts";
 import {
   BROAD_ORIGINS,
   hasBroadAccess,
@@ -44,6 +48,7 @@ import {
   type ExtensionState,
   type SessionState,
 } from "./state.ts";
+import type { UpdaterStatus } from "./updater.ts";
 
 const byId = <T extends HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -456,6 +461,73 @@ async function render() {
   renderCurrent(state);
   renderDebugDrawer(state);
   renderRecent(state);
+  renderUpdater();
+}
+
+let updaterStatus: UpdaterStatus | null = null;
+let updaterMessage: string | null = null;
+
+function renderUpdater() {
+  const banner = byId("update-banner");
+  const bannerText = byId("update-banner-text");
+  const bannerMsg = byId("update-banner-msg");
+  const checkRow = byId("updater-check-row");
+  const statusText = byId("updater-status-text");
+  const devRow = byId("updater-dev-row");
+  const devLabel = byId("updater-dev-label");
+  const holdInput = byId<HTMLInputElement>("updater-hold");
+
+  if (!UPDATER_ENABLED || !updaterStatus?.ok) {
+    banner.hidden = true;
+    checkRow.hidden = true;
+    devRow.hidden = true;
+    return;
+  }
+
+  checkRow.hidden = false;
+  const hasStaged = Boolean(
+    updaterStatus.stagedVersion &&
+    updaterStatus.stagedBuildId &&
+    updaterStatus.stagedBuildId !== BUILD_ID,
+  );
+  banner.hidden = !hasStaged;
+  if (hasStaged) {
+    bannerText.textContent = `Update ${updaterStatus.stagedVersion} ready`;
+  }
+  bannerMsg.hidden = !updaterMessage;
+  bannerMsg.textContent = updaterMessage ?? "";
+
+  if (updaterStatus.status === "up_to_date") {
+    statusText.textContent = `Up to date (v${updaterStatus.runningVersion})`;
+  } else if (updaterStatus.status === "held_local") {
+    statusText.textContent = updaterStatus.latestKnownRelease
+      ? `Release ${updaterStatus.latestKnownRelease} held by local build`
+      : "Holding local build";
+  } else if (hasStaged) {
+    statusText.textContent = `Update ${updaterStatus.stagedVersion} staged`;
+  } else {
+    statusText.textContent = updaterStatus.latestKnownRelease
+      ? `Latest: ${updaterStatus.latestKnownRelease}`
+      : "";
+  }
+
+  const isDev = updaterStatus.source === "dev";
+  devRow.hidden = !isDev;
+  if (isDev) {
+    devLabel.textContent = updaterStatus.releaseFloor
+      ? `Local build · floor ${updaterStatus.releaseFloor}`
+      : "Local build";
+    holdInput.checked = Boolean(updaterStatus.holdLocal);
+  }
+}
+
+async function refreshUpdaterStatus() {
+  if (!UPDATER_ENABLED) return;
+  const res = await sendToWorker<UpdaterStatus | null>({
+    type: "updater-status",
+  }).catch(() => null);
+  updaterStatus = res;
+  renderUpdater();
 }
 
 function renderActiveRun(state: ExtensionState, session: SessionState) {
@@ -2073,6 +2145,69 @@ connectForm.addEventListener("submit", (event) => {
   })();
 });
 
+byId("update-reload").addEventListener("click", () => {
+  const btn = byId<HTMLButtonElement>("update-reload");
+  btn.disabled = true;
+  updaterMessage = "Applying update…";
+  renderUpdater();
+  void sendToWorker<{ ok: boolean; deferred?: boolean; message?: string }>({
+    type: "updater-activate",
+  })
+    .catch(() => null)
+    .then((res) => {
+      btn.disabled = false;
+      if (!res?.ok) {
+        updaterMessage = res?.message ?? "Could not reload right now.";
+        renderUpdater();
+      }
+    });
+});
+
+byId("updater-check").addEventListener("click", () => {
+  const btn = byId<HTMLButtonElement>("updater-check");
+  btn.disabled = true;
+  byId("updater-status-text").textContent = "Checking…";
+  void sendToWorker<UpdaterStatus | null>({ type: "updater-check" })
+    .catch(() => null)
+    .then((res) => {
+      btn.disabled = false;
+      updaterStatus = res;
+      updaterMessage = null;
+      renderUpdater();
+    });
+});
+
+byId<HTMLInputElement>("updater-hold").addEventListener("change", (event) => {
+  const checked = (event.target as HTMLInputElement).checked;
+  void sendToWorker<UpdaterStatus | null>({
+    type: "updater-hold",
+    hold: checked,
+  })
+    .catch(() => null)
+    .then((res) => {
+      if (res) updaterStatus = res;
+      renderUpdater();
+    });
+});
+
+byId("updater-reset").addEventListener("click", () => {
+  const btn = byId<HTMLButtonElement>("updater-reset");
+  btn.disabled = true;
+  updaterMessage = "Fetching latest release…";
+  renderUpdater();
+  void sendToWorker<{ ok: boolean; message?: string }>({
+    type: "updater-reset-release",
+  })
+    .catch(() => null)
+    .then((res) => {
+      btn.disabled = false;
+      if (!res?.ok) {
+        updaterMessage = res?.message ?? "Could not reset to release.";
+        renderUpdater();
+      }
+    });
+});
+
 byId("disconnect").addEventListener("click", () => {
   activeSearchConnection = null;
   clearSearch();
@@ -2115,6 +2250,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 /** Syncs config first so newly denied sites are never read, then loads page & active Pi Run. */
 async function start() {
   await render();
+  void refreshUpdaterStatus();
   const state = await readState();
   const { connection } = state;
   if (connection && !connection.refusedAt) {

@@ -169,13 +169,19 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
         </code>
         <ol className="list-decimal space-y-0.5 pl-5 text-xs text-muted-foreground">
           <li>
-            Install Cubby Capture from the Chrome Web Store trusted-testers
-            link, or load it unpacked from <code>chrome://extensions</code>.
+            Install Cubby Capture once on macOS with{" "}
+            <code>
+              curl -fsSL
+              https://raw.githubusercontent.com/nickysemenza/cubby/main/apps/chrome/updater/install.sh
+              | bash
+            </code>{" "}
+            and load the revealed folder in <code>chrome://extensions</code>{" "}
+            (Developer mode → Load unpacked).
           </li>
           <li>Open the extension and paste this code.</li>
           <li>
-            Approve the stores it may read, from the extension or under Approved
-            stores in Browser Companion settings.
+            Grant Chrome site access when prompted; updates install and reload
+            automatically when Chrome is idle.
           </li>
         </ol>
         <Description size="xs">
