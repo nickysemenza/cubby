@@ -1,3 +1,4 @@
+import type { Locator } from "@playwright/test";
 import { browserOperationPath } from "~/lib/browser-operation-path";
 import { seedMealNutritionPrerequisite } from "./fixtures/recipes";
 import {
@@ -7,6 +8,25 @@ import {
   showDetailSection,
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+
+async function expectMacro(
+  person: Locator,
+  label: string,
+  visible: string,
+  spoken: string,
+) {
+  // Check the person total and the single food separately, even with details expanded.
+  for (const scope of [person, person.getByRole("listitem")]) {
+    const value = scope
+      .locator("dl")
+      .first()
+      .locator("dt")
+      .filter({ hasText: label })
+      .locator("+ dd");
+    await expect(value.locator('[aria-hidden="true"]')).toHaveText(visible);
+    await expect(value.locator(".sr-only")).toHaveText(spoken);
+  }
+}
 
 test("meal product nutrition preserves entered amounts through creation, edits and removal", async ({
   page,
@@ -23,8 +43,8 @@ test("meal product nutrition preserves entered amounts through creation, edits a
     { name: `${name} guest nutrition` },
   );
   await expect(guest.getByText(fixture.manualFoodName)).toBeVisible();
-  await expect(guest.getByLabel(/^Carbs: 0 g\./)).toHaveCount(2);
-  await expect(guest.getByLabel(/^Fat: —\./)).toHaveCount(2);
+  await expectMacro(guest, "Carbs", "0 g", "0 grams");
+  await expectMacro(guest, "Fat", "No data", "No data");
 
   await openDetailActions(page);
   await page.getByRole("button", { name: "Add food", exact: true }).click();
@@ -66,10 +86,10 @@ test("meal product nutrition preserves entered amounts through creation, edits a
   ).toBeVisible();
   await expect(productRow.getByText(/servings?/)).toBeVisible();
   await expect(productRow.getByText("Estimated weight 45 g")).toBeVisible();
-  await expect(member.getByLabel(/^Calories: 180 kcal\./)).toHaveCount(2);
-  await expect(member.getByLabel(/^Protein: 4\.5 g\./)).toHaveCount(2);
-  await expect(member.getByLabel(/^Carbs: 30 g\./)).toHaveCount(2);
-  await expect(member.getByLabel(/^Fat: 6 g\./)).toHaveCount(2);
+  await expectMacro(member, "Calories", "180 kcal", "180 kilocalories");
+  await expectMacro(member, "Protein", "4.5 g", "4.5 grams");
+  await expectMacro(member, "Carbs", "30 g", "30 grams");
+  await expectMacro(member, "Fat", "6 g", "6 grams");
   await productRow.getByText("Details and editing", { exact: true }).click();
   await productRow.getByRole("button", { name: "Edit amount" }).click();
   const editDialog = page.getByRole("dialog", { name: "Edit food" });
@@ -80,10 +100,10 @@ test("meal product nutrition preserves entered amounts through creation, edits a
   await expect(editDialog).not.toBeVisible();
   await expect(productRow.getByText(/2 servings?/)).toBeVisible();
   await expect(member.getByText("Estimated weight 60 g")).toBeVisible();
-  await expect(member.getByLabel(/^Calories: 240 kcal\./)).toHaveCount(2);
-  await expect(member.getByLabel(/^Protein: 6 g\./)).toHaveCount(2);
-  await expect(member.getByLabel(/^Carbs: 40 g\./)).toHaveCount(2);
-  await expect(member.getByLabel(/^Fat: 8 g\./)).toHaveCount(2);
+  await expectMacro(member, "Calories", "240 kcal", "240 kilocalories");
+  await expectMacro(member, "Protein", "6 g", "6 grams");
+  await expectMacro(member, "Carbs", "40 g", "40 grams");
+  await expectMacro(member, "Fat", "8 g", "8 grams");
 
   await productRow.getByRole("button", { name: "Remove food" }).click();
   await expect(productRow).toHaveCount(0);
