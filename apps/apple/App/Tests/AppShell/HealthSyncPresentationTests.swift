@@ -71,6 +71,18 @@ struct HealthSyncPresentationTests {
         #expect(HealthSyncEngine.typesDone(counted: all, checked: all, remaining: []) == 3)
     }
 
+    /// Time spent suspended used to count, showing about 200/s while uploads ran at thousands.
+    @Test func uploadRateIgnoresSuspendedTime() throws {
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let resumed = start.addingTimeInterval(800)
+        let before = (0..<5).map { (at: start.addingTimeInterval(Double($0)), samples: 2_000) }
+        let after = (0..<5).map { (at: resumed.addingTimeInterval(Double($0)), samples: 2_000) }
+        let last = resumed.addingTimeInterval(4)
+        #expect(HealthSyncEngine.uploadRate(before + after, now: last) == 2_000)
+        #expect(HealthSyncEngine.uploadRate(before, now: resumed) == nil)
+        #expect(HealthSyncEngine.uploadRate([], now: start) == nil)
+    }
+
     @Test func historyEstimateExtrapolatesRecentDensity() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let day: TimeInterval = 86_400

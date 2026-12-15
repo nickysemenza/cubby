@@ -19,6 +19,8 @@ export interface SyncNarrative {
   etaLine?: string;
   nowLine?: string;
   nextLine?: string;
+  /** Shown during long imports, which stop when iOS suspends the app. */
+  keepOpenLine?: string;
   lastCheckedAt?: string;
   /** For "Last progress …" when the iPhone went quiet mid-run. */
   stalledSince?: string;
@@ -167,5 +169,9 @@ export function syncNarrative(
       ? `Now: ${active.slice(0, 3).join(", ")}${active.length > 3 ? ` +${active.length - 3}` : ""}`
       : undefined,
     nextLine: run.next ? `Next: ${title(run.next)}` : undefined,
+    keepOpenLine:
+      run.phase === "catchUp"
+        ? undefined
+        : "Keep Cubby open on your iPhone. Importing pauses when you switch apps or lock it.",
   };
 }

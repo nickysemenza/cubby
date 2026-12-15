@@ -372,7 +372,9 @@ private struct HealthSyncStatusBlock: View {
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                ForEach([story.nextLine, story.freshnessLine].compactMap { $0 }, id: \.self) { line in
+                ForEach(
+                    [story.nextLine, story.freshnessLine, story.keepOpenLine].compactMap { $0 }, id: \.self
+                ) { line in
                     Text(line)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)

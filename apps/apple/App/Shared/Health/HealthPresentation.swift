@@ -86,6 +86,8 @@ struct HealthArchiveSummary: Equatable, Sendable {
     let checkedTypes: Int
     let incompleteTypes: Int
     let failedTypes: Int
+    /// Set when exactly one type failed, so the message can name it.
+    let failedTitle: String?
     let waitingForUnlockTypes: Int
     let needsAuthorizationTypes: Int
     let unavailableTypes: Int
@@ -123,6 +125,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
         var total = 0
         var checked = 0
         var failed = 0
+        var failedIdentifier: String?
         var waiting = 0
         var needsAuth = 0
         var unavailable = 0
@@ -140,7 +143,9 @@ struct HealthArchiveSummary: Equatable, Sendable {
                 }
                 total += 1
                 switch row.state {
-                case .failed: failed += 1
+                case .failed:
+                    failed += 1
+                    failedIdentifier = row.identifier
                 case .waitingForUnlock: waiting += 1
                 case .needsAuthorization: needsAuth += 1
                 case .unavailable: unavailable += 1
@@ -171,7 +176,9 @@ struct HealthArchiveSummary: Equatable, Sendable {
                     }
                     total += 1
                     switch check?.state {
-                    case .failed: failed += 1
+                    case .failed:
+                        failed += 1
+                        failedIdentifier = type
                     case .waitingForUnlock: waiting += 1
                     case .needsAuthorization: needsAuth += 1
                     case .unavailable: unavailable += 1
@@ -186,6 +193,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
         self.checkedTypes = checked
         self.incompleteTypes = max(0, total - checked - unavailable)
         self.failedTypes = failed
+        self.failedTitle = failed == 1 ? failedIdentifier.map(HealthPresentation.measurementTitle) : nil
         self.waitingForUnlockTypes = waiting
         self.needsAuthorizationTypes = needsAuth
         self.unavailableTypes = unavailable
@@ -257,7 +265,13 @@ struct HealthArchiveSummary: Equatable, Sendable {
     var attentionSummary: String? {
         var parts: [String] = []
         if failedTypes > 0 {
-            parts.append("\(failedTypes) couldn’t sync")
+            let retry =
+                if let at = run?.nextRetryAt, at > .now {
+                    ", retrying at \(DatePresentation.format(at, as: .clock))"
+                } else {
+                    isSyncing ? ", retrying" : ""
+                }
+            parts.append("\(failedTitle ?? "\(failedTypes) types") couldn’t sync\(retry)")
         }
         if needsAuthorizationTypes > 0 {
             parts.append("\(needsAuthorizationTypes) need permission")
@@ -281,6 +295,8 @@ struct HealthSyncNarrative: Equatable, Sendable {
     let nowLine: String?
     let nextLine: String?
     let freshnessLine: String?
+    /// Shown during long imports, which stop when iOS suspends the app.
+    var keepOpenLine: String?
 
     init(summary: HealthArchiveSummary, now: Date) {
         let run = summary.run
@@ -346,6 +362,10 @@ struct HealthSyncNarrative: Equatable, Sendable {
                 + (active.count > 3 ? " +\(active.count - 3)" : "")
         nextLine = run.next.map { "Next: \(HealthPresentation.measurementTitle($0))" }
         freshnessLine = freshness
+        if run.phase == .recent || run.phase == .history {
+            keepOpenLine =
+                "Keep Cubby open on your iPhone. Importing pauses when you switch apps or lock it."
+        }
     }
 
     static func pauseText(_ reason: String) -> String {

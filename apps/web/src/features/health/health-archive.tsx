@@ -410,6 +410,9 @@ function SyncHeader({
           )}
           {story.nowLine && <Description>{story.nowLine}</Description>}
           {story.nextLine && <Description>{story.nextLine}</Description>}
+          {story.keepOpenLine && (
+            <Description>{story.keepOpenLine}</Description>
+          )}
           {story.retryAt && (
             <Description>
               Server busy. Retrying at {formatInstant(story.retryAt, "clock")}
