@@ -130,7 +130,7 @@ describe("listScaffold", () => {
     });
   });
 
-  describe("readColumns pruning, lookahead count short-circuit, and parallelization", () => {
+  describe("readColumns pruning, grouped reads, and parallelization", () => {
     const syntheticProductReadSchema = {
       ...productRepositoryReadSchema,
       schema: productRepositoryReadSchema.schema.pick({
@@ -190,6 +190,11 @@ describe("listScaffold", () => {
 
     it("prunes unrequested detail read-schema columns and helper columns when no row-reading binding is admitted", async () => {
       const productReadScaffold = listScaffold("product", product, {
+        // SAFETY: this projection-only fixture never sorts, filters or loads a product relation.
+        ...({ derived: {}, rows: {} } as Pick<
+          Parameters<typeof listScaffold<"product", typeof product>>[2],
+          "derived" | "rows"
+        >),
         readSchema: syntheticProductReadSchema,
         read: {
           columns: {
@@ -252,130 +257,15 @@ describe("listScaffold", () => {
       );
     });
 
-    it("short-circuits countWhere via limit+1 when rows fit on the page, and overlaps countWhere with hydration when more rows exist", async () => {
-      const taskReadScaffold = listScaffold("task", task, {
-        readSchema: syntheticTaskReadSchema,
-        read: {
-          bindings: (bind) => [
-            bind(z.object({ projectName: z.string().nullable() }), () => ({
-              projectName: null,
-            })),
-          ],
-        },
-      });
-
-      // 1. Short page (2 rows for pageSize 5): ONE query, ZERO count(*).
-      const short = createDispatchDb(() => [
-        ["uuid-1", "TSK-4K7M", "Task A"],
-        ["uuid-2", "TSK-8R2T", "Task B"],
-      ]);
-      const shortPage = await taskReadScaffold.read(short.db, {
-        filters: {},
-        sorts: [],
-        pagination: { pageIndex: 0, pageSize: 5 },
-        includeCount: true,
-        projection: ["name"],
-      });
-      expect(short.queries).toHaveLength(1);
-      expect(short.queries[0]!.text.toLowerCase()).not.toContain("count(");
-      expect(shortPage.count).toBe(2);
-      expect(shortPage.hasNextPage).toBe(false);
-      expect(shortPage.data).toHaveLength(2);
-
-      // 2. Empty first page: ONE query, exact count 0.
-      const emptyFirst = createDispatchDb(() => []);
-      const emptyFirstPage = await taskReadScaffold.read(emptyFirst.db, {
-        filters: {},
-        sorts: [],
-        pagination: { pageIndex: 0, pageSize: 5 },
-        includeCount: true,
-        projection: ["name"],
-      });
-      expect(emptyFirst.queries).toHaveLength(1);
-      expect(emptyFirstPage.count).toBe(0);
-      expect(emptyFirstPage.hasNextPage).toBe(false);
-
-      // 3. Empty page at offset > 0: falls back to countWhere.
-      const emptyLater = createDispatchDb((sqlText) =>
-        sqlText.toLowerCase().includes("count(") ? [[3]] : [],
-      );
-      const emptyLaterPage = await taskReadScaffold.read(emptyLater.db, {
-        filters: {},
-        sorts: [],
-        pagination: { pageIndex: 2, pageSize: 5 },
-        includeCount: true,
-        projection: ["name"],
-      });
-      expect(emptyLater.queries).toHaveLength(2);
-      expect(emptyLaterPage.count).toBe(3);
-      expect(emptyLaterPage.hasNextPage).toBe(false);
-
-      // 4. Full page with lookahead row (3 rows for pageSize 2): trims lookahead AND starts countWhere before hydration finishes.
-      const events: string[] = [];
-      const hydrateGate = Promise.withResolvers<void>();
-      const overlappingScaffold = listScaffold("task", task, {
-        readSchema: syntheticTaskReadSchema,
-        read: {
-          bindings: (bind) => {
-            const batch = bind.batch(async () => {
-              events.push("hydrate-start");
-              await hydrateGate.promise;
-              events.push("hydrate-end");
-              return new Map();
-            });
-            return [
-              batch.fields(
-                z.object({ projectName: z.string().nullable() }),
-                () => ({
-                  projectName: null,
-                }),
-              ),
-            ];
-          },
-        },
-      });
-      const makeTaskTableRow = (id: string, shortcode: string, name: string) =>
-        Object.keys(getTableColumns(task)).map((column) => {
-          if (column === "id") return id;
-          if (column === "shortcode") return shortcode;
-          if (column === "name") return name;
-          if (column === "createdAt" || column === "updatedAt")
-            return "2026-01-01 00:00:00+00";
-          return null;
-        });
-      const full = createDispatchDb((sqlText) => {
-        if (sqlText.toLowerCase().includes("count(")) {
-          events.push("count-query");
-          return [[7]];
-        }
-        return [
-          makeTaskTableRow("uuid-1", "TSK-4K7M", "Task 1"),
-          makeTaskTableRow("uuid-2", "TSK-8R2T", "Task 2"),
-          makeTaskTableRow("uuid-3", "TSK-9P3Q", "Lookahead Task 3"),
-        ];
-      });
-      const pending = overlappingScaffold.read(full.db, {
-        filters: {},
-        sorts: [],
-        pagination: { pageIndex: 0, pageSize: 2 },
-        includeCount: true,
-        projection: ["projectName"],
-      });
-      await vi.waitFor(() => {
-        expect(events).toContain("count-query");
-        expect(events).toContain("hydrate-start");
-      });
-      // Count query ran while hydration was still paused!
-      expect(events).not.toContain("hydrate-end");
-      hydrateGate.resolve();
-      const fullPage = await pending;
-      expect(fullPage.data).toHaveLength(2);
-      expect(fullPage.count).toBe(7);
-      expect(fullPage.hasNextPage).toBe(true);
-    });
-
     it("does not re-evaluate list filter predicates in the second-stage grouped row fetch", async () => {
       const taskReadScaffold = listScaffold("task", task, {
+        derived: {
+          effectiveTrade: sql`NULL`,
+          effectiveDueDate: sql`NULL`,
+          completion: sql`NULL`,
+          topLevel: sql`true`,
+        },
+        scopes: { projectScope: () => projects },
         readSchema: syntheticTaskReadSchema,
         read: {
           bindings: (bind) => [
@@ -435,6 +325,7 @@ describe("listScaffold", () => {
       const events: string[] = [];
       const hydrateGate = Promise.withResolvers<void>();
       const nestedScaffold = listScaffold("productCategory", productCategory, {
+        derived: { needsClassification: sql`false` },
         readSchema: syntheticCategoryReadSchema,
         read: {
           bindings: (bind) => {

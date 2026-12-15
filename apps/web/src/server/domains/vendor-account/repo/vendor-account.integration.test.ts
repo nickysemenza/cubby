@@ -23,6 +23,8 @@ import { getFilterOptions } from "~/server/generic/list/repo/filter-options";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import {
   lookupEntityLabels,
+  lookupReferenceBuckets,
+  type ReferenceLookupBucket,
   lookupEntityReferences,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -312,6 +314,55 @@ describe("vendor account creation persistence", () => {
  */
 describe("derived vendor account label", () => {
   const ctx = withTestDb();
+
+  it("resolves computed titles, shortcode-only links and tombstones in one page", async () => {
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Morgan",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Example Store",
+    });
+    const archived = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Old Store",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: owner.id,
+    });
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendorTable.id, archived.id));
+    const full = { needsName: true, needsEmoji: true, includeDeleted: false };
+    const buckets: ReferenceLookupBucket[] = [
+      { ...full, target: "vendorAccount", ids: [account.id], map: new Map() },
+      {
+        ...full,
+        target: "ledgerParty",
+        ids: [owner.id],
+        needsName: false,
+        needsEmoji: false,
+        map: new Map(),
+      },
+      { ...full, target: "vendor", ids: [archived.id], map: new Map() },
+      {
+        ...full,
+        target: "vendor",
+        ids: [archived.id],
+        includeDeleted: true,
+        map: new Map(),
+      },
+    ];
+    await lookupReferenceBuckets(ctx.db, buckets);
+    expect(buckets.map(({ map }) => [...map.values()])).toMatchObject([
+      [{ id: account.shortcode, name: "Example Store · Morgan" }],
+      [{ id: owner.shortcode, name: null, emoji: null }],
+      [],
+      [{ id: archived.shortcode, name: "Old Store" }],
+    ]);
+  });
 
   it("reads the current vendor and member names everywhere the account is named", async () => {
     const member = await insertWithShortcode(ctx.db, "ledgerParty", {

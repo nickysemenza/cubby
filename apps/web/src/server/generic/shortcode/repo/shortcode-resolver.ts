@@ -397,6 +397,76 @@ export async function lookupEntityLabels(
   );
 }
 
+export type ReferenceLookupValue<E extends ShortcodeEntity = ShortcodeEntity> =
+  {
+    id: ShortcodeFor<E>;
+    name: string | null;
+    emoji: string | null;
+  };
+
+export type ReferenceLookupBucket<E extends ShortcodeEntity = ShortcodeEntity> =
+  {
+    target: E;
+    includeDeleted: boolean;
+    ids: string[];
+    needsName: boolean;
+    needsEmoji: boolean;
+    map: Map<string, ReferenceLookupValue<E>>;
+  };
+
+/**
+ * Resolve every demanded FK lookup bucket in one UNION ALL round trip,
+ * skipping target title/emoji expressions when only shortcodes are projected.
+ */
+export async function lookupReferenceBuckets<E extends ShortcodeEntity>(
+  db: RepositoryQueryInput,
+  buckets: readonly ReferenceLookupBucket<E>[],
+): Promise<void> {
+  const active = buckets.filter((bucket) => bucket.ids.length > 0);
+  if (active.length === 0) return;
+  const branches = await Promise.all(
+    active.map(async (bucket, index) => {
+      const table: ShortcodeTable = SHORTCODE_TABLE[bucket.target];
+      let nameExpr = sql`NULL::jsonb`;
+      if (bucket.needsName) {
+        const title = await (
+          await repositoryReadBinding(bucket.target)
+        ).title();
+        if (!title) throw new Error(`No repository title for ${bucket.target}`);
+        nameExpr = sql`to_jsonb(${title})`;
+      }
+      const emojiColumn = bucket.needsEmoji
+        ? getTableColumns(table).emoji
+        : undefined;
+      const emojiExpr = emojiColumn
+        ? sql`(${emojiColumn})::text`
+        : sql`NULL::text`;
+      const where = and(
+        inArray(table.id, bucket.ids),
+        bucket.includeDeleted ? undefined : notDeleted(table),
+      );
+      return sql`SELECT ${index}::int AS bucket, ${table.id}::text AS id, ${table.shortcode}::text AS shortcode, ${nameExpr} AS name, ${emojiExpr} AS emoji FROM ${table} WHERE ${where}`;
+    }),
+  );
+  const result = await unwrapDb(db).execute<{
+    bucket: number | string;
+    id: string;
+    shortcode: string;
+    name: unknown;
+    emoji: unknown;
+  }>(sql.join(branches, sql` UNION ALL `));
+  for (const row of result.rows) {
+    const bucket = active[Number(row.bucket)];
+    if (!bucket) continue;
+    const name = nameSchema.safeParse(row.name);
+    bucket.map.set(String(row.id), {
+      id: parseShortcodeFor(bucket.target, String(row.shortcode)),
+      name: name.success ? name.data : null,
+      emoji: emojiSchema.parse(row.emoji ?? null),
+    });
+  }
+}
+
 /**
  * FK display pairs — `{id: shortcode, name}` keyed by uuid — in one query for
  * a page of rows. By default a soft-deleted target is absent, so its field
@@ -415,36 +485,17 @@ export async function lookupEntityReferences<E extends ShortcodeEntity>(
   >
 > {
   const wanted = uniq(ids.filter((id): id is string => typeof id === "string"));
-  const result = new Map<
-    string,
-    { id: ShortcodeFor<E>; name: string | null; emoji?: string | null }
-  >();
-  if (wanted.length === 0) return result;
-  const table: ShortcodeTable = SHORTCODE_TABLE[entity];
-  const nameColumn = await (await repositoryReadBinding(entity)).title();
-  if (!nameColumn) throw new Error(`No repository title for ${entity}`);
-  const rows = await unwrapDb(db)
-    .select({
-      id: table.id,
-      shortcode: table.shortcode,
-      name: nameColumn,
-      emoji: getTableColumns(table).emoji ?? sql<null>`NULL::text`,
-    })
-    .from(table)
-    .where(
-      and(
-        inArray(table.id, wanted),
-        opts.includeDeleted ? undefined : notDeleted(table),
-      ),
-    );
-  for (const row of rows) {
-    const name = nameSchema.safeParse(row.name);
-    result.set(String(row.id), {
-      id: parseShortcodeFor(entity, String(row.shortcode)),
-      name: name.success ? name.data : null,
-      emoji: emojiSchema.parse(row.emoji),
-    });
-  }
+  const result = new Map<string, ReferenceLookupValue<E>>();
+  await lookupReferenceBuckets<E>(db, [
+    {
+      target: entity,
+      ids: wanted,
+      includeDeleted: opts.includeDeleted ?? false,
+      needsName: true,
+      needsEmoji: true,
+      map: result,
+    },
+  ]);
   return result;
 }
 

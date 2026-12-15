@@ -18,17 +18,12 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import type { ShortcodeFor } from "@cubby/shared";
-import { and, getTableColumns, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { ListReadRow } from "~/entity/model/list-read-fields";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { inheritedFieldOfColumn } from "~/server/db/computed/effective-field";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { loadImageReadHooks } from "~/server/entity-kernel/plugins";
-import { repositoryReadBinding } from "~/server/entity-kernel/read.boundary";
 import {
   resolveEntityDisplayMedia,
   resolveEntityDisplayCovers,
@@ -36,7 +31,6 @@ import {
   type EntityDisplayMedia,
   withDisplayImages,
 } from "~/server/entity-kernel/repo/entity-display-image";
-import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import {
   loadDataQualities,
   loadPageDataQualities,
@@ -48,7 +42,11 @@ import {
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 import type { ListProjection } from "~/server/generic/list/repo/list-contracts";
 import { type RepositoryReadSchema } from "~/server/generic/list/repo/list-read-schema";
-import type { ShortcodeTable } from "~/server/generic/shortcode/repo/shortcode-tables";
+import {
+  lookupReferenceBuckets,
+  type ReferenceLookupBucket,
+  type ReferenceLookupValue,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { ListContext, derivedFieldsOf } from "./field-compiler";
 import { loadRelationProjection } from "./relation-projection";
@@ -170,8 +168,6 @@ type ListReadBinding<Row> = {
   schema: z.ZodObject;
   scope?: "detail" | "explicit";
   storedKeys?: readonly string[];
-  /** False when a binding only uses page ids/constants and never reads row columns. */
-  readsRow?: boolean;
   prefetch?: (page: ListIdPage) => Promise<void>;
   prepare?: (page: ListReadPage<Row>) => Promise<void>;
   value: (
@@ -232,8 +228,6 @@ export type ListReadOptions<Row> = {
 
 const sourceRecord = z.record(z.string(), z.unknown());
 const nullableString = z.string().nullable();
-const referenceNameSchema = z.string();
-const referenceEmojiSchema = z.string().nullable();
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -246,74 +240,6 @@ function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
     "then" in value &&
     typeof value.then === "function"
   );
-}
-
-type ReferenceLookupValue = {
-  id: ShortcodeFor<ShortcodeEntity>;
-  name: string | null;
-  emoji: string | null;
-};
-
-type ReferenceLookupBucket = {
-  target: ShortcodeEntity;
-  includeDeleted: boolean;
-  ids: string[];
-  needsName: boolean;
-  needsEmoji: boolean;
-  map: Map<string, ReferenceLookupValue>;
-};
-
-/**
- * Resolve every demanded FK lookup bucket in one UNION ALL round trip,
- * skipping target title/emoji expressions when only shortcodes are projected.
- */
-async function lookupReferenceBuckets(
-  db: Database | DrizzleTransaction,
-  buckets: readonly ReferenceLookupBucket[],
-): Promise<void> {
-  const active = buckets.filter((bucket) => bucket.ids.length > 0);
-  if (active.length === 0) return;
-  const branches = await Promise.all(
-    active.map(async (bucket, index) => {
-      const table: ShortcodeTable = SHORTCODE_TABLE[bucket.target];
-      let nameExpr = sql`NULL::text`;
-      if (bucket.needsName) {
-        const title = await (
-          await repositoryReadBinding(bucket.target)
-        ).title();
-        if (!title) throw new Error(`No repository title for ${bucket.target}`);
-        nameExpr = sql`(${title})::text`;
-      }
-      const emojiColumn = bucket.needsEmoji
-        ? getTableColumns(table).emoji
-        : undefined;
-      const emojiExpr = emojiColumn
-        ? sql`(${emojiColumn})::text`
-        : sql`NULL::text`;
-      const where = and(
-        inArray(table.id, bucket.ids),
-        bucket.includeDeleted ? undefined : notDeleted(table),
-      );
-      return sql`SELECT ${index}::int AS bucket, ${table.id}::text AS id, ${table.shortcode}::text AS shortcode, ${nameExpr} AS name, ${emojiExpr} AS emoji FROM ${table} WHERE ${where}`;
-    }),
-  );
-  const result = await unwrapDb(db).execute<{
-    bucket: number | string;
-    id: string;
-    shortcode: string;
-    name: unknown;
-    emoji: unknown;
-  }>(sql.join(branches, sql` UNION ALL `));
-  for (const row of result.rows) {
-    const bucket = active[Number(row.bucket)];
-    if (!bucket) continue;
-    const name = referenceNameSchema.safeParse(row.name);
-    bucket.map.set(String(row.id), {
-      id: parseShortcodeFor(bucket.target, String(row.shortcode)),
-      name: name.success ? name.data : null,
-      emoji: referenceEmojiSchema.parse(row.emoji ?? null),
-    });
-  }
 }
 
 /** The read keys the plan resolves through the canonical display-media query. */
@@ -443,17 +369,17 @@ export function listReadPlan<Row>(
     return set;
   };
   // Kernel scope state is retired (ADR 0036): no record carries machinery.
+  const suppliedBindings = options.bindings?.(bind) ?? [];
   const declaredBindings: ListReadBinding<Row>[] = [
     ...(Object.hasOwn(schema.shape, "machinery")
       ? [
           {
             schema: z.object({ machinery: z.null() }),
-            readsRow: false,
             value: () => ({ machinery: null }),
           },
         ]
       : []),
-    ...(options.bindings?.(bind) ?? []),
+    ...suppliedBindings,
   ];
   const projections = modelFields.filter(
     (field) =>
@@ -488,7 +414,6 @@ export function listReadPlan<Row>(
         }),
         { storedKeys: field.storedKey ? [field.storedKey] : [] },
       ),
-      readsRow: false,
     };
   });
   // Directly supplied bindings retain the same strict validation as builder outputs.
@@ -500,6 +425,7 @@ export function listReadPlan<Row>(
     );
     return {
       ...binding,
+      readsRow: suppliedBindings.includes(binding),
       schema: strictSchema,
       keys,
       requiredKeys,
@@ -846,8 +772,7 @@ export function listReadPlan<Row>(
     const wantedSet = buildWantedSet(projection);
     return scoped(scope).some(
       (binding) =>
-        binding.readsRow !== false &&
-        binding.keys.some((key) => wantedSet.has(key)),
+        binding.readsRow && binding.keys.some((key) => wantedSet.has(key)),
     );
   };
   type IndexedReference = (typeof references)[number] & {
@@ -1066,16 +991,6 @@ export function listReadPlan<Row>(
     unloaded,
     storedKeys,
     validate,
-    /** A binding receives the repository row and may read unprojected columns. */
-    hasBindings: (
-      projection: ListProjection,
-      scope: "list" | "detail" = "list",
-    ): boolean => {
-      const wantedSet = buildWantedSet(projection);
-      return scoped(scope).some((binding) =>
-        binding.keys.some((key) => wantedSet.has(key)),
-      );
-    },
     hasRowBindings,
     prefetch,
     async read(

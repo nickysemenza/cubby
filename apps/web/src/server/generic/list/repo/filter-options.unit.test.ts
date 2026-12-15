@@ -85,7 +85,9 @@ describe("getFilterOptions lookahead slicing and empty-page guards", () => {
 
   it("slices the +1 lookahead row before locationWithInventory decoration and skips on empty results", async () => {
     vi.spyOn(scaffolds, "kernelScaffold").mockReturnValue(undefined);
-    const loadAncestors = vi.fn(async () => new Map());
+    const loadAncestors = vi.fn(
+      async (_db: unknown, _ids: readonly string[]) => new Map(),
+    );
     vi.spyOn(plugins, "loadLocationTreeHooks").mockResolvedValue({
       loadLocationAncestors: loadAncestors,
     } as never);

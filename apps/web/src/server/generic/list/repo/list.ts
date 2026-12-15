@@ -502,6 +502,7 @@ type ListReadDeclaration<Row> = ListReadOptions<Row> & {
   search?: SearchReadPort;
   /** Private storage with no list or detail bindings. */
   omitStoredColumns?: readonly string[];
+  /** Helpers outside the read schema are selected only for bindings that consume the repository row. */
   columns?: Readonly<
     Record<string, SQL | PgColumn | ((context: ListContext) => SQL)>
   >;
@@ -2504,12 +2505,7 @@ export function listScaffold<
           }));
       let prefetched: ListPagePrefetch | undefined;
       let storedMeta: Promise<PageStoredMeta> | undefined;
-      let pendingCount: Promise<number> | undefined;
       let pendingChildCounts: Promise<Map<string, number>> | undefined;
-      const scaffoldOwnsPagination =
-        !loadIds &&
-        !spec.count &&
-        (!spec.select || spec.scaffoldPagination === true);
       // The id/count projection binds no fields, so it carries no envelope.
       const demand =
         spec.envelopeFields && compileReadDemand(entity, spec.envelopeFields);
@@ -2677,70 +2673,13 @@ export function listScaffold<
                           selectRows({ ...page, limit: take + 1 }, projection),
                         pageSize: take,
                       })
-                    : readIntent !== "count" && scaffoldOwnsPagination
-                      ? await traceListPageWithCount(async (span) => {
-                          const fetched = await selectRows(
-                            { ...page, limit: take + 1 },
-                            projection,
-                          );
-                          if (
-                            fetched.length <= take &&
-                            (fetched.length > 0 || skip === 0)
-                          ) {
-                            const exactCount = skip + fetched.length;
-                            span.setAttributes({
-                              "db.result_count": fetched.length,
-                              "db.total_count": exactCount,
-                              "list.rows": fetched.length,
-                            });
-                            return {
-                              data: fetched,
-                              count: exactCount,
-                              hasNextPage: false,
-                            };
-                          }
-                          if (fetched.length === 0) {
-                            const exactCount = await countWhere(
-                              db,
-                              table,
-                              where,
-                              source,
-                            );
-                            span.setAttributes({
-                              "db.result_count": 0,
-                              "db.total_count": exactCount,
-                              "list.rows": 0,
-                            });
-                            return {
-                              data: [],
-                              count: exactCount,
-                              hasNextPage: skip + take < exactCount,
-                            };
-                          }
-                          const pageData = fetched.slice(0, take);
-                          // More rows exist beyond this page: start the exact
-                          // count now so it overlaps with hydration.
-                          pendingCount = countWhere(db, table, where, source);
-                          pendingCount.catch(() => {
-                            // SILENT: the page awaits this same promise and surfaces its failure.
-                          });
-                          span.setAttributes({
-                            "db.result_count": pageData.length,
-                            "list.rows": pageData.length,
-                          });
-                          return {
-                            data: pageData,
-                            count: undefined,
-                            hasNextPage: true,
-                          };
-                        })
-                      : await executeListQueryWithCount({
-                          kind: readIntent,
-                          rows: () => selectRows(page, projection),
-                          count:
-                            spec.count ??
-                            (() => countWhere(db, table, where, source)),
-                        });
+                    : await executeListQueryWithCount({
+                        kind: readIntent,
+                        rows: () => selectRows(page, projection),
+                        count:
+                          spec.count ??
+                          (() => countWhere(db, table, where, source)),
+                      });
               const { data, count } = result;
               const hasNextPage =
                 "hasNextPage" in result
@@ -2764,15 +2703,10 @@ export function listScaffold<
                 ...(batches === undefined ? {} : { batches }),
               };
               if (readIntent === "count" || data.length === 0) {
-                const resolvedCount = pendingCount ? await pendingCount : count;
-                const resolvedHasNextPage =
-                  pendingCount && resolvedCount !== undefined
-                    ? skip + take < resolvedCount
-                    : hasNextPage;
                 return {
                   data: [],
-                  count: resolvedCount,
-                  hasNextPage: resolvedHasNextPage,
+                  count,
+                  hasNextPage,
                   ...grouped,
                 };
               }
@@ -2830,16 +2764,11 @@ export function listScaffold<
                     })
                   : { data: await hydrate(), fieldReads: undefined };
                 const hydrated = complete.data;
-                const resolvedCount = pendingCount ? await pendingCount : count;
-                const resolvedHasNextPage =
-                  pendingCount && resolvedCount !== undefined
-                    ? skip + take < resolvedCount
-                    : hasNextPage;
                 if (!parent)
                   return {
                     ...complete,
-                    count: resolvedCount,
-                    hasNextPage: resolvedHasNextPage,
+                    count,
+                    hasNextPage,
                     ...grouped,
                   };
                 const codeOf = (row: Out) => {
@@ -2864,8 +2793,8 @@ export function listScaffold<
                       }) as Out,
                   ),
                   fieldReads: complete.fieldReads,
-                  count: resolvedCount,
-                  hasNextPage: resolvedHasNextPage,
+                  count,
+                  hasNextPage,
                   ...grouped,
                 };
               });
@@ -2879,7 +2808,6 @@ export function listScaffold<
       } finally {
         await prefetched?.abandon();
         await storedMeta?.catch(() => undefined);
-        await pendingCount?.catch(() => undefined);
         await pendingChildCounts?.catch(() => undefined);
       }
     },
