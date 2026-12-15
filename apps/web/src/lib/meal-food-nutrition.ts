@@ -63,6 +63,7 @@ export type FoodAmountSource =
       recipeYield: RecipeYield | null;
       /** Servings in the unscaled recipe. */
       servings: number | null;
+      servingsUpper?: number;
       scale: number;
     }
   | { kind: "manual"; nutrients: MealFoodNutrients }
@@ -144,6 +145,9 @@ const toWSource = (source: FoodAmountSource): WFoodAmountInput["source"] => {
             }
           : {}),
         servings: source.servings,
+        ...(source.servingsUpper != null
+          ? { servings_upper: source.servingsUpper }
+          : {}),
         scale: source.scale,
       };
     case "manual":

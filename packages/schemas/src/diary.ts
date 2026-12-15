@@ -705,7 +705,16 @@ export const diaryFoodEditImpactInput = z
     subject: diaryHistorySubject,
     proposedKcalPer100g: z.number().nonnegative().nullable().optional(),
     proposedKcalPerServing: z.number().nonnegative().nullable().optional(),
+    proposedKcalPerServingUpper: z.number().nonnegative().optional(),
   })
+  .refine(
+    ({ proposedKcalPerServing: lower, proposedKcalPerServingUpper: upper }) =>
+      upper == null || (lower != null && upper >= lower),
+    {
+      path: ["proposedKcalPerServingUpper"],
+      error: "Upper calories per serving must be at least the lower estimate",
+    },
+  )
   .meta({ id: "DiaryFoodEditImpactInput" });
 
 const diaryEditImpactMember = z
@@ -729,7 +738,10 @@ const diaryKcalDelta = z
       .nullable()
       .describe("Null when current calories are unknown or incomplete"),
     proposedKcalPerUnit: z.number().nonnegative(),
+    currentKcalPerUnitUpper: z.number().nonnegative().optional(),
+    proposedKcalPerUnitUpper: z.number().nonnegative().optional(),
     deltaKcalPerUnit: z.number().nullable(),
+    deltaKcalPerUnitUpper: z.number().optional(),
     unitLabel: z.enum(["100 g", "serving"]),
   })
   .meta({ id: "DiaryKcalDelta" });

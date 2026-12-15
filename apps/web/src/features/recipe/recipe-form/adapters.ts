@@ -154,9 +154,7 @@ export const recipeToFormValues = (
   initialName?: string,
   initialUrl?: string,
 ): RecipeFormValues => {
-  const effectiveRecipeServings = recipe
-    ? fieldValueOf(recipe.fields.servings)
-    : null;
+  const servingAssignment = recipe?.fields.servings.current.assignment;
   const effectiveRecipeTags = recipe ? fieldValueOf(recipe.fields.tags) : null;
   return {
     name: recipe ? recipe.name : (initialName ?? ""),
@@ -171,7 +169,8 @@ export const recipeToFormValues = (
       : null,
     meta: recipe ? recipe.meta : initialUrl ? { url: initialUrl } : null,
     yield: recipe?.yield ?? null,
-    servings: effectiveRecipeServings ?? null,
+    servings:
+      servingAssignment?.kind === "value" ? servingAssignment.value : null,
     tags: effectiveRecipeTags ?? [],
     notes: recipe?.notes ?? null,
     sections: recipe
@@ -279,15 +278,7 @@ export const importRecipeToFormPatch = (
           }
         : null,
     servings: normalized.servings,
-    yield: normalized.yield
-      ? {
-          value: normalized.yield.value,
-          unit: normalized.yield.unit,
-          ...(normalized.yield.upperValue === undefined
-            ? {}
-            : { upperValue: normalized.yield.upperValue }),
-        }
-      : null,
+    yield: normalized.yield ? { ...normalized.yield } : null,
     notes: !current.notes?.trim() ? normalized.notes : current.notes,
     sections: normalized.sections,
   };

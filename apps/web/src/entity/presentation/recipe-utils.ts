@@ -1,11 +1,17 @@
-import type { NutritionBasis } from "@cubby/schemas/nutrition";
+import {
+  type MeasureEstimate,
+  type NutritionBasis,
+  withMacros,
+} from "@cubby/schemas/nutrition";
 import type { RecipeTimes } from "@cubby/schemas/recipe";
 import {
+  recipeServingBoundsForRead,
   recipeServingsForRead,
   type RecipeServingBasis,
+  type RecipeServingBounds,
 } from "@cubby/schemas/recipe-shared";
 
-import { scaleTotals } from "~/lib/nutrition-estimates";
+import { scaleEstimate, scaleNutrition } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
 import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
@@ -13,7 +19,7 @@ import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { formatRecipeTime } from "~/lib/recipe-time";
 import { wasm } from "~/lib/wasm";
 
-import { formatYield } from "./recipe-yield";
+import { formatRecipeBounds, formatYield } from "./recipe-yield";
 
 /** Format a gram weight as a display amount, e.g. 184.2 → "184 g". The single
  * grams formatter for the prep sheet, matrix, and shopping list. */
@@ -27,7 +33,7 @@ export const gramText = (grams: number): string =>
  * agree on how a batch is described.
  */
 export const formatMakes = (
-  recipeYield: { value: number; unit: string } | null | undefined,
+  recipeYield: Parameters<typeof formatYield>[0] | null | undefined,
   batchWeightGrams: number | null,
 ): string | null => {
   if (recipeYield?.value) return formatYield(recipeYield);
@@ -44,20 +50,32 @@ export const getEffectiveServings = recipeServingsForRead;
  * have no noun, so they read "each" (e.g. "$0.29 each"). Returns null when
  * there's nothing meaningful to divide by (no servings/yield, or a count of one
  * — where the per-unit figure would just equal the total). */
-export type ServingBasis = { divisor: number; noun: string };
+export type ServingBasis = {
+  divisor: number;
+  divisorUpper?: number;
+  noun: string;
+};
 
 export const getServingBasis = (
   recipe: RecipeServingBasis,
 ): ServingBasis | null => {
-  const servings = getEffectiveServings(recipe);
-  if (servings !== null && servings > 1)
-    return { divisor: servings, noun: "serving" };
+  const servings = recipeServingBoundsForRead(recipe);
+  if (servings && (servings.upper ?? servings.lower) > 1)
+    return {
+      divisor: servings.lower,
+      ...(servings.upper != null ? { divisorUpper: servings.upper } : {}),
+      noun: "serving",
+    };
   const y = recipe.yield;
-  if (y?.unit === "servings") return null;
-  if (y?.value && y.value > 1) {
+  if (y?.unit === "servings" || y?.unit === "serving") return null;
+  if (y?.value && (y.upperValue ?? y.value) > 1) {
     const noun =
       !y.unit || y.unit === "whole" ? "each" : wasm.singularize_unit(y.unit);
-    return { divisor: y.value, noun };
+    return {
+      divisor: y.value,
+      ...(y.upperValue != null ? { divisorUpper: y.upperValue } : {}),
+      noun,
+    };
   }
   return null;
 };
@@ -75,21 +93,54 @@ export function getRecipeNutritionBasis(
   requested: NutritionBasis = "whole",
   recipeScale = 1,
 ) {
-  const servings = getEffectiveServings(recipe);
-  if (requested === "serving" && servings && servings > 0)
+  const servings = recipeServingBoundsForRead(recipe);
+  if (
+    requested === "serving" &&
+    servings &&
+    Number.isFinite(recipeScale) &&
+    recipeScale > 0
+  )
     return {
       basis: "serving" as const,
-      factor: 1 / (servings * recipeScale),
+      factor: 1 / ((servings.upper ?? servings.lower) * recipeScale),
+      upperFactor:
+        servings.upper == null ? undefined : 1 / (servings.lower * recipeScale),
       label: "per serving",
       hasServing: true,
     };
   return {
     basis: "whole" as const,
     factor: 1,
+    upperFactor: undefined,
     label: "whole scaled recipe",
-    hasServing: servings != null && servings > 0,
+    hasServing: servings != null,
   };
 }
+
+export const estimatePerRecipeUnit = (
+  estimate: MeasureEstimate,
+  basis: ServingBasis,
+) =>
+  scaleEstimate(
+    estimate,
+    1 / (basis.divisorUpper ?? basis.divisor),
+    basis.divisorUpper == null ? undefined : 1 / basis.divisor,
+  );
+
+const estimatesPerRecipeUnit = (
+  totals: CalculateTotalsResult["estimates"],
+  basis: ServingBasis | null,
+) =>
+  basis
+    ? withMacros({
+        cost: estimatePerRecipeUnit(totals.cost, basis),
+        nutrition: scaleNutrition(
+          totals.nutrition,
+          1 / (basis.divisorUpper ?? basis.divisor),
+          basis.divisorUpper == null ? undefined : 1 / basis.divisor,
+        ),
+      })
+    : totals;
 
 /**
  * The recipe vitals line — "Makes X · Serves Y · $cost / serving · kcal · g
@@ -101,25 +152,35 @@ export function getRecipeNutritionBasis(
  */
 export function buildRecipeKicker(
   input: {
-    yield?: { value?: number | null; unit?: string | null } | null;
-    servings?: number | null;
+    yield?: {
+      value?: number | null;
+      upperValue?: number | null;
+      unit?: string | null;
+    } | null;
+    servings?: number | RecipeServingBounds | null;
   },
   opts?: { totals: CalculateTotalsResult; basis: ServingBasis | null },
 ): string[] {
   const y = input.yield;
+  const servings =
+    typeof input.servings === "number"
+      ? { lower: input.servings }
+      : input.servings;
+  const yieldIsServings = y?.unit === "servings" || y?.unit === "serving";
+  const sameServingYield =
+    yieldIsServings &&
+    y?.value === servings?.lower &&
+    (y?.upperValue ?? undefined) === servings?.upper;
   const parts: Array<string | null> = [
-    y?.value ? `Makes ${formatYield({ value: y.value, unit: y.unit })}` : null,
-    input.servings && y?.unit !== "servings"
-      ? `Serves ${input.servings}`
+    y?.value ? `Makes ${formatYield({ ...y, value: y.value })}` : null,
+    servings?.lower && !sameServingYield
+      ? `Serves ${formatRecipeBounds(servings.lower, servings.upper)}`
       : null,
   ];
 
   if (opts) {
     const { basis } = opts;
-    const estimates = scaleTotals(
-      opts.totals.estimates,
-      basis ? 1 / basis.divisor : 1,
-    );
+    const estimates = estimatesPerRecipeUnit(opts.totals.estimates, basis);
     parts.push(
       `${formatEstimate(estimates.cost, "cost")}${basis ? ` ${perUnitSuffix(basis.noun)}` : " total"}`,
       `${formatEstimate(estimates.nutrition.kcal, "kcal", "kcal")}${basis ? ` ${perUnitSuffix(basis.noun)}` : ""}`,
@@ -141,10 +202,7 @@ export function recipeMacroSegments(
   basis: ServingBasis | null,
   opts?: { includeCost?: boolean },
 ): RecipeMacroSegmentList {
-  const estimates = scaleTotals(
-    totals.estimates,
-    basis ? 1 / basis.divisor : 1,
-  );
+  const estimates = estimatesPerRecipeUnit(totals.estimates, basis);
 
   const parts: string[] = [];
   if (opts?.includeCost !== false)

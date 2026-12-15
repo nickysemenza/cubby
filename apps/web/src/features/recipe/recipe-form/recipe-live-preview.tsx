@@ -1,3 +1,7 @@
+import {
+  recipeYieldSchema,
+  recipeYieldServingBounds,
+} from "@cubby/schemas/recipe-shared";
 import type { FC } from "react";
 import { type Control, useWatch } from "react-hook-form";
 
@@ -41,9 +45,10 @@ export const RecipeLivePreview: FC<{
   const values = useWatch({ control });
 
   const sections = values.sections ?? [];
+  const parsedYield = recipeYieldSchema.safeParse(values.yield);
   const kicker = buildRecipeKicker({
     yield: values.yield,
-    servings: values.servings,
+    servings: values.servings ?? recipeYieldServingBounds(parsedYield.data),
   }).join(" · ");
 
   let stepNumber = 0;

@@ -4,12 +4,16 @@ import { useQuery } from "@tanstack/react-query";
 import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { formatRecipeBounds } from "~/entity/presentation/recipe-yield";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { formatDateSpan } from "~/lib/date-span";
 import { formatCount } from "~/lib/number-format";
 import { Description } from "~/ui/primitives/description";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
+
+const signedKcal = (value: number) =>
+  `${value > 0 ? "+" : ""}${formatCount(value, 1)}`;
 
 export function FoodEditImpactBanner(
   input: z.input<typeof diaryFoodEditImpactInput>,
@@ -18,6 +22,8 @@ export function FoodEditImpactBanner(
   if (!impact || (!impact.totalDirectServings && !impact.usedInRecipeCount))
     return null;
   const delta = impact.estimatedKcalDelta;
+  const change = delta?.deltaKcalPerUnit;
+  const changeUpper = delta?.deltaKcalPerUnitUpper;
   return (
     <Stack gap="xs" className="min-w-0 border-t border-border pt-2">
       <p className="text-sm font-medium">Nutrition edit impact</p>
@@ -53,18 +59,22 @@ export function FoodEditImpactBanner(
           </ul>
         </Disclosure>
       )}
-      {delta &&
-        delta.currentKcalPerUnit != null &&
-        delta.deltaKcalPerUnit != null && (
-          <Disclosure summary={`Estimated change per ${delta.unitLabel}`}>
-            <Description size="xs">
-              {formatCount(delta.currentKcalPerUnit, 1)} →{" "}
-              {formatCount(delta.proposedKcalPerUnit, 1)} kcal (
-              {delta.deltaKcalPerUnit > 0 ? "+" : ""}
-              {formatCount(delta.deltaKcalPerUnit, 1)} kcal)
-            </Description>
-          </Disclosure>
-        )}
+      {delta && (
+        <Disclosure summary={`Estimated change per ${delta.unitLabel}`}>
+          <Description size="xs">
+            {delta.currentKcalPerUnit == null
+              ? "Proposed "
+              : `${formatRecipeBounds(delta.currentKcalPerUnit, delta.currentKcalPerUnitUpper)} → `}
+            {formatRecipeBounds(
+              delta.proposedKcalPerUnit,
+              delta.proposedKcalPerUnitUpper,
+            )}{" "}
+            kcal
+            {change != null &&
+              ` (${signedKcal(change)}${changeUpper != null ? ` to ${signedKcal(changeUpper)}` : ""} kcal)`}
+          </Description>
+        </Disclosure>
+      )}
       <Description size="xs">
         Diary history and pending coaching proposals recalculate. Accepted
         coaching check-in targets stay unchanged.

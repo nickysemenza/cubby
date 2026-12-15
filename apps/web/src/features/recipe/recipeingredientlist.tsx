@@ -162,6 +162,7 @@ const scaleResolvedAmounts = (
 function buildSubRecipeScalingRows(
   node: RecipeTreeNode,
   nutritionFactor: number,
+  nutritionUpperFactor?: number,
 ): ScalingRow[] {
   const childCosting = node.costing;
   const costingByRowId = new Map(
@@ -184,7 +185,11 @@ function buildSubRecipeScalingRows(
           : base.priceInfo;
       const nestedSubRows =
         treeRow.kind === "subrecipe"
-          ? buildSubRecipeScalingRows(treeRow.child, nutritionFactor)
+          ? buildSubRecipeScalingRows(
+              treeRow.child,
+              nutritionFactor,
+              nutritionUpperFactor,
+            )
           : undefined;
       rows.push({
         ...base,
@@ -192,7 +197,13 @@ function buildSubRecipeScalingRows(
         linePath: treeRow.linePath,
         ownerRecipeId: node.recipe.id,
         priceInfo: scaledPriceInfo,
-        nutrition: scaleNutrition(base.nutrition, factor * nutritionFactor),
+        nutrition: scaleNutrition(
+          base.nutrition,
+          factor * nutritionFactor,
+          nutritionUpperFactor == null
+            ? undefined
+            : factor * nutritionUpperFactor,
+        ),
         scalingPct: treeRow.kind === "stub" ? null : treeRow.pct,
         isScalingBase: false,
         resolved: scaleResolvedAmounts(treeRow.resolved, factor),
@@ -273,6 +284,7 @@ export const RecipeIngredientList: React.FC<{
   recipeShortcode?: string;
   /** Nutrition-only basis projection; recipe amounts/cost stay at recipe scale. */
   nutritionFactor?: number;
+  nutritionUpperFactor?: number;
   /** Root recipe graph for resolving multi-occurrence sub-recipe toggles. */
   rootRecipe?: DecisionRecipeGraph;
   /** Loaded sub-recipe closure for resolving default substitutes & nested paths. */
@@ -298,6 +310,7 @@ export const RecipeIngredientList: React.FC<{
   gaps,
   recipeShortcode,
   nutritionFactor = 1,
+  nutritionUpperFactor,
   rootRecipe,
   recipeMap = EMPTY_RECIPE_MAP,
   decisions = EMPTY_DECISIONS,
@@ -419,14 +432,22 @@ export const RecipeIngredientList: React.FC<{
         const treeRow = rootTreeRowById.get(r.id);
         const subRows =
           treeRow?.kind === "subrecipe"
-            ? buildSubRecipeScalingRows(treeRow.child, nutritionFactor)
+            ? buildSubRecipeScalingRows(
+                treeRow.child,
+                nutritionFactor,
+                nutritionUpperFactor,
+              )
             : undefined;
         return {
           ...r,
           treeRowId: r.id,
           linePath: r.id,
           ownerRecipeId: rootRecipe?.id,
-          nutrition: scaleNutrition(r.nutrition, nutritionFactor),
+          nutrition: scaleNutrition(
+            r.nutrition,
+            nutritionFactor,
+            nutritionUpperFactor,
+          ),
           scalingPct: scalingPct.get(r.id) ?? null,
           isScalingBase: r.id === baseId,
           resolved:
@@ -442,6 +463,7 @@ export const RecipeIngredientList: React.FC<{
       scalingPct,
       baseId,
       nutritionFactor,
+      nutritionUpperFactor,
       resolvedByPath,
       recipeMap,
       decisions,
@@ -458,9 +480,13 @@ export const RecipeIngredientList: React.FC<{
   const displayedNutrition = useMemo(
     () =>
       totals
-        ? scaleNutrition(totals.estimates.nutrition, nutritionFactor)
+        ? scaleNutrition(
+            totals.estimates.nutrition,
+            nutritionFactor,
+            nutritionUpperFactor,
+          )
         : null,
-    [totals, nutritionFactor],
+    [totals, nutritionFactor, nutritionUpperFactor],
   );
 
   const mappingsMap = useMemo(() => {

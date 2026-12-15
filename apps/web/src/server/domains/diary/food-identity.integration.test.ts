@@ -241,6 +241,51 @@ describe("diary food identity reads", () => {
     expect((await read()).recipeSuggestions[0]?.recentPreparation).toBeNull();
   });
 
+  it("keeps serving and weight bounds for suggested recipes and leftovers", async () => {
+    const world = await setup();
+    const dish = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Synthetic ranged stew",
+      yield: {
+        value: 800,
+        upperValue: 1000,
+        unit: "g",
+        servings: { min: 4, max: 6 },
+      },
+      totals: batchKcal(1200),
+      totalsComputedAt: new Date(),
+    });
+    const cooked = await insertFieldsFixture(ctx.db, "meal", {
+      date: daysAgo(1),
+      mealType: "dinner",
+    });
+    const batch = await insertAndReturn(ctx.db, mealRecipe, {
+      mealId: cooked.id,
+      recipeId: dish.id,
+    });
+    await insertAndReturn(ctx.db, mealRecipePortion, {
+      mealRecipeId: batch.id,
+      mealId: cooked.id,
+      ledgerPartyId: world.first.id,
+      ...amountToColumns({ value: 1, unit: "serving" }),
+      intakeIntent: "logged",
+    });
+    const { recipeSuggestions } = await diarySuggestions(context(), {
+      ledgerPartyId: world.first.code,
+      mealType: "dinner",
+      date: today,
+      limit: 5,
+    });
+    expect(recipeSuggestions[0]).toMatchObject({
+      servings: 4,
+      servingsUpper: 6,
+      yieldGrams: 800,
+      yieldGramsUpper: 1000,
+      kcalPerServing: 200,
+      kcalPerServingUpper: 300,
+      recentPreparation: { remainingServings: 3, remainingServingsUpper: 5 },
+    });
+  });
+
   /** One recipe using grain outright, one offering it, one using the first. */
   async function usages(world: Setup) {
     const make = async (name: string) => {
@@ -374,6 +419,21 @@ describe("diary food identity reads", () => {
         })
       ).estimatedKcalDelta,
     ).toMatchObject({ currentKcalPerUnit: 100, deltaKcalPerUnit: -10 });
+    expect(
+      (
+        await diaryFoodEditImpact(context(), {
+          subject,
+          proposedKcalPerServing: 90,
+          proposedKcalPerServingUpper: 120,
+        })
+      ).estimatedKcalDelta,
+    ).toMatchObject({
+      currentKcalPerUnit: 100,
+      proposedKcalPerUnit: 90,
+      proposedKcalPerUnitUpper: 120,
+      deltaKcalPerUnit: -10,
+      deltaKcalPerUnitUpper: 20,
+    });
     expect(
       (await diaryFoodEditImpact(context(), { subject })).estimatedKcalDelta,
     ).toBeNull();

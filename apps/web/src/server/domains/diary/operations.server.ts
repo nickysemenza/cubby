@@ -287,6 +287,10 @@ export async function diaryUsualAmounts(
 const distinctRecipes = (usages: readonly { recipeId: string }[]) =>
   new Set(usages.map((usage) => usage.recipeId)).size;
 
+const kcalBounds = (
+  value: number | { lower: number; upper: number | null } | null,
+) => (typeof value === "number" ? { lower: value, upper: null } : value);
+
 /** Members whose diary the caller may read; refusals narrow the breakdown. */
 async function readableMembers(
   context: DiaryContext,
@@ -337,24 +341,36 @@ export async function diaryFoodEditImpact(
     input.proposedKcalPer100g != null
       ? {
           kcal: input.proposedKcalPer100g,
+          kcalUpper: undefined,
           amount: { value: 100, unit: "g" },
           unitLabel: "100 g" as const,
         }
       : input.proposedKcalPerServing != null
         ? {
             kcal: input.proposedKcalPerServing,
+            kcalUpper: input.proposedKcalPerServingUpper,
             amount: { value: 1, unit: "serving" },
             unitLabel: "serving" as const,
           }
         : null;
   const currentKcal = proposal
-    ? await currentFoodKcal(
-        context.db,
-        context.usdaClient,
-        input.subject,
-        proposal.amount,
+    ? kcalBounds(
+        await currentFoodKcal(
+          context.db,
+          context.usdaClient,
+          input.subject,
+          proposal.amount,
+        ),
       )
     : null;
+  const deltaLower =
+    proposal && currentKcal
+      ? proposal.kcal - (currentKcal.upper ?? currentKcal.lower)
+      : null;
+  const deltaUpper =
+    proposal && currentKcal
+      ? (proposal.kcalUpper ?? proposal.kcal) - currentKcal.lower
+      : null;
   // A recipe that uses the food outright outranks one that only offers it.
   const byRecipe = new Map<string, (typeof usages)[number]>();
   for (const usage of usages)
@@ -368,10 +384,18 @@ export async function diaryFoodEditImpact(
       .map(({ recipeId, name, role }) => ({ recipeId, name, role })),
     usedInRecipeCount: byRecipe.size,
     estimatedKcalDelta: proposal && {
-      currentKcalPerUnit: currentKcal,
+      currentKcalPerUnit: currentKcal?.lower ?? null,
+      ...(currentKcal?.upper != null
+        ? { currentKcalPerUnitUpper: currentKcal.upper }
+        : {}),
       proposedKcalPerUnit: proposal.kcal,
-      deltaKcalPerUnit:
-        currentKcal == null ? null : proposal.kcal - currentKcal,
+      ...(proposal.kcalUpper != null
+        ? { proposedKcalPerUnitUpper: proposal.kcalUpper }
+        : {}),
+      deltaKcalPerUnit: deltaLower,
+      ...(deltaUpper != null && deltaUpper !== deltaLower
+        ? { deltaKcalPerUnitUpper: deltaUpper }
+        : {}),
       unitLabel: proposal.unitLabel,
     },
     coachingTargetsPreserved: true as const,

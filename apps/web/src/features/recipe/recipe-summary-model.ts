@@ -212,8 +212,11 @@ export type SummaryLine = {
   depth: number;
   name: string;
   grams: number | null;
+  gramsUpper: number | null;
   cost: number | null;
+  costUpper: number | null;
   kcal: number | null;
+  kcalUpper: number | null;
   /** Cost or weight is a known floor (some contributor missing). */
   costPartial: boolean;
   kcalPartial: boolean;
@@ -236,6 +239,12 @@ export const summaryLineFor = (
     (kcalEstimate.status === "complete" || kcalEstimate.status === "partial")
       ? kcalEstimate.lower
       : null;
+  const kcalUpper =
+    kcalEstimate?.status === "complete" || kcalEstimate?.status === "partial"
+      ? kcalEstimate.upper
+      : null;
+  const gram = item?.priceInfo?.gram;
+  const price = item?.priceInfo?.price;
   return {
     key: row.linePath,
     linePath: row.linePath,
@@ -244,8 +253,17 @@ export const summaryLineFor = (
     depth: node.depth,
     name: row.resolved.name,
     grams: row.resolved.excluded ? null : scale(gramsOf(item)),
+    gramsUpper:
+      !row.resolved.excluded && gram?.isOk()
+        ? scale(gram.value.upper_value ?? null)
+        : null,
     cost: row.resolved.excluded ? null : scale(priceOf(item)),
+    costUpper:
+      !row.resolved.excluded && price?.isOk()
+        ? scale(price.value.upper_value ?? null)
+        : null,
     kcal: row.resolved.excluded ? null : scale(kcal),
+    kcalUpper: row.resolved.excluded ? null : scale(kcalUpper),
     costPartial: item?.totalsMissing.price ?? false,
     kcalPartial: kcalEstimate?.status === "partial",
     estimated: node.costing?.estimatedRows.has(row.id) ?? false,

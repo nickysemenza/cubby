@@ -19,20 +19,14 @@ import type { RecipeFormValues } from "./types";
 
 /**
  * Yield draws from the field's generated structured schema (value, optional range end, unit), the
- * same editor every structured field uses; Servings shows once the yield names a unit other than
- * servings.
+ * same editor every structured field uses. Servings is a separate override,
+ * including for recipes with a ranged serving yield.
  */
 export const YieldServingsFields: FC<{ mode: "create" | "edit" }> = ({
   mode,
 }) => {
   const form = useFormContext<FieldValues>();
   const schema = useStructuredSchema("recipe", "yield");
-  const yieldUnit = useWatch({ control: form.control, name: "yield.unit" });
-  const showServings =
-    typeof yieldUnit === "string" &&
-    yieldUnit !== "" &&
-    yieldUnit !== "servings";
-
   return (
     <Stack gap="sm">
       <StructuredValueField
@@ -42,14 +36,12 @@ export const YieldServingsFields: FC<{ mode: "create" | "edit" }> = ({
         schema={schema}
         creating={mode === "create"}
       />
-      {showServings && (
-        <EntityPrimitiveFields
-          entity="recipe"
-          mode={mode}
-          section="servings"
-          options={{ servings: { placeholder: "How many portions?" } }}
-        />
-      )}
+      <EntityPrimitiveFields
+        entity="recipe"
+        mode={mode}
+        section="servings"
+        options={{ servings: { placeholder: "Use recipe yield" } }}
+      />
     </Stack>
   );
 };

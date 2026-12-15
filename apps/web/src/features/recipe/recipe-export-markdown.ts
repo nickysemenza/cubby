@@ -1,5 +1,4 @@
 import { formatYield } from "../../entity/presentation/recipe-yield";
-import { roundTo } from "../../lib/round-to";
 import {
   buildIngredientMatrix,
   flattenComponents,
@@ -34,7 +33,8 @@ const yieldText = (node: RecipeTreeNode, factor: number): string | null => {
   const y = node.recipe.yield;
   if (!y?.value) return null;
   return formatYield({
-    value: roundTo(y.value * factor, 2),
+    value: y.value * factor,
+    upperValue: y.upperValue == null ? undefined : y.upperValue * factor,
     unit: y.unit,
   });
 };

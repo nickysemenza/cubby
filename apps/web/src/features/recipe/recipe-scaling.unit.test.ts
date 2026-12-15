@@ -197,7 +197,13 @@ describe("scaleRecipe", () => {
 
   it("scales the canonical serving resolution while preserving its assignment intent", () => {
     const input = recipe([], {
-      yield: { value: 4, unit: "servings" },
+      yield: {
+        value: 4,
+        unit: "servings",
+        upperValue: 6,
+        servings: { min: 4, max: 6 },
+        equivalents: [{ value: 800, unit: "g", upperValue: 1000 }],
+      },
       fields: {
         servings: {
           current: {
@@ -221,6 +227,12 @@ describe("scaleRecipe", () => {
     });
     const scaled = scaleRecipe(input, 1.5);
     expect(getEffectiveServings(scaled)).toBe(6);
+    expect(scaled.yield).toMatchObject({
+      value: 6,
+      upperValue: 9,
+      servings: { min: 6, max: 9 },
+      equivalents: [{ value: 1200, unit: "g", upperValue: 1500 }],
+    });
     expect(scaled.fields?.servings).toMatchObject({
       current: {
         assignment: { kind: "inherit" },

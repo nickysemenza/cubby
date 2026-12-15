@@ -7,11 +7,11 @@ import {
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { totalsLookStuck } from "~/entity/presentation/recipe-totals-staleness";
 import {
+  estimatePerRecipeUnit,
   getServingBasis,
   perUnitSuffix,
 } from "~/entity/presentation/recipe-utils";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { scaleEstimate } from "~/lib/nutrition-estimates";
 import {
   compactCostText,
   compactEstimateText,
@@ -131,7 +131,7 @@ const estimateColumn =
               const primaryText = formatCompact(estimate);
               const perText =
                 perItem && hasKnownEstimate(estimate)
-                  ? formatCompact(scaleEstimate(estimate, 1 / perItem.divisor))
+                  ? formatCompact(estimatePerRecipeUnit(estimate, perItem))
                   : null;
               return (
                 <span
