@@ -78,6 +78,7 @@ import { type MailRuleCandidate } from "~/server/domains/purchase-money/repo/ord
 import { senderProofVendor } from "~/server/domains/purchase-money/repo/sender-vendors";
 import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import { datedDeliveryEstimate } from "~/server/domains/shipment/repo/estimate";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
 
@@ -577,9 +578,10 @@ function noticeShipments(input: {
             : null;
         const expected =
           parcel?.status !== "delivered"
-            ? (parcel?.expectedArrivalUntil ??
-              parcel?.expectedArrivalFrom ??
-              null)
+            ? datedDeliveryEstimate(
+                parcel?.expectedArrivalFrom ?? null,
+                parcel?.expectedArrivalUntil ?? null,
+              )
             : null;
         const common = {
           location: null,
@@ -616,14 +618,11 @@ function noticeShipments(input: {
                   timeBasis: "notification_received" as const,
                   rawStatus: input.subject ?? input.event,
                 },
-            ...(expected && expected >= input.day
+            ...(expected && expected.time.value >= input.day
               ? [
                   {
                     ...common,
-                    sourceEventKey: `estimate:${expected}`,
-                    kind: "delivered" as const,
-                    time: { kind: "date" as const, value: expected },
-                    timeBasis: "estimate" as const,
+                    ...expected,
                     rawStatus:
                       parcel?.rawStatus ?? input.subject ?? input.event,
                   },

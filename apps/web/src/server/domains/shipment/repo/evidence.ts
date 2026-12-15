@@ -11,6 +11,7 @@ import {
   associateShipmentInput,
   mergeShipmentInput,
   reassignShipmentEvidenceInput,
+  consistentShipmentEstimateBounds,
   editShipmentObservationInput,
   shipmentObservationInput,
   type RecordShipmentEvidenceInput,
@@ -516,6 +517,10 @@ export async function editShipmentObservation(
       ...original.event,
       ...input.patch,
     });
+    if (!consistentShipmentEstimateBounds(event))
+      return constraintViolation(
+        "Estimate bounds require a delivery estimate dated at the last supplied bound.",
+      );
     if (
       event.timeBasis === "notification_received" &&
       capture.source.kind === "tracking_page"

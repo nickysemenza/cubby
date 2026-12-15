@@ -30,6 +30,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
@@ -44,6 +45,7 @@ import {
   orderMailEvent,
   runOperation,
   shipment,
+  shipmentObservation,
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
@@ -122,6 +124,7 @@ describe("Mail import claim", () => {
       subject: string,
       bodyText: string,
       from = sender,
+      bodyHtml: string | null = null,
     ) =>
       retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
@@ -129,8 +132,10 @@ describe("Mail import claim", () => {
         messageId,
         sender: from,
         subject,
-        checksum: await sha256Hex(`${subject}\n${bodyText}`),
-        content: { snippet: null, bodyText, bodyHtml: null },
+        checksum: await sha256Hex(
+          `${subject}\n${bodyText}${bodyHtml ? `\n${bodyHtml}` : ""}`,
+        ),
+        content: { snippet: null, bodyText, bodyHtml },
       });
     // An accepted import source: what makes a Purchase itemized for the rule.
     const itemize = async (purchaseId: PurchaseId, orderKey: string) => {
@@ -355,10 +360,24 @@ describe("Mail import claim", () => {
   // Purchase, so the confirmation later itemizes it instead of a second one.
   it("creates the empty Purchase a shipped notice's order names and links its package", async () => {
     const { party, seller, retain } = await world();
+    const today = householdLocalDate();
+    const from = shiftPlainDate(today, 2);
+    const until = shiftPlainDate(today, 4);
+    const markup = {
+      "@type": "ParcelDelivery",
+      trackingNumber: "1Z999AA10123456791",
+      carrier: { name: "UPS" },
+      deliveryStatus: "OrderInTransit",
+      expectedArrivalFrom: from,
+      expectedArrivalUntil: until,
+      partOfOrder: { orderNumber: "SYN-5001" },
+    };
     const notice = await retain(
       "notice-first",
       "Your order SYN-5001 has shipped",
       "Order #SYN-5001 is on its way via UPS. Tracking number: 1Z999AA10123456791",
+      undefined,
+      `<script type="application/ld+json">${JSON.stringify(markup)}</script>`,
     );
     const { owner } = await admit(party, [notice]);
     await updateEmailStateWhere(
@@ -401,6 +420,23 @@ describe("Mail import claim", () => {
         })
         .from(shipment),
     ).toEqual([{ tracking: "1Z999AA10123456791", purchase: created[0]!.id }]);
+    const observations = await getDb(ctx.db)
+      .select({ event: shipmentObservation.event })
+      .from(shipmentObservation);
+    expect(observations.map(({ event }) => event)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "vendor_shipped",
+          timeBasis: "notification_received",
+        }),
+        expect.objectContaining({
+          kind: "delivered",
+          timeBasis: "estimate",
+          sourceEventKey: `estimate:${until}`,
+          estimateBounds: { from, until },
+        }),
+      ]),
+    );
   });
 
   // A rule link must never pick a side of contradicting evidence or record

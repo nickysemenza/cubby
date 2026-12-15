@@ -132,10 +132,13 @@ export async function loadCalendarShipmentItems(
           ? (purchasers.get(row.purchaseId) ?? null)
           : null,
         productNames,
-        statusLabel: STATUS_LABELS[meta.status],
+        statusLabel: meta.deliveryReported
+          ? "Delivery reported"
+          : STATUS_LABELS[meta.status],
         etaWindow: meta.etaWindow,
+        etaBounds: meta.etaBounds,
         startDate: meta.date,
-        endDateExclusive: shiftPlainDate(meta.date, 1),
+        endDateExclusive: shiftPlainDate(meta.endDate, 1),
         interaction: "read-only",
         displayImages: [],
       },

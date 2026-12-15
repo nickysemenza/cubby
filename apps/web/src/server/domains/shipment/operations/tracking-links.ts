@@ -29,6 +29,7 @@ import {
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { retainedTrackingLinks } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
+import { datedDeliveryEstimate } from "~/server/domains/shipment/repo/estimate";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import {
   claimDueTrackingLinks,
@@ -211,15 +212,15 @@ function parcelEvidence(
       timeBasis: "stated_event",
       rawStatus: parcel.rawStatus,
     });
-  const expected = parcel.expectedUntil ?? parcel.expectedFrom;
+  const expected = datedDeliveryEstimate(
+    parcel.expectedFrom,
+    parcel.expectedUntil,
+  );
   if (expected && parcel.status !== "delivered")
     observations.push({
       ...base,
-      sourceEventKey: `estimate:${expected}`,
-      kind: "delivered",
-      time: { kind: "date", value: expected },
-      timeBasis: "estimate",
-      rawStatus: parcel.rawStatus,
+      ...expected,
+      rawStatus: parcel.expectedText ?? parcel.rawStatus,
     });
   if (!observations.length) return null;
   if (!trackingNumber && !target.shipmentCode) return null;

@@ -137,6 +137,25 @@ describe("Calendar Shipment card presentation", () => {
     expect(futurePres.card.tentative).toBe("future");
     expect(futurePres.event.dashed).toBe(true);
 
+    const range = {
+      ...futureEta,
+      etaBounds: { from: "2026-10-14", until: "2026-10-17" },
+      endDateExclusive: "2026-10-18",
+    };
+    expect(calendarItemPresentation(range, "2026-10-17").card.tentative).toBe(
+      "today",
+    );
+    expect(calendarItemPresentation(range, "2026-10-18").card.tentative).toBe(
+      "late",
+    );
+    const earliest = {
+      ...futureEta,
+      etaBounds: { from: "2026-10-14", until: null },
+    };
+    expect(
+      calendarItemPresentation(earliest, "2026-10-18").card.tentative,
+    ).not.toBe("late");
+
     const todayEta = {
       ...delivered,
       stage: "eta" as const,

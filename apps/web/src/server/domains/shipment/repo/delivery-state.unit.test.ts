@@ -4,8 +4,10 @@ import {
   chooseOrderShipment,
   deriveEffectiveDeliveryStatus,
   deriveShipmentDeliveryState,
+  resolveDeliveryEstimate,
   resolveEtaWindow,
 } from "./delivery-state";
+import { datedDeliveryEstimate } from "./estimate";
 
 const row = (
   overrides: Partial<Parameters<typeof deriveShipmentDeliveryState>[0]>,
@@ -118,6 +120,55 @@ describe("resolveEtaWindow", () => {
         },
       ]),
     ).toBeNull();
+  });
+});
+
+describe("delivery estimate revisions", () => {
+  const day = "2026-12-12";
+
+  it("lets a newer explicit deadline replace an older range even after a placeholder poll", () => {
+    expect(
+      resolveEtaWindow(day, [
+        { day, timeKind: "local", timeValue: `${day}T00:00:00` },
+        { day, rawStatus: "Revised delivery by 8 PM" },
+        { day, rawStatus: "Expected between 2 PM and 4 PM" },
+      ]),
+    ).toBe("by 8:00 PM");
+  });
+
+  it("keeps both date bounds with the old occurrence key", () => {
+    const forecast = datedDeliveryEstimate("2026-12-10", day);
+    expect(forecast).toMatchObject({
+      sourceEventKey: `estimate:${day}`,
+      time: { kind: "date", value: day },
+      estimateBounds: { from: "2026-12-10", until: day },
+    });
+    expect(
+      resolveDeliveryEstimate(day, [
+        { day },
+        { day, bounds: forecast?.estimateBounds },
+      ]),
+    ).toEqual({
+      bounds: { from: "2026-12-10", until: day },
+      window: "Dec 10 – Dec 12",
+    });
+  });
+
+  it("preserves date-only deadlines and keeps an elapsed ETA in transit", () => {
+    const forecast = datedDeliveryEstimate(null, day);
+    expect(
+      deriveShipmentDeliveryState(
+        row({
+          etaDay: day,
+          etaCandidates: [{ day, bounds: forecast?.estimateBounds }],
+        }),
+        "2026-12-13",
+      ),
+    ).toMatchObject({
+      status: "in_transit",
+      etaBounds: { from: null, until: day },
+      etaWindow: "By Dec 12",
+    });
   });
 });
 

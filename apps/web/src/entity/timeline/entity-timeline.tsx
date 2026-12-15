@@ -181,19 +181,26 @@ function useKindLabel(entity: TimelineEntity): KindLabel {
 function TimelineLink({
   link,
   className,
+  title,
   children,
 }: {
   link: EntityTimelineEvent["link"];
   className?: string;
+  title?: string;
   children: ReactNode;
 }) {
   const parsed = link ? entitySchema.safeParse(link.entity) : undefined;
   if (!link || !parsed?.success || !isShortcodeRoutedEntity(parsed.data))
-    return <span className={className}>{children}</span>;
+    return (
+      <span className={className} title={title}>
+        {children}
+      </span>
+    );
   return (
     <EntityRouteLink
       {...entityDetailLink(parsed.data, link.id)}
       className={cn("text-primary", className)}
+      title={title}
     >
       {children}
     </EntityRouteLink>
@@ -608,6 +615,7 @@ function LifecyclesView({
                 )}
                 <TimelineLink
                   link={row.link}
+                  title={row.name}
                   className="min-w-0 truncate text-sm"
                 >
                   {row.name}
@@ -624,11 +632,11 @@ function LifecyclesView({
                   if (clippedEnd < clippedStart) return null;
                   const left = position(clippedStart);
                   const right = position(clippedEnd);
-                  const span = interval.confident
-                    ? interval.end
-                      ? formatDateSpan(interval.start, interval.end)
-                      : `${formatCalendarDay(interval.start, "dateShort")} – open`
-                    : `Uncertain after ${formatCalendarDay(interval.start, "dateShort")}`;
+                  const span = interval.end
+                    ? formatDateSpan(interval.start, interval.end)
+                    : interval.confident
+                      ? `${formatCalendarDay(interval.start, "dateShort")} – open`
+                      : `Uncertain after ${formatCalendarDay(interval.start, "dateShort")}`;
                   return (
                     <div
                       key={`${interval.start}:${interval.end ?? "open"}`}

@@ -16,6 +16,7 @@ import {
   shipmentRepositoryReadSchema,
   shipmentSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
+import { formatCalendarDay } from "~/lib/date-format";
 import {
   shipmentDisplayName,
   shipmentPlaceholders,
@@ -251,11 +252,18 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
               state.lifecycle === "active"
                 ? state.etaDay
                 : null;
+            const dateWindow =
+              state?.etaBounds &&
+              state.etaBounds.from !== state.etaBounds.until;
             return {
               deliveryStatus: state?.status ?? null,
               expectedDeliveryDate: activeEta,
               expectedDeliveryWindow: activeEta
-                ? (state?.etaWindow ?? null)
+                ? dateWindow
+                  ? state.etaWindow
+                  : [formatCalendarDay(activeEta, "monthDay"), state?.etaWindow]
+                      .filter(Boolean)
+                      .join(" · ")
                 : null,
             };
           },

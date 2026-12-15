@@ -251,12 +251,6 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "expected-delivery",
           title: "Expected delivery",
-          fields: ["expectedDeliveryDate"],
-        },
-        {
-          kind: "fields",
-          id: "delivery-window",
-          title: "Delivery window",
           fields: ["expectedDeliveryWindow"],
         },
         {
@@ -280,7 +274,6 @@ const { definition, readSchemas } = defineEntityModel({
           title: "Coverage and summaries",
           fields: [
             "deliveryStatus",
-            "expectedDeliveryDate",
             "expectedDeliveryWindow",
             "id",
             "name",
@@ -505,27 +498,28 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       readField("expectedDeliveryDate", "date", z.string().nullable(), {
         nullable: true,
-        label: "Expected delivery",
+        label: "Estimate anchor date",
         provenance: {
           kind: "derived",
           sources: [{ label: "Tracking events" }],
         },
         display: {
           columnGroup: "Tracking",
-          columnLabel: "Expected",
+          list: false,
+          detail: false,
           format: "plainDate",
-          preview: true,
         },
       }),
       readField("expectedDeliveryWindow", "text", z.string().nullable(), {
         nullable: true,
-        label: "Delivery window",
+        label: "Expected delivery",
         provenance: {
           kind: "derived",
           sources: [{ label: "Tracking events" }],
         },
         display: {
-          list: false,
+          columnLabel: "Expected",
+          preview: true,
           columnGroup: "Tracking",
         },
       }),

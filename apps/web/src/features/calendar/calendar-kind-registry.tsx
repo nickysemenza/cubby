@@ -359,11 +359,22 @@ const calendarKindRegistry = {
   shipment: {
     card: (item, today) => {
       const isEta = item.stage === "eta";
-      const isPastEta = isEta && Boolean(today && item.startDate < today);
-      const isTodayEta = isEta && Boolean(today && item.startDate === today);
+      const isPastEta =
+        isEta &&
+        item.etaBounds?.until !== null &&
+        Boolean(today && item.endDateExclusive <= today);
+      const isTodayEta =
+        isEta &&
+        Boolean(
+          today && item.startDate <= today && today < item.endDateExclusive,
+        );
       const isOutForDelivery = item.statusLabel === "Out for delivery";
       const money: CalendarCardLines["money"] = !isEta
-        ? { text: "Delivered", tone: "positive", icon: CheckIcon }
+        ? {
+            text: item.statusLabel ?? "Delivered",
+            tone: "positive",
+            icon: CheckIcon,
+          }
         : isPastEta
           ? { text: "Late", tone: "warning", icon: WarningIcon }
           : isTodayEta
