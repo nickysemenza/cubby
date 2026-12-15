@@ -229,6 +229,7 @@ export function CoachingProgramEditor({
   program,
   referenceWeightKg,
   latestExpenditureKcal,
+  lastExpenditureUpdateDate,
   unit,
   hasHistoricalData = false,
   onSaved,
@@ -241,6 +242,7 @@ export function CoachingProgramEditor({
   program: CoachingProgramOut | null;
   referenceWeightKg: number | null;
   latestExpenditureKcal: number | null;
+  lastExpenditureUpdateDate: string | null;
   unit: WeightUnit;
   hasHistoricalData?: boolean;
   onSaved: () => void;
@@ -675,7 +677,31 @@ export function CoachingProgramEditor({
             </Description>
           </Field>
 
-          <div className="grid gap-3 sm:grid-cols-3">
+          <Field className="max-w-sm">
+            <FieldLabel htmlFor={`${baseId}-initial-exp`}>
+              Optional starting expenditure
+            </FieldLabel>
+            <NumberInput
+              id={`${baseId}-initial-exp`}
+              aria-describedby={`${baseId}-initial-exp-help`}
+              inputMode="numeric"
+              min={900}
+              max={6500}
+              endAdornment="kcal"
+              placeholder="Auto"
+              value={draftNumber(initialExpenditureKcal)}
+              onValueChange={(value) =>
+                setInitialExpenditureKcal(numberDraft(value))
+              }
+            />
+            <Description id={`${baseId}-initial-exp-help`} size="xs">
+              {program && lastExpenditureUpdateDate
+                ? "Learned expenditure carries forward when you edit the starting baseline."
+                : "Sets an initial daily baseline until adaptive updates start."}
+            </Description>
+          </Field>
+
+          <div className="grid gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor={`${baseId}-manual-kcal`}>
                 {coachingMode === "manual"
@@ -693,24 +719,6 @@ export function CoachingProgramEditor({
                 value={draftNumber(manualTargetKcal)}
                 onValueChange={(value) =>
                   setManualTargetKcal(numberDraft(value))
-                }
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor={`${baseId}-initial-exp`}>
-                Initial expenditure (kcal, optional)
-              </FieldLabel>
-              <NumberInput
-                id={`${baseId}-initial-exp`}
-                inputMode="numeric"
-                min={900}
-                max={6500}
-                endAdornment="kcal"
-                placeholder="Auto"
-                value={draftNumber(initialExpenditureKcal)}
-                onValueChange={(value) =>
-                  setInitialExpenditureKcal(numberDraft(value))
                 }
               />
             </Field>
