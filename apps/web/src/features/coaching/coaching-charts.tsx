@@ -1169,7 +1169,7 @@ export function ExpenditureIntakeChart({
 
   const chartAriaLabel = !hasAnyEnergy
     ? "Adaptive expenditure and logged intake chart: no data in this window"
-    : `Adaptive expenditure and logged intake chart: ${latestState?.expenditureKcal != null ? `latest expenditure ${formatKcal(latestState.expenditureKcal)}` : "no expenditure estimate yet"}, ${latestState ? CONFIDENCE_LABELS[latestState.confidence] : "no estimate"}${latestState?.isHeld && latestState.holdReason ? `, paused because ${HOLD_REASON_LABELS[latestState.holdReason]}` : ""}, ${formatCount(validIntakeDays)} valid logged days`;
+    : `Adaptive expenditure and logged intake chart: ${latestState?.expenditureKcal != null ? `latest expenditure ${formatKcal(latestState.expenditureKcal)}` : "no expenditure estimate yet"}, ${latestState ? CONFIDENCE_LABELS[latestState.confidence] : "no estimate"}${latestState?.expenditureKcal != null && latestState.isHeld && latestState.holdReason ? `, paused because ${HOLD_REASON_LABELS[latestState.holdReason]}` : ""}, ${formatCount(validIntakeDays)} valid logged days`;
 
   return (
     <NivoChartCard
@@ -1240,12 +1240,17 @@ export function ExpenditureIntakeChart({
         ) : null
       }
     >
-      {latestState?.isHeld && latestState.holdReason && (
-        <p className="mb-2 flex items-start gap-1.5 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
-          <PausedIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          <span>{HOLD_REASON_DETAILS[latestState.holdReason]}</span>
-        </p>
-      )}
+      {latestState?.expenditureKcal != null &&
+        latestState.isHeld &&
+        latestState.holdReason && (
+          <p className="mb-2 flex items-start gap-1.5 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
+            <PausedIcon
+              aria-hidden="true"
+              className="mt-0.5 size-3.5 shrink-0"
+            />
+            <span>{HOLD_REASON_DETAILS[latestState.holdReason]}</span>
+          </p>
+        )}
       {!hasAnyEnergy ? (
         <EmptyState
           size="page"

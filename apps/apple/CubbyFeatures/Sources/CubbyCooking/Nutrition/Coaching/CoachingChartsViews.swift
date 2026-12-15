@@ -508,7 +508,7 @@ struct ExpenditureIntakeChartView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             header
-            if let latest = latestState, latest.isHeld {
+            if let latest = latestState, latest.expenditureKcal != nil, latest.isHeld {
                 holdBanner(latest)
             }
             if !hasExpenditure && !hasIntake {
@@ -549,7 +549,7 @@ struct ExpenditureIntakeChartView: View {
                 .font(.cubbyTitle)
                 .foregroundStyle(CubbyTokens.foreground)
                 .accessibilityAddTraits(.isHeader)
-            if let latest = latestState {
+            if let latest = latestState, latest.expenditureKcal != nil {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     if latest.isHeld {
                         StatusPill(

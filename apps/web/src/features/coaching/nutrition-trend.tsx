@@ -311,6 +311,7 @@ function OverviewSummaryNumbers({
           .join(" · ")
       : "No scale readings yet";
 
+  const paused = latest?.expenditureKcal != null && latest.isHeld;
   const expenditureUncertainty =
     latest?.expenditureUncertaintyKcal != null
       ? `±${formatCount(Math.round(latest.expenditureUncertaintyKcal))} kcal`
@@ -326,7 +327,7 @@ function OverviewSummaryNumbers({
         ]
           .filter(Boolean)
           .join(" · ")
-      : "Needs 7+ days of intake & weigh-ins";
+      : "Waiting for intake and weigh-ins";
 
   const targetValue = overview.todayTarget
     ? formatKcal(overview.todayTarget.kcal)
@@ -355,7 +356,9 @@ function OverviewSummaryNumbers({
     coverage.fastingDays > 0
       ? `${formatCount(coverage.fastingDays)} fasting`
       : null,
-    coverage.validIntakeDays < 8 && coverage.partialOrUncertainDays === 0
+    paused &&
+    coverage.validIntakeDays < 8 &&
+    coverage.partialOrUncertainDays === 0
       ? "needs 8+ logged days"
       : null,
   ]
@@ -375,7 +378,7 @@ function OverviewSummaryNumbers({
         {
           label: "Adaptive expenditure",
           value: formatKcal(latest?.expenditureKcal),
-          tone: latest?.isHeld ? "warning" : undefined,
+          tone: paused ? "warning" : undefined,
           context: expenditureContext,
         },
         {
@@ -418,6 +421,7 @@ function CoachingMemberContent({
   );
 
   const latest = overview.latestState;
+  const paused = latest?.expenditureKcal != null && latest.isHeld;
   const program = overview.program;
   const isOwner = overview.member.isOwner;
   const latestScale = useMemo(() => {
@@ -474,7 +478,7 @@ function CoachingMemberContent({
         </Alert>
       )}
 
-      {!program && !needsOwnerAttention && !latest?.isHeld && (
+      {!program && !needsOwnerAttention && !paused && (
         <Alert variant="info">
           <AlertTitle>
             {isOwner
@@ -489,7 +493,7 @@ function CoachingMemberContent({
         </Alert>
       )}
 
-      {!needsOwnerAttention && latest?.isHeld && latest.holdReason && (
+      {!needsOwnerAttention && paused && latest.holdReason && (
         <Alert variant="warning">
           <AlertTitle>
             Expenditure updates paused · {HOLD_REASON_LABELS[latest.holdReason]}
@@ -509,7 +513,7 @@ function CoachingMemberContent({
                   ? "Weekly check-in ready"
                   : `${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day needs" : "days need"} review`}
               </span>
-              {latest?.isHeld && latest.holdReason && (
+              {paused && latest.holdReason && (
                 <Badge variant="warning" size="xs">
                   <PausedIcon className="size-2.5" />
                   Paused · {HOLD_REASON_LABELS[latest.holdReason]}

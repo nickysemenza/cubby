@@ -345,7 +345,7 @@ package struct NutritionTrendView: View {
         }()
 
         let expenditureContext: String? = {
-            guard let latest else { return "Awaiting intake and weigh-ins" }
+            guard let latest, latest.expenditureKcal != nil else { return "Awaiting intake and weigh-ins" }
             let uncPart = latest.expenditureUncertaintyKcal.map { "± \(CoachingFormat.kcal($0))" }
             if latest.isHeld {
                 let badge = CoachingFormat.holdBadgeLabel(latest.holdReason)
@@ -357,7 +357,7 @@ package struct NutritionTrendView: View {
         }()
 
         let expenditureTone: SummaryTone? = {
-            guard let latest else { return .neutral }
+            guard let latest, latest.expenditureKcal != nil else { return .neutral }
             if latest.isHeld || latest.confidence == .low || latest.confidence == .none {
                 return .warning
             }
@@ -377,7 +377,7 @@ package struct NutritionTrendView: View {
             value: CoachingFormat.kcal(latest?.expenditureKcal),
             context: expenditureContext,
             tone: expenditureTone,
-            isFloor: latest?.isHeld == true
+            isFloor: latest?.expenditureKcal != nil && latest?.isHeld == true
         )
 
         return Section("Trend & expenditure") {
