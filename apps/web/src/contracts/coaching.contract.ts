@@ -30,8 +30,9 @@ import {
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
+// Coaching reads Diary nutrition, so catalog edits that change it refetch too.
 const COACHING_QUERY_CACHE = {
-  tags: [["meal"], ["ledgerParty"]],
+  tags: [["meal"], ["product"], ["ingredient"], ["recipe"], ["ledgerParty"]],
   profile: "live-status",
 } as const;
 

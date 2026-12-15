@@ -13,7 +13,7 @@ import { ledgerPartyShortcode } from "./identifiers";
  * rather than raw UUIDs so MCP and Swift clients stay idempotent and clean.
  */
 
-export const COACHING_ALGORITHM_VERSION = "cubby-adaptive-v1" as const;
+export const COACHING_ALGORITHM_VERSION = "cubby-adaptive-v2" as const;
 
 export const COACHING_DISCLAIMER =
   "Informational nutrition and energy-balance estimate based on logged intake and trend weight; not medical advice or diagnosis." as const;
@@ -90,6 +90,7 @@ const dayReviewReasonSchema = z.enum([
   "incomplete_food_nutrition",
   "missing_kcal_data",
   "no_eaten_foods_with_plans_or_skips",
+  "missing_usual_meal",
 ]);
 export type DayReviewReason = z.infer<typeof dayReviewReasonSchema>;
 

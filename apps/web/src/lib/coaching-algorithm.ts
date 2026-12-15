@@ -107,6 +107,25 @@ export interface CoachingProgramConfig {
   activeTargetKcal: number | null;
 }
 
+/** Main eating occasions used to judge whether a logged day looks whole. */
+export type CoachingMealSlot = "breakfast" | "lunch" | "dinner";
+
+const MEAL_SLOTS_BY_MEAL_TYPE: Readonly<
+  Record<string, readonly CoachingMealSlot[]>
+> = {
+  breakfast: ["breakfast"],
+  brunch: ["breakfast", "lunch"],
+  lunch: ["lunch"],
+  dinner: ["dinner"],
+};
+
+/** Map Diary meal types to the main slots they cover; snacks cover none. */
+export function mealSlotsForMealType(
+  mealType: string | null | undefined,
+): readonly CoachingMealSlot[] {
+  return (mealType && MEAL_SLOTS_BY_MEAL_TYPE[mealType]) || [];
+}
+
 export interface DiaryDayInput {
   date: string;
   /** Eaten kcal if complete or partial; null if unavailable/pending/empty. */
@@ -120,6 +139,8 @@ export interface DiaryDayInput {
   plannedFoodCount: number;
   skippedFoodCount: number;
   hasEstimates: boolean;
+  /** Main meal slots with at least one eaten food; omitted when unknown. */
+  mealSlots?: readonly CoachingMealSlot[];
 }
 
 export interface HistoricalRecordInput {
@@ -216,20 +237,27 @@ export function enumeratePlainDates(from: string, to: string): string[] {
   return dates;
 }
 
-/** Deterministic non-cryptographic FNV-1a 64-bit hex fingerprint for causal input tracking. */
+/**
+ * Deterministic non-cryptographic 64-bit hex fingerprint (two independent
+ * 32-bit FNV-1a lanes) for causal input tracking. Avoids BigInt so multi-year
+ * replays stay cheap.
+ */
 function fingerprintString(input: string): string {
-  let hash = 0xcbf29ce484222325n;
-  const prime = 0x100000001b3n;
-  const mask = 0xffffffffffffffffn;
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x9e3779b9;
   for (let i = 0; i < input.length; i++) {
-    hash ^= BigInt(input.charCodeAt(i));
-    hash = (hash * prime) & mask;
+    const code = input.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193);
+    b = Math.imul(b ^ code, 0x01000193) ^ (b >>> 13);
   }
-  return hash.toString(16).padStart(16, "0");
+  return (
+    (a >>> 0).toString(16).padStart(8, "0") +
+    (b >>> 0).toString(16).padStart(8, "0")
+  );
 }
 
 /** Program active on `date`, or null if none covers `date`. */
-export function selectProgramForDate(
+function selectProgramForDate(
   programs: readonly CoachingProgramConfig[],
   date: string,
 ): CoachingProgramConfig | null {
@@ -437,11 +465,75 @@ function resolveHistoricalByDate(
   return resolved;
 }
 
+const MEAL_PATTERN_LOOKBACK_DAYS = 28;
+const MEAL_PATTERN_MIN_REFERENCE_DAYS = 6;
+const MEAL_PATTERN_USUAL_SHARE = 0.8;
+const MISSING_USUAL_MEAL_KCAL_SHARE = 0.85;
+
+/** Slots logged on at least 80% of recent reference days (strictly causal). */
+function usualMealSlots(
+  history: ReadonlyArray<{ idx: number; slots: readonly CoachingMealSlot[] }>,
+  idx: number,
+): ReadonlySet<CoachingMealSlot> {
+  const counts = new Map<CoachingMealSlot, number>();
+  let days = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i]!;
+    if (entry.idx < idx - MEAL_PATTERN_LOOKBACK_DAYS) break;
+    if (entry.idx >= idx) continue;
+    days++;
+    for (const slot of entry.slots)
+      counts.set(slot, (counts.get(slot) ?? 0) + 1);
+  }
+  const usual = new Set<CoachingMealSlot>();
+  if (days < MEAL_PATTERN_MIN_REFERENCE_DAYS) return usual;
+  for (const [slot, count] of counts) {
+    if (count / days >= MEAL_PATTERN_USUAL_SHARE) usual.add(slot);
+  }
+  return usual;
+}
+
+/** Remember a whole Diary day's meal slots as a future reference day. */
+function recordMealPattern(
+  history: Array<{ idx: number; slots: readonly CoachingMealSlot[] }>,
+  idx: number,
+  diary: DiaryDayInput | null,
+  intake: {
+    intakeSource: IntakeEvidenceSource | null;
+    dayCompleteness: DayCompletenessKind;
+  },
+): void {
+  if (
+    !diary?.mealSlots ||
+    intake.intakeSource !== "cubby_diary" ||
+    intake.dayCompleteness !== "complete"
+  ) {
+    return;
+  }
+  history.push({ idx, slots: diary.mealSlots });
+  while (
+    history.length > 0 &&
+    history[0]!.idx < idx - MEAL_PATTERN_LOOKBACK_DAYS
+  ) {
+    history.shift();
+  }
+}
+
+function missingUsualSlots(
+  diary: DiaryDayInput,
+  usualSlots: ReadonlySet<CoachingMealSlot>,
+): CoachingMealSlot[] {
+  if (!diary.mealSlots || usualSlots.size === 0) return [];
+  const present = new Set(diary.mealSlots);
+  return [...usualSlots].filter((slot) => !present.has(slot));
+}
+
 function inferDiaryCompleteness(
   diary: DiaryDayInput,
   date: string,
   asOfToday: string,
   referenceKcal: number,
+  usualSlots: ReadonlySet<CoachingMealSlot> = new Set(),
 ): {
   intakeKcal: number | null;
   completeness: DayCompletenessKind;
@@ -449,6 +541,8 @@ function inferDiaryCompleteness(
   reviewReason: DayReviewReason | null;
 } {
   const isPastDay = date < asOfToday;
+  const missingSlots = missingUsualSlots(diary, usualSlots);
+  const lowThreshold = Math.max(600, 0.45 * referenceKcal);
 
   if (diary.eatenFoodCount === 0) {
     const hasPlansOrSkips =
@@ -496,7 +590,6 @@ function inferDiaryCompleteness(
     };
   }
   {
-    const lowThreshold = Math.max(600, 0.45 * referenceKcal);
     if (diary.kcal < lowThreshold) {
       return {
         intakeKcal: diary.kcal,
@@ -511,6 +604,17 @@ function inferDiaryCompleteness(
         completeness: "uncertain",
         needsReview: true,
         reviewReason: "single_entry_low_intake",
+      };
+    }
+    if (
+      missingSlots.length > 0 &&
+      diary.kcal < MISSING_USUAL_MEAL_KCAL_SHARE * referenceKcal
+    ) {
+      return {
+        intakeKcal: diary.kcal,
+        completeness: "uncertain",
+        needsReview: true,
+        reviewReason: "missing_usual_meal",
       };
     }
   }
@@ -650,6 +754,7 @@ function selectDayIntake(params: {
   diary: DiaryDayInput | null;
   historical: ResolvedHistoricalDay | null;
   review: DayReviewInput | null;
+  usualSlots?: ReadonlySet<CoachingMealSlot>;
 }): SelectedDayIntake {
   const isBeforeCutover =
     params.cutoverDate != null && params.date < params.cutoverDate;
@@ -684,6 +789,7 @@ function selectDayIntake(params: {
           params.date,
           params.asOfToday,
           params.referenceKcal,
+          params.usualSlots,
         );
         result = {
           intakeKcal: inferred.intakeKcal,
@@ -1044,6 +1150,11 @@ export function computeCoachingSeries(
   let prevTrendKg: number | null = null;
   let prevExpenditureKcal: number | null = null;
   let prevVariance = DEFAULT_PRIOR_UNCERTAINTY_KCAL ** 2;
+  // Meal-slot pattern of recent whole Diary days, used to spot a missing meal.
+  const slotHistory: Array<{
+    idx: number;
+    slots: readonly CoachingMealSlot[];
+  }> = [];
 
   for (let idx = 0; idx < dates.length; idx++) {
     const date = dates[idx]!;
@@ -1077,7 +1188,9 @@ export function computeCoachingSeries(
       diary,
       historical,
       review,
+      usualSlots: usualMealSlots(slotHistory, idx),
     });
+    recordMealPattern(slotHistory, idx, diary, intake);
 
     const isValidIntake =
       (intake.dayCompleteness === "complete" ||

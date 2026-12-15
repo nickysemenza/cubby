@@ -4,14 +4,16 @@ import CubbyKit
 import Foundation
 import SwiftUI
 
-/// Weight trend chart: raw scale weigh-ins, causal Huber-damped trend line, optional target
-/// reference line, and optional separate imported benchmark overlay.
+/// Weight trend chart: measured scale weigh-in dots, smoothed trend estimate line,
+/// optional target reference line, interactive day scrubbing, and optional imported benchmark.
 struct WeightTrendChartView: View {
     let series: [CoachingDailyStateOut]
     let targetWeightKg: Double?
     let weightUnit: CoachingWeightUnit
+    var hasHistoricalData: Bool = false
 
     @State private var showImportedBenchmark = false
+    @State private var selectedDate: Date?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct Point: Identifiable {
@@ -19,7 +21,9 @@ struct WeightTrendChartView: View {
         let date: Date
         let plainDate: PlainDate
         let scaleWeight: Double?
+        let weightSource: WeightEvidenceSource?
         let trendWeight: Double?
+        let velocity: Double?
         let benchmarkTrend: Double?
     }
 
@@ -35,9 +39,18 @@ struct WeightTrendChartView: View {
                 date: date,
                 plainDate: day.date,
                 scaleWeight: scale,
+                weightSource: day.weightSource,
                 trendWeight: trend,
+                velocity: day.weightVelocityKgPerWeek,
                 benchmarkTrend: benchmark
             )
+        }
+    }
+
+    private var selectedPoint: Point? {
+        guard let selectedDate, !points.isEmpty else { return nil }
+        return points.min {
+            abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
         }
     }
 
@@ -80,8 +93,9 @@ struct WeightTrendChartView: View {
                 sparseNote(
                     icon: .weight,
                     title: "No weigh-ins in this range",
-                    detail:
-                        "Scale weights from Apple Health (InBody preferred) or imported history appear here once available."
+                    detail: hasHistoricalData
+                        ? "Scale weights from Apple Health or imported history appear here once available. Missing days stay blank."
+                        : "Scale weights from Apple Health appear here once synced. Missing days stay blank."
                 )
             } else if trendPoints.count < 2, scaleCount < 2 {
                 if let only = points.first {
@@ -98,14 +112,59 @@ struct WeightTrendChartView: View {
                         title:
                             "One weigh-in logged (\(valueText) on \(CoachingFormat.shortDay(only.plainDate)))",
                         detail:
-                            "Causal trend smoothing begins as additional weigh-ins arrive. Single-day water shifts are damped automatically."
+                            "Trend smoothing begins as additional weigh-ins arrive. Single-day water shifts are damped automatically."
                     )
                 }
             } else {
+                if let selected = selectedPoint {
+                    selectionReadout(selected)
+                }
                 chart
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 legend
             }
         }
+    }
+
+    private func selectionReadout(_ point: Point) -> some View {
+        WellInset {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    Text(CoachingFormat.weekdayDay(point.plainDate))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer()
+                    if let trend = point.trendWeight {
+                        Text("Trend \(CoachingFormat.decimal(trend, fractionDigits: 1)) \(weightUnit.label)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.interaction)
+                    }
+                }
+                WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+                    if let scale = point.scaleWeight {
+                        let sourceSuffix =
+                            point.weightSource.map {
+                                " (\(CoachingFormat.weightSourceLabel($0)))"
+                            } ?? ""
+                        Text(
+                            "Measured \(CoachingFormat.decimal(scale, fractionDigits: 1)) \(weightUnit.label)\(sourceSuffix)"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    } else {
+                        Text("No weigh-in · Carried trend")
+                            .font(.caption2)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                    if let velocity = point.velocity {
+                        Text(CoachingFormat.velocity(velocity, unit: weightUnit))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var header: some View {
@@ -159,15 +218,11 @@ struct WeightTrendChartView: View {
                     }
             }
 
-            ForEach(points) { point in
-                if let scale = point.scaleWeight {
-                    PointMark(
-                        x: .value("Date", point.date),
-                        y: .value("Scale weight", scale)
-                    )
-                    .symbolSize(26)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary.opacity(0.6))
-                }
+            if let selected = selectedPoint {
+                RuleMark(x: .value("Selected date", selected.date))
+                    .foregroundStyle(CubbyTokens.hairlineStrong)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .accessibilityHidden(true)
             }
 
             if showImportedBenchmark {
@@ -197,8 +252,30 @@ struct WeightTrendChartView: View {
                     .interpolationMethod(.monotone)
                 }
             }
+
+            ForEach(points) { point in
+                if let scale = point.scaleWeight {
+                    let isSelected = selectedPoint?.id == point.id
+                    PointMark(
+                        x: .value("Date", point.date),
+                        y: .value("Scale weight", scale)
+                    )
+                    .symbol {
+                        Circle()
+                            .fill(CubbyTokens.categoryRamp[3])
+                            .overlay(
+                                Circle().strokeBorder(
+                                    CubbyTokens.surface,
+                                    lineWidth: isSelected ? 2 : 1.5
+                                )
+                            )
+                            .frame(width: isSelected ? 10 : 7.5, height: isSelected ? 10 : 7.5)
+                    }
+                }
+            }
         }
         .chartYScale(domain: yDomain)
+        .chartXSelection(value: $selectedDate)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: dynamicTypeSize.isAccessibilitySize ? 3 : 4)) {
                 value in
@@ -226,16 +303,22 @@ struct WeightTrendChartView: View {
                 }
             }
         }
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 176)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Weight trend chart")
-        .accessibilityValue(accessibilitySummary)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
+        .accessibilityRepresentation {
+            VStack {
+                Text("Weight trend chart")
+                    .accessibilityValue(accessibilitySummary)
+                ForEach(points) { point in
+                    selectionReadout(point)
+                }
+            }
+        }
     }
 
     private var legend: some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
-            legendItem(color: CubbyTokens.interaction, label: "Trend", style: .line)
-            legendItem(color: CubbyTokens.graphiteSecondary.opacity(0.7), label: "Scale", style: .dot)
+            legendItem(color: CubbyTokens.interaction, label: "Trend estimate", style: .line)
+            legendItem(color: CubbyTokens.categoryRamp[3], label: "Measured weigh-in", style: .dot)
             if targetDisplay != nil {
                 legendItem(color: CubbyTokens.positive, label: "Goal", style: .dashed)
             }
@@ -265,12 +348,14 @@ struct WeightTrendChartView: View {
 }
 
 /// Adaptive energy expenditure and logged intake chart with explicit uncertainty ribbon,
-/// hold/sparse explanations, and completeness-aware intake encoding (never treating missing as zero).
+/// solid-vs-dashed paused segments, measured dots vs estimated rings, and interactive day scrubbing.
 struct ExpenditureIntakeChartView: View {
     let series: [CoachingDailyStateOut]
     let latestState: CoachingDailyStateOut?
+    var activeTargetKcal: Int? = nil
 
     @State private var showImportedBenchmark = false
+    @State private var selectedDate: Date?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct DayPoint: Identifiable {
@@ -278,18 +363,29 @@ struct ExpenditureIntakeChartView: View {
         let date: Date
         let plainDate: PlainDate
         let expenditure: Double?
+        let uncertainty: Double?
         let lowBand: Double?
         let highBand: Double?
         let intake: Double?
         let completeness: DayCompletenessKind
+        let hasEstimates: Bool
+        let isHeld: Bool
+        let holdReason: CoachingHoldReason?
+        let confidence: CoachingConfidence
         let benchmarkExpenditure: Double?
+    }
+
+    private struct ExpenditureRun: Identifiable {
+        let id: String
+        let isHeld: Bool
+        let points: [DayPoint]
     }
 
     private var points: [DayPoint] {
         series.compactMap { day in
             guard let date = HouseholdDay.date(from: day.date.rawValue) else { return nil }
             let exp = day.expenditureKcal
-            let unc = day.expenditureUncertaintyKcal
+            let unc = day.expenditureUncertaintyKcal.map { min($0, 600) }
             let low = exp.flatMap { e in unc.map { max(0, e - $0) } }
             let high = exp.flatMap { e in unc.map { e + $0 } }
             // Never plot untracked/missing days as 0 kcal; only explicit fasting is 0.
@@ -304,12 +400,56 @@ struct ExpenditureIntakeChartView: View {
                 date: date,
                 plainDate: day.date,
                 expenditure: exp,
+                uncertainty: day.expenditureUncertaintyKcal,
                 lowBand: low,
                 highBand: high,
                 intake: plottedIntake,
                 completeness: day.dayCompleteness,
+                hasEstimates: day.hasEstimates,
+                isHeld: day.isHeld,
+                holdReason: day.holdReason,
+                confidence: day.confidence,
                 benchmarkExpenditure: day.benchmarks?.expenditureKcal
             )
+        }
+    }
+
+    private var expenditureRuns: [ExpenditureRun] {
+        let defined = points.filter { $0.expenditure != nil }
+        guard !defined.isEmpty else { return [] }
+        var runs: [ExpenditureRun] = []
+        for point in defined {
+            if let last = runs.last, last.isHeld == point.isHeld {
+                runs[runs.count - 1] = ExpenditureRun(
+                    id: last.id,
+                    isHeld: last.isHeld,
+                    points: last.points + [point]
+                )
+            } else if let bridge = runs.last?.points.last {
+                runs.append(
+                    ExpenditureRun(
+                        id: "\(point.id)-\(point.isHeld ? "paused" : "active")",
+                        isHeld: point.isHeld,
+                        points: [bridge, point]
+                    )
+                )
+            } else {
+                runs.append(
+                    ExpenditureRun(
+                        id: "\(point.id)-\(point.isHeld ? "paused" : "active")",
+                        isHeld: point.isHeld,
+                        points: [point]
+                    )
+                )
+            }
+        }
+        return runs
+    }
+
+    private var selectedPoint: DayPoint? {
+        guard let selectedDate, !points.isEmpty else { return nil }
+        return points.min {
+            abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
         }
     }
 
@@ -325,12 +465,22 @@ struct ExpenditureIntakeChartView: View {
         points.contains { $0.benchmarkExpenditure != nil }
     }
 
+    private var hasPausedDays: Bool {
+        points.contains { $0.expenditure != nil && $0.isHeld }
+    }
+
     private var completeOrFastingCount: Int {
         points.filter { $0.completeness == .complete || $0.completeness == .fasting }.count
     }
 
+    private var estimatedCount: Int {
+        points.filter { $0.completeness == .complete && $0.hasEstimates && $0.intake != nil }.count
+    }
+
     private var partialOrUncertainCount: Int {
-        points.filter { $0.completeness == .partial || $0.completeness == .uncertain }.count
+        points.filter {
+            ($0.completeness == .partial || $0.completeness == .uncertain) && $0.intake != nil
+        }.count
     }
 
     private var yDomain: ClosedRange<Double> {
@@ -339,21 +489,26 @@ struct ExpenditureIntakeChartView: View {
             if let exp = point.expenditure { values.append(exp) }
             if let low = point.lowBand { values.append(low) }
             if let high = point.highBand { values.append(high) }
-            if let intake = point.intake, intake > 0 { values.append(intake) }
+            if let intake = point.intake, intake > 0 || point.completeness == .fasting {
+                values.append(intake)
+            }
             if showImportedBenchmark, let bench = point.benchmarkExpenditure { values.append(bench) }
+        }
+        if let activeTargetKcal, !values.isEmpty {
+            values.append(Double(activeTargetKcal))
         }
         guard let minVal = values.min(), let maxVal = values.max() else {
             return 1000...3000
         }
-        let lower = max(0, (minVal - 250).rounded(.down))
-        let upper = (maxVal + 250).rounded(.up)
+        let lower = max(0, (minVal - 220).rounded(.down))
+        let upper = (maxVal + 220).rounded(.up)
         return lower...max(upper, lower + 400)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             header
-            if let latest = latestState, latest.isHeld {
+            if let latest = latestState, latest.expenditureKcal != nil, latest.isHeld {
                 holdBanner(latest)
             }
             if !hasExpenditure && !hasIntake {
@@ -364,7 +519,11 @@ struct ExpenditureIntakeChartView: View {
                         "Log complete food days and scale weigh-ins to estimate adaptive expenditure. Missing days stay blank rather than zero."
                 )
             } else {
+                if let selected = selectedPoint {
+                    selectionReadout(selected)
+                }
                 chart
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 legend
             }
         }
@@ -372,7 +531,7 @@ struct ExpenditureIntakeChartView: View {
 
     private var header: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                 titleBlock
                 Spacer(minLength: CubbyTokens.Space.sm)
                 if hasBenchmarks { benchmarkToggle }
@@ -385,16 +544,25 @@ struct ExpenditureIntakeChartView: View {
     }
 
     private var titleBlock: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text("Expenditure & intake")
                 .font(.cubbyTitle)
                 .foregroundStyle(CubbyTokens.foreground)
                 .accessibilityAddTraits(.isHeader)
-            if let latest = latestState {
-                StatusPill(
-                    text: CoachingFormat.confidenceLabel(latest.confidence),
-                    tone: CoachingFormat.confidenceTone(latest.confidence)
-                )
+            if let latest = latestState, latest.expenditureKcal != nil {
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                    if latest.isHeld {
+                        StatusPill(
+                            text: CoachingFormat.holdBadgeLabel(latest.holdReason),
+                            tone: .warning,
+                            symbol: .paused
+                        )
+                    }
+                    StatusPill(
+                        text: CoachingFormat.confidenceLabel(latest.confidence),
+                        tone: CoachingFormat.confidenceTone(latest.confidence)
+                    )
+                }
             }
         }
     }
@@ -411,7 +579,7 @@ struct ExpenditureIntakeChartView: View {
         WellInset {
             HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                 Image(.paused)
-                    .foregroundStyle(CubbyTokens.warning)
+                    .foregroundStyle(CubbyTokens.warningInk)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(CoachingFormat.holdBadgeLabel(latest.holdReason))
@@ -427,25 +595,64 @@ struct ExpenditureIntakeChartView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func selectionReadout(_ point: DayPoint) -> some View {
+        WellInset {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    Text(CoachingFormat.weekdayDay(point.plainDate))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer()
+                    if let exp = point.expenditure {
+                        let unc =
+                            point.uncertainty.map {
+                                " ± \(CoachingFormat.kcalNumber(Int($0.rounded())))"
+                            } ?? ""
+                        Text("\(point.isHeld ? "Paused" : "Exp.") \(CoachingFormat.kcal(exp))\(unc)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(point.isHeld ? CubbyTokens.warningInk : CubbyTokens.interaction)
+                    }
+                }
+                WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+                    if point.completeness == .fasting {
+                        Text("Fasting (0 kcal)")
+                            .font(.caption2)
+                            .foregroundStyle(CubbyTokens.info)
+                    } else if let intake = point.intake {
+                        let kind =
+                            point.completeness == .complete
+                            ? (point.hasEstimates ? "Includes estimates" : "Measured")
+                            : CoachingFormat.completenessLabel(point.completeness)
+                        Text("Intake \(CoachingFormat.kcal(intake)) · \(kind)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    } else {
+                        Text("\(CoachingFormat.completenessLabel(point.completeness)) · No calories recorded")
+                            .font(.caption2)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                    Text(CoachingFormat.confidenceLabel(point.confidence))
+                        .font(.caption2)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private var chart: some View {
         Chart {
-            ForEach(points) { point in
-                if let intake = point.intake, intake > 0 {
-                    BarMark(
-                        x: .value("Date", point.date, unit: .day),
-                        y: .value("Intake", intake)
-                    )
-                    .foregroundStyle(intakeColor(for: point.completeness))
-                    .cornerRadius(2)
-                } else if point.completeness == .fasting {
-                    PointMark(
-                        x: .value("Date", point.date),
-                        y: .value("Fasting", yDomain.lowerBound)
-                    )
-                    .symbol(.diamond)
-                    .symbolSize(24)
-                    .foregroundStyle(CubbyTokens.info)
-                }
+            if let activeTargetKcal {
+                RuleMark(y: .value("Current weekly average", Double(activeTargetKcal)))
+                    .foregroundStyle(CubbyTokens.graphiteSecondary.opacity(0.65))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+
+            if let selected = selectedPoint {
+                RuleMark(x: .value("Selected date", selected.date))
+                    .foregroundStyle(CubbyTokens.hairlineStrong)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .accessibilityHidden(true)
             }
 
             ForEach(points) { point in
@@ -455,7 +662,7 @@ struct ExpenditureIntakeChartView: View {
                         yStart: .value("Lower bound", low),
                         yEnd: .value("Upper bound", high)
                     )
-                    .foregroundStyle(CubbyTokens.interaction.opacity(0.14))
+                    .foregroundStyle(CubbyTokens.interaction.opacity(0.12))
                     .interpolationMethod(.monotone)
                 }
             }
@@ -475,20 +682,80 @@ struct ExpenditureIntakeChartView: View {
                 }
             }
 
+            ForEach(expenditureRuns) { run in
+                ForEach(run.points) { point in
+                    if let exp = point.expenditure {
+                        LineMark(
+                            x: .value("Date", point.date),
+                            y: .value("Expenditure", exp),
+                            series: .value("Series", run.id)
+                        )
+                        .foregroundStyle(CubbyTokens.interaction.opacity(run.isHeld ? 0.78 : 1))
+                        .lineStyle(
+                            run.isHeld
+                                ? StrokeStyle(
+                                    lineWidth: 2.25, lineCap: .round, lineJoin: .round, dash: [5, 4])
+                                : StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                        )
+                        .interpolationMethod(.monotone)
+                    }
+                }
+            }
+
             ForEach(points) { point in
-                if let exp = point.expenditure {
-                    LineMark(
+                let isSelected = selectedPoint?.id == point.id
+                if point.completeness == .fasting {
+                    PointMark(
                         x: .value("Date", point.date),
-                        y: .value("Expenditure", exp),
-                        series: .value("Series", "Adaptive expenditure")
+                        y: .value("Fasting", 0.0)
                     )
-                    .foregroundStyle(CubbyTokens.interaction)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.monotone)
+                    .symbol(.diamond)
+                    .symbolSize(isSelected ? 54 : 30)
+                    .foregroundStyle(CubbyTokens.info)
+                } else if let intake = point.intake, intake > 0 {
+                    let dotSize: CGFloat = isSelected ? 10 : 7.5
+                    PointMark(
+                        x: .value("Date", point.date),
+                        y: .value("Intake", intake)
+                    )
+                    .symbol {
+                        if point.completeness == .partial || point.completeness == .uncertain {
+                            Circle()
+                                .fill(CubbyTokens.surface)
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        CubbyTokens.warning,
+                                        style: StrokeStyle(lineWidth: 1.75, dash: [2.5, 1.5])
+                                    )
+                                )
+                                .frame(width: dotSize, height: dotSize)
+                        } else if point.hasEstimates {
+                            Circle()
+                                .fill(CubbyTokens.surface)
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        CubbyTokens.categoryRamp[2],
+                                        lineWidth: 2
+                                    )
+                                )
+                                .frame(width: dotSize, height: dotSize)
+                        } else {
+                            Circle()
+                                .fill(CubbyTokens.categoryRamp[2])
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        CubbyTokens.surface,
+                                        lineWidth: isSelected ? 2 : 1.5
+                                    )
+                                )
+                                .frame(width: dotSize, height: dotSize)
+                        }
+                    }
                 }
             }
         }
         .chartYScale(domain: yDomain)
+        .chartXSelection(value: $selectedDate)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: dynamicTypeSize.isAccessibilitySize ? 3 : 4)) {
                 value in
@@ -516,30 +783,45 @@ struct ExpenditureIntakeChartView: View {
                 }
             }
         }
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 176)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Adaptive expenditure and daily intake chart")
-        .accessibilityValue(accessibilitySummary)
-    }
-
-    private func intakeColor(for completeness: DayCompletenessKind) -> Color {
-        switch completeness {
-        case .complete: CubbyTokens.positive.opacity(0.32)
-        case .partial, .uncertain: CubbyTokens.warning.opacity(0.55)
-        default: CubbyTokens.graphiteSecondary.opacity(0.25)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
+        .accessibilityRepresentation {
+            VStack {
+                Text("Adaptive expenditure and daily intake chart")
+                    .accessibilityValue(accessibilitySummary)
+                ForEach(points) { point in
+                    selectionReadout(point)
+                }
+            }
         }
     }
 
     private var legend: some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
-            legendItem(color: CubbyTokens.interaction, label: "Expenditure (± band)", style: .line)
-            legendItem(color: CubbyTokens.positive.opacity(0.5), label: "Complete intake", style: .swatch)
+            legendItem(
+                color: CubbyTokens.interaction,
+                label: latestState?.isHeld == true ? "Expenditure (paused)" : "Expenditure (± band)",
+                style: latestState?.isHeld == true ? .dashed : .line
+            )
+            legendItem(color: CubbyTokens.categoryRamp[2], label: "Measured intake", style: .dot)
+            if estimatedCount > 0 {
+                legendItem(color: CubbyTokens.categoryRamp[2], label: "Includes estimates", style: .ring)
+            }
             if partialOrUncertainCount > 0 {
                 legendItem(
-                    color: CubbyTokens.warning.opacity(0.75), label: "Partial/uncertain", style: .swatch)
+                    color: CubbyTokens.warning, label: "Partial / uncertain", style: .dashedRing)
+            }
+            if let activeTargetKcal {
+                legendItem(
+                    color: CubbyTokens.graphiteSecondary,
+                    label: "Current weekly average \(CoachingFormat.kcal(activeTargetKcal))",
+                    style: .dashed
+                )
             }
             if points.contains(where: { $0.completeness == .fasting }) {
-                legendItem(color: CubbyTokens.info, label: "Fasting (0 kcal)", style: .dot)
+                legendItem(color: CubbyTokens.info, label: "Fasting (0 kcal)", style: .diamond)
+            }
+            if hasPausedDays && latestState?.isHeld != true {
+                legendItem(color: CubbyTokens.interaction, label: "Paused days", style: .dashed)
             }
             if showImportedBenchmark, hasBenchmarks {
                 legendItem(color: CubbyTokens.categoryRamp[1], label: "Imported", style: .dashed)
@@ -564,7 +846,10 @@ struct ExpenditureIntakeChartView: View {
                 parts.append(CoachingFormat.holdReasonLabel(latest.holdReason))
             }
         }
-        parts.append("\(completeOrFastingCount) complete or fasting intake days shown.")
+        parts.append("\(completeOrFastingCount) valid logged intake days shown.")
+        if estimatedCount > 0 {
+            parts.append("\(estimatedCount) with estimated foods.")
+        }
         if partialOrUncertainCount > 0 {
             parts.append("\(partialOrUncertainCount) partial or uncertain days.")
         }
@@ -575,7 +860,7 @@ struct ExpenditureIntakeChartView: View {
 // MARK: - Shared chart chrome
 
 private enum LegendMarkStyle {
-    case line, dashed, dot, swatch
+    case line, dashed, dot, ring, dashedRing, diamond
 }
 
 private func legendItem(color: Color, label: String, style: LegendMarkStyle) -> some View {
@@ -590,9 +875,25 @@ private func legendItem(color: Color, label: String, style: LegendMarkStyle) -> 
                     Capsule().fill(color).frame(width: 6, height: 2)
                 }
             case .dot:
-                Circle().fill(color).frame(width: 7, height: 7)
-            case .swatch:
-                SummarySwatch(color: color)
+                Circle().fill(color).frame(width: 7.5, height: 7.5)
+            case .ring:
+                Circle()
+                    .fill(CubbyTokens.surface)
+                    .overlay(Circle().strokeBorder(color, lineWidth: 1.75))
+                    .frame(width: 7.5, height: 7.5)
+            case .dashedRing:
+                Circle()
+                    .fill(CubbyTokens.surface)
+                    .overlay(
+                        Circle().strokeBorder(
+                            color, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.5]))
+                    )
+                    .frame(width: 7.5, height: 7.5)
+            case .diamond:
+                Rectangle()
+                    .fill(color)
+                    .frame(width: 6.5, height: 6.5)
+                    .rotationEffect(.degrees(45))
             }
         }
         .accessibilityHidden(true)

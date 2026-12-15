@@ -48,6 +48,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+import type { DiaryDayInput } from "~/lib/coaching-algorithm";
 import { user } from "~/server/db/auth.schema";
 import {
   baseTimestamps,
@@ -487,3 +488,46 @@ export const coachingHistoryBatch = pgTable(
 );
 
 export type CoachingHistoryBatchRow = typeof coachingHistoryBatch.$inferSelect;
+
+/**
+ * Rebuildable per-member Diary intake summary for one household day, keyed by
+ * a cheap evidence stamp over the day's food rows and the catalog rows they
+ * read. Coaching replays reuse a row while its stamp matches and only hydrate
+ * changed days. Safe to delete at any time; the next read rebuilds it.
+ */
+export const coachingDiaryDay = pgTable(
+  "CoachingDiaryDay",
+  {
+    id: pkUuid(),
+    memberId: uuid("memberId").notNull().$type<LedgerPartyId>(),
+    date: text("date").notNull(),
+    stamp: text("stamp").notNull(),
+    /** `null` records that the member had no eaten, planned or skipped food. */
+    payload: jsonb("payload").$type<DiaryDayInput | null>(),
+    /** Next planned→assumed-eaten transition; the row is stale after it. */
+    settlesAt: timestamp("settlesAt", { mode: "date" }),
+    expiresAt: timestamp("expiresAt", { mode: "date" }).notNull(),
+    ...baseTimestamps(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "CoachingDiaryDay",
+        "memberId",
+        getTableName(ledgerParty),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.memberId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    uniqueIndex("CoachingDiaryDay_member_date_key").on(
+      table.memberId,
+      table.date,
+    ),
+  ],
+);
+
+export type CoachingDiaryDayRow = typeof coachingDiaryDay.$inferSelect;

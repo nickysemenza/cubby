@@ -220,13 +220,32 @@ enum CoachingFormat {
         }
     }
 
+    static func hasImportedHistoryContext(for overview: CoachingOverviewOut) -> Bool {
+        if overview.historySummary.hasHistoricalData { return true }
+        if overview.program?.cutoverDate != nil { return true }
+        return overview.series.contains { day in
+            guard let b = day.benchmarks else { return false }
+            return b.trendWeightKg != nil || b.expenditureKcal != nil || b.historicalTargetKcal != nil
+        }
+    }
+
     static func confidenceLabel(_ confidence: CoachingConfidence) -> String {
         switch confidence {
         case .high: "High confidence"
-        case .medium: "Medium confidence"
-        case .low: "Low confidence"
+        case .medium: "Moderate confidence"
+        case .low: "Early estimate"
         case .none: "No estimate yet"
         case .unrecognized(let value): value.capitalized
+        }
+    }
+
+    static func confidenceDetail(_ confidence: CoachingConfidence) -> String {
+        switch confidence {
+        case .high: "Steady recent intake and weigh-ins."
+        case .medium: "Good recent coverage; uncertainty narrows with more days."
+        case .low: "Building baseline; wide uncertainty range."
+        case .none: "Needs paired intake and weigh-ins to estimate."
+        case .unrecognized: ""
         }
     }
 
@@ -240,32 +259,36 @@ enum CoachingFormat {
     }
 
     static func holdReasonLabel(_ reason: CoachingHoldReason?) -> String {
-        guard let reason else { return "Holding steady" }
+        guard let reason else { return "Keeping your current estimate steady." }
         switch reason {
         case .insufficientHistory:
-            return "Building baseline history (need at least 7 days)"
+            return
+                "Keeping your current estimate steady until at least 7 days of intake and weigh-ins are logged."
         case .sparseIntake:
-            return "Sparse intake logging (need at least 8 valid days in 14)"
+            return
+                "Keeping your current estimate steady until at least 8 complete or fasting days are logged in the last 14 days."
         case .sparseWeight:
-            return "Sparse weigh-ins (need at least 3 weigh-ins in 14 days)"
+            return
+                "Keeping your current estimate steady until at least 3 weigh-ins span the last 14 days."
         case .excessivePartialDays:
-            return "Too many partial or uncertain days in the last 14 days"
+            return
+                "Four or more recent days are marked partial or uncertain. Classify them to resume automatic updates."
         case .manualMode:
-            return "Manual mode active — automatic adjustments paused"
+            return "Manual mode is on, so daily targets stay fixed until you edit them."
         case .unrecognized(let value):
             return value.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
 
     static func holdBadgeLabel(_ reason: CoachingHoldReason?) -> String {
-        guard let reason else { return "Held" }
+        guard let reason else { return "Paused" }
         return switch reason {
-        case .insufficientHistory: "Warming up"
-        case .sparseIntake: "Held · Sparse intake"
-        case .sparseWeight: "Held · Sparse weight"
-        case .excessivePartialDays: "Held · Partial days"
-        case .manualMode: "Manual targets"
-        case .unrecognized: "Held"
+        case .insufficientHistory: "Building 7-day baseline"
+        case .sparseIntake: "Paused · Not enough logged days"
+        case .sparseWeight: "Paused · Not enough weigh-ins"
+        case .excessivePartialDays: "Paused · Partial days need review"
+        case .manualMode: "Manual targets active"
+        case .unrecognized: "Paused"
         }
     }
 
@@ -317,6 +340,19 @@ enum CoachingFormat {
         }
     }
 
+    static func uncertainDayShortReason(for day: CoachingUncertainDay) -> String {
+        guard let reason = day.reason else { return "Needs classification" }
+        return switch reason {
+        case .missingUsualMeal: "A usual meal is missing"
+        case .unusuallyLowIntake: "Well below usual intake"
+        case .singleEntryLowIntake: "Single low-calorie item"
+        case .incompleteFoodNutrition: "Some items missing calories"
+        case .missingKcalData: "Logged items missing calories"
+        case .noEatenFoodsWithPlansOrSkips: "Only planned or skipped items"
+        case .unrecognized(let value): value.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
     static func uncertainDayReasonText(for day: CoachingUncertainDay) -> String {
         guard let reason = day.reason else {
             return "Flagged for completeness confirmation."
@@ -332,6 +368,8 @@ enum CoachingFormat {
             return "Foods were logged without calorie totals."
         case .noEatenFoodsWithPlansOrSkips:
             return "Meals were planned or skipped with no eaten foods logged."
+        case .missingUsualMeal:
+            return "A meal you usually log is missing and the day's total is below your usual intake."
         case .unrecognized(let value):
             return value.replacingOccurrences(of: "_", with: " ").capitalized
         }
@@ -350,6 +388,8 @@ enum CoachingFormat {
             return "Missing calorie data"
         case .noEatenFoodsWithPlansOrSkips:
             return "Planned or skipped meals with no eaten logs"
+        case .missingUsualMeal:
+            return "Usual meal missing"
         case .unrecognized(let value):
             return value.replacingOccurrences(of: "_", with: " ").capitalized
         }

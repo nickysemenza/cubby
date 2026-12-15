@@ -601,7 +601,9 @@ it("places Quality after product priorities and emits its server sort", async ()
   expect(ids.indexOf("dataQuality")).toBeGreaterThan(
     ids.indexOf("primaryPlacement"),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Sort by Quality" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Sort by Quality" }),
+  );
   await waitFor(() =>
     expect(state.requests.at(-1)).toEqual(
       expect.objectContaining({

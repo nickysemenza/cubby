@@ -1,0 +1,292 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "066dc0fd-9560-4871-b85b-06fc932c49e6",
+  "prevIds": [
+    "ccabe2d7-64f1-4876-ae07-b9825237741d"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "CoachingDiaryDay"
+      ],
+      "writes": [
+        "s|tbl|public.CoachingDiaryDay",
+        "n|tbl|public.CoachingDiaryDay",
+        "e|tbl|public.CoachingDiaryDay",
+        "n|rel|public.CoachingDiaryDay",
+        "n|type|public.CoachingDiaryDay",
+        "n|rel|public.CoachingDiaryDay_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "CoachingDiaryDay",
+        "CoachingDiaryDay_member_date_key"
+      ],
+      "writes": [
+        "s|idx|public.CoachingDiaryDay_member_date_key",
+        "n|idx|public.CoachingDiaryDay_member_date_key",
+        "e|idx|public.CoachingDiaryDay_member_date_key",
+        "n|rel|public.CoachingDiaryDay_member_date_key"
+      ],
+      "reads": [
+        "n|tbl|public.CoachingDiaryDay",
+        "n|sch|public",
+        "n|col|public.CoachingDiaryDay.memberId",
+        "n|col|public.CoachingDiaryDay.date"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "CoachingDiaryDay"
+      ],
+      "writes": [
+        "s|fk|public.CoachingDiaryDay.CoachingDiaryDay_memberId_LedgerParty_id_fk",
+        "n|fk|public.CoachingDiaryDay.CoachingDiaryDay_memberId_LedgerParty_id_fk",
+        "e|fk|public.CoachingDiaryDay.CoachingDiaryDay_memberId_LedgerParty_id_fk",
+        "n|con|public.CoachingDiaryDay.CoachingDiaryDay_memberId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.CoachingDiaryDay",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.CoachingDiaryDay.memberId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "CoachingDiaryDay",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "memberId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "date",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "stamp",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "payload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "settlesAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "expiresAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "CoachingDiaryDay_member_date_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "memberId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "date",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "CoachingDiaryDay_memberId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "memberId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDiaryDay",
+        "name": "CoachingDiaryDay_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

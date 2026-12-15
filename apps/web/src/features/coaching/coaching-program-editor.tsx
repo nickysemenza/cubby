@@ -110,6 +110,116 @@ function initialWeightsStrings(
   };
 }
 
+function ProgramScheduleFields({
+  baseId,
+  asOfDate,
+  checkInWeekday,
+  effectiveFrom,
+  cutoverDate,
+  showCutoverInline,
+  onCheckInWeekdayChange,
+  onEffectiveFromChange,
+  onCutoverDateChange,
+}: {
+  baseId: string;
+  asOfDate: string;
+  checkInWeekday: number;
+  effectiveFrom: string;
+  cutoverDate: string;
+  showCutoverInline: boolean;
+  onCheckInWeekdayChange: (day: number) => void;
+  onEffectiveFromChange: (date: string) => void;
+  onCutoverDateChange: (date: string) => void;
+}) {
+  return (
+    <>
+      <div
+        className={
+          showCutoverInline
+            ? "grid gap-3 sm:grid-cols-3"
+            : "grid gap-3 sm:grid-cols-2"
+        }
+      >
+        <Field>
+          <FieldLabel>Check-in weekday</FieldLabel>
+          <Picker
+            mode="choose"
+            label="Check-in weekday"
+            options={DAY_OF_WEEK_ORDER.map((day, idx) => ({
+              value: String(idx),
+              label: DAY_OF_WEEK_FULL_LABELS[day],
+            }))}
+            value={String(checkInWeekday)}
+            onValueChange={(value) => {
+              if (value != null)
+                onCheckInWeekdayChange(Number.parseInt(value, 10));
+            }}
+            clearable={false}
+          />
+        </Field>
+
+        <Field>
+          <FieldLabel htmlFor={`${baseId}-effective`}>
+            Effective from
+          </FieldLabel>
+          <DatePickerInput
+            id={`${baseId}-effective`}
+            value={effectiveFrom || null}
+            onChange={(value) => onEffectiveFromChange(value ?? asOfDate)}
+            aria-label="Effective from date"
+          />
+        </Field>
+
+        {showCutoverInline && (
+          <Field>
+            <FieldLabel htmlFor={`${baseId}-cutover`}>
+              Cutover date (optional)
+            </FieldLabel>
+            <DatePickerInput
+              id={`${baseId}-cutover`}
+              value={cutoverDate || null}
+              onChange={(value) => onCutoverDateChange(value ?? "")}
+              clearable
+              placeholder="Not set"
+              aria-label="Cutover date"
+            />
+          </Field>
+        )}
+      </div>
+      {showCutoverInline ? (
+        <Description size="xs">
+          Cutover date only controls per-member intake source precedence
+          (imported history before cutover, Cubby diary on or after). It never
+          runs an automatic switch or alters the other member.
+        </Description>
+      ) : (
+        <Disclosure summary="Source cutover (optional)" keepFolded>
+          <Stack gap="xs" className="pt-1">
+            <Field>
+              <FieldLabel htmlFor={`${baseId}-cutover`}>
+                Cutover date
+              </FieldLabel>
+              <DatePickerInput
+                id={`${baseId}-cutover`}
+                value={cutoverDate || null}
+                onChange={(value) => onCutoverDateChange(value ?? "")}
+                clearable
+                placeholder="Not set"
+                aria-label="Cutover date"
+              />
+            </Field>
+            <Description size="xs">
+              Only needed if you import historical nutrition records later and
+              want imported days before a specific date to take precedence over
+              Cubby diary.
+            </Description>
+          </Stack>
+        </Disclosure>
+      )}
+    </>
+  );
+}
+
 export function CoachingProgramEditor({
   open,
   onOpenChange,
@@ -120,6 +230,7 @@ export function CoachingProgramEditor({
   referenceWeightKg,
   latestExpenditureKcal,
   unit,
+  hasHistoricalData = false,
   onSaved,
 }: {
   open: boolean;
@@ -131,6 +242,7 @@ export function CoachingProgramEditor({
   referenceWeightKg: number | null;
   latestExpenditureKcal: number | null;
   unit: WeightUnit;
+  hasHistoricalData?: boolean;
   onSaved: () => void;
 }) {
   const formId = useId();
@@ -192,6 +304,7 @@ export function CoachingProgramEditor({
   const [notes, setNotes] = useState(program?.notes ?? "");
   const [formError, setFormError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const showCutoverInline = hasHistoricalData || cutoverDate.length > 0;
 
   const historyQuery = useQuery({
     ...coaching.getProgram.queryOptions({ memberId, includeHistory: true }),
@@ -451,7 +564,11 @@ export function CoachingProgramEditor({
           ? `Edit ${memberName}’s program`
           : `Set up ${memberName}’s program`
       }
-      description="Goals, pace, macro distribution, and cutover apply independently to this member without altering accepted past check-ins."
+      description={
+        showCutoverInline
+          ? "Goals, pace, macro distribution, and cutover apply independently to this member without altering accepted past check-ins."
+          : "Goals, pace, and weekly macro distribution apply independently to this member without altering accepted past check-ins."
+      }
       primary={{
         label: "Save program",
         pendingLabel: "Saving…",
@@ -466,20 +583,23 @@ export function CoachingProgramEditor({
 
           <Field>
             <FieldLabel>Goal</FieldLabel>
-            <Row as="fieldset" gap="xs" wrap aria-label="Coaching goal">
+            <fieldset
+              aria-label="Coaching goal"
+              className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
+            >
               {GOAL_OPTIONS.map((option) => (
                 <Button
                   key={option.value}
                   type="button"
                   size="sm"
-                  variant={goalKind === option.value ? "default" : "outline"}
+                  variant={goalKind === option.value ? "outline" : "ghost"}
                   aria-pressed={goalKind === option.value}
                   onClick={() => handleGoalChange(option.value)}
                 >
                   {option.label}
                 </Button>
               ))}
-            </Row>
+            </fieldset>
           </Field>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -531,22 +651,23 @@ export function CoachingProgramEditor({
 
           <Field>
             <FieldLabel>Coaching mode</FieldLabel>
-            <Row as="fieldset" gap="xs" wrap aria-label="Coaching mode">
+            <fieldset
+              aria-label="Coaching mode"
+              className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
+            >
               {MODE_OPTIONS.map((option) => (
                 <Button
                   key={option.value}
                   type="button"
                   size="sm"
-                  variant={
-                    coachingMode === option.value ? "default" : "outline"
-                  }
+                  variant={coachingMode === option.value ? "outline" : "ghost"}
                   aria-pressed={coachingMode === option.value}
                   onClick={() => setCoachingMode(option.value)}
                 >
                   {option.label}
                 </Button>
               ))}
-            </Row>
+            </fieldset>
             <Description size="xs">
               {coachingMode === "adaptive"
                 ? "Proposes weekly target adjustments from logged intake and trend weight."
@@ -669,11 +790,9 @@ export function CoachingProgramEditor({
 
           <Field>
             <FieldLabel>Weekday / weekend distribution</FieldLabel>
-            <Row
-              as="fieldset"
-              gap="xs"
-              wrap
+            <fieldset
               aria-label="Weekly calorie distribution"
+              className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
             >
               {DISTRIBUTION_OPTIONS.map((option) => (
                 <Button
@@ -681,7 +800,7 @@ export function CoachingProgramEditor({
                   type="button"
                   size="sm"
                   variant={
-                    distributionMode === option.value ? "default" : "outline"
+                    distributionMode === option.value ? "outline" : "ghost"
                   }
                   aria-pressed={distributionMode === option.value}
                   onClick={() => setDistributionMode(option.value)}
@@ -689,7 +808,7 @@ export function CoachingProgramEditor({
                   {option.label}
                 </Button>
               ))}
-            </Row>
+            </fieldset>
           </Field>
 
           {distributionMode === "weekday_weekend" && (
@@ -813,56 +932,17 @@ export function CoachingProgramEditor({
             </div>
           )}
 
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field>
-              <FieldLabel>Check-in weekday</FieldLabel>
-              <Picker
-                mode="choose"
-                label="Check-in weekday"
-                options={DAY_OF_WEEK_ORDER.map((day, idx) => ({
-                  value: String(idx),
-                  label: DAY_OF_WEEK_FULL_LABELS[day],
-                }))}
-                value={String(checkInWeekday)}
-                onValueChange={(value) => {
-                  if (value != null)
-                    setCheckInWeekday(Number.parseInt(value, 10));
-                }}
-                clearable={false}
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor={`${baseId}-effective`}>
-                Effective from
-              </FieldLabel>
-              <DatePickerInput
-                id={`${baseId}-effective`}
-                value={effectiveFrom || null}
-                onChange={(value) => setEffectiveFrom(value ?? asOfDate)}
-                aria-label="Effective from date"
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor={`${baseId}-cutover`}>
-                Cutover date (optional)
-              </FieldLabel>
-              <DatePickerInput
-                id={`${baseId}-cutover`}
-                value={cutoverDate || null}
-                onChange={(value) => setCutoverDate(value ?? "")}
-                clearable
-                placeholder="Not set"
-                aria-label="Cutover date"
-              />
-            </Field>
-          </div>
-          <Description size="xs">
-            Cutover date only controls per-member intake source precedence
-            (imported history before cutover, Cubby diary on or after). It never
-            runs an automatic switch or alters the other member.
-          </Description>
+          <ProgramScheduleFields
+            baseId={baseId}
+            asOfDate={asOfDate}
+            checkInWeekday={checkInWeekday}
+            effectiveFrom={effectiveFrom}
+            cutoverDate={cutoverDate}
+            showCutoverInline={showCutoverInline}
+            onCheckInWeekdayChange={setCheckInWeekday}
+            onEffectiveFromChange={setEffectiveFrom}
+            onCutoverDateChange={setCutoverDate}
+          />
 
           <Field>
             <FieldLabel htmlFor={`${baseId}-notes`}>

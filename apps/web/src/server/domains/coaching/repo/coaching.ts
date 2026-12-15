@@ -24,7 +24,7 @@ import {
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 
-import type { ComputedDayState } from "~/lib/coaching-algorithm";
+import type { ComputedDayState, DiaryDayInput } from "~/lib/coaching-algorithm";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -36,12 +36,14 @@ import {
   coachingCheckIn,
   coachingDailyState,
   coachingDayReview,
+  coachingDiaryDay,
   coachingHistoryBatch,
   coachingHistoryRecord,
   coachingProgram,
   type CoachingCheckInRow,
   type CoachingDailyStateRow,
   type CoachingDayReviewRow,
+  type CoachingDiaryDayRow,
   type CoachingHistoryBatchRow,
   type CoachingHistoryRecordRow,
   type CoachingProgramRow,
@@ -51,6 +53,7 @@ export type {
   CoachingCheckInRow,
   CoachingDailyStateRow,
   CoachingDayReviewRow,
+  CoachingDiaryDayRow,
   CoachingHistoryBatchRow,
   CoachingHistoryRecordRow,
   CoachingProgramRow,
@@ -153,6 +156,14 @@ interface ReadHistoryQuery {
   } | null;
 }
 
+export interface DiaryDayCacheWrite {
+  date: string;
+  stamp: string;
+  payload: DiaryDayInput | null;
+  settlesAt: Date | null;
+  expiresAt: Date;
+}
+
 export interface CoachingRepository {
   resolveMember(
     actor: ActorContext,
@@ -196,9 +207,27 @@ export interface CoachingRepository {
     from: string,
     to: string,
   ): Promise<CoachingDailyStateRow[]>;
+  getReplayRevision(memberId: LedgerPartyId): Promise<string | null>;
   upsertDailyStates(
     memberId: LedgerPartyId,
     states: readonly ComputedDayState[],
+    revision: string | null,
+  ): Promise<void>;
+
+  listDiaryDayCache(
+    memberId: LedgerPartyId,
+    from: string,
+    to: string,
+  ): Promise<CoachingDiaryDayRow[]>;
+  upsertDiaryDayCache(
+    memberId: LedgerPartyId,
+    rows: readonly DiaryDayCacheWrite[],
+    revision: string | null,
+  ): Promise<void>;
+  deleteDiaryDayCache(
+    memberId: LedgerPartyId,
+    dates: readonly string[],
+    revision: string,
   ): Promise<void>;
 
   getHistoryBatch(
@@ -307,6 +336,21 @@ async function resolveCoachingMember(
     name: row.name,
     isOwner: current?.id === resolvedId,
   };
+}
+
+// Health erasure changes the member tuple under its owner-write row lock.
+async function memberReplayRevision(
+  db: RepositoryQueryInput,
+  memberId: LedgerPartyId,
+  lock = false,
+): Promise<string | null> {
+  const result = await repositoryQueries(db).execute<{ revision: string }>(sql`
+    SELECT concat_ws(':', lp.xmin, lp.ctid) AS revision
+    FROM "LedgerParty" lp
+    WHERE lp.id = ${memberId} AND ${notDeleted("lp")}
+    ${lock ? sql`FOR UPDATE` : sql``}
+  `);
+  return result.rows[0]?.revision ?? null;
 }
 
 export function createPostgresCoachingRepository(
@@ -611,10 +655,14 @@ export function createPostgresCoachingRepository(
         .orderBy(asc(coachingDailyState.date));
     },
 
-    async upsertDailyStates(memberId, states) {
-      if (states.length === 0) return;
+    getReplayRevision: (memberId) => memberReplayRevision(db, memberId),
+
+    async upsertDailyStates(memberId, states, revision) {
+      if (states.length === 0 || revision == null) return;
       const now = new Date();
       await repositoryTransaction(db, async (tx) => {
+        if ((await memberReplayRevision(tx, memberId, true)) !== revision)
+          return;
         // Chunked batch upsert so large history rebuilds stay well under PG parameter limits
         const CHUNK_SIZE = 200;
         for (let i = 0; i < states.length; i += CHUNK_SIZE) {
@@ -676,6 +724,69 @@ export function createPostgresCoachingRepository(
               },
             });
         }
+      });
+    },
+
+    async listDiaryDayCache(memberId, from, to) {
+      return repositoryQueries(db)
+        .select()
+        .from(coachingDiaryDay)
+        .where(
+          and(
+            eq(coachingDiaryDay.memberId, memberId),
+            gte(coachingDiaryDay.date, from),
+            lte(coachingDiaryDay.date, to),
+          ),
+        );
+    },
+
+    async upsertDiaryDayCache(memberId, rows, revision) {
+      if (rows.length === 0 || revision == null) return;
+      const now = new Date();
+      await repositoryTransaction(db, async (tx) => {
+        if ((await memberReplayRevision(tx, memberId, true)) !== revision)
+          return;
+        const CHUNK_SIZE = 200;
+        for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+          await tx
+            .insert(coachingDiaryDay)
+            .values(
+              rows.slice(i, i + CHUNK_SIZE).map((row) => ({
+                memberId,
+                date: row.date,
+                stamp: row.stamp,
+                payload: row.payload,
+                settlesAt: row.settlesAt,
+                expiresAt: row.expiresAt,
+              })),
+            )
+            .onConflictDoUpdate({
+              target: [coachingDiaryDay.memberId, coachingDiaryDay.date],
+              set: {
+                stamp: sql`excluded."stamp"`,
+                payload: sql`excluded."payload"`,
+                settlesAt: sql`excluded."settlesAt"`,
+                expiresAt: sql`excluded."expiresAt"`,
+                updatedAt: now,
+              },
+            });
+        }
+      });
+    },
+
+    async deleteDiaryDayCache(memberId, dates, revision) {
+      if (dates.length === 0) return;
+      await repositoryTransaction(db, async (tx) => {
+        if ((await memberReplayRevision(tx, memberId, true)) !== revision)
+          return;
+        await tx
+          .delete(coachingDiaryDay)
+          .where(
+            and(
+              eq(coachingDiaryDay.memberId, memberId),
+              inArray(coachingDiaryDay.date, [...dates]),
+            ),
+          );
       });
     },
 

@@ -1,6 +1,7 @@
 import { optionalAmountFromColumns } from "@cubby/schemas/codec";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
+  type LedgerPartyId,
   type MealId,
   type RecipeId,
   parseShortcodeFor,
@@ -509,6 +510,7 @@ export async function getNutritionRange(
   to: string,
   options?: {
     asOf?: Date;
+    memberId?: LedgerPartyId;
     recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">;
   },
 ): Promise<Map<string, MealNutritionOut>> {
@@ -516,7 +518,12 @@ export async function getNutritionRange(
   if (from > to) return result;
 
   const clock = createIntakeClock(options?.asOf);
-  const rows = await getMealNutritionRows(db, { from, to });
+  const memberId = options?.memberId;
+  const rows = await getMealNutritionRows(db, {
+    from,
+    to,
+    ...(memberId == null ? {} : { memberId }),
+  });
   const hydrated =
     rows.meals.length > 0
       ? await hydrateMealNutritionRows(
