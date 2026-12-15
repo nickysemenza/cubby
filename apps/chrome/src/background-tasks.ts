@@ -61,6 +61,7 @@ import {
   deniedDomains,
   domainApproved,
   hasHostPermission,
+  isCubbyOrigin,
   isDenied,
   syncConfig,
 } from "./config-sync.ts";
@@ -721,13 +722,12 @@ export async function captureUrlInBackground(options: {
   if (!connection || connection.refusedAt)
     return { ok: false, message: "Connect Cubby Capture first." };
   if (paused) return { ok: false, message: "Cubby Capture is paused." };
+  if (isCubbyOrigin(options.url, connection))
+    return { ok: false, message: "Cubby doesn’t capture its own pages." };
   if (!isHttpsUrl(options.url) || isDenied(options.url, state))
     return { ok: false, message: "Cubby doesn’t read this address." };
-  if (!(await hasHostPermission(options.url)))
-    return {
-      ok: false,
-      message: `Grant Chrome access to ${displayDomain(options.url)} in the extension first.`,
-    };
+  // Opening a visible tab for sign-in or manual browsing does not read the
+  // page, so it works even before Chrome host access is granted.
   if (options.openVisible) {
     const tab = await chrome.tabs.create({ url: options.url, active: true });
     return {
@@ -736,6 +736,11 @@ export async function captureUrlInBackground(options: {
       ...(tab.id !== undefined ? { tabId: tab.id } : {}),
     };
   }
+  if (!(await hasHostPermission(options.url)))
+    return {
+      ok: false,
+      message: `Grant Chrome access to ${displayDomain(options.url)} in the extension first.`,
+    };
   return navigator.locks.request(
     RUNNER_LOCK,
     { ifAvailable: true },
@@ -775,6 +780,20 @@ export async function captureUrlInBackground(options: {
         const loaded = await opened.loaded;
         if (!loaded?.url)
           return { ok: false, message: "The page took too long to load." };
+        // Detect sign-in / challenge redirects by URL before denial or host
+        // mismatch checks (without reading the redirected page) so the UI can
+        // offer a 1-click "Open in Chrome" recovery to the original URL.
+        const redirectedHuman = humanUrl(loaded.url);
+        if (redirectedHuman) {
+          return {
+            ok: false,
+            needsHuman: true,
+            message:
+              redirectedHuman === "captcha"
+                ? "The site showed a challenge. Open the page in Chrome first."
+                : "Sign in to the site in Chrome first.",
+          };
+        }
         const latestState = await readState();
         if (isDenied(loaded.url, latestState))
           return { ok: false, message: "Redirected to a denied domain." };
@@ -783,7 +802,7 @@ export async function captureUrlInBackground(options: {
             ok: false,
             message: "Redirected away from the expected page; capture aborted.",
           };
-        const human = humanUrl(loaded.url) ?? (await needsHuman(loaded));
+        const human = await needsHuman(loaded);
         if (human) {
           return {
             ok: false,
@@ -802,6 +821,19 @@ export async function captureUrlInBackground(options: {
           })
           .catch(() => []);
         const settled = await chrome.tabs.get(tabId).catch(() => null);
+        if (settled?.url) {
+          const lateHuman = humanUrl(settled.url);
+          if (lateHuman) {
+            return {
+              ok: false,
+              needsHuman: true,
+              message:
+                lateHuman === "captcha"
+                  ? "The site showed a challenge. Open the page in Chrome first."
+                  : "Sign in to the site in Chrome first.",
+            };
+          }
+        }
         if (
           !settled?.url ||
           isDenied(settled.url, await readState()) ||

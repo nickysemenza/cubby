@@ -1389,6 +1389,70 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     await popupFor(options, articleTab);
     await expect(options.locator("#clip-kind")).toHaveText("Page");
 
+    // Multi-buybox product pages (one-time + subscribe + buy now + comparison
+    // card) still detect as Product, while foreign-card collection grids stay Page.
+    const multiBuyUrl = `${SHOP}/dp/B0SYNTEST2`;
+    await harness.serve(
+      multiBuyUrl,
+      `<!doctype html><html><head><title>Synthetic Popcorn</title></head><body>
+      <main><h1>Synthetic Popcorn</h1>
+      <div class="buybox">
+        <button type="button">Add to Cart</button>
+        <button type="button">Buy Now</button>
+        <button type="button">Add to Cart</button>
+      </div>
+      <ul>
+        <li><a href="${SHOP}/dp/B0OTHER1">Other Snack</a><button type="button">Add to Cart</button></li>
+        <li><a href="${SHOP}/dp/B0OTHER2">Another Snack</a><button type="button">Add to Cart</button></li>
+      </ul></main></body></html>`,
+    );
+    const multiBuyTab = await visit(harness, multiBuyUrl);
+    await popupFor(options, multiBuyTab);
+    await expect(options.locator("#clip-kind")).toHaveText("Product");
+
+    const gridUrl = `${SHOP}/products/snacks`;
+    await harness.serve(
+      gridUrl,
+      `<!doctype html><html><head><title>Snacks</title></head><body>
+      <main><h1>Snacks</h1><div class="grid">
+        <div><a href="${SHOP}/products/item-1">Item 1</a><button type="button">Add to Cart</button></div>
+        <div><a href="${SHOP}/products/item-2">Item 2</a><button type="button">Add to Cart</button></div>
+        <div><a href="${SHOP}/products/item-3">Item 3</a><button type="button">Add to Cart</button></div>
+      </div></main></body></html>`,
+    );
+    const gridTab = await visit(harness, gridUrl);
+    await popupFor(options, gridTab);
+    await expect(options.locator("#clip-kind")).toHaveText("Page");
+
+    const unlinkedGridUrl = `${SHOP}/products/unlinked-snacks`;
+    await harness.serve(
+      unlinkedGridUrl,
+      `<!doctype html><html><head><title>Snacks</title></head><body>
+      <main><h1>Snacks</h1><div class="grid">
+        <div><h3>Item 1</h3><button type="button">Add to Cart</button></div>
+        <div><h3>Item 2</h3><button type="button">Add to Cart</button></div>
+        <div><h3>Item 3</h3><button type="button">Buy Now</button></div>
+      </div></main></body></html>`,
+    );
+    const unlinkedGridTab = await visit(harness, unlinkedGridUrl);
+    await popupFor(options, unlinkedGridTab);
+    await expect(options.locator("#clip-kind")).toHaveText("Page");
+
+    // 404 error pages are refused instead of creating bogus Products.
+    const notFoundUrl = `${SHOP}/missing-page`;
+    await harness.serve(
+      notFoundUrl,
+      `<!doctype html><html><head><title>404</title></head><body><h1>404 Not Found</h1></body></html>`,
+    );
+    const notFoundTab = await visit(harness, notFoundUrl);
+    await popupFor(options, notFoundTab);
+    const clipsBefore404 = harness.mock.clips.length;
+    await options.locator("#clip-save").click();
+    await expect(options.locator("#clip-result")).toContainText(
+      /error or 404/i,
+    );
+    expect(harness.mock.clips.length).toBe(clipsBefore404);
+
     // Known recipes show Cubby memory, cook count, and offer Add cover photo when missing.
     const recipeTab = await visit(harness, recipeUrl);
     await popupFor(options, recipeTab);
@@ -1429,7 +1493,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
           () => document.documentElement.dataset["cubbyCaptureVersion"] ?? null,
         ),
       )
-      .toBe("0.13.0");
+      .toBe("0.13.1");
 
     const bridgeCall = (
       command: string,
@@ -1469,7 +1533,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     const before = await bridgeCall("ping");
     expect(before).toMatchObject({
       ok: true,
-      data: { installed: true, version: "0.13.0", connected: false },
+      data: { installed: true, version: "0.13.1", connected: false },
     });
 
     // A syntactically valid connection code minted for another allowed origin
@@ -1489,7 +1553,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     });
     expect(connected).toMatchObject({
       ok: true,
-      data: { connected: true, version: "0.13.0" },
+      data: { connected: true, version: "0.13.1" },
     });
 
     const after = await bridgeCall("ping");

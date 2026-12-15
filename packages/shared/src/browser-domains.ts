@@ -47,6 +47,13 @@ export const MARKETPLACE_DOMAINS = [
   "poshmark.com",
 ] as const;
 
+/** Sentinel entry in `approvedDomains` approving every undenied HTTPS store. */
+export const ALL_STORES_WILDCARD = "*" as const;
+
+/** Whether an approved-domains list approves every undenied HTTPS store. */
+export const hasAllStoresApproval = (domains: readonly string[]): boolean =>
+  domains.includes(ALL_STORES_WILDCARD);
+
 const DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 
@@ -87,12 +94,27 @@ export function isDeniedBrowserHost(
   );
 }
 
-/** Whether a Chrome host permission pattern covers a normalized store domain. */
+/** Whether a page host is covered by an approved-domains list (including `*`). */
+export function isApprovedBrowserDomainList(
+  host: string,
+  approvedDomains: readonly string[],
+): boolean {
+  const normalized = normalizeBrowserDomain(host);
+  if (!normalized) return false;
+  return approvedDomains.some(
+    (domain) =>
+      domain === ALL_STORES_WILDCARD ||
+      browserHostMatchesDomain(normalized, domain),
+  );
+}
+
+/** Whether a Chrome host permission pattern covers a normalized store domain (or `*`). */
 export function originCoversDomain(pattern: string, domain: string): boolean {
   const match = /^(?:https?|\*):\/\/([^/]+)\//u.exec(pattern);
   const host = match?.[1];
   if (!host) return false;
   if (host === "*") return true;
+  if (domain === ALL_STORES_WILDCARD) return false;
   if (host.startsWith("*.")) {
     const base = host.slice(2).toLowerCase();
     return base === domain || browserHostMatchesDomain(domain, base);

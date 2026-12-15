@@ -2483,6 +2483,10 @@ export function compactPageBundle(limits: {
     ) ?? undefined;
   const pageUrl = safeUrl(location.href) ?? location.origin + location.pathname;
   const path = location.pathname.toLowerCase();
+  const PRODUCT_ITEM_PATH =
+    /\/(?:dp|gp\/product|products?|p|ip|items?)\/[^/?#]+/iu;
+  const COLLECTION_SEGMENT =
+    /\/(?:products?|items?)\/(?:all|category|categories|collection|collections|search|tag|tags|browse)(?:\/|$)/iu;
   const NON_PRODUCT_PATH =
     /\/(?:cart|checkout|bag|orders?|purchases?|receipts?|invoices?)\b/iu;
   const PRODUCT_ACTION_LABEL = /\b(?:add to (?:cart|bag|basket)|buy now)\b/iu;
@@ -2513,10 +2517,85 @@ export function compactPageBundle(limits: {
     }
     return true;
   };
+  const primaryHeading = document.querySelector("h1");
+  const belongsToForeignProductCard = (control: Element): boolean => {
+    let node: Element | null = control.parentElement;
+    for (
+      let depth = 0;
+      depth < 4 &&
+      node &&
+      node !== document.body &&
+      node !== document.documentElement;
+      depth += 1, node = node.parentElement
+    ) {
+      if (node.tagName === "MAIN") break;
+      if (primaryHeading && node.contains(primaryHeading)) break;
+      let hasForeign = false;
+      for (const link of node.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+        const href = safeUrl(link.href, false);
+        if (!href) continue;
+        let targetPath: string;
+        try {
+          targetPath = new URL(href).pathname.toLowerCase();
+        } catch {
+          continue;
+        }
+        if (!PRODUCT_ITEM_PATH.test(targetPath)) continue;
+        if (targetPath === path) return false;
+        hasForeign = true;
+      }
+      if (hasForeign) return true;
+    }
+    return false;
+  };
+  /**
+   * True when 3+ distinct sibling containers under the same parent each hold
+   * one of the matched purchase controls (an unlinked collection grid built
+   * from plain `<div>`/`<li>`/`<article>` cards).
+   */
+  const looksLikeRepeatedCardGrid = (controls: readonly Element[]): boolean => {
+    if (controls.length < 3) return false;
+    const parentChildren = new Map<Element, Set<Element>>();
+    for (const control of controls) {
+      let child: Element | null = control.parentElement;
+      for (
+        let depth = 0;
+        depth < 3 &&
+        child &&
+        child.parentElement &&
+        child !== document.body &&
+        child.tagName !== "MAIN";
+        depth += 1, child = child.parentElement
+      ) {
+        const parent = child.parentElement;
+        if (
+          !parent ||
+          parent === document.body ||
+          parent === document.documentElement
+        )
+          break;
+        if (primaryHeading && child.contains(primaryHeading)) break;
+        let set = parentChildren.get(parent);
+        if (!set) {
+          set = new Set();
+          parentChildren.set(parent, set);
+        }
+        set.add(child);
+        if (set.size >= 3) return true;
+      }
+    }
+    return false;
+  };
   const looksLikeProductListing = (): boolean => {
-    if (!title || !PRODUCT_HREF_PATH.test(path) || NON_PRODUCT_PATH.test(path))
+    if (
+      !title ||
+      !PRODUCT_ITEM_PATH.test(path) ||
+      COLLECTION_SEGMENT.test(path) ||
+      NON_PRODUCT_PATH.test(path)
+    )
       return false;
-    let actionCount = 0;
+    const cartControls: Element[] = [];
+    const buyNowControls: Element[] = [];
     for (const control of document.querySelectorAll(
       "button, input[type='submit'], input[type='button'], a[role='button']",
     )) {
@@ -2535,13 +2614,22 @@ export function compactPageBundle(limits: {
           : clean(
               control.textContent || control.getAttribute("aria-label") || "",
             );
-      if (label.length <= 60 && PRODUCT_ACTION_LABEL.test(label)) {
-        actionCount += 1;
-        // Collection/search grids carry an Add-to-Cart button per card.
-        if (actionCount >= 3) return false;
+      if (label.length > 60 || !PRODUCT_ACTION_LABEL.test(label)) continue;
+      if (belongsToForeignProductCard(control)) continue;
+      if (/\bbuy now\b/iu.test(label)) {
+        buyNowControls.push(control);
+      } else {
+        cartControls.push(control);
       }
     }
-    return actionCount >= 1;
+    const allControls = [...cartControls, ...buyNowControls];
+    if (allControls.length === 0) return false;
+    if (looksLikeRepeatedCardGrid(allControls)) return false;
+    return (
+      allControls.length <= 4 &&
+      cartControls.length <= 3 &&
+      buyNowControls.length <= 2
+    );
   };
   const kind = (): BundleKind =>
     document.contentType === "application/pdf" || path.endsWith(".pdf")

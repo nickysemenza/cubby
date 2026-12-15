@@ -240,7 +240,9 @@ function grantActivity(
 const MAX_LISTED_MISSING = 5;
 
 function summarizeList(items: readonly string[]): string {
-  const unique = [...new Set(items)];
+  const unique = [...new Set(items)].map((item) =>
+    item === "*" ? "all sites" : item,
+  );
   if (unique.length <= MAX_LISTED_MISSING) return unique.join(", ");
   return `${unique.slice(0, MAX_LISTED_MISSING).join(", ")} and ${unique.length - MAX_LISTED_MISSING} more`;
 }
@@ -297,8 +299,9 @@ function GrantRow({
               size="sm"
               title={`Chrome hasn't granted access to ${summarizeList(missing)}.`}
             >
-              Missing access: {missing.length}{" "}
-              {missing.length === 1 ? "store" : "stores"}
+              {missing.includes("*")
+                ? "Missing access: all sites"
+                : `Missing access: ${missing.length} ${missing.length === 1 ? "store" : "stores"}`}
             </Badge>
           ) : null}
         </Row>
