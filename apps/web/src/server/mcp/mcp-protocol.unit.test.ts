@@ -38,6 +38,7 @@ import {
   mcpTestPrincipal,
   observedMcpRuntime,
 } from "../testing/mcp-test-utils";
+import { readEntityCards } from "./entity-cards";
 import { readForwardedMcpClient } from "./http-handler";
 import type { McpEntityExecutor } from "./kernel-actions";
 import {
@@ -311,6 +312,71 @@ describe("MCP protocol smoke", () => {
       readForwardedMcpClient(new Headers({ "x-forwarded-user-agent": "   " })),
     ).toBeUndefined();
     expect(readForwardedMcpClient(new Headers())).toBeUndefined();
+
+    const envelope = (value: unknown) => ({
+      current: {
+        assignment: null,
+        controls: { kind: "readonly", reason: "computed" },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "value", value },
+          provenance: { kind: "computed" },
+        },
+      },
+    });
+    const cards = await readEntityCards(
+      fromAny({}),
+      { shortcodes: ["PRD-4K7MN"] },
+      async () => ({
+        action: "get",
+        entity: "product",
+        item: {
+          id: "PRD-4K7MN",
+          name: "Synthetic Cast Iron Skillet",
+          category: { id: "CAT-4K7MN", name: "Cookware" },
+          fields: {
+            displayImages: envelope([
+              {
+                url: "https://example.invalid/original.webp",
+                representations: {
+                  preferred: "https://example.invalid/preferred.webp",
+                },
+              },
+            ]),
+            dataQuality: envelope({
+              status: "complete",
+              passed: 2,
+              missing: 0,
+              exempt: 0,
+              score: 98,
+              facets: [],
+              gaps: [],
+              exceptions: [],
+              relatedGaps: [],
+              relatedExceptions: [],
+            }),
+            categoryId: envelope("CAT-4K7MN"),
+            price: envelope(42),
+            stockStatus: envelope("In stock"),
+          },
+        },
+      }),
+    );
+    expect(cards.items[0]).toMatchObject({
+      status: "available",
+      shortcode: "PRD-4K7MN",
+      name: "Synthetic Cast Iron Skillet",
+      imageUrl: "https://example.invalid/preferred.webp",
+      heroValue: "$42",
+      badge: { label: "Complete · 98", tone: "positive" },
+      links: [{ shortcode: "CAT-4K7MN", label: "Cookware" }],
+      facts: expect.arrayContaining([
+        { label: "Category", value: "Cookware", mono: false },
+        { label: "Valuation price", value: "$42", mono: true },
+      ]),
+    });
   });
 
   it("publishes command and read-only entity capabilities with a discoverable catalog", async () => {

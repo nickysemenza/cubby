@@ -740,13 +740,27 @@
             );
             main.append(top);
 
+            let skippedHero = false;
             const facts = Array.isArray(item.facts)
               ? item.facts
-                  .filter(
-                    (f) =>
-                      typeof f?.label === "string" &&
-                      typeof f?.value === "string",
-                  )
+                  .filter((f) => {
+                    if (
+                      typeof f?.label !== "string" ||
+                      typeof f?.value !== "string"
+                    ) {
+                      return false;
+                    }
+                    if (
+                      !skippedHero &&
+                      typeof item.heroValue === "string" &&
+                      item.heroValue &&
+                      f.value === item.heroValue
+                    ) {
+                      skippedHero = true;
+                      return false;
+                    }
+                    return true;
+                  })
                   .slice(0, 3)
               : [];
             const factRow = el("div", "row-facts");
