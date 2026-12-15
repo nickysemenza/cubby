@@ -141,8 +141,12 @@ export function useGlobalSearch(
 
   const isSettled = current && !lexical.isPlaceholderData;
   const currentLexical = isSettled ? lexical.data : undefined;
-  const skipFallback = trimmedSearch.length < 3;
-  const mediaExpected = mediaScope && trimmedSearch.length >= 3;
+  // Don't start paid lookups when the palette is already full of direct hits.
+  // Slow lexical reads never hold up background results or explicit image searches.
+  const enoughMatches =
+    !entityKind && (currentLexical?.groups.length ?? 0) >= 4;
+  const skipFallback = trimmedSearch.length < 3 || enoughMatches;
+  const mediaExpected = mediaScope && !skipFallback;
   const mediaDebouncing = mediaQuery !== searchQuery;
   const media = useMediaSearch(
     mediaQuery,
@@ -154,8 +158,7 @@ export function useGlobalSearch(
     5,
     timeline,
   );
-  const shouldSearchRelated =
-    relatedQuery === searchQuery && relatedQuery.trim().length >= 3;
+  const shouldSearchRelated = relatedQuery === searchQuery && !skipFallback;
   const { query: related, metrics: semanticMetrics } = useSearchLaneQuery(
     timeline,
     "semantic",
@@ -184,7 +187,7 @@ export function useGlobalSearch(
     );
   }, [entityKind, searchQuery]);
 
-  const results = isSettled && trimmedSearch ? lexical.data?.groups : undefined;
+  const results = trimmedSearch ? currentLexical?.groups : undefined;
 
   const relatedResults = useMemo(() => {
     if (!shouldSearchRelated || related.data?.status !== "ready") return [];
@@ -193,7 +196,7 @@ export function useGlobalSearch(
   }, [related.data, results, shouldSearchRelated]);
 
   const isRelatedPendingDebounce =
-    trimmedSearch.length >= 3 && relatedQuery !== searchQuery;
+    !skipFallback && relatedQuery !== searchQuery;
   const isRelatedLoading =
     isRelatedPendingDebounce || (shouldSearchRelated && related.isFetching);
 

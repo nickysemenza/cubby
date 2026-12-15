@@ -19,12 +19,15 @@ import {
 } from "~/entity/filters";
 import { useEntityList } from "~/entity/hooks/use-entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
+import { adaptiveColumnPriority } from "~/entity/table/adaptive-column-priorities";
 import { DataTableToolbar } from "~/entity/table/data-table-toolbar";
 import { ListDisplaySectionsContext } from "~/entity/table/display-menu";
 import { TableEmptyState } from "~/entity/table/entity-empty-states";
 import { ListWorkbench } from "~/entity/table/list-workbench";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
+import { trimAmount } from "~/lib/nutrition-format";
+import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import { UsdaDataTypeDot } from "~/lib/usda-data-type";
 import { nutrientCount } from "~/lib/usda-food-stats";
 import {
@@ -34,10 +37,9 @@ import {
 import { Description } from "~/ui/primitives/description";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
-import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { CoreNutrientCoverage } from "../../entity/presentation/core-nutrient-coverage";
+import { KEY_NUTRIENTS } from "../../entity/presentation/nutrients-summary";
 import { createEntityInlineLinkColumn } from "../../entity/table/column-helpers";
 import type { ListQueryOptionsFn } from "../../entity/table/use-paginated-table-core";
 import type { TableStateReturn } from "../../entity/table/use-table-state";
@@ -56,6 +58,10 @@ type USDAListFilters = {
   foodsOnly: boolean;
 };
 
+const USDA_COLUMNS = {
+  priority: adaptiveColumnPriority("usda-food"),
+  forceVisible: [],
+};
 const USDA_TABLE_STATE = { initialSort: "fdc_id" } as const;
 
 export interface USDAFoodListOperations {
@@ -258,30 +264,33 @@ export function USDAFoodList({
           columnHelper.accessor("nutritionInfo", {
             header: "Nutrition",
             meta: {
-              // Badges stay on one line: a wrapped second row is cut off by
-              // the fixed table row height.
-              className: "w-56 min-w-56",
+              className: "w-80 min-w-80",
             },
             cell: (info) => {
-              const nutritionInfo = info.getValue();
-              const total = nutrientCount(nutritionInfo.nutrientsPer100);
+              const nutrients = info.getValue().nutrientsPer100;
+              const total = nutrientCount(nutrients);
               if (total === 0) return <NoneValue />;
+              const basis =
+                servingBasisUnit(info.row.original) === "ml"
+                  ? "100 mL"
+                  : "100 g";
+              const values = KEY_NUTRIENTS.flatMap(({ code, label, unit }) => {
+                const value = nutrients[code];
+                if (value == null) return [];
+                const amount = `${trimAmount(value)} ${unit}`;
+                return [unit === "kcal" ? amount : `${label} ${amount}`];
+              });
               return (
-                <Row align="center" gap="sm" className="flex-nowrap">
-                  <div className="shrink-0">
-                    <CoreNutrientCoverage
-                      nutrients={nutritionInfo.nutrientsPer100}
-                    />
-                  </div>
-                  <Description
-                    as="span"
-                    size="2xs"
-                    className="whitespace-nowrap"
-                    title={`${total} nutrients total`}
-                  >
-                    {total} total
-                  </Description>
-                </Row>
+                <Description
+                  as="span"
+                  size="xs"
+                  className="block truncate tabular-nums"
+                  title={`Per ${basis}: ${values.join(", ")} (${total} nutrients total)`}
+                >
+                  {values.length
+                    ? `${basis} · ${values.slice(0, 3).join(" · ")}`
+                    : `${total} nutrients`}
+                </Description>
               );
             },
           }),
@@ -331,6 +340,7 @@ export function USDAFoodList({
       queryOptions,
       buildFilters,
       columns,
+      adaptiveColumns: USDA_COLUMNS,
       tableStateOptions: USDA_TABLE_STATE,
     },
   );

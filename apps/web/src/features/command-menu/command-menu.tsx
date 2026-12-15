@@ -405,6 +405,9 @@ export function GlobalCommandMenu({
           >
             <CommandInput
               ref={searchInputRef}
+              aria-label={
+                scopeLabel ? `Search ${scopeLabel}` : "Search, go, or add"
+              }
               placeholder={
                 scopeLabel ? `Search ${scopeLabel}…` : "Search, go, or add…"
               }

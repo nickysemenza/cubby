@@ -19,7 +19,13 @@ const priorities: Readonly<Record<string, readonly string[]>> = {
     "financialReconciliation",
   ],
   imageJob: ["imageId", "state", "attempts", "lastError"],
-  "usda-food": ["foodInfo", "linkedProducts", "fdc_id"],
+  "usda-food": [
+    "foodInfo-data_type",
+    "nutritionInfo",
+    "brandOwner",
+    "linkedProducts",
+    "fdc_id",
+  ],
   shipment: [
     "vendorId",
     "deliveryStatus",
