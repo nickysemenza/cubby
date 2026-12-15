@@ -71,6 +71,18 @@ const browserCommandTable = z.object({
   rows: z.array(z.array(z.string().max(400)).max(20)).max(60),
 });
 
+const browserCommandVisibleOrder = z.object({
+  orderId: z.string().trim().min(1).max(64),
+  linkRef: z.string().trim().min(1).max(32),
+});
+
+const browserCommandIncomplete = z.object({
+  reason: z.string().trim().min(1).max(120),
+  textChars: z.number().int().nonnegative(),
+  linkCount: z.number().int().nonnegative(),
+  retryable: z.boolean(),
+});
+
 /**
  * Bounded, sanitized page observation returned by Chrome for one Pi command.
  * Never carries raw cookies, form inputs, secrets, or arbitrary JS state.
@@ -88,6 +100,10 @@ export const browserCommandObservation = z.object({
   jsonLdSummary: z.string().max(8_000).optional(),
   links: z.array(browserCommandLink).max(BROWSER_COMMAND_MAX_LINKS),
   images: z.array(browserCommandImage).max(BROWSER_COMMAND_MAX_IMAGES),
+  /** Paired `{ orderId, linkRef }` entries extracted on order-history pages. */
+  visibleOrders: z.array(browserCommandVisibleOrder).max(60).optional(),
+  /** Present when an SPA shell did not finish hydrating within the readiness budget. */
+  incomplete: browserCommandIncomplete.optional(),
   challenge: z.object({
     detected: z.boolean(),
     reason: z.enum(["login_required", "captcha"]).optional(),
@@ -250,6 +266,25 @@ const browserRepairAction = z.discriminatedUnion("kind", [
   }),
 ]);
 export type BrowserRepairAction = z.infer<typeof browserRepairAction>;
+
+/**
+ * Non-financial repair actions that may be approved inline in the Chrome Side
+ * Panel. Any financial/discrepancy action (`note_financial_discrepancy` or
+ * future money writes) stays gated to the full Cubby web approval screen.
+ */
+const NON_FINANCIAL_REPAIR_ACTION_KINDS = new Set<BrowserRepairAction["kind"]>([
+  "link_expense_product",
+  "attach_product_cover",
+  "update_product_metadata",
+  "record_browser_evidence",
+  "update_purchase_metadata",
+]);
+
+export function isNonFinancialRepairAction(
+  action: Pick<BrowserRepairAction, "kind">,
+): boolean {
+  return NON_FINANCIAL_REPAIR_ACTION_KINDS.has(action.kind);
+}
 
 export const browserRepairProposalStatus = z.enum([
   "proposed",

@@ -21,12 +21,19 @@ import type {
   BrowserInvestigateOut,
   BrowserMediaUploadOut,
   BrowserOrderStage,
+  BrowserQuickActionOut,
+  BrowserRunDecisionOut,
+  BrowserRunInterventionOut,
   BrowserRunStatusOut,
+  BrowserSearchOut,
   browserClipInput,
   browserCompanionHeartbeatInput,
   browserContextInput,
   browserInvestigateInput,
   browserMediaUploadInput,
+  browserQuickActionInput,
+  browserRunDecisionInput,
+  browserRunInterventionInput,
 } from "@cubby/schemas/browser-companion";
 
 import {
@@ -62,6 +69,15 @@ export type MediaContentType =
 export type InvestigateRequest = WireInput<typeof browserInvestigateInput>;
 export type InvestigateResponse = BrowserInvestigateOut;
 export type RunStatusResponse = BrowserRunStatusOut;
+export type RunDecisionRequest = WireInput<typeof browserRunDecisionInput>;
+export type RunDecisionResponse = BrowserRunDecisionOut;
+export type RunInterventionRequest = WireInput<
+  typeof browserRunInterventionInput
+>;
+export type RunInterventionResponse = BrowserRunInterventionOut;
+export type SearchResponse = BrowserSearchOut;
+export type QuickActionRequest = WireInput<typeof browserQuickActionInput>;
+export type QuickActionResponse = BrowserQuickActionOut;
 
 /** Content types `POST /api/capture/media-upload` accepts. */
 export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [

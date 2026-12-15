@@ -91,6 +91,56 @@ pub struct BundleEvidenceDoc {
     pub blocks: Vec<BundleEvidenceBlock>,
 }
 
+/// Structural provenance measured by the DOM reader so passive receipt
+/// eligibility can distinguish a genuine primary receipt from an inbox, feed,
+/// search list or unrelated table row without site blocklists.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct BundlePassiveContext {
+    /// Headings (`h1`, `h2`, primary receipt headings) inside the main region.
+    pub headings: Vec<String>,
+    /// Order IDs extracted from primary headings or a primary receipt region.
+    pub primary_order_ids: Vec<String>,
+    /// True when the page looks like a multi-record inbox, message list, feed,
+    /// activity table or search-results view.
+    pub multi_record_view: bool,
+    /// True when a coherent primary receipt region contains both an order
+    /// identity and corroborating receipt facts (items, subtotal/tax/total,
+    /// placed date, or confirmation/receipt heading).
+    pub coherent_receipt_region: bool,
+    /// True when the primary region contains completed-transaction language,
+    /// placed/order date, fulfillment status, or a subtotal/tax/total summary.
+    pub has_transaction_context: bool,
+}
+
+/// Deterministic passive-browsing eligibility decision.
+/// Generic `PageInspection.kind` still serves explicit saves and Pi runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum PassiveDecision {
+    Capture {
+        #[serde(rename = "orderId")]
+        order_id: String,
+        basis: String,
+    },
+    Suggest {
+        reason: String,
+    },
+    Ignore {
+        reason: String,
+    },
+}
+
+impl Default for PassiveDecision {
+    fn default() -> Self {
+        Self::Ignore {
+            reason: "not_a_receipt".to_owned(),
+        }
+    }
+}
+
 /// The post-DOM part of a page bundle that inspection reads. Unknown fields
 /// (compact text, OpenGraph, recipe HTML, links) are ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,6 +162,9 @@ pub struct PageBundle {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub evidence_doc: Option<BundleEvidenceDoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub passive_context: Option<BundlePassiveContext>,
     pub order_rows: Vec<BundleOrderRow>,
     pub query_order_ids: Vec<QueryOrderId>,
     pub challenge: bool,
@@ -196,6 +249,8 @@ pub struct PageInspection {
     pub order_facts: Vec<Value>,
     /// The page reads as a finished receipt: lines, an Order, or a total.
     pub receipt_signals: bool,
+    /// Deterministic passive-browsing action (`capture`, `suggest`, or `ignore`).
+    pub passive_decision: PassiveDecision,
     pub challenge: bool,
     pub checkout_form: bool,
 }
@@ -276,6 +331,26 @@ lazy_regex!(
     r"(?i)^(?:id|order|orderid|order_id|ordernumber|order_number|number|code)$"
 );
 lazy_regex!(PATH_ID, r"/orders?/([A-Za-z0-9-]{3,64})/?$");
+lazy_regex!(
+    ORDER_URL_HINT,
+    r"(?i)/(?:orders?|receipts?|invoices?|purchases?|thank[-_]?you|confirmation|order-confirmation|order-details?)(?:/|$)"
+);
+lazy_regex!(
+    RECEIPT_TITLE_HINT,
+    r"(?i)(?-u:\b)(?:order|receipt|invoice|confirmation|thank you|thanks for your order|purchase)(?-u:\b)"
+);
+lazy_regex!(
+    ORDER_CONFIRMATION_PATH_HINT,
+    r"(?i)order[-_]?(?:confirmation|confirmed|complete|received|success)|checkout/(?:complete|success|confirmation|thank)|thank-?you"
+);
+lazy_regex!(
+    ORDER_CONFIRMATION_TITLE_HINT,
+    r"(?i)order (?:confirmed|confirmation|received|complete)|thank you for your (?:order|purchase)|your receipt"
+);
+lazy_regex!(
+    MULTI_RECORD_TITLE_HINT,
+    r"(?i)(?-u:\b)(?:inbox|webmail|messages?|unread|threads?|search results|transactions?|activity|statements?)(?-u:\b)"
+);
 lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
 lazy_regex!(SCHEMA_PREFIX, r"^https?://(?:www\.)?schema\.org/");
 
@@ -457,6 +532,204 @@ fn json_ld_order_facts(node: &Value, found: &mut Vec<Value>, depth: usize) {
             }
         }
         _ => {}
+    }
+}
+
+/// Whether a JSON-LD `Order` or `Invoice` node carries meaningful transaction
+/// facts beyond a bare identifier.
+fn json_ld_has_transaction_facts(node: &Value, depth: usize) -> bool {
+    const FACT_KEYS: [&str; 10] = [
+        "totalPaymentDue",
+        "price",
+        "totalPrice",
+        "orderedItem",
+        "acceptedOffer",
+        "orderDate",
+        "orderStatus",
+        "paymentStatus",
+        "paymentMethod",
+        "partOfInvoice",
+    ];
+    if depth > 8 {
+        return false;
+    }
+    match node {
+        Value::Array(items) => items
+            .iter()
+            .any(|item| json_ld_has_transaction_facts(item, depth + 1)),
+        Value::Object(record) => {
+            if is_order_node(record)
+                && FACT_KEYS
+                    .iter()
+                    .any(|key| matches!(record.get(*key), Some(v) if !v.is_null()))
+            {
+                return true;
+            }
+            NESTED.iter().any(|key| {
+                record
+                    .get(*key)
+                    .is_some_and(|child| json_ld_has_transaction_facts(child, depth + 1))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Computes the strict deterministic passive-browsing decision.
+/// Requires positive proof of a coherent single-order receipt; never relies on
+/// site blocklists.
+#[allow(clippy::too_many_arguments)]
+fn compute_passive_decision(
+    bundle: &PageBundle,
+    page: Option<&Url>,
+    kind: &str,
+    order_id: Option<&str>,
+    conflicting: bool,
+    ld_numbers: &[String],
+    lines: &[InspectedLine],
+    total: Option<f64>,
+    receipt_signals: bool,
+) -> PassiveDecision {
+    if bundle.challenge {
+        return PassiveDecision::Ignore {
+            reason: "challenge".to_owned(),
+        };
+    }
+    if matches!(kind, "pdf" | "recipe" | "product" | "order_list") {
+        return PassiveDecision::Ignore {
+            reason: kind.to_owned(),
+        };
+    }
+    if bundle.checkout_form {
+        return PassiveDecision::Suggest {
+            reason: "checkout_form".to_owned(),
+        };
+    }
+    if conflicting {
+        return PassiveDecision::Ignore {
+            reason: "conflicting_order_ids".to_owned(),
+        };
+    }
+
+    // Multi-record views (webmail inboxes, message lists, feeds, activity tables)
+    // must be rejected BEFORE any positive capture path — even if one message or
+    // snippet embeds structured Order JSON-LD.
+    let multi_record = bundle
+        .passive_context
+        .as_ref()
+        .is_some_and(|ctx| ctx.multi_record_view);
+    if multi_record {
+        return PassiveDecision::Ignore {
+            reason: "multi_record_view".to_owned(),
+        };
+    }
+
+    // Positive Path 1: Typed Order/Invoice JSON-LD with unique ID + transaction facts.
+    if let Some(id) = order_id {
+        let mut unique_ld: Vec<String> = Vec::new();
+        for n in ld_numbers {
+            add_order_id(&mut unique_ld, n);
+        }
+        let has_ld_facts = bundle
+            .json_ld
+            .iter()
+            .any(|item| json_ld_has_transaction_facts(item, 1));
+        if unique_ld.len() == 1
+            && normalize_order_key(&unique_ld[0]) == normalize_order_key(id)
+            && has_ld_facts
+        {
+            return PassiveDecision::Capture {
+                order_id: id.to_owned(),
+                basis: "structured_order_ld".to_owned(),
+            };
+        }
+    }
+
+    // Positive Path 2: Coherent primary receipt region with unique ID + corroboration.
+    if kind == "order"
+        && receipt_signals
+        && let Some(id) = order_id
+    {
+        let id_key = normalize_order_key(id);
+        let title_has_id = extract_order_numbers(&bundle.title)
+            .iter()
+            .any(|found| normalize_order_key(found) == id_key);
+        let shown_query_has_id = bundle
+            .query_order_ids
+            .iter()
+            .any(|q| q.shown && normalize_order_key(&q.value) == id_key);
+        let order_url_hint = page.is_some_and(|u| ORDER_URL_HINT.is_match(u.path()));
+
+        if let Some(ctx) = bundle.passive_context.as_ref() {
+            let primary_has_id = ctx
+                .primary_order_ids
+                .iter()
+                .any(|found| normalize_order_key(found) == id_key)
+                || ctx.headings.iter().any(|h| {
+                    extract_order_numbers(h)
+                        .iter()
+                        .any(|found| normalize_order_key(found) == id_key)
+                });
+            let anchored_identity = primary_has_id
+                || title_has_id
+                || shown_query_has_id
+                || (order_url_hint && ctx.has_transaction_context);
+            let corroborated = (!lines.is_empty() && total.is_some())
+                || (total.is_some() && ctx.has_transaction_context)
+                || (!lines.is_empty() && ctx.has_transaction_context);
+            if ctx.coherent_receipt_region && anchored_identity && corroborated {
+                return PassiveDecision::Capture {
+                    order_id: id.to_owned(),
+                    basis: "coherent_receipt_region".to_owned(),
+                };
+            }
+            return PassiveDecision::Suggest {
+                reason: "incomplete_receipt".to_owned(),
+            };
+        }
+
+        // Legacy/minimal fixtures without DOM passive_context: require clear
+        // receipt evidence and never match inbox/message-list titles.
+        let looks_like_inbox = MULTI_RECORD_TITLE_HINT.is_match(&bundle.title);
+        let title_receipt = RECEIPT_TITLE_HINT.is_match(&bundle.title);
+        if !looks_like_inbox
+            && ((!lines.is_empty() && total.is_some())
+                || ((title_has_id || title_receipt || order_url_hint)
+                    && (total.is_some() || !lines.is_empty())))
+        {
+            return PassiveDecision::Capture {
+                order_id: id.to_owned(),
+                basis: "receipt_signals".to_owned(),
+            };
+        }
+        return PassiveDecision::Suggest {
+            reason: "incomplete_receipt".to_owned(),
+        };
+    }
+
+    if order_id.is_some()
+        && (total.is_some()
+            || !lines.is_empty()
+            || bundle
+                .passive_context
+                .as_ref()
+                .is_some_and(|ctx| ctx.has_transaction_context))
+    {
+        return PassiveDecision::Suggest {
+            reason: "incomplete_receipt".to_owned(),
+        };
+    }
+
+    let confirmation_hint = page.is_some_and(|u| ORDER_CONFIRMATION_PATH_HINT.is_match(u.path()))
+        || ORDER_CONFIRMATION_TITLE_HINT.is_match(&bundle.title);
+    if confirmation_hint {
+        return PassiveDecision::Suggest {
+            reason: "order_confirmation_hint".to_owned(),
+        };
+    }
+
+    PassiveDecision::Ignore {
+        reason: "not_a_receipt".to_owned(),
     }
 }
 
@@ -878,6 +1151,17 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     }
 
     let is_order = kind == "order";
+    let passive_decision = compute_passive_decision(
+        bundle,
+        page.as_ref(),
+        kind,
+        order_id.as_deref(),
+        conflicting,
+        &ld_numbers,
+        &lines,
+        total,
+        is_order && receipt_signals,
+    );
     PageInspection {
         kind: kind.to_owned(),
         title: bundle.title.clone(),
@@ -902,6 +1186,7 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         status_cues: status_cues(cue_sources),
         order_facts,
         receipt_signals: is_order && receipt_signals,
+        passive_decision,
         challenge: bundle.challenge,
         checkout_form: bundle.checkout_form,
     }
@@ -1224,5 +1509,139 @@ mod tests {
         })));
         assert_eq!(inspection.order_id, None);
         assert_eq!(inspection.candidate_order_ids, ["SYN-4201"]);
+    }
+
+    #[test]
+    fn passive_decision_rejects_inbox_with_order_id_and_unrelated_price() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://mail.example/mail/u/0/#inbox",
+            "title": "Inbox - member@example.com",
+            "kind": "page",
+            "lines": ["Order #SYN-99210", "Promo deal $24.99"],
+            "orderLines": [{ "title": "Promo deal", "amount": 24.99 }],
+            "passiveContext": {
+                "headings": ["Primary"],
+                "primaryOrderIds": [],
+                "multiRecordView": true,
+                "coherentReceiptRegion": false,
+                "hasTransactionContext": false
+            }
+        })));
+        assert_eq!(
+            inspection.passive_decision,
+            PassiveDecision::Ignore {
+                reason: "multi_record_view".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn passive_decision_captures_coherent_brand_new_store_receipt() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://new-store.example/thank-you",
+            "title": "Thank you for your order",
+            "kind": "page",
+            "lines": ["Order #NEW-4410", "Placed December 15, 2026", "Order Total: $68.00"],
+            "orderLines": [{ "title": "Ceramic Mug", "quantity": 2, "amount": 68.0 }],
+            "passiveContext": {
+                "headings": ["Order #NEW-4410 confirmed"],
+                "primaryOrderIds": ["NEW-4410"],
+                "multiRecordView": false,
+                "coherentReceiptRegion": true,
+                "hasTransactionContext": true
+            }
+        })));
+        assert_eq!(
+            inspection.passive_decision,
+            PassiveDecision::Capture {
+                order_id: "NEW-4410".to_owned(),
+                basis: "coherent_receipt_region".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn passive_decision_suggests_incomplete_receipt_and_checkout_form() {
+        let sparse = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/status",
+            "title": "Status",
+            "kind": "page",
+            "lines": ["Order #SPARSE-12"],
+            "passiveContext": {
+                "headings": [],
+                "primaryOrderIds": ["SPARSE-12"],
+                "multiRecordView": false,
+                "coherentReceiptRegion": false,
+                "hasTransactionContext": true
+            }
+        })));
+        assert_eq!(
+            sparse.passive_decision,
+            PassiveDecision::Suggest {
+                reason: "incomplete_receipt".to_owned()
+            }
+        );
+
+        let checkout = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/checkout",
+            "title": "Checkout",
+            "kind": "page",
+            "checkoutForm": true,
+            "lines": ["Order Total: $40.00"]
+        })));
+        assert_eq!(
+            checkout.passive_decision,
+            PassiveDecision::Suggest {
+                reason: "checkout_form".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn passive_decision_captures_structured_order_json_ld() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/done",
+            "title": "Done",
+            "jsonLd": [{
+                "@type": "Order",
+                "orderNumber": "LD-8811",
+                "orderDate": "2026-12-15",
+                "totalPaymentDue": { "@type": "MonetaryAmount", "value": "39.00" }
+            }]
+        })));
+        assert_eq!(
+            inspection.passive_decision,
+            PassiveDecision::Capture {
+                order_id: "LD-8811".to_owned(),
+                basis: "structured_order_ld".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn passive_decision_rejects_inbox_even_with_order_json_ld() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://mail.example/inbox",
+            "title": "Inbox",
+            "jsonLd": [{
+                "@type": "Order",
+                "orderNumber": "LD-9991",
+                "orderDate": "2026-12-15",
+                "totalPaymentDue": { "@type": "MonetaryAmount", "value": "55.00" }
+            }],
+            "passiveContext": {
+                "headings": ["Primary"],
+                "primaryOrderIds": [],
+                "multiRecordView": true,
+                "coherentReceiptRegion": false,
+                "hasTransactionContext": false
+            }
+        })));
+        assert_eq!(
+            inspection.passive_decision,
+            PassiveDecision::Ignore {
+                reason: "multi_record_view".to_owned()
+            }
+        );
     }
 }

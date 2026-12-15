@@ -17,8 +17,9 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/shared/client-constants";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 
+import { householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
   BROWSER_ORDER_EXTRACTION_FEATURE,
@@ -38,6 +39,10 @@ import {
   releaseUnusedBrowserUploads,
   stageBrowserUpload,
 } from "~/server/domains/image/repo/image-storage";
+import {
+  addRecipeToMeal,
+  createMealWithEntityId,
+} from "~/server/domains/meal/repo/crud";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
@@ -59,12 +64,15 @@ import {
   ledgerParty,
   purchase,
 } from "~/server/generated/entity-table-definitions.gen";
+import { meal } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { setEntityCoverPreference } from "~/server/generic/entity-links/repo/entity-media";
+import { findSearchHits } from "~/server/generic/search/service/search.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   buildCrudServices,
@@ -117,8 +125,10 @@ import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
 import {
   claimNextBrowserCommand,
+  decideBrowserRunProposalForGrant,
   readBrowserRunStatusForGrant,
   reportBrowserCommandResult,
+  respondBrowserInterventionForGrant,
   startBrowserInvestigateFromGrant,
 } from "./browser-repair";
 import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
@@ -388,7 +398,6 @@ function clipPorts(
   grant: ActiveGrant,
   actor: ActorContext,
   request: Request,
-  onRetainStagedMedia?: (key: ImageShortcode) => void,
 ): ClipPorts {
   const { member } = grant;
   const ai = (operation: string) => ({
@@ -518,7 +527,6 @@ function clipPorts(
         {
           db,
           member,
-          onRetainStagedMedia,
           attachCover: async (productShortcode, uploadId, sourcePageUrl) => {
             const imageId = await attachStagedMedia(db, grant, actor, {
               entityKind: "product",
@@ -1073,7 +1081,6 @@ export function captureDepsForDatabase(
     clip: async (grant, input) => {
       const settings = await readMemberSettings(db, grant.member);
       const actor = actorFor(grant.member);
-      const retainedStagedKeys = new Set<ImageShortcode>();
       try {
         return await handleClip(
           {
@@ -1084,7 +1091,6 @@ export function captureDepsForDatabase(
                 grant,
                 actor,
                 new Request("https://cubby.invalid/"),
-                (key) => retainedStagedKeys.add(key),
               ),
               ...readers,
             },
@@ -1092,10 +1098,8 @@ export function captureDepsForDatabase(
           input,
         );
       } finally {
-        const unused = collectSubmittedStagedMediaKeys(input).filter(
-          (key) => !retainedStagedKeys.has(key),
-        );
-        if (unused.length > 0) {
+        const submitted = collectSubmittedStagedMediaKeys(input);
+        if (submitted.length > 0) {
           await releaseUnusedBrowserUploads(
             db,
             {
@@ -1103,16 +1107,176 @@ export function captureDepsForDatabase(
               ledgerPartyId: grant.member.ledgerPartyId,
               grantId: grant.grantId,
             },
-            unused,
+            submitted,
           ).catch(() => undefined);
         }
       }
     },
-    context: async (grant, input) => lookupContext(db, grant.member, input),
+    context: async (grant, input) => {
+      const crudServices = buildCrudServices(db);
+      return lookupContext(db, grant.member, input, {
+        getRecipePantry: async (shortcode) => {
+          const [avail] =
+            await crudServices.services.availability.getRecipesAvailability([
+              shortcode,
+            ]);
+          if (!avail) return null;
+          const ingredients = avail.ingredients.filter(
+            (row) => row.status !== "subrecipe",
+          );
+          let availableCount = 0;
+          let insufficientCount = 0;
+          let unknownCount = 0;
+          const missingNames: string[] = [];
+          for (const row of ingredients) {
+            if (row.status === "ok" || row.covered) availableCount++;
+            else if (row.status === "unconvertible") unknownCount++;
+            else {
+              insufficientCount++;
+              if (missingNames.length < 6) missingNames.push(row.name);
+            }
+          }
+          const totalCount = ingredients.length;
+          const status =
+            totalCount === 0
+              ? "unknown"
+              : insufficientCount === 0 && unknownCount === 0
+                ? "ready"
+                : availableCount > 0
+                  ? "partial"
+                  : insufficientCount > 0
+                    ? "missing"
+                    : "unknown";
+          return {
+            status,
+            availableCount,
+            insufficientCount,
+            unknownCount,
+            totalCount,
+            missingNames,
+          };
+        },
+      });
+    },
     investigate: (grant, input) =>
       startBrowserInvestigateFromGrant(db, grant, input),
     runStatus: (grant, shortcode) =>
       readBrowserRunStatusForGrant(db, grant, shortcode),
+    runDecision: (grant, shortcode, input) =>
+      decideBrowserRunProposalForGrant(db, grant, shortcode, input),
+    runIntervention: (grant, shortcode, input) =>
+      respondBrowserInterventionForGrant(db, grant, shortcode, input),
+    search: async (grant, input) => {
+      const pattern = `%${input.query.replace(/[%_\\]/gu, "\\$&")}%`;
+      const [householdHits, ownedPurchases] = await Promise.all([
+        findSearchHits(db, {
+          query: input.query,
+          limit: input.limit,
+          entityKinds: ["product", "recipe", "project", "location"],
+        }),
+        repositoryQueries(db)
+          .select({
+            shortcode: purchase.shortcode,
+            displayLabel: purchase.displayLabel,
+            orderId: purchase.orderId,
+            date: purchase.date,
+          })
+          .from(purchase)
+          .where(
+            and(
+              isNull(purchase.deletedAt),
+              memberOwnsPurchase(grant.member),
+              or(
+                ilike(purchase.displayLabel, pattern),
+                ilike(purchase.shortcode, pattern),
+                ilike(purchase.orderId, pattern),
+              ),
+            ),
+          )
+          .orderBy(desc(purchase.date))
+          .limit(input.limit),
+      ]);
+      const purchaseHits = ownedPurchases.map((row) => ({
+        kind: "purchase",
+        shortcode: row.shortcode,
+        title: row.displayLabel || row.shortcode,
+        subtitle:
+          [row.orderId ? `Order ${row.orderId}` : null, row.date]
+            .filter(Boolean)
+            .join(" · ") || null,
+        url: `/${row.shortcode}`,
+      }));
+      const otherHits = householdHits.map((hit) => ({
+        kind: hit.entityKind,
+        shortcode: hit.id,
+        title: hit.title,
+        subtitle: hit.subtitle ?? null,
+        url: `/${hit.id}`,
+      }));
+      // Put exact shortcode/order matches from the member's own Purchases first,
+      // followed by household catalog/recipe/project hits up to `input.limit`.
+      const qUpper = input.query.trim().toUpperCase();
+      const exactPurchases = purchaseHits.filter(
+        (p) =>
+          p.shortcode.toUpperCase() === qUpper ||
+          p.subtitle?.toUpperCase().includes(qUpper),
+      );
+      const otherPurchases = purchaseHits.filter(
+        (p) => !exactPurchases.includes(p),
+      );
+      return {
+        results: [...exactPurchases, ...otherHits, ...otherPurchases].slice(
+          0,
+          input.limit,
+        ),
+      };
+    },
+    quickAction: async (grant, input) => {
+      const actor = actorFor(grant.member);
+      const date = input.date ?? householdLocalDate();
+      const mealType = input.mealType;
+      const mealShortcode = await withGrantFence(db, grant, async (tx) => {
+        const [existing] = await repositoryQueries(tx)
+          .select({ id: meal.id, shortcode: meal.shortcode })
+          .from(meal)
+          .where(
+            and(
+              eq(meal.date, date),
+              eq(meal.mealType, mealType),
+              isNull(meal.deletedAt),
+            ),
+          )
+          .limit(1);
+        let code: string;
+        if (existing) {
+          const updated = await addRecipeToMeal(
+            tx,
+            existing.id,
+            { recipeId: input.recipeShortcode, scale: 1 },
+            actor,
+          );
+          code = updated.meal.id;
+        } else {
+          const created = await createMealWithEntityId(
+            tx,
+            {
+              date,
+              mealType,
+              recipes: [{ recipeId: input.recipeShortcode, scale: 1 }],
+            },
+            actor,
+          );
+          code = created.output.id;
+        }
+        await recordChange(tx, { kind: "source", categories: ["meal"] });
+        return code;
+      });
+      return {
+        ok: true as const,
+        summary: `Added to ${mealType} on ${date}`,
+        entityUrl: `/${mealShortcode}`,
+      };
+    },
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),

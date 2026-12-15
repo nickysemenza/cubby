@@ -513,7 +513,7 @@ async function openGuardedBackgroundTab(options: {
       args: [
         {
           quietMs: options.quietMs ?? 350,
-          maxWaitMs: options.maxWaitMs ?? 3_000,
+          maxWaitMs: options.maxWaitMs ?? 8_500,
         },
       ],
     })
@@ -544,6 +544,48 @@ async function openGuardedBackgroundTab(options: {
     settledParsed: settledCheck.parsed,
     redirectedToRoot: settledCheck.redirectedToRoot,
   };
+}
+
+/**
+ * Shared hydration-aware page read: if the first read shows an incomplete SPA
+ * shell (e.g. a slow `/orders/` app still fetching its order list), waits for
+ * meaningful primary-region updates within the remaining budget and re-reads.
+ */
+async function readReadyBundle(
+  tabId: number,
+  maxExtraWaitMs = 6_000,
+): Promise<PageBundle | null> {
+  const startedAt = Date.now();
+  let bundle = await readBundle(tabId, "evidence").catch(() => null);
+  if (!bundle) return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!bundle.readiness || bundle.readiness.ready || bundle.challenge) break;
+    const remaining = maxExtraWaitMs - (Date.now() - startedAt);
+    if (remaining < 500) break;
+    const [waitRes] = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        func: waitForStableDom,
+        args: [
+          {
+            quietMs: 350,
+            maxWaitMs: remaining,
+            waitForMutation: true,
+            ...(bundle.domSignature !== undefined
+              ? { previousSignature: bundle.domSignature }
+              : {}),
+          },
+        ],
+      })
+      .catch(() => []);
+    const outcome = waitRes?.result;
+    if (!outcome) break;
+    const next = await readBundle(tabId, "evidence").catch(() => null);
+    if (!next) break;
+    bundle = next;
+    if (outcome.ready || bundle.readiness?.ready) break;
+  }
+  return bundle;
 }
 
 /**
@@ -992,6 +1034,55 @@ function sanitizeObservedUrl(rawUrl: string | undefined): string | undefined {
   return bareUrl(rawUrl) ?? undefined;
 }
 
+/** Read-only query keys matching server `verifiedPageUrl` (`safe-page-url.ts`). */
+const AGENT_READ_ONLY_PARAMS = new Set([
+  "id",
+  "orderid",
+  "order_id",
+  "ordernumber",
+  "order_number",
+  "sku",
+  "v",
+  "variant",
+  "region_country",
+]);
+
+/** Tracking parameters safe to strip without losing page/order identity. */
+const AGENT_TRACKING_PARAM =
+  /^(?:utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|ref_?|pf_rd_[a-z0-9_]+|pd_rd_[a-z0-9_]+|qid|sr|sprefix|crid|dib|dib_tag|_encoding|psc|tag|linkcode|camp|creative|creativeasin|source|trk|campaign|medium)$/iu;
+
+/**
+ * Validates `rawHref` against `safeOrderDetailUrl` first (rejecting any unsafe
+ * action, secret, or email parameter before stripping), strips only known
+ * tracking parameters and fragments, and rejects any URL that still carries a
+ * non-allowlisted identifying parameter (e.g. `receipt_id`) instead of
+ * silently collapsing distinct pages onto the same path.
+ */
+function canonicalAgentHref(
+  rawHref: string,
+  pageUrl: string,
+  extraDenied: readonly string[],
+): string | null {
+  if (!safeOrderDetailUrl(rawHref, pageUrl, extraDenied)) return null;
+  const parsed = new URL(rawHref);
+  parsed.hash = "";
+  const kept = new URLSearchParams();
+  for (const [key, value] of parsed.searchParams.entries()) {
+    const lower = key.toLowerCase();
+    if (AGENT_READ_ONLY_PARAMS.has(lower)) {
+      kept.append(key, value);
+    } else if (!AGENT_TRACKING_PARAM.test(lower)) {
+      // Unknown non-tracking parameter may identify the specific order/receipt;
+      // reject rather than stripping it and colliding distinct URLs.
+      return null;
+    }
+  }
+  const search = kept.toString();
+  parsed.search = search ? `?${search}` : "";
+  const cleanHref = parsed.href;
+  return safeOrderDetailUrl(cleanHref, pageUrl, extraDenied) ? cleanHref : null;
+}
+
 function agentLinksFromBundle(
   bundle: PageBundle,
   extraDenied: readonly string[],
@@ -1011,13 +1102,14 @@ function agentLinksFromBundle(
     kind: "receipt" | "order" | "product" | "other";
   }[] = [];
   for (const link of raw) {
-    if (
-      !safeOrderDetailUrl(link.href, bundle.pageUrl, extraDenied) ||
-      seen.has(link.href)
-    )
-      continue;
-    seen.add(link.href);
-    const parsed = new URL(link.href);
+    const cleanHref = canonicalAgentHref(
+      link.href,
+      bundle.pageUrl,
+      extraDenied,
+    );
+    if (!cleanHref || seen.has(cleanHref)) continue;
+    seen.add(cleanHref);
+    const parsed = new URL(cleanHref);
     const label = (link.text || parsed.pathname).slice(0, 240);
     if (AGENT_UNSAFE_LINK_LABEL.test(label)) continue;
     const kind: "receipt" | "order" | "product" | "other" =
@@ -1030,7 +1122,7 @@ function agentLinksFromBundle(
               /\/orders?\b/iu.test(parsed.pathname)
             ? "order"
             : "other";
-    classified.push({ ref: "", label, href: link.href, kind });
+    classified.push({ ref: "", label, href: cleanHref, kind });
   }
   const rank = { receipt: 0, order: 1, product: 2, other: 3 } as const;
   classified.sort((a, b) => rank[a.kind] - rank[b.kind]);
@@ -1114,6 +1206,60 @@ function reportGuardedAgentFailure(
   });
 }
 
+function pairVisibleOrderLinks(
+  inspection: Awaited<ReturnType<typeof inspectBundle>>,
+  links: ReturnType<typeof agentLinksFromBundle>,
+  postState: Awaited<ReturnType<typeof readState>>,
+  pageUrl: string,
+  extraDenied: readonly string[],
+): { orderId: string; linkRef: string }[] {
+  if (inspection.kind !== "order_list" || !inspection.visibleOrders.length)
+    return [];
+  // Two-pass pairing across ALL visible rows (not just the first 60) so a
+  // collision with a later row is always rejected instead of keeping a
+  // colliding URL.
+  const candidates: { orderId: string; cleanHref: string }[] = [];
+  const orderIdsByHref = new Map<string, Set<string>>();
+  for (const row of inspection.visibleOrders) {
+    const cleanHref = canonicalAgentHref(row.detailUrl, pageUrl, extraDenied);
+    if (!cleanHref || isDenied(cleanHref, postState)) continue;
+    const orderId = row.orderId.slice(0, 64);
+    const normKey = orderId.trim().toUpperCase();
+    if (!normKey) continue;
+    const set = orderIdsByHref.get(cleanHref) ?? new Set<string>();
+    set.add(normKey);
+    orderIdsByHref.set(cleanHref, set);
+    candidates.push({ orderId, cleanHref });
+  }
+
+  const refByHref = new Map<string, string>();
+  for (const l of links) refByHref.set(l.href, l.ref);
+  const seenOrders = new Set<string>();
+  const visibleOrders: { orderId: string; linkRef: string }[] = [];
+  for (const { orderId, cleanHref } of candidates) {
+    if (visibleOrders.length >= 60) break;
+    if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
+    const normKey = orderId.trim().toUpperCase();
+    if (seenOrders.has(normKey)) continue;
+    seenOrders.add(normKey);
+    let ref = refByHref.get(cleanHref);
+    if (!ref && links.length < 40) {
+      ref = `l${links.length + 1}`;
+      links.push({
+        ref,
+        kind: "order",
+        label: `Order ${orderId}`,
+        href: cleanHref,
+      });
+      refByHref.set(cleanHref, ref);
+    }
+    if (ref) {
+      visibleOrders.push({ orderId, linkRef: ref });
+    }
+  }
+  return visibleOrders;
+}
+
 async function executeClaimedAgentCommand(
   connection: Connection,
   command: ClaimedAgentCommand,
@@ -1154,8 +1300,8 @@ async function executeClaimedAgentCommand(
       url: command.url,
       taskId: `agent:${command.id}`,
       claimToken,
-      quietMs: 400,
-      maxWaitMs: 2_500,
+      quietMs: 350,
+      maxWaitMs: 8_500,
     });
     tabId = guarded.tabId;
     if (!(await agentBindingStillValid(connection, command.url))) return false;
@@ -1168,7 +1314,7 @@ async function executeClaimedAgentCommand(
       );
     }
 
-    const bundle = await readBundle(guarded.tabId);
+    const bundle = await readReadyBundle(guarded.tabId, 5_000);
     if (!bundle) {
       return reportAgentCommandResult(connection, command.id, {
         outcome: "failed",
@@ -1275,10 +1421,29 @@ async function executeClaimedAgentCommand(
       .filter((img): img is NonNullable<typeof img> => img !== null);
 
     const postState = await readState();
+    const inspection = await inspectBundle(bundle);
     const fullText = bundle.compactText ?? "";
     const jsonLdSummary =
       bundle.jsonLd.length > 0
         ? JSON.stringify(bundle.jsonLd).slice(0, 8_000)
+        : undefined;
+    const denied = deniedDomains(postState.config?.config);
+    const links = agentLinksFromBundle(bundle, denied);
+    const visibleOrders = pairVisibleOrderLinks(
+      inspection,
+      links,
+      postState,
+      bundle.pageUrl,
+      denied,
+    );
+    const incomplete =
+      bundle.readiness && !bundle.readiness.ready
+        ? {
+            reason: bundle.readiness.reason,
+            textChars: bundle.readiness.primaryChars,
+            linkCount: bundle.readiness.linkCount,
+            retryable: true,
+          }
         : undefined;
 
     const ok = await reportAgentCommandResult(connection, command.id, {
@@ -1289,17 +1454,16 @@ async function executeClaimedAgentCommand(
         finalUrl: bundle.pageUrl,
         origin: new URL(bundle.pageUrl).origin,
         title: (bundle.title || guarded.settledTab.title || "").slice(0, 400),
-        kind: bundle.kind,
+        kind: inspection.kind,
         headings: (bundle.headings ?? []).slice(0, 30),
         text: fullText.slice(0, 24_000),
         tables: (bundle.tables ?? []).slice(0, 12),
         identifiers: bundle.identifiers ?? {},
         ...(jsonLdSummary ? { jsonLdSummary } : {}),
-        links: agentLinksFromBundle(
-          bundle,
-          deniedDomains(postState.config?.config),
-        ),
+        links,
         images,
+        ...(visibleOrders.length ? { visibleOrders } : {}),
+        ...(incomplete ? { incomplete } : {}),
         challenge: { detected: false },
         truncated: fullText.length > 24_000,
         observedAt: new Date().toISOString(),

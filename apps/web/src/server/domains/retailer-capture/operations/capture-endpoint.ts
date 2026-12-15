@@ -10,7 +10,15 @@ import {
   browserInvestigateOut,
   browserMediaUploadInput,
   browserMediaUploadOut,
+  browserQuickActionInput,
+  browserQuickActionOut,
+  browserRunDecisionInput,
+  browserRunDecisionOut,
+  browserRunInterventionInput,
+  browserRunInterventionOut,
   browserRunStatusOut,
+  browserSearchInput,
+  browserSearchOut,
   type BrowserClipInput,
   type BrowserClipOut,
   type BrowserCompanionConfig,
@@ -23,7 +31,15 @@ import {
   type BrowserInvestigateOut,
   type BrowserMediaUploadInput,
   type BrowserMediaUploadOut,
+  type BrowserQuickActionInput,
+  type BrowserQuickActionOut,
+  type BrowserRunDecisionInput,
+  type BrowserRunDecisionOut,
+  type BrowserRunInterventionInput,
+  type BrowserRunInterventionOut,
   type BrowserRunStatusOut,
+  type BrowserSearchInput,
+  type BrowserSearchOut,
 } from "@cubby/schemas/browser-companion";
 import {
   browserAgentCommandClaimOut,
@@ -98,6 +114,24 @@ export type CaptureEndpointDeps = {
     grant: ActiveGrant,
     runShortcode: string,
   ): Promise<BrowserRunStatusOut | null>;
+  runDecision?(
+    grant: ActiveGrant,
+    runShortcode: string,
+    input: BrowserRunDecisionInput,
+  ): Promise<BrowserRunDecisionOut>;
+  runIntervention?(
+    grant: ActiveGrant,
+    runShortcode: string,
+    input: BrowserRunInterventionInput,
+  ): Promise<BrowserRunInterventionOut>;
+  search?(
+    grant: ActiveGrant,
+    input: BrowserSearchInput,
+  ): Promise<BrowserSearchOut>;
+  quickAction?(
+    grant: ActiveGrant,
+    input: BrowserQuickActionInput,
+  ): Promise<BrowserQuickActionOut>;
   claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
   reportAgentCommand?(
     grant: ActiveGrant,
@@ -573,6 +607,94 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
   };
 
+  /** `POST /api/capture/runs/$shortcode/decision`: Side Panel inline non-financial approval. */
+  const runDecision: HttpRouteHandlers<
+    { shortcode: string },
+    "POST" | "OPTIONS"
+  > = {
+    OPTIONS: preflight,
+    POST: async ({ request, params }) => {
+      const headers = corsHeaders(request);
+      const grant = await activeGrant(request, headers);
+      if (!grant.ok) return grant.refusal;
+      const parsed = runShortcode.safeParse(params.shortcode);
+      if (!parsed.success)
+        return refuse("invalid_payload", "Not a Run shortcode.", headers);
+      const body = await parseBody(request, browserRunDecisionInput, headers);
+      if (!body.ok) return body.response;
+      return guarded(headers, async () => {
+        if (!deps.runDecision) {
+          return refuse("not_found", "Run decision is unavailable.", headers);
+        }
+        const out = await deps.runDecision(
+          grant.grant,
+          parsed.data,
+          body.value,
+        );
+        return json(browserRunDecisionOut.parse(out), 200, headers);
+      });
+    },
+  };
+
+  /** `POST /api/capture/runs/$shortcode/intervention`: Side Panel sign-in/captcha handoff. */
+  const runIntervention: HttpRouteHandlers<
+    { shortcode: string },
+    "POST" | "OPTIONS"
+  > = {
+    OPTIONS: preflight,
+    POST: async ({ request, params }) => {
+      const headers = corsHeaders(request);
+      const grant = await activeGrant(request, headers);
+      if (!grant.ok) return grant.refusal;
+      const parsed = runShortcode.safeParse(params.shortcode);
+      if (!parsed.success)
+        return refuse("invalid_payload", "Not a Run shortcode.", headers);
+      const body = await parseBody(
+        request,
+        browserRunInterventionInput,
+        headers,
+      );
+      if (!body.ok) return body.response;
+      return guarded(headers, async () => {
+        if (!deps.runIntervention) {
+          return refuse(
+            "not_found",
+            "Run intervention is unavailable.",
+            headers,
+          );
+        }
+        const out = await deps.runIntervention(
+          grant.grant,
+          parsed.data,
+          body.value,
+        );
+        return json(browserRunInterventionOut.parse(out), 200, headers);
+      });
+    },
+  };
+
+  const search = tokenPost(
+    browserSearchInput,
+    browserSearchOut,
+    (grant, input) => {
+      if (!deps.search) {
+        throw new ClipRefusal("not_found", "Browser search is unavailable.");
+      }
+      return deps.search(grant, input);
+    },
+  );
+
+  const quickAction = tokenPost(
+    browserQuickActionInput,
+    browserQuickActionOut,
+    (grant, input) => {
+      if (!deps.quickAction) {
+        throw new ClipRefusal("not_found", "Quick action is unavailable.");
+      }
+      return deps.quickAction(grant, input);
+    },
+  );
+
   return {
     grant,
     config,
@@ -582,6 +704,10 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     context,
     investigate,
     runStatus,
+    runDecision,
+    runIntervention,
+    search,
+    quickAction,
     commandsNext,
     commandResult,
   };

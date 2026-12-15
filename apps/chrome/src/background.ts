@@ -20,7 +20,14 @@ import {
   type ClipIntent,
   type InvestigateRequest,
   type InvestigateResponse,
+  type QuickActionRequest,
+  type QuickActionResponse,
+  type RunDecisionRequest,
+  type RunDecisionResponse,
+  type RunInterventionRequest,
+  type RunInterventionResponse,
   type RunStatusResponse,
+  type SearchResponse,
 } from "./api.ts";
 import {
   captureUrlInBackground,
@@ -37,9 +44,8 @@ import {
   usableConnection,
   type ClipTargets,
 } from "./clip.ts";
-import { looksLikeCheckout, waitForStableDom } from "./compact-bundle.ts";
+import { waitForStableDom } from "./compact-bundle.ts";
 import {
-  hasBroadAccess,
   hasHostPermission,
   isConfigFresh,
   isCubbyOrigin,
@@ -233,24 +239,6 @@ async function refreshOfflineBadge(
   return false;
 }
 
-/** Local-only checkout badge when a page looks like a checkout flow. */
-async function checkoutBadge(tabId: number, url: string) {
-  const state = await readState();
-  if (
-    state.paused ||
-    !state.connection ||
-    state.connection.refusedAt ||
-    isDenied(url, state) ||
-    !(await hasBroadAccess())
-  )
-    return;
-  const [result] = await chrome.scripting
-    .executeScript({ target: { tabId }, func: looksLikeCheckout })
-    .catch(() => []);
-  if (!result?.result) return;
-  await applyTabBadge(tabId, "order", "Looks like an order — save it to Cubby");
-}
-
 async function setBadge(tabId: number, ok: boolean) {
   await chrome.action
     .setBadgeText({ tabId, text: ok ? "✓" : "!" })
@@ -366,9 +354,14 @@ async function passiveStillValid(
   if (!passiveAllowed(state, url)) return "disabled";
   const live = await chrome.tabs.get(tabId).catch(() => null);
   if (live?.url !== url || live.pendingUrl) return "navigated";
-  const bundle = await readBundle(tabId, true).catch(() => null);
-  if (!bundle || !showsOrder(await inspectBundle(bundle), orderId))
-    return "The page shows a different order.";
+  const bundle = await readBundle(tabId, "probe").catch(() => null);
+  if (!bundle) return "The page is no longer readable.";
+  const inspection = await inspectBundle(bundle);
+  if (
+    !showsOrder(inspection, orderId) ||
+    inspection.passiveDecision.action !== "capture"
+  )
+    return "The page no longer shows a qualifying receipt for this order.";
   const after = await chrome.tabs.get(tabId).catch(() => null);
   return after?.url === url && !after.pendingUrl ? null : "navigated";
 }
@@ -377,9 +370,11 @@ async function passiveStillValid(
  * Evaluates a settled HTTPS tab locally first (zero network traffic on
  * ordinary pages):
  * - Updates the offline `✓` badge from `knownIndex`.
- * - Runs the local deterministic pre-filter to spot finished order pages.
- * - Only when a finished order is confirmed locally does it ETag-revalidate
- *   config and send `POST /api/capture/clip` (`trigger: "passive"`).
+ * - Runs a cheap `"probe"` DOM read + deterministic Rust `PassiveDecision`
+ *   (no site blocklists).
+ * - `"suggest"` lights a local `+` badge (zero network).
+ * - `"capture"` upgrades to a full `"evidence"` read, re-verifies eligibility,
+ *   ETag-revalidates config, and clips.
  */
 async function onPageSettled(
   tabId: number,
@@ -411,45 +406,53 @@ async function onPageSettled(
   if (!passiveAllowed(cached, url)) return null;
   if (!(await hasHostPermission(url))) return null;
 
-  const bundle = await readBundle(tabId).catch(() => null);
-  if (!bundle) return null;
-  const inspection = await inspectBundle(bundle);
-  if (inspection.kind === "order_list") return null;
-  if (
-    inspection.challenge ||
-    inspection.checkoutForm ||
-    inspection.conflictingOrderIds
-  ) {
-    if (!isKnown && inspection.checkoutForm) await checkoutBadge(tabId, url);
-    return null;
-  }
-  if (
-    inspection.kind !== "order" ||
-    !inspection.orderId ||
-    !inspection.receiptSignals
-  ) {
-    if (!isKnown) await checkoutBadge(tabId, url);
-    // Pages already classified as products, recipes or PDFs do not need SPA
-    // hydration waiting; generic shells or incomplete order pages do.
+  const probe = await readBundle(tabId, "probe").catch(() => null);
+  if (!probe) return null;
+  const probeInspection = await inspectBundle(probe);
+  const decision = probeInspection.passiveDecision;
+
+  if (decision.action !== "capture") {
+    if (decision.action === "suggest" && !isKnown) {
+      await applyTabBadge(
+        tabId,
+        "order",
+        "Looks like an order — save it to Cubby",
+      );
+    }
+    // Only wait for SPA hydration when the page is still an incomplete shell or
+    // an order page that hasn't finished rendering its receipt details.
     const mayHydrateOrder =
-      inspection.kind === "page" || inspection.kind === "order";
+      probe.readiness?.ready === false ||
+      probeInspection.kind === "order" ||
+      (probeInspection.kind === "page" && decision.action === "suggest");
     return mayHydrateOrder
       ? {
           url,
-          ...(bundle.domSignature !== undefined
-            ? { domSignature: bundle.domSignature }
+          ...(probe.domSignature !== undefined
+            ? { domSignature: probe.domSignature }
             : {}),
         }
       : null;
   }
 
-  // Confirmed finished order locally — now ETag-revalidate consent/deny-list
-  // fresh from Cubby before sending anything.
+  // Confirmed qualifying receipt locally — now ETag-revalidate consent/deny-list
+  // fresh from Cubby before doing a full evidence read or staging any media.
   const connection = await usableConnection({ force: true });
   if (!connection || onCubby(url, connection.origin)) return null;
   const binding = await passiveBinding(connection);
   if (!binding) return null;
   if (!passiveAllowed(await readState(), url)) return null;
+
+  const bundle = await readBundle(tabId, "evidence").catch(() => null);
+  if (!bundle) return null;
+  const inspection = await inspectBundle(bundle);
+  if (
+    inspection.passiveDecision.action !== "capture" ||
+    !inspection.orderId ||
+    !showsOrder(inspection, decision.orderId)
+  ) {
+    return null;
+  }
 
   const fingerprint = await receiptFingerprint(inspection);
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
@@ -601,7 +604,7 @@ async function detect(tabId: number): Promise<Detected | null> {
   const state = await readState();
   if (!tab?.url || isDenied(tab.url, state)) return null;
   if (/\.pdf$/iu.test(new URL(tab.url).pathname)) return null;
-  const bundle = await readBundle(tabId, true).catch(() => null);
+  const bundle = await readBundle(tabId, "context").catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
   if (inspection.challenge) {
@@ -615,10 +618,27 @@ async function detect(tabId: number): Promise<Detected | null> {
       orderId: null,
       candidateOrderIds: [],
       orderLocatorUrl: null,
+      passiveDecision: inspection.passiveDecision,
       challenge: true,
     };
   }
-  const snippet = bundle.compactText.replace(/\s+/gu, " ").trim().slice(0, 600);
+  // Only include a short text snippet for recognized commerce/recipe pages;
+  // generic web apps and multi-record views (mail, docs, portals, statements)
+  // never transmit snippets or auto-context payloads.
+  const multiRecord = Boolean(bundle.passiveContext?.multiRecordView);
+  const allowSnippet =
+    !multiRecord &&
+    (inspection.kind === "product" ||
+      inspection.kind === "recipe" ||
+      inspection.kind === "order" ||
+      inspection.identifiers.length > 0);
+  const snippet = allowSnippet
+    ? bundle.compactText.replace(/\s+/gu, " ").trim().slice(0, 600)
+    : "";
+  const visibleOrderIds =
+    !multiRecord && inspection.kind === "order_list"
+      ? inspection.visibleOrders.map((row) => row.orderId).slice(0, 60)
+      : [];
   return {
     kind: inspection.kind,
     title: bundle.title,
@@ -629,7 +649,12 @@ async function detect(tabId: number): Promise<Detected | null> {
     orderId: inspection.orderId,
     candidateOrderIds: inspection.candidateOrderIds,
     orderLocatorUrl: inspection.orderLocatorUrl,
+    ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
+    ...(bundle.pagePrice !== undefined ? { pagePrice: bundle.pagePrice } : {}),
+    ...(bundle.pageCurrency ? { pageCurrency: bundle.pageCurrency } : {}),
+    passiveDecision: inspection.passiveDecision,
     ...(snippet ? { snippet } : {}),
+    ...(multiRecord ? { multiRecord: true } : {}),
   };
 }
 
@@ -1061,6 +1086,101 @@ async function readPopupRunStatus(
   return res.body;
 }
 
+async function decidePopupRunProposal(
+  runShortcode: string,
+  decision: RunDecisionRequest,
+): Promise<
+  { ok: true; result: RunDecisionResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection)
+    return { ok: false, message: "Cubby is paused or disconnected." };
+  const res = await cubby<RunDecisionResponse>(
+    connection,
+    `runs/${encodeURIComponent(runShortcode)}/decision`,
+    { method: "POST", body: decision },
+  ).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Could not record proposal decision.",
+    };
+  wakeAgentCommandsBurst(60_000);
+  return { ok: true, result: res.body };
+}
+
+async function respondPopupIntervention(
+  runShortcode: string,
+  intervention: RunInterventionRequest,
+): Promise<
+  { ok: true; result: RunInterventionResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection)
+    return { ok: false, message: "Cubby is paused or disconnected." };
+  const res = await cubby<RunInterventionResponse>(
+    connection,
+    `runs/${encodeURIComponent(runShortcode)}/intervention`,
+    { method: "POST", body: intervention },
+  ).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Could not continue investigation.",
+    };
+  wakeAgentCommandsBurst(90_000);
+  return { ok: true, result: res.body };
+}
+
+async function searchCubbyFromPopup(
+  query: string,
+  expectedOrigin: string,
+  expectedToken: string,
+  limit = 8,
+): Promise<SearchResponse | null> {
+  const { connection } = await readState();
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.origin !== expectedOrigin ||
+    connection.token !== expectedToken
+  )
+    return null;
+  const trimmed = query.trim();
+  if (!trimmed) return { results: [] };
+  const res = await cubby<SearchResponse>(connection, "search", {
+    method: "POST",
+    body: { query: trimmed, limit },
+  }).catch(() => null);
+  return res?.ok ? res.body : null;
+}
+
+async function runPopupQuickAction(
+  action: QuickActionRequest,
+): Promise<
+  { ok: true; result: QuickActionResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection)
+    return { ok: false, message: "Cubby is paused or disconnected." };
+  const res = await cubby<QuickActionResponse>(connection, "quick-action", {
+    method: "POST",
+    body: action,
+  }).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Quick action failed.",
+    };
+  return { ok: true, result: res.body };
+}
+
 async function handle(request: WorkerRequest): Promise<unknown> {
   switch (request.type) {
     case "clip":
@@ -1099,6 +1219,33 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return startPopupInvestigate(request);
     case "run-status":
       return readPopupRunStatus(request.runShortcode);
+    case "run-decision":
+      return decidePopupRunProposal(request.runShortcode, request.decision);
+    case "run-intervention":
+      return respondPopupIntervention(
+        request.runShortcode,
+        request.intervention,
+      );
+    case "search":
+      return searchCubbyFromPopup(
+        request.query,
+        request.expectedOrigin,
+        request.expectedToken,
+        request.limit,
+      );
+    case "quick-action":
+      return runPopupQuickAction(request.action);
+    case "open-url-tab": {
+      const state = await readState();
+      if (
+        !isHttpsUrl(request.url) ||
+        isDenied(request.url, state) ||
+        (state.connection && onCubby(request.url, state.connection.origin))
+      )
+        return false;
+      await chrome.tabs.create({ url: request.url, active: true });
+      return true;
+    }
     case "dismiss-active-run":
       await writeSession("activeRun", null);
       return true;

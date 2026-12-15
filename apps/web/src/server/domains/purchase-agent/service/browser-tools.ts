@@ -321,6 +321,8 @@ function summarizeObservationForModel(
       height: img.height,
       ...(img.stagedMediaKey ? { stagedMediaKey: img.stagedMediaKey } : {}),
     })),
+    ...(obs.visibleOrders?.length ? { visibleOrders: obs.visibleOrders } : {}),
+    ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
     text: obs.text,
     truncated: obs.truncated,
   };

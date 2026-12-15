@@ -15,7 +15,6 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
-import type { BrowserLineLinkProposal } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
 import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
@@ -23,8 +22,8 @@ import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import { sameStoreOrigin } from "../policy/domain-scope";
+import { pairMutuallyUnique } from "../policy/pair-lines";
 import type { CaptureMember } from "../repo/grants";
-import { orderMemoryKey, recordLineLinkProposals } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
 import {
   titlesMatch,
@@ -88,28 +87,15 @@ function pairLines(
   rows: readonly BrowserLineEvidence[],
   lines: readonly Pick<OrderLine, "name" | "cost">[],
 ): { pairs: Map<number, number>; ambiguous: number; unmatched: number } {
-  const candidates = rows.map((row) =>
-    lines.flatMap((line, index) =>
+  return pairMutuallyUnique(
+    rows,
+    lines,
+    (row, line) =>
       titlesMatch(row.title, line.name) &&
       (row.amount === undefined ||
         line.cost === null ||
-        centsOf(row.amount) === line.cost)
-        ? [index]
-        : [],
-    ),
+        centsOf(row.amount) === line.cost),
   );
-  const claims = new Map<number, number>();
-  for (const found of candidates)
-    for (const index of found) claims.set(index, (claims.get(index) ?? 0) + 1);
-  const pairs = new Map<number, number>();
-  let ambiguous = 0;
-  let unmatched = 0;
-  candidates.forEach((found, rowIndex) => {
-    if (found.length === 0) unmatched++;
-    else if (found.length > 1 || claims.get(found[0]!) !== 1) ambiguous++;
-    else pairs.set(rowIndex, found[0]!);
-  });
-  return { pairs, ambiguous, unmatched };
 }
 
 /**
@@ -160,8 +146,6 @@ export async function enrichOrderLines(
     }): Promise<LinkLineProductOutcome>;
     /** Run a write under the browser key's fence. */
     fenced<T>(write: (tx: Database) => Promise<T>): Promise<T>;
-    /** Mark a staged upload as retained in a line-link proposal so post-clip cleanup keeps it. */
-    onRetainStagedMedia?: (key: ImageShortcode) => void;
   },
   input: {
     purchase: ClipPurchase;
@@ -213,14 +197,12 @@ export async function enrichOrderLines(
   const covered = new Set<string>();
   const attachedMedia: ImageShortcode[] = [];
   const productIds = new Set<ProductId>();
-  const proposals: Omit<BrowserLineLinkProposal, "observedAt">[] = [];
   // A staged upload is promoted once: two lines sharing one thumbnail key
   // cover only the first Product, never fail the second on a spent key.
   const promoted = new Set<string>();
 
-  // Rows paired to a line but carrying nothing usable (an unlinked line with
-  // no store URL, no safe thumbnail and no SKU on a passive/proposal-only run)
-  // enrich nothing: they are counted as unmatched, never as matched.
+  // Rows paired to an unlinked line when passive/ambiguous enrich nothing
+  // directly (Pi repair handles unlinked catalog resolution with approval).
   let skipped = 0;
   let extraAmbiguous = 0;
   for (const [rowIndex, lineIndex] of pairs) {
@@ -272,44 +254,15 @@ export async function enrichOrderLines(
             linkedProducts.add(outcome.productId);
             enriched.add(outcome.productId);
           }
-        } else if (outcome.kind === "defer_proposal") {
-          if (storeUrl || stagedMediaKey || row.sku)
-            proposals.push({
-              expenseId: line.expenseId,
-              title: line.name,
-              productUrl: storeUrl,
-              sku: row.sku ?? null,
-              stagedMediaKey,
-            });
-          else skipped++;
-          continue;
         } else if (outcome.kind === "ambiguous") {
-          if (storeUrl || stagedMediaKey || row.sku)
-            proposals.push({
-              expenseId: line.expenseId,
-              title: line.name,
-              productUrl: storeUrl,
-              sku: row.sku ?? null,
-              stagedMediaKey,
-            });
-          else extraAmbiguous++;
+          extraAmbiguous++;
           continue;
         } else {
           skipped++;
           continue;
         }
       } else {
-        // A SKU alone is still evidence: it is staged as a proposal under this
-        // exact Vendor, never compared against a sibling store's SKUs.
-        if (storeUrl || stagedMediaKey || row.sku)
-          proposals.push({
-            expenseId: line.expenseId,
-            title: line.name,
-            productUrl: storeUrl,
-            sku: row.sku ?? null,
-            stagedMediaKey,
-          });
-        else skipped++;
+        skipped++;
         continue;
       }
     }
@@ -350,27 +303,6 @@ export async function enrichOrderLines(
         requestOrderLineEnrichment(tx, { productIds: [...productIds] }),
       )
     : { requestedCovers: [] };
-  const orderKey = input.purchase.orderId
-    ? orderMemoryKey(input.purchase.orderId)
-    : null;
-  const staged = proposals.length
-    ? await deps.fenced((tx) =>
-        recordLineLinkProposals(tx, member, {
-          vendorId: input.vendor.vendorId,
-          orderKey: orderKey ?? `page:purchase:${input.purchase.id}`,
-          orderId: input.purchase.orderId,
-          purchaseId: input.purchase.id,
-          proposals,
-        }),
-      )
-    : 0;
-  for (const proposal of proposals) {
-    if (proposal.stagedMediaKey) {
-      deps.onRetainStagedMedia?.(
-        parseShortcodeFor("image", proposal.stagedMediaKey),
-      );
-    }
-  }
   return {
     matchedLineCount: pairs.size - skipped - extraAmbiguous,
     ambiguousLineCount: ambiguous + extraAmbiguous,
@@ -378,7 +310,7 @@ export async function enrichOrderLines(
     enrichedProductsCount: enriched.size,
     linkedProductsCount: linkedProducts.size,
     attachedCoversCount: covered.size,
-    queuedEnrichmentCount: queued.requestedCovers.length + staged,
+    queuedEnrichmentCount: queued.requestedCovers.length,
     attachedMedia,
   };
 }

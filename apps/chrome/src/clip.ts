@@ -11,6 +11,7 @@
  * particular store or order (`expectedHost`, `expectedOrderId`) gets nothing
  * sent when the page shows another.
  */
+import { isErrorPageTitle } from "@cubby/shared/browser-capture";
 import {
   MARKETPLACE_DOMAINS,
   SHARED_COMMERCE_PLATFORM_DOMAINS,
@@ -31,7 +32,11 @@ import {
   type LineEvidence,
   type PageContext,
 } from "./api.ts";
-import { compactPageBundle, type PageBundle } from "./compact-bundle.ts";
+import {
+  compactPageBundle,
+  type BundleReadMode,
+  type PageBundle,
+} from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
 import { displayDomain, hostOf } from "./deny-list.ts";
 import {
@@ -134,12 +139,20 @@ let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
 
 /**
  * Reads the compact bundle from `tabId`, or null when the page is denied.
- * `light` skips the text and recipe markup a clip sends, for inspection only.
+ * `mode` selects `"probe"` (minimal passive check), `"context"` (popup
+ * detection), or `"evidence"` (full clip / Pi read). Passing `true` maps to
+ * `"context"` for backwards compatibility.
  */
 export async function readBundle(
   tabId: number,
-  light = false,
+  modeOrLight: boolean | BundleReadMode = "evidence",
 ): Promise<PageBundle | null> {
+  const mode: BundleReadMode =
+    typeof modeOrLight === "boolean"
+      ? modeOrLight
+        ? "context"
+        : "evidence"
+      : modeOrLight;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || isDenied(tab.url, state)) return null;
@@ -150,15 +163,17 @@ export async function readBundle(
     target: { tabId },
     func: compactPageBundle,
     args: [
-      light
+      mode === "evidence"
         ? {
-            text: 600,
-            recipeHtml: 0,
-            sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
+            ...BUNDLE_LIMITS,
+            mode,
             jsonLdSchema,
           }
         : {
-            ...BUNDLE_LIMITS,
+            text: mode === "probe" ? 4_000 : 600,
+            recipeHtml: 0,
+            mode,
+            sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
             jsonLdSchema,
           },
     ],
@@ -191,20 +206,6 @@ function clipTitle(title: string | null | undefined, pageUrl: string) {
 /** Up to 10 distinct https image URLs, as the worker may fetch them. */
 const fetchableUrls = (urls: readonly string[]) =>
   [...new Set(urls.filter(isHttpsUrl))].slice(0, 10);
-
-/**
- * The image URLs Cubby is told about: no query string or fragment, so a
- * CDN's signed token never leaves the browser, and malformed or email-bearing
- * paths are dropped via `bareUrl`.
- */
-const candidateUrls = (urls: readonly string[]) =>
-  [
-    ...new Set(
-      fetchableUrls(urls)
-        .map((raw) => bareUrl(raw))
-        .filter((url): url is string => url !== null),
-    ),
-  ].slice(0, 10);
 
 /** Only the targets a clip names, each at most once. */
 function targetFields(targets: ClipTargets) {
@@ -368,7 +369,6 @@ async function clipPayload(
   const { destination } = request;
   const targets = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
-  const images = candidateUrls(bundle.candidateImageUrls);
   const orderPart = order
     ? await orderFields(connection, bundle, inspection, bundle.pageUrl)
     : null;
@@ -389,7 +389,7 @@ async function clipPayload(
           heroLimit,
         );
   // The page reader already bounded and allowlisted the page; the worker
-  // applies the same `cubby-capture` JSON-LD / OpenGraph rules before sending.
+  // applies the same `cubby-capture` JSON-LD rules before sending.
   const wasm = await captureWasm();
   const note = targets.note?.trim();
   const compactText = (
@@ -399,7 +399,6 @@ async function clipPayload(
     bundle.jsonLd.slice(0, 20),
     bundle.pageUrl,
   ) as NonNullable<ClipPayload["jsonLd"]>;
-  const openGraph = wasm.scrub_open_graph(bundle.openGraph, bundle.pageUrl);
   const recipeHtml = bundle.recipeHtml
     ? rebuildRecipeHtmlWithScrubbedLd(bundle.recipeHtml, jsonLd, bundle.pageUrl)
     : undefined;
@@ -425,17 +424,8 @@ async function clipPayload(
     ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
     ...(jsonLd.length ? { jsonLd } : {}),
-    ...(Object.keys(openGraph).length ? { openGraph } : {}),
     ...(recipeHtml ? { recipeHtml } : {}),
-    ...(bundle.links.length
-      ? {
-          links: bundle.links
-            .filter((link) => isHttpsUrl(link.href))
-            .slice(0, 100),
-        }
-      : {}),
     ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
-    ...(images.length ? { candidateImageUrls: images } : {}),
     ...targetFields(targets),
   };
 }
@@ -617,24 +607,6 @@ function identityProblem(
   return null;
 }
 
-const ERROR_TITLE_SEGMENT =
-  /^(?:(?:http\s+)?(?:error\s*)?(?:400|401|403|404|410|429|500|502|503|504)(?:\s*[:–—-]?\s*(?:error|bad\s+request|unauthorized|forbidden|access\s+denied|not\s+found|page\s+not\s+found|gone|too\s+many\s+requests|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+timeout))?|(?:page\s+)?not\s+found|access\s+denied|forbidden|service\s+unavailable|internal\s+server\s+error|something\s+went\s+wrong|we\s+(?:couldn['’]t|could\s+not|can['’]t)\s+find\s+(?:that|this)\s+page)[.!]?$/iu;
-
-function isErrorPageTitle(value: string | null | undefined): boolean {
-  const trimmed = value?.trim();
-  if (!trimmed) return false;
-  if (ERROR_TITLE_SEGMENT.test(trimmed)) return true;
-  const segments = trimmed
-    .split(/\s+(?:\||-|–|—|·)\s+|\s*:\s+/u)
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-  if (segments.length <= 1) return false;
-  return (
-    ERROR_TITLE_SEGMENT.test(segments[0]!) ||
-    ERROR_TITLE_SEGMENT.test(segments.at(-1)!)
-  );
-}
-
 /**
  * True when a plain non-product, non-order, non-recipe page carries an HTTP
  * error title (404, Not Found, Access Denied, etc.) with no product/order cues.
@@ -666,6 +638,17 @@ export async function clipBundle(
   request: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
   const inspection = await inspectBundle(bundle);
+  // Passive clips must pass deterministic positive-receipt eligibility BEFORE
+  // staging any media or transmitting any page content.
+  if (
+    request.trigger === "passive" &&
+    inspection.passiveDecision.action !== "capture"
+  ) {
+    return failure(
+      "refused",
+      "Page did not qualify for automatic receipt capture.",
+    );
+  }
   const hasExplicitTarget = Boolean(
     request.targets?.targetProductId ||
     request.targets?.targetProjectId ||

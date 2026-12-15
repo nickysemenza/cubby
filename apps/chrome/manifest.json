@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Saves orders, products, and recipes to Cubby and investigates household purchases with Pi.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -11,7 +11,8 @@
     "alarms",
     "tabGroups",
     "contextMenus",
-    "nativeMessaging"
+    "nativeMessaging",
+    "sidePanel"
   ],
   "host_permissions": ["https://*/*"],
   "commands": {
@@ -30,6 +31,9 @@
   "action": {
     "default_title": "Cubby Capture",
     "default_popup": "options.html"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   },
   "options_ui": {
     "page": "options.html",

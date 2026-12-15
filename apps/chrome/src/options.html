@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -10,18 +10,30 @@
   <body>
     <main>
       <header class="topbar">
-        <h1>
-          <span class="brand-mark" aria-hidden="true">C</span>Cubby Capture
-        </h1>
-        <a id="manage" target="_blank" rel="noreferrer" hidden
-          >Manage in Cubby →</a
-        >
+        <div class="brand-cluster">
+          <h1><span class="brand-mark" aria-hidden="true">C</span>Cubby</h1>
+          <span
+            id="connection-dot"
+            class="status-dot"
+            aria-hidden="true"
+          ></span>
+          <strong id="connection-status" role="status">Checking…</strong>
+        </div>
+        <div class="top-controls">
+          <label id="pause-row" class="switch compact-switch" hidden>
+            <input
+              type="checkbox"
+              id="pause"
+              role="switch"
+              aria-label="Pause this browser"
+            />
+            <span>Pause</span>
+          </label>
+          <a id="manage" target="_blank" rel="noreferrer" hidden>Settings ↗</a>
+        </div>
       </header>
 
-      <section id="connection" aria-label="Connection">
-        <strong id="connection-status" role="status"
-          >Checking connection…</strong
-        >
+      <section id="connection" class="connection-meta" aria-label="Connection">
         <p id="account" hidden></p>
         <div id="connect-panel" hidden>
           <a
@@ -47,53 +59,77 @@
             </form>
           </details>
         </div>
-        <label id="pause-row" class="switch" hidden>
-          <input type="checkbox" id="pause" role="switch" />
-          <span>Pause this browser</span>
-        </label>
       </section>
       <p id="connect-error" role="alert" hidden></p>
 
+      <section id="search-section" aria-label="Search Cubby" hidden>
+        <div class="search-wrap">
+          <input
+            id="cubby-search"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Search products, recipes, orders, projects…"
+            aria-label="Search Cubby"
+          />
+          <kbd class="kbd" aria-hidden="true">⌘⇧Y</kbd>
+        </div>
+        <ul id="search-results" class="search-results" hidden></ul>
+      </section>
+
       <section id="active-run-section" aria-label="Active investigation" hidden>
-        <div id="active-run" class="card"></div>
+        <div id="active-run" class="card run-card"></div>
       </section>
 
       <section id="current" aria-labelledby="current-heading" hidden>
-        <h2 id="current-heading">Current page</h2>
-        <div id="memory" class="card" hidden></div>
-        <p id="result" role="status"></p>
-        <div id="clipper" class="card" hidden>
-          <div class="clip-heading">
-            <span id="clip-image-slot"></span>
-            <span id="clip-kind" class="pill"></span>
-            <strong id="clip-title"></strong>
+        <h2 id="current-heading" class="sr-only">Current page</h2>
+        <div id="page-shell" class="card page-shell">
+          <div id="page-header" class="page-header" hidden>
+            <span id="clip-image-slot" class="thumb-slot"></span>
+            <div class="page-identity">
+              <strong id="clip-title" class="page-title"></strong>
+              <div class="page-meta-row">
+                <span id="clip-kind" class="pill"></span>
+                <span id="page-store" class="page-store"></span>
+              </div>
+            </div>
           </div>
-          <fieldset id="clip-mode" hidden>
-            <legend>Save as</legend>
-            <label
-              ><input type="radio" name="clip-mode" value="product" checked />
-              Create Product</label
-            >
-            <label
-              ><input type="radio" name="clip-mode" value="project" /> Attach to
-              Project</label
-            >
-          </fieldset>
-          <div id="clip-picker" class="picker" hidden></div>
-          <label id="clip-note-row" class="field" hidden
-            >Variant or note
-            <input id="clip-note" type="text" maxlength="200" />
-          </label>
-          <div class="actions">
-            <button id="clip-save" type="button"></button>
-            <button
-              id="clip-investigate"
-              class="secondary"
-              type="button"
-              hidden
-            ></button>
+
+          <div id="context-loading" class="context-loading" hidden>
+            Checking Cubby memory…
           </div>
-          <p id="clip-result" role="status" hidden></p>
+
+          <div id="memory" hidden></div>
+          <p id="result" role="status"></p>
+
+          <div id="clipper" hidden>
+            <fieldset id="clip-mode" hidden>
+              <legend>Save as</legend>
+              <label
+                ><input type="radio" name="clip-mode" value="product" checked />
+                Create Product</label
+              >
+              <label
+                ><input type="radio" name="clip-mode" value="project" /> Attach
+                to Project</label
+              >
+            </fieldset>
+            <div id="clip-picker" class="picker" hidden></div>
+            <label id="clip-note-row" class="field" hidden
+              >Variant or note
+              <input id="clip-note" type="text" maxlength="200" />
+            </label>
+            <div class="actions">
+              <button id="clip-save" type="button"></button>
+              <button
+                id="clip-investigate"
+                class="secondary"
+                type="button"
+                hidden
+              ></button>
+            </div>
+            <p id="clip-result" role="status" hidden></p>
+          </div>
         </div>
         <div id="similar" class="card" hidden></div>
       </section>
@@ -104,9 +140,13 @@
       </section>
 
       <section id="history" aria-labelledby="history-heading" hidden>
-        <h2 id="history-heading">Recent activity</h2>
-        <ol id="captures" class="order-list"></ol>
-        <p id="captures-empty">Nothing captured yet.</p>
+        <details id="history-drawer">
+          <summary id="history-heading">
+            Recent activity <span id="history-count" class="count-chip">0</span>
+          </summary>
+          <ol id="captures" class="order-list"></ol>
+          <p id="captures-empty">Nothing captured yet.</p>
+        </details>
       </section>
 
       <details id="debug-drawer" hidden>

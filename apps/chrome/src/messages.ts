@@ -2,9 +2,16 @@
  * Requests the popup sends the worker. Only the extension's own pages may
  * send them; the worker checks the sender before acting.
  */
-import type { ClipDestination, ClipIntent, ProductIdentifier } from "./api.ts";
+import type {
+  ClipDestination,
+  ClipIntent,
+  ProductIdentifier,
+  QuickActionRequest,
+  RunDecisionRequest,
+  RunInterventionRequest,
+} from "./api.ts";
 import type { ClipTargets } from "./clip.ts";
-import type { PageKind } from "./inspect.ts";
+import type { PageKind, PassiveDecision } from "./inspect.ts";
 
 /** What the popup learns about the current page (`detect`). */
 export type Detected = {
@@ -18,10 +25,19 @@ export type Detected = {
   orderId: string | null;
   candidateOrderIds: string[];
   orderLocatorUrl: string | null;
-  /** Short trimmed excerpt of the page body for fuzzy catalog matching. */
+  /** Visible order IDs on an order-history page for live reconciliation diff. */
+  visibleOrderIds?: string[];
+  /** Comparable offer price detected on a product page. */
+  pagePrice?: number;
+  pageCurrency?: string;
+  /** Deterministic passive eligibility decision from Rust. */
+  passiveDecision?: PassiveDecision;
+  /** Short trimmed excerpt of the page body for fuzzy catalog matching (only on product/recipe/order pages). */
   snippet?: string;
   /** True when the page looks like a sign-in wall or CAPTCHA challenge. */
   challenge?: boolean;
+  /** True when the page looks like a multi-record inbox/workspace view (never auto-transmitted). */
+  multiRecord?: boolean;
 };
 
 /** Debug payload returned for the popup's collapsed "Inspect page" drawer. */
@@ -77,6 +93,25 @@ export type WorkerRequest =
       targetLabel: string;
     }
   | { type: "run-status"; runShortcode: string }
+  | {
+      type: "run-decision";
+      runShortcode: string;
+      decision: RunDecisionRequest;
+    }
+  | {
+      type: "run-intervention";
+      runShortcode: string;
+      intervention: RunInterventionRequest;
+    }
+  | {
+      type: "search";
+      query: string;
+      limit?: number;
+      expectedOrigin: string;
+      expectedToken: string;
+    }
+  | { type: "quick-action"; action: QuickActionRequest }
+  | { type: "open-url-tab"; url: string }
   | { type: "dismiss-active-run" }
   | { type: "sync-config" };
 

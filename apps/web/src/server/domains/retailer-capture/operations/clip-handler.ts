@@ -11,6 +11,7 @@ import {
   type BrowserLineEvidence,
 } from "@cubby/schemas/browser-companion";
 import type { ImageShortcode, VendorId } from "@cubby/schemas/identifiers";
+import { isErrorPageTitle } from "@cubby/shared/browser-capture";
 import { sha256Hex } from "@cubby/shared/sha256";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
@@ -48,6 +49,7 @@ import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,
 } from "../policy/order-clip-route";
+import { pairMutuallyUnique } from "../policy/pair-lines";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
@@ -513,22 +515,17 @@ export function lineLinksFor(
     return sameStoreOrigin(linkHost, pageHost) ? url : null;
   };
   const links = new Map<number, LineLinks>();
-  const candidates = order.lines.map((line) =>
-    evidence.flatMap((row, index) =>
+  const { pairs } = pairMutuallyUnique(
+    order.lines,
+    evidence,
+    (line, row) =>
       titlesMatch(line.title, row.title) &&
       (line.amount === null ||
         row.amount === undefined ||
-        centsOf(line.amount) === centsOf(row.amount))
-        ? [index]
-        : [],
-    ),
+        centsOf(line.amount) === centsOf(row.amount)),
   );
-  const claims = new Map<number, number>();
-  for (const rows of candidates)
-    for (const row of rows) claims.set(row, (claims.get(row) ?? 0) + 1);
-  candidates.forEach((rows, lineIndex) => {
-    if (rows.length !== 1 || claims.get(rows[0]!) !== 1) return;
-    const row = evidence[rows[0]!]!;
+  pairs.forEach((rowIndex, lineIndex) => {
+    const row = evidence[rowIndex]!;
     const productUrl = onStore(
       row.productUrl ? verifiedPageUrl(row.productUrl) : null,
     );
@@ -1591,24 +1588,6 @@ async function attachSelectedCover(
     ];
   }
   return attachAll(ports, entityKind, entityId, input);
-}
-
-const ERROR_TITLE_SEGMENT =
-  /^(?:(?:http\s+)?(?:error\s*)?(?:400|401|403|404|410|429|500|502|503|504)(?:\s*[:–—-]?\s*(?:error|bad\s+request|unauthorized|forbidden|access\s+denied|not\s+found|page\s+not\s+found|gone|too\s+many\s+requests|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+timeout))?|(?:page\s+)?not\s+found|access\s+denied|forbidden|service\s+unavailable|internal\s+server\s+error|something\s+went\s+wrong|we\s+(?:couldn['’]t|could\s+not|can['’]t)\s+find\s+(?:that|this)\s+page)[.!]?$/iu;
-
-function isErrorPageTitle(value: string | null | undefined): boolean {
-  const trimmed = value?.trim();
-  if (!trimmed) return false;
-  if (ERROR_TITLE_SEGMENT.test(trimmed)) return true;
-  const segments = trimmed
-    .split(/\s+(?:\||-|–|—|·)\s+|\s*:\s+/u)
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-  if (segments.length <= 1) return false;
-  return (
-    ERROR_TITLE_SEGMENT.test(segments[0]!) ||
-    ERROR_TITLE_SEGMENT.test(segments.at(-1)!)
-  );
 }
 
 /**
