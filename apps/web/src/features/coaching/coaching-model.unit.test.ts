@@ -17,6 +17,33 @@ import {
   summarizeWindowCoverage,
 } from "./coaching-model";
 
+/** Server diagnostics for a member whose estimate is updating. */
+const DIAGNOSTICS = {
+  expenditureStatus: "active",
+  lastExpenditureUpdateDate: "2026-04-13",
+  latestUpdateBreakdown: null,
+  coverageSummary: {
+    asOfClosedDate: "2026-04-13",
+    windowDays: 14,
+    historyAgeDays: 13,
+    validIntakeDays: 13,
+    minValidIntakeDays: 8,
+    fastingDays: 0,
+    partialOrUncertainDays: 0,
+    maxPartialOrUncertainDays: 3,
+    weighInDays: 13,
+    minWeighInDays: 3,
+    earlyHalfWeighIns: 6,
+    recentHalfWeighIns: 7,
+    daysSinceValidIntake: 0,
+    maxDaysSinceValidIntake: 4,
+    daysSinceWeighIn: 0,
+    maxDaysSinceWeighIn: 7,
+  },
+  resumeCriteria: [],
+  projectedWeightPoints: [],
+} satisfies Partial<CoachingOverviewOut>;
+
 function makeDay(
   date: string,
   overrides: Partial<CoachingDailyStateOut> = {},
@@ -42,6 +69,7 @@ function makeDay(
     isHeld: false,
     holdReason: null,
     confidence: "high",
+    expenditureStatus: "active",
     benchmarks: null,
     ...overrides,
   };
@@ -92,6 +120,7 @@ function makeOverview(
     todayTarget: { kcal: 2050, proteinG: 140, carbsG: 215, fatG: 64 },
     latestState: series[series.length - 1]!,
     series,
+    ...DIAGNOSTICS,
     pendingCheckIn: null,
     recentCheckIns: [],
     uncertainDays: [],

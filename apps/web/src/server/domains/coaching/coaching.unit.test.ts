@@ -1,5 +1,8 @@
 import {
   COACHING_ALGORITHM_VERSION,
+  coachingCheckInOutSchema,
+  coachingOverviewOutSchema,
+  readCoachingSummaryOutSchema,
   upsertCoachingHistoryBatchInputSchema,
   type CoachingHistoryBatchCounts,
   type CoachingHistoryRecordKind,
@@ -1216,6 +1219,116 @@ describe("coaching incremental replay", () => {
     const month = await read(30);
     expect(month.series).toHaveLength(30);
     expect(month.series.slice(-7)).toEqual(week.series);
+  });
+
+  it("reports the same estimate and explanation whatever range is charted", async () => {
+    // Food logging stops in March, so the last update predates a 14-day chart by 45+ days.
+    const fx = makeReplayFixture({ from: "2026-01-01", to: "2026-06-01" });
+    for (const date of enumeratePlainDates("2026-03-31", "2026-06-01")) {
+      fx.versions.delete(date);
+      fx.kcalByDate.delete(date);
+    }
+    const read = async (rangeDays: number) => {
+      const overview = await fx.service.getOverview(fx.owner, { rangeDays });
+      expect(coachingOverviewOutSchema.parse(overview).series).toHaveLength(
+        rangeDays,
+      );
+      const { series: _series, ...rest } = overview;
+      return rest;
+    };
+    const month = await read(30);
+    expect(month.expenditureStatus).toBe("held");
+    expect(month.lastExpenditureUpdateDate! <= "2026-04-04").toBe(true);
+    expect(month.latestUpdateBreakdown?.date).toBe(
+      month.lastExpenditureUpdateDate,
+    );
+    expect(month.coverageSummary).toMatchObject({
+      asOfClosedDate: "2026-05-31",
+      validIntakeDays: 0,
+    });
+    expect(month.resumeCriteria[0]).toMatchObject({
+      code: "valid_intake_days",
+      satisfied: false,
+      current: 0,
+      required: 8,
+    });
+    for (const rangeDays of [7, 14, 180]) {
+      expect(await read(rangeDays)).toEqual(month);
+    }
+
+    const summary = await fx.service.readSummary(fx.owner, {
+      memberId: MEMBER_A_CODE,
+      from: "2026-05-25",
+      includeBenchmarks: false,
+    });
+    expect(readCoachingSummaryOutSchema.parse(summary)).toMatchObject({
+      expenditureStatus: month.expenditureStatus,
+      lastExpenditureUpdateDate: month.lastExpenditureUpdateDate,
+      resumeCriteria: month.resumeCriteria,
+    });
+  });
+
+  it("keeps a member without evidence on one answer for every range", async () => {
+    const fx = makeReplayFixture({ from: "2026-06-01", to: "2026-05-31" });
+    const read = async (rangeDays: number) => {
+      const { series: _series, ...rest } = await fx.service.getOverview(
+        fx.owner,
+        { rangeDays },
+      );
+      return rest;
+    };
+    const week = await read(7);
+    expect(week.expenditureStatus).toBe("none");
+    expect(week.resumeCriteria.length).toBeGreaterThan(0);
+    const { latestState: weekState, ...weekRest } = week;
+    const { latestState: yearState, ...yearRest } = await read(365);
+    expect(yearRest).toEqual(weekRest);
+    expect(yearState).toEqual(weekState);
+  });
+
+  it("leaves a stored v2 check-in untouched after a v3 recompute", async () => {
+    const fx = makeReplayFixture({ from: "2026-04-01", to: "2026-06-01" });
+    await fx.service.saveProgram(fx.owner, {
+      effectiveFrom: "2026-04-01",
+      goalKind: "maintain",
+      weeklyRatePct: 0,
+      calorieFloorKcal: 1200,
+      proteinTargetMode: "g_per_kg",
+      proteinTargetValue: 1.6,
+      fatSharePct: 28,
+      dayDistribution: { mode: "even" },
+      checkInWeekday: 1,
+      coachingMode: "adaptive",
+    });
+    await fx.service.decideCheckIn(fx.owner, {
+      checkInDate: "2026-05-25",
+      decision: "accept",
+    });
+    const row = fx.store.checkIns[0]!;
+    row.algorithmVersion = "cubby-adaptive-v2";
+    row.proposal = {
+      ...row.proposal,
+      algorithmVersion: "cubby-adaptive-v2",
+      expenditureKcal: 2222.2,
+    };
+    const stored = structuredClone(row);
+
+    await fx.service.recompute(fx.owner, { from: "2026-04-01" });
+
+    expect(fx.store.checkIns).toEqual([stored]);
+    const { items } = await fx.service.listCheckIns(fx.owner, { limit: 5 });
+    expect(coachingCheckInOutSchema.parse(items[0]).proposal).toEqual(
+      stored.proposal,
+    );
+    const preview = await fx.service.previewCheckIn(fx.owner, {
+      checkInDate: "2026-05-25",
+    });
+    expect(preview.existingDecision?.algorithmVersion).toBe(
+      "cubby-adaptive-v2",
+    );
+    expect(preview.liveProposal.algorithmVersion).toBe(
+      COACHING_ALGORITHM_VERSION,
+    );
   });
 
   it("recomputes only the requested slice after warming the cache", async () => {

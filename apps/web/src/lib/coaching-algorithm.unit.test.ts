@@ -8,7 +8,9 @@ import {
   DEFAULT_SOURCE_PRECEDENCE,
   enumeratePlainDates,
   mostRecentCheckInDate,
+  summarizeCoachingDiagnostics,
   type CoachingProgramConfig,
+  type ComputeSeriesParams,
   type DiaryDayInput,
   type HistoricalRecordInput,
 } from "~/lib/coaching-algorithm";
@@ -781,5 +783,371 @@ describe("coaching-algorithm meal coverage and replay cost", () => {
     // Generous ceiling for CI; a full replay is a few milliseconds locally.
     expect(elapsed).toBeLessThan(1500);
     expect(computeCoachingSeries(params)).toEqual(first);
+  });
+});
+
+describe("coaching-algorithm v3 open days, baselines and diagnostics", () => {
+  const FROM = "2026-01-01";
+
+  /** Steady 2,400 kcal at 80 kg unless a day is overridden or removed. */
+  function makeEvidence(to: string) {
+    const dates = enumeratePlainDates(FROM, to);
+    return {
+      weights: new Map(dates.map((d) => [d, 80])),
+      diary: new Map(dates.map((d) => [d, makeDiaryDay(d, 2400)])),
+    };
+  }
+
+  function run(
+    evidence: ReturnType<typeof makeEvidence>,
+    params: Partial<ComputeSeriesParams> & { to: string; asOfToday: string },
+  ) {
+    return computeCoachingSeries({
+      from: FROM,
+      programs: [makeProgram({ goalKind: "maintain", weeklyRatePct: 0 })],
+      healthWeightsByDate: evidence.weights,
+      diaryByDate: evidence.diary,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+      ...params,
+    });
+  }
+
+  function expenditureOf(day: ReturnType<typeof run>[number]) {
+    return {
+      expenditureKcal: day.expenditureKcal,
+      expenditureUncertaintyKcal: day.expenditureUncertaintyKcal,
+      isHeld: day.isHeld,
+      holdReason: day.holdReason,
+      confidence: day.confidence,
+      expenditureStatus: day.expenditureStatus,
+      lastExpenditureUpdateDate: day.lastExpenditureUpdateDate,
+      updateBreakdown: day.updateBreakdown,
+    };
+  }
+
+  it("shows today's weigh-in and food at once but carries yesterday's expenditure, then evaluates the day once it closes", () => {
+    const today = "2026-02-01";
+    const yesterday = "2026-01-31";
+    const evidence = makeEvidence(today);
+    for (const d of ["2026-01-25", "2026-01-27", "2026-01-29"]) {
+      evidence.diary.set(d, makeDiaryDay(d, 1500, { kcalStatus: "partial" }));
+    }
+    evidence.diary.set(today, makeDiaryDay(today, 420, { eatenFoodCount: 1 }));
+    evidence.weights.set(today, 79);
+
+    const open = run(evidence, { to: today, asOfToday: today });
+    const closedDay = open.find((d) => d.date === yesterday)!;
+    const openDay = open.at(-1)!;
+    expect(closedDay.expenditureStatus).toBe("active");
+    expect(expenditureOf(openDay)).toEqual(expenditureOf(closedDay));
+    expect(openDay.scaleWeightKg).toBe(79);
+    expect(openDay.trendWeightKg!).toBeLessThan(closedDay.trendWeightKg!);
+    expect(openDay.intakeKcal).toBe(420);
+    expect(openDay.dayCompleteness).toBe("partial");
+    expect(openDay.needsReview).toBe(false);
+
+    // A planned-ahead range keeps carrying the same closed day.
+    const ahead = run(evidence, { to: "2026-02-04", asOfToday: today });
+    expect(expenditureOf(ahead.at(-1)!)).toEqual(expenditureOf(closedDay));
+
+    // Midnight passes: the low fourth incomplete day now closes and counts.
+    const rolled = run(evidence, { to: today, asOfToday: "2026-02-02" });
+    expect(rolled.find((d) => d.date === yesterday)).toEqual(closedDay);
+    expect(rolled.at(-1)).toMatchObject({
+      dayCompleteness: "uncertain",
+      needsReview: true,
+      isHeld: true,
+      holdReason: "excessive_partial_days",
+      expenditureStatus: "held",
+      lastExpenditureUpdateDate: yesterday,
+      updateBreakdown: null,
+      expenditureKcal: closedDay.expenditureKcal,
+    });
+    expect(rolled.at(-1)!.expenditureUncertaintyKcal!).toBeGreaterThan(
+      closedDay.expenditureUncertaintyKcal!,
+    );
+
+    // A fully logged day instead updates the estimate when it closes.
+    evidence.diary.set(today, makeDiaryDay(today, 2400));
+    expect(
+      run(evidence, { to: today, asOfToday: "2026-02-02" }).at(-1),
+    ).toMatchObject({
+      isHeld: false,
+      expenditureStatus: "active",
+      lastExpenditureUpdateDate: today,
+      updateBreakdown: { date: today },
+    });
+  });
+
+  it("starts from the program baseline when the first day is today", () => {
+    const evidence = makeEvidence(FROM);
+    const first = (programs: CoachingProgramConfig[]) =>
+      run(evidence, { to: FROM, asOfToday: FROM, programs })[0]!;
+    expect(first([makeProgram()])).toMatchObject({
+      expenditureKcal: 2400,
+      expenditureStatus: "initial_baseline",
+      isHeld: true,
+      holdReason: "insufficient_history",
+      confidence: "low",
+      lastExpenditureUpdateDate: null,
+    });
+    evidence.weights.clear();
+    expect(
+      first([
+        makeProgram({ initialExpenditureKcal: null, activeTargetKcal: null }),
+      ]),
+    ).toMatchObject({
+      expenditureKcal: null,
+      expenditureUncertaintyKcal: null,
+      expenditureStatus: "none",
+      confidence: "none",
+    });
+  });
+
+  it("seeds evidence older than the first program from its baseline, and later programs never reset what was learned", () => {
+    const to = "2026-02-10";
+    const asOfToday = "2026-02-11";
+    const evidence = makeEvidence(to);
+    const first = makeProgram({
+      effectiveFrom: "2026-01-04",
+      initialExpenditureKcal: 2900,
+    });
+    const single = run(evidence, { to, asOfToday, programs: [first] });
+    // Not the 31 kcal/kg default (2,480 at 80 kg).
+    expect(single[0]).toMatchObject({
+      expenditureKcal: 2900,
+      expenditureStatus: "initial_baseline",
+    });
+    const firstUpdate = single.find((d) => d.lastExpenditureUpdateDate)!;
+    expect(firstUpdate.expenditureStatus).toBe("active");
+    expect(firstUpdate.updateBreakdown!.previousExpenditureKcal).toBe(2900);
+
+    const versioned = run(evidence, {
+      to,
+      asOfToday,
+      programs: [
+        { ...first, effectiveTo: "2026-01-31" },
+        makeProgram({
+          effectiveFrom: "2026-02-01",
+          initialExpenditureKcal: 1500,
+        }),
+      ],
+    });
+    expect(versioned.map(expenditureOf)).toEqual(single.map(expenditureOf));
+
+    // Empty days before any evidence are not given a backdated estimate.
+    const padded = run(evidence, {
+      from: "2025-12-25",
+      to: "2025-12-31",
+      asOfToday,
+      programs: [first],
+    });
+    expect(padded.every((d) => d.expenditureStatus === "none")).toBe(true);
+  });
+
+  it("caps confidence below high for repeated clipped updates and for partial days", () => {
+    const to = "2026-03-01";
+    const asOfToday = "2026-03-02";
+    const steady = run(makeEvidence(to), { to, asOfToday });
+    expect(steady.at(-1)!.confidence).toBe("high");
+
+    const partial = makeEvidence(to);
+    const markPartial = (date: string) =>
+      partial.diary.set(
+        date,
+        makeDiaryDay(date, 1500, { kcalStatus: "partial" }),
+      );
+    markPartial("2026-02-20");
+    expect(run(partial, { to, asOfToday }).at(-1)!.confidence).toBe("high");
+    markPartial("2026-02-23");
+    expect(run(partial, { to, asOfToday }).at(-1)!.confidence).toBe("medium");
+
+    // A lasting jump in logged intake puts each observation past the clip.
+    const jump = makeEvidence(to);
+    for (const d of enumeratePlainDates("2026-02-19", to)) {
+      jump.diary.set(d, makeDiaryDay(d, 3800));
+    }
+    const jumped = run(jump, { to, asOfToday });
+    const clipped = jumped.filter((d) => d.wasInnovationClipped);
+    expect(clipped.length).toBeGreaterThanOrEqual(3);
+    expect(clipped[0]!.updateBreakdown!.innovationClipped).toBe(true);
+    expect(clipped[0]!.confidence).toBe("high");
+    expect(clipped[2]!.confidence).toBe("medium");
+    expect(clipped[2]!.expenditureUncertaintyKcal!).toBeLessThan(130);
+  });
+
+  it("keeps untracked days null, fasting at zero, and partial days out of the intake mean", () => {
+    const to = "2026-01-31";
+    const asOfToday = "2026-02-01";
+    const evidence = makeEvidence(to);
+    evidence.diary.delete("2026-01-22");
+    evidence.diary.set(
+      "2026-01-24",
+      makeDiaryDay("2026-01-24", 300, { kcalStatus: "partial" }),
+    );
+    evidence.diary.set(
+      "2026-01-26",
+      makeDiaryDay("2026-01-26", 0, { kcal: null, kcalStatus: "unavailable" }),
+    );
+    const states = run(evidence, { to, asOfToday });
+    const day = (date: string) => states.find((d) => d.date === date)!;
+    expect(day("2026-01-22")).toMatchObject({
+      intakeKcal: null,
+      dayCompleteness: "untracked",
+    });
+    expect(day("2026-01-26").intakeKcal).toBeNull();
+    expect(day(to).updateBreakdown).toMatchObject({
+      validIntakeDays: 11,
+      meanValidIntakeKcal: 2400,
+    });
+
+    const fasted = run(evidence, {
+      to,
+      asOfToday,
+      dayReviewsByDate: new Map([
+        [
+          "2026-01-22",
+          { date: "2026-01-22", completeness: "fasting" as const, note: null },
+        ],
+      ]),
+    });
+    expect(fasted.find((d) => d.date === "2026-01-22")!.intakeKcal).toBe(0);
+    expect(fasted.at(-1)!.updateBreakdown).toMatchObject({
+      validIntakeDays: 12,
+      meanValidIntakeKcal: 2200,
+    });
+    expect(
+      summarizeCoachingDiagnostics({
+        states: fasted,
+        asOfToday,
+        program: null,
+      }).coverageSummary,
+    ).toMatchObject({
+      asOfClosedDate: to,
+      validIntakeDays: 12,
+      fastingDays: 1,
+      partialOrUncertainDays: 2,
+      maxPartialOrUncertainDays: 3,
+    });
+  });
+
+  it("breaks an update into parts that add up", () => {
+    const to = "2026-01-31";
+    const evidence = makeEvidence(to);
+    enumeratePlainDates(FROM, to).forEach((d, i) =>
+      evidence.weights.set(d, 80 - i * 0.06),
+    );
+    const states = run(evidence, { to, asOfToday: "2026-02-01" });
+    const b = states.at(-1)!.updateBreakdown!;
+    expect(b.windowDays).toBe(14);
+    expect(b.impliedDailyStorageKcal).toBeLessThan(0);
+    expect(b.trendWeightDeltaKg).toBeCloseTo(
+      b.trendWeightEndKg - b.trendWeightStartKg,
+      4,
+    );
+    expect(b.impliedDailyStorageKcal).toBeCloseTo(
+      (b.trendWeightDeltaKg * 7700) / b.windowDays,
+      0,
+    );
+    expect(b.observedTdeeKcal).toBeCloseTo(
+      b.meanValidIntakeKcal - b.impliedDailyStorageKcal,
+      5,
+    );
+    expect(b.nextExpenditureKcal).toBe(states.at(-1)!.expenditureKcal);
+    expect(b.previousExpenditureKcal).toBe(states.at(-2)!.expenditureKcal);
+    expect(b.appliedDeltaKcal).toBeCloseTo(
+      b.nextExpenditureKcal - b.previousExpenditureKcal,
+      5,
+    );
+  });
+
+  it("lists an unmet resume criterion exactly when updates are paused", () => {
+    // Deterministic, irregular logging that reaches every hold reason.
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const seenCodes = new Set<string>();
+    for (let scenario = 0; scenario < 30; scenario++) {
+      const to = "2026-02-19";
+      const evidence = makeEvidence(to);
+      const weighShare = random();
+      const logShare = 0.4 + random() * 0.6;
+      const weighStart = scenario % 3 === 0 ? "2026-01-06" : FROM;
+      for (const d of enumeratePlainDates(FROM, to)) {
+        if (d < weighStart || random() > weighShare) evidence.weights.delete(d);
+        const roll = random();
+        if (roll > logShare) evidence.diary.delete(d);
+        else if (roll < 0.15) {
+          evidence.diary.set(
+            d,
+            makeDiaryDay(d, 1500, { kcalStatus: "partial" }),
+          );
+        }
+      }
+      const states = run(evidence, { to, asOfToday: "2026-02-20" });
+      for (let end = 1; end <= states.length; end++) {
+        const prefix = states.slice(0, end);
+        const { resumeCriteria } = summarizeCoachingDiagnostics({
+          states: prefix,
+          asOfToday: "2026-02-20",
+          program: null,
+        });
+        const unmet = resumeCriteria.filter((c) => !c.satisfied);
+        expect(unmet.length > 0).toBe(prefix.at(-1)!.isHeld);
+        expect(resumeCriteria.slice(0, unmet.length)).toEqual(unmet);
+        expect(resumeCriteria.length > 0).toBe(prefix.at(-1)!.isHeld);
+        for (const c of unmet) seenCodes.add(c.code);
+      }
+    }
+    expect([...seenCodes].sort()).toEqual([
+      "history_days",
+      "intake_recency",
+      "partial_days",
+      "valid_intake_days",
+      "weigh_in_count",
+      "weigh_in_distribution",
+      "weigh_in_recency",
+    ]);
+  });
+
+  it("projects the program's capped pace and stops at the target weight", () => {
+    const to = "2026-01-31";
+    const states = run(makeEvidence(to), { to, asOfToday: to });
+    const diagnose = (overrides: Partial<CoachingProgramConfig> | null) =>
+      summarizeCoachingDiagnostics({
+        states,
+        asOfToday: to,
+        program: overrides ? makeProgram(overrides) : null,
+      });
+    const lose = diagnose({ weeklyRatePct: 9, targetWeightKg: null });
+    expect(lose.projectedWeightPoints).toHaveLength(14);
+    expect(lose.projectedWeightPoints[0]!.date).toBe("2026-02-01");
+    // 80 kg at the 1.5%/week cap for two weeks.
+    expect(lose.projectedWeightPoints.at(-1)).toEqual({
+      date: "2026-02-14",
+      projectedWeightKg: 77.6,
+    });
+    expect(
+      diagnose({
+        weeklyRatePct: 1,
+        targetWeightKg: 79.5,
+      }).projectedWeightPoints.at(-1)!.projectedWeightKg,
+    ).toBe(79.5);
+    expect(
+      diagnose({
+        goalKind: "maintain",
+        weeklyRatePct: 0,
+        targetWeightKg: null,
+      }).projectedWeightPoints,
+    ).toEqual([]);
+    expect(diagnose(null).projectedWeightPoints).toEqual([]);
+
+    // Manual mode names itself even while the estimate keeps updating.
+    const manual = diagnose({ coachingMode: "manual" });
+    expect(manual.expenditureStatus).toBe("active");
+    expect(manual.resumeCriteria.map((c) => c.code)).toEqual(["manual_mode"]);
   });
 });

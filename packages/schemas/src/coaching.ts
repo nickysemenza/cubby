@@ -13,7 +13,7 @@ import { ledgerPartyShortcode } from "./identifiers";
  * rather than raw UUIDs so MCP and Swift clients stay idempotent and clean.
  */
 
-export const COACHING_ALGORITHM_VERSION = "cubby-adaptive-v2" as const;
+export const COACHING_ALGORITHM_VERSION = "cubby-adaptive-v3" as const;
 
 export const COACHING_DISCLAIMER =
   "Informational nutrition and energy-balance estimate based on logged intake and trend weight; not medical advice or diagnosis." as const;
@@ -559,6 +559,115 @@ export type CoachingDayBenchmarksOut = z.infer<
   typeof coachingDayBenchmarksOutSchema
 >;
 
+/**
+ * Where the current expenditure estimate comes from.
+ * - `none`: no estimate yet.
+ * - `initial_baseline`: a starting guess no adaptive update has touched.
+ * - `active`: the latest closed day updated the estimate.
+ * - `held`: an adapted estimate carried while evidence is insufficient.
+ */
+const coachingExpenditureStatusSchema = z
+  .enum(["none", "initial_baseline", "active", "held"])
+  .meta({ id: "CoachingExpenditureStatus" });
+export type CoachingExpenditureStatus = z.infer<
+  typeof coachingExpenditureStatusSchema
+>;
+
+/** Arithmetic behind one adaptive expenditure update. */
+const coachingUpdateBreakdownSchema = z
+  .object({
+    date: plainDate,
+    /** Days between the two trend weights; storage is averaged over these. */
+    windowDays: z.number().int().positive(),
+    validIntakeDays: z.number().int().nonnegative(),
+    weighInDays: z.number().int().nonnegative(),
+    meanValidIntakeKcal: z.number(),
+    trendWeightStartKg: z.number().positive(),
+    trendWeightEndKg: z.number().positive(),
+    trendWeightDeltaKg: z.number(),
+    /** Positive when storing energy, negative when drawing on tissue. */
+    impliedDailyStorageKcal: z.number(),
+    /** `meanValidIntakeKcal - impliedDailyStorageKcal`. */
+    observedTdeeKcal: z.number(),
+    previousExpenditureKcal: z.number(),
+    nextExpenditureKcal: z.number(),
+    appliedDeltaKcal: z.number(),
+    kalmanGain: z.number(),
+    /** The observation was far from the estimate, so its pull was damped. */
+    innovationClipped: z.boolean(),
+  })
+  .meta({ id: "CoachingUpdateBreakdown" });
+export type CoachingUpdateBreakdown = z.infer<
+  typeof coachingUpdateBreakdownSchema
+>;
+
+/**
+ * Evidence coverage for the latest closed day, with the limits that decide
+ * whether the estimate updates. Independent of the requested chart range.
+ */
+const coachingCoverageSummarySchema = z
+  .object({
+    asOfClosedDate: plainDate.nullable(),
+    windowDays: z.number().int().positive(),
+    historyAgeDays: z.number().int().nonnegative(),
+    validIntakeDays: z.number().int().nonnegative(),
+    minValidIntakeDays: z.number().int().nonnegative(),
+    fastingDays: z.number().int().nonnegative(),
+    partialOrUncertainDays: z.number().int().nonnegative(),
+    /** Most partial or uncertain days allowed before updates pause. */
+    maxPartialOrUncertainDays: z.number().int().nonnegative(),
+    weighInDays: z.number().int().nonnegative(),
+    minWeighInDays: z.number().int().nonnegative(),
+    earlyHalfWeighIns: z.number().int().nonnegative(),
+    recentHalfWeighIns: z.number().int().nonnegative(),
+    daysSinceValidIntake: z.number().int().nonnegative().nullable(),
+    maxDaysSinceValidIntake: z.number().int().positive(),
+    daysSinceWeighIn: z.number().int().nonnegative().nullable(),
+    maxDaysSinceWeighIn: z.number().int().positive(),
+  })
+  .meta({ id: "CoachingCoverageSummary" });
+export type CoachingCoverageSummary = z.infer<
+  typeof coachingCoverageSummarySchema
+>;
+
+/**
+ * One condition for adaptive updates to resume. `required` is a minimum,
+ * except for the recency and `partial_days` codes, where it is a maximum.
+ */
+const coachingResumeCriterionSchema = z
+  .object({
+    code: z.enum([
+      "history_days",
+      "valid_intake_days",
+      "intake_recency",
+      "partial_days",
+      "weigh_in_count",
+      "weigh_in_recency",
+      "weigh_in_distribution",
+      "manual_mode",
+    ]),
+    satisfied: z.boolean(),
+    label: z.string(),
+    current: z.number().int().nonnegative(),
+    required: z.number().int().nonnegative(),
+    actionHint: z.string(),
+  })
+  .meta({ id: "CoachingResumeCriterion" });
+export type CoachingResumeCriterion = z.infer<
+  typeof coachingResumeCriterionSchema
+>;
+
+/** Goal-pace projection, never an observation; kept out of `series`. */
+const coachingProjectedPointSchema = z
+  .object({
+    date: plainDate,
+    projectedWeightKg: z.number().positive(),
+  })
+  .meta({ id: "CoachingProjectedPoint" });
+export type CoachingProjectedPoint = z.infer<
+  typeof coachingProjectedPointSchema
+>;
+
 const coachingDailyStateOutSchema = z
   .object({
     date: plainDate,
@@ -581,6 +690,9 @@ const coachingDailyStateOutSchema = z
     isHeld: z.boolean(),
     holdReason: coachingHoldReasonSchema.nullable(),
     confidence: coachingConfidenceSchema,
+    /** Derived on replay; not stored with the daily state. */
+    expenditureStatus: coachingExpenditureStatusSchema,
+    updateBreakdown: coachingUpdateBreakdownSchema.nullable().optional(),
     benchmarks: coachingDayBenchmarksOutSchema.nullable(),
   })
   .meta({ id: "CoachingDailyStateOut" });
@@ -675,6 +787,14 @@ export const coachingOverviewOutSchema = z
     todayTarget: dailyMacroTargetSchema.nullable(),
     latestState: coachingDailyStateOutSchema.nullable(),
     series: z.array(coachingDailyStateOutSchema),
+    expenditureStatus: coachingExpenditureStatusSchema,
+    /** Latest adaptive update, even when it predates the requested range. */
+    lastExpenditureUpdateDate: plainDate.nullable(),
+    latestUpdateBreakdown: coachingUpdateBreakdownSchema.nullable(),
+    coverageSummary: coachingCoverageSummarySchema,
+    /** Unmet criteria first; empty while adaptive coaching is running. */
+    resumeCriteria: z.array(coachingResumeCriterionSchema),
+    projectedWeightPoints: z.array(coachingProjectedPointSchema),
     pendingCheckIn: checkInProposalSnapshotSchema.nullable(),
     recentCheckIns: z.array(coachingCheckInOutSchema),
     uncertainDays: z.array(coachingUncertainDaySchema),
@@ -973,6 +1093,9 @@ export const readCoachingSummaryOutSchema = z.object({
   program: coachingProgramOutSchema.nullable(),
   latestState: coachingDailyStateOutSchema.nullable(),
   dailyStates: z.array(coachingDailyStateOutSchema),
+  expenditureStatus: coachingExpenditureStatusSchema,
+  lastExpenditureUpdateDate: plainDate.nullable(),
+  resumeCriteria: z.array(coachingResumeCriterionSchema),
   recentCheckIns: z.array(coachingCheckInOutSchema),
   historySummary: coachingHistorySummaryOutSchema,
   disclaimer: z.string(),

@@ -27,6 +27,33 @@ import {
 } from "./coaching-charts";
 import { NutritionTrend } from "./nutrition-trend";
 
+/** Server diagnostics for a member whose estimate is updating. */
+const DIAGNOSTICS = {
+  expenditureStatus: "active",
+  lastExpenditureUpdateDate: "2026-04-13",
+  latestUpdateBreakdown: null,
+  coverageSummary: {
+    asOfClosedDate: "2026-04-13",
+    windowDays: 14,
+    historyAgeDays: 13,
+    validIntakeDays: 13,
+    minValidIntakeDays: 8,
+    fastingDays: 0,
+    partialOrUncertainDays: 0,
+    maxPartialOrUncertainDays: 3,
+    weighInDays: 13,
+    minWeighInDays: 3,
+    earlyHalfWeighIns: 6,
+    recentHalfWeighIns: 7,
+    daysSinceValidIntake: 0,
+    maxDaysSinceValidIntake: 4,
+    daysSinceWeighIn: 0,
+    maxDaysSinceWeighIn: 7,
+  },
+  resumeCriteria: [],
+  projectedWeightPoints: [],
+} satisfies Partial<CoachingOverviewOut>;
+
 function makeDailyRow(
   date: string,
   overrides: Partial<CoachingDailyStateOut> = {},
@@ -52,6 +79,7 @@ function makeDailyRow(
     isHeld: false,
     holdReason: null,
     confidence: "high",
+    expenditureStatus: "active",
     benchmarks: null,
     ...overrides,
   };
@@ -167,6 +195,7 @@ describe("NutritionTrend", () => {
       todayTarget: { kcal: 2000, proteinG: 135, carbsG: 212, fatG: 62 },
       latestState: ownerSeries[ownerSeries.length - 1]!,
       series: ownerSeries,
+      ...DIAGNOSTICS,
       pendingCheckIn: {
         algorithmVersion: COACHING_ALGORITHM_VERSION,
         checkInDate: "2026-04-13",
@@ -273,6 +302,7 @@ describe("NutritionTrend", () => {
       todayTarget: null,
       latestState: sharedHeldDay,
       series: [sharedHeldDay],
+      ...DIAGNOSTICS,
       pendingCheckIn: null,
       uncertainDays: [],
       historySummary: {
@@ -435,6 +465,7 @@ describe("NutritionTrend", () => {
         todayTarget: null,
         latestState: day,
         series: [day],
+        ...DIAGNOSTICS,
         pendingCheckIn: null,
         recentCheckIns: [],
         uncertainDays: [
