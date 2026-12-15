@@ -1336,3 +1336,68 @@ test("product image selection prefers the hero photo over banners, logos and ads
     await harness.cleanup();
   }
 });
+
+test("listing URLs without structured metadata detect as products cleanly and known recipes show Cubby memory", async () => {
+  const harness = await launch("consented");
+  try {
+    const dpUrl = `${SHOP}/dp/B0SYNTEST1`;
+    await harness.serve(
+      dpUrl,
+      `<!doctype html><html><head><title>Synthetic Mug</title></head><body>
+      <main><h1>Synthetic Mug</h1><p>$14.50</p><button type="button">Add to Cart</button></main>
+      </body></html>`,
+    );
+    const articleUrl = `${SHOP}/p/budget-guide`;
+    await harness.serve(
+      articleUrl,
+      `<!doctype html><html><head><title>Budget Guide</title></head><body>
+      <main><h1>Budget Guide</h1><p>This recipe costs about $20 for four servings.</p></main>
+      </body></html>`,
+    );
+    const recipeUrl = `${SHOP}/recipes/synthetic-cookies`;
+    await harness.serve(
+      recipeUrl,
+      `<!doctype html><html><head><title>Synthetic Cookies</title>
+      <meta property="og:image" content="${SHOP}/img/cookies.png" />
+      <script type="application/ld+json">{"@context":"https://schema.org","@type":"Recipe","name":"Synthetic Cookies","recipeIngredient":["1 cup flour"],"recipeInstructions":["Bake"]}</script>
+      </head><body><h1>Synthetic Cookies</h1></body></html>`,
+    );
+    harness.mock.contexts.set(recipeUrl, {
+      recipe: {
+        shortcode: "RCP-SYN42",
+        title: "Synthetic Cookies",
+        hasCover: false,
+      },
+    });
+
+    const options = await connect(harness);
+    const dpTab = await visit(harness, dpUrl);
+    await popupFor(options, dpTab);
+    await expect(options.locator("#clip-kind")).toHaveText("Product");
+    // Unrelated hosts never mint global ASINs client-side.
+    const dpContext = harness.mock
+      .callsTo("context")
+      .find((call) => (call.body as { url?: string }).url === dpUrl);
+    expect(
+      (dpContext?.body as { identifiers?: unknown[] })?.identifiers ?? [],
+    ).toEqual([]);
+
+    // Articles under /p/ mentioning a price stay Page, never Product.
+    const articleTab = await visit(harness, articleUrl);
+    await popupFor(options, articleTab);
+    await expect(options.locator("#clip-kind")).toHaveText("Page");
+
+    // Known recipes show Cubby memory and offer Add cover photo when missing.
+    const recipeTab = await visit(harness, recipeUrl);
+    await popupFor(options, recipeTab);
+    await expect(options.locator("#memory")).toContainText("In Cubby");
+    await expect(options.locator("#memory")).toContainText("RCP-SYN42");
+    await expect(options.locator("#memory")).toContainText("Synthetic Cookies");
+    await expect(
+      options.getByRole("button", { name: "Add cover photo" }),
+    ).toBeVisible();
+    await expect(options.locator("#clipper")).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});

@@ -2445,6 +2445,66 @@ export function compactPageBundle(limits: {
     ) ?? undefined;
   const pageUrl = safeUrl(location.href) ?? location.origin + location.pathname;
   const path = location.pathname.toLowerCase();
+  const NON_PRODUCT_PATH =
+    /\/(?:cart|checkout|bag|orders?|purchases?|receipts?|invoices?)\b/iu;
+  const PRODUCT_ACTION_LABEL = /\b(?:add to (?:cart|bag|basket)|buy now)\b/iu;
+  const controlVisible = (element: Element): boolean => {
+    if (
+      element instanceof HTMLInputElement &&
+      element.type.toLowerCase() === "hidden"
+    )
+      return false;
+    if (
+      element.closest(
+        "[hidden],[aria-hidden=true],[data-private],[data-sensitive],script,style,noscript,template",
+      )
+    )
+      return false;
+    for (
+      let node: Element | null = element;
+      node && node !== document.documentElement;
+      node = node.parentElement
+    ) {
+      const style = getComputedStyle(node);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.opacity === "0"
+      )
+        return false;
+    }
+    return true;
+  };
+  const looksLikeProductListing = (): boolean => {
+    if (!title || !PRODUCT_HREF_PATH.test(path) || NON_PRODUCT_PATH.test(path))
+      return false;
+    let actionCount = 0;
+    for (const control of document.querySelectorAll(
+      "button, input[type='submit'], input[type='button'], a[role='button']",
+    )) {
+      if (
+        !controlVisible(control) ||
+        control.closest(AD_OR_CHROME_IMAGE) ||
+        insideRecommendationSection(control, false, {
+          stopAtMain: true,
+          h1Resets: true,
+        })
+      )
+        continue;
+      const label =
+        control instanceof HTMLInputElement
+          ? clean(control.value || control.getAttribute("aria-label") || "")
+          : clean(
+              control.textContent || control.getAttribute("aria-label") || "",
+            );
+      if (label.length <= 60 && PRODUCT_ACTION_LABEL.test(label)) {
+        actionCount += 1;
+        // Collection/search grids carry an Add-to-Cart button per card.
+        if (actionCount >= 3) return false;
+      }
+    }
+    return actionCount >= 1;
+  };
   const kind = (): BundleKind =>
     document.contentType === "application/pdf" || path.endsWith(".pdf")
       ? "pdf"
@@ -2454,7 +2514,8 @@ export function compactPageBundle(limits: {
           ? "order"
           : types.has("product") ||
               openGraph["og:type"] === "product" ||
-              Boolean(openGraph["product:price:amount"])
+              Boolean(openGraph["product:price:amount"]) ||
+              looksLikeProductListing()
             ? "product"
             : "page";
   const pageKind = kind();

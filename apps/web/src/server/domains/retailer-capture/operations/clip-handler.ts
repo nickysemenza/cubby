@@ -47,6 +47,7 @@ import {
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
+import { extractUrlAsin } from "./context-lookup";
 
 /** The Vendor a page's host resolved to (see `resolveStoreVendor`). */
 export type ClipStoreVendor = {
@@ -232,6 +233,20 @@ export type ClipPorts = {
     asin: string | null;
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
+  recordProductEvidence?(input: {
+    vendorId: VendorId;
+    productShortcode: string;
+    url: string;
+    sku: string | null;
+  }): Promise<boolean>;
+  findRecipeByUrl?(urls: readonly (string | null | undefined)[]): Promise<
+    | { kind: "none" }
+    | {
+        kind: "matched";
+        recipe: { shortcode: string; title: string; hasCover: boolean };
+      }
+    | { kind: "ambiguous"; count: number }
+  >;
   importRecipe(input: {
     html?: string;
     text?: string;
@@ -1661,15 +1676,27 @@ async function clipProduct(
   input: BrowserClipInput,
   host: string,
 ): Promise<ClipBody> {
+  const storeCanonicalUrl =
+    input.canonicalUrl && sameStoreOrigin(input.canonicalUrl, input.pageUrl)
+      ? input.canonicalUrl
+      : undefined;
+  const storeListingUrl = storeCanonicalUrl ?? input.pageUrl;
   const tier1 = input.jsonLd?.length ? productFromJsonLd(input.jsonLd) : null;
   const extracted =
     tier1?.title && tier1.confidence === "high"
       ? tier1
-      : ((await ports.extractProduct(bundleOf(input))) ?? tier1);
-  const url = input.canonicalUrl ?? input.pageUrl;
+      : ((await ports.extractProduct(
+          bundleOf({ ...input, canonicalUrl: storeCanonicalUrl }),
+        )) ?? tier1);
   const identifiers = extracted?.identifiers ?? [];
   const asin =
-    identifiers.find((identifier) => identifier.kind === "asin")?.value ?? null;
+    identifiers.find((identifier) => identifier.kind === "asin")?.value ??
+    extractUrlAsin(storeCanonicalUrl) ??
+    extractUrlAsin(input.pageUrl);
+  const sku =
+    identifiers.find((identifier) =>
+      ["sku", "mpn", "variant_id"].includes(identifier.kind),
+    )?.value ?? null;
   const name = extracted?.title ?? input.title;
   const summary = [
     extracted?.brand,
@@ -1727,7 +1754,7 @@ async function clipProduct(
     ? { shortcode: targetProductId, name }
     : await ports.findProduct({
         url: input.pageUrl,
-        ...(input.canonicalUrl ? { canonicalUrl: input.canonicalUrl } : {}),
+        ...(storeCanonicalUrl ? { canonicalUrl: storeCanonicalUrl } : {}),
         identifiers,
         title: extracted?.title ?? null,
         vendorIds: store.kind === "resolved" ? store.vendor.vendorIds : [],
@@ -1743,8 +1770,16 @@ async function clipProduct(
         .slice(0, 300),
       price: extracted?.price ?? null,
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
-      sourceUrl: url,
+      sourceUrl: storeListingUrl,
     }));
+  if (store.kind === "resolved" && ports.recordProductEvidence) {
+    await ports.recordProductEvidence({
+      vendorId: store.vendor.vendorId,
+      productShortcode: productRef.shortcode,
+      url: storeListingUrl,
+      sku,
+    });
+  }
   return {
     stage: existing ? "updated" : "created",
     entity: {
@@ -1773,6 +1808,45 @@ async function clipRecipe(
       "A recipe clip needs the page's recipe markup or text.",
     );
   const hasStagedImages = Boolean(input.stagedMediaKeys?.length);
+  const existingMatch = ports.findRecipeByUrl
+    ? await ports.findRecipeByUrl([input.canonicalUrl, input.pageUrl])
+    : { kind: "none" as const };
+  if (existingMatch.kind === "ambiguous") {
+    throw new ClipRefusal(
+      "conflict",
+      "More than one recipe in Cubby already uses this URL. Open Cubby to review.",
+    );
+  }
+  if (input.targetRecipeId) {
+    if (
+      existingMatch.kind !== "matched" ||
+      existingMatch.recipe.shortcode !== input.targetRecipeId
+    ) {
+      throw new ClipRefusal(
+        "conflict",
+        "This page no longer matches the recipe you selected.",
+      );
+    }
+  }
+  if (existingMatch.kind === "matched") {
+    const existing = existingMatch.recipe;
+    const attachedMedia =
+      !existing.hasCover && hasStagedImages
+        ? await attachAll(ports, "recipe", existing.shortcode, input)
+        : [];
+    return {
+      stage: "updated",
+      entity: {
+        kind: "recipe",
+        shortcode: existing.shortcode,
+        title: existing.title,
+      },
+      preview: { summary: existing.title },
+      attachedMedia,
+      reviewReasons: [],
+      deduped: attachedMedia.length === 0,
+    };
+  }
   const recipe = await ports.importRecipe({
     ...(input.recipeHtml ? { html: input.recipeHtml } : {}),
     ...(input.compactText ? { text: input.compactText } : {}),

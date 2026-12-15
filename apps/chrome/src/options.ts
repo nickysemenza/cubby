@@ -768,6 +768,70 @@ function renderMemory(origin: string, info: PageInfo) {
       element("p", { text: `${product.name} · ${bought}` }),
       entityLinks(origin, product.shortcode, "Open"),
     );
+  } else if (context?.recipe) {
+    const recipe = context.recipe;
+    memory.append(
+      element("span", { className: "pill", text: "In Cubby" }),
+      element("strong", { className: "memory-code", text: recipe.shortcode }),
+      element("p", { text: recipe.title }),
+    );
+    if (!recipe.hasCover && info.detected?.image && info.tab.id !== undefined) {
+      const actions = element("div", { className: "actions memory-actions" });
+      const addCover = element("button", { text: "Add cover photo" });
+      addCover.type = "button";
+      addCover.id = "memory-action";
+      addCover.addEventListener("click", () => {
+        if (info.tab.id === undefined) return;
+        addCover.disabled = true;
+        memoryOutcome = {
+          url: info.url,
+          text: "Adding cover photo…",
+          problem: false,
+          shortcode: recipe.shortcode,
+        };
+        void render();
+        void sendToWorker<ClipResult>({
+          type: "clip",
+          tabId: info.tab.id,
+          destination: "recipe",
+          targets: { targetRecipeId: recipe.shortcode },
+        })
+          .catch(() => null)
+          .then(async (outcome) => {
+            memoryOutcome = outcome?.ok
+              ? {
+                  url: info.url,
+                  text:
+                    outcome.response.attachedMedia.length > 0
+                      ? "Cover photo added."
+                      : clipSummary(outcome.response),
+                  problem: false,
+                  shortcode: outcome.response.entity?.shortcode ?? null,
+                }
+              : {
+                  url: info.url,
+                  text: outcome?.message ?? "Couldn’t add cover photo.",
+                  problem: true,
+                  shortcode: null,
+                };
+            if (outcome?.ok) await loadContext(info);
+            await render();
+          });
+      });
+      actions.append(addCover);
+      memory.append(actions);
+    }
+    memory.append(entityLinks(origin, recipe.shortcode, "Open"));
+    if (memoryOutcome?.url === info.url) {
+      const outcome = element("p", {
+        className: "memory-result",
+        text: memoryOutcome.text,
+      });
+      outcome.id = "memory-result";
+      outcome.setAttribute("role", "status");
+      outcome.classList.toggle("problem", memoryOutcome.problem);
+      memory.append(outcome);
+    }
   }
   memory.hidden = memory.childElementCount === 0;
 }
@@ -781,6 +845,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   const known =
     info.context?.purchase ||
     info.context?.product ||
+    info.context?.recipe ||
     info.context?.orderStatus === "held";
   if (
     !detected ||
@@ -800,7 +865,10 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   byId("clip-title").textContent = detected.title || displayDomain(info.url);
   const slot = byId("clip-image-slot");
   slot.replaceChildren();
-  if (detected.image && detected.kind === "product") {
+  if (
+    detected.image &&
+    (detected.kind === "product" || detected.kind === "recipe")
+  ) {
     const image = element("img", { className: "clip-thumb" });
     image.alt = "";
     image.referrerPolicy = "no-referrer";

@@ -65,6 +65,7 @@ export type ClipTargets = {
   targetProductId?: string;
   targetProjectId?: string;
   targetPurchaseId?: string;
+  targetRecipeId?: string;
   approveDomain?: boolean;
   /**
    * The exact store scope the popup showed next to "Remember"; required with
@@ -237,6 +238,9 @@ function targetFields(targets: ClipTargets) {
       : {}),
     ...(targets.targetPurchaseId
       ? { targetPurchaseId: targets.targetPurchaseId }
+      : {}),
+    ...(targets.targetRecipeId
+      ? { targetRecipeId: targets.targetRecipeId }
       : {}),
   };
 }

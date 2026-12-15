@@ -43,6 +43,7 @@ import {
   insertImportWorkflow,
   parseHtmlWorkflow,
 } from "~/server/domains/recipe/operations/recipe-import.server";
+import { findLiveRecipesBySourceUrls } from "~/server/domains/recipe/repo/source-url";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
@@ -960,6 +961,27 @@ function clipPorts(
       );
       return { shortcode, name: input.name };
     },
+    recordProductEvidence: async ({ vendorId, productShortcode, url, sku }) =>
+      withGrantFence(db, grant, async (tx) => {
+        const [row] = await repositoryQueries(tx)
+          .select({ id: product.id })
+          .from(product)
+          .where(
+            and(
+              eq(product.shortcode, productShortcode),
+              isNull(product.deletedAt),
+            ),
+          )
+          .limit(1);
+        if (!row) return false;
+        return recordProductEvidence(tx, member, {
+          vendorId,
+          productId: parseEntityId("product", row.id),
+          url,
+          sku,
+        });
+      }),
+    findRecipeByUrl: (urls) => findLiveRecipesBySourceUrls(db, urls),
     importRecipe: async ({ html, text, url, hasStagedImages }) => {
       const operation = requireActor(
         await createRequestContext({
