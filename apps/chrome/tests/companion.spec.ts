@@ -101,7 +101,7 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       .poll(() => harness.mock.callsTo("heartbeat").length)
       .toBeGreaterThan(0);
     expect(harness.mock.callsTo("heartbeat")[0]!.body).toEqual({
-      extensionVersion: "0.15.0",
+      extensionVersion: "0.16.0",
       grantedOrigins: expect.arrayContaining(["https://*/*"]),
     });
     expect(harness.mock.configResponses[0]).toBe(200);
@@ -155,9 +155,10 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
     await popupFor(options, order);
     const memory = options.locator("#memory");
     await expect(memory).toContainText("PUR-SYN42");
-    await expect(memory).toContainText(
-      "Example Shop · $40.10 · 50% complete · Itemized",
-    );
+    await expect(memory).toContainText("Example Shop");
+    await expect(memory).toContainText("$40.10");
+    await expect(memory).toContainText("50% complete");
+    await expect(memory).toContainText("Itemized");
     await expect(memory.locator(".memory-gaps")).toHaveText(
       "2 items need Product links · 1 missing photo",
     );
@@ -169,7 +170,7 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
       title: `Order #${FIRST_ORDER} - Shop Example - Account`,
     });
 
-    await memory.getByRole("button", { name: "Investigate in Cubby" }).click();
+    await memory.getByRole("button", { name: "Investigate" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
@@ -181,8 +182,9 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
     await expect(runStrip).toBeVisible();
     await expect(runStrip).toContainText("Reading store page");
     await expect(
-      runStrip.getByRole("link", { name: "Open Run in Cubby ↗" }),
+      runStrip.getByRole("button", { name: "Open Side Panel" }),
     ).toBeVisible();
+    await expect(runStrip.getByRole("link", { name: "Cubby ↗" })).toBeVisible();
 
     await runStrip.getByRole("button", { name: "Dismiss" }).click();
     await expect(options.locator("#active-run-section")).toBeHidden();
@@ -276,22 +278,25 @@ test("the popup shows live Cubby memory for a known product and fuzzy match requ
         purchaseCount: 2,
         lastPurchasedAt: "2026-01-15",
         lastPrice: 17.99,
+        lastUnitPrice: 17.99,
+        lastPurchaseShortcode: null,
         stockCount: 2,
         stockUnit: "each",
         primaryLocation: "Pantry",
         otherLocationCount: 0,
+        stockLocations: [{ locationName: "Pantry", count: 2, unit: "each" }],
         hasCover: true,
       },
-      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
     });
     const options = await connect(harness);
     const product = await visit(harness, PRODUCT_URL);
     await popupFor(options, product);
     const memory = options.locator("#memory");
     await expect(memory).toContainText("PRD-SYN27");
-    await expect(memory).toContainText(
-      "Synthetic Kettle · Bought 2× · last $17.99 · Pantry (2)",
-    );
+    await expect(memory).toContainText("Synthetic Kettle");
+    await expect(memory).toContainText("Bought 2×");
+    await expect(memory).toContainText("$17.99");
+    await expect(memory).toContainText("Pantry (2)");
     await expect(options.locator("#clipper")).toBeHidden();
     expect(harness.mock.callsTo("context").at(-1)!.body).toMatchObject({
       url: PRODUCT_URL,
@@ -312,10 +317,13 @@ test("the popup shows live Cubby memory for a known product and fuzzy match requ
         purchaseCount: 1,
         lastPurchasedAt: "2026-01-10",
         lastPrice: 18.5,
+        lastUnitPrice: 18.5,
+        lastPurchaseShortcode: null,
         stockCount: 1,
         stockUnit: "each",
         primaryLocation: "Kitchen",
         otherLocationCount: 0,
+        stockLocations: [{ locationName: "Kitchen", count: 1, unit: "each" }],
         hasCover: false,
         confidence: 0.91,
       },
@@ -425,10 +433,10 @@ test("an unseen product attaches to a Project with a note and an order list laun
       destination: "product",
       targetProjectId: "PRJ-SYN23",
       canonicalUrl: PRODUCT_URL,
-      candidateImageUrls: [`${SHOP}/img/kettle.png`],
-      openGraph: expect.objectContaining({ "og:type": "product" }),
-      links: [{ href: `${SHOP}/products/synthetic-lid`, text: "Matching lid" }],
     });
+    expect(body["candidateImageUrls"]).toBeUndefined();
+    expect(body["openGraph"]).toBeUndefined();
+    expect(body["links"]).toBeUndefined();
     expect(String(body["compactText"])).toMatch(/^Member note: Matte black\n/u);
     expect(JSON.stringify(body)).not.toContain("SECRET");
     const staged = (body["stagedMediaKeys"] ?? []) as string[];

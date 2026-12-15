@@ -37,7 +37,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["version"]).toBe("0.15.0");
+  expect(manifest["version"]).toBe("0.16.0");
   expect(manifest["name"]).toBe("Cubby Capture");
   expect(manifest["permissions"]).toEqual([
     "storage",
@@ -47,6 +47,7 @@ test("the manifest asks for the companion's permissions and the build carries no
     "tabGroups",
     "contextMenus",
     "nativeMessaging",
+    "sidePanel",
   ]);
   expect(manifest["host_permissions"]).toEqual(["https://*/*"]);
   expect(manifest["content_scripts"]).toBeUndefined();
@@ -58,7 +59,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const packageJson = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ) as { version: string };
-  expect(packageJson.version).toBe("0.15.0");
+  expect(packageJson.version).toBe("0.16.0");
   // One generic pipeline: no retailer readers, registries or validators.
   const files = await readdir(dist);
   for (const gone of [

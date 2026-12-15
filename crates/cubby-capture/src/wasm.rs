@@ -5,7 +5,7 @@
 use crate::classify::{PageBundle, PageInspection, SettlementCues};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -21,37 +21,6 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
     value
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|error| JsError::new(&error.to_string()))
-}
-
-/// Every form of `value` from raw to decoded (at most two percent-decoding
-/// rounds), or `undefined` when malformed, triple-encoded or controlled.
-#[wasm_bindgen(js_name = decode_strict)]
-pub fn decode_strict_js(value: &str) -> Option<Vec<String>> {
-    crate::decode_strict(value)
-}
-
-/// Whether a query value is a secret rather than an identifier.
-#[wasm_bindgen(js_name = secret_value)]
-pub fn secret_value_js(value: &str) -> bool {
-    crate::secret_value(value)
-}
-
-/// `raw` as a safe `https:` link resolved against `base_url`, or `undefined`.
-#[wasm_bindgen(js_name = sanitize_url)]
-pub fn sanitize_url_js(raw: &str, base_url: Option<String>, keep_query: bool) -> Option<String> {
-    crate::sanitize_url(raw, base_url.as_deref(), keep_query)
-}
-
-/// An order number as Cubby keys it (`#syn-1001` is `SYN-1001`).
-#[wasm_bindgen(js_name = normalize_order_key)]
-pub fn normalize_order_key_js(raw: &str) -> String {
-    crate::normalize_order_key(raw)
-}
-
-/// Order numbers `text` labels as such, in reading order.
-#[wasm_bindgen(js_name = extract_order_numbers)]
-pub fn extract_order_numbers_js(text: &str) -> Vec<String> {
-    crate::extract_order_numbers(text)
 }
 
 /// The receipt fingerprint of a page inspection, or `undefined` without an
@@ -102,21 +71,4 @@ pub fn scrub_json_ld_js(
 ) -> Result<JsValue, JsError> {
     let values: Vec<Value> = from_js(values)?;
     to_js(&crate::scrub_json_ld(&values, base_url.as_deref()))
-}
-
-/// OpenGraph meta entries (an object, in page order) scrubbed.
-#[wasm_bindgen(js_name = scrub_open_graph, unchecked_return_type = "Record<string, string>")]
-pub fn scrub_open_graph_js(
-    #[wasm_bindgen(unchecked_param_type = "Record<string, string>")] entries: JsValue,
-    base_url: Option<String>,
-) -> Result<JsValue, JsError> {
-    let entries: Map<String, Value> = from_js(entries)?;
-    let pairs: Vec<(String, String)> = entries
-        .into_iter()
-        .filter_map(|(key, value)| match value {
-            Value::String(text) => Some((key, text)),
-            _ => None,
-        })
-        .collect();
-    to_js(&crate::scrub_open_graph(&pairs, base_url.as_deref()))
 }

@@ -35,6 +35,10 @@ const toJs = async (file: string) =>
       'from "./browser-domains.js"',
     )
     .replaceAll(
+      /from\s+["']@cubby\/shared\/browser-capture["']/gu,
+      'from "./browser-capture.js"',
+    )
+    .replaceAll(
       /from\s+["'](?:\.\.\/)+packages\/wasm\/capture-web\/cubby_capture\.js["']/gu,
       'from "./wasm/cubby_capture.js"',
     );
@@ -88,7 +92,7 @@ for (const name of await readdir(src)) {
       join(dist, name.replace(/\.ts$/u, ".js")),
       await toJs(from),
     );
-  else if (name === "options.html")
+  else if (name === "options.html" || name === "sidepanel.html")
     await writeFile(
       join(dist, name),
       (await readFile(from, "utf8")).replace("__CUBBY_BUILD__", buildLabel),
@@ -98,6 +102,10 @@ for (const name of await readdir(src)) {
 await writeFile(
   join(dist, "browser-domains.js"),
   await toJs(join(repo, "packages/shared/src/browser-domains.ts")),
+);
+await writeFile(
+  join(dist, "browser-capture.js"),
+  await toJs(join(repo, "packages/shared/src/browser-capture.ts")),
 );
 await writeFile(
   join(dist, "sha256.js"),

@@ -36,6 +36,11 @@ export type PageKind =
 /** One order row as the worker keeps it: wire fields plus its fetchable image. */
 type InspectedLine = LineEvidence & { imageSrc?: string };
 
+export type PassiveDecision =
+  | { action: "capture"; orderId: string; basis: string }
+  | { action: "suggest"; reason: string }
+  | { action: "ignore"; reason: string };
+
 export type PageInspection = {
   kind: PageKind;
   title: string;
@@ -69,6 +74,8 @@ export type PageInspection = {
   orderFacts: unknown[];
   /** The page reads as a finished receipt: lines, an Order, or a total. */
   receiptSignals: boolean;
+  /** Deterministic passive-browsing decision computed in Rust. */
+  passiveDecision: PassiveDecision;
   challenge: boolean;
   checkoutForm: boolean;
 };

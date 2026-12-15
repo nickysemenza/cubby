@@ -86,6 +86,26 @@ type BundleEvidenceDoc = {
 /** One order card or row of an order list, with its own detail link. */
 export type BundleOrderRow = { orderId: string; detailUrl: string };
 
+/** Structural provenance measured locally for deterministic passive receipt decisions. */
+type BundlePassiveContext = {
+  headings: string[];
+  primaryOrderIds: string[];
+  multiRecordView: boolean;
+  coherentReceiptRegion: boolean;
+  hasTransactionContext: boolean;
+};
+
+/** Primary-region hydration readiness measured locally in one pass. */
+type BundleReadiness = {
+  ready: boolean;
+  reason: string;
+  primaryChars: number;
+  linkCount: number;
+  busy: boolean;
+};
+
+export type BundleReadMode = "probe" | "context" | "evidence";
+
 export type PageBundle = {
   pageUrl: string;
   canonicalUrl?: string;
@@ -108,6 +128,9 @@ export type PageBundle = {
   }[];
   /** Product identifiers from JSON-LD, OpenGraph and the URL, by field name. */
   identifiers: Record<string, string>;
+  /** Single-unit offer price detected from Product JSON-LD or OpenGraph. */
+  pagePrice?: number;
+  pageCurrency?: string;
   /**
    * Short visible lines naming an order, confirmation, receipt or total, or a
    * refund, return, cancellation, adjustment or status.
@@ -123,6 +146,10 @@ export type PageBundle = {
   orderRows: BundleOrderRow[];
   /** Order-number query parameters of the page URL, and whether the page shows them. */
   queryOrderIds: { value: string; shown: boolean }[];
+  /** Structural provenance for Rust `PassiveDecision` (zero blocklists). */
+  passiveContext?: BundlePassiveContext;
+  /** Primary-region hydration readiness for SPA wait/retry loops. */
+  readiness?: BundleReadiness;
   /** Length/hash snapshot of `document.body` at read time; stays in the worker for SPA settle checks. */
   domSignature?: string;
   /** A sign-in, CAPTCHA or bot challenge rather than the page asked for. */
@@ -134,6 +161,7 @@ export type PageBundle = {
 export function compactPageBundle(limits: {
   text: number;
   recipeHtml: number;
+  mode?: BundleReadMode;
   sharedPlatformHosts?: readonly string[];
   jsonLdSchema: {
     fields: Record<string, readonly string[]>;
@@ -673,6 +701,49 @@ export function compactPageBundle(limits: {
     return out;
   };
 
+  const TRACKING_PARAM =
+    /^(?:utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|ref_?|pf_rd_[a-z0-9_]+|pd_rd_[a-z0-9_]+|qid|sr|sprefix|crid|dib|dib_tag|_encoding|psc|tag|linkcode|camp|creative|creativeasin|source|trk|campaign|medium)$/iu;
+  /**
+   * True when sanitizing `raw` dropped any non-tracking query parameter
+   * (matching `canonicalAgentHref` in `background-tasks.ts`), preventing
+   * distinct pages like `/receipt?receipt_number=1` from collapsing onto `/receipt`.
+   */
+  const lostNonTrackingQueryParam = (
+    raw: string | null | undefined,
+    cleaned: string,
+  ): boolean => {
+    if (!raw) return false;
+    try {
+      const rawUrl = new URL(raw, location.href);
+      if (!rawUrl.search) return false;
+      const cleanUrl = new URL(cleaned);
+      const byKey = (url: URL) => {
+        const map = new Map<string, string[]>();
+        for (const [key, value] of url.searchParams.entries()) {
+          if (TRACKING_PARAM.test(key)) continue;
+          const values = map.get(key) ?? [];
+          values.push(value);
+          map.set(key, values);
+        }
+        return map;
+      };
+      const rawMap = byKey(rawUrl);
+      const cleanMap = byKey(cleanUrl);
+      if (rawMap.size !== cleanMap.size) return true;
+      for (const [key, rawValues] of rawMap) {
+        const cleanValues = cleanMap.get(key);
+        if (!cleanValues || cleanValues.length !== rawValues.length)
+          return true;
+        for (let i = 0; i < rawValues.length; i++) {
+          if (rawValues[i] !== cleanValues[i]) return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
   const LINK_PATH_MATCH =
     /\/(?:dp|gp\/product|product|products|p|item|items|ip|order|orders|order-details|receipt|receipts|invoice|invoices|recipe|recipes)\b/iu;
   const RECEIPT_LINK_TEXT =
@@ -685,8 +756,14 @@ export function compactPageBundle(limits: {
     )) {
       if (links.length >= 50) break;
       if (!visible(anchor)) continue;
-      const href = safeUrl(anchor.getAttribute("href"));
-      if (!href || href.length > 2_000) continue;
+      const rawHref = anchor.getAttribute("href");
+      const href = safeUrl(rawHref);
+      if (
+        !href ||
+        href.length > 2_000 ||
+        lostNonTrackingQueryParam(rawHref, href)
+      )
+        continue;
       const parsed = new URL(href);
       if (parsed.hostname !== location.hostname) continue;
       if (links.some((link) => link.href === href)) continue;
@@ -2021,7 +2098,7 @@ export function compactPageBundle(limits: {
       const rawHref = anchor.getAttribute("href");
       if (!rawHref || RECOMMENDATION_LINK.test(rawHref)) return null;
       const href = productLink(rawHref);
-      if (!href) return null;
+      if (!href || lostNonTrackingQueryParam(rawHref, href)) return null;
       const label = sliceSafe(clean(walkText(anchor, isCollapsed)), 300);
       if (label && ACTION_LINK.test(label)) return null;
       const dedupeKey = `${groupId ?? ""}\0${href}`;
@@ -2715,40 +2792,293 @@ export function compactPageBundle(limits: {
               looksLikeProductListing()
             ? "product"
             : "page";
+  const mode: BundleReadMode = limits.mode ?? "evidence";
   const pageKind = kind();
   const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
-  const orderCandidates = ordersPossible ? discoverOrderCandidates() : null;
-  const evidence = orderCandidates
-    ? readEvidenceDocument(orderCandidates)
-    : null;
+  const orderCandidates =
+    ordersPossible && mode !== "context" ? discoverOrderCandidates() : null;
+  const evidence =
+    mode === "evidence" && orderCandidates
+      ? readEvidenceDocument(orderCandidates)
+      : null;
 
-  const imageResult = readImages();
+  const imageResult = mode === "probe" ? { urls: [], debug: [] } : readImages();
+  const headings = readHeadings();
+  const lines = ordersPossible ? readLines() : [];
+  const orderLines = orderCandidates ? readOrderLines(orderCandidates) : [];
+  const orderRows = ordersPossible ? readOrderRows() : [];
+  const queryOrderIds = readQueryOrderIds();
+
+  // Extract structured offer price for shopping memory price-delta checks.
+  const extractPagePrice = (): { price?: number; currency?: string } => {
+    const parseNum = (raw: unknown): number | undefined => {
+      if (typeof raw === "number" && Number.isFinite(raw) && raw > 0)
+        return raw;
+      if (typeof raw === "string") {
+        const cleaned = raw.replace(/[^0-9.]/gu, "");
+        const n = Number(cleaned);
+        if (Number.isFinite(n) && n > 0 && n <= 1_000_000) return n;
+      }
+      return undefined;
+    };
+    const walk = (
+      node: unknown,
+      depth: number,
+    ): { price?: number; currency?: string } | null => {
+      if (!node || typeof node !== "object" || depth > 5) return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = walk(item, depth + 1);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const rec = node as Record<string, unknown>;
+      const t = String(rec["@type"] ?? "").toLowerCase();
+      if (t.includes("offer")) {
+        const price = parseNum(rec["price"] ?? rec["lowPrice"]);
+        if (price !== undefined) {
+          const cur =
+            typeof rec["priceCurrency"] === "string"
+              ? rec["priceCurrency"].trim().toUpperCase()
+              : undefined;
+          return {
+            price,
+            ...(cur && cur.length === 3 ? { currency: cur } : {}),
+          };
+        }
+      }
+      for (const key of ["offers", "mainEntity", "@graph"]) {
+        if (rec[key]) {
+          const hit = walk(rec[key], depth + 1);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const fromLd = walk(jsonLd, 0);
+    if (fromLd) return fromLd;
+    const ogPrice = parseNum(openGraph["product:price:amount"]);
+    if (ogPrice !== undefined) {
+      const ogCur = openGraph["product:price:currency"]?.trim().toUpperCase();
+      return {
+        price: ogPrice,
+        ...(ogCur && ogCur.length === 3 ? { currency: ogCur } : {}),
+      };
+    }
+    return {};
+  };
+  const offer = pageKind === "product" ? extractPagePrice() : {};
+
+  // Structural provenance for deterministic Rust PassiveDecision (zero blocklists).
+  const computePassiveContext = (): BundlePassiveContext => {
+    const primaryRoot =
+      document.querySelector("main, [role='main'], article") ?? document.body;
+    const rawTitle = title.toLowerCase();
+    const isInboxTitle =
+      /\b(?:inbox|webmail|messages?|threads?|unread|search results|transactions?|activity|statements?)\b/iu.test(
+        rawTitle,
+      );
+    // Count structural multi-record rows across the whole document so a page
+    // without `<main>` whose rows are `<article>` elements cannot collapse
+    // `primaryRoot` to just the first article.
+    const gridRows = document.querySelectorAll(
+      '[role="grid"] [role="row"], [role="listbox"] [role="option"], [role="feed"] [role="article"], [role="feed"] article',
+    ).length;
+    const primaryText = primaryRoot
+      ? clean(
+          (primaryRoot instanceof HTMLElement
+            ? primaryRoot.innerText
+            : primaryRoot.textContent) ?? "",
+        )
+      : "";
+    const hasReceiptTotals =
+      /\b(?:order\s+total|grand\s+total|subtotal|total\s+paid|amount\s+paid|total\s+charged)\b/iu.test(
+        primaryText,
+      );
+    const hasTransactionCue =
+      /\b(?:order\s+(?:confirmed|confirmation|placed|received|summary|details|number)|thank\s+you\s+for\s+your\s+(?:order|purchase)|placed\s+on|order\s+date|billed\s+to|payment\s+method|shipping\s+address|shipped\s+on|delivered\s+on|invoice\s+#|receipt\s+#)\b/iu.test(
+        primaryText,
+      );
+    const multiRecordView = isInboxTitle || gridRows >= 5;
+
+    const ORDER_ID_RE =
+      /\b(?:order(?:\s+(?:details?|summary|confirmation|history))?|confirmation|invoice|receipt)\s*(?:number|num|no\.?|id|#)?\s*[:#-]?\s*([A-Z0-9][A-Z0-9-]{3,31})\b/giu;
+    const primaryOrderIds: string[] = [];
+    const seenPrimary = new Set<string>();
+    const addPrimaryIds = (text: string) => {
+      ORDER_ID_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = ORDER_ID_RE.exec(text)) !== null) {
+        const raw = m[1]?.trim();
+        if (!raw || !/[0-9]/u.test(raw)) continue;
+        const key = raw.toUpperCase();
+        if (!seenPrimary.has(key)) {
+          seenPrimary.add(key);
+          primaryOrderIds.push(raw);
+          if (primaryOrderIds.length >= 6) break;
+        }
+      }
+    };
+    for (const h of headings.slice(0, 12)) addPrimaryIds(h);
+    if (!multiRecordView && primaryRoot) {
+      addPrimaryIds(primaryText.slice(0, 2_000));
+    }
+
+    const hasTotalLine =
+      hasReceiptTotals ||
+      lines.some((line) =>
+        /^(?:order\s+|grand\s+)?total\b/iu.test(line.trim()),
+      );
+    const coherentReceiptRegion =
+      !multiRecordView &&
+      primaryOrderIds.length === 1 &&
+      ((orderLines.length > 0 && hasTotalLine) ||
+        (hasTotalLine && (hasTransactionCue || hasReceiptTotals)) ||
+        (orderLines.length > 0 && hasTransactionCue));
+
+    return {
+      headings: headings.slice(0, 12),
+      primaryOrderIds,
+      multiRecordView,
+      coherentReceiptRegion,
+      hasTransactionContext: hasTransactionCue || hasReceiptTotals,
+    };
+  };
+
+  // Primary-region hydration readiness so SPA shells (e.g. /orders/ nav shells)
+  // wait for meaningful primary content instead of returning empty shells.
+  const computeReadiness = (): BundleReadiness => {
+    const primaryRoot =
+      document.querySelector("main, [role='main'], article") ?? document.body;
+    const cloneChars = (): number => {
+      if (!primaryRoot) return 0;
+      let text =
+        (primaryRoot instanceof HTMLElement
+          ? primaryRoot.innerText
+          : primaryRoot.textContent) ?? "";
+      if (primaryRoot === document.body) {
+        for (const chrome of document.querySelectorAll(
+          "header, nav, footer, aside",
+        )) {
+          const ct =
+            (chrome instanceof HTMLElement
+              ? chrome.innerText
+              : chrome.textContent) ?? "";
+          if (ct.length > 0 && text.length >= ct.length) {
+            text = text.replace(ct, " ");
+          }
+        }
+      }
+      return clean(text).length;
+    };
+    const primaryChars = cloneChars();
+    const linkCount = primaryRoot
+      ? primaryRoot.querySelectorAll("a[href]").length
+      : 0;
+    const busy = Boolean(
+      (primaryRoot ?? document).querySelector(
+        '[aria-busy="true"], [role="progressbar"]',
+      ),
+    );
+    const isOrderHistoryPath =
+      /\/(?:orders?|order-history|purchases|purchase-history)(?:\/|$)/iu.test(
+        path,
+      );
+    const hasEmptyOrdersMessage =
+      /\b(?:no\s+orders(?:\s+(?:yet|found))?|haven['’]t\s+placed\s+any\s+orders|0\s+orders|no\s+purchases(?:\s+yet)?)\b/iu.test(
+        (primaryRoot?.textContent ?? "").slice(0, 4_000),
+      );
+    if (busy) {
+      return {
+        ready: false,
+        reason: "busy_indicator",
+        primaryChars,
+        linkCount,
+        busy: true,
+      };
+    }
+    if (
+      isOrderHistoryPath &&
+      orderRows.length === 0 &&
+      lines.length === 0 &&
+      !hasEmptyOrdersMessage &&
+      primaryChars < 600
+    ) {
+      return {
+        ready: false,
+        reason: "order_history_hydrating",
+        primaryChars,
+        linkCount,
+        busy: false,
+      };
+    }
+    const looksLikeLoadingShell =
+      primaryChars < 120 &&
+      /\b(?:loading|please\s+wait|fetching)\b/iu.test(
+        (primaryRoot?.textContent ?? "").slice(0, 300),
+      );
+    if (
+      looksLikeLoadingShell ||
+      (primaryChars < 80 &&
+        jsonLd.length === 0 &&
+        orderRows.length === 0 &&
+        lines.length === 0 &&
+        pageKind === "page")
+    ) {
+      return {
+        ready: false,
+        reason: "thin_primary_shell",
+        primaryChars,
+        linkCount,
+        busy: false,
+      };
+    }
+    return {
+      ready: true,
+      reason: "ready",
+      primaryChars,
+      linkCount,
+      busy: false,
+    };
+  };
+
+  const passiveContext = computePassiveContext();
+  const readiness = computeReadiness();
+  const wantText =
+    mode === "evidence" ||
+    (mode === "context" &&
+      (pageKind !== "page" || orderRows.length > 0 || lines.length > 0));
 
   return {
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title,
     kind: pageKind,
-    compactText: readText(),
-    tables: readTables(),
+    compactText: wantText ? readText() : "",
+    tables: mode === "evidence" ? readTables() : [],
     jsonLd,
     openGraph,
-    ...(recipeHtml ? { recipeHtml } : {}),
-    headings: readHeadings(),
-    links: readLinks(),
+    ...(mode === "evidence" && recipeHtml ? { recipeHtml } : {}),
+    headings,
+    links: mode === "evidence" ? readLinks() : [],
     candidateImageUrls: imageResult.urls,
     candidateImageDebug: imageResult.debug,
     identifiers,
-    lines: ordersPossible ? readLines() : [],
-    orderLines: orderCandidates ? readOrderLines(orderCandidates) : [],
+    ...(offer.price !== undefined ? { pagePrice: offer.price } : {}),
+    ...(offer.currency ? { pageCurrency: offer.currency } : {}),
+    lines,
+    orderLines,
     ...(evidence
       ? {
           evidenceDoc: evidence.doc,
           evidenceImageSources: evidence.imageSources,
         }
       : {}),
-    orderRows: ordersPossible ? readOrderRows() : [],
-    queryOrderIds: readQueryOrderIds(),
+    orderRows,
+    queryOrderIds,
+    passiveContext,
+    readiness,
     domSignature: (() => {
       const visibleStr = document.body?.innerText ?? "";
       const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
@@ -2771,24 +3101,26 @@ export function compactPageBundle(limits: {
 }
 
 /**
- * Waits for an SPA page's DOM to go quiet for `quietMs`, bounded by a hard
- * `maxWaitMs` deadline and stopping immediately if `location.href` changes.
+ * Waits for an SPA page's primary content to hydrate and go quiet for
+ * `quietMs`, bounded by a hard `maxWaitMs` deadline and stopping immediately
+ * if `location.href` changes. Ignores trivial navbar/cookie/ad mutations when
+ * primary content is still empty or busy.
  * Self-contained so Chrome can inject it via `chrome.scripting.executeScript`.
  */
 export function waitForStableDom(options: {
   quietMs: number;
   maxWaitMs: number;
-  /** When true, wait for at least one DOM mutation before starting the quiet timer. */
+  /** When true, wait for at least one meaningful DOM mutation before starting the quiet timer. */
   waitForMutation?: boolean;
-  /**
-   * Compact DOM signature observed during the previous `compactPageBundle`
-   * read (FNV-1a hash of `body.innerText` + length + element/hidden counts):
-   * if the page already mutated during the gap before this observer attached
-   * (including equal-length replacements or hidden-attribute toggles), treat
-   * it as mutated immediately.
-   */
+  /** Compact DOM signature observed during the previous `compactPageBundle` read. */
   previousSignature?: string;
-}): Promise<{ settled: boolean; url: string; mutated: boolean }> {
+}): Promise<{
+  settled: boolean;
+  url: string;
+  mutated: boolean;
+  ready: boolean;
+  primaryChars: number;
+}> {
   return new Promise((resolve) => {
     const startUrl = location.href;
     const quietMs = Math.max(100, Math.min(options.quietMs, 2_000));
@@ -2797,6 +3129,62 @@ export function waitForStableDom(options: {
     let mutated = false;
     let done = false;
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const primaryStats = () => {
+      const root =
+        document.querySelector("main, [role='main'], article") ?? document.body;
+      let text =
+        (root instanceof HTMLElement ? root.innerText : root?.textContent) ??
+        "";
+      if (root === document.body) {
+        for (const chrome of document.querySelectorAll(
+          "header, nav, footer, aside",
+        )) {
+          const ct =
+            (chrome instanceof HTMLElement
+              ? chrome.innerText
+              : chrome.textContent) ?? "";
+          if (ct.length > 0 && text.length >= ct.length) {
+            text = text.replace(ct, " ");
+          }
+        }
+      }
+      const primaryChars = text.replace(/\s+/gu, " ").trim().length;
+      const hasLd = Boolean(
+        document.querySelector('script[type="application/ld+json"]'),
+      );
+      const busy = Boolean(
+        (root ?? document).querySelector(
+          '[aria-busy="true"], [role="progressbar"]',
+        ),
+      );
+      const isOrderHistory =
+        /\/(?:orders?|order-history|purchases|purchase-history)(?:\/|$)/iu.test(
+          location.pathname,
+        );
+      const hasOrderLinks =
+        isOrderHistory &&
+        Boolean(
+          (root ?? document).querySelector(
+            'a[href*="/order"], a[href*="orderId"], a[href*="order_id"]',
+          ),
+        );
+      const hasEmptyOrders =
+        isOrderHistory &&
+        /\b(?:no\s+orders(?:\s+(?:yet|found))?|haven['’]t\s+placed\s+any\s+orders|0\s+orders|no\s+purchases(?:\s+yet)?)\b/iu.test(
+          text.slice(0, 4_000),
+        );
+      const looksLikeLoading =
+        primaryChars < 120 &&
+        /\b(?:loading|please\s+wait|fetching)\b/iu.test(text.slice(0, 300));
+      const ready =
+        !busy &&
+        !looksLikeLoading &&
+        (isOrderHistory
+          ? hasOrderLinks || hasEmptyOrders || primaryChars >= 600
+          : hasLd || primaryChars >= 80);
+      return { primaryChars, ready };
+    };
 
     const currentSignature = () => {
       const visibleStr = document.body?.innerText ?? "";
@@ -2822,7 +3210,14 @@ export function waitForStableDom(options: {
       clearTimeout(maxTimer);
       clearInterval(urlCheck);
       observer.disconnect();
-      resolve({ settled, url: location.href, mutated });
+      const stats = primaryStats();
+      resolve({
+        settled,
+        url: location.href,
+        mutated,
+        ready: stats.ready,
+        primaryChars: stats.primaryChars,
+      });
     };
 
     const bumpQuiet = () => {
@@ -2831,13 +3226,21 @@ export function waitForStableDom(options: {
         return;
       }
       if (quietTimer !== null) clearTimeout(quietTimer);
-      quietTimer = setTimeout(() => finish(true), quietMs);
+      quietTimer = setTimeout(() => {
+        if (primaryStats().ready) finish(true);
+      }, quietMs);
     };
 
+    const initialSig = currentSignature();
     const observer = new MutationObserver((records) => {
-      if (records.length > 0) {
-        mutated = true;
+      if (records.length === 0) return;
+      const nowSig = currentSignature();
+      if (nowSig !== initialSig) mutated = true;
+      if (primaryStats().ready) {
         bumpQuiet();
+      } else if (quietTimer !== null) {
+        clearTimeout(quietTimer);
+        quietTimer = null;
       }
     });
 
@@ -2848,7 +3251,14 @@ export function waitForStableDom(options: {
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ["hidden", "style", "class", "aria-hidden", "open"],
+        attributeFilter: [
+          "hidden",
+          "style",
+          "class",
+          "aria-hidden",
+          "aria-busy",
+          "open",
+        ],
       });
     }
 
@@ -2856,23 +3266,15 @@ export function waitForStableDom(options: {
     const urlCheck = setInterval(() => {
       if (location.href !== startUrl) finish(false);
     }, 150);
-    const isStillHydrating = () => {
-      const textLen = (document.body?.innerText ?? "").trim().length;
-      const hasLd = Boolean(
-        document.querySelector('script[type="application/ld+json"]'),
-      );
-      const hasBusy = Boolean(
-        document.querySelector('[aria-busy="true"], [role="progressbar"]'),
-      );
-      return (!hasLd && textLen < 200) || hasBusy;
-    };
-    const needMutation = waitForMutation || isStillHydrating();
+
+    const stats = primaryStats();
+    const needMutation = waitForMutation || !stats.ready;
     if (
       options.previousSignature !== undefined &&
-      currentSignature() !== options.previousSignature
+      initialSig !== options.previousSignature
     ) {
       mutated = true;
-      bumpQuiet();
+      if (stats.ready) bumpQuiet();
     } else if (!needMutation) {
       bumpQuiet();
     }
@@ -2880,32 +3282,7 @@ export function waitForStableDom(options: {
 }
 
 /**
- * A cheap, local-only guess at whether the page just confirmed a purchase.
- * Nothing is sent anywhere; a positive answer only lights the toolbar badge.
- */
-export function looksLikeCheckout(): boolean {
-  const path = location.pathname.toLowerCase();
-  const title = document.title.toLowerCase();
-  if (
-    /order[-_]?(?:confirmation|confirmed|complete|received|success)|checkout\/(?:complete|success|confirmation|thank)|thank-?you/u.test(
-      path,
-    ) ||
-    /order (?:confirmed|confirmation|received|complete)|thank you for your (?:order|purchase)|your receipt/u.test(
-      title,
-    )
-  )
-    return true;
-  if (document.querySelector('[itemtype*="schema.org/Order" i]')) return true;
-  for (const script of document.querySelectorAll(
-    'script[type="application/ld+json"]',
-  ))
-    if (/"@type"\s*:\s*"Order"/u.test(script.textContent ?? "")) return true;
-  return false;
-}
-
-/**
  * Self-contained challenge / sign-in detector for `chrome.scripting.executeScript`.
- * Mirrors the exact logic inside `compactPageBundle` so the two can never diverge.
  * Embedded comment/newsletter CAPTCHAs (`[data-sitekey]`, captcha iframes) on pages
  * that already have substantive primary content do not falsely trigger a wall.
  */

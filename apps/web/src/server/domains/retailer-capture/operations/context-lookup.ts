@@ -10,6 +10,7 @@ import {
   parseShortcodeFor,
   type ProductId,
   type ProductShortcode,
+  type RecipeShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
@@ -98,9 +99,20 @@ const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
 /** Identifiers a store issues: compared only within the page's Vendor. */
 const VENDOR_SCOPED_KINDS = new Set(["sku", "variant_id", "mpn"]);
 
+type RecipePantryOut = NonNullable<
+  NonNullable<BrowserContextOut["recipe"]>["pantry"]
+>;
+
+export type ContextLookupOptions = {
+  getRecipePantry?: (
+    shortcode: RecipeShortcode,
+  ) => Promise<RecipePantryOut | null>;
+};
+
 async function matchRecipe(
   db: Database,
   input: BrowserContextInput,
+  options?: ContextLookupOptions,
 ): Promise<BrowserContextOut["recipe"]> {
   const result = await findLiveRecipesBySourceUrls(db, [
     input.canonicalUrl,
@@ -108,27 +120,33 @@ async function matchRecipe(
   ]);
   if (result.kind !== "matched") return null;
   const today = householdLocalDate();
-  const [cooked] = await repositoryQueries(db)
-    .select({
-      cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
-      lastCookedAt: sql<string | null>`max(${meal.date})`,
-    })
-    .from(mealRecipe)
-    .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
-    .where(
-      and(
-        eq(mealRecipe.recipeId, result.recipe.id as never),
-        isNull(mealRecipe.deletedAt),
-        isNull(meal.deletedAt),
-        lte(meal.date, today),
+  const [[cooked], pantry] = await Promise.all([
+    repositoryQueries(db)
+      .select({
+        cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
+        lastCookedAt: sql<string | null>`max(${meal.date})`,
+      })
+      .from(mealRecipe)
+      .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
+      .where(
+        and(
+          eq(mealRecipe.recipeId, result.recipe.id as never),
+          isNull(mealRecipe.deletedAt),
+          isNull(meal.deletedAt),
+          lte(meal.date, today),
+        ),
       ),
-    );
+    options?.getRecipePantry
+      ? options.getRecipePantry(result.recipe.shortcode).catch(() => null)
+      : Promise.resolve(null),
+  ]);
   return {
     shortcode: result.recipe.shortcode,
     title: result.recipe.title,
     cookCount: cooked?.cookCount ?? 0,
     lastCookedAt: cooked?.lastCookedAt ?? null,
     hasCover: result.recipe.hasCover,
+    pantry,
   };
 }
 
@@ -385,7 +403,12 @@ async function hydrateProductMemory(
       .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
       .where(ownedExpense),
     q
-      .select({ date: expense.date, cost: expense.cost })
+      .select({
+        date: expense.date,
+        cost: expense.cost,
+        productQuantity: expense.productQuantity,
+        purchaseShortcode: purchase.shortcode,
+      })
       .from(expense)
       .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
       .where(ownedExpense)
@@ -421,24 +444,62 @@ async function hydrateProductMemory(
     ? stockRows.filter((row) => row.locationId === primary.locationId)
     : [];
   const distinctLocations = new Set(stockRows.map((row) => row.locationId));
-  // Only report a numeric count alongside `primaryLocation` when that location
-  // holds a single unit so incompatible units and other rooms are never merged.
+  // Only report a numeric count alongside a location when that location holds
+  // a single unit so incompatible units and other rooms are never merged.
   const singlePrimaryUnit = primaryUnits.length === 1 ? primaryUnits[0]! : null;
+  const byLocation = new Map<
+    string,
+    { locationName: string; rows: typeof stockRows }
+  >();
+  for (const row of stockRows) {
+    const existing = byLocation.get(row.locationId);
+    if (existing) existing.rows.push(row);
+    else
+      byLocation.set(row.locationId, {
+        locationName: row.locationName,
+        rows: [row],
+      });
+  }
+  const stockLocations = [...byLocation.values()].slice(0, 8).map((group) => {
+    const single = group.rows.length === 1 ? group.rows[0]! : null;
+    return {
+      locationName: group.locationName,
+      count: single ? Math.round(single.amountSum * 100) / 100 : null,
+      unit: single ? single.amountUnit : null,
+    };
+  });
+  const lastPrice =
+    latest?.cost === undefined || latest.cost === null
+      ? null
+      : Number(latest.cost) / 100;
+  const lastUnitPrice =
+    latest?.cost === undefined || latest.cost === null
+      ? null
+      : latest.productQuantity !== null &&
+          latest.productQuantity !== undefined &&
+          latest.productQuantity > 0
+        ? Math.round(Number(latest.cost) / latest.productQuantity) / 100
+        : latest.productQuantity === null ||
+            latest.productQuantity === undefined
+          ? Number(latest.cost) / 100
+          : null;
   return {
     shortcode: found.shortcode,
     name: found.name,
     purchaseCount: history?.purchaseCount ?? 0,
     lastPurchasedAt: latest?.date ?? null,
-    lastPrice:
-      latest?.cost === undefined || latest.cost === null
-        ? null
-        : Number(latest.cost) / 100,
+    lastPrice,
+    lastUnitPrice,
+    lastPurchaseShortcode: latest?.purchaseShortcode
+      ? parseShortcodeFor("purchase", latest.purchaseShortcode)
+      : null,
     stockCount: singlePrimaryUnit
       ? Math.round(singlePrimaryUnit.amountSum * 100) / 100
       : null,
     stockUnit: singlePrimaryUnit ? singlePrimaryUnit.amountUnit : null,
     primaryLocation: primary?.locationName ?? null,
     otherLocationCount: Math.max(0, distinctLocations.size - 1),
+    stockLocations,
     hasCover: found.hasCover,
   };
 }
@@ -618,6 +679,7 @@ async function matchFuzzyProducts(
 async function matchFuzzyRecipe(
   db: Database,
   input: BrowserContextInput,
+  options?: ContextLookupOptions,
 ): Promise<BrowserContextOut["fuzzyRecipe"]> {
   const title = input.title?.trim();
   if (!title || title.length < 4) return null;
@@ -665,28 +727,35 @@ async function matchFuzzyRecipe(
       return null;
     }
     const winner = candidates[decision.selectedIndex]!;
+    const winnerShortcode = parseShortcodeFor("recipe", winner.shortcode);
     const today = householdLocalDate();
-    const [cooked] = await q
-      .select({
-        cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
-        lastCookedAt: sql<string | null>`max(${meal.date})`,
-      })
-      .from(mealRecipe)
-      .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
-      .where(
-        and(
-          eq(mealRecipe.recipeId, winner.id as never),
-          isNull(mealRecipe.deletedAt),
-          isNull(meal.deletedAt),
-          lte(meal.date, today),
+    const [[cooked], pantry] = await Promise.all([
+      q
+        .select({
+          cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
+          lastCookedAt: sql<string | null>`max(${meal.date})`,
+        })
+        .from(mealRecipe)
+        .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
+        .where(
+          and(
+            eq(mealRecipe.recipeId, winner.id as never),
+            isNull(mealRecipe.deletedAt),
+            isNull(meal.deletedAt),
+            lte(meal.date, today),
+          ),
         ),
-      );
+      options?.getRecipePantry
+        ? options.getRecipePantry(winnerShortcode).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     return {
-      shortcode: parseShortcodeFor("recipe", winner.shortcode),
+      shortcode: winnerShortcode,
       title: winner.name,
       cookCount: cooked?.cookCount ?? 0,
       lastCookedAt: cooked?.lastCookedAt ?? null,
       hasCover: Boolean(winner.hasCover),
+      pantry,
       confidence: decision.probability,
     };
   } catch {
@@ -796,23 +865,77 @@ async function matchOrder(
   };
 }
 
+async function computeOrderListDiff(
+  db: Database,
+  member: CaptureMember,
+  vendorIds: readonly VendorId[],
+  rawOrderIds: readonly string[] | undefined,
+): Promise<BrowserContextOut["orderListDiff"]> {
+  if (!vendorIds.length || !rawOrderIds?.length) return null;
+  const dedupedByKey = new Map<string, string>();
+  for (const raw of rawOrderIds) {
+    const key = normalizeOrderKey(raw);
+    if (key && !dedupedByKey.has(key)) dedupedByKey.set(key, raw);
+  }
+  if (!dedupedByKey.size) return null;
+  const [byOrder, held] = await Promise.all([
+    findMemberPurchasesByOrder(db, member, vendorIds, [
+      ...dedupedByKey.values(),
+    ]),
+    heldOrderKeys(db, member, vendorIds),
+  ]);
+  let recordedCount = 0;
+  let missingCount = 0;
+  let gapCount = 0;
+  let heldCount = 0;
+  const missingOrderIds: string[] = [];
+  const gapShortcodes: Array<
+    NonNullable<BrowserContextOut["purchase"]>["shortcode"]
+  > = [];
+  for (const [key, rawId] of dedupedByKey) {
+    const matches = byOrder.get(key) ?? [];
+    if (matches.length > 0) {
+      recordedCount++;
+      const only = matches[0]!;
+      const isHeld = held.has(key) || only.state.hasHeldEvidence;
+      if (isHeld) heldCount++;
+      if (
+        matches.length === 1 &&
+        (!only.state.itemized ||
+          only.state.unlinkedItemCount > 0 ||
+          only.state.missingCoverCount > 0 ||
+          only.state.openGapCount > 0)
+      ) {
+        gapCount++;
+        if (gapShortcodes.length < 20) gapShortcodes.push(only.shortcode);
+      }
+    } else if (held.has(key)) {
+      heldCount++;
+    } else {
+      missingCount++;
+      if (missingOrderIds.length < 30) missingOrderIds.push(rawId);
+    }
+  }
+  return {
+    visibleCount: dedupedByKey.size,
+    recordedCount,
+    missingCount,
+    missingOrderIds,
+    gapCount,
+    gapShortcodes,
+    heldCount,
+  };
+}
+
 async function recentTargets(db: Database) {
   const q = repositoryQueries(db);
-  const [projects, products] = await Promise.all([
-    q
-      .select({ shortcode: project.shortcode, name: project.name })
-      .from(project)
-      .where(isNull(project.deletedAt))
-      .orderBy(desc(project.updatedAt))
-      .limit(RECENT_LIMIT),
-    q
-      .select({ shortcode: product.shortcode, name: product.name })
-      .from(product)
-      .where(isNull(product.deletedAt))
-      .orderBy(desc(product.updatedAt))
-      .limit(RECENT_LIMIT),
-  ]);
-  return { recentProjects: projects, recentProducts: products };
+  const projects = await q
+    .select({ shortcode: project.shortcode, name: project.name })
+    .from(project)
+    .where(isNull(project.deletedAt))
+    .orderBy(desc(project.updatedAt))
+    .limit(RECENT_LIMIT);
+  return { recentProjects: projects };
 }
 
 /**
@@ -826,6 +949,7 @@ export async function lookupContext(
   db: Database,
   member: CaptureMember,
   input: BrowserContextInput,
+  options?: ContextLookupOptions,
 ): Promise<BrowserContextOut> {
   const settings = await readMemberSettings(db, member);
   const denied = effectiveDeniedDomains(settings);
@@ -851,21 +975,24 @@ export async function lookupContext(
   const store: StoreResolution = await resolveStoreVendor(db, member, host);
   const resolved = store.kind === "resolved" ? store : null;
   const vendorIds = resolved?.vendor.vendorIds ?? [];
-  const [order, productMatch, recipeMatch, recent] = await Promise.all([
-    matchOrder(db, member, vendorIds, input),
-    matchProduct(db, member, input, {
-      vendorIds,
-      exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
-    }),
-    matchRecipe(db, input),
-    recentTargets(db),
-  ]);
+  const [order, productMatch, recipeMatch, orderListDiff, recent] =
+    await Promise.all([
+      matchOrder(db, member, vendorIds, input),
+      matchProduct(db, member, input, {
+        vendorIds,
+        exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
+      }),
+      matchRecipe(db, input, options),
+      computeOrderListDiff(db, member, vendorIds, input.visibleOrderIds),
+      recentTargets(db),
+    ]);
 
-  const shouldFuzzy = !order.purchase && !productMatch && !recipeMatch;
+  const shouldFuzzy =
+    !order.purchase && !productMatch && !recipeMatch && !orderListDiff;
   const [fuzzyProducts, fuzzyRecipe] = shouldFuzzy
     ? await Promise.all([
         matchFuzzyProducts(db, member, input),
-        matchFuzzyRecipe(db, input),
+        matchFuzzyRecipe(db, input, options),
       ])
     : [{ fuzzyProduct: null, similarProducts: [] }, null];
 
@@ -893,6 +1020,7 @@ export async function lookupContext(
             vendorName: resolved.vendor.vendorName,
           }
         : null,
+    orderListDiff,
     ...recent,
   };
 }

@@ -100,10 +100,7 @@ test("worker image fetches drop redirects to denied sites, and Cubby never sees 
       ok: true,
     });
     const body = clipBody(harness);
-    expect(body["candidateImageUrls"]).toEqual([
-      `${SHOP}/img/moved.png`,
-      `${SHOP}/img/kettle.png`,
-    ]);
+    expect(body["candidateImageUrls"]).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain("SIGNED");
     // The signed picture staged; the one that redirected to a denied site
     // was never read.
@@ -231,10 +228,7 @@ test("tables, JSON-LD and OpenGraph leave out hidden cells, contact fields and t
         },
       },
     ]);
-    expect(body["openGraph"]).toMatchObject({
-      "og:description": "Sent to member@example.com",
-      "og:url": receiptUrl,
-    });
+    expect(body["openGraph"]).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain("SECRET");
   } finally {
     await harness.cleanup();
@@ -334,14 +328,9 @@ test("a card receipt keeps its payment method and total while loyalty, private o
         url: receiptUrl,
       },
     ]);
-    expect(body["openGraph"]).toMatchObject({
-      "og:url": receiptUrl,
-      "og:image": `${SHOP}/img/og.png`,
-    });
-    expect(body["links"]).toEqual([
-      { href: `${SHOP}/products/synthetic-kettle`, text: "Synthetic Kettle" },
-    ]);
-    expect(body["candidateImageUrls"]).toEqual([`${SHOP}/img/og.png`]);
+    expect(body["openGraph"]).toBeUndefined();
+    expect(body["links"]).toBeUndefined();
+    expect(body["candidateImageUrls"]).toBeUndefined();
     const sent = JSON.stringify(body);
     expect(sent).not.toContain("SECRET");
     expect(sent).not.toContain("SIGNED");
@@ -526,10 +515,10 @@ test("product image selection prefers the hero photo over banners, logos and ads
     const relatedPng = makePng(480, 480);
     const svgBody = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800"><rect width="800" height="800" fill="#222"/></svg>`;
 
-    const fetched: string[] = [];
+    const workerFetched: string[] = [];
     await harness.context.route(`${SHOP}/img/**`, async (route) => {
       const url = route.request().url();
-      fetched.push(url);
+      if (route.request().serviceWorker()) workerFetched.push(url);
       if (url === heroUrl)
         return route.fulfill({
           status: 200,
@@ -608,15 +597,11 @@ test("product image selection prefers the hero photo over banners, logos and ads
     );
 
     const body = clipBody(harness);
-    const candidates = (body["candidateImageUrls"] ?? []) as string[];
-    expect(candidates[0]).toBe(heroUrl);
-    expect(candidates).not.toContain(logoUrl);
-    expect(candidates).not.toContain(svgUrl);
-    expect(candidates).not.toContain(relatedUrl);
     expect(body["stagedMediaKeys"]).toHaveLength(1);
-    expect(
-      fetched.filter((url) => url === heroUrl).length,
-    ).toBeGreaterThanOrEqual(1);
+    expect(workerFetched).toEqual([heroUrl]);
+    expect(workerFetched).not.toContain(logoUrl);
+    expect(workerFetched).not.toContain(svgUrl);
+    expect(workerFetched).not.toContain(relatedUrl);
   } finally {
     await harness.cleanup();
   }
@@ -654,6 +639,7 @@ test("listing URLs without structured metadata detect as products cleanly and kn
         cookCount: 2,
         lastCookedAt: "2026-11-10",
         hasCover: false,
+        pantry: null,
       },
     });
 
@@ -792,7 +778,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
           () => document.documentElement.dataset["cubbyCaptureVersion"] ?? null,
         ),
       )
-      .toBe("0.15.0");
+      .toBe("0.16.0");
 
     const bridgeCall = (
       command: string,
@@ -832,7 +818,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     const before = await bridgeCall("ping");
     expect(before).toMatchObject({
       ok: true,
-      data: { installed: true, version: "0.15.0", connected: false },
+      data: { installed: true, version: "0.16.0", connected: false },
     });
 
     // A syntactically valid connection code minted for another allowed origin
@@ -852,7 +838,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     });
     expect(connected).toMatchObject({
       ok: true,
-      data: { connected: true, version: "0.15.0" },
+      data: { connected: true, version: "0.16.0" },
     });
 
     const after = await bridgeCall("ping");
@@ -880,6 +866,77 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
       ok: false,
       error: "Not permitted from web pages.",
     });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("webmail inbox with order id + unrelated price triggers zero passive uploads, and product thumbnail never flashes across context load", async () => {
+  const harness = await launch("consented");
+  try {
+    const inboxUrl = `${SHOP}/mail/u/0/inbox`;
+    await harness.serve(
+      inboxUrl,
+      `<!doctype html><html><head><title>Inbox - member@example.com</title></head><body>
+        <main role="main">
+          <div role="grid">
+            <div role="row"><span>Store Dispatch</span><span>Order #SYN-99210 shipped</span></div>
+            <div role="row"><span>Promo Alert</span><span>Weekend savings $24.99</span></div>
+            <div role="row"><span>Newsletter</span><span>Weekly notes</span></div>
+            <div role="row"><span>Calendar</span><span>Meeting reminder</span></div>
+            <div role="row"><span>Receipts</span><span>Monthly summary</span></div>
+          </div>
+        </main>
+      </body></html>`,
+    );
+    const productUrl = `${SHOP}/products/synthetic-sensor`;
+    const thumbUrl = `${SHOP}/img/sensor.png`;
+    await harness.context.route(thumbUrl, (route) =>
+      route.fulfill({ contentType: "image/png", body: makePng(300, 300) }),
+    );
+    await harness.serve(
+      productUrl,
+      `<!doctype html><html><head>
+        <title>Synthetic Temp Sensor</title>
+        <meta property="og:type" content="product" />
+        <meta property="og:image" content="${thumbUrl}" />
+        <meta property="product:price:amount" content="24.99" />
+      </head><body>
+        <main><h1>Synthetic Temp Sensor</h1><p>$24.99</p><button type="button">Add to cart</button></main>
+      </body></html>`,
+    );
+    harness.mock.contexts.set(productUrl, {
+      product: {
+        shortcode: "PRD-SYN55",
+        name: "Synthetic Temp Sensor",
+        purchaseCount: 1,
+        lastPurchasedAt: "2026-11-18",
+        lastPrice: 24.99,
+        lastUnitPrice: 24.99,
+        lastPurchaseShortcode: null,
+        stockCount: 1,
+        stockUnit: "each",
+        primaryLocation: "Workshop",
+        otherLocationCount: 0,
+        stockLocations: [{ locationName: "Workshop", count: 1, unit: "each" }],
+        hasCover: true,
+      },
+    });
+
+    const options = await connect(harness);
+    await visit(harness, inboxUrl);
+    await quiet();
+    expect(harness.mock.clips).toHaveLength(0);
+    expect(harness.mock.callsTo("media-upload")).toHaveLength(0);
+
+    const productTab = await visit(harness, productUrl);
+    await popupFor(options, productTab);
+    await expect(options.locator("#memory")).toContainText("PRD-SYN55");
+    await expect(options.locator("#memory")).toContainText("Same as last paid");
+    await expect(
+      options.locator("#clip-image-slot img.clip-thumb"),
+    ).toBeVisible();
+    await expect(options.locator("#clipper")).toBeHidden();
   } finally {
     await harness.cleanup();
   }

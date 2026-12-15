@@ -1,6 +1,10 @@
 import type {
   BrowserInvestigateInput,
   BrowserInvestigateOut,
+  BrowserRunDecisionInput,
+  BrowserRunDecisionOut,
+  BrowserRunInterventionInput,
+  BrowserRunInterventionOut,
   BrowserRunStatusOut,
 } from "@cubby/schemas/browser-companion";
 import {
@@ -10,6 +14,7 @@ import {
   browserAgentCommandResultInput,
   browserApprovalDecisionInput,
   browserInterventionDecisionInput,
+  isNonFinancialRepairAction,
   purchaseRepairRunInput,
   startPurchaseRepairInput,
   type BrowserAgentCommandClaimOut,
@@ -548,6 +553,8 @@ async function readPendingInterventionFromAgent(runId: RunId): Promise<{
   interventionId: string;
   taskId: string;
   kind: "sign_in" | "captcha" | "missing_url" | "clarification";
+  prompt?: string;
+  openUrl?: string | null;
 } | null> {
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents) return null;
@@ -565,6 +572,8 @@ async function readPendingInterventionFromAgent(runId: RunId): Promise<{
       interventionId: string;
       taskId: string;
       kind: "sign_in" | "captcha" | "missing_url" | "clarification";
+      prompt?: string;
+      openUrl?: string | null;
     } | null;
   } | null;
   return body?.pendingIntervention ?? null;
@@ -1673,6 +1682,45 @@ async function classifyStagedImageWithClef(options: {
   };
 }
 
+const CLEF_VERDICT_CACHE_MAX = 128;
+const clefVerdictCache = new Map<
+  string,
+  z.infer<typeof verifyStagedImageResult>
+>();
+
+async function classifyStagedImageCached(args: {
+  db: Database;
+  runId: RunId;
+  stagedMediaKey: ImageShortcode;
+  expectedProduct: string;
+  bytes: Uint8Array;
+  digest?: string;
+  contentType: string;
+}): Promise<z.infer<typeof verifyStagedImageResult>> {
+  const digest = args.digest ?? (await sha256Hex(args.bytes));
+  const cacheKey = `${args.runId}:${digest}:${args.expectedProduct.trim().toLowerCase()}`;
+  const cached = clefVerdictCache.get(cacheKey);
+  if (cached) {
+    return { ...cached, stagedMediaKey: args.stagedMediaKey };
+  }
+  const verdict = await classifyStagedImageWithClef({
+    db: args.db,
+    runId: args.runId,
+    stagedMediaKey: args.stagedMediaKey,
+    expectedProduct: args.expectedProduct,
+    bytes: args.bytes,
+    contentType: args.contentType,
+  });
+  if (verdict.verdict === "product_photo") {
+    if (clefVerdictCache.size >= CLEF_VERDICT_CACHE_MAX) {
+      const oldest = clefVerdictCache.keys().next().value;
+      if (oldest !== undefined) clefVerdictCache.delete(oldest);
+    }
+    clefVerdictCache.set(cacheKey, verdict);
+  }
+  return verdict;
+}
+
 /**
  * Visually classify a Run-staged image using Cloudflare Workers AI Clef
  * (`@cf/cloudflare/clef-flash` with `@cf/cloudflare/clef` fallback) so Pi
@@ -1771,7 +1819,7 @@ export async function verifyStagedImageForRun(
       model: "deterministic-guard",
     };
   }
-  return classifyStagedImageWithClef({
+  return classifyStagedImageCached({
     db,
     runId,
     stagedMediaKey: parsedKey.data,
@@ -2354,11 +2402,18 @@ export async function reportBrowserCommandResult(
         }
         return [{ ...link, href: parsedLink.toString() }];
       });
+      const validLinkRefs = new Set(sanitizedLinks.map((link) => link.ref));
+      const sanitizedVisibleOrders = input.observation.visibleOrders?.filter(
+        (entry) => validLinkRefs.has(entry.linkRef),
+      );
       const sanitizedObservation = {
         ...input.observation,
         finalUrl: finalParsed.toString(),
         origin: finalParsed.origin,
         links: sanitizedLinks,
+        ...(sanitizedVisibleOrders
+          ? { visibleOrders: sanitizedVisibleOrders }
+          : {}),
       };
 
       const updated = await q
@@ -2943,6 +2998,10 @@ export async function decideBrowserRepairProposal(
   party: CurrentParty,
   runShortcodeValue: string,
   rawInput: BrowserApprovalDecisionInput,
+  options?: {
+    beforeWrite?: (tx: Database) => Promise<void>;
+    requireAllNonFinancial?: boolean;
+  },
 ) {
   const input = browserApprovalDecisionInput.parse(rawInput);
   const scope = await loadRunScopeByShortcode(db, runShortcodeValue);
@@ -2958,6 +3017,9 @@ export async function decideBrowserRepairProposal(
   }
 
   const decided = await withTransaction(db, async (tx) => {
+    if (options?.beforeWrite) {
+      await options.beforeWrite(databaseForTransaction(tx));
+    }
     const [lockedRun] = await tx
       .select()
       .from(runTable)
@@ -3040,6 +3102,17 @@ export async function decideBrowserRepairProposal(
     let approvedIds: string[] = [];
     let approvalHash: string | null = null;
     if (input.decision === "approved") {
+      if (
+        options?.requireAllNonFinancial &&
+        row.proposal.actions.some(
+          (action) => !isNonFinancialRepairAction(action),
+        )
+      ) {
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Proposals containing financial or discrepancy actions must be reviewed and approved in Cubby web.",
+        );
+      }
       const requested = input.approvedActionIds ?? [];
       if (requested.length === 0) {
         throw createAppError(
@@ -3138,6 +3211,10 @@ export async function respondBrowserIntervention(
   runShortcodeValue: string,
   taskId: string,
   rawInput: BrowserInterventionDecisionInput,
+  options?: {
+    beforeWrite?: (tx: Database) => Promise<void>;
+    beforeDeliver?: () => Promise<void>;
+  },
 ) {
   const input = browserInterventionDecisionInput.parse(rawInput);
   const numericTaskId = Number(taskId);
@@ -3209,6 +3286,9 @@ export async function respondBrowserIntervention(
     // Persist expanded scope under the active Run generation fence BEFORE waking Pi.
     const nextUrlString = validatedUrl.toString();
     await withTransaction(db, async (tx) => {
+      if (options?.beforeWrite) {
+        await options.beforeWrite(databaseForTransaction(tx));
+      }
       const [locked] = await tx
         .select({
           input: runTable.input,
@@ -3248,6 +3328,9 @@ export async function respondBrowserIntervention(
     });
   }
 
+  if (options?.beforeDeliver) {
+    await options.beforeDeliver();
+  }
   const delivered = await deliverPurchaseRepairSignal({
     runId: scope.public.runId,
     signalKind: "member_intervention",
@@ -3681,13 +3764,15 @@ async function computeStagedMediaDigests(
         `Staged media ${uploadId} size does not match reservation.`,
       );
     }
+    const digest = await sha256Hex(bytes);
     for (const expectedProduct of expectedProducts) {
-      const verification = await classifyStagedImageWithClef({
+      const verification = await classifyStagedImageCached({
         db,
         runId,
         stagedMediaKey: uploadId,
         expectedProduct,
         bytes,
+        digest,
         contentType: row.contentType,
       });
       if (verification.verdict !== "product_photo") {
@@ -3697,7 +3782,7 @@ async function computeStagedMediaDigests(
         );
       }
     }
-    digests[uploadId] = await sha256Hex(bytes);
+    digests[uploadId] = digest;
   }
   return digests;
 }
@@ -5026,7 +5111,35 @@ export async function startBrowserInvestigateFromGrant(
   };
 }
 
-/** Lightweight bearer-authenticated Run status for the Chrome popup's live strip. */
+async function resolveGrantParty(
+  db: Database,
+  grant: ActiveGrant,
+): Promise<CurrentParty> {
+  const [partyRow] = await repositoryQueries(db)
+    .select({
+      id: ledgerParty.id,
+      shortcode: ledgerParty.shortcode,
+      name: ledgerParty.name,
+    })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.id, grant.member.ledgerPartyId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .limit(1);
+  if (!partyRow) {
+    throw createAppError("FOREIGN_ORIGIN", "Member party is not available.");
+  }
+  return {
+    id: partyRow.id,
+    shortcode: parseShortcodeFor("ledgerParty", partyRow.shortcode),
+    name: partyRow.name,
+  };
+}
+
+/** Lightweight bearer-authenticated Run status for the Chrome popup & Side Panel. */
 export async function readBrowserRunStatusForGrant(
   db: Database,
   grant: ActiveGrant,
@@ -5039,6 +5152,7 @@ export async function readBrowserRunStatusForGrant(
       shortcode: runTable.shortcode,
       status: runTable.status,
       notes: runTable.notes,
+      input: runTable.input,
       actorUserId: runTable.actorUserId,
       ledgerPartyId: runTable.ledgerPartyId,
       purpose: runTable.purpose,
@@ -5057,34 +5171,54 @@ export async function readBrowserRunStatusForGrant(
     .limit(1);
   if (!row) return null;
 
-  const [latestProposal, pendingCommand, pendingIntervention] =
-    await Promise.all([
-      q
-        .select({
-          status: browserRepairProposal.status,
-          proposal: browserRepairProposal.proposal,
-        })
-        .from(browserRepairProposal)
-        .where(eq(browserRepairProposal.runId, row.id))
-        .orderBy(desc(browserRepairProposal.createdAt))
-        .limit(1)
-        .then((rows) => rows[0] ?? null),
-      q
-        .select({ status: browserAgentCommand.status })
-        .from(browserAgentCommand)
-        .where(
-          and(
-            eq(browserAgentCommand.runId, row.id),
-            inArray(browserAgentCommand.status, ["pending", "claimed"]),
-          ),
-        )
-        .limit(1)
-        .then((rows) => rows[0] ?? null),
-      row.status === "running"
-        ? readPendingInterventionFromAgent(row.id)
-        : Promise.resolve(null),
-    ]);
+  const [latestProposal, commands, pendingIntervention] = await Promise.all([
+    q
+      .select({
+        id: browserRepairProposal.id,
+        status: browserRepairProposal.status,
+        proposal: browserRepairProposal.proposal,
+      })
+      .from(browserRepairProposal)
+      .where(eq(browserRepairProposal.runId, row.id))
+      .orderBy(desc(browserRepairProposal.createdAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null),
+    q
+      .select({
+        id: browserAgentCommand.id,
+        kind: browserAgentCommand.kind,
+        url: browserAgentCommand.url,
+        status: browserAgentCommand.status,
+        observation: browserAgentCommand.observation,
+      })
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.runId, row.id))
+      .orderBy(asc(browserAgentCommand.createdAt))
+      .limit(12),
+    row.status === "running"
+      ? readPendingInterventionFromAgent(row.id)
+      : Promise.resolve(null),
+  ]);
 
+  const parsedInput = purchaseRepairRunInput.safeParse(row.input);
+  let targetShortcode: string | null = null;
+  let targetLabel: string | null = null;
+  if (parsedInput.success) {
+    if ("purchaseShortcode" in parsedInput.data) {
+      targetShortcode = parsedInput.data.purchaseShortcode;
+      targetLabel = `Purchase ${parsedInput.data.purchaseShortcode}`;
+    } else if ("vendorAccountShortcode" in parsedInput.data) {
+      targetShortcode = parsedInput.data.vendorAccountShortcode;
+      targetLabel = parsedInput.data.vendorName;
+    } else {
+      targetShortcode = parsedInput.data.productShortcode;
+      targetLabel = parsedInput.data.productName;
+    }
+  }
+
+  const pendingCommand = commands.find(
+    (c) => c.status === "pending" || c.status === "claimed",
+  );
   const stage =
     row.status !== "running"
       ? row.status
@@ -5105,27 +5239,128 @@ export async function readBrowserRunStatusForGrant(
       : "running";
 
   const sc = parseShortcodeFor("run", row.shortcode);
+  const proposalActions = (latestProposal?.proposal.actions ?? []).map(
+    (action) => ({
+      id: action.id,
+      kind: action.kind,
+      label: action.label,
+      rationale: action.rationale,
+      nonFinancial: isNonFinancialRepairAction(action),
+      purchaseShortcode: action.purchaseShortcode ?? null,
+    }),
+  );
+  const hasFinancialActions = proposalActions.some((a) => !a.nonFinancial);
+
   return {
     runShortcode: sc,
     status: statusNormalized,
     stage,
     summary: latestProposal?.proposal.summary ?? row.notes ?? null,
+    targetLabel,
+    targetShortcode,
+    steps: commands.map((cmd) => ({
+      id: cmd.id,
+      kind: cmd.kind,
+      url: cmd.url,
+      title: cmd.observation?.title ?? null,
+      status: cmd.status,
+    })),
     pendingIntervention: pendingIntervention
       ? {
+          interventionId: pendingIntervention.interventionId,
+          taskId: pendingIntervention.taskId,
           kind: pendingIntervention.kind,
-          prompt: "Open the Run in Cubby to continue this investigation.",
-          openUrl: null,
+          prompt:
+            pendingIntervention.prompt ??
+            "Sign in or complete the prompt, then continue this investigation.",
+          openUrl: pendingIntervention.openUrl ?? null,
         }
       : null,
     pendingProposal: latestProposal
       ? {
+          proposalId: latestProposal.id,
           status: latestProposal.status,
           summary: latestProposal.proposal.summary,
           actionCount: latestProposal.proposal.actions.length,
           findingCount: latestProposal.proposal.findings.length,
+          hasFinancialActions,
+          actions: proposalActions,
+          findings: latestProposal.proposal.findings.map((finding) => ({
+            id: finding.id,
+            severity: finding.severity,
+            title: finding.title,
+            detail: finding.detail,
+            sourceUrl: finding.sourceUrl ?? null,
+            missingOrderId: finding.missingOrder?.orderId ?? null,
+          })),
         }
       : null,
     runUrl: `/runs/${sc}`,
+  };
+}
+
+/**
+ * Bearer-authenticated inline decision from the Chrome Side Panel.
+ * Atomically fences the grant inside the proposal write transaction and
+ * strictly requires that approved proposals contain ONLY non-financial actions
+ * (mixed proposals containing any financial/discrepancy action must be reviewed
+ * in Cubby web so financial items are never silently skipped).
+ */
+export async function decideBrowserRunProposalForGrant(
+  db: Database,
+  grant: ActiveGrant,
+  runShortcodeValue: string,
+  input: BrowserRunDecisionInput,
+): Promise<BrowserRunDecisionOut> {
+  const party = await resolveGrantParty(db, grant);
+  return decideBrowserRepairProposal(
+    db,
+    { userId: grant.member.userId },
+    party,
+    runShortcodeValue,
+    {
+      proposalId: input.proposalId,
+      decision: input.decision,
+      ...(input.approvedActionIds
+        ? { approvedActionIds: input.approvedActionIds }
+        : {}),
+      ...(input.note ? { note: input.note } : {}),
+    },
+    {
+      beforeWrite: (tx) => fenceGrant(tx, grant),
+      requireAllNonFinancial: true,
+    },
+  );
+}
+
+/** Bearer-authenticated intervention response (sign-in / captcha handoff) from the Chrome Side Panel. */
+export async function respondBrowserInterventionForGrant(
+  db: Database,
+  grant: ActiveGrant,
+  runShortcodeValue: string,
+  input: BrowserRunInterventionInput,
+): Promise<BrowserRunInterventionOut> {
+  const party = await resolveGrantParty(db, grant);
+  const res = await respondBrowserIntervention(
+    db,
+    { userId: grant.member.userId },
+    party,
+    runShortcodeValue,
+    input.taskId,
+    {
+      interventionId: input.interventionId,
+      action: input.action,
+      ...(input.url ? { url: input.url } : {}),
+      ...(input.note ? { note: input.note } : {}),
+    },
+    {
+      beforeWrite: (tx) => fenceGrant(tx, grant),
+      beforeDeliver: () => withGrantFence(db, grant, async () => undefined),
+    },
+  );
+  return {
+    accepted: Boolean(res),
+    action: input.action,
   };
 }
 

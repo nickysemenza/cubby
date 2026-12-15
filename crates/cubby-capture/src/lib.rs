@@ -29,8 +29,9 @@ pub mod redact;
 mod wasm;
 
 pub use classify::{
-    BundleLine, BundleOrderRow, BundleTable, InspectedLine, PageBundle, PageInspection,
-    QueryOrderId, SettlementCues, detect_settlement_cues, inspect_page_bundle,
+    BundleLine, BundleOrderRow, BundlePassiveContext, BundleTable, InspectedLine, PageBundle,
+    PageInspection, PassiveDecision, QueryOrderId, SettlementCues, detect_settlement_cues,
+    inspect_page_bundle,
 };
 pub use fingerprint::{FingerprintInput, receipt_fingerprint};
 pub use jsonld::{JsonLdSchema, json_ld_schema, scrub_json_ld, scrub_open_graph};

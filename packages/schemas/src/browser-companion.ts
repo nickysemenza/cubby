@@ -381,20 +381,9 @@ export const browserClipInput = z
       .max(20)
       .optional(),
     jsonLd: z.array(z.json()).max(20).optional(),
-    openGraph: z.record(z.string().max(100), z.string().max(2_000)).optional(),
     /** Preserved recipe markup for `recipe` clips. */
     recipeHtml: z.string().max(600_000).optional(),
-    links: z
-      .array(
-        z.strictObject({
-          href: httpsUrl,
-          text: z.string().max(300).optional(),
-        }),
-      )
-      .max(100)
-      .optional(),
     stagedMediaKeys: z.array(imageShortcode).max(10).optional(),
-    candidateImageUrls: z.array(httpsUrl).max(10).optional(),
     targetProductId: productShortcode.optional(),
     targetProjectId: projectShortcode.optional(),
     targetPurchaseId: purchaseShortcode.optional(),
@@ -570,14 +559,25 @@ export const browserContextInput = z.strictObject({
   orderLocatorUrl: httpsUrl.optional(),
   /** Weaker order-number candidates, tried only when `orderId` is absent. */
   candidateOrderIds: z.array(browserOrderId).max(5).optional(),
+  /** Visible order IDs on an order-history page, for live reconciliation diff. */
+  visibleOrderIds: z.array(browserOrderId).max(60).optional(),
   identifiers: z.array(browserProductIdentifier).max(10).optional(),
   title: z.string().trim().min(1).max(500).optional(),
   /** Optional short page snippet (brand/price/headings) for Jev fuzzy matching. */
   snippet: z.string().trim().max(1_000).optional(),
+  /** Optional single-unit offer price detected on a product page (USD/comparable). */
+  pagePrice: z.number().finite().positive().max(1_000_000).optional(),
+  pageCurrency: z.string().trim().length(3).optional(),
 });
 export type BrowserContextInput = z.infer<typeof browserContextInput>;
 
 const pickerTarget = z.object({ shortcode: z.string(), name: z.string() });
+
+const browserStockLocation = z.object({
+  locationName: z.string(),
+  count: z.number().nullable(),
+  unit: z.string().nullable(),
+});
 
 const browserMatchedProduct = z.object({
   shortcode: productShortcode,
@@ -585,11 +585,24 @@ const browserMatchedProduct = z.object({
   purchaseCount: z.int().nonnegative(),
   lastPurchasedAt: z.string().nullable(),
   lastPrice: z.number().nullable(),
+  /** Unit-normalized last price when the latest expense had an unambiguous quantity. */
+  lastUnitPrice: z.number().nullable(),
+  lastPurchaseShortcode: purchaseShortcode.nullable(),
   stockCount: z.number().nullable(),
   stockUnit: z.string().nullable(),
   primaryLocation: z.string().nullable(),
   otherLocationCount: z.int().nonnegative(),
+  stockLocations: z.array(browserStockLocation).max(8),
   hasCover: z.boolean(),
+});
+
+const browserRecipePantry = z.object({
+  status: z.enum(["ready", "partial", "missing", "unknown"]),
+  availableCount: z.int().nonnegative(),
+  insufficientCount: z.int().nonnegative(),
+  unknownCount: z.int().nonnegative(),
+  totalCount: z.int().nonnegative(),
+  missingNames: z.array(z.string()).max(6),
 });
 
 const browserMatchedRecipe = z.object({
@@ -598,6 +611,7 @@ const browserMatchedRecipe = z.object({
   cookCount: z.int().nonnegative(),
   lastCookedAt: z.string().nullable(),
   hasCover: z.boolean(),
+  pantry: browserRecipePantry.nullable(),
 });
 
 export const browserContextOut = z.object({
@@ -665,8 +679,19 @@ export const browserContextOut = z.object({
       vendorName: z.string(),
     })
     .nullable(),
+  /** Live reconciliation diff for an order-history page's visible orders. */
+  orderListDiff: z
+    .object({
+      visibleCount: z.int().nonnegative(),
+      recordedCount: z.int().nonnegative(),
+      missingCount: z.int().nonnegative(),
+      missingOrderIds: z.array(z.string()).max(30),
+      gapCount: z.int().nonnegative(),
+      gapShortcodes: z.array(purchaseShortcode).max(20),
+      heldCount: z.int().nonnegative(),
+    })
+    .nullable(),
   recentProjects: z.array(pickerTarget),
-  recentProducts: z.array(pickerTarget),
 });
 export type BrowserContextOut = z.infer<typeof browserContextOut>;
 
@@ -704,14 +729,27 @@ export const browserInvestigateOut = z.object({
 });
 export type BrowserInvestigateOut = z.infer<typeof browserInvestigateOut>;
 
-/** `GET /api/capture/runs/:shortcode`: lightweight live Run status for the popup. */
+/** `GET /api/capture/runs/:shortcode`: live Run status for popup and Side Panel. */
 export const browserRunStatusOut = z.object({
   runShortcode: runShortcode,
   status: z.enum(["running", "completed", "failed", "cancelled"]),
   stage: z.string().nullable(),
   summary: z.string().nullable(),
+  targetLabel: z.string().nullable(),
+  targetShortcode: z.string().nullable(),
+  steps: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      url: z.string(),
+      title: z.string().nullable(),
+      status: z.string(),
+    }),
+  ),
   pendingIntervention: z
     .object({
+      interventionId: z.string().nullable(),
+      taskId: z.string().nullable(),
       kind: z.enum(["sign_in", "captcha", "missing_url", "clarification"]),
       prompt: z.string(),
       openUrl: z.string().nullable(),
@@ -719,15 +757,119 @@ export const browserRunStatusOut = z.object({
     .nullable(),
   pendingProposal: z
     .object({
+      proposalId: z.uuid().nullable(),
       status: z.string(),
       summary: z.string(),
       actionCount: z.int().nonnegative(),
       findingCount: z.int().nonnegative(),
+      hasFinancialActions: z.boolean(),
+      actions: z.array(
+        z.object({
+          id: z.string(),
+          kind: z.string(),
+          label: z.string(),
+          rationale: z.string(),
+          nonFinancial: z.boolean(),
+          purchaseShortcode: z.string().nullable(),
+        }),
+      ),
+      findings: z.array(
+        z.object({
+          id: z.string(),
+          severity: z.enum(["info", "warning", "gap"]),
+          title: z.string(),
+          detail: z.string(),
+          sourceUrl: z.string().nullable(),
+          missingOrderId: z.string().nullable(),
+        }),
+      ),
     })
     .nullable(),
   runUrl: z.string(),
 });
 export type BrowserRunStatusOut = z.infer<typeof browserRunStatusOut>;
+
+/** `POST /api/capture/runs/:shortcode/decision`: Side Panel inline non-financial approval. */
+export const browserRunDecisionInput = z.strictObject({
+  proposalId: z.uuid(),
+  decision: z.enum(["approved", "rejected"]),
+  approvedActionIds: z
+    .array(z.string().trim().min(1).max(64))
+    .max(25)
+    .optional(),
+  note: z.string().trim().max(500).optional(),
+});
+export type BrowserRunDecisionInput = z.infer<typeof browserRunDecisionInput>;
+
+export const browserRunDecisionOut = z.object({
+  proposalId: z.uuid(),
+  status: z.string(),
+  approvedActionIds: z.array(z.string()),
+});
+export type BrowserRunDecisionOut = z.infer<typeof browserRunDecisionOut>;
+
+/** `POST /api/capture/runs/:shortcode/intervention`: Side Panel sign-in/captcha handoff. */
+export const browserRunInterventionInput = z.strictObject({
+  interventionId: z.string().trim().min(1).max(120),
+  taskId: z.string().trim().min(1).max(64),
+  action: z.enum(["continue", "cancel"]),
+  url: httpsUrl.optional(),
+  note: z.string().trim().max(500).optional(),
+});
+export type BrowserRunInterventionInput = z.infer<
+  typeof browserRunInterventionInput
+>;
+
+export const browserRunInterventionOut = z.object({
+  accepted: z.boolean(),
+  action: z.enum(["continue", "cancel"]),
+});
+export type BrowserRunInterventionOut = z.infer<
+  typeof browserRunInterventionOut
+>;
+
+/** `POST /api/capture/search`: instant `⌘⇧Y` household search from the popup. */
+export const browserSearchInput = z.strictObject({
+  query: z.string().trim().min(1).max(120),
+  limit: z.int().min(1).max(12).default(8),
+});
+export type BrowserSearchInput = z.infer<typeof browserSearchInput>;
+
+export const browserSearchOut = z.object({
+  results: z.array(
+    z.object({
+      kind: z.string(),
+      shortcode: z.string(),
+      title: z.string(),
+      subtitle: z.string().nullable(),
+      url: z.string(),
+    }),
+  ),
+});
+export type BrowserSearchOut = z.infer<typeof browserSearchOut>;
+
+/** `POST /api/capture/quick-action`: explicit 1-click non-financial household actions. */
+export const browserQuickActionInput = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("add_recipe_to_meal"),
+    recipeShortcode,
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/u)
+      .optional(),
+    mealType: z
+      .enum(["breakfast", "lunch", "dinner", "snack"])
+      .default("dinner"),
+  }),
+]);
+export type BrowserQuickActionInput = z.infer<typeof browserQuickActionInput>;
+
+export const browserQuickActionOut = z.object({
+  ok: z.literal(true),
+  summary: z.string(),
+  entityUrl: z.string(),
+});
+export type BrowserQuickActionOut = z.infer<typeof browserQuickActionOut>;
 
 /** Refusals every capture route can answer with. */
 const browserCompanionErrorCode = z.enum([

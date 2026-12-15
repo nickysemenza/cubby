@@ -1544,22 +1544,16 @@ describe("Browser Companion guards", () => {
         expect(out.status).toBe(200);
         const enrichment = (out.body as BrowserClipOut).enrichment!;
         expect(enrichment).toMatchObject({
-          matchedLineCount: 3,
+          matchedLineCount: 2,
+          unmatchedLineCount: 1,
           attachedCoversCount: 1,
         });
-        expect(enrichment.queuedEnrichmentCount).toBeGreaterThanOrEqual(1);
         expect(await money()).toEqual(before);
         const [memory] = await repositoryQueries(db)
           .select({ proposals: browserOrderLocator.lineLinkProposals })
           .from(browserOrderLocator)
           .where(eq(browserOrderLocator.orderKey, "order:SYN-7101"));
-        expect(memory?.proposals).toEqual([
-          expect.objectContaining({
-            expenseId: lines.get("Synthetic loose item"),
-            productUrl: `https://${SHOP_HOST}/products/loose-item`,
-            sku: "LOOSE-1",
-          }),
-        ]);
+        expect(memory?.proposals ?? []).toEqual([]);
       });
     });
   });
@@ -1664,22 +1658,16 @@ describe("Browser Companion guards", () => {
       });
       expect(out.status).toBe(200);
       expect((out.body as BrowserClipOut).enrichment).toMatchObject({
-        matchedLineCount: 2,
+        matchedLineCount: 1,
         ambiguousLineCount: 0,
-        unmatchedLineCount: 1,
+        unmatchedLineCount: 2,
         linkedProductsCount: 0,
       });
       const [memory] = await repositoryQueries(db)
         .select({ proposals: browserOrderLocator.lineLinkProposals })
         .from(browserOrderLocator)
         .where(eq(browserOrderLocator.orderKey, "order:SYN-7201"));
-      expect(memory?.proposals).toEqual([
-        expect.objectContaining({
-          expenseId: lines.get("Synthetic sku item"),
-          productUrl: null,
-          sku: "SKU-7201",
-        }),
-      ]);
+      expect(memory?.proposals ?? []).toEqual([]);
     });
 
     it("manual Enrich order links existing Products, creates net-new ones, skips ambiguous duplicates and is idempotent", async () => {

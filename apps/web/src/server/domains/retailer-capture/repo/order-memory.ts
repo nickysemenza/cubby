@@ -8,10 +8,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
-import {
-  browserOrderLocator,
-  type BrowserLineLinkProposal,
-} from "~/server/db/browser-companion-schema";
+import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 import {
@@ -334,85 +331,6 @@ export async function recordOrderMemory(
         updatedAt: now,
       },
     });
-}
-
-const MAX_LINE_PROPOSALS = 100;
-
-/**
- * Stage nonfinancial Product-link proposals for an order's unlinked item
- * lines on the order's memory row: one per Expense line and listing URL, the
- * newest replacing an older one for the same line. Advisory evidence only;
- * nothing here writes an Expense, Purchase, allocation or settlement. The
- * number of proposals that are new or changed.
- */
-export async function recordLineLinkProposals(
-  db: Database,
-  member: CaptureMember,
-  input: {
-    vendorId: VendorId;
-    orderKey: string;
-    orderId: string | null;
-    purchaseId: string;
-    proposals: readonly Omit<BrowserLineLinkProposal, "observedAt">[];
-  },
-): Promise<number> {
-  if (!input.proposals.length) return 0;
-  const [current] = await repositoryQueries(db)
-    .select({ proposals: browserOrderLocator.lineLinkProposals })
-    .from(browserOrderLocator)
-    .where(
-      and(
-        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-        eq(browserOrderLocator.vendorId, input.vendorId),
-        eq(browserOrderLocator.orderKey, input.orderKey),
-      ),
-    )
-    .for("update");
-  const now = new Date();
-  const byLine = new Map(
-    (current?.proposals ?? []).map((row) => [row.expenseId, row]),
-  );
-  let changed = 0;
-  for (const proposal of input.proposals) {
-    const before = byLine.get(proposal.expenseId);
-    if (
-      before &&
-      before.productUrl === proposal.productUrl &&
-      before.stagedMediaKey === proposal.stagedMediaKey &&
-      before.sku === proposal.sku
-    )
-      continue;
-    byLine.set(proposal.expenseId, {
-      ...proposal,
-      observedAt: now.toISOString(),
-    });
-    changed++;
-  }
-  if (!changed) return 0;
-  const proposals = [...byLine.values()].slice(-MAX_LINE_PROPOSALS);
-  await repositoryQueries(db)
-    .insert(browserOrderLocator)
-    .values({
-      ledgerPartyId: member.ledgerPartyId,
-      vendorId: input.vendorId,
-      orderKey: input.orderKey,
-      orderId: input.orderId,
-      purchaseId: parseEntityId("purchase", input.purchaseId),
-      lineLinkProposals: proposals,
-    })
-    .onConflictDoUpdate({
-      target: [
-        browserOrderLocator.ledgerPartyId,
-        browserOrderLocator.vendorId,
-        browserOrderLocator.orderKey,
-      ],
-      set: {
-        purchaseId: sql`coalesce(${browserOrderLocator.purchaseId}, excluded."purchaseId")`,
-        lineLinkProposals: sql`excluded."lineLinkProposals"`,
-        updatedAt: now,
-      },
-    });
-  return changed;
 }
 
 /** The order status of a known order key: Purchase first, then hold, then mail. */
