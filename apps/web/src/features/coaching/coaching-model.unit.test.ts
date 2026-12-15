@@ -180,7 +180,7 @@ describe("coaching-model", () => {
       resumeCriteria: [criterion],
     });
     const detail =
-      "4/3 · Partial or uncertain days · Review uncertain days and leave incomplete days partial.";
+      "4 / 3 max · Partial or uncertain days · Review uncertain days and leave incomplete days partial.";
     expect(formatResumeCriterion(criterion)).toBe(detail);
     expect(held.items).toEqual(
       expect.arrayContaining([

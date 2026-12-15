@@ -619,9 +619,7 @@ describe("NutritionTrend", () => {
     expect(screen.getByText("Edit Member One’s program")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Save program" })).toBeTruthy();
     expect(screen.getByLabelText("Optional starting expenditure")).toBeTruthy();
-    expect(
-      screen.getByText(/Learned expenditure carries forward/),
-    ).toBeTruthy();
+    expect(screen.getByText(/reseeds historical replay/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     // Switch to shared Diary-only member: read-only, paused state visible, owner buttons hidden,
@@ -633,9 +631,11 @@ describe("NutritionTrend", () => {
     ).toBeTruthy();
     expect(screen.getAllByText("Last actual update: Mar 1")).toHaveLength(2);
     expect(
-      screen.getAllByText("2/3 · Weigh-ins · Record 1 more scale weigh-in"),
+      screen.getAllByText(
+        "2 / 3 min · Weigh-ins · Record 1 more scale weigh-in",
+      ),
     ).toHaveLength(2);
-    expect(screen.queryByText(/20\/7 · Full days of history/)).toBeNull();
+    expect(screen.queryByText(/20 \/ 7 min · Full days of history/)).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Why did this change?" }),
     );
@@ -656,7 +656,7 @@ describe("NutritionTrend", () => {
       name: "Member Two nutrition trend summary",
     });
     expect(
-      within(baselineSummary).getByText(/Initial baseline · 2\/3/),
+      within(baselineSummary).getByText(/Initial baseline · 2 \/ 3 min/),
     ).toBeTruthy();
     expect(
       screen.getByText("No adaptive update yet — showing starting baseline"),

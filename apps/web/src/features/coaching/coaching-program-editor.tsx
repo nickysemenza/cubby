@@ -220,6 +220,20 @@ function ProgramScheduleFields({
   );
 }
 
+function initialExpenditureHelpText(
+  program: { effectiveFrom: string } | null,
+  lastExpenditureUpdateDate: string | null | undefined,
+  effectiveFrom: string,
+): string {
+  if (!program || !lastExpenditureUpdateDate) {
+    return "Sets an initial daily baseline until adaptive updates start.";
+  }
+  if (effectiveFrom === program.effectiveFrom) {
+    return "Editing the first program version in place reseeds historical replay (accepted check-in targets stay unchanged); editing a later version or choosing a later effective date keeps learned expenditure intact.";
+  }
+  return "Later program versions keep learned expenditure intact.";
+}
+
 export function CoachingProgramEditor({
   open,
   onOpenChange,
@@ -695,9 +709,11 @@ export function CoachingProgramEditor({
               }
             />
             <Description id={`${baseId}-initial-exp-help`} size="xs">
-              {program && lastExpenditureUpdateDate
-                ? "Learned expenditure carries forward when you edit the starting baseline."
-                : "Sets an initial daily baseline until adaptive updates start."}
+              {initialExpenditureHelpText(
+                program,
+                lastExpenditureUpdateDate,
+                effectiveFrom,
+              )}
             </Description>
           </Field>
 
