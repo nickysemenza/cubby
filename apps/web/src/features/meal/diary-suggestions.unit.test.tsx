@@ -1,4 +1,5 @@
 import type { DiarySuggestionsOut } from "@cubby/schemas/diary";
+import { mealRecipeId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -71,6 +72,54 @@ const data: DiarySuggestionsOut = {
 };
 
 describe("Diary suggestions", () => {
+  it("shows one actionable recipe with its open preparation and serving basis", () => {
+    const pick = vi.fn();
+    const recipe = {
+      recipeId: testShortcode("recipe", "RCP-2AAA"),
+      name: "Roasted squash",
+      reason: "frequent" as const,
+      usualAmount: { value: 1, unit: "serving" },
+      timesLogged: 3,
+      timesInMealType: 2,
+      lastLoggedOn: "2026-12-13",
+      servings: 4,
+      yieldGrams: 800,
+      kcalPerServing: 140,
+      recentPreparation: {
+        mealRecipeId: mealRecipeId.parse(
+          "00000000-0000-4000-8000-000000000001",
+        ),
+        mealId: testShortcode("meal", "MEL-2AAA"),
+        cookedOn: "2026-12-13",
+        remainingGrams: 400,
+        remainingServings: 2,
+        totalYieldGrams: 800,
+      },
+    };
+    render(
+      <DiarySuggestions
+        data={{
+          ...data,
+          foods: [],
+          combinations: [],
+          recipeSuggestions: [recipe],
+        }}
+        isLoading={false}
+        isSubmitting={false}
+        memberName={undefined}
+        maxEntries={64}
+        onSave={vi.fn()}
+        onPickRecipe={pick}
+      />,
+    );
+    const [row] = screen.getAllByRole("button", { name: /Roasted squash/ });
+    expect(row?.textContent).toMatch(
+      /Leftovers.*Cooked Dec 13.*400 g.*140 kcal per serving/,
+    );
+    fireEvent.click(row!);
+    expect(pick).toHaveBeenCalledExactlyOnceWith(recipe);
+  });
+
   it(
     "submits a combination as one editable set and retains it after a failed save",
     { timeout: 20_000 },

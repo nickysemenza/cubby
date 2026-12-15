@@ -1,13 +1,20 @@
-import type { DiaryFoodDraft, DiarySuggestionsOut } from "@cubby/schemas/diary";
+import type {
+  DiaryFoodDraft,
+  DiaryRecipeSuggestion,
+  DiarySuggestionsOut,
+} from "@cubby/schemas/diary";
 import type { MealFoodAmount } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useState } from "react";
 
+import { formatCount } from "~/lib/number-format";
 import { NumberInput } from "~/ui/forms/number-input";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
+import { recentPreparationText } from "./recipe-log-editor";
 
 type DiarySuggestionSelection = {
   key: string;
@@ -23,15 +30,20 @@ export function DiarySuggestions({
   memberName,
   maxEntries,
   onSave,
+  onPickRecipe,
+  foodCues,
 }: {
   data: DiarySuggestionsOut | undefined;
   isLoading: boolean;
   isSubmitting: boolean;
   memberName: string | undefined;
   maxEntries: number;
+  foodCues?: ReadonlyMap<string, string>;
+  onPickRecipe?: (recipe: DiaryRecipeSuggestion) => void;
   onSave: (items: readonly DiarySuggestionSelection[]) => Promise<boolean>;
 }) {
   const [selection, setSelection] = useState<DiarySuggestionSelection[]>([]);
+  const recipes = onPickRecipe ? (data?.recipeSuggestions ?? []) : [];
   const selected = new Set(selection.map((item) => item.key));
 
   const toggle = (entry: DiarySuggestionSelection) => {
@@ -54,6 +66,7 @@ export function DiarySuggestions({
   if (
     data?.foods.length === 0 &&
     data.combinations.length === 0 &&
+    recipes.length === 0 &&
     selection.length === 0
   )
     return null;
@@ -100,6 +113,15 @@ export function DiarySuggestions({
                       food.usualAmount
                         ? formatFoodAmount(food.usualAmount)
                         : null,
+                      food.source.sourceKind === "product"
+                        ? foodCues?.get(food.source.productId)
+                        : food.source.sourceKind === "ingredient"
+                          ? foodCues?.get(food.source.ingredientId)
+                          : null,
+                      food.source.sourceKind === "manual" &&
+                      food.source.nutrients.kcal != null
+                        ? `${formatCount(food.source.nutrients.kcal, 0)} kcal`
+                        : null,
                       food.inventory == null
                         ? null
                         : food.inventory.onHand
@@ -119,6 +141,48 @@ export function DiarySuggestions({
           ))}
         </ul>
       ) : null}
+      {recipes.length > 0 && (
+        <ul className="grid gap-1.5 sm:grid-cols-2">
+          {recipes.map((recipe) => (
+            <li key={recipe.recipeId}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-auto w-full justify-start py-1 text-left whitespace-normal"
+                disabled={isSubmitting}
+                onClick={() => onPickRecipe?.(recipe)}
+              >
+                <span className="grid gap-0.5">
+                  <span className="flex flex-wrap items-center gap-1">
+                    {recipe.name}
+                    {recipe.recentPreparation && (
+                      <Badge size="xs" variant="secondary">
+                        Leftovers
+                      </Badge>
+                    )}
+                  </span>
+                  {recipe.recentPreparation && (
+                    <span className="text-2xs font-normal text-muted-foreground">
+                      {recentPreparationText(recipe.recentPreparation)}
+                    </span>
+                  )}
+                  <span className="text-2xs font-normal text-muted-foreground">
+                    {[
+                      recipe.usualAmount &&
+                        `Usually ${formatFoodAmount(recipe.usualAmount)}`,
+                      recipe.kcalPerServing != null &&
+                        `${formatCount(recipe.kcalPerServing, 0)} kcal per serving`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </span>
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
       {data?.combinations.length ? (
         <div className="grid gap-1">
           <h4 className="text-xs font-medium text-muted-foreground">

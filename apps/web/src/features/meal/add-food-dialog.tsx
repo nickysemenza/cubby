@@ -13,6 +13,7 @@ import {
   type MealFoodNutrients,
 } from "@cubby/schemas/meal";
 import type { MealKind } from "@cubby/schemas/meal-classification";
+import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
@@ -36,7 +37,7 @@ import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { FoodAmountEditor } from "./food-amount-editor";
+import { FoodAmountEditor, nutritionDisplaySource } from "./food-amount-editor";
 
 const MACRO_FIELDS = [
   { key: "kcal", label: "Calories (kcal)" },
@@ -577,6 +578,18 @@ function ProductFields({
         sourceKind="product"
         suggestedUnits={suggestedUnits}
         estimate={estimate}
+        nutritionProvenance={nutritionDisplaySource(
+          product.data?.nutritionDisplay,
+        )}
+        nutritionUnavailable={
+          !!product.data &&
+          (!estimate || !hasKnownEstimate(estimate.totals.nutrition.kcal))
+        }
+        nutritionFix={
+          draft.productItem
+            ? { kind: "product", productId: draft.productItem.id }
+            : undefined
+        }
       />
     </>
   );
@@ -611,6 +624,25 @@ function IngredientFields({
         sourceKind="ingredient"
         suggestedUnits={calculation.suggestedUnits}
         estimate={calculation.estimate}
+        nutritionProvenance={nutritionDisplaySource(
+          calculation.ingredient.data?.nutritionProduct?.display,
+        )}
+        nutritionUnavailable={
+          !!calculation.ingredient.data &&
+          (!calculation.estimate ||
+            !hasKnownEstimate(calculation.estimate.totals.nutrition.kcal))
+        }
+        nutritionFix={
+          calculation.ingredient.data?.nutritionProduct
+            ? {
+                kind: "product",
+                productId:
+                  calculation.ingredient.data.nutritionProduct.productId,
+              }
+            : draft.ingredientItem
+              ? { kind: "ingredient", ingredientId: draft.ingredientItem.id }
+              : undefined
+        }
       />
     </>
   );
@@ -637,6 +669,7 @@ function ManualFields({
         onChange={draft.setAmount}
         onValidityChange={draft.setAmountIsValid}
         sourceKind="manual"
+        nutritionProvenance={{ source: "manual", detail: null, usda: null }}
         estimate={calculation.estimate}
         label="Serving amount"
         required={false}

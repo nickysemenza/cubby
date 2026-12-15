@@ -5,6 +5,7 @@ import { type FunctionComponent, useMemo } from "react";
 import type { CollectionActionProps } from "~/entity/entity-detail/collection-actions";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { FoodHistory } from "~/features/nutrition/food-history";
 import { FullNutrientBreakdown } from "~/features/nutrition/full-nutrient-breakdown";
 import { NutrientDensityStats } from "~/features/nutrition/nutrient-density-stats";
@@ -55,9 +56,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
     return (
       <Stack gap="sm">
         <Description>{display.title}</Description>
-        {(product.ingredient || effectiveProductFood) && (
-          <FoodHistory subject={{ kind: "product", productId: product.id }} />
-        )}
+        <FoodHistory subject={{ kind: "product", productId: product.id }} />
       </Stack>
     );
   return (
@@ -67,13 +66,21 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
         nutrients={nutrients}
         mappings={mappings}
         portions={effectiveProductFood?.portionInfoRaw ?? []}
-        servingGrams={labelNutrition?.servingGrams}
+        servingGrams={
+          display.source === "label" ? labelNutrition?.servingGrams : undefined
+        }
+        usda={display.usda}
         inferredZeroNutrients={labelNutrition?.inferredZeroNutrients}
       />
       {display.source === "label" && (
         <Description size="xs">
           {display.title}
-          {display.sourceNote ? ` · ${display.sourceNote}` : ""}
+          {display.sourceNote ? (
+            <>
+              {" · "}
+              <ShortcodeProse>{display.sourceNote}</ShortcodeProse>
+            </>
+          ) : null}
         </Description>
       )}
       <NutrientDensityStats

@@ -1,4 +1,5 @@
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
+import type { ServingYieldWarning } from "@cubby/schemas/recipe-shared";
 import {
   KEY_NUTRIENT_KEYS,
   type NutrientKey,
@@ -71,5 +72,23 @@ export function MealNutritionEstimates({
         </div>
       </Disclosure>
     </div>
+  );
+}
+
+export function ServingYieldWarnings({
+  warnings,
+}: {
+  warnings?: readonly ServingYieldWarning[];
+}) {
+  if (!warnings?.length) return null;
+  return (
+    <ul
+      aria-label="Serving and yield warnings"
+      className="space-y-1 text-xs text-warning-ink"
+    >
+      {warnings.map(({ code, message }) => (
+        <li key={code}>{message}</li>
+      ))}
+    </ul>
   );
 }

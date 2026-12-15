@@ -53,6 +53,8 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         mappings={mappings}
         portions={food?.portionInfoRaw ?? []}
         servingGrams={product.labelNutrition?.servingGrams}
+        inferredZeroNutrients={product.labelNutrition?.inferredZeroNutrients}
+        usda={ingredient.nutritionProduct?.display.usda}
       />
       <Description>
         {product.labelNutrition

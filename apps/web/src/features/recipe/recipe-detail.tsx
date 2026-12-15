@@ -68,6 +68,7 @@ import { RecipeTotalsCoverageButton } from "./recipe-costing-coverage";
 import { RecipeCostingDebugCard } from "./recipe-costing-debug-card";
 import { RecipeHero } from "./recipe-hero";
 import { RecipeInstructions } from "./recipe-instructions";
+import { RecipeLineage } from "./recipe-lineage";
 import { RecipePrepSheetView } from "./recipe-prep-sheet-view";
 import {
   type MissingWeightLink,
@@ -568,6 +569,7 @@ function RecipeWorkflowContent({
         onNutritionBasisChange={onNutritionBasisChange}
         hasServingBasis={hasServingBasis}
       />
+      <RecipeLineage recipe={recipe} />
       <ActiveDecisionsBar
         activeCount={activeDecisionCount}
         availability={liveAvailability}

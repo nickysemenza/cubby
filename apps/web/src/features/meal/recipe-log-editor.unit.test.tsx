@@ -1,0 +1,157 @@
+import type {
+  DiaryLogRecipeOut,
+  DiaryRecentPreparation,
+} from "@cubby/schemas/diary";
+import { mealRecipeId } from "@cubby/schemas/identifiers";
+import { testShortcode } from "@cubby/schemas/testing";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { entityDetailFor } from "~/entity/entity-detail";
+import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
+import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+
+import { RecipeLogEditor } from "./recipe-log-editor";
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  Link: () => <a href="/fix">Fix nutrition</a>,
+}));
+vi.mock("./use-meal-mutations", () => ({ useInvalidateMeals: () => vi.fn() }));
+
+const recipeId = testShortcode("recipe", "RCP-2AAA");
+const mealId = testShortcode("meal", "MEL-2AAA");
+const first = testShortcode("ledgerParty", "PTY-2AAA");
+const second = testShortcode("ledgerParty", "PTY-2BBB");
+const batch: DiaryRecentPreparation = {
+  mealRecipeId: mealRecipeId.parse("00000000-0000-4000-8000-000000000001"),
+  mealId,
+  cookedOn: "2026-12-13",
+  remainingGrams: 400,
+  remainingServings: 2,
+  totalYieldGrams: 800,
+};
+const subject = { kind: "recipe", recipeId } as const;
+
+function setup() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, enabled: false } },
+  });
+  client.setQueryData(
+    entityDetailFor("recipe").queryOptions(recipeId).queryKey,
+    {
+      fields: { servings: { result: { kind: "missing" } } },
+      yield: { value: 800, unit: "g" },
+    } as unknown as DetailRecordOf<"recipe">,
+  );
+  client.setQueryData(meal.getPreparations.queryOptions({ mealId }).queryKey, {
+    preparations: [],
+  });
+  client.setQueryData(
+    diary.usualAmounts.queryOptions({
+      subjects: [subject],
+      ledgerPartyIds: [first, second],
+      mealType: "dinner",
+    }).queryKey,
+    {
+      amounts: [
+        {
+          subject,
+          ledgerPartyId: first,
+          usualAmount: { value: 150, unit: "g" },
+        },
+        {
+          subject,
+          ledgerPartyId: second,
+          usualAmount: { value: 1, unit: "serving" },
+        },
+      ],
+    },
+  );
+  client.setQueryData(
+    recipe.explainCosting.queryOptions({ id: recipeId }).queryKey,
+    { computed: {} },
+  );
+  const saved = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <RecipeLogEditor
+        recipeId={recipeId}
+        name="Lentil stew"
+        date="2026-12-14"
+        mealType="dinner"
+        eaters={[
+          { id: first, name: "Alex" },
+          { id: second, name: "Sam" },
+        ]}
+        recentPreparation={batch}
+        onSaved={saved}
+        onCancel={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+  return saved;
+}
+
+describe("Recipe logging", () => {
+  it.each(["existingPreparation", "newBatch"] as const)(
+    "writes %s only on confirm with independent portions and a pending guard",
+    { timeout: 20_000 },
+    async (mode) => {
+      const mutationFn =
+        vi.fn<
+          NonNullable<
+            ReturnType<typeof diary.logRecipe.mutationOptions>["mutationFn"]
+          >
+        >();
+      let resolve!: (out: Pick<DiaryLogRecipeOut, "mealId">) => void;
+      mutationFn.mockImplementation(
+        () =>
+          new Promise((settle) => {
+            resolve = settle as typeof resolve;
+          }),
+      );
+      const options = diary.logRecipe.mutationOptions();
+      vi.spyOn(diary.logRecipe, "mutationOptions").mockReturnValue({
+        ...options,
+        mutationFn,
+      });
+      const saved = setup();
+
+      expect(screen.getByRole("button", { name: "Leftovers" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.getByLabelText("Alex’s portion")).toHaveValue("150");
+      expect(screen.getByLabelText("Sam’s portion")).toHaveValue("1");
+      if (mode === "newBatch")
+        fireEvent.click(screen.getByRole("button", { name: "New batch" }));
+      expect(mutationFn).not.toHaveBeenCalled();
+
+      const button = screen.getByRole("button", { name: "Log for both" });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(mutationFn).toHaveBeenCalledTimes(1));
+      expect(mutationFn.mock.calls[0]?.[0]).toMatchObject({
+        mode,
+        ...(mode === "newBatch"
+          ? { recipeId }
+          : { mealRecipeId: batch.mealRecipeId }),
+        portions: [
+          { ledgerPartyId: first, amount: { value: 150, unit: "g" } },
+          { ledgerPartyId: second, amount: { value: 1, unit: "serving" } },
+        ],
+      });
+      expect(
+        await screen.findByRole("button", { name: "Logging…" }),
+      ).toBeDisabled();
+      resolve({ mealId });
+      await waitFor(() =>
+        expect(saved).toHaveBeenCalledExactlyOnceWith(mealId),
+      );
+    },
+  );
+});

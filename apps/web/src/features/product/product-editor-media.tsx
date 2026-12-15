@@ -1,6 +1,11 @@
+import {
+  productShortcode,
+  type ProductShortcode,
+} from "@cubby/schemas/identifiers";
 import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import { lazy, Suspense } from "react";
+import { useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import type {
@@ -8,6 +13,7 @@ import type {
   EntityEditorMediaOutput,
 } from "~/entity/editing/editor-presentations";
 import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
+import { FoodEditImpactBanner } from "~/features/nutrition/food-edit-impact-banner";
 
 const ProductIdentifyAction = lazy(() =>
   import("./product-editor-fields").then((m) => ({
@@ -44,6 +50,7 @@ export function productMedia({
   pendingImages,
   existingImages,
 }: EntityEditorMediaInput): EntityEditorMediaOutput {
+  const productId = productShortcode.safeParse(record?.id).data;
   const labelImages = z
     .array(attachedImageWithContentType)
     .catch([])
@@ -64,8 +71,37 @@ export function productMedia({
     extraExistingImages,
     documents: (
       <Suspense fallback={null}>
+        {productId && (
+          <ProductNutritionEditImpact form={form} productId={productId} />
+        )}
         <ProductManualsField form={form} record={record} />
       </Suspense>
     ),
   };
+}
+
+function ProductNutritionEditImpact({
+  form,
+  productId,
+}: {
+  form: EntityEditorMediaInput["form"];
+  productId: ProductShortcode;
+}) {
+  const [servingGrams, kcal] = useWatch({
+    control: form.control,
+    name: ["labelNutrition.servingGrams", "labelNutrition.nutrients.kcal"],
+  });
+  const proposedKcalPer100g =
+    typeof servingGrams === "number" &&
+    servingGrams > 0 &&
+    typeof kcal === "number" &&
+    kcal >= 0
+      ? (kcal / servingGrams) * 100
+      : undefined;
+  return (
+    <FoodEditImpactBanner
+      subject={{ kind: "product", productId }}
+      proposedKcalPer100g={proposedKcalPer100g}
+    />
+  );
 }

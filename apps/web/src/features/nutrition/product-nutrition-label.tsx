@@ -1,3 +1,4 @@
+import type { ProductNutritionDisplay } from "@cubby/schemas/product-read-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import type { FoodPortion, NutrientsPer100, NutrientKey } from "@cubby/usda";
 import { useMemo, useState } from "react";
@@ -6,36 +7,21 @@ import { sourceNutritionEstimate, trimAmount } from "~/lib/nutrition-format";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import { usdaNutrientBasis } from "~/lib/unit-mapping-utils";
 import { Picker } from "~/ui/forms/picker";
+import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { NutritionLabel } from "./nutrition-label";
 
-/**
- * The serving basis a product's label can toggle to, resolved in priority
- * order: a `1 serving → <basis>` graph conversion (a custom serving alias or a
- * branded-food serving edge) wins over the food's first USDA household
- * portion (e.g. almond milk's `1 cup = 262 g`). Null when neither exists —
- * then the card renders per-100-basis only, with no toggle.
- *
- * `basis` is "g" for the ordinary per-100-gram USDA record, or "ml" for
- * mL-serving branded foods (USDA reports those nutrients per 100 mL, not per
- * 100 g — see `nutrient_basis_unit` in `food_mappings.rs`). The USDA-portion
- * fallback (`gram_weight`) and the `labelServingGrams` fallback are both
- * gram-based, so they only apply when `basis` is "g".
- */
+/** A gram-based package label takes precedence over serving conversions and USDA portions. */
 const resolveServingBasis = (
   mappings: UnitMapping[],
   portions: readonly FoodPortion[],
   basis: "g" | "ml",
-  /**
-   * A package label's own stated serving (grams), used only when neither the
-   * unit-mapping graph nor USDA portions resolve a basis — a label has no
-   * portion list and only synthesizes per-100g nutrient edges (see
-   * `labelNutritionMappings`), not a "1 serving = X g" conversion, so without
-   * this fallback a labelled product's toggle would never appear.
-   */
   labelServingGrams?: number,
 ): { label: string; amount: number } | null => {
+  if (basis === "g" && labelServingGrams != null && labelServingGrams > 0) {
+    return { label: "1 serving", amount: labelServingGrams };
+  }
   const kind = basis === "ml" ? "volume" : "weight";
   const serving = safeConvertAmount(
     { value: 1, unit: "serving" },
@@ -58,9 +44,6 @@ const resolveServingBasis = (
         amount: portion.gram_weight,
       };
     }
-    if (labelServingGrams != null && labelServingGrams > 0) {
-      return { label: "1 serving", amount: labelServingGrams };
-    }
   }
   return null;
 };
@@ -77,6 +60,7 @@ export function ProductNutritionLabel({
   mappings,
   portions,
   servingGrams,
+  usda,
   inferredZeroNutrients = [],
 }: {
   nutrients: NutrientsPer100;
@@ -84,9 +68,16 @@ export function ProductNutritionLabel({
   portions: readonly FoodPortion[];
   /** A package label's stated serving grams — see `resolveServingBasis`. */
   servingGrams?: number;
+  usda?: ProductNutritionDisplay["usda"];
   inferredZeroNutrients?: readonly NutrientKey[];
 }) {
-  const nutrientBasis = useMemo(() => usdaNutrientBasis(mappings), [mappings]);
+  const nutrientBasis = useMemo(
+    () =>
+      servingGrams != null && servingGrams > 0
+        ? "g"
+        : usdaNutrientBasis(mappings),
+    [mappings, servingGrams],
+  );
   const basis = useMemo(
     () => resolveServingBasis(mappings, portions, nutrientBasis, servingGrams),
     [mappings, portions, nutrientBasis, servingGrams],
@@ -119,6 +110,18 @@ export function ProductNutritionLabel({
             if (next === "per100" || next === "serving") setView(next);
           }}
         />
+      )}
+      {usda && (
+        <Description size="xs">
+          {servingGrams != null ? "Linked USDA" : "USDA"} {usda.dataTypeLabel} ·{" "}
+          {usda.description} ·{" "}
+          <a
+            className="text-link underline"
+            href={`https://fdc.nal.usda.gov/food-details/${usda.fdcId}/nutrients`}
+          >
+            FDC {usda.fdcId}
+          </a>
+        </Description>
       )}
       <NutritionLabel
         estimates={sourceNutritionEstimate(

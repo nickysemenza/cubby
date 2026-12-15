@@ -15,11 +15,13 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { defaultSlotForHour } from "~/features/meal/diary-model";
 import {
   FoodAmountEditor,
   formatFoodAmount,
 } from "~/features/meal/food-amount-editor";
+import { RecipeLogEditor } from "~/features/meal/recipe-log-editor";
 import { useInvalidateMeals } from "~/features/meal/use-meal-mutations";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { formatDateSpan } from "~/lib/date-span";
@@ -43,7 +45,7 @@ export function FoodHistory({ subject }: { subject: DiaryHistorySubject }) {
           onOpenChange={setOpen}
           placement="panel"
           title="Food history"
-          description="Direct servings recorded in the Diary over the last 180 days."
+          description="Direct servings in the last 180 days and recipes that use this food."
         >
           <HistoryContents subject={subject} />
         </Overlay>
@@ -67,7 +69,18 @@ function HistoryContents({ subject }: { subject: DiaryHistorySubject }) {
       </div>
     );
   if (!history.data) return <output>Loading food history…</output>;
-  const { name, people } = history.data;
+  const { name, people, usedInRecipes, usedInRecipeCount } = history.data;
+  const usages = new Map(
+    usedInRecipes.map((usage) => [
+      JSON.stringify([
+        usage.recipeId,
+        usage.sectionName,
+        usage.role,
+        usage.quantityText,
+      ]),
+      usage,
+    ]),
+  );
   return (
     <Stack gap="lg">
       <h3 className="font-semibold">{name}</h3>
@@ -85,12 +98,20 @@ function HistoryContents({ subject }: { subject: DiaryHistorySubject }) {
                 ` · Usually ${formatFoodAmount(person.typicalAmount)}`}
             </Description>
           </div>
-          {subject.kind !== "recipe" && person.typicalAmount && (
-            <LogAgain
-              subject={subject}
+          {subject.kind === "recipe" ? (
+            <LogRecipeAgain
+              recipeId={subject.recipeId}
+              name={name}
               person={person}
-              initial={person.typicalAmount}
             />
+          ) : (
+            person.typicalAmount && (
+              <LogAgain
+                subject={subject}
+                person={person}
+                initial={person.typicalAmount}
+              />
+            )
           )}
           <ul className="divide-y divide-hairline-soft">
             {person.entries.map((entry) => (
@@ -125,7 +146,110 @@ function HistoryContents({ subject }: { subject: DiaryHistorySubject }) {
           )}
         </Stack>
       ))}
+      {usedInRecipeCount > 0 && (
+        <section
+          aria-label="Used in recipes"
+          className="border-t border-border pt-3"
+        >
+          <h4 className="text-sm font-medium">Used in recipes</h4>
+          <Description size="xs">
+            {countLabel(usedInRecipeCount, "recipe")}
+          </Description>
+          <ul className="divide-y divide-hairline-soft">
+            {[...usages].map(
+              ([key, { recipeId, name, sectionName, role, quantityText }]) => (
+                <li
+                  key={key}
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2"
+                >
+                  <EntityRefLink
+                    entity="recipe"
+                    data={{ id: recipeId, name }}
+                  />
+                  <Description size="xs">
+                    {[
+                      sectionName,
+                      role === "option" ? "Alternative" : "Primary ingredient",
+                      quantityText,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Description>
+                </li>
+              ),
+            )}
+          </ul>
+        </section>
+      )}
     </Stack>
+  );
+}
+
+function LogRecipeAgain({
+  recipeId,
+  name,
+  person,
+}: {
+  recipeId: Extract<DiaryHistorySubject, { kind: "recipe" }>["recipeId"];
+  name: string;
+  person: DiaryPersonHistory;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [slot, setSlot] = useState<MealType>(() =>
+    defaultSlotForHour(householdHour()),
+  );
+  if (!editing)
+    return (
+      <div>
+        <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+          Log again
+        </Button>
+      </div>
+    );
+  return (
+    <Stack gap="sm">
+      <MealSlotPicker slot={slot} onChange={setSlot} disabled={pending} />
+      <RecipeLogEditor
+        key={slot}
+        recipeId={recipeId}
+        name={name}
+        date={householdLocalDate()}
+        mealType={slot}
+        eaters={[person.eater]}
+        fallbackAmount={person.typicalAmount}
+        onPendingChange={setPending}
+        onSaved={() => setEditing(false)}
+        onCancel={() => setEditing(false)}
+      />
+    </Stack>
+  );
+}
+
+function MealSlotPicker({
+  slot,
+  onChange,
+  disabled,
+}: {
+  slot: MealType;
+  onChange: (slot: MealType) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Row wrap gap="xs">
+      {mealTypeValues.map((type) => (
+        <Button
+          key={type}
+          size="sm"
+          aria-pressed={slot === type}
+          disabled={disabled}
+          variant={slot === type ? "default" : "outline"}
+          onClick={() => onChange(type)}
+        >
+          {MEAL_TYPE_LABELS[type]}
+        </Button>
+      ))}
+    </Row>
   );
 }
 
@@ -167,19 +291,7 @@ function LogAgain({
   return (
     <fieldset disabled={repeat.isPending} className="space-y-3">
       <legend className="text-sm font-medium">Log for today</legend>
-      <Row wrap gap="xs">
-        {mealTypeValues.map((type) => (
-          <Button
-            key={type}
-            size="sm"
-            aria-pressed={slot === type}
-            variant={slot === type ? "default" : "outline"}
-            onClick={() => setSlot(type)}
-          >
-            {MEAL_TYPE_LABELS[type]}
-          </Button>
-        ))}
-      </Row>
+      <MealSlotPicker slot={slot} onChange={setSlot} />
       <FoodAmountEditor
         sourceKind={subject.kind}
         amount={amount}

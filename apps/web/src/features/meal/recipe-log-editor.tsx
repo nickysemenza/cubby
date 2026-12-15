@@ -1,0 +1,434 @@
+import type { DiaryRecentPreparation } from "@cubby/schemas/diary";
+import type {
+  LedgerPartyShortcode,
+  MealShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
+import type {
+  MealRecipePreparationOut,
+  MealFoodAmount,
+} from "@cubby/schemas/meal";
+import type { MealType } from "@cubby/schemas/meal-classification";
+import { hasKnownEstimate, withMacros } from "@cubby/schemas/nutrition";
+import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
+import { getErrorMessage } from "@cubby/shared";
+import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import { useId, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { entityDetailFor } from "~/entity/entity-detail";
+import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
+import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { formatCalendarDay } from "~/lib/date-format";
+import { shiftPlainDate } from "~/lib/household-date";
+import {
+  calculateFoodAmount,
+  type FoodAmountSource,
+} from "~/lib/meal-food-nutrition";
+import {
+  recipeYieldGramRange,
+  recipeYieldGrams,
+} from "~/lib/preparation-yield";
+import { safeConvertAmount } from "~/lib/recipe-costing";
+import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
+import { NumberInput } from "~/ui/forms/number-input";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { Label } from "~/ui/primitives/label";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+
+import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
+import { ServingYieldWarnings } from "./meal-nutrition";
+import { useInvalidateMeals } from "./use-meal-mutations";
+
+export function recentPreparationText(batch: DiaryRecentPreparation) {
+  const remaining = [
+    batch.remainingGrams != null &&
+      formatFoodAmount({ value: batch.remainingGrams, unit: "g" }),
+    batch.remainingServings != null &&
+      formatFoodAmount({ value: batch.remainingServings, unit: "serving" }),
+  ]
+    .filter(Boolean)
+    .join(" / ");
+  return `Cooked ${formatCalendarDay(batch.cookedOn, "monthDay")} · ${remaining ? `${remaining} left` : "Amount left unknown"}`;
+}
+
+type RecipeLogEditorProps = {
+  recipeId: RecipeShortcode;
+  name: string;
+  date: string;
+  mealType: MealType;
+  targetMealId?: MealShortcode;
+  eaters: readonly { id: LedgerPartyShortcode; name: string }[];
+  recentPreparation?: DiaryRecentPreparation | null;
+  fallbackAmount?: MealFoodAmount | null;
+  onSaved: (mealId: MealShortcode) => void;
+  onCancel: () => void;
+  onPendingChange?: (pending: boolean) => void;
+};
+
+export function RecipeLogEditor(props: RecipeLogEditorProps) {
+  const { recipeId, date, mealType, eaters, recentPreparation } = props;
+  const recipe = useQuery(entityDetailFor("recipe").queryOptions(recipeId));
+  const usualAmounts = useQuery(
+    diary.usualAmounts.queryOptions({
+      subjects: [{ kind: "recipe", recipeId }],
+      ledgerPartyIds: eaters.map(({ id }) => id),
+      mealType,
+    }),
+  );
+  // A catalog pick may have no suggested row, even when another person cooked it.
+  const recentMeals = useQuery({
+    ...meal.getByDateRange.queryOptions({
+      from: shiftPlainDate(date, -21),
+      to: date,
+    }),
+    enabled: recentPreparation === undefined,
+  });
+  const candidates = (recentMeals.data ?? [])
+    .filter((entry) =>
+      entry.recipes.some(
+        (batch) => batch.recipeId === recipeId && batch.closedAt == null,
+      ),
+    )
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const knownMealIds = recentPreparation ? [recentPreparation.mealId] : [];
+  const preparations = useQueries({
+    queries: (recentPreparation === undefined
+      ? candidates.map(({ id }) => id)
+      : knownMealIds
+    ).map((mealId) => meal.getPreparations.queryOptions({ mealId })),
+  });
+  const matching = preparations.flatMap(({ data }) =>
+    (data?.preparations ?? []).filter(
+      (batch) =>
+        batch.preparedHere &&
+        batch.recipe.id === recipeId &&
+        batch.closedAt == null,
+    ),
+  );
+  const available = matching.find((batch) => {
+    const summary = batch.sourceSummary;
+    if (!summary) return false;
+    if (summary.unassignedGrams != null) return summary.unassignedGrams >= 1;
+    const assigned = summary.assignedShare;
+    return assigned.status !== "complete" || assigned.lower < 1;
+  });
+  const batch =
+    recentPreparation === undefined
+      ? available
+      : matching.find(
+          (entry) => entry.mealRecipeId === recentPreparation?.mealRecipeId,
+        );
+  const servings = recipe.data ? recipeServingsForRead(recipe.data) : null;
+  const batchServings = batch?.recipeServings
+    ? batch.recipeServings * batch.scale
+    : null;
+  const remainingGrams = batch?.sourceSummary?.unassignedGrams;
+  const assigned = batch?.sourceSummary?.assignedShare;
+  const remainingServings =
+    assigned?.status === "complete" && batchServings != null
+      ? (remainingGrams != null && batch?.yieldBasis.lowerGrams
+          ? Math.max(0, remainingGrams) / batch.yieldBasis.lowerGrams
+          : Math.max(0, 1 - assigned.lower)) * batchServings
+      : null;
+  const leftover =
+    recentPreparation ??
+    (recentPreparation === undefined && batch
+      ? {
+          mealRecipeId: batch.mealRecipeId,
+          mealId: batch.sourceMeal.id,
+          cookedOn: batch.sourceMeal.date,
+          remainingGrams:
+            remainingGrams != null && remainingGrams > 0
+              ? remainingGrams
+              : null,
+          remainingServings:
+            remainingServings != null && remainingServings > 0
+              ? remainingServings
+              : null,
+          totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
+        }
+      : null);
+
+  if (
+    recipe.isPending ||
+    usualAmounts.isPending ||
+    (recentPreparation === undefined && recentMeals.isPending) ||
+    preparations.some((query) => query.isPending)
+  )
+    return (
+      <Stack gap="sm">
+        <LoadingLine label="Finding usual portions and open batches…" />
+        <Button variant="ghost" onClick={props.onCancel}>
+          Cancel
+        </Button>
+      </Stack>
+    );
+
+  const failed = [
+    recipe,
+    usualAmounts,
+    ...(recentPreparation === undefined ? [recentMeals] : []),
+    ...preparations,
+  ].filter((query) => query.isError);
+  if (failed.length > 0)
+    return (
+      <Stack gap="sm">
+        <Description role="alert">
+          Couldn’t load recipe portions. {getErrorMessage(failed[0]?.error)}
+        </Description>
+        <Row gap="sm">
+          <Button
+            variant="outline"
+            onClick={() => failed.forEach((query) => void query.refetch())}
+          >
+            Try again
+          </Button>
+          <Button variant="ghost" onClick={props.onCancel}>
+            Cancel
+          </Button>
+        </Row>
+      </Stack>
+    );
+  if (!recipe.data) return null;
+
+  return (
+    <RecipePortions
+      {...props}
+      leftover={leftover}
+      batch={batch}
+      recipeRecord={recipe.data}
+      servings={servings}
+      initialAmounts={eaters.map(
+        ({ id }) =>
+          usualAmounts.data?.amounts.find((row) => row.ledgerPartyId === id)
+            ?.usualAmount ??
+          (eaters.length === 1 ? props.fallbackAmount : null) ?? {
+            value: 1,
+            unit: servings || batchServings ? "serving" : "batch",
+          },
+      )}
+    />
+  );
+}
+
+function RecipePortions({
+  recipeId,
+  name,
+  date,
+  mealType,
+  targetMealId,
+  eaters,
+  onSaved,
+  onCancel,
+  leftover,
+  batch,
+  recipeRecord,
+  servings,
+  initialAmounts,
+  onPendingChange,
+}: RecipeLogEditorProps & {
+  leftover: DiaryRecentPreparation | null;
+  batch: MealRecipePreparationOut | undefined;
+  recipeRecord: DetailRecordOf<"recipe">;
+  servings: number | null;
+  initialAmounts: MealFoodAmount[];
+}) {
+  const yieldId = useId();
+  const [newBatch, setNewBatch] = useState(!leftover);
+  const [amounts, setAmounts] =
+    useState<(MealFoodAmount | null)[]>(initialAmounts);
+  const [actualYieldGrams, setActualYieldGrams] = useState<number | null>(null);
+  const saving = useRef(false);
+  const invalidate = useInvalidateMeals();
+  const save = useMutation({
+    ...diary.logRecipe.mutationOptions(),
+    onSuccess: ({ mealId }) => {
+      invalidate();
+      toast.success(`${name} logged`);
+      onSaved(mealId);
+    },
+    onSettled: () => {
+      saving.current = false;
+      onPendingChange?.(false);
+    },
+  });
+  const costing = useQuery({
+    ...recipeOperations.explainCosting.queryOptions({ id: recipeId }),
+    enabled: newBatch,
+  });
+  const totals = costing.data?.computed.totals;
+  const expectedYield = recipeYieldGrams(recipeRecord.yield ?? null);
+  const yieldRange = recipeYieldGramRange(recipeRecord.yield ?? null);
+  const yieldGrams = actualYieldGrams ?? yieldRange?.lower ?? null;
+  const weighedPortions = amounts.some(
+    (amount) =>
+      amount != null && safeConvertAmount(amount, [], "weight").isOk(),
+  );
+  const warnings = newBatch
+    ? servingYieldWarnings({
+        servings,
+        yieldGrams,
+        actualYieldGrams,
+        expectedYieldGrams: expectedYield,
+        portionedByWeight: weighedPortions,
+      })
+    : batch?.warnings;
+  const source: FoodAmountSource | null =
+    newBatch && totals
+      ? {
+          kind: "recipe",
+          batch: withMacros(totals),
+          yieldBasis:
+            yieldGrams != null
+              ? {
+                  kind: actualYieldGrams != null ? "actual" : "recipe",
+                  lowerGrams: yieldGrams,
+                  upperGrams:
+                    actualYieldGrams == null
+                      ? (yieldRange?.upper ?? null)
+                      : null,
+                }
+              : { kind: "missing", lowerGrams: null, upperGrams: null },
+          recipeYield: recipeRecord.yield ?? null,
+          servings,
+          scale: 1,
+        }
+      : !newBatch && batch
+        ? {
+            kind: "recipe",
+            batch: batch.totals,
+            yieldBasis: batch.yieldBasis,
+            recipeYield: batch.recipeYield,
+            servings: batch.recipeServings,
+            scale: batch.scale,
+          }
+        : null;
+
+  return (
+    <Stack gap="sm">
+      <h3 className="text-sm font-semibold">{name}</h3>
+      <fieldset disabled={save.isPending} className="space-y-3">
+        {leftover && (
+          <Stack gap="xs">
+            <Row gap="xs" wrap>
+              <Button
+                variant={newBatch ? "outline" : "default"}
+                aria-pressed={!newBatch}
+                onClick={() => setNewBatch(false)}
+              >
+                Leftovers
+              </Button>
+              <Button
+                variant={newBatch ? "default" : "outline"}
+                aria-pressed={newBatch}
+                onClick={() => setNewBatch(true)}
+              >
+                New batch
+              </Button>
+            </Row>
+            {!newBatch && (
+              <Description size="xs">
+                {recentPreparationText(leftover)}
+              </Description>
+            )}
+          </Stack>
+        )}
+        {newBatch && (
+          <Stack gap="xs">
+            <Label htmlFor={yieldId}>Actual cooked yield (g, optional)</Label>
+            <NumberInput
+              id={yieldId}
+              value={actualYieldGrams}
+              min={1}
+              step={1}
+              onValueChange={(value) =>
+                setActualYieldGrams(value != null && value > 0 ? value : null)
+              }
+            />
+          </Stack>
+        )}
+        <ServingYieldWarnings warnings={warnings} />
+        {eaters.map((eater, index) => {
+          const amount = amounts[index] ?? null;
+          const estimate = source ? calculateFoodAmount(amount, source) : null;
+          return (
+            <FoodAmountEditor
+              key={eater.id}
+              sourceKind="recipe"
+              label={`${eater.name}’s portion`}
+              amount={amount}
+              onChange={(next) =>
+                setAmounts((current) =>
+                  current.map((entry, i) => (i === index ? next : entry)),
+                )
+              }
+              estimate={estimate}
+              nutritionProvenance={{
+                source: "recipe",
+                detail: null,
+                usda: null,
+              }}
+              nutritionUnavailable={
+                (!newBatch || !costing.isPending) &&
+                (!estimate || !hasKnownEstimate(estimate.totals.nutrition.kcal))
+              }
+              nutritionFix={
+                !newBatch && leftover?.totalYieldGrams == null && leftover
+                  ? { kind: "batch", mealId: leftover.mealId }
+                  : { kind: "recipe", recipeId }
+              }
+            />
+          );
+        })}
+        {save.error && (
+          <Description role="alert">{getErrorMessage(save.error)}</Description>
+        )}
+        <Row gap="sm">
+          <Button
+            type="button"
+            disabled={
+              save.isPending ||
+              !eaters.length ||
+              amounts.some((amount) => !amount)
+            }
+            onClick={() => {
+              if (saving.current) return;
+              const portions = eaters.flatMap(({ id }, i) => {
+                const amount = amounts[i];
+                return amount ? [{ ledgerPartyId: id, amount }] : [];
+              });
+              if (!portions.length || portions.length !== eaters.length) return;
+              saving.current = true;
+              onPendingChange?.(true);
+              const common = { date, mealType, targetMealId, portions };
+              save.mutate(
+                !newBatch && leftover
+                  ? {
+                      ...common,
+                      mode: "existingPreparation",
+                      mealRecipeId: leftover.mealRecipeId,
+                    }
+                  : { ...common, mode: "newBatch", recipeId, actualYieldGrams },
+              );
+            }}
+          >
+            {save.isPending
+              ? "Logging…"
+              : eaters.length === 2
+                ? "Log for both"
+                : "Log serving"}
+          </Button>
+          <Button type="button" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        </Row>
+      </fieldset>
+    </Stack>
+  );
+}
