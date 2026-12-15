@@ -784,6 +784,11 @@ nonisolated enum HealthPresentation {
         guard let low, let high else {
             return phase == .history || phase == .recent ? "Estimating time left…" : ""
         }
+        // The recent step's estimate leaves out the older history that follows it.
+        if phase == .recent {
+            return etaText(low: low, high: high, isLowerBound: isLowerBound, phase: .history)
+                + ", then older history"
+        }
         func minutes(_ seconds: Double) -> Int { max(1, Int((seconds / 60).rounded())) }
         func text(_ seconds: Double) -> String {
             let value = minutes(seconds)
