@@ -25,6 +25,7 @@ import {
   max,
   or,
   notExists,
+  notInArray,
   sql,
 } from "drizzle-orm";
 
@@ -274,9 +275,30 @@ export function connectHealth(
         prior.revokedAt ||
         prior.installId !== installId ||
         prior.userId !== actor.userId ||
-        JSON.stringify(prior.types) !== JSON.stringify(input.types)
+        input.types.some((type) => !prior.types.includes(type))
       )
         denied();
+      // A newer iPhone build can drop a type without restarting the import.
+      if (input.types.length < prior.types.length) {
+        await client
+          .update(connection)
+          .set({ types: input.types })
+          .where(
+            and(
+              eq(connection.memberId, memberId),
+              eq(connection.generation, input.generation),
+            ),
+          );
+        await client
+          .delete(coverage)
+          .where(
+            and(
+              eq(coverage.memberId, memberId),
+              eq(coverage.count, 0),
+              notInArray(coverage.type, input.types),
+            ),
+          );
+      }
       return;
     }
     await client

@@ -101,10 +101,6 @@ resolve_profile() {
           exit 1
         fi
       done
-      if ! /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.healthkit.access" "$decoded" | grep -Eq '^[[:space:]]*(health-records|\*)[[:space:]]*$'; then
-        echo "error: the Cubby iOS App Store profile lacks Clinical Health Records" >&2
-        exit 1
-      fi
     fi
     # App Store profiles authorize the capability with `*`; the signed app's
     # entitlements retain the exact applinks domain from the target.

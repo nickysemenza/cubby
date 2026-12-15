@@ -114,7 +114,6 @@ public actor HealthSyncEngine {
     /// FIFO so a type re-queued after its turn waits behind every other pending type.
     private var pendingIdentifiers: [String] = []
     private var pendingForceReplayIdentifiers: Set<String> = []
-    private var pendingInteractiveIdentifiers: Set<String> = []
     private var passWaiters: [CheckedContinuation<Void, Never>] = []
     private var statusContinuations: [UUID: AsyncStream<HealthSyncSnapshot>.Continuation] = [:]
     private var broadcastTask: Task<Void, Never>?
@@ -146,18 +145,13 @@ public actor HealthSyncEngine {
     }
 
     /// Bounds per-type query page size, turn budget, recent-priority window, and batch size so
-    /// heavy series and document types (ECG waveforms, GPS routes, heartbeat series, FHIR/CDA)
-    /// checkpoint frequently with bounded memory.
+    /// heavy series types (ECG waveforms, GPS routes, heartbeat series) checkpoint frequently with bounded memory.
     private static func syncLimits(for kind: HealthTypeKind) -> TypeSyncLimits {
         switch kind {
         case .electrocardiogram:
             return TypeSyncLimits(pageLimit: 5, maxPagesPerTurn: 1, recentLimit: 5, maxBatchSize: 5)
         case .workoutRoute, .heartbeatSeries:
             return TypeSyncLimits(pageLimit: 10, maxPagesPerTurn: 1, recentLimit: 10, maxBatchSize: 10)
-        case .clinicalRecord:
-            return TypeSyncLimits(pageLimit: 50, maxPagesPerTurn: 2, recentLimit: 50, maxBatchSize: 50)
-        case .cdaDocument:
-            return TypeSyncLimits(pageLimit: 20, maxPagesPerTurn: 1, recentLimit: 20, maxBatchSize: 5)
         default:
             return TypeSyncLimits(
                 pageLimit: HealthSyncConfiguration.maxSamplesPerBatch,
@@ -184,89 +178,17 @@ public actor HealthSyncEngine {
         HKHealthStore.isHealthDataAvailable()
     }
 
-    public nonisolated func supportsHealthRecords() -> Bool {
-        guard HKHealthStore.isHealthDataAvailable() else { return false }
-        return healthStore.supportsHealthRecords()
-    }
-
-    public nonisolated func catalogCoverageReport() -> HealthCoverageReport {
-        HealthKitCatalog.coverageReport()
-    }
-
     // MARK: - Read-Only Authorization
-
-    public func authorizationRequestStatus(
-        for identifiers: [String]
-    ) async throws -> HealthAuthorizationRequestState {
-        guard HKHealthStore.isHealthDataAvailable() else { return .unavailable }
-        let resolved = HealthKitCatalog.authorizationReadTypes(
-            for: identifiers,
-            supportsHealthRecords: healthStore.supportsHealthRecords()
-        )
-        if resolved.bulkTypes.isEmpty {
-            return resolved.perObjectTypes.isEmpty ? .unnecessary : .shouldRequest
-        }
-        // Empty write set: Cubby never requests write access to HealthKit.
-        let status = try await healthStore.statusForAuthorizationRequest(
-            toShare: [],
-            read: resolved.bulkTypes
-        )
-        switch status {
-        case .unknown:
-            return .unknown
-        case .shouldRequest:
-            return .shouldRequest
-        case .unnecessary:
-            return resolved.perObjectTypes.isEmpty ? .unnecessary : .shouldRequest
-        @unknown default:
-            return .unknown
-        }
-    }
 
     /// Requests read-only HealthKit authorization for the given catalog identifiers.
     /// Always passes an empty `toShare` set (zero HealthKit writes).
-    public func requestAuthorization(
-        for identifiers: [String],
-        requestPerObjectTypes: Bool = false
-    ) async throws -> HealthAuthorizationOutcome {
-        guard HKHealthStore.isHealthDataAvailable() else {
-            return HealthAuthorizationOutcome(
-                requestedIdentifiers: [],
-                perObjectIdentifiersNeedingPrompt: [],
-                skippedUnavailableIdentifiers: identifiers,
-                earliestAuthorizedDates: [:],
-                healthRecordsSupported: false
-            )
-        }
+    public func requestAuthorization(for identifiers: [String]) async throws {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        // Strictly read-only: empty write set.
+        try await healthStore.requestAuthorization(
+            toShare: [], read: HealthKitCatalog.authorizationReadTypes(for: identifiers))
 
-        let healthRecordsOK = healthStore.supportsHealthRecords()
-        let resolved = HealthKitCatalog.authorizationReadTypes(
-            for: identifiers,
-            supportsHealthRecords: healthRecordsOK
-        )
-
-        if !resolved.bulkTypes.isEmpty {
-            // Strictly read-only: empty write set.
-            try await healthStore.requestAuthorization(toShare: [], read: resolved.bulkTypes)
-        }
-
-        var remainingPerObject: [String] = []
-        if requestPerObjectTypes {
-            for objectType in resolved.perObjectTypes {
-                do {
-                    try await healthStore.requestPerObjectReadAuthorization(
-                        for: objectType,
-                        predicate: nil
-                    )
-                } catch {
-                    remainingPerObject.append(objectType.identifier)
-                }
-            }
-        } else {
-            remainingPerObject = resolved.perObjectTypes.map(\.identifier)
-        }
-
-        let earliestDates = await refreshEarliestAuthorizedDates(for: identifiers)
+        await refreshEarliestAuthorizedDates(for: identifiers)
 
         // Clear any prior `needsAuthorization` flags so the next sync retries cleanly.
         if let scope = activeScope {
@@ -283,43 +205,6 @@ public actor HealthSyncEngine {
             }
             broadcastStatus()
         }
-
-        let requestedIDs = identifiers.filter { !resolved.skippedUnavailable.contains($0) }
-        return HealthAuthorizationOutcome(
-            requestedIdentifiers: requestedIDs,
-            perObjectIdentifiersNeedingPrompt: remainingPerObject,
-            skippedUnavailableIdentifiers: resolved.skippedUnavailable,
-            earliestAuthorizedDates: earliestDates,
-            healthRecordsSupported: healthRecordsOK
-        )
-    }
-
-    /// Requests interactive per-object read authorization when `HKObjectType.requiresPerObjectAuthorization()`
-    /// is `true` at runtime, or standard read-only bulk authorization otherwise.
-    public func requestPerObjectAuthorization(
-        for identifier: String,
-        predicate: NSPredicate? = nil
-    ) async throws {
-        guard HKHealthStore.isHealthDataAvailable() else { return }
-        let resolved = HealthKitCatalog.authorizationReadTypes(
-            for: [identifier], supportsHealthRecords: healthStore.supportsHealthRecords())
-        guard resolved.skippedUnavailable.isEmpty else { return }
-        if !resolved.bulkTypes.isEmpty {
-            try await healthStore.requestAuthorization(toShare: [], read: resolved.bulkTypes)
-        }
-        for objectType in resolved.perObjectTypes {
-            try await healthStore.requestPerObjectReadAuthorization(for: objectType, predicate: predicate)
-        }
-        if let scope = activeScope {
-            var cp = loadCheckpoint(scope: scope, identifier: identifier)
-            cp.needsAuthorization = false
-            cp.lastErrorSummary = nil
-            saveCheckpoint(cp, scope: scope, identifier: identifier)
-            if isRunning {
-                await reconcileObserversAndBackgroundDelivery(for: selectedIdentifiers)
-            }
-            broadcastStatus()
-        }
     }
 
     /// Queries iOS 27 `earliestAuthorizedSampleDate` to discover limited-access lower date bounds
@@ -329,11 +214,7 @@ public actor HealthSyncEngine {
         guard HKHealthStore.isHealthDataAvailable() else { return [:] }
         let requestedScope = activeScope
         let targetIDs = identifiers ?? selectedIdentifiers
-        let resolved = HealthKitCatalog.authorizationReadTypes(
-            for: targetIDs,
-            supportsHealthRecords: healthStore.supportsHealthRecords()
-        )
-        let queryTypes = resolved.bulkTypes.union(resolved.perObjectTypes)
+        let queryTypes = HealthKitCatalog.authorizationReadTypes(for: targetIDs)
         guard !queryTypes.isEmpty else { return [:] }
 
         let datesByType: [HKObjectType: Date]
@@ -425,7 +306,7 @@ public actor HealthSyncEngine {
         broadcastStatus()
 
         if runInitialSync && !ordered.isEmpty {
-            schedulePass(identifiers: ordered, forceFullReplay: false, allowInteractive: false)
+            schedulePass(identifiers: ordered, forceFullReplay: false)
         }
     }
 
@@ -458,7 +339,7 @@ public actor HealthSyncEngine {
         broadcastStatus()
 
         if syncNewTypes && !newlyAdded.isEmpty {
-            schedulePass(identifiers: newlyAdded, forceFullReplay: false, allowInteractive: false)
+            schedulePass(identifiers: newlyAdded, forceFullReplay: false)
         }
     }
 
@@ -508,8 +389,7 @@ public actor HealthSyncEngine {
     /// Runs a coalesced sync pass for `identifiers` (or all selected identifiers) and awaits completion.
     public func syncNow(
         identifiers: [String]? = nil,
-        forceFullReplay: Bool = false,
-        allowInteractiveQueries: Bool = false
+        forceFullReplay: Bool = false
     ) async {
         guard isRunning, activeScope != nil, uploader != nil, HKHealthStore.isHealthDataAvailable() else {
             return
@@ -522,11 +402,7 @@ public actor HealthSyncEngine {
 
         await withCheckedContinuation { continuation in
             passWaiters.append(continuation)
-            schedulePass(
-                identifiers: targets,
-                forceFullReplay: forceFullReplay,
-                allowInteractive: allowInteractiveQueries
-            )
+            schedulePass(identifiers: targets, forceFullReplay: forceFullReplay)
         }
     }
 
@@ -540,7 +416,7 @@ public actor HealthSyncEngine {
         clearRetryBackoff(selectedIdentifiers, scope: scope)
         _ = await refreshEarliestAuthorizedDates(for: selectedIdentifiers)
         guard acceptsResult(for: scope) else { return }
-        schedulePass(identifiers: selectedIdentifiers, forceFullReplay: false, allowInteractive: false)
+        schedulePass(identifiers: selectedIdentifiers, forceFullReplay: false)
     }
 
     /// Locked-device unlock hook: retries all types previously deferred due to
@@ -561,7 +437,7 @@ public actor HealthSyncEngine {
         }
         if !lockedTypes.isEmpty {
             broadcastStatus()
-            schedulePass(identifiers: lockedTypes, forceFullReplay: false, allowInteractive: false)
+            schedulePass(identifiers: lockedTypes, forceFullReplay: false)
         }
     }
 
@@ -616,8 +492,6 @@ public actor HealthSyncEngine {
     }
 
     private func reconcileObserversAndBackgroundDelivery(for identifiers: [String]) async {
-        let healthRecordsOK = healthStore.supportsHealthRecords()
-
         // Determine desired sample-type observers and background-delivery types.
         // Correlations and workout effort relationships observe their authorized constituent
         // sample types rather than registering observers directly on `HKCorrelationType`.
@@ -625,14 +499,7 @@ public actor HealthSyncEngine {
         var desiredBackground: [String: (HKSampleType, HKUpdateFrequency)] = [:]
 
         for identifier in identifiers {
-            guard let descriptor = HealthKitCatalog.descriptor(for: identifier),
-                descriptor.availability.isSelectable
-            else {
-                continue
-            }
-            if descriptor.availability == .requiresClinicalRecords && !healthRecordsOK {
-                continue
-            }
+            guard let descriptor = HealthKitCatalog.descriptor(for: identifier) else { continue }
 
             let sampleTypes = HealthKitCatalog.observerSampleTypes(for: identifier)
             for sampleType in sampleTypes {
@@ -640,7 +507,6 @@ public actor HealthSyncEngine {
             }
 
             if descriptor.kind != .correlation && descriptor.kind != .workoutEffortRelationship,
-                descriptor.kind != .cdaDocument,
                 let sampleType = sampleTypes.first,
                 sampleType.identifier == identifier,
                 let frequency = descriptor.backgroundCadence.hkFrequency
@@ -758,7 +624,7 @@ public actor HealthSyncEngine {
 
         await withCheckedContinuation { continuation in
             passWaiters.append(continuation)
-            schedulePass(identifiers: affected, forceFullReplay: false, allowInteractive: false)
+            schedulePass(identifiers: affected, forceFullReplay: false)
         }
     }
 
@@ -766,12 +632,10 @@ public actor HealthSyncEngine {
 
     private func schedulePass(
         identifiers: [String],
-        forceFullReplay: Bool,
-        allowInteractive: Bool
+        forceFullReplay: Bool
     ) {
         enqueue(identifiers)
         if forceFullReplay { pendingForceReplayIdentifiers.formUnion(identifiers) }
-        if allowInteractive { pendingInteractiveIdentifiers.formUnion(identifiers) }
 
         guard activePassTask == nil else { return }
         let generation = passGeneration
@@ -809,7 +673,7 @@ public actor HealthSyncEngine {
         let now = Date()
         let due = selectedIdentifiers.filter { (checkpoints[$0]?.nextRetryAt ?? .distantFuture) <= now }
         if due.isEmpty { scheduleRetry(); return }
-        schedulePass(identifiers: due, forceFullReplay: false, allowInteractive: false)
+        schedulePass(identifiers: due, forceFullReplay: false)
     }
 
     private func runCoalescedPassLoop(_ generation: UUID) async {
@@ -842,7 +706,6 @@ public actor HealthSyncEngine {
             while true {
                 while running < configuration.typeConcurrency, let identifier = takeNextReady(scope: scope) {
                     let forceReplay = pendingForceReplayIdentifiers.remove(identifier) != nil
-                    let allowInteractive = pendingInteractiveIdentifiers.remove(identifier) != nil
                     activeSyncIdentifiers.insert(identifier)
                     running += 1
                     group.addTask {
@@ -851,8 +714,7 @@ public actor HealthSyncEngine {
                             identifier: identifier,
                             scope: scope,
                             uploader: uploader,
-                            forceFullReplay: forceReplay,
-                            allowInteractive: allowInteractive
+                            forceFullReplay: forceReplay
                         )
                         return (identifier, halt, Date().timeIntervalSince(began))
                     }
@@ -930,30 +792,9 @@ public actor HealthSyncEngine {
         identifier: String,
         scope: HealthSyncScope,
         uploader: HealthBatchUploader,
-        forceFullReplay: Bool,
-        allowInteractive: Bool
+        forceFullReplay: Bool
     ) async -> Bool {
         guard let descriptor = HealthKitCatalog.descriptor(for: identifier) else {
-            return false
-        }
-
-        switch descriptor.availability {
-        case .unavailable:
-            return false
-        case .requiresClinicalRecords:
-            guard healthStore.supportsHealthRecords() else { return false }
-        case .available, .requiresPerObjectAuthorization:
-            break
-        }
-
-        if descriptor.kind == .cdaDocument && !allowInteractive {
-            // HKDocumentQuery prompts interactively; defer non-interactive passes without
-            // stamping `lastAttemptAt`.
-            var cp = loadCheckpoint(scope: scope, identifier: identifier)
-            if !cp.deferredForInteractiveSync {
-                cp.deferredForInteractiveSync = true
-                saveCheckpoint(cp, scope: scope, identifier: identifier)
-            }
             return false
         }
 
@@ -985,29 +826,6 @@ public actor HealthSyncEngine {
                         timeZone: tz
                     )
                 }
-            case .userAnnotatedMedication:
-                try await syncSnapshotType(
-                    descriptor: descriptor,
-                    scope: scope,
-                    uploader: uploader,
-                    forceFullReplay: forceFullReplay
-                ) { _ in
-                    try await HealthSpecializedReaders.readUserAnnotatedMedications(
-                        healthStore: self.healthStore
-                    )
-                }
-            case .cdaDocument:
-                try await syncSnapshotType(
-                    descriptor: descriptor,
-                    scope: scope,
-                    uploader: uploader,
-                    forceFullReplay: forceFullReplay
-                ) { earliest in
-                    try await HealthSpecializedReaders.readCDADocuments(
-                        healthStore: self.healthStore,
-                        earliestDate: earliest
-                    )
-                }
             case .workoutEffortRelationship:
                 try await syncWorkoutEffortRelationships(
                     descriptor: descriptor,
@@ -1015,11 +833,8 @@ public actor HealthSyncEngine {
                     uploader: uploader,
                     forceFullReplay: forceFullReplay
                 )
-            case .verifiableClinicalRecord:
-                return false
             case .quantity, .category, .correlation, .workout, .workoutRoute, .heartbeatSeries,
-                .electrocardiogram, .audiogram, .stateOfMind, .scoredAssessment,
-                .medicationDoseEvent, .clinicalRecord:
+                .electrocardiogram, .audiogram, .stateOfMind, .scoredAssessment:
                 guard let sampleType = HealthKitCatalog.sampleType(for: identifier) else {
                     return false
                 }
@@ -1493,9 +1308,8 @@ public actor HealthSyncEngine {
         }
     }
 
-    /// Syncs a non-anchored snapshot type (characteristics, activity summaries, tracked medications,
-    /// CDA documents) using deterministic UUIDs and non-PHI SHA-256 digests. Missing reads NEVER
-    /// emit deletions.
+    /// Syncs a non-anchored snapshot type (characteristics, activity summaries) using
+    /// deterministic UUIDs and non-PHI SHA-256 digests. Missing reads NEVER emit deletions.
     private func syncSnapshotType(
         descriptor: HealthTypeDescriptor,
         scope: HealthSyncScope,
@@ -1504,8 +1318,7 @@ public actor HealthSyncEngine {
         read: (Date?) async throws -> [HealthSyncSample]
     ) async throws {
         let identifier = descriptor.identifier
-        let includeTimestampsInDigest =
-            descriptor.kind != .characteristic && descriptor.kind != .userAnnotatedMedication
+        let includeTimestampsInDigest = descriptor.kind != .characteristic
         var checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
         if forceFullReplay {
             checkpoint.snapshotDigests.removeAll()
@@ -1570,7 +1383,6 @@ public actor HealthSyncEngine {
                 checkpoint.lastSuccessAt = Date()
                 checkpoint.waitingForUnlock = false
                 checkpoint.needsAuthorization = false
-                checkpoint.deferredForInteractiveSync = false
                 checkpoint.consecutiveFailures = 0
                 checkpoint.nextRetryAt = nil
                 checkpoint.lastErrorSummary = nil
@@ -1592,7 +1404,6 @@ public actor HealthSyncEngine {
         checkpoint.lastDeletedCount = 0
         checkpoint.waitingForUnlock = false
         checkpoint.needsAuthorization = false
-        checkpoint.deferredForInteractiveSync = false
         checkpoint.consecutiveFailures = 0
         checkpoint.nextRetryAt = nil
         checkpoint.lastErrorSummary = nil
@@ -1876,7 +1687,6 @@ public actor HealthSyncEngine {
         activePassTask = nil
         pendingIdentifiers.removeAll()
         pendingForceReplayIdentifiers.removeAll()
-        pendingInteractiveIdentifiers.removeAll()
         activeSyncIdentifiers.removeAll()
 
         let waiters = passWaiters
@@ -1993,7 +1803,6 @@ public actor HealthSyncEngine {
 
     private func buildSnapshot(now: Date) -> HealthSyncSnapshot {
         let available = HKHealthStore.isHealthDataAvailable()
-        let clinicalOK = available && healthStore.supportsHealthRecords()
         var typeStatuses: [HealthTypeSyncStatus] = []
         typeStatuses.reserveCapacity(selectedIdentifiers.count)
 
@@ -2004,7 +1813,6 @@ public actor HealthSyncEngine {
         var gapCount = 0
 
         for identifier in selectedIdentifiers {
-            let descriptor = HealthKitCatalog.descriptor(for: identifier)
             let cp = checkpoints[identifier] ?? HealthTypeCheckpoint()
 
             if let s = cp.lastSuccessAt, latestSuccess == nil || s > latestSuccess! {
@@ -2015,14 +1823,10 @@ public actor HealthSyncEngine {
             var hasGap = false
             var gapReason: String?
 
-            if let descriptor, !descriptor.availability.isSelectable {
+            if HealthKitCatalog.descriptor(for: identifier) == nil {
                 state = .unavailable
                 hasGap = true
-                gapReason = descriptor.availability.unavailableReason ?? "unavailable"
-            } else if descriptor?.availability == .requiresClinicalRecords && !clinicalOK {
-                state = .unavailable
-                hasGap = true
-                gapReason = "clinicalRecordsUnavailable"
+                gapReason = "unsupportedType"
             } else if pausedReason != nil {
                 state = .pausedForConsent
                 hasGap = true
@@ -2047,23 +1851,6 @@ public actor HealthSyncEngine {
                 failedCount += 1
                 hasGap = true
                 gapReason = cp.lastErrorSummary ?? "uploadFailed"
-            } else if descriptor?.kind == .cdaDocument
-                && (cp.deferredForInteractiveSync || cp.lastSuccessAt == nil)
-            {
-                if let lastSuccess = cp.lastSuccessAt {
-                    if now.timeIntervalSince(lastSuccess) > configuration.staleAfterSeconds {
-                        state = .possiblyStale
-                        anyStale = true
-                        hasGap = true
-                        gapReason = "interactiveSyncRequired"
-                    } else {
-                        state = .upToDate
-                    }
-                } else {
-                    state = .idle
-                    hasGap = true
-                    gapReason = "interactiveSyncRequired"
-                }
             } else if !cp.backfillComplete
                 && (cp.lastSuccessAt != nil || cp.recentPassComplete || cp.anchorData != nil)
             {
@@ -2112,7 +1899,6 @@ public actor HealthSyncEngine {
             isRunning: isRunning,
             isRefreshing: isRefreshing,
             isHealthDataAvailable: available,
-            supportsHealthRecords: clinicalOK,
             scope: activeScope,
             selectedIdentifiers: selectedIdentifiers,
             lastSuccessAt: latestSuccess,
@@ -2131,10 +1917,7 @@ public actor HealthSyncEngine {
     private func buildRunProgress(
         now: Date, types: [HealthTypeSyncStatus], lastSuccessAt: Date?
     ) -> HealthSyncRunProgress {
-        let automatic = types.filter { row in
-            row.state != .unavailable
-                && !(row.gapReason == "interactiveSyncRequired" && row.lastSuccessAt == nil)
-        }
+        let automatic = types.filter { $0.state != .unavailable }
         let historyComplete = automatic.filter { $0.backfillComplete && $0.lastSuccessAt != nil }.count
         let nextRetryAt = types.compactMap(\.nextRetryAt).filter { $0 > now }.min()
         let waiting = types.contains { $0.state == .waitingForUnlock }

@@ -7,7 +7,6 @@ type HealthStatus = z.infer<typeof healthStatus>;
 
 /** A run report older than this, while not idle, means the iPhone stopped working on it. */
 export const STALE_RUN_MS = 90_000;
-const CDA = "HKDocumentTypeIdentifierCDA";
 
 export interface SyncNarrative {
   title: string;
@@ -80,10 +79,7 @@ export function syncNarrative(
   const { connected, coverage, checks, types, run, reportedAt } = status;
   const known = new Map(coverage.map((row) => [row.type, row]));
   const stateOf = new Map(checks.map((check) => [check.type, check.state]));
-  const automatic = types.filter(
-    (type) =>
-      stateOf.get(type) !== "unavailable" && (type !== CDA || known.has(type)),
-  );
+  const automatic = types.filter((type) => stateOf.get(type) !== "unavailable");
   const historyDone = automatic.filter(
     (type) => known.get(type)?.complete,
   ).length;

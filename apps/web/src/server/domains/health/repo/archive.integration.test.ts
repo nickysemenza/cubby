@@ -563,6 +563,53 @@ describe("Health archive", () => {
     await disconnectHealth(other, true);
     expect((await healthStatus(phone)).coverage[0]?.count).toBe(1);
   });
+  it("lets the same connection drop types but not add them", async () => {
+    const { phone, batch } = await setup();
+    const { generation } = batch;
+    const [empty, kept] = [
+      "HKQuantityTypeIdentifierStepCount",
+      "HKQuantityTypeIdentifierHeartRate",
+    ];
+    const reconnected = randomUUID();
+    await expect(
+      connectHealth(phone, { generation, types: [type, kept] }),
+    ).rejects.toThrow("authorized Health connection");
+    await connectHealth(phone, {
+      generation: reconnected,
+      types: [type, empty, kept],
+    });
+    await uploadHealth(phone, { ...batch, generation: reconnected });
+    for (const other of [empty, kept])
+      await uploadHealth(phone, {
+        ...batch,
+        generation: reconnected,
+        type: other,
+        samples: [],
+      });
+    await connectHealth(phone, {
+      generation: reconnected,
+      types: [type, kept],
+    });
+    const status = await healthStatus(phone);
+    expect(status.generation).toBe(reconnected);
+    expect(status.types).toEqual([type, kept]);
+    expect(
+      new Map(status.coverage.map((row) => [row.type, row.complete])),
+    ).toEqual(
+      new Map([
+        [type, true],
+        [kept, true],
+      ]),
+    );
+    await expect(
+      uploadHealth(phone, {
+        ...batch,
+        generation: reconnected,
+        type: empty,
+        samples: [],
+      }),
+    ).rejects.toThrow("authorized Health connection");
+  });
   it("scopes dates to each measurement and separates overlapping activity sources", async () => {
     const { phone, owner, batch, record } = await setup();
     const activity = "HKQuantityTypeIdentifierActiveEnergyBurned";

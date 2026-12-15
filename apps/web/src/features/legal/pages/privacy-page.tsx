@@ -15,11 +15,11 @@ export function PrivacyPage() {
       <p>
         <strong>Apple Health.</strong> When you connect an iPhone, Cubby reads
         the available history and new records for the types you choose. These
-        can include precise workout locations, reproductive health, medications
-        and clinical records. Cubby stores them in the household database and
-        shares them with every household member. Cubby uses these records for
-        browsing health history, tracking weight and planning nutrition. Cubby
-        never writes to Apple Health or uses these records for advertising.
+        can include precise workout locations and reproductive health. Cubby
+        stores them in the household database and shares them with every
+        household member. Cubby uses these records for browsing health history,
+        tracking weight and planning nutrition. Cubby never writes to Apple
+        Health or uses these records for advertising.
       </p>
       <p>
         <strong>Health clients.</strong> A connected client needs your separate

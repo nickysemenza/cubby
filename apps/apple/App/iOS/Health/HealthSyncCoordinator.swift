@@ -63,7 +63,15 @@ final class HealthSyncCoordinator {
             guard status.owner, status.member == scope.loginID, status.generation == scope.generation,
                 scope.installationID == install
             else { await stop(); return }
-            await start(scope, status.types, client)
+            // A build can stop supporting a type. Narrow the saved connection so its totals match.
+            let types = status.types.filter { HealthKitCatalog.descriptor(for: $0) != nil }
+            if types.count < status.types.count {
+                let accepted = try await client.connectHealth(
+                    .init(types: types, shareWithHousehold: true, generation: scope.generation))
+                guard accepted.accepted, token == attempt, !Task.isCancelled, model.client === client
+                else { return }
+            }
+            await start(scope, types, client)
         } catch let error as CubbyAPIError where error.status == 401 || error.status == 403 {
             if token == attempt { await stop() }
         } catch {
@@ -71,7 +79,7 @@ final class HealthSyncCoordinator {
         }
     }
 
-    func connect(_ model: AppModel, member: String, existingTypes: [String]? = nil) async throws {
+    func connect(_ model: AppModel, member: String) async throws {
         guard let install = model.registeredDevice?.deviceInstallId, model.phase == .signedIn else {
             throw HealthSyncControlError.unauthorized
         }
@@ -81,22 +89,10 @@ final class HealthSyncCoordinator {
         let scope = HealthSyncScope(
             origin: model.baseURL.absoluteString, loginID: member,
             installationID: install, generation: UUID().uuidString.lowercased())
-        // A provider login must never gate the ordinary Health permission sheet.
-        let types: [String]
-        if let existingTypes {
-            let clinical = HealthKitCatalog.connectionIdentifiers(
-                supportsHealthRecords: engine.supportsHealthRecords()
-            ).filter { HealthKitCatalog.descriptor(for: $0)?.kind == .clinicalRecord }
-            guard !clinical.isEmpty else { return }
-            let records = try await engine.requestAuthorization(for: clinical)
-            types = existingTypes + records.requestedIdentifiers
-        } else {
-            let regular = HealthKitCatalog.connectionIdentifiers(supportsHealthRecords: false)
-            types = try await engine.requestAuthorization(for: regular)
-                .requestedIdentifiers
-        }
+        let types = HealthKitCatalog.allDescriptors.map(\.identifier)
+        try await engine.requestAuthorization(for: types)
         try Task.checkCancellation()
-        guard attempt == token, model.client === client, model.phase == .signedIn, !types.isEmpty,
+        guard attempt == token, model.client === client, model.phase == .signedIn,
             try await client.healthStatus(.init()).member == member,
             attempt == token, model.client === client
         else { throw HealthSyncControlError.scopeSuperseded }
@@ -245,10 +241,7 @@ extension HealthLiveSyncProgress {
                 recentPassComplete: row.recentPassComplete,
                 earliestAuthorizedDate: row.earliestAuthorizedDate,
                 lastAttemptAt: row.lastAttemptAt,
-                lastSuccessAt: row.lastSuccessAt,
-                requiresInteractiveSelection:
-                    row.gapReason == "interactiveSyncRequired"
-                    || row.identifier == HealthPresentation.cdaDocumentIdentifier
+                lastSuccessAt: row.lastSuccessAt
             )
         }
     }
@@ -278,19 +271,6 @@ struct HealthConnectionControls: View {
     @State private var connecting = false
     @State private var failed = false
 
-    private var perObjectRecords: [HealthTypeDescriptor] {
-        HealthKitCatalog.selectableDescriptors.filter {
-            $0.availability == .requiresPerObjectAuthorization && status.types.contains($0.id)
-        }
-    }
-
-    private var canAddClinicalRecords: Bool {
-        guard let snapshot, snapshot.supportsHealthRecords else { return false }
-        return !status.types.contains {
-            HealthKitCatalog.descriptor(for: $0)?.kind == .clinicalRecord
-        }
-    }
-
     var body: some View {
         Group {
             if HealthSyncEngine.shared.isHealthDataAvailable() {
@@ -314,38 +294,6 @@ struct HealthConnectionControls: View {
                 if status.connected, let snapshot, snapshot.scope?.generation == status.generation,
                     snapshot.isRunning
                 {
-                    if !perObjectRecords.isEmpty || canAddClinicalRecords {
-                        Menu("Additional records") {
-                            ForEach(perObjectRecords) { record in
-                                Button(record.displayName) {
-                                    Task {
-                                        let engine = HealthSyncEngine.shared
-                                        do {
-                                            if record.kind != .cdaDocument {
-                                                try await engine.requestPerObjectAuthorization(
-                                                    for: record.id)
-                                            }
-                                            let ids = status.types.filter { id in
-                                                id == record.id
-                                                    || (record.kind == .userAnnotatedMedication
-                                                        && HealthKitCatalog.descriptor(for: id)?.kind
-                                                            == .medicationDoseEvent)
-                                            }
-                                            await engine.syncNow(
-                                                identifiers: ids, allowInteractiveQueries: true)
-                                            await refresh()
-                                        } catch { failed = true }
-                                    }
-                                }
-                            }
-                            if canAddClinicalRecords {
-                                Button("Clinical records") { connect(existingTypes: status.types) }
-                            }
-                        }
-                        .disabled(connecting)
-                        .sunroomRowOnPhone()
-                    }
-
                     Button {
                         Task {
                             await HealthSyncEngine.shared.syncNow()
@@ -373,14 +321,13 @@ struct HealthConnectionControls: View {
         }
     }
 
-    private func connect(existingTypes: [String]? = nil) {
+    private func connect() {
         guard !connecting else { return }
         connecting = true
         Task {
             defer { connecting = false }
             do {
-                try await HealthSyncCoordinator.shared.connect(
-                    model, member: status.member, existingTypes: existingTypes)
+                try await HealthSyncCoordinator.shared.connect(model, member: status.member)
                 await refresh()
             } catch { failed = true }
         }
