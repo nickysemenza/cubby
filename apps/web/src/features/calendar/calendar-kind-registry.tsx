@@ -36,7 +36,7 @@ import {
 } from "~/entity/editing/editor-requests";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import { formatCurrency } from "~/lib/number-format";
-import { compactEstimateText } from "~/lib/nutrition-format";
+import { compactCostText, compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
 import { compactTrackingNumber } from "~/lib/shipment-label";
 import type { Icon } from "~/ui/icon";
@@ -192,8 +192,7 @@ const STATUS_MARKS = {
 /** Compact trailing cost figure for calendar rows — never long prose that crushes titles. */
 const compactCostEstimate = (estimate: MeasureEstimate): string | null => {
   if (!hasKnownEstimate(estimate)) return null;
-  const amount = formatCurrency(estimate.lower);
-  return estimate.status === "partial" ? `~${amount}` : amount;
+  return compactCostText(estimate);
 };
 
 const compactKcalEstimate = (estimate: MeasureEstimate): string | null =>

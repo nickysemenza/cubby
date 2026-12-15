@@ -9,12 +9,14 @@ extension MeasuredAmount {
             self.init(
                 MeasuredBounds(
                     lower: known.lower, upper: known.upper,
-                    inferredZeroCount: known.coverage.inferredZero ?? 0))
+                    inferredZeroCount: known.coverage.inferredZero ?? 0),
+                covered: known.coverage.alternativesCovered, alternatives: known.coverage.alternativesTotal)
         case .partial(let known):
             self.init(
                 MeasuredBounds(
                     lower: known.lower, upper: known.upper,
-                    inferredZeroCount: known.coverage.inferredZero ?? 0), isPartial: true)
+                    inferredZeroCount: known.coverage.inferredZero ?? 0), isPartial: true,
+                covered: known.coverage.alternativesCovered, alternatives: known.coverage.alternativesTotal)
         case .pending: self = .pending
         case .unavailable, .unrecognized, nil: self = .missing
         }
@@ -26,7 +28,11 @@ extension MeasuredAmount {
         case .value1(let value): self.init(MeasuredBounds(value))
         case .value2: self = .pending
         case .value3(let value):
-            self.init(MeasuredBounds(lower: value.lower, upper: value.upper), isPartial: value.partial)
+            self.init(
+                MeasuredBounds(
+                    lower: value.lower, upper: value.upper, inferredZeroCount: value.inferredZero ?? 0),
+                isPartial: value.partial, covered: value.alternativesCovered,
+                alternatives: value.alternativesTotal)
         default: self = .missing
         }
     }
@@ -44,6 +50,8 @@ extension MeasuredAmount {
             MeasuredBounds(
                 lower: lower, upper: json["upper"]?.doubleValue,
                 inferredZeroCount: json["coverage"]?["inferredZero"]?.doubleValue.map { Int($0) } ?? 0),
-            isPartial: status == "partial")
+            isPartial: status == "partial",
+            covered: json["coverage"]?["alternativesCovered"]?.doubleValue.flatMap { Int(exactly: $0) },
+            alternatives: json["coverage"]?["alternativesTotal"]?.doubleValue.flatMap { Int(exactly: $0) })
     }
 }

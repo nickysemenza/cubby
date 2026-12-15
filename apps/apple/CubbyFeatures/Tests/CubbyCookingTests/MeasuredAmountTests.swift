@@ -21,6 +21,13 @@ struct MeasuredAmountTests {
         #expect((range(5, 6) + .pending).isPartial)
     }
 
+    @Test func proxyCannotConfirmGoalOrBalance() {
+        let proxy = MeasuredAmount(MeasuredBounds(166), covered: 1, alternatives: 4).scaled(by: 0.5)
+        #expect(MeasuredText.value(proxy, style: .calories) == "Proxy 1/4 · 83")
+        #expect(GoalProgress(intake: proxy, goal: .minimum(80)) == .unknown)
+        #expect(GoalProgress(intake: proxy, goal: .budget(200)).supportedRemaining == nil)
+    }
+
     @Test func dividingByAServingRangeWidensTheShare() {
         #expect(range(1_200, 1_200).divided(by: MeasuredBounds(lower: 4, upper: 6)) == range(200, 300))
         #expect(range(1_200, 1_200).divided(by: MeasuredBounds(lower: 0, upper: 6)) == .missing)

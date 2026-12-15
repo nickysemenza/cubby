@@ -293,11 +293,15 @@ struct DiaryBudgetHeaderView: View {
 
     @ViewBuilder private func coverageAndLegend(progress: NutritionDayProgress) -> some View {
         let active = showProjected ? progress.projected : progress.consumed
-        let partial = DiaryNutrient.allCases.filter { active[$0].isPartial }.map { $0.label.lowercased() }
+        let partial = DiaryNutrient.allCases.filter {
+            active[$0].bounds != nil && active[$0].hasUnknownContribution
+        }.map { $0.label.lowercased() }
         let notes: [String] = [
             partial.isEmpty
                 ? nil
                 : "+ is a known subtotal: some foods have no \(partial.joined(separator: ", ")). A missing value is never counted as zero.",
+            DiaryNutrient.allCases.contains(where: { active[$0].hasProxy })
+                ? "Coverage counts the alternatives with data. A proxy uses the only known option." : nil,
             active.hasEstimates ? "~ includes a rough estimate." : nil,
         ].compactMap { $0 }
 

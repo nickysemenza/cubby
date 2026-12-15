@@ -95,7 +95,10 @@ enum MeasuredText {
         guard let total = amount.total else { return amount.hasPending ? pending : unknown }
         let text = figure(total, style: style, target: target)
         let prefix = estimated && !text.hasPrefix("≈") && !text.hasPrefix("<") ? "~" : ""
-        return "\(prefix)\(text)\(amount.isPartial ? "+" : "")"
+        let qualifier =
+            amount.hasProxy
+            ? "\(amount.covered == 1 ? "Proxy" : "Coverage") \(amount.covered)/\(amount.alternatives) · " : ""
+        return "\(qualifier)\(prefix)\(text)\(amount.hasUnknownContribution ? "+" : "")"
     }
 
     /// `550–700 kcal`, `≈83 kcal`, `12+ g`, `—`.
@@ -116,7 +119,10 @@ enum MeasuredText {
             estimated ? "roughly" : nil,
             figure(total, style: style, target: target, reading: .spoken), style.spokenUnit,
         ].compactMap { $0 }.joined(separator: " ")
-        if amount.isPartial {
+        if amount.hasProxy {
+            text += ", estimated from \(amount.covered) of \(amount.alternatives) alternatives"
+        }
+        if amount.hasUnknownContribution {
             text +=
                 amount.hasPending ? " so far, some values still calculating" : " known, some values missing"
         }

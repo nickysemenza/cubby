@@ -196,7 +196,7 @@ private struct RepeatServing: View {
     private func save(_ value: Double) async {
         defer { saving = false }
         guard let wireType = slot.wireMealType else { return }
-        let entry: DiaryFoodDraftInput
+        let entry: DiaryLogInputEntriesItem
         let serving = MealFoodAmountInput(value: value, unit: amount.unit)
         switch subject {
         case .product(let product):

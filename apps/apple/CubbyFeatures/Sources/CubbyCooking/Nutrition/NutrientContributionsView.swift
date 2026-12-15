@@ -85,11 +85,16 @@ private struct NutrientContributionsList: View {
             }
         }
         if !contributions.incomplete.isEmpty {
-            group("Missing from this total", entries: contributions.incomplete) {
-                $0.amount.hasPending ? "Calculating" : $0.amount.isPartial ? "Partly known" : "Not known"
+            group("Gaps in the evidence", entries: contributions.incomplete) {
+                $0.amount.hasPending
+                    ? "Calculating"
+                    : $0.amount.hasProxy
+                        ? "Limited coverage" : $0.amount.isPartial ? "Partly known" : "Not known"
             } spoken: {
                 $0.amount.hasPending
-                    ? "still calculating" : $0.amount.isPartial ? "partly known" : "not known"
+                    ? "still calculating"
+                    : $0.amount.hasProxy
+                        ? "limited coverage" : $0.amount.isPartial ? "partly known" : "not known"
             }
         }
     }

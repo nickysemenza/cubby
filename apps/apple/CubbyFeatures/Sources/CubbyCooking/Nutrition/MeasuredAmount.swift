@@ -48,20 +48,30 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
     private(set) var bounds: MeasuredBounds?
     private(set) var hasMissing = false
     private(set) var hasPending = false
+    private(set) var covered = 0
+    private(set) var alternatives = 0
+    var hasProxy: Bool { covered < alternatives }
+    var hasUnknownContribution: Bool { hasMissing || hasPending }
 
     /// Nothing contributes yet: adding to it yields the other amount unchanged.
     static let empty = MeasuredAmount()
     static let missing = MeasuredAmount(hasMissing: true)
     static let pending = MeasuredAmount(hasPending: true)
 
-    private init(bounds: MeasuredBounds? = nil, hasMissing: Bool = false, hasPending: Bool = false) {
+    private init(
+        bounds: MeasuredBounds? = nil, hasMissing: Bool = false, hasPending: Bool = false, covered: Int = 0,
+        alternatives: Int = 0
+    ) {
         self.bounds = bounds
         self.hasMissing = hasMissing
         self.hasPending = hasPending
+        self.covered = covered
+        self.alternatives = alternatives
     }
 
-    init(_ bounds: MeasuredBounds, isPartial: Bool = false) {
-        self.init(bounds: bounds, hasMissing: isPartial)
+    init(_ bounds: MeasuredBounds, isPartial: Bool = false, covered: Int? = nil, alternatives: Int? = nil) {
+        self.init(
+            bounds: bounds, hasMissing: isPartial, covered: covered ?? 0, alternatives: alternatives ?? 0)
     }
 
     /// A figure a person entered or a source stated; nil means nobody stated one.
@@ -71,7 +81,7 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
 
     var isEmpty: Bool { bounds == nil && !hasMissing && !hasPending }
     /// Some of it is known and some is not, so the upper end is not a ceiling.
-    var isPartial: Bool { bounds != nil && (hasMissing || hasPending) }
+    var isPartial: Bool { bounds != nil && (hasUnknownContribution || hasProxy) }
     /// The known bounds, reading "nothing contributes" as an exact zero.
     var total: MeasuredBounds? { isEmpty ? MeasuredBounds(0) : bounds }
 
@@ -83,19 +93,24 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
             }
         return Self(
             bounds: bounds, hasMissing: lhs.hasMissing || rhs.hasMissing,
-            hasPending: lhs.hasPending || rhs.hasPending)
+            hasPending: lhs.hasPending || rhs.hasPending, covered: lhs.covered + rhs.covered,
+            alternatives: lhs.alternatives + rhs.alternatives)
     }
 
     static func += (lhs: inout Self, rhs: Self) { lhs = lhs + rhs }
 
     func scaled(by factor: Double) -> Self {
-        Self(bounds: bounds?.scaled(by: factor), hasMissing: hasMissing, hasPending: hasPending)
+        Self(
+            bounds: bounds?.scaled(by: factor), hasMissing: hasMissing, hasPending: hasPending,
+            covered: covered, alternatives: alternatives)
     }
 
     func divided(by shares: MeasuredBounds) -> Self {
         guard let bounds else { return self }
         guard let share = bounds.divided(by: shares) else { return .missing }
-        return Self(bounds: share, hasMissing: hasMissing, hasPending: hasPending)
+        return Self(
+            bounds: share, hasMissing: hasMissing, hasPending: hasPending, covered: covered,
+            alternatives: alternatives)
     }
 }
 
@@ -135,7 +150,8 @@ nonisolated enum GoalProgress: Hashable, Sendable {
     case overAtLeast(Double)
 
     init(intake: MeasuredAmount, goal: NutrientGoal) {
-        guard let total = intake.total else {
+        // A proxy may overstate or understate the actual intake. It is not a lower bound.
+        guard !intake.hasProxy, let total = intake.total else {
             self = intake.hasPending ? .pending : .unknown
             return
         }

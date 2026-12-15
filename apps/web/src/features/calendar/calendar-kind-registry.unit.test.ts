@@ -50,7 +50,7 @@ describe("Calendar Meal card presentation", () => {
       },
     });
     const { card } = calendarItemPresentation(item, "2026-10-10");
-    expect(card.money).toEqual({ text: "~$9.74", tone: "muted" });
+    expect(card.money).toEqual({ text: "$9.74+", tone: "muted" });
     expect(card.context).toBe("Dinner · 929+ kcal");
   });
 

@@ -589,7 +589,9 @@ private struct DiaryFoodRowView: View {
             if let totals = food.totals {
                 let rollup = rollup(totals)
                 DiaryMacroFacts(rollup: rollup)
-                if DiaryNutrient.allCases.dropLast().contains(where: { rollup[$0].isPartial }) {
+                if DiaryNutrient.allCases.dropLast().contains(where: {
+                    rollup[$0].bounds != nil && rollup[$0].hasUnknownContribution
+                }) {
                     SummaryFloorMarker()
                 }
             }
