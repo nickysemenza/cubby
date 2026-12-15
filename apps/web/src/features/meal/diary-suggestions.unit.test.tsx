@@ -48,6 +48,7 @@ const data: DiarySuggestionsOut = {
       draft: appleDraft,
     },
   ],
+  recipeSuggestions: [],
   combinations: [
     {
       key: "apple-oatmeal",

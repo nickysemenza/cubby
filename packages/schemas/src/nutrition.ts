@@ -129,6 +129,35 @@ const macrosOf = (nutrition: NutritionEstimate): MacroSummary => {
   };
 };
 
+/**
+ * The USDA food behind a figure. `dataType` stays an open string so a new
+ * FoodData Central release never breaks an installed client.
+ */
+export const usdaFoodSource = z
+  .object({
+    fdcId: z.number().int().positive(),
+    dataType: z.string(),
+    dataTypeLabel: z.string().describe("Reader label, such as SR Legacy"),
+    description: z.string(),
+  })
+  .meta({ id: "UsdaFoodSource" });
+export type UsdaFoodSource = z.infer<typeof usdaFoodSource>;
+
+/** Where one food's calories come from. */
+export const nutritionProvenance = z
+  .object({
+    source: z
+      .enum(["label", "usda", "recipe", "manual"])
+      .meta({ id: "NutritionProvenanceSource" }),
+    detail: z
+      .string()
+      .nullable()
+      .describe("Short qualifier: the label's brand or the USDA data type"),
+    usda: usdaFoodSource.nullable(),
+  })
+  .meta({ id: "NutritionProvenance" });
+export type NutritionProvenance = z.infer<typeof nutritionProvenance>;
+
 /** The read shape of stored or freshly computed totals. */
 export const withMacros = (totals: StoredNutritionTotals): NutritionTotals => ({
   cost: totals.cost,

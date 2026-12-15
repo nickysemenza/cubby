@@ -3,6 +3,11 @@ import type { RawProductWithMappingsAndFood } from "@cubby/schemas/product-raw-r
 
 import { buildNutritionDisplay } from "~/server/domains/product/repo/nutrition-display";
 
+type NutritionCandidate = Pick<
+  RawProductWithMappingsAndFood,
+  "id" | "price" | "labelNutrition" | "food"
+>;
+
 const USDA_DATA_TYPE_RANK: Record<string, number> = {
   sr_legacy_food: 3,
   foundation_food: 2,
@@ -13,7 +18,7 @@ const USDA_DATA_TYPE_RANK: Record<string, number> = {
  * Nutrition richness rank matching Rust's `ProductGraphs` canonical nutrition
  * selection: explicit package label > USDA SR Legacy > Foundation > Survey > Branded.
  */
-const nutritionProductRank = (p: RawProductWithMappingsAndFood): number => {
+const nutritionProductRank = (p: NutritionCandidate): number => {
   if (p.labelNutrition != null) return 4;
   if (!p.food?.nutritionInfo) return -1;
   return USDA_DATA_TYPE_RANK[p.food.foodInfo.data_type ?? ""] ?? 0;
@@ -26,10 +31,10 @@ const nutritionProductRank = (p: RawProductWithMappingsAndFood): number => {
  * SR Legacy > Foundation > Survey > Branded`), preferring one carrying a price
  * within the same tier and breaking remaining ties deterministically by id.
  */
-export function selectNutritionProduct(
-  products: RawProductWithMappingsAndFood[],
-): RawProductWithMappingsAndFood | undefined {
-  let best: RawProductWithMappingsAndFood | undefined;
+export function selectNutritionProduct<P extends NutritionCandidate>(
+  products: readonly P[],
+): P | undefined {
+  let best: P | undefined;
   let bestTier = -1;
   for (const candidate of products) {
     const tier = nutritionProductRank(candidate);

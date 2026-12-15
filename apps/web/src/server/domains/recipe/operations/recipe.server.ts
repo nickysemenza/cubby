@@ -28,6 +28,8 @@ import {
   recipeAvailabilityContract,
 } from "~/contracts/recipe.contract";
 import { scaleTotals } from "~/lib/nutrition-estimates";
+import { recipeYieldGrams } from "~/lib/preparation-yield";
+import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
 import { getIngredientMappings } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
@@ -38,6 +40,7 @@ import { harvestEquivalences } from "~/server/domains/product/repo/harvest-equiv
 import {
   duplicateRecipe,
   getRecipesByIDs,
+  readRecipeById,
   recipeScaffold,
 } from "~/server/domains/recipe/repo/crud";
 import {
@@ -47,6 +50,7 @@ import {
   getRecipeDependencyGraph,
   getRecipePreviousCooks,
 } from "~/server/domains/recipe/repo/queries";
+import { saveRecipeAsVariant } from "~/server/domains/recipe/repo/variant";
 import { generateRecipeFlow } from "~/server/domains/recipe/service/recipe-flow/recipe-flow.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -335,6 +339,28 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     if (!row) throw new Error("Duplicated recipe result is missing");
     return row;
   },
+  saveAsVariant: async (context, input) => {
+    const { id } = await saveRecipeAsVariant(
+      context.db,
+      input,
+      context.actorContext,
+    );
+    await context.services.recipeCosting.dispatchRecompute([id], {
+      source: "recipe.saveAsVariant",
+      entity: { entityKind: "recipe", entityId: id },
+    });
+    const saved = await readRecipeById(context.db, id);
+    if (!saved)
+      throw createAppError("RECIPE_NOT_FOUND", "Saved variant not found");
+    const [row] = await publicFieldEnvelopeRows({
+      db: context.db,
+      entity: "recipe",
+      schema: recipeDuplicateRead,
+      rows: [{ ...saved, sideEffects: EMPTY_MUTATION_SIDE_EFFECTS }],
+    });
+    if (!row) throw new Error("Saved variant result is missing");
+    return row;
+  },
   getIngredientCooccurrence: (context, input) =>
     getIngredientCooccurrence(context.db, input?.minEdgeWeight ?? 2),
   getDependencyGraph: (context, input) =>
@@ -455,6 +481,7 @@ export const buildRecipeNutrition = (input: {
   recipe: { id: string; name: string };
   recipeServings: number;
   requestedServings: number;
+  yieldGrams: number | null;
   explain: RecipeCostingExplain;
 }) => {
   const scaled = scaleTotals(
@@ -475,6 +502,10 @@ export const buildRecipeNutrition = (input: {
     recipeServings: input.recipeServings,
     requestedServings: input.requestedServings,
     nutrition: scaled.nutrition,
+    warnings: servingYieldWarnings({
+      servings: input.recipeServings,
+      yieldGrams: input.yieldGrams,
+    }),
     coverage: {
       totalLines: input.explain.computed.diagnostics.length,
       mappedLines:
@@ -518,6 +549,7 @@ async function recipeNutrition(
     recipe: { id: input.recipeId, name: recipe.name },
     recipeServings,
     requestedServings: input.servings,
+    yieldGrams: recipeYieldGrams(recipe.yield ?? null),
     explain: await context.services.recipeCosting.explainRecipe(recipeId),
   });
 }

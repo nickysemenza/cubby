@@ -2629,6 +2629,8 @@ Rules:
         },
         { table: "Vendor", match: { id: "brandId" } },
         { table: "ProductCategory", match: { id: "categoryId" } },
+        // A stated serving weight sets the calories a search hit shows.
+        { table: "ProductUnitMapping", match: { productId: "id" } },
       ],
     },
     capabilities: {

@@ -13,6 +13,7 @@ import {
   recipeDecisions,
   recipeYieldSchema,
   recipeRefOut,
+  servingYieldWarning,
   subRecipeDecisionMode,
 } from "./recipe-shared";
 import { uniqueBy } from "./base-entity";
@@ -282,6 +283,7 @@ const mealRecipePreparationFields = {
   yieldBasis: mealPreparationYieldBasis,
   totals: nutritionTotals,
   sourceSummary: mealRecipePreparationSourceSummaryOut.nullable(),
+  warnings: z.array(servingYieldWarning).optional(),
   portions: z.array(mealRecipePreparationPortionOut),
 };
 

@@ -1,5 +1,5 @@
 import type { CoachingProgramOut } from "@cubby/schemas/coaching";
-import type { DiaryTargets } from "@cubby/schemas/diary";
+import { diaryRecipeUsageLimit, type DiaryTargets } from "@cubby/schemas/diary";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { z } from "zod";
@@ -12,6 +12,7 @@ import { createPostgresCoachingRepository } from "~/server/domains/coaching/repo
 import { createDefaultCoachingService } from "~/server/domains/coaching/service/coaching.service";
 import {
   logDiaryFoodsTx,
+  logDiaryRecipeTx,
   moveDiaryEntryTx,
   saveDiaryPreparationTx,
 } from "~/server/domains/diary/repo/move";
@@ -19,17 +20,30 @@ import {
   readFoodHistoryRows,
   readPersonFoodRows,
   readStockCounts,
+  readUsualServingRows,
 } from "~/server/domains/diary/repo/reads";
+import {
+  readPersonRecipeRows,
+  readRecentPreparations,
+} from "~/server/domains/diary/repo/recipe-reads";
+import { readRecipeUsages } from "~/server/domains/diary/repo/recipe-usages";
 import {
   type DiaryDayCoaching,
   diaryDay,
+  editImpactPeople,
   findCombinations,
   rankFoodSuggestions,
+  rankRecipeSuggestions,
   summarizeHistory,
+  usualAmounts,
 } from "~/server/domains/diary/service/diary.service";
 import { requireHealthAccess } from "~/server/domains/health/repo/archive";
-import { getNutritionRange } from "~/server/domains/meal/service/meal-nutrition.service";
-import { AppError } from "~/server/errors/app-error";
+import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import {
+  currentFoodKcal,
+  getNutritionRange,
+} from "~/server/domains/meal/service/meal-nutrition.service";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -43,6 +57,10 @@ type DiaryInput<Member extends keyof typeof diaryContract.ops> = z.output<
 const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 /** Personalization looks back this far from the logged day. */
 const SUGGESTION_WINDOW_DAYS = 90;
+/** A batch older than this is not offered as leftovers. */
+const LEFTOVER_WINDOW_DAYS = 21;
+/** A food eaten rarely still has a usual amount within a year. */
+const USUAL_AMOUNT_WINDOW_DAYS = 365;
 
 const NO_COACHING: DiaryDayCoaching = { review: null, targets: null };
 
@@ -180,12 +198,11 @@ export async function diarySuggestions(
   const clock = createIntakeClock();
   const date = input.date ?? clock.today;
   const windowFrom = shiftPlainDate(date, -SUGGESTION_WINDOW_DAYS);
-  const rows = await readPersonFoodRows(context.db, {
-    ledgerPartyId: partyId,
-    from: windowFrom,
-    to: date,
-    clock,
-  });
+  const window = { ledgerPartyId: partyId, from: windowFrom, to: date, clock };
+  const [rows, recipeRows] = await Promise.all([
+    readPersonFoodRows(context.db, window),
+    readPersonRecipeRows(context.db, window),
+  ]);
   const ranked = rankFoodSuggestions({
     rows,
     ledgerPartyId: input.ledgerPartyId,
@@ -194,14 +211,29 @@ export async function diarySuggestions(
     limit: input.limit,
     stock: () => null,
   });
-  const stock = await readStockCounts(context.db, {
-    productIds: ranked.flatMap((food) =>
-      food.source.sourceKind === "product" ? [food.source.productId] : [],
-    ),
-    ingredientIds: ranked.flatMap((food) =>
-      food.source.sourceKind === "ingredient" ? [food.source.ingredientId] : [],
-    ),
+  const rankedRecipes = rankRecipeSuggestions({
+    rows: recipeRows,
+    mealType: input.mealType,
+    date,
+    limit: input.limit,
   });
+  const [stock, preparations] = await Promise.all([
+    readStockCounts(context.db, {
+      productIds: ranked.flatMap((food) =>
+        food.source.sourceKind === "product" ? [food.source.productId] : [],
+      ),
+      ingredientIds: ranked.flatMap((food) =>
+        food.source.sourceKind === "ingredient"
+          ? [food.source.ingredientId]
+          : [],
+      ),
+    }),
+    readRecentPreparations(context.db, {
+      recipeIds: rankedRecipes.map((ranked) => ranked.recipeRowId),
+      from: shiftPlainDate(date, -LEFTOVER_WINDOW_DAYS),
+      to: date,
+    }),
+  ]);
   const foods = ranked.map((food) => {
     const entries =
       food.source.sourceKind === "product"
@@ -228,6 +260,121 @@ export async function diarySuggestions(
       mealType: input.mealType,
       date,
     }),
+    recipeSuggestions: rankedRecipes.map(({ recipeRowId, suggestion }) => ({
+      ...suggestion,
+      recentPreparation: preparations.get(recipeRowId) ?? null,
+    })),
+  };
+}
+
+export async function diaryUsualAmounts(
+  context: DiaryContext,
+  input: DiaryInput<"usualAmounts">,
+) {
+  const clock = createIntakeClock();
+  const rows = await readUsualServingRows(context.db, {
+    subjects: input.subjects,
+    ledgerPartyIds: input.ledgerPartyIds,
+    from: shiftPlainDate(clock.today, -USUAL_AMOUNT_WINDOW_DAYS),
+    to: clock.today,
+    clock,
+  });
+  return {
+    amounts: usualAmounts({ ...input, rows, today: clock.today }),
+  };
+}
+
+const distinctRecipes = (usages: readonly { recipeId: string }[]) =>
+  new Set(usages.map((usage) => usage.recipeId)).size;
+
+/** Members whose diary the caller may read; refusals narrow the breakdown. */
+async function readableMembers(
+  context: DiaryContext,
+  eaterIds: readonly LedgerPartyShortcode[],
+): Promise<Set<string>> {
+  const readable = new Set<string>();
+  for (const eaterId of eaterIds)
+    try {
+      await requireHealthAccess(
+        context.db,
+        context.actorContext,
+        await resolveOrThrow(context.db, "ledgerParty", eaterId),
+        "read",
+      );
+      readable.add(eaterId);
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+    }
+  return readable;
+}
+
+/** What restating a food's calories would touch. Reads only. */
+export async function diaryFoodEditImpact(
+  context: DiaryContext,
+  input: DiaryInput<"foodEditImpact">,
+) {
+  if (!(await currentMemberLedgerParty(context.db, context.actorContext)))
+    throw createAppError(
+      "HOUSEHOLD_MEMBER_REQUIRED",
+      "Only a household member can review who ate a food.",
+    );
+  const clock = createIntakeClock();
+  const [{ rows }, usages] = await Promise.all([
+    readFoodHistoryRows(context.db, {
+      subject: input.subject,
+      to: clock.today,
+      clock,
+    }),
+    readRecipeUsages(context.db, input.subject),
+  ]);
+  const people = editImpactPeople(
+    rows,
+    await readableMembers(context, [
+      ...new Set(rows.map((row) => row.eaterId)),
+    ]),
+  );
+  const proposal =
+    input.proposedKcalPer100g != null
+      ? {
+          kcal: input.proposedKcalPer100g,
+          amount: { value: 100, unit: "g" },
+          unitLabel: "100 g" as const,
+        }
+      : input.proposedKcalPerServing != null
+        ? {
+            kcal: input.proposedKcalPerServing,
+            amount: { value: 1, unit: "serving" },
+            unitLabel: "serving" as const,
+          }
+        : null;
+  const currentKcal = proposal
+    ? await currentFoodKcal(
+        context.db,
+        context.usdaClient,
+        input.subject,
+        proposal.amount,
+      )
+    : null;
+  // A recipe that uses the food outright outranks one that only offers it.
+  const byRecipe = new Map<string, (typeof usages)[number]>();
+  for (const usage of usages)
+    if (usage.role === "primary" || !byRecipe.has(usage.recipeId))
+      byRecipe.set(usage.recipeId, usage);
+  return {
+    subject: input.subject,
+    ...people,
+    usedInRecipes: [...byRecipe.values()]
+      .slice(0, diaryRecipeUsageLimit)
+      .map(({ recipeId, name, role }) => ({ recipeId, name, role })),
+    usedInRecipeCount: byRecipe.size,
+    estimatedKcalDelta: proposal && {
+      currentKcalPerUnit: currentKcal,
+      proposedKcalPerUnit: proposal.kcal,
+      deltaKcalPerUnit:
+        currentKcal == null ? null : proposal.kcal - currentKcal,
+      unitLabel: proposal.unitLabel,
+    },
+    coachingTargetsPreserved: true as const,
   };
 }
 
@@ -240,13 +387,16 @@ export async function diaryFoodHistory(
   const ledgerPartyId = input.ledgerPartyId
     ? await resolveOrThrow(context.db, "ledgerParty", input.ledgerPartyId)
     : undefined;
-  const { name, rows } = await readFoodHistoryRows(context.db, {
-    subject: input.subject,
-    ledgerPartyId,
-    from: windowFrom,
-    to: clock.today,
-    clock,
-  });
+  const [{ name, rows }, usages] = await Promise.all([
+    readFoodHistoryRows(context.db, {
+      subject: input.subject,
+      ledgerPartyId,
+      from: windowFrom,
+      to: clock.today,
+      clock,
+    }),
+    readRecipeUsages(context.db, input.subject),
+  ]);
   return {
     subject: input.subject,
     name,
@@ -257,6 +407,8 @@ export async function diaryFoodHistory(
       windowDays: input.days,
       entriesPerPerson: input.entriesPerPerson,
     }),
+    usedInRecipes: usages.slice(0, diaryRecipeUsageLimit),
+    usedInRecipeCount: distinctRecipes(usages),
   };
 }
 
@@ -278,6 +430,12 @@ export const diaryHandlers = implementOperationDomain(diaryContract, {
       await recordChange(tx, { kind: "source", categories: ["meal"] });
       return result;
     }),
+  logRecipe: (context, input) =>
+    withTransaction(context.db, async (tx) => {
+      const result = await logDiaryRecipeTx(tx, input, context.actorContext);
+      await recordChange(tx, { kind: "source", categories: ["meal"] });
+      return result;
+    }),
   move: (context, input) =>
     withTransaction(context.db, async (tx) => {
       const result = await moveDiaryEntryTx(tx, input, context.actorContext);
@@ -288,5 +446,7 @@ export const diaryHandlers = implementOperationDomain(diaryContract, {
       return result;
     }),
   suggestions: (context, input) => diarySuggestions(context, input),
+  usualAmounts: (context, input) => diaryUsualAmounts(context, input),
   foodHistory: (context, input) => diaryFoodHistory(context, input),
+  foodEditImpact: (context, input) => diaryFoodEditImpact(context, input),
 });

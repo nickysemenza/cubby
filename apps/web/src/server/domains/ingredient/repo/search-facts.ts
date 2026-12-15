@@ -1,0 +1,104 @@
+import { type IngredientId, parseEntityId } from "@cubby/schemas/identifiers";
+import { and, eq, inArray } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { groupBy } from "es-toolkit";
+
+import {
+  preparationCue,
+  productNutritionProvenance,
+} from "~/lib/nutrition-provenance";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { ingredient } from "~/server/db/schema";
+import { selectNutritionProduct } from "~/server/domains/ingredient/repo/nutrition-product";
+import {
+  kcalFact,
+  kcalPer100g,
+  loadStoredNutritionProducts,
+  provenanceFact,
+} from "~/server/domains/product/repo/nutrition-facts";
+import type { SearchFactLoader } from "~/server/generic/search/repo/search-read-port";
+
+/**
+ * What tells two same-named Ingredients apart while logging: the part or
+ * preparation the figures describe, calories per 100 g, and their source.
+ */
+export const loadIngredientFacts: SearchFactLoader = async (db, refs) => {
+  const ids = refs.map(({ entityId }) => parseEntityId("ingredient", entityId));
+  const parent = alias(ingredient, "parentIngredient");
+  const rows = await getDb(db)
+    .select({
+      id: ingredient.id,
+      naKinds: ingredient.naKinds,
+      derivedPart: ingredient.derivedPart,
+      yieldFactor: ingredient.yieldFactor,
+      nutritionMode: ingredient.nutritionMode,
+      parent: { id: parent.id, name: parent.name, naKinds: parent.naKinds },
+    })
+    .from(ingredient)
+    .leftJoin(
+      parent,
+      and(
+        eq(ingredient.derivedFromIngredientId, parent.id),
+        notDeleted(parent),
+      ),
+    )
+    .where(and(inArray(ingredient.id, ids), notDeleted(ingredient)));
+  if (rows.length === 0) return new Map();
+  const products = groupBy(
+    await loadStoredNutritionProducts(db, {
+      ingredientIds: [
+        ...new Set(
+          rows.flatMap((row) =>
+            row.parent ? [row.id, row.parent.id] : [row.id],
+          ),
+        ),
+      ],
+    }),
+    (row) => row.ingredientRowId ?? "",
+  );
+  const productsOf = (id: IngredientId) => products[id] ?? [];
+  return new Map(
+    rows.map((row) => {
+      const { parent: source } = row;
+      const conserved = source && row.nutritionMode === "conserved";
+      const provenance = productNutritionProvenance(
+        selectNutritionProduct(productsOf(conserved ? source.id : row.id)),
+      );
+      const per100 = kcalPer100g({
+        kind: "ingredient",
+        ingredient: { naKinds: row.naKinds, product: productsOf(row.id) },
+        ...(source && row.yieldFactor != null && row.nutritionMode
+          ? {
+              derivedSource: {
+                ingredient: {
+                  naKinds: source.naKinds,
+                  product: productsOf(source.id),
+                },
+                yieldFactor: row.yieldFactor,
+                nutritionMode: row.nutritionMode,
+              },
+            }
+          : {}),
+      });
+      // A label describes the package, not the linked USDA food's preparation.
+      const state = source
+        ? `${row.derivedPart ?? "made"} from ${source.name}`
+        : provenance?.source === "usda" && provenance.usda
+          ? preparationCue(provenance.usda.description)
+          : null;
+      return [
+        row.id,
+        [
+          ...(state ? [state] : []),
+          provenance
+            ? [
+                ...(per100 == null ? [] : [kcalFact(per100, "100 g")]),
+                provenanceFact(provenance),
+              ].join(" · ")
+            : "No nutrition",
+        ],
+      ];
+    }),
+  );
+};
