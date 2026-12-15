@@ -6,6 +6,7 @@ import type {
 import {
   buildNutrition,
   type MeasureEstimate,
+  NUTRITION_TOTALS_CALCULATION_VERSION,
   type NutritionEstimate,
   type NutritionTotals,
   type StoredNutritionTotals,
@@ -115,11 +116,17 @@ export const pendingTotals = (reason: PendingTotalsReason): NutritionTotals => {
   });
 };
 
-/** Persisted totals are authoritative only while stamped fresh; otherwise the read shows pending with the reason. */
+export const hasCurrentNutritionTotals = (
+  totals: StoredNutritionTotals | null | undefined,
+): totals is StoredNutritionTotals & {
+  calculationVersion: typeof NUTRITION_TOTALS_CALCULATION_VERSION;
+} => totals?.calculationVersion === NUTRITION_TOTALS_CALCULATION_VERSION;
+
+/** Read the current calculation version of the stored projection. */
 export const totalsForRead = (
   totals: StoredNutritionTotals | null,
   totalsComputedAt: Date | null,
 ): NutritionTotals =>
-  totals != null && totalsComputedAt != null
+  hasCurrentNutritionTotals(totals) && totalsComputedAt != null
     ? withMacros(totals)
     : pendingTotals(totals == null ? "totals_missing" : "totals_stale");

@@ -489,6 +489,9 @@ const diaryRecentPreparation = z
     mealRecipeId,
     mealId: mealShortcode.describe("Meal the batch was cooked for"),
     cookedOn: plainDate,
+    totalYieldGramsUpper: z.number().positive().optional(),
+    remainingGramsUpper: z.number().positive().optional(),
+    remainingServingsUpper: z.number().positive().optional(),
     remainingGrams: z
       .number()
       .positive()
@@ -517,6 +520,9 @@ const diaryRecipeSuggestion = z
     timesInMealType: z.number().int().nonnegative(),
     lastLoggedOn: plainDate,
     servings: z.number().positive().nullable().describe("Servings per batch"),
+    servingsUpper: z.number().positive().optional(),
+    yieldGramsUpper: z.number().positive().optional(),
+    kcalPerServingUpper: z.number().nonnegative().optional(),
     yieldGrams: z.number().positive().nullable().describe("Grams per batch"),
     kcalPerServing: z
       .number()

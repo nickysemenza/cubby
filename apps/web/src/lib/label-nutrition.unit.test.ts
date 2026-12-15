@@ -3,6 +3,8 @@ import type { FoodSummary } from "@cubby/usda";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  productEvidence,
+  formulationId,
   labelNutrientsPer100,
   labelNutritionMappings,
   productNutritionSource,
@@ -132,10 +134,11 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
     });
 
     expect(food).toBeNull();
-    expect(unit_mappings).toHaveLength(2);
-    expect(unit_mappings.every((m) => m.source === "label nutrition")).toBe(
-      true,
-    );
+    expect(unit_mappings.map((m) => m.source)).toEqual([
+      "label nutrition",
+      "label nutrition",
+      "label serving",
+    ]);
   });
 
   it("fdc only: unchanged — USDA food input passes through untouched", () => {
@@ -162,10 +165,11 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
       labelNutrition: heroLabel,
     });
 
-    expect(unit_mappings).toHaveLength(2);
-    expect(unit_mappings.every((m) => m.source === "label nutrition")).toBe(
-      true,
-    );
+    expect(unit_mappings.map((m) => m.source)).toEqual([
+      "label nutrition",
+      "label nutrition",
+      "label serving",
+    ]);
     // The label wins outright — USDA's nutrient edges are dropped rather than
     // merged — but its portion/serving weight edges are still available.
     expect(food?.nutrients_per_100).toEqual([]);
@@ -182,5 +186,63 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
 
     expect(unit_mappings).toEqual([]);
     expect(food).toBeNull();
+  });
+});
+
+describe("alternative evidence", () => {
+  it("keeps a printed zero, fills only a verified omission, and removes outdated inferences", () => {
+    const label = {
+      ...heroLabel,
+      nutrients: { kcal: 0 },
+      inferredZeroNutrients: ["protein" as const],
+      inferenceEvidence: "Ingredient list",
+      formulation: {
+        verifiedFdcId: 123,
+        evidence: "Verified manufacturer match",
+      },
+    };
+    const food = brandedFood();
+    expect(productEvidence(label, food)).toMatchObject({
+      nutrients: { "208": 0, "203": 20 },
+      supplements: ["protein"],
+      inferred: [],
+      differences: [{ key: "kcal", label: 0, usda: 900 }],
+    });
+    expect(
+      productEvidence(label, { ...food, fdc_id: 124 }).nutrients["203"],
+    ).toBe(0);
+    expect(
+      productWasmInputs({
+        id: productId,
+        unitMappings: [],
+        food,
+        labelNutrition: label,
+      }).food?.nutrients_per_100,
+    ).toEqual([{ unit: "g protein", amount: 20 }]);
+  });
+  it("requires corroboration before deduplicating different packages", () => {
+    expect(formulationId(heroLabel, null)).toBeUndefined();
+    const label = {
+      ...heroLabel,
+      nutrients: { ...heroLabel.nutrients, fat: 1, carbs: 2 },
+      formulation: {
+        variant: "Baker oats",
+        ingredients: "oats, salt",
+        evidence: "Printed labels",
+      },
+    };
+    const large = {
+      ...label,
+      servingGrams: 88,
+      nutrients: { kcal: 160, protein: 8, fat: 2, carbs: 4 },
+    };
+    expect(formulationId(label, null)).toBeDefined();
+    expect(formulationId(label, null)).toEqual(formulationId(large, null));
+    expect(formulationId(label, null)).not.toEqual(
+      formulationId(
+        { ...large, nutrients: { ...large.nutrients, protein: 9 } },
+        null,
+      ),
+    );
   });
 });

@@ -41,6 +41,7 @@ import {
 } from "@cubby/usda";
 import { err, ok } from "neverthrow";
 
+import { formulationId } from "~/lib/label-nutrition";
 import { productNutritionSource } from "~/lib/label-nutrition";
 import {
   fromNamedEstimates,
@@ -365,6 +366,7 @@ export const toWProductInput = (
   // Repository computations carry private pricing; client DTOs supply the selected price.
   price: p.pricing ? p.pricing.effectivePrice : p.price,
   ...productWasmInputs(p),
+  formulation_id: formulationId(p.labelNutrition, p.food),
 });
 
 const KCAL_CODE = TIER1_NUTRIENTS.kcal.code;

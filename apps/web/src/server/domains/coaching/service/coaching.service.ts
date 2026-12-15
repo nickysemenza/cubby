@@ -203,16 +203,21 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 function extractEstimateValue(estimate: MeasureEstimate): number | null {
-  if (estimate.status === "complete" || estimate.status === "partial") {
-    return estimate.upper != null
-      ? (estimate.lower + estimate.upper) / 2
-      : estimate.lower;
+  if (estimate.status !== "complete") return null;
+  const { coverage, lower, upper } = estimate;
+  if (
+    coverage.covered !== coverage.total ||
+    coverage.alternativesCovered !== coverage.alternativesTotal
+  ) {
+    return null;
   }
-  return null;
+  if (upper == null || upper === lower) return lower;
+  const { mean } = coverage;
+  return mean != null && mean >= lower && mean <= upper ? mean : null;
 }
 
 /** Bumped whenever `extractDiaryDay` output changes shape or meaning. */
-const DIARY_EXTRACT_VERSION = "d3";
+const DIARY_EXTRACT_VERSION = "d4";
 const DIARY_CACHE_TTL_MS = 21 * 24 * 60 * 60 * 1000;
 const DIARY_CACHE_JITTER_DAYS = 7;
 /** Dirty days closer than this are hydrated in one range read. */

@@ -356,7 +356,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "nutritionSourceProductId",
-          label: "Nutrition source Product",
+          label: "Example product with nutrition",
           kind: "identifier",
           readKey: null,
           nullable: true,

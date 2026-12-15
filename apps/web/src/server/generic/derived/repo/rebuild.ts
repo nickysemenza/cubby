@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import type { SearchableEntity } from "@cubby/schemas/search";
 import { sql, type SQL } from "drizzle-orm";
 
@@ -434,7 +435,8 @@ export async function enumerateStaleRecipeTotals(
     WHERE ${notDeleted("r")}
       AND ${notDeleted("e")}
       AND e."mergedIntoId" IS NULL
-      AND (r."totalsComputedAt" IS NULL OR r.totals IS NULL)
+      AND (r."totalsComputedAt" IS NULL OR r.totals IS NULL
+        OR r.totals ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)})
       ${afterRecipeId ? sql`AND r.id > ${afterRecipeId}::uuid` : sql``}
     ORDER BY r.id
     LIMIT ${limit}

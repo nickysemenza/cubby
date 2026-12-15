@@ -5,10 +5,9 @@ import type { EntityRef } from "@cubby/schemas/entity";
  * persists them on `Recipe.totals`, so the list reads them directly instead of
  * fetching every ingredient and running WASM per page load.
  *
- * Freshness is event-driven: writes null `totalsComputedAt` on the affected
- * rows (see repo/recipe/totals + the recipe/product write paths). The stale
- * flag describes the persisted projection. A transactional broad Job refreshes
- * it; page reads serve stored totals. Queue messages are wakeups only.
+ * Writes clear `totalsComputedAt` on affected rows. A transactional Job
+ * refreshes stale rows and older calculation versions. Page reads serve the
+ * stored projection. Queue messages wake the Job.
  */
 import {
   type IngredientId,
@@ -18,10 +17,8 @@ import {
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import {
-  estimateCoverage,
-  hasKnownEstimate,
-  type MeasureEstimate,
   nutrientKey,
+  toStoredTotals,
   withMacros,
 } from "@cubby/schemas/nutrition";
 import {
@@ -34,13 +31,13 @@ import type {
   RecipeCostingExplain,
   RecipeDecisions,
   RecipeTotals,
-  StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
-import { keyBy, uniq } from "es-toolkit";
+import { isEqual, keyBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
+import { hasCurrentNutritionTotals } from "~/lib/nutrition-estimates";
 import {
   type CalculateTotalsResult,
   computeRecipeCosting,
@@ -105,51 +102,6 @@ const toRecipeTotals = (totals: CalculateTotalsResult): RecipeTotals =>
 export const collectCostingIngredientIds = (
   recipes: readonly RecipeCostingInput[],
 ): IngredientShortcode[] => collectIngredientIds(recipes);
-
-// A status or coverage change is meaningful even when the known amount stays zero.
-const estimateDiffers = (
-  a: MeasureEstimate,
-  b: MeasureEstimate,
-  epsilon = 0.005,
-): boolean => {
-  if (a.status !== b.status) return true;
-  if (hasKnownEstimate(a) && hasKnownEstimate(b)) {
-    return (
-      Math.abs(a.lower - b.lower) > epsilon ||
-      (a.upper == null) !== (b.upper == null) ||
-      (a.upper != null &&
-        b.upper != null &&
-        Math.abs(a.upper - b.upper) > epsilon) ||
-      a.coverage.covered !== b.coverage.covered ||
-      a.coverage.total !== b.coverage.total
-    );
-  }
-  if ("reason" in a && "reason" in b && a.reason !== b.reason) return true;
-  // Unavailable rows can gain or lose contributors without changing reason.
-  const aCoverage = estimateCoverage(a);
-  const bCoverage = estimateCoverage(b);
-  return (
-    (aCoverage == null) !== (bCoverage == null) ||
-    (aCoverage != null &&
-      bCoverage != null &&
-      (aCoverage.covered !== bCoverage.covered ||
-        aCoverage.total !== bCoverage.total))
-  );
-};
-
-const totalsDiffer = (
-  a: StoredRecipeTotals | null | undefined,
-  b: StoredRecipeTotals,
-): boolean =>
-  !a ||
-  estimateDiffers(a.cost, b.cost) ||
-  TIER1_NUTRIENT_KEYS.some((key) =>
-    estimateDiffers(
-      a.nutrition[key],
-      b.nutrition[key],
-      key === "kcal" ? 0.5 : 0.005,
-    ),
-  );
 
 interface RecipeRecomputeDispatchMetadata {
   source?: string;
@@ -263,7 +215,7 @@ export class RecipeCostingService {
     const ingredients = [...initialIngredients, ...derivedSources];
     const fingerprint = await sha256Hex(
       JSON.stringify([
-        "recipe-costing-input-v6",
+        "recipe-costing-input-v7",
         closure
           .map((recipe) => recipeWasmInput(recipe, getRecipeIngredientName))
           .sort((a, b) => a.id.localeCompare(b.id)),
@@ -548,9 +500,7 @@ export class RecipeCostingService {
 
     const persisted = state.totals;
     const drift = {
-      cost:
-        persisted != null &&
-        estimateDiffers(persisted.cost, computedTotals.cost),
+      cost: persisted != null && !isEqual(persisted.cost, computedTotals.cost),
       nutrition: z
         .record(nutrientKey, z.boolean())
         .parse(
@@ -558,10 +508,9 @@ export class RecipeCostingService {
             TIER1_NUTRIENT_KEYS.map((key) => [
               key,
               persisted != null &&
-                estimateDiffers(
+                !isEqual(
                   persisted.nutrition[key],
                   computedTotals.nutrition[key],
-                  key === "kcal" ? 0.5 : 0.005,
                 ),
             ]),
           ),
@@ -572,7 +521,9 @@ export class RecipeCostingService {
       persisted: {
         totals: state.totals ? withMacros(state.totals) : null,
         totalsComputedAt: state.totalsComputedAt,
-        stale: state.totalsComputedAt == null,
+        stale:
+          state.totalsComputedAt == null ||
+          !hasCurrentNutritionTotals(state.totals),
       },
       computed: {
         totals: computedTotals,
@@ -705,7 +656,10 @@ export class RecipeCostingService {
               for (const r of recipes) {
                 scanned++;
                 const computed = totalsMap.get(r.id);
-                if (computed && totalsDiffer(r.totals, computed.totals)) {
+                if (
+                  computed &&
+                  !isEqual(r.totals, toStoredTotals(computed.totals))
+                ) {
                   wouldChange++;
                   changedRecipeIds.push(r.id);
                 }

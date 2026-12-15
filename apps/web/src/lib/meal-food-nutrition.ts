@@ -92,33 +92,7 @@ const fromWTotals = (totals: WNutritionTotals): NutritionTotals =>
   });
 
 const toMappedProducts = (products: NutritionProduct[]): WProductInput[] =>
-  products.map((product) => {
-    const input = toWProductInput(product);
-    return product.labelNutrition
-      ? {
-          ...input,
-          // A package label defines what "serving" means for this product.
-          // Append it after stored/USDA mappings so the conversion graph's
-          // last-edge-wins rule gives the label the same precedence as its
-          // nutrient values, without equating a serving with `each` (package).
-          unit_mappings: [
-            ...input.unit_mappings,
-            {
-              a: { value: 1, unit: "serving" },
-              b: {
-                value: product.labelNutrition.servingGrams,
-                unit: "g",
-              },
-              source: "label serving",
-              sourceMetadata: {
-                type: "product" as const,
-                productId: product.id,
-              },
-            },
-          ],
-        }
-      : input;
-  });
+  products.map(toWProductInput);
 
 const mappedSource = (
   products: NutritionProduct[],

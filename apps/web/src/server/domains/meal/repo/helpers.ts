@@ -19,6 +19,7 @@ import type {
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 
+import { hasCurrentNutritionTotals } from "~/lib/nutrition-estimates";
 import {
   aggregateTotals,
   pendingTotals,
@@ -34,7 +35,8 @@ const scaledRecipeTotals = (
   scale: number,
 ): NutritionTotals => {
   if (!totals) return pendingTotals("totals_missing");
-  if (!totalsComputedAt) return pendingTotals("totals_stale");
+  if (!totalsComputedAt || !hasCurrentNutritionTotals(totals))
+    return pendingTotals("totals_stale");
   return scaleTotals(totals, scale);
 };
 
@@ -80,7 +82,8 @@ export const needsLiveDecisionTotals = (
   >,
 ): boolean =>
   hasNutritionAffectingDecisions(entry.decisions) &&
-  (entry.decisionTotals == null || entry.decisionTotalsComputedAt == null);
+  (!hasCurrentNutritionTotals(entry.decisionTotals) ||
+    entry.decisionTotalsComputedAt == null);
 
 const scaledMealRecipeTotals = (
   entry: MealRecipeTotalsSource & { scale: number },
@@ -176,7 +179,10 @@ export const mealRecipeFields = (
         name: mr.recipe.name,
         servings: mr.recipe.servings,
         yield: mr.recipe.yield,
-        totals: mr.recipe.totals ? withMacros(mr.recipe.totals) : null,
+        totals:
+          mr.recipe.totals && hasCurrentNutritionTotals(mr.recipe.totals)
+            ? withMacros(mr.recipe.totals)
+            : null,
         storedProjectionVersions: {
           totals: mr.recipe.totalsPublishedAt?.toISOString() ?? null,
         },

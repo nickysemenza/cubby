@@ -6,12 +6,13 @@ import type { CollectionActionProps } from "~/entity/entity-detail/collection-ac
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { EvidenceNotes } from "~/features/nutrition/evidence-notes";
 import { FoodHistory } from "~/features/nutrition/food-history";
 import { FullNutrientBreakdown } from "~/features/nutrition/full-nutrient-breakdown";
 import { NutrientDensityStats } from "~/features/nutrition/nutrient-density-stats";
 import { ProductNutritionLabel } from "~/features/nutrition/product-nutrition-label";
 import { UnitCoveragePanel } from "~/features/units/unit-coverage-panel";
-import { labelNutrientsPer100 } from "~/lib/label-nutrition";
+import { productEvidence } from "~/lib/label-nutrition";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
@@ -46,13 +47,9 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
   // Which source leads (and its captions) is the server's `nutritionDisplay`;
   // this only picks the matching per-100 g figures for the interactive panels.
   const display = product.nutritionDisplay;
-  const nutrients =
-    display.source === "label" && labelNutrition
-      ? labelNutrientsPer100(labelNutrition)
-      : display.source === "usda"
-        ? usdaNutritionInfo?.nutrientsPer100
-        : undefined;
-  if (!nutrients)
+  const evidence = productEvidence(labelNutrition, effectiveProductFood);
+  const { nutrients } = evidence;
+  if (!Object.keys(nutrients).length)
     return (
       <Stack gap="sm">
         <Description>{display.title}</Description>
@@ -70,7 +67,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
           display.source === "label" ? labelNutrition?.servingGrams : undefined
         }
         usda={display.usda}
-        inferredZeroNutrients={labelNutrition?.inferredZeroNutrients}
+        inferredZeroNutrients={evidence.inferred}
       />
       {display.source === "label" && (
         <Description size="xs">
@@ -97,8 +94,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
         <>
           {display.source === "label" && (
             <Description size="xs">
-              Superseded by the package label above — the USDA food&apos;s
-              portions still apply to unit conversions.
+              <EvidenceNotes evidence={evidence} />
             </Description>
           )}
           <FullNutrientBreakdown nutritionInfo={usdaNutritionInfo} />

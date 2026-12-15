@@ -53,10 +53,13 @@ export const compactEstimateText = (
 export function compactCostText(estimate: MeasureEstimate): string {
   if (!hasKnownEstimate(estimate)) return "—";
   const lower = formatCurrency(estimate.lower);
+  const upper = estimate.upper == null ? null : formatCurrency(estimate.upper);
   const range =
-    estimate.upper != null && Math.abs(estimate.upper - estimate.lower) >= 0.005
-      ? `${lower}–${formatCurrency(estimate.upper)}`
-      : lower;
+    upper && upper !== lower
+      ? `${lower}–${upper}`
+      : estimate.upper != null && estimate.upper > estimate.lower
+        ? `≈${lower}`
+        : lower;
   return estimate.status === "partial" ? `${range}+` : range;
 }
 

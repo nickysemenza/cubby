@@ -1,5 +1,5 @@
 import { withNativeMeta } from "@cubby/shared/native-schema-meta";
-import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
+import { fdcId, TIER1_NUTRIENT_KEYS } from "@cubby/usda";
 import { z } from "zod";
 
 export const nutrientKey = z.enum(TIER1_NUTRIENT_KEYS);
@@ -10,11 +10,21 @@ const coverage = withNativeMeta(
       covered: z.number().int().nonnegative(),
       total: z.number().int().nonnegative(),
       inferredZero: z.number().int().nonnegative().optional(),
+      // Substitutes are alternatives, never additional portions in a subtotal.
+      alternativesCovered: z.number().int().nonnegative().optional(),
+      alternativesTotal: z.number().int().positive().optional(),
+      mean: z.number().nonnegative().optional(),
+      lowerProductId: z.string().optional(),
+      upperProductId: z.string().optional(),
     })
     .refine(
       (value) =>
         value.covered <= value.total &&
-        (value.inferredZero ?? 0) <= value.covered,
+        (value.inferredZero ?? 0) <= value.covered &&
+        (value.alternativesTotal === undefined
+          ? value.alternativesCovered === undefined
+          : value.alternativesCovered !== undefined &&
+            value.alternativesCovered <= value.alternativesTotal),
       "Coverage exceeds the contributor count",
     )
     // A type-driven mock cannot satisfy `covered <= total`; pin one example.
@@ -89,9 +99,13 @@ export type NutritionEstimate = z.infer<typeof nutritionEstimate>;
  * read shape adds `macros`, a projection every reader would otherwise
  * derive by hand; it is never stored.
  */
-export const storedNutritionTotals = z.object({
+const nutritionTotalsValues = z.object({
   cost: measureEstimate,
   nutrition: nutritionEstimate,
+});
+export const NUTRITION_TOTALS_CALCULATION_VERSION = 1;
+export const storedNutritionTotals = nutritionTotalsValues.extend({
+  calculationVersion: z.number().int().positive().optional(),
 });
 export type StoredNutritionTotals = z.infer<typeof storedNutritionTotals>;
 
@@ -109,7 +123,7 @@ const macroSummary = z
   .meta({ id: "MacroSummary" });
 export type MacroSummary = z.infer<typeof macroSummary>;
 
-export const nutritionTotals = storedNutritionTotals.extend({
+export const nutritionTotals = nutritionTotalsValues.extend({
   macros: macroSummary,
 });
 export type NutritionTotals = z.infer<typeof nutritionTotals>;
@@ -173,7 +187,9 @@ const estimateFigure = (
   estimate: MeasureEstimate | undefined,
   digits: number,
 ): number | null =>
-  estimate?.status === "complete" || estimate?.status === "partial"
+  estimate?.status === "complete" &&
+  (estimate.upper == null || estimate.upper === estimate.lower) &&
+  estimate.coverage.alternativesCovered === estimate.coverage.alternativesTotal
     ? Number(estimate.lower.toFixed(digits))
     : null;
 
@@ -191,11 +207,15 @@ export const totalsPreview = (
   fat: estimateFigure(totals?.macros.fat, 1),
 });
 
-/** What to persist: `macros` is a projection and never reaches the column. */
+/** Stamp newly computed totals for persistence. */
 export const toStoredTotals = ({
   cost,
   nutrition,
-}: StoredNutritionTotals): StoredNutritionTotals => ({ cost, nutrition });
+}: StoredNutritionTotals): StoredNutritionTotals => ({
+  cost,
+  nutrition,
+  calculationVersion: NUTRITION_TOTALS_CALCULATION_VERSION,
+});
 
 /**
  * Totals whose nutrient record may be a subset of the 22 keys — the shape an
@@ -246,6 +266,16 @@ export const productLabelNutrition = z
   .object({
     /** Grams in the label's stated serving (Hero tortilla: 44). */
     servingGrams: z.number().positive(),
+    /** Evidence is scoped to this label. A replacement label must re-establish it. */
+    formulation: z
+      .object({
+        manufacturerReference: z.string().trim().min(1).optional(),
+        variant: z.string().trim().min(1).optional(),
+        ingredients: z.string().trim().min(1).optional(),
+        verifiedFdcId: fdcId.optional(),
+        evidence: z.string().trim().min(1),
+      })
+      .optional(),
     /** Per-serving amounts exactly as printed, in each key's TIER1 unit. */
     nutrients: z.partialRecord(nutrientKey, z.number().nonnegative()),
     inferredZeroNutrients: z.array(nutrientKey).optional(),

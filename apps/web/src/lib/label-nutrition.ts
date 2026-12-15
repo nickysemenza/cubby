@@ -3,6 +3,8 @@ import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   buildNutrients,
+  TIER1_NUTRIENTS,
+  TIER1_NUTRIENT_KEYS,
   type FoodSummary,
   getNutrientKey,
   getNutrientUnitString,
@@ -39,6 +41,109 @@ export const labelNutrientsPer100 = (
   }
   return buildNutrients(scaled);
 };
+
+/** Compare only like bases. A link alone does not verify a formulation. */
+export function productEvidence(
+  label: ProductLabelNutrition | null,
+  food:
+    | (Pick<FoodSummary, "fdc_id" | "foodInfo" | "nutritionInfo"> &
+        Partial<Pick<FoodSummary, "brandedFoodInfo">>)
+    | null,
+) {
+  const basis = wasm.serving_basis_unit(
+    food?.brandedFoodInfo?.serving?.serving_size_unit ?? undefined,
+  );
+  const reported = Object.fromEntries(
+    Object.entries(food?.nutritionInfo?.nutrientsPer100 ?? {}).filter(
+      ([, amount]) =>
+        Number.isFinite(amount) &&
+        amount >= 0 &&
+        !(
+          amount === 0 &&
+          (food?.brandedFoodInfo || food?.foodInfo.data_type === "branded_food")
+        ),
+    ),
+  );
+  const supplements: NutrientKey[] = [];
+  const differences: { key: NutrientKey; label: number; usda: number }[] = [];
+  if (!label)
+    return {
+      nutrients: reported,
+      supplements,
+      differences,
+      inferred: [],
+      basis,
+    };
+  const nutrients = labelNutrientsPer100(label);
+  const inferred = new Set(
+    label.inferenceEvidence
+      ? label.inferredZeroNutrients?.filter(
+          (key) => label.nutrients[key] === undefined,
+        )
+      : [],
+  );
+  if (basis === "g" && food) {
+    for (const key of TIER1_NUTRIENT_KEYS) {
+      const { code } = TIER1_NUTRIENTS[key];
+      const amount = reported[code];
+      if (amount === undefined) continue;
+      if (label.nutrients[key] != null) {
+        inferred.delete(key);
+        const printed = nutrients[code];
+        if (printed !== undefined && Math.abs(printed - amount) > 1e-8)
+          differences.push({ key, label: printed, usda: amount });
+      } else if (label.formulation?.verifiedFdcId === food.fdc_id) {
+        nutrients[code] = amount;
+        supplements.push(key);
+        inferred.delete(key);
+      }
+    }
+  }
+  return {
+    nutrients,
+    supplements,
+    differences,
+    inferred: [...inferred],
+    basis: "g",
+  };
+}
+
+/** Package size is irrelevant only after verification of the same recipe.
+ * With no manufacturer reference, require the full normalized label signature
+ * as well as an explicitly identified variant and ingredient list. */
+export function formulationId(
+  label: ProductLabelNutrition | null,
+  food: FoodSummary | null,
+) {
+  const proof = label?.formulation;
+  if (proof?.manufacturerReference)
+    return JSON.stringify(["manufacturer", proof.manufacturerReference]);
+  const branded = food?.brandedFoodInfo;
+  const variant = label
+    ? proof?.variant
+    : branded?.brand_owner && branded.brand_name
+      ? JSON.stringify([
+          branded.brand_owner,
+          branded.brand_name,
+          food?.foodInfo.description,
+        ])
+      : null;
+  const ingredients = label ? proof?.ingredients : branded?.ingredients;
+  if (!variant || !ingredients?.trim()) return undefined;
+  const { nutrients, basis, inferred } = productEvidence(label, food);
+  const values = TIER1_NUTRIENT_KEYS.map((key) => {
+    const amount = nutrients[TIER1_NUTRIENTS[key].code];
+    return inferred.includes(key) ? null : (amount?.toFixed(6) ?? null);
+  });
+  if (values.filter((v) => v !== null).length < 4) return undefined;
+  const normalize = (s: string) => s.toLowerCase().trim().replace(/\s+/g, " ");
+  return JSON.stringify([
+    normalize(variant),
+    normalize(ingredients),
+    basis,
+    values,
+  ]);
+}
 
 /**
  * One `100 g = X <unit>` edge per labelled nutrient, provenance-tagged to this
@@ -91,9 +196,8 @@ export const labelNutritionMappings = (
 
 /**
  * Which source a product's nutrition contribution comes from. Precedence:
- * label > fdc_id (USDA) > none — a label supersedes USDA outright rather than
- * combining with it (see `productWasmInputs`), so this is a strict priority
- * order, not a union.
+ * label > fdc_id (USDA) > none — the primary source is the package label. A verified match may
+ * contribute individual missing nutrients.
  */
 export const productNutritionSource = (p: {
   labelNutrition: ProductLabelNutrition | null;

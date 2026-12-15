@@ -26,6 +26,7 @@ import {
   type RecipeDecisions,
   type RecipeYield,
   resolveRecipeServingValue,
+  resolveRecipeServingBounds,
   type StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { and, eq, inArray, or } from "drizzle-orm";
@@ -41,6 +42,7 @@ import {
   resolveMealIntake,
   resolvePortionWriteIntent,
 } from "~/lib/meal-intake";
+import { hasCurrentNutritionTotals } from "~/lib/nutrition-estimates";
 import {
   aggregateTotals,
   aggregateEstimates,
@@ -126,7 +128,8 @@ export const batchTotalsFor = (
   scale: number,
 ): NutritionTotals => {
   if (!totals) return pendingTotals("totals_missing");
-  if (!totalsComputedAt) return pendingTotals("totals_stale");
+  if (!totalsComputedAt || !hasCurrentNutritionTotals(totals))
+    return pendingTotals("totals_stale");
   return scaleTotals(totals, scale);
 };
 
@@ -150,10 +153,7 @@ export const recipeAmountSource = async (
     batch: batchTotalsFor(row.totals, row.totalsComputedAt, 1),
     yieldBasis: yieldBasisFor(null, null, row.yield, 1),
     recipeYield: row.yield,
-    servings: resolveRecipeServingValue({
-      servings: row.servings,
-      yield: row.yield,
-    }),
+    ...portionServings(row),
     scale: 1,
   };
 };
@@ -273,10 +273,7 @@ const resolvePreparationYield = async (
         occurrence.scale,
       ),
       recipeYield: sourceRecipe.yield,
-      servings: resolveRecipeServingValue({
-        servings: sourceRecipe.servings,
-        yield: sourceRecipe.yield,
-      }),
+      ...portionServings(sourceRecipe),
       scale: occurrence.scale,
     },
     nextActualYield,
@@ -1271,3 +1268,10 @@ export const getMealPreparations = (
   asOf?: Date,
 ): Promise<GetMealPreparationsOut> =>
   getMealPreparationsRaw(db, input, recipeCosting, asOf);
+
+function portionServings(
+  recipe: Parameters<typeof resolveRecipeServingBounds>[0],
+) {
+  const bounds = resolveRecipeServingBounds(recipe);
+  return { servings: bounds?.lower ?? null, servingsUpper: bounds?.upper };
+}

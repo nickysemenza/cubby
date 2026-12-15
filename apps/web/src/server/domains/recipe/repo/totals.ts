@@ -1,11 +1,13 @@
 import type { RecipeId } from "@cubby/schemas/identifiers";
 /**
  * Persistence + invalidation for precomputed recipe cost and nutrition totals.
- * Totals live in the `Recipe.totals` jsonb; `totalsComputedAt IS NULL` marks a
- * row stale. Marking is event-driven (recipe/product writes); recompute is done
- * by the broad recipes Job. See recipe-costing.ts.
+ * Totals live in the `Recipe.totals` jsonb. Recipe and product writes clear
+ * `totalsComputedAt`. The recipes Job also refreshes older calculation versions.
  */
-import { toStoredTotals } from "@cubby/schemas/nutrition";
+import {
+  NUTRITION_TOTALS_CALCULATION_VERSION,
+  toStoredTotals,
+} from "@cubby/schemas/nutrition";
 import type { StoredRecipeTotals } from "@cubby/schemas/recipe-shared";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
@@ -58,7 +60,8 @@ const retryTopLevelDeadlock = <T>(
   });
 };
 
-const recipeTotalsAreStale = sql`(${recipe.totalsComputedAt} IS NULL OR ${recipe.totals} IS NULL)`;
+const recipeTotalsUseCurrentVersion = sql`(${recipe.totals} ->> 'calculationVersion') IS NOT DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}`;
+const recipeTotalsAreStale = sql`(${recipe.totalsComputedAt} IS NULL OR NOT (${recipeTotalsUseCurrentVersion}))`;
 
 /**
  * Persist computed totals for one or many recipes in one raw `UPDATE ... FROM
@@ -82,7 +85,7 @@ const updateRecipeTotalsBatch = async (
     ),
     sql`, `,
   );
-  // Recalculation stamps advance even for equal totals; only value/readiness changes notify.
+  // Compare the full stored JSON, including evidence, before notifying readers.
   const changed = await unwrapDb(db).execute<{
     id: RecipeId;
     changed: boolean;
@@ -140,6 +143,7 @@ const markRecipeTotalsFresh = async (
       SELECT ${recipe.id} AS id, ${recipe.totalsComputedAt} IS NULL AS stale
       FROM ${recipe}
       WHERE ${recipe.id} = ANY(${uuidArrayParam(ids)})
+        AND ${recipeTotalsUseCurrentVersion}
       ORDER BY ${recipe.id} ASC
       FOR NO KEY UPDATE OF ${recipe}
     )

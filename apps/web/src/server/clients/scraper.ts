@@ -422,7 +422,11 @@ export const scrapedToImportRecipe = (w: WScrapedRecipe): ImportRecipe => {
       ingredients: section.ingredients,
       instructions: section.instructions,
     })),
-    servings: w.servings ?? recipeYield?.servings?.min,
+    servings:
+      recipeYield?.servings?.max != null &&
+      recipeYield.servings.max > recipeYield.servings.min
+        ? undefined
+        : (w.servings ?? recipeYield?.servings?.min),
     image: w.image ? { kind: "url", url: w.image } : undefined,
     // Carried for provenance; the converter doesn't store it yet (see docs/todos).
     url: w.url,

@@ -9,6 +9,7 @@ import {
   type NutritionInfo,
 } from "@cubby/usda";
 
+import { productEvidence } from "~/lib/label-nutrition";
 import { usdaFoodSourceOf } from "~/lib/nutrition-provenance";
 import { roundTo } from "~/lib/round-to";
 
@@ -37,12 +38,13 @@ export function buildNutritionDisplay(input: {
 }): ProductNutritionDisplay {
   const { labelNutrition: label, food } = input;
   const usda = usdaFoodSourceOf(food);
+  const evidence = productEvidence(label, food);
   if (label) {
     const measured = Object.entries(label.nutrients).flatMap(([key, value]) =>
       isNutrientKey(key) && value != null ? [{ key, value }] : [],
     );
     measured.sort((a, b) => a.key.localeCompare(b.key));
-    const inferredZero = [...new Set(label.inferredZeroNutrients ?? [])]
+    const inferredZero = evidence.inferred
       .filter((key) => label.nutrients[key] === undefined)
       .sort();
     return {
@@ -59,6 +61,16 @@ export function buildNutritionDisplay(input: {
           amount: roundAmount(value),
           inferred: false,
         })),
+        ...evidence.supplements.map((key) => ({
+          key,
+          label: `${nutrientRowLabel(key)} · USDA`,
+          amount: roundAmount(
+            (evidence.nutrients[TIER1_NUTRIENTS[key].code]! *
+              label.servingGrams) /
+              100,
+          ),
+          inferred: false,
+        })),
         ...inferredZero.map((key) => ({
           key,
           label: nutrientRowLabel(key),
@@ -71,7 +83,7 @@ export function buildNutritionDisplay(input: {
   }
   // The tier-1 per-100 g figures, not `nutrientSummary` (the ~115-row USDA
   // table MCP reads deliberately strip): the same set the web panels show.
-  const per100 = food?.nutritionInfo.nutrientsPer100 ?? {};
+  const per100 = evidence.nutrients;
   const rows = TIER1_NUTRIENT_KEYS.flatMap((key) => {
     const amount = per100[TIER1_NUTRIENTS[key].code];
     return amount == null
@@ -89,7 +101,7 @@ export function buildNutritionDisplay(input: {
     return {
       source: "usda",
       title: "From USDA",
-      basis: "Per 100 g",
+      basis: evidence.basis === "ml" ? "Per 100 mL" : "Per 100 g",
       sourceNote: null,
       inferenceEvidence: null,
       rows,

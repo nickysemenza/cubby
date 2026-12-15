@@ -148,7 +148,8 @@ export function NutrientDensityStats({
         </Description>
       ) : needsWeightMapping && canSeeStoredMappings ? (
         <Description>
-          Needs a {missingMappingKind} mapping on{" "}
+          Confirm {missingMappingKind === "weight" ? "grams" : "millilitres"}{" "}
+          per package for{" "}
           <EntityRefLink
             displayImage={
               displayImages[
@@ -161,7 +162,8 @@ export function NutrientDensityStats({
             entity="product"
             data={mappingProduct}
           />{" "}
-          to price per gram protein
+          to calculate cost per gram of protein. A serving may be only part of a
+          package.
         </Description>
       ) : null}
     </Row>

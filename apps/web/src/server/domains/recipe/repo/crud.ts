@@ -15,6 +15,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
+import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import {
   recipeLineOptionAsInput,
   type RecipeLineOptionOut,
@@ -851,7 +852,9 @@ export const findLexicalRecipeCandidatesBatch = async (
 
 /** A computed total, absent until the recipe's totals are computed. */
 const recipeTotalSql = (path: string) =>
-  sql`CASE WHEN ${recipe.totalsPublishedAt} IS NOT NULL THEN (${recipe.totals} #>> ${sql.raw(`'${path}'`)})::numeric END`;
+  sql`CASE WHEN ${recipe.totalsPublishedAt} IS NOT NULL
+  AND ${recipe.totalsComputedAt} IS NOT NULL
+  AND ${recipe.totals} ->> 'calculationVersion' = ${String(NUTRITION_TOTALS_CALCULATION_VERSION)} THEN (${recipe.totals} #>> ${sql.raw(`'${path}'`)})::numeric END`;
 
 const qb = new QueryBuilder();
 
