@@ -38,8 +38,7 @@ const scaledRecipeTotals = (
   scale: number,
 ): NutritionTotals => {
   if (!totals) return pendingTotals("totals_missing");
-  if (!totalsComputedAt || !hasCurrentNutritionTotals(totals))
-    return pendingTotals("totals_stale");
+  if (!totalsComputedAt) return pendingTotals("totals_stale");
   return scaleTotals(totals, scale);
 };
 
@@ -186,7 +185,7 @@ export const mealRecipeFields = (
         servings: mr.recipe.servings,
         yield: mr.recipe.yield,
         totals:
-          mr.recipe.totals && hasCurrentNutritionTotals(mr.recipe.totals)
+          mr.recipe.totals && mr.recipe.totalsPublishedAt
             ? withMacros(mr.recipe.totals)
             : null,
         storedProjectionVersions: {

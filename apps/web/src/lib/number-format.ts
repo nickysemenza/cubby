@@ -167,7 +167,8 @@ export function formatAiCostSubtotal(
 export function formatCurrencyRange(lower: number, upper?: number): string {
   const lowerText = formatCurrency(lower);
   const upperText = upper == null ? lowerText : formatCurrency(upper);
-  return upperText === lowerText ? lowerText : `${lowerText}–${upperText}`;
+  if (upperText !== lowerText) return `${lowerText}–${upperText}`;
+  return upper != null && upper !== lower ? `≈${lowerText}` : lowerText;
 }
 
 /** Format currency in compact notation (e.g. "$1.2M"). */

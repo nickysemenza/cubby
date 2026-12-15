@@ -1,4 +1,8 @@
-import { buildNutrition, type MeasureEstimate } from "@cubby/schemas/nutrition";
+import {
+  NUTRITION_TOTALS_CALCULATION_VERSION,
+  buildNutrition,
+  type MeasureEstimate,
+} from "@cubby/schemas/nutrition";
 import type {
   RecipeDecisions,
   StoredRecipeTotals,
@@ -20,6 +24,7 @@ const complete = (lower: number): MeasureEstimate => ({
 });
 
 const stored = (kcal: number): StoredRecipeTotals => ({
+  calculationVersion: NUTRITION_TOTALS_CALCULATION_VERSION,
   cost: complete(kcal / 100),
   nutrition: buildNutrition((key) =>
     key === "kcal"
@@ -46,6 +51,25 @@ const occurrence = (
 });
 
 describe("effective planned recipe totals", () => {
+  it("keeps published legacy decision totals visible while requesting live refresh", () => {
+    const { calculationVersion: _, ...legacy } = adjustedTotals;
+    const entry = occurrence({ decisionTotals: legacy });
+    expect(effectiveMealRecipeTotals(entry).totals).toBe(legacy);
+    expect(needsLiveDecisionTotals(entry)).toBe(true);
+    const totals = rollupMealTotals([
+      {
+        ...entry,
+        deletedAt: null,
+        scale: 1,
+        recipe: { ...entry.recipe, deletedAt: null },
+      },
+    ]);
+    expect(totals.nutrition.kcal).toMatchObject({
+      status: "complete",
+      lower: 600,
+    });
+  });
+
   it("prefers stored decision totals while decisions affect totals", () => {
     expect(effectiveMealRecipeTotals(occurrence())).toEqual({
       totals: adjustedTotals,

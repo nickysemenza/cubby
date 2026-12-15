@@ -122,11 +122,13 @@ export const hasCurrentNutritionTotals = (
   calculationVersion: typeof NUTRITION_TOTALS_CALCULATION_VERSION;
 } => totals?.calculationVersion === NUTRITION_TOTALS_CALCULATION_VERSION;
 
-/** Read the current calculation version of the stored projection. */
+/** Keep published numbers available while a new engine version backfills.
+ * Version freshness remains available to catch-up jobs and the costing inspector.
+ * A missing timestamp still means an explicitly invalidated projection. */
 export const totalsForRead = (
   totals: StoredNutritionTotals | null,
   totalsComputedAt: Date | null,
 ): NutritionTotals =>
-  hasCurrentNutritionTotals(totals) && totalsComputedAt != null
+  totals != null && totalsComputedAt != null
     ? withMacros(totals)
     : pendingTotals(totals == null ? "totals_missing" : "totals_stale");

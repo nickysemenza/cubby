@@ -1,7 +1,10 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { diaryFoodHistoryOut } from "@cubby/schemas/diary";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { buildNutrition } from "@cubby/schemas/nutrition";
+import {
+  NUTRITION_TOTALS_CALCULATION_VERSION,
+  buildNutrition,
+} from "@cubby/schemas/nutrition";
 import type { StoredRecipeTotals } from "@cubby/schemas/recipe-shared";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -38,6 +41,7 @@ import {
 
 /** Stored totals of one unscaled batch, with only calories known. */
 const batchKcal = (kcal: number): StoredRecipeTotals => ({
+  calculationVersion: NUTRITION_TOTALS_CALCULATION_VERSION,
   cost: { status: "unavailable", reason: "no_data" },
   nutrition: buildNutrition((key) =>
     key === "kcal"
@@ -468,7 +472,8 @@ describe("diary food identity reads", () => {
       { entityKind: "ingredient", entityId: bare.id },
     ]);
     expect(ingredientFacts.get(world.grain.id)).toEqual([
-      "200 kcal/100 g · package label",
+      "200 kcal/100 g",
+      "package label",
     ]);
     expect(ingredientFacts.get(bare.id)).toEqual(["No nutrition"]);
 
@@ -509,6 +514,6 @@ describe("diary food identity reads", () => {
           { entityKind: "ingredient", entityId: derived.id },
         ])
       ).get(derived.id),
-    ).toEqual(["made from Synthetic grain", "100 kcal/100 g · package label"]);
+    ).toEqual(["made from Synthetic grain", "100 kcal/100 g", "package label"]);
   });
 });

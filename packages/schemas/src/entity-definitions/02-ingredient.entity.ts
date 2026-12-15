@@ -302,14 +302,14 @@ export const { definition, readSchemas } = defineEntityModel(
               "derivedPart",
             ],
           },
+          { kind: "slot", id: "nutrition-product", title: "Nutrition" },
           {
             kind: "fields",
             id: "coverage",
-            title: "Coverage and summaries",
+            title: "Source and dates",
             fields: ["nutritionSourceProductId", "createdAt", "updatedAt"],
           },
           { kind: "slot", id: "recipe-usages", title: "Recipe lines" },
-          { kind: "slot", id: "nutrition-product", title: "Nutrition" },
         ],
       },
       list: {
@@ -356,7 +356,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "nutritionSourceProductId",
-          label: "Example product with nutrition",
+          label: "Single nutrition source",
           kind: "identifier",
           readKey: null,
           nullable: true,

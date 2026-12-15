@@ -252,10 +252,9 @@ fn evidence_precedence_is_per_nutrient() {
     );
     assert_eq!(protein["coverage"]["alternativesCovered"], 1);
 
-    // Uncontradicted, the Branded zero is still the best figure available.
+    // A sparse Branded zero alone is still missing evidence.
     let alone = log(grams(100.0), &[sparse]);
-    assert_eq!(nutrient(&alone["totals"], "203")["lower"], 0.0);
-    assert_eq!(nutrient(&alone["totals"], "203")["status"], "complete");
+    assert_eq!(nutrient(&alone["totals"], "203")["status"], "unavailable");
 }
 
 #[test]
@@ -532,4 +531,20 @@ fn coverage_json_from_before_alternatives_round_trips_unchanged() {
                      "coverage": {"covered": 1, "total": 1}});
     let estimate: recipebridge::WMeasureEstimate = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&estimate).unwrap(), old);
+}
+
+#[test]
+fn chosen_packages_keep_their_own_printed_values() {
+    let products = [
+        formulation(product("small", vec![label((100.0, "kcal"))]), "same"),
+        formulation(product("large", vec![label((110.0, "kcal"))]), "same"),
+    ];
+    for (id, amount) in [("small", 100.0), ("large", 110.0)] {
+        let result = recipe(
+            json!([{"id":"food","products":products}]),
+            json!([{"id":"root","rows":[line("food-line","food",grams(100.0))]}]),
+            json!({"food-line":{"product_id":id}}),
+        );
+        assert_eq!(nutrient(&result["estimates"], "208")["lower"], amount);
+    }
 }

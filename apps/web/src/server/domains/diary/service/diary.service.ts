@@ -165,9 +165,11 @@ function foodSourceKey(row: {
   productId: ProductShortcode | null;
   ingredientId: IngredientShortcode | null;
   name: string;
+  fdcId?: number;
 }): string {
   if (row.sourceKind === "product") return `product:${row.productId}`;
   if (row.sourceKind === "ingredient") return `ingredient:${row.ingredientId}`;
+  if (row.fdcId) return `usda:${row.fdcId}`;
   return `manual:${row.name.trim().toLowerCase()}`;
 }
 
@@ -176,7 +178,12 @@ function sourceOf(row: DiaryFoodRow): DiaryFoodSource {
     return { sourceKind: "product", productId: row.productId! };
   if (row.sourceKind === "ingredient")
     return { sourceKind: "ingredient", ingredientId: row.ingredientId! };
-  return { sourceKind: "manual", name: row.name, nutrients: row.nutrients! };
+  return {
+    sourceKind: "manual",
+    name: row.name,
+    nutrients: row.nutrients!,
+    ...(row.fdcId ? { fdcId: row.fdcId } : {}),
+  };
 }
 
 function draftOf(
@@ -189,6 +196,7 @@ function draftOf(
     return row.nutrients && row.name.trim()
       ? {
           sourceKind: "manual",
+          ...(row.fdcId ? { fdcId: row.fdcId } : {}),
           ledgerPartyId,
           name: row.name.trim(),
           nutrients: row.nutrients,

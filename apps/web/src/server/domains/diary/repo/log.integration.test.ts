@@ -4,13 +4,17 @@ import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { createIntakeClock } from "~/lib/meal-intake";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { meal, mealFoodEntry } from "~/server/db/schema";
+import { saveMealFood } from "~/server/domains/meal/repo/food";
 import { getMealNutrition } from "~/server/domains/meal/service/meal-nutrition.service";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 
+import { rankFoodSuggestions } from "../service/diary.service";
 import { logDiaryFoodsTx } from "./move";
+import { readPersonFoodRows } from "./reads";
 
 describe("logging in a meal slot", () => {
   const ctx = withTestDb();
@@ -98,7 +102,7 @@ describe("logging in a meal slot", () => {
         ].map(([kcal, fiber]) => ({
           kcal,
           fiber,
-          iron: 0,
+          ...(unit === "g" ? { iron: 0 } : {}),
           usda: {
             basis: { value: 100, unit },
             food: {
@@ -126,6 +130,79 @@ describe("logging in a meal slot", () => {
         }),
         expect.objectContaining({ sourceKind: "manual" }),
       ]);
+      const existing = rows[0]!.entry;
+      const { usda: snapshot, ...portion } = existing.nutrients!;
+      await saveMealFood(
+        ctx.db,
+        {
+          id: existing.id,
+          isEstimate: false,
+          mealId,
+          ledgerPartyId: first.shortcode,
+          sourceKind: "manual",
+          name: "Same food renamed",
+          nutrients: { kcal: portion.kcal! },
+        },
+        ctx.actor,
+      );
+      const [saved] = await getDb(ctx.db)
+        .select()
+        .from(mealFoodEntry)
+        .where(eq(mealFoodEntry.id, existing.id));
+      expect(saved!.nutrients?.usda).toEqual(snapshot);
+      expect(saved!.amountValue).toBe(existing.amountValue);
+      const history = await readPersonFoodRows(ctx.db, {
+        ledgerPartyId: first.id,
+        from: input.date,
+        to: input.date,
+        clock: createIntakeClock(new Date("2024-07-25T12:00:00Z")),
+      });
+      const suggestions = rankFoodSuggestions({
+        rows: history,
+        ledgerPartyId: first.shortcode,
+        mealType: "lunch",
+        date: "2024-07-25",
+        limit: 5,
+        stock: () => null,
+      });
+      expect(suggestions[0]?.draft).toMatchObject({
+        sourceKind: "manual",
+        fdcId,
+      });
+      const replay = diaryLogInput.parse({
+        ...slot,
+        date: "2024-07-26",
+        entries: [suggestions[0]!.draft],
+      });
+      const repeated = await withTransaction(ctx.db, (tx) =>
+        logDiaryFoodsTx(tx, replay, ctx.actor, { findFoodsBatch }),
+      );
+      const repeatedRows = await getMealNutrition(
+        ctx.db,
+        { mealId: repeated.mealId },
+        { findFoodsBatch },
+      );
+      expect(
+        repeatedRows.people.flatMap((person) => person.foods)[0],
+      ).toMatchObject({ sourceKind: "manual", usda: { food: { fdcId } } });
+      await saveMealFood(
+        ctx.db,
+        {
+          id: existing.id,
+          isEstimate: false,
+          mealId,
+          ledgerPartyId: first.shortcode,
+          sourceKind: "manual",
+          name: "Edited food",
+          nutrients: { ...portion, kcal: 999 },
+        },
+        ctx.actor,
+      );
+      const [edited] = await getDb(ctx.db)
+        .select()
+        .from(mealFoodEntry)
+        .where(eq(mealFoodEntry.id, existing.id));
+      expect(edited!.nutrients?.usda).toBeUndefined();
       const wrongUnit = diaryLogInput.parse({
         ...slot,
         entries: [

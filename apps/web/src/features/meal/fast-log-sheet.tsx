@@ -115,6 +115,7 @@ import {
   MealMacroInline,
   SpokenMeasure,
 } from "./meal-contributions";
+import { amountRange } from "./meal-measurement";
 import { mealEstimateText } from "./meal-measurement";
 import { RecipeLogEditor, recentPreparationText } from "./recipe-log-editor";
 import type { DiaryPreparationTarget } from "./shared-portion-balancer";
@@ -749,6 +750,7 @@ function FastLogSheetContent({
                 return {
                   ledgerPartyId: eaterId,
                   sourceKind: "manual",
+                  ...(item.fdcId ? { fdcId: item.fdcId } : {}),
                   name: item.name,
                   amount: item.amount
                     ? {
@@ -1379,7 +1381,7 @@ function RecentAndSearchPanel({
                       recentPreparation &&
                         `Leftovers · ${recentPreparationText(recentPreparation)}`,
                       kcalPerServing != null &&
-                        `${formatCount(kcalPerServing, 0)} kcal per serving`,
+                        `${amountRange(kcalPerServing, suggestion.kcalPerServingUpper ?? kcalPerServing, 0).text} kcal per serving`,
                       item.secondary,
                     ]
                       .filter(Boolean)

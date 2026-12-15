@@ -36,7 +36,7 @@ export const mealFoodNutrients = mealFoodNutrientValues.refine(
 );
 export type MealFoodNutrients = z.infer<typeof mealFoodNutrients>;
 
-const mealUsdaBasisUnit = z.enum(["g", "ml"]);
+const mealUsdaBasisUnit = z.union([z.literal("g"), z.literal("ml")]);
 
 export const mealUsdaFoodSelection = {
   sourceKind: z.literal("usda"),

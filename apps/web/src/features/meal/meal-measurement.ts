@@ -1,5 +1,6 @@
 import {
   hasKnownEstimate,
+  estimateCoverage,
   type MeasureEstimate,
   type MeasureEstimateCoverage,
 } from "@cubby/schemas/nutrition";
@@ -9,7 +10,7 @@ import { formatCount } from "~/lib/number-format";
 export function alternativeCoverage(
   estimate: MeasureEstimate,
 ): MeasureEstimateCoverage | undefined {
-  return estimate.status === "pending" ? undefined : estimate.coverage;
+  return estimateCoverage(estimate);
 }
 
 export function hasMissingAlternatives(estimate: MeasureEstimate): boolean {

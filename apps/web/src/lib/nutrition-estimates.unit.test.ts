@@ -34,13 +34,13 @@ const totals = (value: number): NutritionTotals =>
   });
 
 describe("stored nutrition totals", () => {
-  it("marks a legacy payload stale even with a publication timestamp", () => {
+  it("serves a published legacy payload while the new version backfills", () => {
     const freshAt = new Date("2026-01-01T00:00:00Z");
     const value = totals(4);
     const legacy = { cost: value.cost, nutrition: value.nutrition };
     const stored = toStoredTotals(value);
     const stale = { status: "pending", reason: "totals_stale" };
-    expect(totalsForRead(legacy, freshAt).cost).toEqual(stale);
+    expect(totalsForRead(legacy, freshAt)).toEqual(value);
     expect(totalsForRead(stored, null).cost).toEqual(stale);
     expect(totalsForRead(stored, freshAt)).toEqual(value);
     expect(totalsForRead(null, freshAt).cost).toEqual({

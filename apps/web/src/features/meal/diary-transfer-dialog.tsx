@@ -98,6 +98,7 @@ export function DiaryTransferDialog({
             ? {
                 ...common,
                 sourceKind: "manual",
+                ...(food.usda ? { fdcId: food.usda.food.fdcId } : {}),
                 amount: food.amount,
                 name: food.name,
                 nutrients: food.nutrients,

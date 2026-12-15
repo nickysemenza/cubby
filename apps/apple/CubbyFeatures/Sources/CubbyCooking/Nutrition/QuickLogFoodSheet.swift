@@ -170,8 +170,9 @@ struct QuickLogFoodSheet: View {
     }
 
     private var selectedUsdaUnit: String? {
-        guard case .usdaFood(_, let unit, _, _, _, _) = selectedHit?.kind else { return nil }
-        return unit
+        if case .usdaFood(_, let unit, _, _, _, _) = selectedHit?.kind { return unit }
+        if selectedRecent?.fdcID != nil { return selectedRecent?.lastAmount?.unit }
+        return nil
     }
 
     init(
@@ -321,9 +322,17 @@ struct QuickLogFoodSheet: View {
             let factor = amount.value / 100.0
             baseMacros = (k * factor, (p ?? 0) * factor, (c ?? 0) * factor, (f ?? 0) * factor)
         } else if case .manual(let nutrients) = selectedRecent?.source, nutrients["kcal"] != nil {
+            let factor: Double
+            if selectedRecent?.fdcID != nil, let original = selectedRecent?.lastAmount,
+                let amount = parsedAmount, original.unit == amount.unit, original.value > 0
+            {
+                factor = amount.value / original.value
+            } else {
+                factor = 1
+            }
             baseMacros = (
-                nutrients["kcal"] ?? 0, nutrients["protein"] ?? 0, nutrients["carbs"] ?? 0,
-                nutrients["fat"] ?? 0
+                (nutrients["kcal"] ?? 0) * factor, (nutrients["protein"] ?? 0) * factor,
+                (nutrients["carbs"] ?? 0) * factor, (nutrients["fat"] ?? 0) * factor
             )
         } else {
             baseMacros = nil
@@ -727,6 +736,7 @@ struct QuickLogFoodSheet: View {
 
     private var selectedSourceLabel: String? {
         if case .usdaFood = selectedHit?.kind { return "USDA" }
+        if selectedRecent?.fdcID != nil { return "USDA" }
         if case .manual = selectedRecent?.source { return "Manual" }
         return nil
     }
@@ -936,7 +946,7 @@ struct QuickLogFoodSheet: View {
             }
         let amount = item.usualAmount ?? item.draft.amount
         return RecentFrequentFood(
-            id: item.key, name: item.name, source: source,
+            id: item.key, name: item.name, source: source, fdcID: item.draft.fdcID,
             lastAmount: amount.map { ($0.value, $0.unit) }, lastEaterID: item.draft.personID,
             count: item.timesLogged, lastDate: item.lastLoggedOn, isEstimate: item.draft.isEstimate)
     }
@@ -1081,6 +1091,12 @@ struct QuickLogFoodSheet: View {
                     sourceKind: "ingredient",
                     ingredientID: id, assignments: assignments, isEstimate: item.isEstimate)
             case .manual(let nutrients):
+                if let fdcID = item.fdcID {
+                    try await model.saveUsdaFoodEntries(
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        editingID: nil, fdcID: fdcID, assignments: assignments, isEstimate: item.isEstimate)
+                    break
+                }
                 try await model.saveFoodEntries(
                     slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
                     sourceKind: "manual",
@@ -1256,6 +1272,13 @@ struct QuickLogFoodSheet: View {
                         sourceKind: "ingredient",
                         ingredientID: id, assignments: assignments, isEstimate: isEstimate)
                 case .manual(let nutrients):
+                    if let fdcID = recent.fdcID {
+                        try await model.saveUsdaFoodEntries(
+                            slot: selectedSlot,
+                            existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                            editingID: nil, fdcID: fdcID, assignments: assignments, isEstimate: isEstimate)
+                        break
+                    }
                     try await model.saveFoodEntries(
                         slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
                         sourceKind: "manual",

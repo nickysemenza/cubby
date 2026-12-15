@@ -174,7 +174,8 @@ impl ProductAlternatives {
             .map(|pool| {
                 let mut best = best_evidence(pool);
                 best.retain(|unit, e| {
-                    e.rank > EvidenceRank::InferredZero || !reported.contains(unit)
+                    e.rank != EvidenceRank::BrandedZero
+                        && (e.rank > EvidenceRank::InferredZero || !reported.contains(unit))
                 });
                 best
             })
@@ -191,11 +192,20 @@ impl ProductAlternatives {
                     .filter_map(nutrient_side)
                     .map(|(unit, _)| unit)
                     .collect();
+                // A manufacturer's formulation match can fill omissions, but
+                // cannot replace the printed value of a particular package.
+                let printed = pairs
+                    .label
+                    .iter()
+                    .filter_map(nutrient_side)
+                    .map(|(unit, _)| unit)
+                    .collect::<HashSet<_>>();
                 // Stable edge order keeps conversion paths deterministic.
                 let mut facts: Vec<&Evidence<'_>> = evidence
                     .get(formulation)
                     .into_iter()
                     .flat_map(HashMap::values)
+                    .filter(|fact| !printed.contains(&fact.unit))
                     .collect();
                 facts.sort_by(|left, right| left.unit.cmp(&right.unit));
                 let (inferred, measured): (Vec<_>, Vec<_>) = facts
@@ -212,6 +222,7 @@ impl ProductAlternatives {
                     .map(|e| e.pair.clone())
                     .chain(pairs.shared.iter().cloned())
                     .chain(measured.iter().map(|e| e.pair.clone()))
+                    .chain(pairs.label.iter().cloned())
                     .collect();
                 Alternative {
                     id: product.id.clone(),

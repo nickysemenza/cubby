@@ -77,7 +77,11 @@ export function computeNutrientDensityFigures(
       : null;
   const costPerGramProtein =
     price != null ? costPerNutrient(price, proteinGramsPerEach) : null;
-  const needsWeightMapping = price != null && basisAmountPerEach == null;
+  const needsWeightMapping =
+    price != null &&
+    protein != null &&
+    protein > 0 &&
+    basisAmountPerEach == null;
   const missingMappingKind = basis === "ml" ? "volume" : "weight";
 
   return {
@@ -145,6 +149,10 @@ export function NutrientDensityStats({
       {costPerGramProtein != null ? (
         <Description>
           {formatCurrency(costPerGramProtein)} / g protein
+        </Description>
+      ) : price != null && getNutrientValueByKey(nutrients, "protein") === 0 ? (
+        <Description>
+          Zero protein. Cost per gram of protein does not apply.
         </Description>
       ) : needsWeightMapping && canSeeStoredMappings ? (
         <Description>

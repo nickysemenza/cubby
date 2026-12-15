@@ -629,7 +629,22 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
                 ),
               )
           : [];
-        return { linked, stocked: new Set(stocked.map((row) => row.code)) };
+        const exclusions = await unwrapDb(page.db)
+          .select({ id: ingredient.id, naKinds: ingredient.naKinds })
+          .from(ingredient)
+          .where(
+            inArray(
+              ingredient.id,
+              page.ids.map((id) => parseEntityId("ingredient", id)),
+            ),
+          );
+        return {
+          linked,
+          stocked: new Set(stocked.map((row) => row.code)),
+          exclusions: new Map<string, unknown>(
+            exclusions.map((row) => [row.id, row.naKinds]),
+          ),
+        };
       });
       const usages = bind.ids(({ db, ids }) =>
         loadIngredientRecipeUsages(db, ids),
@@ -665,10 +680,10 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
         ),
         comparison.fields(
           rawIngredientDetail.pick({ nutritionComparison: true }),
-          (row, { linked, stocked }) => {
+          (row, { linked, stocked, exclusions }) => {
             const products = linked.get(row.id) ?? [];
             const sources = products.filter((p) => p.labelNutrition || p.food);
-            const unit =
+            const unit: "g" | "ml" =
               sources.length > 0 &&
               sources.every(
                 (p) => !p.labelNutrition && servingBasisUnit(p.food) === "ml",
@@ -679,7 +694,12 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
               { value: 100, unit },
               {
                 kind: "ingredient",
-                ingredient: { naKinds: row.naKinds, product: products },
+                ingredient: {
+                  naKinds: rawIngredientOutput.shape.naKinds.parse(
+                    exclusions.get(row.id) ?? [],
+                  ),
+                  product: products,
+                },
               },
             ).totals.nutrition;
             return {
@@ -696,7 +716,7 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
               },
             };
           },
-          { scope: "detail", storedKeys: ["naKinds"] },
+          { scope: "detail" },
         ),
         usages.fields(
           rawIngredientDetail.pick({ recipeUsages: true }),

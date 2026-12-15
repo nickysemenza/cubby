@@ -35,7 +35,7 @@ export type CashFlowScenario = z.infer<typeof cashFlowScenarioSchema>;
 
 export const CASH_FLOW_MAX_SCENARIOS = 20;
 
-export const cashFlowCommitmentMoveSchema = z.object({
+const cashFlowCommitmentMoveSchema = z.object({
   id: expenseShortcode,
   date: plainDate,
 });

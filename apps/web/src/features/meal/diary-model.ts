@@ -329,6 +329,7 @@ export type RecentFoodItem =
   | {
       key: string;
       sourceKind: "manual";
+      fdcId?: number;
       name: string;
       amount: MealFoodAmount | null;
       nutrients: MealFoodNutrients;
@@ -399,10 +400,11 @@ export function extractRecentAndFrequentFoods(
       } else if (entry.sourceKind === "manual" && entry.nutrients) {
         const normalized = entry.name.trim().toLowerCase();
         if (!normalized) continue;
-        key = `manual:${normalized}`;
+        key = entry.usda ? `usda:${entry.usda.fdcId}` : `manual:${normalized}`;
         candidate = {
           key,
           sourceKind: "manual",
+          ...(entry.usda ? { fdcId: entry.usda.fdcId } : {}),
           name: entry.name.trim(),
           amount: entry.amount,
           nutrients: entry.nutrients,

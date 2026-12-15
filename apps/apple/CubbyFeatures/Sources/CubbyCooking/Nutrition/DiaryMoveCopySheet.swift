@@ -128,7 +128,8 @@ struct DiaryMoveCopySheet: View {
                     copy.personID = personID
                     return DiaryLogDraft(
                         id: "\(draft.id)|\(personID)", name: copy.name, source: copy.source,
-                        personID: personID, amount: copy.amount, isEstimate: copy.isEstimate)
+                        personID: personID, amount: copy.amount, isEstimate: copy.isEstimate,
+                        fdcID: copy.fdcID)
                 }
             }
         }

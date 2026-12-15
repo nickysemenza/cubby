@@ -448,6 +448,49 @@ export function ProductLabelNutritionField({
               placeholder="e.g. Hero package label"
               nullable
             />
+            <Disclosure summary="Same formulation across packages">
+              <Stack gap="sm">
+                <Description>
+                  Use the same manufacturer reference on confirmed matches, or
+                  enter the variant and ingredients for a label comparison.
+                  Package prices stay separate.
+                </Description>
+                <UnifiedTextField
+                  form={form}
+                  name={`${field.key}.formulation.manufacturerReference`}
+                  label="Manufacturer formulation reference"
+                  nullable
+                />
+                <UnifiedTextField
+                  form={form}
+                  name={`${field.key}.formulation.variant`}
+                  label="Brand and variant"
+                  nullable
+                />
+                <UnifiedTextField
+                  form={form}
+                  name={`${field.key}.formulation.ingredients`}
+                  label="Full ingredient list"
+                  nullable
+                />
+                <NullableNumericField
+                  form={form}
+                  step="1"
+                  name={`${field.key}.formulation.verifiedFdcId`}
+                  label="Verified USDA food ID"
+                />
+                <Description>
+                  Only a verified match can supply nutrients omitted from this
+                  label.
+                </Description>
+                <UnifiedTextField
+                  form={form}
+                  name={`${field.key}.formulation.evidence`}
+                  label="How you verified the match"
+                  nullable
+                />
+              </Stack>
+            </Disclosure>
             <div className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
               {LABEL_NUTRIENT_ORDER.map((key) => {
                 const info = TIER1_NUTRIENTS[key];

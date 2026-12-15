@@ -42,7 +42,6 @@ import {
   resolveMealIntake,
   resolvePortionWriteIntent,
 } from "~/lib/meal-intake";
-import { hasCurrentNutritionTotals } from "~/lib/nutrition-estimates";
 import {
   aggregateTotals,
   aggregateEstimates,
@@ -128,8 +127,7 @@ export const batchTotalsFor = (
   scale: number,
 ): NutritionTotals => {
   if (!totals) return pendingTotals("totals_missing");
-  if (!totalsComputedAt || !hasCurrentNutritionTotals(totals))
-    return pendingTotals("totals_stale");
+  if (!totalsComputedAt) return pendingTotals("totals_stale");
   return scaleTotals(totals, scale);
 };
 
@@ -1010,6 +1008,7 @@ const getMealPreparationsRaw = async (
       yieldBasis: MealPreparationYieldBasis;
       recipeYield: RecipeYield | null;
       recipeServings: number | null;
+      recipeServingsUpper?: number;
       totals: NutritionTotals;
       portions: PortionRow[];
     }
@@ -1051,6 +1050,10 @@ const getMealPreparationsRaw = async (
           servings: row.recipeServings,
           yield: row.recipeYield,
         }),
+        recipeServingsUpper: resolveRecipeServingBounds({
+          servings: row.recipeServings,
+          yield: row.recipeYield,
+        })?.upper,
         totals: effectiveBatchTotalsFor(row),
         portions: [],
       };
@@ -1133,6 +1136,7 @@ const getMealPreparationsRaw = async (
         yieldBasis: preparation.yieldBasis,
         recipeYield: preparation.recipeYield,
         servings: preparation.recipeServings,
+        servingsUpper: preparation.recipeServingsUpper,
         scale: preparation.scale,
       }),
     }));
@@ -1220,6 +1224,7 @@ const getMealPreparationsRaw = async (
       yieldBasis: preparation.yieldBasis,
       recipeYield: preparation.recipeYield,
       recipeServings: preparation.recipeServings,
+      recipeServingsUpper: preparation.recipeServingsUpper,
       warnings: preparationWarnings(preparation),
       totals: preparation.totals,
       sourceSummary: preparedHere

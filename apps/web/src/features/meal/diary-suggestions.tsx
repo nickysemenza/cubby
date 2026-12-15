@@ -14,6 +14,7 @@ import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
+import { amountRange } from "./meal-measurement";
 import { recentPreparationText } from "./recipe-log-editor";
 
 type DiarySuggestionSelection = {
@@ -172,7 +173,7 @@ export function DiarySuggestions({
                       recipe.usualAmount &&
                         `Usually ${formatFoodAmount(recipe.usualAmount)}`,
                       recipe.kcalPerServing != null &&
-                        `${formatCount(recipe.kcalPerServing, 0)} kcal per serving`,
+                        `${amountRange(recipe.kcalPerServing, recipe.kcalPerServingUpper ?? recipe.kcalPerServing, 0).text} kcal per serving`,
                     ]
                       .filter(Boolean)
                       .join(" · ")}

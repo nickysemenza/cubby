@@ -1,3 +1,4 @@
+import { fdcId } from "@cubby/usda";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { withFieldEnvelopes } from "./field-envelope";
@@ -75,6 +76,7 @@ export const saveMealFoodInput = z.discriminatedUnion("sourceKind", [
   z.object({
     ...foodEntryCommon,
     sourceKind: z.literal("manual"),
+    fdcId: fdcId.optional(),
     name: z.string().trim().min(1).max(200),
     nutrients: mealFoodNutrients,
     amount: mealFoodAmount.nullable().optional(),

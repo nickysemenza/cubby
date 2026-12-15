@@ -15,6 +15,7 @@ import {
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { type MealIntakeIntent, mealScale } from "@cubby/schemas/meal-shared";
 import { resolveRecipeServingValue } from "@cubby/schemas/recipe-shared";
+import type { FoodSummary } from "@cubby/usda";
 import { and, asc, eq } from "drizzle-orm";
 
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
@@ -358,6 +359,7 @@ export async function logDiaryFoodsTx(
   input: DiaryLogInput,
   actor: ActorContext,
   usdaClient?: UsdaFoodBatchPort,
+  resolvedSources?: Map<number, FoodSummary>,
 ) {
   await lockSlot(tx, input);
   const target = await resolveTargetMeal(tx, actor, input);
@@ -371,6 +373,7 @@ export async function logDiaryFoodsTx(
     })),
     actor,
     usdaClient,
+    resolvedSources,
   );
   return { ...result, mealId };
 }

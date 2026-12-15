@@ -671,16 +671,24 @@ describe("calculateTotals with the consumption model", () => {
       [{ a: { value: 1, unit: "cup" }, b: { value: 100, unit: "g" } }],
       { "307": 0 },
     );
+    const source = zeroSodium.product[0]!.food!;
+    source.foodInfo.data_type = "sr_legacy_food";
     const costing = costRecipe(
       [makeEntry("zero", "zero sodium food", [{ value: 1, unit: "cup" }])],
       { zero: zeroSodium },
     );
 
-    expect(costing.rows[0]?.nutrition.sodium).toEqual({
+    expect(costing.rows[0]?.nutrition.sodium).toMatchObject({
       status: "complete",
       lower: 0,
       upper: null,
-      coverage: { covered: 1, total: 1 },
+      coverage: {
+        covered: 1,
+        total: 1,
+        alternativesCovered: 1,
+        alternativesTotal: 1,
+        mean: 0,
+      },
     });
     expect(costing.totals.estimates.nutrition.sodium).toEqual(
       costing.rows[0]?.nutrition.sodium,

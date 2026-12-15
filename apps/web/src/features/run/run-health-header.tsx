@@ -1,6 +1,10 @@
 import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
-import type { RunWorkPhase } from "@cubby/schemas/run-work-progress";
+import {
+  runWorkEstimate,
+  formatRunWorkEstimate,
+  type RunWorkPhase,
+} from "@cubby/schemas/run-work-progress";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -209,10 +213,13 @@ function activeWorkText(
 ): string | null {
   if (health.verdict === "ended" || !phase) return null;
   const resumes = phase.resumesAt ?? health.waitingOn?.until ?? null;
+  const range = runWorkEstimate(phase);
   const parts = [
-    phase.etaSeconds !== null
-      ? `${formatEta(phase.etaSeconds)} work remaining${phase.estimateState === "stale" ? " (stale estimate)" : ""}`
-      : null,
+    range
+      ? `${formatRunWorkEstimate(range)}${phase.estimateState === "stale" ? " (stale estimate)" : ""}`
+      : phase.etaSeconds !== null
+        ? `${formatEta(phase.etaSeconds)} work remaining${phase.estimateState === "stale" ? " (stale estimate)" : ""}`
+        : null,
     resumes ? `resumes ${clockTime(resumes)}` : null,
   ].filter((part) => part !== null);
   return parts.length ? parts.join(" · ") : null;

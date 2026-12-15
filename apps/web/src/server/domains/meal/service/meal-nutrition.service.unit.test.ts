@@ -6,7 +6,11 @@ import type {
   RecipeId,
 } from "@cubby/schemas/identifiers";
 import { nutritionMeal } from "@cubby/schemas/meal";
-import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
+import {
+  toStoredTotals,
+  buildNutrition,
+  withMacros,
+} from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -140,7 +144,7 @@ describe("meal nutrition intake unification", () => {
               "00000000-0000-4000-8000-000000000030" as RecipeId,
             recipeId: recipeCode,
             name: "Stir fry",
-            recipeTotals: batchTotals(1000, 80),
+            recipeTotals: toStoredTotals(batchTotals(1000, 80)),
             totalsComputedAt: new Date("2026-08-14T00:00:00Z"),
             recipeYield: null,
             recipeServings: 2,
@@ -166,7 +170,7 @@ describe("meal nutrition intake unification", () => {
               "00000000-0000-4000-8000-000000000030" as RecipeId,
             recipeId: recipeCode,
             name: "Stir fry",
-            recipeTotals: batchTotals(1000, 80),
+            recipeTotals: toStoredTotals(batchTotals(1000, 80)),
             totalsComputedAt: new Date("2026-08-14T00:00:00Z"),
             recipeYield: null,
             recipeServings: 2,

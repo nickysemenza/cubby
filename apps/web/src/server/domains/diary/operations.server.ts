@@ -39,6 +39,7 @@ import {
 } from "~/server/domains/diary/service/diary.service";
 import { requireHealthAccess } from "~/server/domains/health/repo/archive";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import { resolveUsdaSources } from "~/server/domains/meal/repo/food";
 import {
   currentFoodKcal,
   getNutritionRange,
@@ -432,17 +433,20 @@ export async function diaryFoodHistory(
 
 export const diaryHandlers = implementOperationDomain(diaryContract, {
   week: (context, input) => diaryWeek(context, input),
-  log: (context, input) =>
-    withTransaction(context.db, async (tx) => {
+  log: async (context, input) => {
+    const sources = await resolveUsdaSources(input.entries, context.usdaClient);
+    return withTransaction(context.db, async (tx) => {
       const result = await logDiaryFoodsTx(
         tx,
         input,
         context.actorContext,
         context.usdaClient,
+        sources,
       );
       await recordChange(tx, { kind: "source", categories: ["meal"] });
       return result;
-    }),
+    });
+  },
   savePreparation: (context, input) =>
     withTransaction(context.db, async (tx) => {
       const result = await saveDiaryPreparationTx(

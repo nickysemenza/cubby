@@ -58,6 +58,7 @@ export interface DiaryFoodRow {
   productId: ProductShortcode | null;
   ingredientId: IngredientShortcode | null;
   name: string;
+  fdcId?: number;
   nutrients: MealFoodNutrients | null;
   amount: MealFoodAmount | null;
   isEstimate: boolean;
@@ -141,6 +142,9 @@ export async function readPersonFoodRows(
         ingredientId: row.ingredientShortcode
           ? parseShortcodeFor("ingredient", row.ingredientShortcode)
           : null,
+        ...(entry.nutrients?.usda
+          ? { fdcId: entry.nutrients.usda.food.fdcId }
+          : {}),
         name:
           entry.sourceKind === "product"
             ? (row.productName ?? "")

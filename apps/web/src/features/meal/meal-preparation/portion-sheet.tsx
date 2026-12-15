@@ -1237,6 +1237,7 @@ function PortionDraftRow({
                   yieldBasis: source.yieldBasis,
                   recipeYield: source.recipeYield,
                   servings: source.recipeServings,
+                  servingsUpper: source.recipeServingsUpper,
                   scale: source.scale,
                 })
               : null

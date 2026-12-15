@@ -379,9 +379,7 @@ export async function cashFlowProjection(
       (row.status !== "not_started" || input.includeNotStarted),
   );
   const estimateIds = new Set(
-    eligibleProjects
-      .filter((row) => row.costEstimate !== null)
-      .map((row) => row.id),
+    projectRows.filter((row) => row.costEstimate !== null).map((row) => row.id),
   );
   const hasEstimatedAncestor = (parentId: ProjectId | null): boolean => {
     const seen = new Set<ProjectId>();
@@ -406,6 +404,7 @@ export async function cashFlowProjection(
     }
     if (row.costEstimate === null) continue;
     projectsCovered++;
+    if (row.costEstimate <= 0) continue;
     const subtree = subtreeRollups.get(row.id);
     const actual = dollars(
       cents(subtree?.actualSpent ?? 0) - cents(subtree?.credits ?? 0),

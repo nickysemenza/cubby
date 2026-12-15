@@ -1,3 +1,4 @@
+import { fdcId } from "@cubby/usda";
 /**
  * Per-person food diary reads and moves layered over Meals.
  *
@@ -263,6 +264,7 @@ const diaryFoodSource = z
     }),
     z.object({
       sourceKind: z.literal("manual"),
+      fdcId: fdcId.optional(),
       name: z.string(),
       nutrients: mealFoodNutrients,
     }),
@@ -293,6 +295,7 @@ const diaryFoodDraft = z
     }),
     z.object({
       sourceKind: z.literal("manual"),
+      fdcId: fdcId.optional(),
       ledgerPartyId: ledgerPartyShortcode,
       name: z.string().trim().min(1).max(200),
       nutrients: mealFoodNutrients,

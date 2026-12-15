@@ -10,7 +10,10 @@ import type {
 } from "@cubby/schemas/meal";
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate, withMacros } from "@cubby/schemas/nutrition";
-import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
+import {
+  recipeServingsForRead,
+  recipeServingBoundsForRead,
+} from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
 import {
   skipToken,
@@ -47,15 +50,25 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
+import { amountRange } from "./meal-measurement";
 import { ServingYieldWarnings } from "./meal-nutrition";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 export function recentPreparationText(batch: DiaryRecentPreparation) {
   const remaining = [
-    batch.remainingGrams != null &&
-      formatFoodAmount({ value: batch.remainingGrams, unit: "g" }),
-    batch.remainingServings != null &&
-      formatFoodAmount({ value: batch.remainingServings, unit: "serving" }),
+    batch.remainingGramsUpper != null
+      ? amountRange(batch.remainingGrams ?? 0, batch.remainingGramsUpper, 2)
+          .text + " g"
+      : batch.remainingGrams != null &&
+        formatFoodAmount({ value: batch.remainingGrams, unit: "g" }),
+    batch.remainingServingsUpper != null
+      ? amountRange(
+          batch.remainingServings ?? 0,
+          batch.remainingServingsUpper,
+          2,
+        ).text + " servings"
+      : batch.remainingServings != null &&
+        formatFoodAmount({ value: batch.remainingServings, unit: "serving" }),
   ]
     .filter(Boolean)
     .join(" / ");
@@ -152,22 +165,38 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
     assigned?.status === "complete" && batchServings != null
       ? (remainingGrams != null && batch?.yieldBasis.lowerGrams
           ? Math.max(0, remainingGrams) / batch.yieldBasis.lowerGrams
-          : Math.max(0, 1 - assigned.lower)) * batchServings
+          : Math.max(0, 1 - (assigned.upper ?? assigned.lower))) * batchServings
       : null;
-  const leftover = batch
-    ? {
-        mealRecipeId: batch.mealRecipeId,
-        mealId: batch.sourceMeal.id,
-        cookedOn: batch.sourceMeal.date,
-        remainingGrams:
-          remainingGrams != null && remainingGrams > 0 ? remainingGrams : null,
-        remainingServings:
-          remainingServings != null && remainingServings > 0
-            ? remainingServings
-            : null,
-        totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
-      }
-    : null;
+  const leftover =
+    batch && recentPreparation?.mealRecipeId === batch.mealRecipeId
+      ? recentPreparation
+      : batch
+        ? {
+            mealRecipeId: batch.mealRecipeId,
+            mealId: batch.sourceMeal.id,
+            cookedOn: batch.sourceMeal.date,
+            remainingGrams:
+              remainingGrams != null && remainingGrams > 0
+                ? remainingGrams
+                : null,
+            remainingServings:
+              remainingServings != null && remainingServings > 0
+                ? remainingServings
+                : null,
+            ...(batch.recipeServingsUpper != null &&
+            assigned?.status === "complete" &&
+            remainingGrams == null &&
+            !batch.sharedGrams
+              ? {
+                  remainingServingsUpper:
+                    Math.max(0, 1 - assigned.lower) *
+                    batch.recipeServingsUpper *
+                    batch.scale,
+                }
+              : {}),
+            totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
+          }
+        : null;
 
   if (
     recipe.isPending ||
@@ -314,6 +343,7 @@ function RecipePortions({
               : { kind: "missing", lowerGrams: null, upperGrams: null },
           recipeYield: recipeRecord.yield ?? null,
           servings,
+          servingsUpper: recipeServingBoundsForRead(recipeRecord)?.upper,
           scale: 1,
         }
       : !newBatch && batch
@@ -323,6 +353,7 @@ function RecipePortions({
             yieldBasis: batch.yieldBasis,
             recipeYield: batch.recipeYield,
             servings: batch.recipeServings,
+            servingsUpper: batch.recipeServingsUpper,
             scale: batch.scale,
           }
         : null;

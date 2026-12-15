@@ -384,6 +384,7 @@ struct RecentFrequentFood: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let source: Source
+    var fdcID: Int? = nil
     let lastAmount: (value: Double, unit: String)?
     let lastEaterID: String?
     let count: Int
@@ -492,6 +493,7 @@ enum MealHistoryExtractor {
         struct Accumulator {
             var name: String
             var source: RecentFrequentFood.Source
+            var fdcID: Int?
             var lastAmount: (value: Double, unit: String)?
             var lastEaterID: String?
             var count: Int
@@ -515,6 +517,10 @@ enum MealHistoryExtractor {
                     return (value, unit)
                 }
 
+                let fdcID =
+                    (entry["usda"]?["fdcId"]?.doubleValue
+                    ?? entry["nutrients"]?["usda"]?["food"]?["fdcId"]?.doubleValue)
+                    .flatMap { Int(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
                 let key: String
                 let source: RecentFrequentFood.Source
                 switch kind {
@@ -533,8 +539,8 @@ enum MealHistoryExtractor {
                             if let num = v.doubleValue { nutrients[k] = num }
                         }
                     }
-                    guard !nutrients.isEmpty else { continue }
-                    key = "manual:\(name.lowercased())"
+                    guard !nutrients.isEmpty || fdcID != nil else { continue }
+                    key = fdcID.map { "usda:\($0)" } ?? "manual:\(name.lowercased())"
                     source = .manual(nutrients: nutrients)
                 default:
                     continue
@@ -548,12 +554,13 @@ enum MealHistoryExtractor {
                         existing.lastAmount = parsedAmount
                         existing.lastEaterID = eaterID
                         existing.isEstimate = isEstimate
+                        existing.fdcID = fdcID
                         if case .manual = source { existing.source = source }
                     }
                     buckets[key] = existing
                 } else {
                     buckets[key] = Accumulator(
-                        name: name, source: source, lastAmount: parsedAmount,
+                        name: name, source: source, fdcID: fdcID, lastAmount: parsedAmount,
                         lastEaterID: eaterID, count: 1, lastDate: mealDate, isEstimate: isEstimate)
                 }
             }
@@ -561,7 +568,7 @@ enum MealHistoryExtractor {
 
         return buckets.map { key, acc in
             RecentFrequentFood(
-                id: key, name: acc.name, source: acc.source, lastAmount: acc.lastAmount,
+                id: key, name: acc.name, source: acc.source, fdcID: acc.fdcID, lastAmount: acc.lastAmount,
                 lastEaterID: acc.lastEaterID, count: acc.count, lastDate: acc.lastDate,
                 isEstimate: acc.isEstimate)
         }

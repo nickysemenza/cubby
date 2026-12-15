@@ -13,7 +13,7 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::{WMeasureEstimate, WUnavailableReason};
+use crate::{WEstimateCoverage, WMeasureEstimate, WUnavailableReason};
 
 /// Which rounding convention a compact nutrition figure uses.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,11 +281,12 @@ fn compact_number_text(value: f64, unit: WCompactUnit) -> String {
 
 /// A figure or a range joined with an en dash. A spread that is immaterial at
 /// display precision (both ends render the same text, e.g. `420.2–420.4 kcal`)
-/// collapses to one figure instead of printing `420–420`.
+/// shows `≈420` instead of printing `420–420`.
 fn range_text(lower: f64, upper: Option<f64>, text: impl Fn(f64) -> String) -> String {
     let lower_text = text(lower);
     match upper.map(&text) {
         Some(upper_text) if upper_text != lower_text => format!("{lower_text}–{upper_text}"),
+        Some(_) if upper.is_some_and(|high| high > lower) => format!("≈{lower_text}"),
         _ => lower_text,
     }
 }
@@ -295,14 +296,37 @@ fn compact_range_text(lower: f64, upper: Option<f64>, unit: WCompactUnit) -> Str
     range_text(lower, upper, |value| compact_number_text(value, unit))
 }
 
+fn append_alternative_gap(text: &mut String, coverage: &WEstimateCoverage) {
+    if let (Some(known), Some(total)) = (coverage.alternatives_covered, coverage.alternatives_total)
+        && known < total
+    {
+        let label = if known == 1 { "proxy" } else { "coverage" };
+        text.push_str(&format!(" · {label} {known}/{total}"));
+    }
+}
+
 /// The one-line macro/cost cell: a partial estimate ends in `+`, and anything
 /// unavailable or pending is `—`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_compact_estimate(estimate: WMeasureEstimate, unit: WCompactUnit) -> String {
     match estimate {
-        WMeasureEstimate::Complete { lower, upper, .. } => compact_range_text(lower, upper, unit),
-        WMeasureEstimate::Partial { lower, upper, .. } => {
-            format!("{}+", compact_range_text(lower, upper, unit))
+        WMeasureEstimate::Complete {
+            lower,
+            upper,
+            coverage,
+        } => {
+            let mut text = compact_range_text(lower, upper, unit);
+            append_alternative_gap(&mut text, &coverage);
+            text
+        }
+        WMeasureEstimate::Partial {
+            lower,
+            upper,
+            coverage,
+        } => {
+            let mut text = format!("{}+", compact_range_text(lower, upper, unit));
+            append_alternative_gap(&mut text, &coverage);
+            text
         }
         WMeasureEstimate::Unavailable { .. } | WMeasureEstimate::Pending { .. } => "—".to_string(),
     }
@@ -372,6 +396,7 @@ pub fn format_estimate(
     if partial {
         text.push_str(" known · partial");
     }
+    append_alternative_gap(&mut text, &coverage);
     if coverage.inferred_zero > 0 {
         text.push_str(" · includes inferred zero");
     }

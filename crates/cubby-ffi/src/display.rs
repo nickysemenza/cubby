@@ -43,6 +43,7 @@ impl From<EstimateFigure> for recipebridge::WMeasureEstimate {
             covered: 0,
             total: 0,
             inferred_zero,
+            ..Default::default()
         };
         match figure {
             EstimateFigure::Complete {
@@ -108,11 +109,16 @@ impl From<recipebridge::WMeasureEstimate> for EstimateFigure {
 }
 
 /// Full-fidelity coverage record for `scale_estimate` / `scale_nutrition_totals`.
-#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(uniffi::Record, Clone, Default, Debug, PartialEq)]
 pub struct EstimateCoverage {
     pub covered: u32,
     pub total: u32,
     pub inferred_zero: u32,
+    pub alternatives_covered: Option<u32>,
+    pub alternatives_total: Option<u32>,
+    pub mean: Option<f64>,
+    pub lower_product_id: Option<String>,
+    pub upper_product_id: Option<String>,
 }
 
 impl From<EstimateCoverage> for recipebridge::WEstimateCoverage {
@@ -121,6 +127,11 @@ impl From<EstimateCoverage> for recipebridge::WEstimateCoverage {
             covered: c.covered,
             total: c.total,
             inferred_zero: c.inferred_zero,
+            alternatives_covered: c.alternatives_covered,
+            alternatives_total: c.alternatives_total,
+            mean: c.mean,
+            lower_product_id: c.lower_product_id,
+            upper_product_id: c.upper_product_id,
         }
     }
 }
@@ -131,6 +142,11 @@ impl From<recipebridge::WEstimateCoverage> for EstimateCoverage {
             covered: c.covered,
             total: c.total,
             inferred_zero: c.inferred_zero,
+            alternatives_covered: c.alternatives_covered,
+            alternatives_total: c.alternatives_total,
+            mean: c.mean,
+            lower_product_id: c.lower_product_id,
+            upper_product_id: c.upper_product_id,
         }
     }
 }
@@ -500,6 +516,7 @@ mod tests {
                     covered: 1,
                     total: 1,
                     inferred_zero: 0,
+                    ..Default::default()
                 },
             },
             2.0,

@@ -327,9 +327,18 @@ fn sum_parts(parts: impl Iterator<Item = Option<MeasureVal>>) -> Option<MeasureV
             let upper = (sum.upper.is_some() || part.upper.is_some())
                 .then(|| sum.upper.unwrap_or(sum.value) + part.upper.unwrap_or(part.value))
                 .filter(|upper| *upper > value);
+            // A sequential conversion chain cannot encode addition. Keep
+            // every route for diagnostics without presenting the first path
+            // as a derivation of the combined quantity.
+            let mut routes = sum.sibling_steps;
+            routes.extend(sum.steps);
+            routes.extend(part.steps);
+            routes.extend(part.sibling_steps);
             Some(MeasureVal {
                 value,
                 upper,
+                steps: Vec::new(),
+                sibling_steps: routes,
                 ..sum
             })
         })

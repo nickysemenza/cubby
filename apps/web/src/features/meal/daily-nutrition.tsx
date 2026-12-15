@@ -436,6 +436,7 @@ function Diary({
         mealId: food.meal.id,
         ledgerPartyId: partnerId,
         sourceKind: "manual",
+        ...(food.usda ? { fdcId: food.usda.food.fdcId } : {}),
         name: food.name,
         amount: food.amount,
         nutrients: food.nutrients,

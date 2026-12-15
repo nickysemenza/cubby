@@ -96,7 +96,11 @@ extension MeasureEstimate {
                 coverage: EstimateCoverage(
                     covered: UInt32(known.coverage.covered),
                     total: UInt32(known.coverage.total),
-                    inferredZero: UInt32(known.coverage.inferredZero ?? 0)))
+                    inferredZero: UInt32(known.coverage.inferredZero ?? 0),
+                    alternativesCovered: known.coverage.alternativesCovered.map { UInt32($0) },
+                    alternativesTotal: known.coverage.alternativesTotal.map { UInt32($0) },
+                    mean: known.coverage.mean, lowerProductId: known.coverage.lowerProductId,
+                    upperProductId: known.coverage.upperProductId))
         case .partial(let known):
             .partial(
                 lower: known.lower,
@@ -104,7 +108,11 @@ extension MeasureEstimate {
                 coverage: EstimateCoverage(
                     covered: UInt32(known.coverage.covered),
                     total: UInt32(known.coverage.total),
-                    inferredZero: UInt32(known.coverage.inferredZero ?? 0)))
+                    inferredZero: UInt32(known.coverage.inferredZero ?? 0),
+                    alternativesCovered: known.coverage.alternativesCovered.map { UInt32($0) },
+                    alternativesTotal: known.coverage.alternativesTotal.map { UInt32($0) },
+                    mean: known.coverage.mean, lowerProductId: known.coverage.lowerProductId,
+                    upperProductId: known.coverage.upperProductId))
         case .unavailable(let unavailable):
             .unavailable(
                 reason: {
@@ -120,7 +128,10 @@ extension MeasureEstimate {
                     EstimateCoverage(
                         covered: UInt32($0.covered),
                         total: UInt32($0.total),
-                        inferredZero: UInt32($0.inferredZero ?? 0))
+                        inferredZero: UInt32($0.inferredZero ?? 0),
+                        alternativesCovered: $0.alternativesCovered.map { UInt32($0) },
+                        alternativesTotal: $0.alternativesTotal.map { UInt32($0) },
+                        mean: $0.mean, lowerProductId: $0.lowerProductId, upperProductId: $0.upperProductId)
                 })
         case .pending(let pending):
             .pending(reason: pending.reason == .totalsStale ? .totalsStale : .totalsMissing)
@@ -139,7 +150,11 @@ extension MeasureEstimate {
                     coverage: .init(
                         covered: Int(cov.covered),
                         total: Int(cov.total),
-                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero))))
+                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero),
+                        alternativesCovered: cov.alternativesCovered.map { Int($0) },
+                        alternativesTotal: cov.alternativesTotal.map { Int($0) },
+                        mean: cov.mean, lowerProductId: cov.lowerProductId, upperProductId: cov.upperProductId
+                    )))
         case .partial(let lower, let upper, let cov):
             self = .partial(
                 .init(
@@ -148,7 +163,11 @@ extension MeasureEstimate {
                     coverage: .init(
                         covered: Int(cov.covered),
                         total: Int(cov.total),
-                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero))))
+                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero),
+                        alternativesCovered: cov.alternativesCovered.map { Int($0) },
+                        alternativesTotal: cov.alternativesTotal.map { Int($0) },
+                        mean: cov.mean, lowerProductId: cov.lowerProductId, upperProductId: cov.upperProductId
+                    )))
         case .unavailable(let reason, let cov):
             let mappedReason: MeasureEstimateUnavailableReason =
                 switch reason {
@@ -164,7 +183,11 @@ extension MeasureEstimate {
                         .init(
                             covered: Int($0.covered),
                             total: Int($0.total),
-                            inferredZero: $0.inferredZero == 0 ? nil : Int($0.inferredZero))
+                            inferredZero: $0.inferredZero == 0 ? nil : Int($0.inferredZero),
+                            alternativesCovered: $0.alternativesCovered.map { Int($0) },
+                            alternativesTotal: $0.alternativesTotal.map { Int($0) },
+                            mean: $0.mean, lowerProductId: $0.lowerProductId,
+                            upperProductId: $0.upperProductId)
                     }))
         case .pending(let reason):
             self = .pending(

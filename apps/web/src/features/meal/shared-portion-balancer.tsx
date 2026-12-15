@@ -160,6 +160,7 @@ function SharedPortionBalancerContent({
               yieldBasis: preparation.yieldBasis,
               recipeYield: preparation.recipeYield,
               servings: preparation.recipeServings,
+              servingsUpper: preparation.recipeServingsUpper,
               scale: preparation.scale,
             },
           )

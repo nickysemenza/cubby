@@ -90,7 +90,7 @@ export const provenanceFact = (provenance: NutritionProvenance): string =>
     : `USDA ${provenance.detail ?? ""}`.trim();
 
 /** Calories in 100 g, or null when the source does not state them. */
-export function kcalPer100g(source: FoodAmountSource): number | null {
+function kcalPer100g(source: FoodAmountSource): number | null {
   const { kcal } = calculateFoodAmount({ value: 100, unit: "g" }, source).totals
     .nutrition;
   return kcal.status === "complete" ? kcal.lower : null;

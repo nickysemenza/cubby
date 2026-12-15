@@ -39,11 +39,13 @@ const knownEstimate = {
   coverage,
 };
 
+export const completeEstimateStatus = z.literal("complete");
+
 /** Bounds describe known contributions; partial estimates do not bound missing inputs. */
 export const measureEstimate = z
   .discriminatedUnion("status", [
     withNativeMeta(
-      z.object({ status: z.literal("complete"), ...knownEstimate }),
+      z.object({ status: completeEstimateStatus, ...knownEstimate }),
       {
         nativeConstructible: true,
       },
@@ -180,8 +182,9 @@ export const withMacros = (totals: StoredNutritionTotals): NutritionTotals => ({
 });
 
 /**
- * The preview figure of one estimate: its known amount when complete or
- * partial (a partial `lower` sums only what is known), `null` otherwise.
+ * A scalar preview exists only for a complete, single-valued estimate with
+ * all eligible alternatives covered. Ranges and incomplete estimates use
+ * their full estimate display instead of an arbitrary scalar.
  */
 const estimateFigure = (
   estimate: MeasureEstimate | undefined,

@@ -89,11 +89,10 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     )
       ? "ml"
       : "g";
-  const amounts = ingredient.recipeUsages.flatMap((usage) =>
-    usage.amounts.slice(0, 1),
-  );
+  const amounts = ingredient.recipeUsages.flatMap((usage) => usage.amounts);
   const saved = amounts[0];
   const common =
+    ingredient.recipeUsages.every((usage) => usage.amounts.length === 1) &&
     saved &&
     saved.value > 0 &&
     saved.unit === basis &&
@@ -162,8 +161,9 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         )}
         {coverage.alternativesTotal != null && (
           <Description>
-            {coverage.alternativesCovered} of {coverage.alternativesTotal}{" "}
-            alternatives report this nutrient.
+            {coverage.alternativesTotal === 1
+              ? "One formulation reports this nutrient."
+              : `${coverage.alternativesCovered} of ${coverage.alternativesTotal} formulations report this nutrient.`}
           </Description>
         )}
         {coverage.mean != null && upper != null && (
@@ -217,8 +217,9 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
           )}
           {mappingCount > 0 && (
             <Description>
-              Cost per gram of protein needs a package size for {mappingCount}{" "}
-              of {products.length} products. Compare products to see which.
+              {products.length === 1
+                ? "Add the package size to calculate cost per gram of protein."
+                : `Package size needed for ${mappingCount} of ${products.length} products to calculate cost per gram of protein.`}
             </Description>
           )}
           <Disclosure keepFolded summary="Other nutrients">
@@ -228,8 +229,10 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
           </Disclosure>
           <Disclosure
             keepFolded
-            summary="Compare products"
-            meta={products.length}
+            summary={
+              products.length === 1 ? "Product and source" : "Compare products"
+            }
+            meta={products.length > 1 ? products.length : undefined}
           >
             <Stack gap="md">
               {rows.map(({ product, evidence, mappings }) => {
