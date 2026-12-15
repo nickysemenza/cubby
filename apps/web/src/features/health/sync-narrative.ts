@@ -172,6 +172,6 @@ export function syncNarrative(
     keepOpenLine:
       run.phase === "catchUp"
         ? undefined
-        : "You can use other apps on your iPhone. If importing pauses, open Cubby there to continue.",
+        : "Importing continues in the background while your iPhone charges. If it pauses, open Cubby there.",
   };
 }

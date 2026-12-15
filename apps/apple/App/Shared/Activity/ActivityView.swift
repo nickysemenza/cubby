@@ -314,6 +314,7 @@ struct ActivitySelectionDetailView: View {
         case .serverRun(let id) where id.hasPrefix("IPR-"):
             EntityDetailView(key: .imageJob, id: id).id("imageJob/\(id)")
         case .serverRun(let id): RunConsoleView(runID: id).id(id)
+        case .localActivity(BackgroundActivity.healthImportID): HealthArchiveView()
         case .localActivity(let id): LocalActivityDetailView(id: id)
         }
     }

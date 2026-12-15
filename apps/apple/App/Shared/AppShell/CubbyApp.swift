@@ -132,7 +132,8 @@ struct CubbyApp: App {
             .onAppear {
                 model.setCompanionSceneActive(scenePhase == .active)
                 #if os(iOS)
-                    DeviceWorkLiveActivityCoordinator.shared.start(
+                    DeviceSyncCoordinator.shared.start(model: model)
+                    PhotoImportLiveActivityCoordinator.shared.start(
                         model: model, foreground: scenePhase == .active)
                     HouseholdPulseCoordinator.shared.start(
                         model: model, foreground: scenePhase == .active)
@@ -154,12 +155,10 @@ struct CubbyApp: App {
                     if phase == .active {
                         Task { await HealthSyncCoordinator.shared.resumeIfNeeded(model) }
                     }
-                    DeviceWorkLiveActivityCoordinator.shared.setForeground(phase == .active)
+                    PhotoImportLiveActivityCoordinator.shared.setForeground(phase == .active)
                     HouseholdPulseCoordinator.shared.setForeground(phase == .active)
                     if phase == .background {
-                        PhotoBackgroundProcessing.scheduleIfNeeded(model: model)
-                        LibrarySyncBackgroundProcessing.scheduleIfNeeded(model: model)
-                        ImageQueueBackgroundProcessing.scheduleIfNeeded(model: model)
+                        DeviceSyncCoordinator.shared.scheduleCatchUp(model: model)
                     }
                 #endif
             }

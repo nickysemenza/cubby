@@ -250,10 +250,8 @@ targets:
         NSHealthShareUsageDescription: Cubby reads the Apple Health categories you choose to archive your health, fitness, and nutrition history and show personal trends in your household Cubby account. Cubby never writes to Apple Health or shares health data with third parties for advertising.
         NSHealthUpdateUsageDescription: Cubby reads the Apple Health data you choose to show your history and nutrition trends. Cubby does not request permission to add or change Apple Health records.
         BGTaskSchedulerPermittedIdentifiers:
-          - $(CUBBY_BACKGROUND_TASK_PHOTO_MATCHING)
-          - $(CUBBY_BACKGROUND_TASK_LIBRARY_SYNC)
-          - $(CUBBY_BACKGROUND_TASK_IMAGE_QUEUE)
-          - $(PRODUCT_BUNDLE_IDENTIFIER).health-import.*
+          - $(CUBBY_BACKGROUND_TASK_DEVICE_SYNC)
+          - $(PRODUCT_BUNDLE_IDENTIFIER).continued-sync.*
         NSSupportsLiveActivities: true
         # The Keychain group the app shares with the widget extension (HouseholdPulseSnapshotStore).
         # Use DEVELOPMENT_TEAM here (not AppIdentifierPrefix): Xcode expands AppIdentifierPrefix in
@@ -295,8 +293,6 @@ targets:
       - path: App/LiveActivity
         excludes: ["LiveActivity.entitlements"]
       - path: App/Shared/Intents/ControlIntents.swift
-      # The image-queue Live Activity ID the app's activity center also uses.
-      - path: CubbyKit/Sources/CubbyKitPhoto/ImageProcessing/DeviceWorkIdentity.swift
       # The Household Pulse widget reads the snapshot the app stores. Compiled here instead of
       # linking CubbyKit, whose Rust FFI and GRDB do not fit a widget's memory budget.
       - path: CubbyKit/Sources/CubbyKitWorkflows/Today/HouseholdPulseSnapshot.swift

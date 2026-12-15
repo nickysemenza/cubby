@@ -136,11 +136,11 @@ final class HealthSyncCoordinator {
                 else { return }
                 Task { @MainActor in
                     guard token == self.active else { return }
-                    await HealthBackgroundImport.shared.startIfImporting(snapshot)
+                    HealthActivitySource.shared.update(snapshot)
                     // Report phase changes and run ends at once; otherwise every 10 s so the
                     // web view's rate, ETA and freshness stay current.
                     let phase = snapshot.run.phase
-                    guard token == self.active,
+                    guard
                         !snapshot.isRefreshing || phase != self.lastPhase
                             || Date.now.timeIntervalSince(self.lastReport) > 10
                     else { return }
@@ -207,6 +207,7 @@ final class HealthSyncCoordinator {
         attempt = UUID()
         active = UUID()
         pendingProgress = nil
+        HealthActivitySource.shared.clear()
         UserDefaults.standard.removeObject(forKey: key)
         await engine.stop(disableBackgroundDelivery: true)
         await engine.clearAllLocalState()

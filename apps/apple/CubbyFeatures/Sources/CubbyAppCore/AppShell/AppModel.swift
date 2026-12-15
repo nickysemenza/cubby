@@ -166,9 +166,6 @@ package final class AppModel {
     private func updatePhotoMatchingPending() {
         let pending = photoLibrary.hasPendingMatching
         UserDefaults.standard.set(pending, forKey: Self.photoMatchingPendingKey)
-        #if os(iOS)
-            if !pending && !hasPendingPhotoImports { PhotoBackgroundProcessing.cancel() }
-        #endif
     }
 
     private func stopAutomaticPhotoMatching() {
@@ -571,9 +568,6 @@ package final class AppModel {
         nativeWorkspaces.reset()
         stopAutomaticPhotoMatching()
         UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
-        #if os(iOS)
-            PhotoBackgroundProcessing.cancel()
-        #endif
         storedLibraryMetadataSync?.setSignedIn(false)
         do {
             try await companionImageWorker?.stopAndDiscardPendingResults()
@@ -619,9 +613,6 @@ package final class AppModel {
             Task { await AppHooks.stopHealth() }
             stopAutomaticPhotoMatching()
             UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
-            #if os(iOS)
-                PhotoBackgroundProcessing.cancel()
-            #endif
             storedLibraryMetadataSync?.setSignedIn(false)
             photoMatches.reset()
             photoLibrary.reset()
@@ -662,9 +653,6 @@ package final class AppModel {
         } else {
             stopAutomaticPhotoMatching()
             UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
-            #if os(iOS)
-                if !hasPendingPhotoImports { PhotoBackgroundProcessing.cancel() }
-            #endif
         }
         Task { await syncDeviceParticipation() }
     }
@@ -767,6 +755,13 @@ package final class AppModel {
         let slots = CompanionImageConcurrency.slots(for: CompanionImageConcurrency.storedChoice())
         let worker = companionImageWorker
         Task { await worker?.setMaximumConcurrentCommands(slots) }
+    }
+
+    /// Keeps library sync and photo sorting running while Cubby is off screen. An iOS background
+    /// task must own the process for as long as this is on.
+    package func setBackgroundExecution(_ running: Bool) {
+        storedLibraryMetadataSync?.setBackgroundExecution(running)
+        storedPhotoClassificationSweep?.setBackgroundExecution(running)
     }
 
     package func runCompanionJobsInBackground() async -> Bool {

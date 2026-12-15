@@ -16,9 +16,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if let model = AppModel.active {
             HealthSyncCoordinator.shared.prepareBackgroundLaunch(model)
         }
-        PhotoBackgroundProcessing.register()
-        LibrarySyncBackgroundProcessing.register()
-        ImageQueueBackgroundProcessing.register()
+        DeviceSyncCoordinator.register()
         return true
     }
 

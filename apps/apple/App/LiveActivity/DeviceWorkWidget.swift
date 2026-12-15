@@ -13,8 +13,6 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                     if let start = state.timerStart {
                         Text(start, style: .timer).font(.headline).monospacedDigit()
                             .multilineTextAlignment(.trailing)
-                    } else if state.additionalCount > 0 {
-                        Text("+\(state.additionalCount)").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 HStack {
@@ -28,9 +26,6 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 if let progress = state.progress { ProgressView(value: progress) }
-                if let remaining = state.estimatedRemaining {
-                    Text("\(remaining) left").font(.caption2).foregroundStyle(.secondary)
-                }
             }
             .padding()
             .widgetURL(state.url)
@@ -52,9 +47,6 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                         VStack(alignment: .leading) {
                             Text(state.detail).font(.caption)
                             if let progress = state.progress { ProgressView(value: progress) }
-                            if let remaining = state.estimatedRemaining {
-                                Text("\(remaining) left").font(.caption2).foregroundStyle(.secondary)
-                            }
                         }
                     }
                 } compactLeading: {
@@ -80,7 +72,6 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
 @main
 struct CubbyLiveActivityBundle: WidgetBundle {
     var body: some Widget {
-        DeviceWorkWidget<DeviceWorkAttributes>()
         DeviceWorkWidget<PhotoRunActivityAttributes>()
         DeviceWorkWidget<CookActivityAttributes>()
         DeviceWorkWidget<CountActivityAttributes>()

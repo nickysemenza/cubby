@@ -133,7 +133,7 @@ struct LibraryMetadataSyncTests {
         sync.setSceneActive(false)
         let worker = Task.immediate { await sync.runInBackground() }
         #expect(sync.isRunning)
-        sync.endBackgroundRun()
+        sync.setBackgroundExecution(false)
         await worker.value
         #expect(!sync.isRunning)
     }

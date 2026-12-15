@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyCalendar
 import CubbyCooking
 import CubbyDesignSystem
@@ -84,6 +85,7 @@ struct AppRouteDestinationView: View {
                         NavigationLink("Health") { HealthArchiveView().id("\(model.baseURL)|\(model.phase)") }
                     }
                 }
+        case .localActivity(BackgroundActivity.healthImportID): HealthArchiveView()
         case .localActivity(let id): LocalActivityDetailView(id: id)
         case .entityDetail(.image, let id): ImageEntityDetailView(id: ImageCode(id))
         case .entityDetail(.run, let id): RunConsoleView(runID: id).id(id)
