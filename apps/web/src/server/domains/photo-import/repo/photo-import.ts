@@ -11,6 +11,7 @@ import {
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { ImageId } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import type { ImageSuggestionSnapshot } from "@cubby/schemas/image";
 import {
   and,
   desc,
@@ -322,8 +323,17 @@ export async function persistLocalImageAnalysis(
   analysis: PhotoImportCommitInput["images"][number]["analysis"],
   analysisVersion: number,
   inputFingerprint: string,
+  suggestionSnapshot?: ImageSuggestionSnapshot,
 ): Promise<void> {
   const store = getDb(db);
+  // A later device run of the same version carries no snapshot; keep the one
+  // captured when the photo was imported.
+  const replacement = suggestionSnapshot
+    ? { ...analysis, suggestionSnapshot }
+    : sql`${JSON.stringify(analysis)}::jsonb || CASE
+        WHEN ${aiAnalysis.result} ? 'suggestionSnapshot'
+        THEN jsonb_build_object('suggestionSnapshot', ${aiAnalysis.result}->'suggestionSnapshot')
+        ELSE '{}'::jsonb END`;
   const activeLegacyAnalysis = and(
     eq(aiAnalysis.entityKind, "image"),
     eq(aiAnalysis.entityId, imageId),
@@ -337,7 +347,7 @@ export async function persistLocalImageAnalysis(
   );
   const updated = await store
     .update(aiAnalysis)
-    .set({ result: analysis, updatedAt: new Date() })
+    .set({ result: replacement, updatedAt: new Date() })
     .where(activeLegacyAnalysis)
     .returning({ id: aiAnalysis.id });
   if (updated.length > 0) return;
@@ -351,7 +361,9 @@ export async function persistLocalImageAnalysis(
       model: "vision-local",
       promptVersion: `analysis-v${analysisVersion}`,
       inputFingerprint,
-      result: analysis,
+      result: suggestionSnapshot
+        ? { ...analysis, suggestionSnapshot }
+        : analysis,
     })
     .onConflictDoNothing()
     .returning({ id: aiAnalysis.id });
@@ -362,8 +374,54 @@ export async function persistLocalImageAnalysis(
   // idempotent import replay.
   await store
     .update(aiAnalysis)
-    .set({ result: analysis, updatedAt: new Date() })
+    .set({ result: replacement, updatedAt: new Date() })
     .where(activeLegacyAnalysis);
+}
+
+/**
+ * Record what was suggested when an already-uploaded image was assigned again.
+ * Only the snapshot changes: the retained analysis still describes the original
+ * import. `analysis` seeds a row for an image that never had one; pass null when
+ * it describes other bytes, and the snapshot is then dropped.
+ */
+export async function persistReusedImageSuggestions(
+  db: Database,
+  imageId: string,
+  suggestionSnapshot: ImageSuggestionSnapshot,
+  analysis: LocalPhotoAnalysis | null,
+): Promise<void> {
+  const store = getDb(db);
+  const [newest] = await store
+    .select({ id: aiAnalysis.id })
+    .from(aiAnalysis)
+    .where(
+      and(
+        eq(aiAnalysis.entityKind, "image"),
+        eq(aiAnalysis.entityId, imageId),
+        eq(aiAnalysis.feature, "photo-local-analysis"),
+        notDeleted(aiAnalysis),
+      ),
+    )
+    .orderBy(desc(aiAnalysis.createdAt), desc(aiAnalysis.id))
+    .limit(1);
+  if (newest) {
+    await store
+      .update(aiAnalysis)
+      .set({
+        result: sql`${aiAnalysis.result} || ${JSON.stringify({ suggestionSnapshot })}::jsonb`,
+        updatedAt: new Date(),
+      })
+      .where(eq(aiAnalysis.id, newest.id));
+  } else if (analysis) {
+    await persistLocalImageAnalysis(
+      db,
+      imageId,
+      analysis,
+      analysis.analysisVersion,
+      analysis.sha256,
+      suggestionSnapshot,
+    );
+  }
 }
 
 /**

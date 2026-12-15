@@ -40,12 +40,14 @@ struct RootTabsView: View {
                     NavigationStack(path: navigator.path(for: tab)) {
                         PhoneTabRootView(tab: tab)
                             .toolbar {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    Button("Capture", systemImage: CubbyIcon.camera.systemName) {
-                                        navigator.openCamera(mode: nil)
+                                if tab != .photos {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        Button("Capture", systemImage: CubbyIcon.camera.systemName) {
+                                            navigator.openCamera(mode: nil)
+                                        }
+                                        .accessibilityHint("Opens the camera to scan, count, or photograph")
+                                        .accessibilityIdentifier("capture.toolbar")
                                     }
-                                    .accessibilityHint("Opens the camera to scan, count, or photograph")
-                                    .accessibilityIdentifier("capture.toolbar")
                                 }
                             }
                     }

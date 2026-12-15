@@ -1164,10 +1164,37 @@ package final class PhotoImportManifest {
         undoManager?.removeAllActions(withTarget: self)
     }
 
+    /// Each photo's suggestions as ranked right now. Call before locking `photoIDs`: handing a
+    /// group off removes its photos from the shared ranking the member chose from.
+    private func captureSuggestionSnapshots(
+        for photoIDs: some Sequence<String>
+    ) -> [String: ImageSuggestionSnapshot] {
+        let capture = PhotoSuggestionSnapshotCapture(
+            batch: rankedSuggestions, photoCount: pendingPhotoIDs.count, capturedAt: .now)
+        return Dictionary(
+            photoIDs.map { id in
+                (
+                    id,
+                    capture.snapshot(
+                        ranking: publishedRankings.map { $0[id] ?? [] }, assigned: assignments[id]?.source)
+                )
+            }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// The wire batch for `photoIDs` (default: every photo), from each resolved assignment and
     /// prepared (materialized + analyzed) file. Shared by every commit path so they all submit
     /// and reconcile items the same way.
-    private func makeBatch(for photoIDs: Set<String>? = nil) throws -> [PhotoImportBatchItem] {
+    private func makeBatch(
+        for photoIDs: Set<String>? = nil, snapshots: [String: ImageSuggestionSnapshot] = [:]
+    ) throws -> [PhotoImportBatchItem] {
+        try makeBatchItems(for: photoIDs).map { item in
+            var item = item
+            item.suggestionSnapshot = snapshots[item.clientID]
+            return item
+        }
+    }
+
+    private func makeBatchItems(for photoIDs: Set<String>?) throws -> [PhotoImportBatchItem] {
         try items.filter { photoIDs?.contains($0.id) ?? true }.map { item -> PhotoImportBatchItem in
             guard let assignment = assignments[item.id],
                 let (file, analysis) = prepared[item.id]
@@ -1218,6 +1245,18 @@ package final class PhotoImportManifest {
         staging = session
         return session
     }
+
+    /// Image detail already has server bytes. Keep that identity through eager staging,
+    /// queue handoff and retries, including a PUT that never reached the commit step.
+    package func resumeImage(_ image: ImageCode, uploaded: Bool, client: CubbyClient) async {
+        guard items.count == 1, let item = items.first, item.existingImageID == image else { return }
+        isResumingImage = true
+        if uploaded { chooseExisting(image, for: item.id) }
+        await stagingSession(client: client).seed(
+            PhotoStagedImage(imageID: image, reusedExisting: uploaded), for: item.id)
+    }
+
+    package private(set) var isResumingImage = false
 
     private func stagingItems(_ batch: [PhotoImportBatchItem]) -> [PhotoStagingSession.Item] {
         batch.map {
@@ -1287,6 +1326,7 @@ package final class PhotoImportManifest {
         commitRequiresReview = false
         progress = "Adding photos…"
         lastCommitScope = Set(scope)
+        let snapshots = captureSuggestionSnapshots(for: scope)
         beginUploadActivity()
         defer {
             isCommitting = false
@@ -1294,7 +1334,7 @@ package final class PhotoImportManifest {
         }
         do {
             try await prepareIfNeeded()
-            let batch = try makeBatch(for: Set(scope))
+            let batch = try makeBatch(for: Set(scope), snapshots: snapshots)
             let transaction =
                 transaction
                 ?? PhotoImportTransaction(
@@ -1419,12 +1459,13 @@ package final class PhotoImportManifest {
         guard !scope.isEmpty, scope.allSatisfy({ assignments[$0] != nil }), !isCommitting,
             !commitRequiresReview
         else { throw PhotoImportManifestError.incompleteAssignment }
+        let snapshots = captureSuggestionSnapshots(for: scope)
         handedOffPhotoIDs.formUnion(scope)
         selectedIDs.subtract(scope)
         refreshRankedSuggestions()
         do {
             try await prepareIfNeeded()
-            let batch = try makeBatch(for: scope)
+            let batch = try makeBatch(for: scope, snapshots: snapshots)
             let staged = try await stagingSession(client: client).stageIfNeeded(
                 stagingItems(batch), progress: progress)
             let payload = try PhotoImportCommitPayload.freeze(batch, staged: staged, deviceID: Self.deviceID)
@@ -1512,7 +1553,7 @@ package final class PhotoImportManifest {
             let analysis = analyses[index]
             prepared[item.id] = (file, analysis)
             // Cache decoded analysis for diagnostics and the classification sweep.
-            try? await analysisStore.cacheFullAnalysis(analysis, for: item.id)
+            if !isResumingImage { try? await analysisStore.cacheFullAnalysis(analysis, for: item.id) }
         }
     }
 
@@ -1965,6 +2006,8 @@ package final class PhotoImportManifest {
     /// (`refreshRankedSuggestions`).
     @ObservationIgnored private var publishedScores: [String: [String: PhotoEvidenceScorer.Score]] = [:]
     @ObservationIgnored private var publishedCandidates: [Candidate] = []
+    /// Each photo's own full ranking from the same pass; `nil` until a pass publishes.
+    @ObservationIgnored private var publishedRankings: [String: PhotoSuggestionSnapshotCapture.Ranking]?
 
     /// Re-ranks the published suggestions over pending photos only: a photo handed off or
     /// committed no longer votes, and one restored by Undo votes again. Call whenever the
@@ -1989,11 +2032,11 @@ package final class PhotoImportManifest {
         publishedCandidates = candidates
         refreshRankedSuggestions()
         let byID = Dictionary(candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for (photoID, photoScores) in scores {
+        let rankings = scores.mapValues { PhotoSuggestionEngine.ordered($0, candidates: byID) }
+        publishedRankings = rankings
+        for (photoID, ranking) in rankings {
             // Developer overlays: the photo's best candidate's full breakdown.
-            if let best = PhotoSuggestionEngine.ordered(photoScores, candidates: byID).first {
-                suggestionScores[photoID] = best.score
-            }
+            if let best = ranking.first { suggestionScores[photoID] = best.score }
         }
         analysisRevision += 1
         if let top = rankedSuggestions.first {

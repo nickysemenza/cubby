@@ -21,6 +21,7 @@ import {
   meal,
   location,
 } from "~/server/db/schema";
+import { readImageById } from "~/server/domains/image/repo/image";
 import {
   commitPhotoImport,
   productionPhotoImportCommitPorts,
@@ -42,6 +43,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   isSingularImageOwner,
+  persistLocalImageAnalysis,
   photoImportRelationTraversals,
 } from "./photo-import";
 
@@ -263,6 +265,143 @@ describe("photo import transaction", () => {
     expect(qualities.get(staged.id)?.gaps.map((gap) => gap.check)).toContain(
       "image_unattached",
     );
+  });
+
+  // The snapshot is retained beside an analysis that other writers replace and that duplicate
+  // selections must agree on; neither may lose it or be rejected because of it.
+  it("retains the suggestion snapshot across differing selections and later analyses", async () => {
+    const sha256 = "c".repeat(64);
+    const staged = await createImageFixture(ctx.db, "synthetic-snapshot", {
+      status: "PENDING",
+      size: 16,
+      sha256,
+      width: 16,
+      height: 16,
+      renderStatus: null,
+      storageStatus: "unverified",
+      verifiedAt: new Date(),
+    });
+    expect((await readImageById(ctx.db, staged.id))?.suggestionSnapshot).toBe(
+      null,
+    );
+    const analysis = {
+      analysisVersion: 1,
+      analyzedAt: "2026-09-17T12:00:00.000Z",
+      capturedAt: null,
+      sha256,
+      contentType: "image/png",
+      width: 16,
+      height: 16,
+      classifications: [],
+      recognizedText: [],
+      featurePrint: { revision: "1", data: "AA==" },
+      provenance: {
+        source: "files" as const,
+        localIdentifier: null,
+        filename: "snapshot.png",
+      },
+    };
+    const score = {
+      combined: 0.8,
+      reason: "labelText",
+      identityTier: false,
+      components: { identity: 0, text: 0.8, date: 0, batch: 0, classifier: 0 },
+    };
+    const snapshot = (title: string) => ({
+      capturedAt: "2026-09-17T12:00:00.000Z",
+      state: "ranked" as const,
+      scope: "batch" as const,
+      photoCount: 2,
+      candidateCount: 1,
+      candidates: [
+        {
+          rank: 1,
+          entity: "product",
+          id: "PRD-0001",
+          title,
+          ...score,
+          dayDistance: null,
+          assigned: true,
+          batch: { rank: 2, ...score, supportingPhotos: 1 },
+        },
+      ],
+    });
+    const selection = (clientId: string, title: string) => ({
+      clientId,
+      imageId: staged.shortcode,
+      destination: { kind: "unattached" as const },
+      duplicateDecision: "reuse" as const,
+      analysis,
+      suggestionSnapshot: snapshot(title),
+    });
+    const commit = (images: ReturnType<typeof selection>[]) =>
+      commitPhotoImport(
+        entityKernelContextSchema.parse(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        photoImportCommitInputSchema.parse({
+          images,
+          creates: [],
+        }),
+        manifestPhotoImportRouteAdapter,
+        {
+          ...productionPhotoImportCommitPorts,
+          getObject: async () => new Response(new Uint8Array(16)),
+          upload: async () => {},
+          deleteObject: async () => {},
+          inspect: async () => ({
+            contentType: "image/png",
+            width: 16,
+            height: 16,
+            detectedContentType: "image/png",
+            sha256,
+            renderStatus: "verified" as const,
+            storageStatus: "available" as const,
+            verifiedAt: new Date(),
+          }),
+        },
+      );
+    await commit([selection("one", "First"), selection("two", "Second")]);
+    const read = async () =>
+      (await readImageById(ctx.db, staged.id))?.suggestionSnapshot;
+    expect(await read()).toEqual(snapshot("First"));
+
+    // A re-run of the same analysis version, then a newer version in its own row.
+    for (const version of [1, 2])
+      await persistLocalImageAnalysis(
+        ctx.db,
+        staged.id,
+        { ...analysis, analysisVersion: version },
+        version,
+        sha256,
+      );
+    expect(await read()).toEqual(snapshot("First"));
+
+    // Assigning the uploaded image again records the new suggestions and leaves the analysis alone.
+    const retained = () =>
+      getDb(ctx.db)
+        .select({
+          analysis: sql<unknown>`${aiAnalysis.result} - 'suggestionSnapshot'`,
+        })
+        .from(aiAnalysis)
+        .where(eq(aiAnalysis.entityId, staged.id))
+        .orderBy(aiAnalysis.promptVersion);
+    const before = await retained();
+    await getDb(ctx.db)
+      .update(image)
+      .set({ sha256 })
+      .where(eq(image.id, staged.id));
+    const again = selection("again", "Reassigned");
+    await commit([
+      {
+        ...again,
+        analysis: { ...analysis, analyzedAt: "2026-10-01T12:00:00.000Z" },
+      },
+    ]);
+    expect(await read()).toEqual(snapshot("Reassigned"));
+    expect(await retained()).toEqual(before);
   });
 
   it("rolls back a mixed create-and-attach failure, then retries while staged", async () => {

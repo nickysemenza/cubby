@@ -58,6 +58,7 @@ struct PhotoTile: View, Equatable {
     var body: some View {
         let state = box.state
         let badge = state.badge(targetShortcode: targetShortcode, isUploading: isUploading)
+        let categories = categoryLabels(state)
         let dimmed = dimsInCubby && badge.isImported
         Button {
             guard badge != .alreadyOnTarget else { return }
@@ -93,6 +94,20 @@ struct PhotoTile: View, Equatable {
                         .padding(4)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if let first = categories.first {
+                        Text(first)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.68), in: .capsule)
+                            .padding(3)
+                            .padding(.trailing, selection == nil ? 0 : 24)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if let selection { PhotoSelectionNumber(number: selection).padding(4) }
                 }
@@ -107,7 +122,7 @@ struct PhotoTile: View, Equatable {
             PhotoTileContextPreview(id: item.id, library: library, placeholder: image)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel(state: state, badge: badge))
+        .accessibilityLabel(accessibilityLabel(state: state, badge: badge, categories: categories))
         .accessibilityValue(selection.map { "Selected, \($0)" } ?? "")
         .accessibilityAddTraits(selection != nil ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("photos.grid.tile")
@@ -126,12 +141,20 @@ struct PhotoTile: View, Equatable {
         }
     }
 
-    private func accessibilityLabel(state: PhotoGridCellState, badge: PhotoGridBadge) -> String {
+    private func categoryLabels(_ state: PhotoGridCellState) -> [String] {
+        guard case .analysed(let keys) = state.analysis, !keys.isEmpty else { return [] }
+        return PhotoImportCatalog.categories.filter { keys.contains($0.key) }.map(\.label)
+    }
+
+    private func accessibilityLabel(
+        state: PhotoGridCellState, badge: PhotoGridBadge, categories: [String]
+    ) -> String {
         let date = item.creationDate.map { DatePresentation.absolute($0) } ?? "Undated photo"
+        let description = ([date] + categories).joined(separator: ", ")
         switch badge {
-        case .alreadyOnTarget: return "\(date), already on this record"
-        case .uploading: return "\(date), uploading"
-        default: return "\(date), \(state.accessibilityStatus)"
+        case .alreadyOnTarget: return "\(description), already on this record"
+        case .uploading: return "\(description), uploading"
+        default: return "\(description), \(state.accessibilityStatus)"
         }
     }
 }

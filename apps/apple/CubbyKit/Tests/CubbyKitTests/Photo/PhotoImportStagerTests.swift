@@ -562,6 +562,37 @@ struct PhotoImportStagerTests {
         }
     }
 
+    /// The snapshot survives the on-disk queue and travels beside `analysis`, which the server
+    /// compares by equality. A queued commit whose snapshot can't be read still commits.
+    @Test func suggestionSnapshotSurvivesTheQueueAndTravelsBesideAnalysis() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        var photo = try item()
+        photo.suggestionSnapshot = ImageSuggestionSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 0), state: .noCandidates, scope: .single,
+            photoCount: 1, candidateCount: 0, candidates: [])
+        let payload = try PhotoImportCommitPayload.freeze(
+            [photo], staged: ["c1": PhotoStagedImage(imageID: ImageCode("IMG-1"), reusedExisting: false)],
+            deviceID: nil)
+        let encoded = try JSONEncoder.cubby().encode(payload)
+        let restored = try JSONDecoder.cubby().decode(PhotoImportCommitPayload.self, from: encoded)
+        #expect(restored == payload)
+
+        try await PhotoImportCommitTransaction(payload: restored, client: try makeClient()).commit()
+        let sent = try #require(script.seen.withLock { $0 }.first?.fields["images"]?.arrayValue?.first)
+        #expect(sent["suggestionSnapshot"]?["state"]?.stringValue == "no_candidates")
+        #expect(sent["analysis"]?["suggestionSnapshot"] == nil)
+
+        let unreadable = String(decoding: encoded, as: UTF8.self)
+            .replacingOccurrences(of: "\"photoCount\":1", with: "\"photoCount\":\"one\"")
+        let recovered = try JSONDecoder.cubby().decode(
+            PhotoImportCommitPayload.self, from: Data(unreadable.utf8))
+        #expect(recovered.items.map(\.clientID) == ["c1"])
+        #expect(recovered.items.first?.suggestionSnapshot == nil)
+    }
+
     /// The journal marking a chunk in flight must be on disk before the POST; a write failure
     /// stops the commit with nothing sent and nothing marked ambiguous.
     @Test func aFailedPreSendJournalWriteSendsNothing() async throws {

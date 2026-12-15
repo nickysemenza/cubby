@@ -8,7 +8,11 @@ import {
   productCategoryShortcode,
   productShortcode,
 } from "@cubby/schemas/identifiers";
-import { ImageStatus, imageAssociationSchema } from "@cubby/schemas/image";
+import {
+  ImageStatus,
+  imageAssociationSchema,
+  imageSuggestionSnapshotSchema,
+} from "@cubby/schemas/image";
 import { imageSightingReportFields } from "@cubby/schemas/image-sighting";
 import {
   commitPhotoGroupInput,
@@ -218,6 +222,10 @@ export const photoImportCommitInputSchema = z.object({
           // per-asset library data (this device's own library identifiers)
           // must not participate in that comparison.
           library: imageSightingReportFields.optional(),
+          // Also a sibling: rankings differ between photos of the same bytes,
+          // so they must not participate in `analysesMatch` either. Retained
+          // with the image's analysis, for new and reused images alike.
+          suggestionSnapshot: imageSuggestionSnapshotSchema.optional(),
         })
         .superRefine((item, ctx) => {
           if (item.destination.kind === "unattached") {

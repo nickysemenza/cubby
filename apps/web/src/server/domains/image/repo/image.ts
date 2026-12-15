@@ -158,7 +158,10 @@ import {
   loadImageProcessingIssues,
 } from "~/server/domains/image-processing/repo/image-processing-issues";
 import { scheduleAutomaticSubjectLiftIfEligible } from "~/server/domains/image-processing/repo/image-processing-submission";
-import { loadImageAnalysisSummaries } from "~/server/domains/image/repo/image-analysis-summary";
+import {
+  loadImageAnalysisSummaries,
+  loadImageSuggestionSnapshots,
+} from "~/server/domains/image/repo/image-analysis-summary";
 import type {
   DeriveImageCaptureCurrent as ImageCaptureStateRow,
   DeriveImageCaptureSighting as SightingCaptureRow,
@@ -1418,6 +1421,11 @@ export const imageScaffold = listScaffold("image", image, {
           imageIds: ids.map((id) => parseEntityId("image", id)),
         }),
       );
+      const suggestionSnapshots = bind.ids(({ db, ids }) =>
+        loadImageSuggestionSnapshots(db, {
+          imageIds: ids.map((id) => parseEntityId("image", id)),
+        }),
+      );
       const parties = bind.ids(({ db, ids }) =>
         loadCapturedByParties(
           db,
@@ -1489,6 +1497,13 @@ export const imageScaffold = listScaffold("image", image, {
           (row, loaded) => ({
             analysisSummary: loaded.get(row.shortcode) ?? null,
           }),
+        ),
+        suggestionSnapshots.fields(
+          rawImageDetail.pick({ suggestionSnapshot: true }),
+          (row, loaded) => ({
+            suggestionSnapshot: loaded.get(row.shortcode) ?? null,
+          }),
+          { scope: "detail" },
         ),
         sightings.fields(
           rawImageDetail.pick({ sightings: true }),

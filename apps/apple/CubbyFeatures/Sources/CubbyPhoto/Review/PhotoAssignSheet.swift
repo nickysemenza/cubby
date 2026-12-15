@@ -235,7 +235,7 @@ struct PhotoAssignContent: View {
         .navigationDestination(for: PhotoAssignPush.self) { pushed in pushedScreen(pushed) }
         .task {
             manifest.startAnalysis(client: appModel.client, matches: appModel.photoMatches)
-            manifest.beginEagerStaging(client: appModel.client)
+            if !manifest.isResumingImage { manifest.beginEagerStaging(client: appModel.client) }
             applySeed()
         }
         .task(id: query) { await search() }
@@ -263,7 +263,7 @@ struct PhotoAssignContent: View {
     // MARK: Sections
 
     @ViewBuilder private var suggestionsSection: some View {
-        let suggestions = Array(manifest.rankedSuggestions.prefix(5))
+        let suggestions = Array(manifest.rankedSuggestions.prefix(PhotoSuggestionEngine.initialCount))
         Section("Suggested") {
             if suggestions.isEmpty {
                 if manifest.analysisState.isRunning {
@@ -275,17 +275,30 @@ struct PhotoAssignContent: View {
                 }
             }
             ForEach(suggestions) { suggestion in
-                PhotoAssignRecordRow(
-                    key: suggestion.source, title: suggestion.row.title,
-                    detail: [EntityCatalog[suggestion.source].singular, suggestion.reasonLabel]
-                        .compactMap { $0 }.joined(separator: " · "),
-                    isSuggestion: true
-                ) {
-                    assign(source: suggestion.source, row: suggestion.row)
+                suggestionRow(suggestion)
+            }
+            let remaining = manifest.rankedSuggestions.dropFirst(suggestions.count)
+            if !remaining.isEmpty {
+                DisclosureGroup("More suggestions (\(remaining.count))") {
+                    ForEach(remaining) { suggestion in suggestionRow(suggestion) }
                 }
-                .accessibilityIdentifier("photos.assign.suggestion.\(suggestion.row.id)")
             }
         }
+    }
+
+    private func suggestionRow(_ suggestion: RankedPhotoSuggestion) -> some View {
+        let score = suggestion.score.combined.formatted(.number.precision(.fractionLength(2)))
+        return PhotoAssignRecordRow(
+            key: suggestion.source, title: suggestion.row.title,
+            detail: [
+                EntityCatalog[suggestion.source].singular, suggestion.reasonLabel,
+                manifest.isResumingImage || developerOverlays ? score : nil,
+            ].compactMap { $0 }.joined(separator: " · "),
+            isSuggestion: true
+        ) {
+            assign(source: suggestion.source, row: suggestion.row)
+        }
+        .accessibilityIdentifier("photos.assign.suggestion.\(suggestion.row.id)")
     }
 
     @ViewBuilder private var moreSection: some View {
@@ -306,15 +319,18 @@ struct PhotoAssignContent: View {
                 }
                 .accessibilityIdentifier("photos.assign.run")
             }
-            Button {
-                manifest.markSelectedUnattached(photoIDs: scope)
-                finish(title: "Images")
-            } label: {
-                PhotoAssignActionLabel(
-                    title: "Upload without attaching", detail: "Saves to Images so you can attach it later",
-                    icon: .importPhotos)
+            if !manifest.isResumingImage {
+                Button {
+                    manifest.markSelectedUnattached(photoIDs: scope)
+                    finish(title: "Images")
+                } label: {
+                    PhotoAssignActionLabel(
+                        title: "Upload without attaching",
+                        detail: "Saves to Images so you can attach it later",
+                        icon: .importPhotos)
+                }
+                .accessibilityIdentifier("photos.assign.unattached")
             }
-            .accessibilityIdentifier("photos.assign.unattached")
         }
     }
 
@@ -684,14 +700,14 @@ private struct PhotoAssignStatusRow: View {
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             Label(
-                manifest.isEagerStaging ? "Uploading…" : "Uploaded · Ready",
-                icon: manifest.isEagerStaging ? .upload : .success
+                manifest.isEagerStaging ? "Uploading…" : "Choose a destination to finish",
+                icon: manifest.isEagerStaging ? .upload : .attachment
             )
             .font(.caption)
-            .foregroundStyle(manifest.isEagerStaging ? CubbyTokens.graphiteSecondary : CubbyTokens.positive)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
             .accessibilityIdentifier("photos.assign.staging")
             Spacer(minLength: 0)
-            if !duplicateIDs.isEmpty { duplicateMenu }
+            if !manifest.isResumingImage && !duplicateIDs.isEmpty { duplicateMenu }
         }
     }
 

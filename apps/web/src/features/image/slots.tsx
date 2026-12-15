@@ -9,6 +9,7 @@ import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { ImageProcessingPanel } from "./image-processing-panel";
+import { ImageSuggestionSnapshotSection } from "./image-suggestion-snapshot";
 
 /**
  * The image itself and every record it is attached to. The media lives here rather than in the
@@ -21,6 +22,7 @@ export const ImageAssociations: DetailSlotComponent<"image"> = ({
   <Stack gap="md">
     <ImageDetailMedia image={image} />
     <ImageProcessingPanel image={image} />
+    <ImageSuggestionSnapshotSection snapshot={image.suggestionSnapshot} />
     <EntityReportSlot slot="image.associations" id={image.id} record={image} />
   </Stack>
 );

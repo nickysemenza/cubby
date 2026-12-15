@@ -224,7 +224,36 @@ struct PhotoEvidenceScorerTests {
                 "MEA-0002", title: "Toast", ["date": .string("2026-05-20"), "mealType": .string("breakfast")]),
             entity: .meal)
         #expect(dinner.date > breakfast.date)
-        #expect(dinner.reason?.label == "Same-day meal")
+        #expect(dinner.reason?.label == "Matching meal time")
+    }
+
+    @Test func matchingMealSlotBeatsDateOnlyRowsEvenWhenTheyWereEditedLater() {
+        let photo = Self.analysis(capturedAt: Self.date("2026-05-20T19:55:00Z"))
+        let meal = Self.row(
+            "MEL-0001", title: "Soup",
+            [
+                "date": "2026-05-20",
+                "fields": [
+                    "mealType": [
+                        "result": [
+                            "kind": "live",
+                            "decision": ["outcome": ["kind": "value", "value": "lunch"]],
+                        ]
+                    ]
+                ],
+            ])
+        let lunch = Self.score(photo, meal, entity: .meal)
+        let expense = Self.score(
+            photo, Self.row("EXP-0001", title: "Subscription", ["date": "2026-05-20"]), entity: .expense)
+        #expect(lunch.date == expense.date)
+        #expect(lunch.reason == .matchingMealSlot)
+        let competitors = (1...5).map { index in
+            PhotoSuggestionRankKey(
+                score: expense, updatedAt: photo.capturedAt, shortcode: "EXP-000\(index)")
+        }
+        let candidates = competitors + [PhotoSuggestionRankKey(score: lunch, shortcode: meal.id)]
+        let ranked = candidates.sorted(by: PhotoSuggestionRankKey.precedes)
+        #expect(ranked.first?.shortcode == meal.id)
     }
 
     @Test func anEveningPacificCaptureMatchesAUTCTimestampOnTheSameLocalDay() {

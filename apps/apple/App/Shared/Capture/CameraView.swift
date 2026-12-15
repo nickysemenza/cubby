@@ -262,7 +262,8 @@ private struct CameraSurface: View {
             // Controls sit on a live picture, so they keep the dark appearance in either theme.
             // Presented sheets restore the root appearance through `NativeSheetPresentation`.
             .darkChromeOverMedia()
-            .toolbar(.hidden, for: .navigationBar)
+            // The cover's Close button lives in the navigation bar.
+            .toolbarBackground(.hidden, for: .navigationBar)
         }
 
         private var shutter: some View {

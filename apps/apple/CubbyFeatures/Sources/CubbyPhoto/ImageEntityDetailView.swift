@@ -78,6 +78,7 @@ package struct ImageEntityDetailView: View {
                 .init(id: "compare-representations", title: "Compare representations", group: "Image"),
                 .init(id: "preferred-description", title: "Preferred description", group: "Image"),
                 .init(id: "ai-history", title: "AI history", group: "Image"),
+                .init(id: "suggestions", title: "Suggestions when assigned", group: "Image"),
                 .init(id: "processing-jobs", title: "Processing jobs", group: "Image"),
                 .init(id: "provenance", title: "Provenance", group: "Image"),
                 .init(id: "in-libraries", title: "In libraries", group: "Image"),
@@ -169,6 +170,8 @@ private struct PhotoTab: View {
                 Text("No image representation").foregroundStyle(.secondary)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
+            ImageAssignmentButton(detail: detail, onChanged: onChanged)
+                .id(detail.id)
         }.detailContentsAnchor("photo")
         ContinuousDetailSection(title: "Compare representations") {
             if let original = detail.originalImageURL, let transparent = detail.transparentImageURL {
@@ -226,6 +229,9 @@ private struct PhotoTab: View {
                 Button("View all \(totalAnalyses)") { showingAllAnalyses = true }
             }
         }.detailContentsAnchor("ai-history")
+        ContinuousDetailSection(title: "Suggestions when assigned") {
+            ImageSuggestionSnapshotRows(snapshot: detail.suggestionSnapshot.valueIfPresent ?? nil)
+        }.detailContentsAnchor("suggestions")
         ContinuousDetailSection(title: "Processing jobs") {
             // Image jobs are a generic entity; this opens their list filtered to this Image.
             NavigationLink(
