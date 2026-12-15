@@ -156,7 +156,10 @@ export async function compileToolList(
 
 /** Every authenticated principal sees the same catalog. Authorization still
  * runs on every call. Each response owns its parsed copy. */
-export function installMockStrippedListToolsHandler(server: McpServer): void {
+export function installMockStrippedListToolsHandler(
+  server: McpServer,
+  options?: { onlyRegistered?: boolean },
+): void {
   server.server.setRequestHandler("tools/list", async () => {
     if (!packedToolList) return compileToolList(server);
     const bytes = Uint8Array.from(atob(packedToolList), (c) => c.charCodeAt(0));
@@ -166,6 +169,11 @@ export function installMockStrippedListToolsHandler(server: McpServer): void {
     const result: ListToolsResult = JSON.parse(
       await new Response(stream).text(),
     );
-    return result;
+    if (!options?.onlyRegistered) return result;
+    const registered = getRegisteredTools(server);
+    return {
+      ...result,
+      tools: result.tools.filter((tool) => registered[tool.name]?.enabled),
+    };
   });
 }

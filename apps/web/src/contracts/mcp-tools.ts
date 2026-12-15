@@ -269,7 +269,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   entity_preview: {
     description:
-      "Show compact Orchard inline preview cards of existing household records by shortcode (MCP Apps UI). Use deliberately when the member asks to see records or visual context helps; ordinary reads stay on entity_read.",
+      "Show compact Orchard inline preview cards of existing household records by shortcode (MCP Apps UI). Use deliberately when the member asks to see records or visual context helps; ordinary reads stay on entity_read. The host displays the returned Cubby cards when supported. Do not recreate them, substitute illustrative images, or claim rendering failed unless the host reports an error.",
   },
   health: {
     description:
@@ -665,7 +665,7 @@ export const MCP_TOOLS = defineMcpTools({
         op: kernelAction("renderCards", "query"),
         uiResourceUri: ENTITY_PREVIEW_RESOURCE,
         description:
-          "Render 1–20 existing records in caller order from shortcodes as compact inline cards. Mixed entity kinds are supported. Returns names, domain accents, canonical display images, declared preview facts, linked shortcodes, and Cubby links; unavailable records remain visible individually. Read-only snapshot; no edits or automatic refresh.",
+          "Render 1–20 existing records in caller order from shortcodes as compact inline cards. Mixed entity kinds are supported. Returns names, domain accents, canonical display images, declared preview facts, linked shortcodes, and Cubby links; unavailable records remain visible individually. Read-only snapshot; no edits or automatic refresh. The host displays the returned Cubby cards when supported; do not recreate them, substitute illustrative images, or claim rendering failed unless the host reports an error.",
       }),
     },
   },

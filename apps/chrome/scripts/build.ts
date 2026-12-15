@@ -144,4 +144,8 @@ await cp(
   join(repo, "packages/design-tokens/brand.css"),
   join(dist, "brand.css"),
 );
+await cp(
+  join(repo, "packages/design-tokens/orchard.css"),
+  join(dist, "orchard.css"),
+);
 console.log(`Built ${dist}`);

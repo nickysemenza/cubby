@@ -1,3 +1,4 @@
+import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
 import { SHORTCODE_PREFIX } from "@cubby/shared";
 import { Client } from "@modelcontextprotocol/client";
 import {
@@ -12,8 +13,23 @@ import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import { env } from "~/env";
 import { getRuntimeInfo } from "~/server/cf-env";
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
-import entityPreviewHtml from "~/server/mcp/entity-preview.html?raw";
+import entityPreviewTemplate from "~/server/mcp/entity-preview.html?raw";
 import { MCP_TOOL_SOURCES } from "~/server/mcp/tool-binding";
+
+const entityPreviewHtml = entityPreviewTemplate.replace(
+  "/* __CUBBY_DESIGN_TOKENS__ */",
+  `${inlineDesignCss.brandCss}\n${inlineDesignCss.orchardCss}`,
+);
+
+const MCP_APPS_INSTRUCTIONS = `Cubby MCP Apps UI surface — compact Orchard inline preview cards for Cubby records.
+
+Call \`entity_preview\` with \`{ action: "show", input: { shortcodes: [...] } }\` to display existing household records by shortcode (e.g. PRD-4K7M, RCP-4K7M, EXP-4K7M). The host displays the returned Cubby cards when supported; do not recreate them, substitute illustrative images, or claim rendering failed unless the host reports an error.`;
+
+const MCP_APP_TOOL_SOURCES = Object.fromEntries(
+  Object.entries(MCP_TOOL_SOURCES).filter(([, source]) =>
+    Boolean(source.uiResourceUri),
+  ),
+);
 
 import { cubbySkillsExtension } from "./playbooks";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
@@ -160,6 +176,11 @@ function registerEntityPreviewResource(server: McpServer) {
                 resourceDomains: [new URL(env.R2_PUBLIC_URL).origin],
               },
             },
+            "openai/ui": {
+              availableDisplayModes: ["inline"],
+            },
+            "openai/widgetDescription":
+              "Compact Cubby Orchard inline card(s) displaying household records with photo, status badge, key facts, linked shortcodes, and a direct Open in Cubby link.",
           },
         },
       ],
@@ -175,23 +196,34 @@ function mcpServerVersion(): string {
     : `dev-${release.commit}`;
 }
 
-export function createMcpServer() {
+export type McpServerSurface = "full" | "apps";
+
+export function createMcpServer(surface: McpServerSurface = "full") {
+  const appsOnly = surface === "apps";
   const server = new McpServer(
     {
-      name: "cubby",
+      name: appsOnly ? "cubby-apps" : "cubby",
       version: mcpServerVersion(),
     },
     {
-      instructions: MCP_SERVER_INSTRUCTIONS,
+      instructions: appsOnly ? MCP_APPS_INSTRUCTIONS : MCP_SERVER_INSTRUCTIONS,
       capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
     },
   );
-  registerMcpTools(server, MCP_TOOL_SOURCES, MCP_TOOL_DECLARATIONS);
-  registerEntityCatalog(server);
+  registerMcpTools(
+    server,
+    appsOnly ? MCP_APP_TOOL_SOURCES : MCP_TOOL_SOURCES,
+    MCP_TOOL_DECLARATIONS,
+  );
+  if (!appsOnly) {
+    registerEntityCatalog(server);
+  }
   registerEntityPreviewResource(server);
-  cubbySkillsExtension.attach(server);
+  if (!appsOnly) {
+    cubbySkillsExtension.attach(server);
+  }
   installToolCallTelemetryHandler(server);
-  installMockStrippedListToolsHandler(server);
+  installMockStrippedListToolsHandler(server, { onlyRegistered: appsOnly });
   return server;
 }
 
@@ -227,12 +259,17 @@ export async function listMcpResourceCatalog() {
   return introspect((client) => client.listResources());
 }
 
-const httpHandler = createMcpHandler(createMcpServer, {
+const httpHandler = createMcpHandler(() => createMcpServer("full"), {
   // Modern (2026-07-28+) protocol only: a 2025-era `initialize` handshake
   // gets the unsupported-protocol-version error naming the served revisions.
   legacy: "reject",
   // The private Worker binding closes its database client when fetch
   // returns, so a response must not stream past dispatch.
+  responseMode: "json",
+});
+
+const appsHttpHandler = createMcpHandler(() => createMcpServer("apps"), {
+  legacy: "reject",
   responseMode: "json",
 });
 
@@ -246,6 +283,13 @@ export function handleMcpRequest(
   parsedBody: JSONType | undefined,
   authInfo: AuthInfo,
 ): Promise<Response> {
+  // `?surface=apps` serves only MCP App UI tools + resources on the same
+  // OAuth-protected `/api/mcp` resource so clients can pair it with a
+  // Code-Mode portal without duplicating 46 operational tools in context.
+  const handler =
+    new URL(request.url).searchParams.get("surface") === "apps"
+      ? appsHttpHandler
+      : httpHandler;
   // An undefined `parsedBody` makes the SDK read the body itself.
-  return httpHandler.fetch(request, { authInfo, parsedBody });
+  return handler.fetch(request, { authInfo, parsedBody });
 }

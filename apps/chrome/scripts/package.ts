@@ -86,6 +86,7 @@ async function verifyRelease(origins: string[]) {
   const required = [
     "manifest.json",
     "brand.css",
+    "orchard.css",
     "browser-domains.js",
     "capture-origins.js",
   ];

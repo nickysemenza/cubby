@@ -1,8 +1,9 @@
 @import "tailwindcss";
 @import "@daveyplate/better-auth-ui/css";
 @import "tw-animate-css";
-/* Shared Orchard palette generated from packages/design-tokens/tokens.json. */
+/* Shared Orchard palette and surface primitives from packages/design-tokens. */
 @import "@cubby/design-tokens/brand.css";
+@import "@cubby/design-tokens/orchard.css";
 
 /* `data-theme` on <html> (or a scoped preview pane) holds the resolved scheme.
    Exclude light panes nested inside a dark root so `dark:` utilities don't leak. */

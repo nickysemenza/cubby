@@ -218,17 +218,49 @@ function annotationsFor(
   };
 }
 
+/** Concise plain-text fallback for UI-bound card tools; avoids duplicate raw JSON narration. */
+function uiToolTextFallback(data: Record<string, unknown>): string | undefined {
+  const items = Array.isArray(data.items) ? data.items : null;
+  if (!items) return undefined;
+  const lines = items
+    .map((entry) => {
+      if (!entry || typeof entry !== "object") return "";
+      const row = entry as Record<string, unknown>;
+      const code = typeof row.shortcode === "string" ? row.shortcode : "";
+      if (row.status === "unavailable") {
+        return `- ${code}: unavailable (${String(row.reason ?? "not_found")})`;
+      }
+      const name = typeof row.name === "string" ? row.name : code;
+      const label =
+        typeof row.entityLabel === "string" ? row.entityLabel : "Record";
+      const hero =
+        typeof row.heroValue === "string" && row.heroValue
+          ? ` · ${row.heroValue}`
+          : "";
+      const href =
+        typeof row.href === "string" && row.href ? ` — ${row.href}` : "";
+      return `- ${label} ${code}: ${name}${hero}${href}`;
+    })
+    .filter(Boolean);
+  return [
+    `Cubby preview data for ${items.length} ${items.length === 1 ? "record" : "records"} (the host displays the attached Cubby UI card when supported; do not recreate the card, substitute illustrative images, or claim rendering failed unless the host reports an error):`,
+    ...lines,
+  ].join("\n");
+}
+
 /** `outputSchema` is absent when the runner already parsed `data`. */
 function structuredSuccess(
   data: unknown,
   outputSchema: z.ZodType | undefined,
+  textFallback?: (parsed: Record<string, unknown>) => string | undefined,
 ): CallToolResult {
   const parsed = z
     .looseObject({})
     .parse(outputSchema ? outputSchema.parse(data) : data);
+  const text = textFallback?.(parsed) ?? JSON.stringify(parsed);
   return {
     structuredContent: parsed,
-    content: [{ type: "text", text: JSON.stringify(parsed) }],
+    content: [{ type: "text", text }],
   };
 }
 
@@ -889,7 +921,10 @@ class CompiledTool implements ToolListing {
   readonly annotations: ToolAnnotations;
   readonly uiResourceUri?: string;
   /** The SDK registration's `_meta`, shared so `tools/list` entries stay cached. */
-  readonly meta?: { readonly ui: { readonly resourceUri: string } };
+  readonly meta?: {
+    readonly ui: { readonly resourceUri: string };
+    readonly "openai/outputTemplate": string;
+  };
   readonly compact: boolean;
   readonly actionNames: readonly string[];
   #binding?: McpToolBindings[string];
@@ -921,7 +956,10 @@ class CompiledTool implements ToolListing {
       );
     this.uiResourceUri = source.uiResourceUri;
     this.meta = this.uiResourceUri
-      ? { ui: { resourceUri: this.uiResourceUri } }
+      ? {
+          ui: { resourceUri: this.uiResourceUri },
+          "openai/outputTemplate": this.uiResourceUri,
+        }
       : undefined;
   }
 
@@ -1449,6 +1487,7 @@ function registerCompiledTool(
         return structuredSuccess(
           outcome.value,
           action.parsesOutput ? undefined : action.output,
+          tool.uiResourceUri ? uiToolTextFallback : undefined,
         );
       } catch (error) {
         return answer(
