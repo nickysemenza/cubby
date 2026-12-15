@@ -50,6 +50,7 @@ public enum PhotoEvidenceScorer {
         case alreadyAttached
         case looksLike
         case labelText
+        case matchingMealSlot
         case sameDayMeal
         case sameDay
         case nearCaptureDate
@@ -64,6 +65,7 @@ public enum PhotoEvidenceScorer {
             case .alreadyAttached: "Already attached"
             case .looksLike: "Looks like"
             case .labelText: "Label text"
+            case .matchingMealSlot: "Matching meal time"
             case .sameDayMeal: "Same-day meal"
             case .sameDay: "Same day"
             case .nearCaptureDate: "Near capture date"
@@ -304,7 +306,7 @@ public enum PhotoEvidenceScorer {
     /// A policy's declared candidate fields, read off `row.raw` — the one place `candidateFields`
     /// is read for display.
     public static func candidateFieldValues(_ row: EntityRow, policy: PhotoRoutingPolicy?) -> [String] {
-        policy?.candidateFields.compactMap { row.raw[$0]?.stringValue } ?? []
+        policy?.candidateFields.compactMap { row.raw.recordValue($0)?.stringValue } ?? []
     }
 
     /// Title plus the policy's declared candidate fields, space-joined.
@@ -314,18 +316,18 @@ public enum PhotoEvidenceScorer {
 
     /// Title, aliases and non-secondary candidate fields: the text a label would print.
     static func primaryText(_ row: EntityRow, policy: PhotoRoutingPolicy?) -> [String] {
-        let aliases = row.raw["aliases"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        let aliases = row.raw.recordValue("aliases")?.arrayValue?.compactMap(\.stringValue) ?? []
         let fields =
             policy?.candidateFields
             .filter { !secondaryFields.contains($0) }
-            .compactMap { row.raw[$0]?.stringValue } ?? []
+            .compactMap { row.raw.recordValue($0)?.stringValue } ?? []
         return [row.title] + aliases + fields
     }
 
     static func secondaryText(_ row: EntityRow, policy: PhotoRoutingPolicy?) -> [String] {
         policy?.candidateFields
             .filter { secondaryFields.contains($0) }
-            .compactMap { row.raw[$0]?.stringValue } ?? []
+            .compactMap { row.raw.recordValue($0)?.stringValue } ?? []
     }
 
     // MARK: - Scoring
@@ -423,7 +425,7 @@ public enum PhotoEvidenceScorer {
     static func barcodeIdentifiers(_ row: EntityRow) -> [String] {
         var identifiers = [row.raw.recordValue(barcodeField)?.stringValue].compactMap(\.self)
         identifiers +=
-            row.raw["externalIds"]?.arrayValue?.compactMap { external in
+            row.raw.recordValue("externalIds")?.arrayValue?.compactMap { external in
                 guard external["kind"]?.stringValue == barcodeExternalIDKind else { return nil }
                 return external["externalId"]?.stringValue
             } ?? []
@@ -534,14 +536,16 @@ public enum PhotoEvidenceScorer {
                 return TimeScore(score: 0, days: days("date"))
             }
             let slot = PhotoMealSlot(hour: calendar.component(.hour, from: capturedAt))
-            let recorded = row.raw["mealType"]?.stringValue.flatMap(PhotoMealSlot.init(mealType:))
+            let recorded = row.raw.recordValue("mealType")?.stringValue.flatMap(PhotoMealSlot.init(mealType:))
             let factor: Double =
                 switch recorded {
                 case nil: 0.9
                 case slot?: 1
                 default: 0.62
                 }
-            return TimeScore(score: temporalWeight * factor, days: 0, reason: .sameDayMeal)
+            return TimeScore(
+                score: temporalWeight * factor, days: 0,
+                reason: recorded == slot ? .matchingMealSlot : .sameDayMeal)
         case .gardenEntry?, .expense?:
             let field = entity == .gardenEntry ? "observedOn" : "date"
             guard let delta = days(field) else { return TimeScore(score: 0) }
@@ -642,6 +646,11 @@ public struct PhotoSuggestionRankKey: Sendable, Hashable {
         {
             return ordered
         }
+        // A slot narrows the match within the day. Break date ties without increasing
+        // confidence or widening the margin used to automatically route a photo.
+        let lhsSlot = lhs.score.reason == .matchingMealSlot
+        let rhsSlot = rhs.score.reason == .matchingMealSlot
+        if lhsSlot != rhsSlot { return lhsSlot }
         if let ordered = descending(lhs.recentAttachmentAt, rhs.recentAttachmentAt) { return ordered }
         if let ordered = descending(lhs.serverTier, rhs.serverTier) { return ordered }
         if let ordered = descending(lhs.updatedAt, rhs.updatedAt) { return ordered }

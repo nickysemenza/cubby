@@ -128,6 +128,31 @@ flowchart TD
   PhotoRun --> Review["Photo review writer"] --> Stock["Product and Inventory"]
 ```
 
+## Why Assign suggested a record
+
+Open the image on Apple or web to inspect the suggestions saved at import.
+Through MCP, call `entity_read.get` with `entity` set to `image`, the image
+`id`, and `fields` set to `["capturedAt", "suggestionSnapshot"]`. Reusing an
+existing image preserves its original history. Older imports can have no
+snapshot. Opening the record never reruns recognition.
+
+Assign shows up to five records across all types. The device looks up image
+owners, records near the capture date, barcode and recognized text matches,
+and assignments in the current batch. For meals it looks on the capture day.
+A photo taken between 11 AM and 3 PM local time favors lunch or brunch over
+a record that only matches the day. Cubby compares the capture hour with the meal slot.
+
+A barcode match, verified image owner or decisive visual match goes ahead of
+other candidates. Within each group the device combines identity, text, time
+and batch evidence as `1 - (1 - identity) × (1 - text) × (1 - date) × (1 - batch)`.
+It adds up to 0.08 for the image classifier and caps the score at 1. The label
+names the strongest signal. Both recognized text and server search hits can
+produce “Label text”. Use the score to compare records.
+
+For a batch, compare each photo's rank with the batch rank. The shared list
+uses each record's strongest photo. Check the candidate count before concluding
+that a missing record was never considered. The snapshot keeps a limited list.
+
 ## Follow the evidence
 
 A delivery event can lead to its order confirmation, receipt and payment.
