@@ -25,14 +25,10 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 - `Select checks` filters Rust and Chrome with `dorny/paths-filter` against
   the PR base or the push's `before` commit. Nightly and manual runs start
   every lane.
-- PRs generate Apple files and lint Swift on Linux. They skip macOS even
-  when Swift changes. On main, Linux hashes the native source tree, build
-  inputs and generated files. Only a successful Apple job on main records
-  that fingerprint. A missing or mismatched record runs both checks. This
-  covers generator changes and merges whose pending CI runs were superseded.
-- Host tests and simulator compilation share one Mac and one compiler
-  cache. TestFlight waits for `CI passed` on the planned main commit before
-  starting either archive.
+- PRs and pushes to main generate Apple files, check the generated directories
+  and lint Swift on Linux. They skip macOS even when Swift changes.
+- Nightly and manual CI run the host tests and compile the simulator targets
+  on one Mac with a shared compiler cache. TestFlight runs independently.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside
   the merge gate.
 - One required check, `CI passed`, accepts a skip only for an unselected lane.
@@ -50,7 +46,5 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 
 - A docs-only PR starts every Linux lane; each replays from the cache after
   about a minute of setup.
-- Native compile and host test failures can reach main. The main run reports
-  them and blocks TestFlight for that commit. Web deployment remains independent.
-- A cache eviction costs an extra Mac build. Nightly and manual checks always
-  run against the runner's current toolchain.
+- Native compile and host test failures can reach main. Run CI manually
+  for native feedback before the next nightly run.
