@@ -98,6 +98,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "purchase_import_read.items[].producer.evaluationId",
   "purchase_import_read.acceptedSourceOrders[].sourceOrderId",
   "run_read.entries[].commandId",
+  // Browser repair proposal handle is an internal Run child record, not a shortcode entity.
+  "run_read.browserState.latestProposal.proposalId",
   "run.run.reportedWork[].proposedFix.purchaseId",
   "run.run.reportedWork[].proposedFix.observationId",
   "run.run.reportedWork[].proposedFix.reviewedLineIdentities[].productId",

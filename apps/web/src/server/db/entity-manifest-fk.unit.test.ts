@@ -484,6 +484,26 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     reason:
       "names the retailer login a background claim or sign-in hold is for",
   },
+  "BrowserAgentCommand.runId": {
+    classification: "ownership",
+    reason: "ephemeral browser observation commands owned by their repair Run",
+  },
+  "BrowserAgentCommand.ledgerPartyId": {
+    classification: "metadata",
+    reason: "scopes queued browser observation commands to one member",
+  },
+  "BrowserRepairProposal.runId": {
+    classification: "ownership",
+    reason: "member-reviewed repair proposals owned by their repair Run",
+  },
+  "BrowserRepairProposal.purchaseId": {
+    classification: "metadata",
+    reason: "scopes a repair proposal to the target Purchase it was built for",
+  },
+  "BrowserRepairProposal.ledgerPartyId": {
+    classification: "metadata",
+    reason: "scopes a repair proposal to the initiating member",
+  },
   "ImportSourceClaim.ledgerPartyId": {
     classification: "metadata",
     reason: "scopes import provenance to a household member",

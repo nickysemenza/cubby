@@ -82,11 +82,13 @@ import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import {
+  browserAgentCommand,
   browserCaptureCoordination,
   browserCompanionGrant,
   browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
+  browserRepairProposal,
   memberBrowserCompanionSettings,
 } from "~/server/db/browser-companion-schema";
 import {
@@ -1606,6 +1608,41 @@ async function seedDeletePolicyStagingRows(
 
   // Everything below needs the import run seeded alongside the source claim.
   if (!runId) return;
+  if (ids.ledgerPartyId) {
+    const userId = buildKernelContext(db).actorContext.userId;
+    const ledgerPartyId = parseEntityId("ledgerParty", ids.ledgerPartyId);
+    await getDb(db)
+      .insert(browserAgentCommand)
+      .values({
+        runId,
+        ledgerPartyId,
+        userId,
+        generation: "delete-policy-gen",
+        piTaskId: "1",
+        kind: "read",
+        url: "https://shop.example.test/orders/syn-delete-policy",
+        expectedHost: "shop.example.test",
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+    if (ids.purchaseId) {
+      await getDb(db)
+        .insert(browserRepairProposal)
+        .values({
+          runId,
+          purchaseId: parseEntityId("purchase", ids.purchaseId),
+          ledgerPartyId,
+          userId,
+          generation: "delete-policy-gen",
+          piTaskId: "1",
+          proposal: {
+            summary: "Synthetic delete-policy proposal",
+            findings: [],
+            actions: [],
+          },
+          proposalHash: "a".repeat(64),
+        });
+    }
+  }
   await seedRunOwnedRows(db, ids, runId);
   await seedRunEvidenceRows(db, ids, runId);
   await seedOrderMailAttachment(db, ids);
