@@ -251,10 +251,10 @@ const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.
 /** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
 export const shipmentObservationDaySql = eventDay;
 
-/** Latest forecast delivery day for a LATERAL observation subquery `e(id, firstSeenAt, kind, forecast, day)`. */
-export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e."firstSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1]`;
+/** Latest forecast delivery day for a LATERAL observation subquery `e(id, lastSeenAt, firstSeenAt, kind, forecast, day)`. */
+export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1]`;
 
-export const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object('day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind", 'timeValue', e."timeValue", 'bounds', e.bounds) ORDER BY e."firstSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL), '[]'::jsonb)`;
+export const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object('day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind", 'timeValue', e."timeValue", 'bounds', e.bounds) ORDER BY e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL), '[]'::jsonb)`;
 
 /**
  * Same-day event precedence when one carrier poll records multiple scans on the

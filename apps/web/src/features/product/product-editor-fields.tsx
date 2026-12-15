@@ -458,18 +458,21 @@ export function ProductLabelNutritionField({
                 <UnifiedTextField
                   form={form}
                   name={`${field.key}.formulation.manufacturerReference`}
+                  placeholder="Manufacturer and formula ID"
                   label="Manufacturer formulation reference"
                   nullable
                 />
                 <UnifiedTextField
                   form={form}
                   name={`${field.key}.formulation.variant`}
+                  placeholder="Brand, flavor and preparation"
                   label="Brand and variant"
                   nullable
                 />
                 <UnifiedTextField
                   form={form}
                   name={`${field.key}.formulation.ingredients`}
+                  placeholder="Ingredients in printed order"
                   label="Full ingredient list"
                   nullable
                 />
@@ -477,6 +480,7 @@ export function ProductLabelNutritionField({
                   form={form}
                   step="1"
                   name={`${field.key}.formulation.verifiedFdcId`}
+                  placeholder="FDC number"
                   label="Verified USDA food ID"
                 />
                 <Description>
@@ -486,6 +490,7 @@ export function ProductLabelNutritionField({
                 <UnifiedTextField
                   form={form}
                   name={`${field.key}.formulation.evidence`}
+                  placeholder="Manufacturer statement or label comparison"
                   label="How you verified the match"
                   nullable
                 />
