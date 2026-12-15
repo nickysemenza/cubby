@@ -155,7 +155,8 @@ public actor HealthSyncEngine {
         default:
             return TypeSyncLimits(
                 pageLimit: HealthSyncConfiguration.maxSamplesPerBatch,
-                maxPagesPerTurn: 3,
+                // The first page of a turn is never read ahead, so short turns waste upload time.
+                maxPagesPerTurn: 8,
                 recentLimit: 1_000,
                 maxBatchSize: HealthSyncConfiguration.maxSamplesPerBatch
             )
@@ -1929,7 +1930,8 @@ public actor HealthSyncEngine {
             return HealthSyncRunProgress(
                 phase: phase, startedAt: nil, typesPlanned: 0, typesDone: 0,
                 historyComplete: historyComplete, historyTotal: automatic.count, samples: 0, deletions: 0,
-                samplesPerSecond: nil, etaLowSeconds: nil, etaHighSeconds: nil, etaIsLowerBound: false,
+                samplesLeft: nil, samplesPerSecond: nil, etaLowSeconds: nil, etaHighSeconds: nil,
+                etaIsLowerBound: false,
                 active: [], next: nil, pausedReason: pausedReason ?? (waiting ? "deviceLocked" : nil),
                 nextRetryAt: nextRetryAt, lastSuccessAt: lastSuccessAt)
         }
@@ -1959,7 +1961,8 @@ public actor HealthSyncEngine {
         let unfinished = remainingCheckpoints.filter { !$0.backfillComplete }
         // Wait until every unfinished type is sized, or the first figures would be far too low.
         let sized = unfinished.allSatisfy { $0.estimatedSampleCount != nil }
-        if phase == .history, sized, let rate {
+        var samplesLeft: Int?
+        if phase == .history, sized {
             // Samples left, from each type's estimated size. A type past its estimate with more
             // pages pending makes the figure a floor.
             var left = 0
@@ -1972,9 +1975,12 @@ public actor HealthSyncEngine {
                     left += estimate - checkpoint.drainedCount
                 }
             }
-            let eta = Double(left) / rate
-            etaLow = eta * 0.5
-            etaHigh = eta * 2
+            samplesLeft = left
+            if let rate {
+                let eta = Double(left) / rate
+                etaLow = eta * 0.5
+                etaHigh = eta * 2
+            }
         } else if phase == .recent || phase == .catchUp, run.typeSeconds.count >= 3 {
             // The median ignores a type that was suspended partway.
             let typical = run.typeSeconds.sorted()[run.typeSeconds.count / 2]
@@ -1989,7 +1995,7 @@ public actor HealthSyncEngine {
             typesDone: Self.typesDone(
                 counted: counted, checked: run.checked, remaining: remaining),
             historyComplete: historyComplete, historyTotal: automatic.count,
-            samples: run.samples, deletions: run.deletions, samplesPerSecond: rate,
+            samples: run.samples, deletions: run.deletions, samplesLeft: samplesLeft, samplesPerSecond: rate,
             etaLowSeconds: etaLow, etaHighSeconds: etaHigh, etaIsLowerBound: lowerBound,
             active: Array(active.prefix(16)), next: next, pausedReason: pausedReason,
             nextRetryAt: nextRetryAt, lastSuccessAt: lastSuccessAt)

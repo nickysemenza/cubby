@@ -271,8 +271,10 @@ package struct OperationHTTPClient: Sendable {
         request.httpMethod = method
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let body {
-            request.httpBody = body
+            let compressed = await RequestCompression.gzipIfLarge(body)
+            request.httpBody = compressed ?? body
             request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            if compressed != nil { request.setValue("gzip", forHTTPHeaderField: "Content-Encoding") }
         }
         if let idempotencyKey {
             let validated = try Self.validatedIdempotencyKey(idempotencyKey)

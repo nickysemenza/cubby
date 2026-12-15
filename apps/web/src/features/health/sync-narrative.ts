@@ -172,6 +172,6 @@ export function syncNarrative(
     keepOpenLine:
       run.phase === "catchUp"
         ? undefined
-        : "Keep Health open in Cubby on your iPhone. Importing pauses when you switch apps or lock it.",
+        : "You can use other apps on your iPhone. If importing pauses, open Cubby there to continue.",
   };
 }

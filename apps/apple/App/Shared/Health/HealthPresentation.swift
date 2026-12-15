@@ -291,10 +291,10 @@ struct HealthSyncNarrative: Equatable, Sendable {
     let nowLine: String?
     let nextLine: String?
     let freshnessLine: String?
-    /// Shown during long imports, which stop when iOS suspends the app.
+    /// Shown during long imports: how to keep iOS from suspending the app.
     var keepOpenLine: String?
 
-    init(summary: HealthArchiveSummary, now: Date) {
+    init(summary: HealthArchiveSummary, importsInBackground: Bool = false, now: Date) {
         let run = summary.run
         let freshness = (run?.lastSuccessAt ?? summary.lastCheckedAt).map {
             "Last checked \(HealthPresentation.relativeCheckedText($0, now: now))"
@@ -360,9 +360,11 @@ struct HealthSyncNarrative: Equatable, Sendable {
         freshnessLine = freshness
         if run.phase == .recent || run.phase == .history {
             keepOpenLine =
-                summary.isUsingLiveSession
-                ? "Keep this page open and the screen stays on. Importing pauses when you switch apps or lock your iPhone."
-                : "Keep Health open in Cubby on your iPhone. Importing pauses when you switch apps or lock it."
+                importsInBackground
+                ? "You can switch apps and importing continues. It may pause while your iPhone is locked."
+                : summary.isUsingLiveSession
+                    ? "Keep this page open and the screen stays on. Importing pauses when you switch apps or lock your iPhone."
+                    : "You can use other apps on your iPhone. If importing pauses, open Cubby there to continue."
         }
     }
 

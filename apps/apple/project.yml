@@ -253,6 +253,7 @@ targets:
           - $(CUBBY_BACKGROUND_TASK_PHOTO_MATCHING)
           - $(CUBBY_BACKGROUND_TASK_LIBRARY_SYNC)
           - $(CUBBY_BACKGROUND_TASK_IMAGE_QUEUE)
+          - $(PRODUCT_BUNDLE_IDENTIFIER).health-import.*
         NSSupportsLiveActivities: true
         # The Keychain group the app shares with the widget extension (HouseholdPulseSnapshotStore).
         # Use DEVELOPMENT_TEAM here (not AppIdentifierPrefix): Xcode expands AppIdentifierPrefix in

@@ -57,6 +57,15 @@ const CHANNEL_ACCESS = {
   system: { kinds: ["query", "mutation"], exposure: "internal" },
 } as const satisfies Record<Channel, OperationAccess<OperationKind>>;
 
+/** Workers do not decode request bodies, so a gzipped one is expanded here. */
+function readJson(request: Request): Promise<unknown> {
+  if (request.headers.get("content-encoding") !== "gzip" || !request.body)
+    return request.json();
+  return new Response(
+    request.body.pipeThrough(new DecompressionStream("gzip")),
+  ).json();
+}
+
 export type OperationCall = {
   operation: string;
   input: OperationWireValue;
@@ -280,7 +289,7 @@ export function createOperationDispatch(
       const authHeaders = principal.responseHeaders;
       const call = { headers: request.headers, signal: request.signal };
       stage = "input";
-      const body: unknown = await request.json();
+      const body: unknown = await readJson(request);
 
       if (isBatchBody(body)) {
         const { batch } = batchBodySchema.parse(body);

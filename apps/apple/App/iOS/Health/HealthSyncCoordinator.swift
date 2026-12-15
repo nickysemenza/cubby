@@ -135,6 +135,8 @@ final class HealthSyncCoordinator {
                     snapshot.types.contains(where: { $0.lastAttemptAt != nil })
                 else { return }
                 Task { @MainActor in
+                    guard token == self.active else { return }
+                    await HealthBackgroundImport.shared.startIfImporting(snapshot)
                     // Report phase changes and run ends at once; otherwise every 10 s so the
                     // web view's rate, ETA and freshness stay current.
                     let phase = snapshot.run.phase
