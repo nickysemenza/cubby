@@ -133,7 +133,8 @@ public actor HealthSyncEngine {
         var checked: Set<String> = []
         var samples = 0
         var deletions = 0
-        var firstUploadAt: Date?
+        /// Finished uploads from the last minute, for the live rate.
+        var uploads: [(at: Date, samples: Int)] = []
         var typeSeconds: [TimeInterval] = []
     }
 
@@ -1651,7 +1652,9 @@ public actor HealthSyncEngine {
         if run != nil {
             run?.samples += batch.samples.count
             run?.deletions += batch.deleted.count
-            if run?.firstUploadAt == nil { run?.firstUploadAt = Date() }
+            let uploadedAt = Date()
+            run?.uploads.removeAll { uploadedAt.timeIntervalSince($0.at) > 60 }
+            run?.uploads.append((uploadedAt, batch.samples.count))
         }
         callbacks.onBatchUploaded?(
             HealthSyncBatchSummary(
@@ -2141,8 +2144,7 @@ public actor HealthSyncEngine {
             phase = .catchUp
         }
 
-        let uploadSeconds = run.firstUploadAt.map { now.timeIntervalSince($0) } ?? 0
-        let rate = uploadSeconds >= 3 && run.samples > 0 ? Double(run.samples) / uploadSeconds : nil
+        let rate = Self.uploadRate(run.uploads, now: now)
 
         var etaLow: Double?
         var etaHigh: Double?
@@ -2167,9 +2169,10 @@ public actor HealthSyncEngine {
             etaLow = eta * 0.5
             etaHigh = eta * 2
         } else if phase == .recent || phase == .catchUp, run.typeSeconds.count >= 3 {
-            let mean = run.typeSeconds.reduce(0, +) / Double(run.typeSeconds.count)
+            // The median ignores a type that was suspended partway.
+            let typical = run.typeSeconds.sorted()[run.typeSeconds.count / 2]
             let count = phase == .recent ? recentRemaining.count : remaining.count
-            let eta = Double(count) * mean / Double(configuration.typeConcurrency)
+            let eta = Double(count) * typical / Double(configuration.typeConcurrency)
             etaLow = eta * 0.7
             etaHigh = eta * 1.6
         }
@@ -2183,6 +2186,19 @@ public actor HealthSyncEngine {
             etaLowSeconds: etaLow, etaHighSeconds: etaHigh, etaIsLowerBound: lowerBound,
             active: Array(active.prefix(16)), next: next, pausedReason: pausedReason,
             nextRetryAt: nextRetryAt, lastSuccessAt: lastSuccessAt)
+    }
+
+    /// Samples per second over the last minute of uploads. A gap means iOS suspended the app, so
+    /// only uploads after it count, and the rate is unknown until uploads resume.
+    static func uploadRate(_ uploads: [(at: Date, samples: Int)], now: Date) -> Double? {
+        let gap: TimeInterval = 30
+        guard let last = uploads.last, now.timeIntervalSince(last.at) < gap else { return nil }
+        var start = uploads.count - 1
+        while start > 0, uploads[start].at.timeIntervalSince(uploads[start - 1].at) < gap { start -= 1 }
+        let seconds = last.at.timeIntervalSince(uploads[start].at)
+        // The first upload only marks when the clock starts.
+        let samples = uploads[(start + 1)...].reduce(0) { $0 + $1.samples }
+        return seconds >= 3 && samples > 0 ? Double(samples) / seconds : nil
     }
 
     /// Types checked at least once this run. A type queued again for new data stays counted, but
