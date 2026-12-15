@@ -115,38 +115,56 @@ it("filters inspected results in inventory and toggles search timings", async ()
   }
 });
 
-it("reports skipped fallback lanes when Command-K already has four lexical results", () => {
-  const client = new QueryClient();
-  client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
-    groups: ["PRD-2222", "PRD-3333", "PRD-4444", "PRD-5555"].map((code) => ({
-      kind: "entity",
-      key: code,
-      primary: { ...hit, id: testShortcode("product", code) },
-      linkedProduct: null,
-    })),
-    diagnostics: { ...diagnostics, returnedCount: 4 },
-    countsByKind: { product: 4 },
-  });
-  const hook = renderHook(() => useGlobalSearch(query), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
-  try {
-    expect(
-      hook.result.current.laneMetrics.map((lane) => [lane.id, lane.state]),
-    ).toEqual([
-      ["lexical", "ready"],
-      ["semantic", "skipped"],
-      ["photos", "skipped"],
-      ["documents", "skipped"],
-    ]);
-    expect(client.isFetching()).toBe(0);
-  } finally {
-    hook.unmount();
-    client.clear();
-  }
-});
+it.each([
+  [3, "ready"],
+  [4, "skipped"],
+] as const)(
+  "with %i direct Command-K results optional lanes are %s",
+  (count, state) => {
+    const client = new QueryClient();
+    client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
+      groups: ["PRD-2222", "PRD-3333", "PRD-4444", "PRD-5555"]
+        .slice(0, count)
+        .map((code) => ({
+          kind: "entity",
+          key: code,
+          primary: { ...hit, id: testShortcode("product", code) },
+          linkedProduct: null,
+        })),
+      diagnostics: { ...diagnostics, returnedCount: count },
+      countsByKind: { product: count },
+    });
+    client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
+      status: "ready",
+      groups: [],
+    });
+    for (const operation of [search.photos, search.documents]) {
+      client.setQueryData(operation.queryKey({ query, limit: 5 }), {
+        status: "ready",
+        results: [],
+      });
+    }
+    const hook = renderHook(() => useGlobalSearch(query), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      expect(
+        hook.result.current.laneMetrics.map((lane) => [lane.id, lane.state]),
+      ).toEqual([
+        ["lexical", "ready"],
+        ["semantic", state],
+        ["photos", state],
+        ["documents", state],
+      ]);
+      expect(client.isFetching()).toBe(0);
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  },
+);
 
 it("shows the capture receipt before a Purchase exists without requesting unrelated photos", async () => {
   const orderId = "111-0000000-0000001";
@@ -199,6 +217,212 @@ it("shows the capture receipt before a Purchase exists without requesting unrela
         search.photos.queryKey({ query: orderId, limit: 12 }),
       )?.fetchStatus,
     ).not.toBe("fetching");
+  } finally {
+    ui.unmount();
+    client.clear();
+  }
+});
+
+it("keeps direct image filenames visible while visual suggestions are collapsed", async () => {
+  const client = new QueryClient();
+  const direct = {
+    ...hit,
+    id: testShortcode("image", "IMG-2222"),
+    entityKind: "image" as const,
+    title: "sample-photo.jpg",
+  };
+  const similar = {
+    ...direct,
+    id: testShortcode("image", "IMG-3333"),
+    title: "other-photo.jpg",
+    matchKind: "semantic" as const,
+    scores: { vectorSimilarity: 0.1 },
+  };
+  const highScore = {
+    ...similar,
+    id: testShortcode("image", "IMG-4444"),
+    title: "positive.jpg",
+    scores: { vectorSimilarity: 0.99 },
+  };
+  const missingScore = {
+    ...similar,
+    id: testShortcode("image", "IMG-5555"),
+    title: "unknown.jpg",
+    scores: undefined,
+  };
+  // The mixed page omits the image even though the image-scoped query finds it.
+  client.setQueryData(search.grouped.queryKey({ query, limit: 50 }), {
+    groups: [product],
+    diagnostics,
+    countsByKind: { image: 1, product: 1 },
+  });
+  client.setQueryData(
+    search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
+    {
+      groups: [
+        {
+          kind: "entity",
+          key: "image-one",
+          linkedProduct: null,
+          primary: direct,
+        },
+      ],
+      diagnostics,
+      countsByKind: { image: 2 },
+    },
+  );
+  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 24 }), {
+    status: "ready",
+    groups: [],
+  });
+  client.setQueryData(search.photos.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [direct, similar, highScore, missingScore],
+  });
+  client.setQueryData(search.documents.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [],
+  });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routeTree: createRootRoute({
+      component: () => <SearchPage query={query} type="all" />,
+    }),
+  });
+  const ui = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  try {
+    await screen.findByText("Sample wrench");
+    fireEvent.click(screen.getByRole("button", { name: /Photos/ }));
+    expect(
+      screen.getByText("Showing 1 of 2 direct photos · 3 similar suggestions"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: /sample-photo\.jpg/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", {
+        name: "Explore similar images (3 suggestions)",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByRole("link", { name: /other-photo\.jpg/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /positive\.jpg/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /unknown\.jpg/ })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Explore similar images (3 suggestions)",
+      }),
+    );
+    expect(
+      screen.getByRole("link", { name: /other-photo\.jpg/ }),
+    ).toBeVisible();
+  } finally {
+    ui.unmount();
+    client.clear();
+  }
+});
+
+it("hides a previous command result immediately when the query changes", () => {
+  const client = new QueryClient();
+  client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
+    groups: [product],
+    diagnostics,
+    countsByKind: { product: 1 },
+  });
+  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
+    status: "ready",
+    groups: [],
+  });
+  for (const operation of [search.photos, search.documents]) {
+    client.setQueryData(operation.queryKey({ query, limit: 5 }), {
+      status: "ready",
+      results: [],
+    });
+  }
+  const hook = renderHook(({ term }) => useGlobalSearch(term), {
+    initialProps: { term: query },
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    expect(hook.result.current.results).toHaveLength(1);
+    hook.rerender({ term: "different" });
+    expect(hook.result.current.results).toBeUndefined();
+    expect(hook.result.current.isLoading).toBe(true);
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
+});
+
+it("loads image-scoped matches when Photos overrides another type scope", async () => {
+  const client = new QueryClient();
+  const direct = {
+    ...hit,
+    id: testShortcode("image", "IMG-6666"),
+    entityKind: "image" as const,
+    title: "scoped-photo.jpg",
+  };
+  client.setQueryData(
+    search.grouped.queryKey({ query, entityKinds: ["product"], limit: 50 }),
+    { groups: [product], diagnostics, countsByKind: { product: 1 } },
+  );
+  client.setQueryData(
+    search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
+    {
+      groups: [
+        {
+          kind: "entity",
+          key: "image-six",
+          linkedProduct: null,
+          primary: direct,
+        },
+      ],
+      diagnostics,
+      countsByKind: { image: 1 },
+    },
+  );
+  client.setQueryData(
+    search.relatedGrouped.queryKey({
+      query,
+      entityKinds: ["product"],
+      limit: 24,
+    }),
+    { status: "ready", groups: [] },
+  );
+  client.setQueryData(search.photos.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [direct, direct],
+  });
+  client.setQueryData(search.documents.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [],
+  });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routeTree: createRootRoute({
+      component: () => <SearchPage query={query} type="product" />,
+    }),
+  });
+  const ui = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  try {
+    await screen.findByText("Sample wrench");
+    fireEvent.click(screen.getByRole("button", { name: /Photos/ }));
+    expect(
+      await screen.findByRole("link", { name: /scoped-photo\.jpg/ }),
+    ).toBeVisible();
+    expect(screen.getByText("1 photo")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Explore similar images/ }),
+    ).toBeNull();
   } finally {
     ui.unmount();
     client.clear();

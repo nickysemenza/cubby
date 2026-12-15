@@ -2,7 +2,11 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
-import { entityMetadata, ensureEntityMetadata } from "~/entity/metadata";
+import {
+  entityMetadata,
+  entityMetadataQueryOptions,
+  ensureEntityMetadata,
+} from "~/entity/metadata";
 
 import { listGroupingFor, PIVOT_VIEW_ID } from "./entity-list/list-grouping";
 import { listNested, listRootsScope } from "./entity-list/list-nesting";
@@ -31,6 +35,55 @@ type EntityListLoaderArgs = {
   preload?: boolean;
 };
 
+function hasAdmittedPrimaryMetadata(
+  queryClient: QueryClient,
+  entity: Entity,
+): boolean {
+  const queryKey = entityMetadataQueryOptions(entity).queryKey;
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  if (!query || query.state.status !== "success" || query.state.isInvalidated)
+    return false;
+  return queryClient.getQueryData(queryKey)?.primary.entity === entity;
+}
+
+function resolveOpeningSearchAndFilterIds(
+  queryClient: QueryClient,
+  entity: Entity,
+  search: ListSearch,
+): { openingSearch: ListSearch; filterIds: string[] } {
+  // The summary carries the same initial filter as the inspector metadata,
+  // which is ~350 KB the route loaders would otherwise load on every request.
+  const initial = entityMetadata(queryClient, entity).summary.list
+    .initialFilter;
+  const hasSearchEntries = Object.keys(search).length > 0;
+  if (initial.length === 0) {
+    if (!hasSearchEntries) return { openingSearch: search, filterIds: [] };
+    const decoded = decodeFilters(
+      getEntityFilters(queryClient, entity),
+      search,
+    );
+    return {
+      openingSearch: search,
+      filterIds: decoded.map(({ id }) => id),
+    };
+  }
+  const specs = getEntityFilters(queryClient, entity);
+  const decoded = hasSearchEntries ? decodeFilters(specs, search) : [];
+  if (resolveOpeningFilters(decoded, search, initial) !== initial) {
+    return {
+      openingSearch: search,
+      filterIds: decoded.map(({ id }) => id),
+    };
+  }
+  return {
+    openingSearch: {
+      ...search,
+      ...encodeFilters(specs, filterGetterFromColumnFilters<unknown>(initial)),
+    },
+    filterIds: initial.map(({ id }) => id),
+  };
+}
+
 /** Bind the standard eager list loader while leaving route options literal. */
 export function entityListLoader<E extends ListEntity>(
   entity: E,
@@ -42,8 +95,13 @@ export function entityListLoader<E extends ListEntity>(
     abortController,
     preload,
   }: EntityListLoaderArgs) => {
-    await ensureEntityMetadata(context.queryClient, entity);
-    const { view } = resolveListView(context.queryClient, entity, deps);
+    if (abortController.signal.aborted) return;
+    if (!hasAdmittedPrimaryMetadata(context.queryClient, entity)) {
+      await ensureEntityMetadata(context.queryClient, entity);
+      if (abortController.signal.aborted) return;
+    }
+    const resolvedView = resolveListView(context.queryClient, entity, deps);
+    const { view } = resolvedView;
     return ensureEntityListSsr({
       queryClient: context.queryClient,
       entity,
@@ -60,6 +118,7 @@ export function entityListLoader<E extends ListEntity>(
         listNested(context.queryClient, entity, deps),
       signal: abortController.signal,
       preload,
+      resolvedView,
     });
   };
 }
@@ -78,25 +137,28 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
   signal?: AbortSignal;
   preload?: boolean;
   readProjection?: ListReadProjection;
+  /** Internal: pre-resolved view from `entityListLoader` to avoid re-parsing. */
+  resolvedView?: ReturnType<typeof resolveListView>;
 }) {
-  if (options.active === false) return;
-  await ensureEntityMetadata(options.queryClient, options.entity);
-  const defaultSort =
-    options.defaultSort ??
-    entityListDefaultSort(options.queryClient, options.entity);
-  const projection = options.readProjection ?? declaredListReadProjection;
-  const openingSearch = searchWithInitialFilter(
+  if (options.active === false || options.signal?.aborted) return;
+  if (!hasAdmittedPrimaryMetadata(options.queryClient, options.entity)) {
+    await ensureEntityMetadata(options.queryClient, options.entity);
+    if (options.signal?.aborted) return;
+  }
+  const { openingSearch, filterIds } = resolveOpeningSearchAndFilterIds(
     options.queryClient,
     options.entity,
     options.search,
   );
-  const { view, requestedView } = resolveListView(
-    options.queryClient,
-    options.entity,
-    openingSearch,
-  );
+  const { view, requestedView } =
+    options.resolvedView ??
+    resolveListView(options.queryClient, options.entity, openingSearch);
   // Pivot is viewport-dependent; the mounted renderer owns its summary demand.
   if (requestedView === PIVOT_VIEW_ID) return;
+  const defaultSort =
+    options.defaultSort ??
+    entityListDefaultSort(options.queryClient, options.entity);
+  const projection = options.readProjection ?? declaredListReadProjection;
   const fields = projection(
     options.queryClient,
     options.entity,
@@ -105,10 +167,7 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
   const includeCount = listReadNeedsCount(
     entityMetadata(options.queryClient, options.entity).summary.primarySearch
       ?.key,
-    decodeFilters(
-      getEntityFilters(options.queryClient, options.entity),
-      openingSearch,
-    ).map(({ id }) => id),
+    filterIds,
   );
   // Timeline owns its arrangement; retained URL dimensions must not
   // preload a grouped query the mounted renderer never consumes.
@@ -184,19 +243,6 @@ export function searchWithInitialFilter(
   entity: Entity,
   search: ListSearch,
 ): ListSearch {
-  // The summary carries the same initial filter as the inspector metadata,
-  // which is ~350 KB the route loaders would otherwise load on every request.
-  const initial = entityMetadata(queryClient, entity).summary.list
-    .initialFilter;
-  if (initial.length === 0) return search;
-  const specs = getEntityFilters(queryClient, entity);
-  if (
-    resolveOpeningFilters(decodeFilters(specs, search), search, initial) !==
-    initial
-  )
-    return search;
-  return {
-    ...search,
-    ...encodeFilters(specs, filterGetterFromColumnFilters<unknown>(initial)),
-  };
+  return resolveOpeningSearchAndFilterIds(queryClient, entity, search)
+    .openingSearch;
 }

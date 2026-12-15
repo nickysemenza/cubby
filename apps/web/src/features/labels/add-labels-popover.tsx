@@ -1,13 +1,18 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { LocationShortcode } from "@cubby/schemas/identifiers";
+import {
+  locationShortcode,
+  productShortcode,
+  type LocationShortcode,
+} from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { uniq } from "es-toolkit";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { toast } from "sonner";
 
 import { entityDetailFor } from "~/entity/entity-detail";
-import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
+import { Picker } from "~/entity/picker/picker";
+import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { typeSupportsQrCode } from "~/entity/presentation/location-type-theme";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -22,9 +27,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 /**
- * Adds a location's label, or every QR-eligible child's, to the sheet. The
- * location is chosen with the shared location picker; the two actions apply
- * to the chosen record.
+ * Products have individual labels. Only locations can expand to children.
  */
 export function AddLabelsPopover({
   codes,
@@ -35,8 +38,14 @@ export function AddLabelsPopover({
 }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] =
-    useState<ComboboxItem<LocationShortcode> | null>(null);
+  const [selected, setSelected] = useState<ComboboxItem | null>(null);
+  // Selection survives closing the search list and clearing its query.
+  const locationId = locationShortcode.safeParse(selected?.id);
+  const location =
+    selected && locationId.success
+      ? { id: locationId.data, name: selected.name }
+      : null;
+  const product = productShortcode.safeParse(selected?.id);
 
   function mergeCodes(newShortcodes: string[]) {
     const existing =
@@ -122,29 +131,35 @@ export function AddLabelsPopover({
         className="w-[calc(100vw-1rem)] sm:w-96"
       >
         <Stack gap="sm">
-          <EntityReferencePicker
-            entity="location"
-            label="Location"
-            placeholder="Search locations..."
-            openOnMount
-            value={selected}
-            setValue={setSelected}
-          />
+          {open && (
+            <Suspense fallback={<span>Loading locations and products…</span>}>
+              <LabelPicker selected={selected} setSelected={setSelected} />
+            </Suspense>
+          )}
           {selected && (
             <Row gap="sm" justify="end">
+              {location && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleAddChildren(location)}
+                >
+                  <PeopleIcon className="size-4" />
+                  Add children
+                </Button>
+              )}
               <Button
                 type="button"
-                variant="outline"
                 size="sm"
-                onClick={() => void handleAddChildren(selected)}
-              >
-                <PeopleIcon className="size-4" />
-                Add children
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void handleAddSingle(selected)}
+                disabled={!location && !product.success}
+                onClick={() => {
+                  if (location) void handleAddSingle(location);
+                  else if (product.success) {
+                    mergeCodes([product.data]);
+                    toast.success(`Added ${selected.name}`);
+                  }
+                }}
               >
                 Add {selected.name}
               </Button>
@@ -153,5 +168,63 @@ export function AddLabelsPopover({
         </Stack>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function LabelPicker({
+  selected,
+  setSelected,
+}: {
+  selected: ComboboxItem | null;
+  setSelected: (value: ComboboxItem | null) => void;
+}) {
+  const locations = useEntityListSource("location");
+  const products = useEntityListSource("product");
+  return (
+    <Picker
+      label="Location or product"
+      placeholder="Search locations and products…"
+      items={[
+        ...locations.items.map((item) => ({
+          ...item,
+          presentation: {
+            ...item.presentation,
+            group: { id: "location", label: "Locations", order: 0 },
+          },
+        })),
+        ...products.items.map((item) => ({
+          ...item,
+          presentation: {
+            ...item.presentation,
+            group: { id: "product", label: "Products", order: 1 },
+          },
+        })),
+      ]}
+      onOpenChange={(next) => {
+        locations.onOpenChange(next);
+        products.onOpenChange(next);
+      }}
+      onSearchChange={(query) => {
+        locations.onSearchChange(query);
+        products.onSearchChange(query);
+      }}
+      isLoading={locations.isLoading || products.isLoading}
+      hasNextPage={locations.hasNextPage || products.hasNextPage}
+      isFetchingNextPage={
+        locations.isFetchingNextPage || products.isFetchingNextPage
+      }
+      onLoadMore={() => {
+        locations.onLoadMore?.();
+        products.onLoadMore?.();
+      }}
+      error={locations.error ?? products.error}
+      onRetry={() => {
+        if (locations.error) locations.onRetry?.();
+        if (products.error) products.onRetry?.();
+      }}
+      openOnMount
+      value={selected}
+      setValue={setSelected}
+    />
   );
 }

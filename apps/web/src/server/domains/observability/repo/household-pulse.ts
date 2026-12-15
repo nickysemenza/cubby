@@ -4,6 +4,7 @@ import {
   householdPulseData,
   healthDigestData,
 } from "@cubby/schemas/observability";
+import { countLabel } from "@cubby/shared/pluralize";
 import type { z } from "zod";
 
 import { formatInstant } from "~/lib/date-format";
@@ -77,30 +78,40 @@ function describe(data: Pulse, quiet: boolean, now: number) {
     ) ?? data.sourceHeartbeats.find((source) => source.status === "quiet");
   const bank = data.sourceHeartbeats.find((source) => source.key === "bank");
   const n = data.arriving.length;
-  const phrases = [
-    quiet
-      ? "Quiet hours, resumes at 7:00 AM"
-      : (warning?.detail ??
-        (data.needsYouCount
-          ? data.needsYouCount +
-            (data.needsYouCount === 1
-              ? " item needs your attention"
-              : " items need your attention")
-          : "Caught up")),
-  ];
+  const questionStatus =
+    data.pausedWorkCount === null
+      ? "Question count unavailable"
+      : data.needsYouCount
+        ? countLabel(data.needsYouCount, "open question", { formatted: true })
+        : "No open questions";
+  const phrases = [quiet ? "Quiet hours, resumes at 7:00 AM" : questionStatus];
+  if (!quiet && warning) phrases.push(warning.detail);
   if (n)
     phrases.push(n + (n === 1 ? " package arriving" : " packages arriving"));
   if (!quiet && !warning && bank?.lastSeenAt)
     phrases.push("bank synced " + elapsed(bank.lastSeenAt, now) + " ago");
-  if (data.retryingCount)
+  if (data.pausedWorkCount)
     phrases.push(
-      data.retryingCount +
-        (data.retryingCount === 1 ? " import" : " imports") +
-        " retrying quietly",
+      countLabel(data.pausedWorkCount, "paused work item", { formatted: true }),
+    );
+  if (data.blockedProviderCount === null)
+    phrases.push("Provider status unavailable");
+  else if (data.blockedProviderCount)
+    phrases.push(
+      countLabel(data.blockedProviderCount, "blocked provider", {
+        formatted: true,
+      }),
+    );
+  if (data.pausedWorkCount !== null && data.retryingCount)
+    phrases.push(
+      countLabel(data.retryingCount, "scheduled retry", { formatted: true }),
     );
   const statusTone: Pulse["statusTone"] = quiet
     ? "quiet"
-    : warning || data.needsYouCount
+    : warning ||
+        data.needsYouCount ||
+        data.pausedWorkCount ||
+        data.blockedProviderCount !== 0
       ? "warn"
       : "ok";
   return { ...data, statusTone, caughtUpSentence: phrases.join(" · ") };
@@ -133,7 +144,7 @@ export async function readHouseholdPulse(
         // SILENT: awaited below, where a failure surfaces; this only stops an unhandled rejection.
       });
       const [facts, vitals] = await Promise.all([
-        pulseFacts(db, member.id, now),
+        pulseFacts(db, member.id, user, now),
         readVitals(db, now),
       ]);
       const [arriving, photoRun] = await Promise.all([
@@ -142,7 +153,9 @@ export async function readHouseholdPulse(
       ]);
       const [items, needsYouCount] = await Promise.all([
         outcomeItems(db, start, member.since ?? start),
-        countOpenNeedsYouQuestions(db, member.id).then((open) => open.count),
+        countOpenNeedsYouQuestions(db, member.id).then(
+          (open) => open.totalCount,
+        ),
       ]);
       const calendar = await calendarRead;
       const calendarConnected = Boolean(
@@ -184,6 +197,8 @@ export async function readHouseholdPulse(
           statusTone: "ok",
           caughtUpSentence: "",
           needsYouCount,
+          pausedWorkCount: facts.pausedWorkCount,
+          blockedProviderCount: facts.blockedProviderCount,
           retryingCount: facts.retryingCount,
           activeRuns: facts.activeRuns,
           stalledRuns: facts.stalledRuns,

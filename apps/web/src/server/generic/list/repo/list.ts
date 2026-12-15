@@ -287,10 +287,13 @@ type ListSelection<Row> =
        * stored columns. Relational queries belong in `load`, never here.
        */
       select?: (page: ListPage, projection: ListProjection) => Promise<Row[]>;
+      /** Internal: true when `select` was built by `readRows` and honors `page.limit`/`page.offset`. */
+      scaffoldPagination?: true;
       load?: never;
     }
   | {
       select?: never;
+      scaffoldPagination?: never;
       /**
        * Enrich only the selected IDs. The scaffold owns filtering, sorting and
        * pagination in a plain FROM context, and restores page order afterward.
@@ -499,6 +502,7 @@ type ListReadDeclaration<Row> = ListReadOptions<Row> & {
   search?: SearchReadPort;
   /** Private storage with no list or detail bindings. */
   omitStoredColumns?: readonly string[];
+  /** Helpers outside the read schema are selected only for bindings that consume the repository row. */
   columns?: Readonly<
     Record<string, SQL | PgColumn | ((context: ListContext) => SQL)>
   >;
@@ -841,19 +845,27 @@ export function listScaffold<
     !derivedProjectedByBinding(derivedSql, key) &&
     projection.includes(key);
   // A closed physical read has no binding or field-fact input to hydrate.
-  const closedPhysicalRead = (projection: ListProjection): boolean =>
+  const closedPhysicalRead = (
+    projection: ListProjection,
+    scope: "list" | "detail" = "list",
+  ): boolean =>
     listEntity !== null &&
-    !readPlan().hasBindings(projection) &&
+    !readPlan().hasRowBindings(projection, scope) &&
     compileReadDemand(entity, projection).facts === null &&
     projection.every((key) => Object.hasOwn(getTableColumns(table), key));
   /** Stored columns, declared derived values and declared columns a projection reads. */
-  const readColumns = (projection: ListProjection, context: ListContext) => {
+  const readColumns = (
+    projection: ListProjection,
+    context: ListContext,
+    scope: "list" | "detail" = "list",
+  ) => {
     const wanted = new Set(projection);
-    const listKeys = options.readSchema.listKeys;
     const columns = getTableColumns(table);
+    const hasRowBindings =
+      listEntity !== null && readPlan().hasRowBindings(projection, scope);
     // Bindings and field facts may read columns absent from the projection.
     // Only direct physical-field reads have a closed set of row inputs here.
-    const narrow = closedPhysicalRead(projection);
+    const narrow = closedPhysicalRead(projection, scope);
     const selected = new Map<string, SQL | PgColumn>(
       Object.entries(columns).filter(
         ([key]) =>
@@ -881,8 +893,14 @@ export function listScaffold<
       if (value !== null) selected.set(key, value);
     }
     for (const [key, value] of Object.entries(readDeclaration.columns ?? {}))
-      // A key outside the read schema is a helper column a binding reads.
-      if (wanted.has(key) || (!narrow && !listKeys.has(key)))
+      // A key outside the read schema is a helper column a binding reads;
+      // a physical-column override (like `run.input`) replaces the table column.
+      if (
+        wanted.has(key) ||
+        (hasRowBindings &&
+          (selected.has(key) ||
+            !Object.hasOwn(options.readSchema.schema.shape, key)))
+      )
         selected.set(key, typeof value === "function" ? value(context) : value);
     return Object.fromEntries(selected);
   };
@@ -891,16 +909,19 @@ export function listScaffold<
     db: Database | DrizzleTransaction,
     context: ListContext,
     projection: ListProjection,
+    scope: "list" | "detail" = "list",
   ):
     | {
         load: NonNullable<
           Extract<ListSelection<Row>, { load: unknown }>["load"]
         >;
         select?: never;
+        scaffoldPagination?: never;
         physicalColumns?: never;
       }
     | {
         physicalColumns: ReadonlySet<string>;
+        scaffoldPagination: true;
         select: NonNullable<
           Extract<
             ListSelection<Row>,
@@ -910,16 +931,17 @@ export function listScaffold<
         load?: never;
       } => {
     const load = readDeclaration.load;
-    if (load && !closedPhysicalRead(projection))
+    if (load && !closedPhysicalRead(projection, scope))
       return {
         load: (where, projection) => load(db, where, projection, context),
       };
-    const columns = readColumns(projection, context);
+    const columns = readColumns(projection, context, scope);
     const physical = getTableColumns(table);
     return {
       physicalColumns: new Set(
         Object.keys(columns).filter((key) => columns[key] === physical[key]),
       ),
+      scaffoldPagination: true,
       select: async (page) =>
         // SAFETY: closed reads carry identity and requested physical columns.
         // plan.read guards omitted keys; withPageFields only requires identity
@@ -1913,7 +1935,7 @@ export function listScaffold<
           tieBreaker: readDeclaration.tieBreaker,
           ...(request.readIntent === "count"
             ? {}
-            : readRows(db, context, projection)),
+            : readRows(db, context, projection, "list")),
           // Complete list envelopes may include fields with detail-only value bindings.
           // Fetch their facts with the page without admitting those bindings.
           envelopeFields:
@@ -2047,7 +2069,7 @@ export function listScaffold<
           { context },
         ).where;
         if (where === undefined) throw new Error("A read needs a WHERE");
-        const selection = readRows(db, context, resolvedProjection);
+        const selection = readRows(db, context, resolvedProjection, "detail");
         const rows = selection.load
           ? await selection.load(where, resolvedProjection)
           : await selection.select(
@@ -2483,6 +2505,7 @@ export function listScaffold<
           }));
       let prefetched: ListPagePrefetch | undefined;
       let storedMeta: Promise<PageStoredMeta> | undefined;
+      let pendingChildCounts: Promise<Map<string, number>> | undefined;
       // The id/count projection binds no fields, so it carries no envelope.
       const demand =
         spec.envelopeFields && compileReadDemand(entity, spec.envelopeFields);
@@ -2611,10 +2634,18 @@ export function listScaffold<
                               : selectRows(
                                   {
                                     ...page,
-                                    where: and(
-                                      where,
-                                      inArray(table.id, groupedPage.ids),
-                                    ),
+                                    where:
+                                      !spec.joins &&
+                                      (!spec.select ||
+                                        spec.scaffoldPagination === true)
+                                        ? and(
+                                            notDeleted(table),
+                                            inArray(table.id, groupedPage.ids),
+                                          )
+                                        : and(
+                                            where,
+                                            inArray(table.id, groupedPage.ids),
+                                          ),
                                     orderBy: [],
                                     limit: groupedPage.ids.length,
                                     offset: 0,
@@ -2671,22 +2702,56 @@ export function listScaffold<
                     }),
                 ...(batches === undefined ? {} : { batches }),
               };
-              if (readIntent === "count" || data.length === 0)
+              if (readIntent === "count" || data.length === 0) {
                 return {
                   data: [],
                   count,
                   hasNextPage,
                   ...grouped,
                 };
+              }
               return withListReadTracing({ rows: data.length }, async () => {
                 const context = await hydrationContext;
                 if (withEnvelope || storedKeys.length) {
                   const ids = data.map((row) => listRowIdSchema.parse(row).id);
-                  storedMeta ??= loadStoredDerived(db, entity, ids, storedKeys);
+                  storedMeta ??= storedKeys.length
+                    ? loadStoredDerived(db, entity, ids, storedKeys)
+                    : Promise.resolve(new Map());
                   storedMeta.catch(() => {
                     // SILENT: withPageFields awaits this same promise and surfaces its failure.
                   });
                   prefetched ??= spec.prefetch?.(ids, projection, storedMeta);
+                }
+                if (parent) {
+                  const rawCodes: string[] = [];
+                  let allHaveShortcode = true;
+                  for (const row of data) {
+                    if (
+                      row !== null &&
+                      typeof row === "object" &&
+                      "shortcode" in row &&
+                      typeof row.shortcode === "string"
+                    ) {
+                      rawCodes.push(
+                        parseShortcode(row.shortcode)?.shortcode ??
+                          row.shortcode,
+                      );
+                    } else {
+                      allHaveShortcode = false;
+                      break;
+                    }
+                  }
+                  if (allHaveShortcode && rawCodes.length > 0) {
+                    pendingChildCounts = childCounts(
+                      db,
+                      parent,
+                      filtered,
+                      rawCodes,
+                    );
+                    pendingChildCounts.catch(() => {
+                      // SILENT: the page awaits this same promise and surfaces its failure.
+                    });
+                  }
                 }
                 const hydrate = () =>
                   spec.hydrate(data, projection, context, prefetched);
@@ -2710,12 +2775,14 @@ export function listScaffold<
                   const { id } = listRowIdSchema.parse(row);
                   return parseShortcode(id)?.shortcode ?? id;
                 };
-                const counts = await childCounts(
-                  db,
-                  parent,
-                  filtered,
-                  hydrated.map(codeOf),
-                );
+                const counts = pendingChildCounts
+                  ? await pendingChildCounts
+                  : await childCounts(
+                      db,
+                      parent,
+                      filtered,
+                      hydrated.map(codeOf),
+                    );
                 return {
                   // SAFETY: `codeOf` parsed each hydrated row as an object; adding
                   // `childCount` keeps every field the row's `Out` type declares.
@@ -2741,6 +2808,7 @@ export function listScaffold<
       } finally {
         await prefetched?.abandon();
         await storedMeta?.catch(() => undefined);
+        await pendingChildCounts?.catch(() => undefined);
       }
     },
   };

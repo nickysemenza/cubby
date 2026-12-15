@@ -12,12 +12,19 @@ import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
-import { loadWorkDiagnosticFacts } from "~/server/domains/work/repo/work-diagnostic-facts";
-import { isStatementTimeout } from "~/server/errors/db-errors";
+import {
+  LIVE_DIAGNOSTIC_ROW_CAP,
+  LIVE_DIAGNOSTIC_BUDGET_MS,
+  loadWorkDiagnosticFacts,
+  readIntegrityCount,
+} from "~/server/domains/work/repo/work-diagnostic-facts";
 import { countReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
 import {
   clearCronProviderGate,
@@ -25,6 +32,8 @@ import {
   readCronGateStatus,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+
+import { readCronGate } from "./read-cron-gate";
 
 type StuckGroup = WorkStatus["stuckGroups"][number];
 type Failure = z.infer<typeof workDiagnostics>["failures"][number];
@@ -75,14 +84,6 @@ const stuckRunWhere = (
       AND later."createdAt" > r."createdAt"
   ))`;
 
-async function readCronGate(): Promise<CronGateStatus | null> {
-  try {
-    return await readCronGateStatus(getCronGateStub());
-  } catch {
-    return null;
-  }
-}
-
 function blockedGates(gate: CronGateStatus | null, nowMs: number) {
   return (gate?.gates ?? []).filter(
     (entry) =>
@@ -107,7 +108,7 @@ function stuckGroupsOf(
     ...blockedGates(gate, nowMs).map((entry): StuckGroup => ({
       type: "pass",
       kind: `${PROVIDER_KIND}${entry.provider}`,
-      reason: "attempt_limit_retrying",
+      reason: "provider_blocked",
       count: 1,
     })),
   ];
@@ -133,109 +134,103 @@ function lastFinished(
     : null;
 }
 
-/**
- * Hard data-integrity invariants whose standing findings count as Stuck. The
- * hourly Work diagnostics publication already counts these three.
- */
-const PUBLISHED_INTEGRITY = [
+const CAPPED_INTEGRITY = [
   "cancellationConservationViolations",
   "duplicateSettledMoney",
 ] as const satisfies readonly ProblemKey[];
-/** Referential liveness is not published, so it is counted live within this budget. */
-const LIVE_INTEGRITY_BUDGET_MS = 1_000;
 
 const integrityKind = (key: ProblemKey) => {
   const source = problemQuery(key)?.source;
   return source?.kind === "derived" ? source.diagnostic : key;
 };
 
-/**
- * Null when the count overran its budget; Stuck then omits it rather than
- * wait. The prior timeout is restored so a caller's enclosing transaction
- * never inherits the budget.
- */
-async function countLiveReferences(db: Database): Promise<number | null> {
-  const timeout = (value: string) =>
-    sql`SELECT set_config('statement_timeout', ${value}, true)`;
+/** Run these one at a time, including when the caller holds a single client. */
+async function readIntegrityGroups(db: Database, deadline: number) {
+  const live = await loadWorkDiagnosticFacts(db, deadline);
+  const references = await readIntegrityCount(
+    db,
+    Math.min(1_000, deadline - Date.now()),
+    countReferentialLivenessViolations,
+  );
+  const counts: readonly (readonly [ProblemKey, number | null | undefined])[] =
+    [
+      ...CAPPED_INTEGRITY.map((key) => [key, live.counts[key]] as const),
+      ["referentialLivenessViolations", references],
+    ];
+  const groups: StuckGroup[] = [];
+  const unavailable: string[] = [];
+  for (const [key, count] of counts) {
+    const kind = integrityKind(key);
+    if (count == null) unavailable.push(kind);
+    else if (count > 0)
+      groups.push({
+        type: "integrity",
+        kind,
+        reason: "integrity_violation",
+        count,
+        countAtLeast:
+          key !== "referentialLivenessViolations" &&
+          count === LIVE_DIAGNOSTIC_ROW_CAP,
+      });
+  }
+  return { groups, unavailable };
+}
+
+/** A failed optional Run read can leave provider status available. */
+async function tryRunRead<T>(
+  db: Database,
+  read: (source: Database) => Promise<T>,
+): Promise<T | null> {
   try {
-    return await withTransactionDatabase(
-      db,
-      async (tx) => {
-        const q = repositoryQueries(tx);
-        const [prior] = (
-          await q.execute<{ timeout: string }>(
-            sql`SELECT current_setting('statement_timeout') AS timeout`,
-          )
-        ).rows;
-        await q.execute(timeout(String(LIVE_INTEGRITY_BUDGET_MS)));
-        const count = await countReferentialLivenessViolations(tx);
-        await q.execute(timeout(prior?.timeout ?? "0"));
-        return count;
-      },
-      { accessMode: "read only" },
-    );
-  } catch (error) {
-    if (isStatementTimeout(error)) return null;
-    throw error;
+    return await (boundTransaction(db)
+      ? withTransactionDatabase(db, read)
+      : read(db));
+  } catch {
+    return null;
   }
 }
 
-/** One Stuck group per integrity invariant with standing findings. */
-async function readIntegrityGroups(db: Database): Promise<StuckGroup[]> {
-  const [published, references] = await Promise.all([
-    loadWorkDiagnosticFacts(db),
-    countLiveReferences(db),
-  ]);
-  const counts: (readonly [ProblemKey, number | null | undefined])[] = [
-    ...PUBLISHED_INTEGRITY.map(
-      (key) => [key, published?.counts?.[key]] as const,
-    ),
-    ["referentialLivenessViolations", references],
-  ];
-  return counts.flatMap(([key, count]) =>
-    count
-      ? [
-          {
-            type: "integrity" as const,
-            kind: integrityKind(key),
-            reason: "integrity_violation" as const,
-            count,
-          },
-        ]
-      : [],
-  );
-}
+type RunGroup = { purpose: string; count: number };
+const runGroupsSql = (source: SQL) => sql`
+  coalesce((SELECT jsonb_agg(jsonb_build_object('purpose', purpose, 'count', count) ORDER BY purpose)
+    FROM (SELECT r.purpose, count(*)::int AS count FROM ${source} GROUP BY r.purpose) g), '[]'::jsonb)`;
+const lastCompletedRunSql = sql`
+  (SELECT ${isoText(sql`max("endedAt")`)} FROM "Run" r
+   WHERE ${notDeleted("r")} AND r.status = ${runStatus.enum.completed})`;
 
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
 export async function readKernelHealth(db: Database, now: Date) {
   const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
   const routineOpen = !quietHoursEnd(minute);
   const behindCutoff = new Date(minute.getTime() - BEHIND_MS).toISOString();
-  const [aggregate, gate] = await Promise.all([
-    repositoryQueries(db).execute<{
-      runGroups: { purpose: string; count: number }[];
-      lastFinishedAt: string | null;
-      behind: boolean;
-    }>(sql`SELECT
-      coalesce((SELECT jsonb_agg(jsonb_build_object('purpose', purpose, 'count', count) ORDER BY purpose)
-        FROM (SELECT r.purpose, count(*)::int AS count FROM "Run" r WHERE ${stuckRunWhere(now)} GROUP BY r.purpose) g), '[]'::jsonb) AS "runGroups",
-      (SELECT ${isoText(sql`max("endedAt")`)} FROM "Run" r WHERE ${notDeleted("r")} AND r.status = ${runStatus.enum.completed}) AS "lastFinishedAt",
-      EXISTS (SELECT 1 FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
-        AND r.status = ${runStatus.enum.running} AND (NOT r.routine OR ${routineOpen})
-        AND coalesce(r."heartbeatAt", r."updatedAt") <= ${behindCutoff}::timestamp) AS behind`),
+  const [row, gate] = await Promise.all([
+    tryRunRead(db, async (source) => {
+      const result = await repositoryQueries(source).execute<{
+        runGroups: RunGroup[];
+        lastFinishedAt: string | null;
+        behind: boolean;
+      }>(sql`SELECT
+        ${runGroupsSql(sql`"Run" r WHERE ${stuckRunWhere(now)}`)} AS "runGroups",
+        ${lastCompletedRunSql} AS "lastFinishedAt",
+        EXISTS (SELECT 1 FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+          AND r.status = ${runStatus.enum.running} AND (NOT r.routine OR ${routineOpen})
+          AND coalesce(r."heartbeatAt", r."updatedAt") <= ${behindCutoff}::timestamp) AS behind`);
+      return result.rows[0] ?? null;
+    }),
     readCronGate(),
   ]);
-  const row = aggregate.rows[0];
-  if (!row) throw new Error("Missing kernel health aggregate");
-  const stuckGroups = stuckGroupsOf(row.runGroups, gate, now.getTime()).sort(
-    byGroupKey,
-  );
+  const stuckGroups = stuckGroupsOf(
+    row?.runGroups ?? [],
+    gate,
+    now.getTime(),
+  ).sort(byGroupKey);
   return {
     readAt: now.toISOString(),
-    lastFinishedAt: lastFinished(row.lastFinishedAt, gate),
+    lastFinishedAt: lastFinished(row?.lastFinishedAt ?? null, gate),
     stuckGroups,
-    behind: row.behind,
+    behind: row?.behind ?? null,
     stuckCount: stuckGroups.reduce((total, group) => total + group.count, 0),
+    sources: { runsAvailable: row !== null, providersAvailable: gate !== null },
   };
 }
 
@@ -246,31 +241,49 @@ export async function readKernelDiagnostics(
 ) {
   const now = new Date();
   const nowMs = now.getTime();
-  const q = repositoryQueries(db);
-  const [groups, failures, finished, gate, integrity] = await Promise.all([
-    q.execute<{ purpose: string; count: number }>(sql`
-      SELECT r.purpose, count(*)::int AS count FROM "Run" r
-      WHERE ${stuckRunWhere(now)} GROUP BY r.purpose`),
-    q.execute<{
-      shortcode: string;
-      purpose: string;
-      status: string;
-      error: string | null;
-      at: string;
+  const gateRead = readCronGate();
+  const runRead = tryRunRead(db, async (source) => {
+    const result = await repositoryQueries(source).execute<{
+      groups: RunGroup[];
+      finishedAt: string | null;
+      failures: {
+        shortcode: string;
+        purpose: string;
+        status: string;
+        error: string | null;
+        at: string;
+      }[];
     }>(sql`
-      SELECT r.shortcode, r.purpose, r.status,
-        coalesce(r."dispatchError", r."failureCode") AS error, ${isoText(sql`r."updatedAt"`)} AS at
-      FROM "Run" r
-      WHERE ${stuckRunWhere(now)} AND ${workRunVisibleTo(sql`r`, viewer.userId)}
-      ORDER BY r."updatedAt" LIMIT 100`),
-    q.execute<{ at: string | null }>(sql`
-      SELECT ${isoText(sql`max("endedAt")`)} AS at FROM "Run" r
-      WHERE ${notDeleted("r")} AND r.status = ${runStatus.enum.completed}`),
-    readCronGate(),
-    readIntegrityGroups(db),
+      WITH stuck_runs AS MATERIALIZED (
+        SELECT r.id, r.shortcode, r.purpose, r.status, r."updatedAt",
+          r."ledgerPartyId", r."vendorAccountId", r."actorUserId"
+        FROM "Run" r WHERE ${stuckRunWhere(now)}
+      ), visible AS (
+        SELECT r.id, r.shortcode, r.purpose, r.status, r."updatedAt"
+        FROM stuck_runs r WHERE ${workRunVisibleTo(sql`r`, viewer.userId)}
+        ORDER BY r."updatedAt" LIMIT 100
+      )
+      SELECT ${runGroupsSql(sql`stuck_runs r`)} AS groups,
+        ${lastCompletedRunSql} AS "finishedAt",
+        coalesce((SELECT jsonb_agg(jsonb_build_object(
+          'shortcode', v.shortcode, 'purpose', v.purpose, 'status', v.status,
+          'error', coalesce(r."dispatchError", r."failureCode"),
+          'at', ${isoText(sql`v."updatedAt"`)}
+        ) ORDER BY v."updatedAt")
+        FROM visible v JOIN "Run" r ON r.id = v.id), '[]'::jsonb) AS failures`);
+    return result.rows[0] ?? null;
+  });
+
+  // Keep one pooled connection available for the Run read. When already inside
+  // a transaction, wait for its savepoint to release before integrity starts.
+  if (boundTransaction(db)) await runRead;
+  const [runs, gate, integrity] = await Promise.all([
+    runRead,
+    gateRead,
+    readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
   ]);
 
-  const runFailures = failures.rows.map((row): Failure => ({
+  const runFailures = (runs?.failures ?? []).map((row): Failure => ({
     target: { type: "pass", kind: row.purpose, key: row.shortcode },
     kind: row.purpose,
     reason: "attempt_limit",
@@ -292,7 +305,7 @@ export async function readKernelDiagnostics(
       key: entry.provider,
     },
     kind: `${PROVIDER_KIND}${entry.provider}`,
-    reason: "attempt_limit_retrying",
+    reason: "provider_blocked",
     record: null,
     label: `${entry.provider} provider`,
     unknown: false,
@@ -305,9 +318,16 @@ export async function readKernelDiagnostics(
   }));
 
   return workDiagnostics.parse({
-    groups: [...stuckGroupsOf(groups.rows, gate, nowMs), ...integrity].sort(
-      byGroupKey,
-    ),
+    observedAt: now.toISOString(),
+    sources: {
+      runsAvailable: runs !== null,
+      providersAvailable: gate !== null,
+      unavailableIntegrityChecks: integrity.unavailable,
+    },
+    groups: [
+      ...stuckGroupsOf(runs?.groups ?? [], gate, nowMs),
+      ...integrity.groups,
+    ].sort(byGroupKey),
     writeGate: {
       observedAt: now.toISOString(),
       waiting: 0,
@@ -316,7 +336,7 @@ export async function readKernelDiagnostics(
       refusalCount: null,
       retainedRefusalCount: 0,
     },
-    lastFinishedAt: lastFinished(finished.rows[0]?.at ?? null, gate),
+    lastFinishedAt: lastFinished(runs?.finishedAt ?? null, gate),
     failures: [...runFailures, ...gateFailures]
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
       .slice(0, 100),

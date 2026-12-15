@@ -286,6 +286,12 @@ export const runPresentation = defineEntityPresentation({
     },
     savedViews: [
       {
+        id: "failures",
+        label: "Failures",
+        description: "Failed runs and dispatch failures",
+        filters: [{ id: "status", value: ["failed", "dispatch_failed"] }],
+      },
+      {
         id: "imports",
         label: "Imports",
         description:

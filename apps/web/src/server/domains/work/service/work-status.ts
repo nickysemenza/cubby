@@ -11,11 +11,10 @@ export async function readWorkStatus(
 ): Promise<WorkStatus> {
   const [health, needsYou] = await Promise.all([
     readKernelHealth(db, now),
-    countOpenNeedsYouQuestions(db, memberPartyId),
+    countOpenNeedsYouQuestions(db, memberPartyId).catch(() => null),
   ]);
   return {
     ...health,
-    // Badges count open alerts only; missing facts stay quiet.
-    needsYouCount: needsYou.alertCount,
+    needsYouCount: needsYou?.totalCount ?? null,
   };
 }

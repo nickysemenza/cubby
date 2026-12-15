@@ -120,8 +120,9 @@ export async function ensurePurchaseAgentOAuthClient(database: Database) {
 export function purchaseAgentConnectionRedirect(
   status: PurchaseAgentConnectionStatus,
 ) {
-  const url = new URL("/settings", APP_ORIGIN);
+  const url = new URL("/settings/purchases", APP_ORIGIN);
   url.searchParams.set("purchaseAgent", status);
+  url.hash = "purchase-agent";
   return url.toString();
 }
 

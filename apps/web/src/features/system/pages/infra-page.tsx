@@ -41,7 +41,13 @@ export function InfraPage() {
   const activeView = viewTab.value;
 
   return (
-    <Page variant="list" title="Infra" layout="full" bodyGutter="standard">
+    <Page
+      variant="list"
+      deferredBody
+      title="Infra"
+      layout="full"
+      bodyGutter="standard"
+    >
       <Stack gap="lg">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Picker

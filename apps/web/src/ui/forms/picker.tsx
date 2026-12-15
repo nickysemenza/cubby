@@ -1337,6 +1337,16 @@ function SearchPicker<TId extends string>({
       id={inputId}
       ref={setInputRef}
       onKeyDown={(event) => {
+        // A closed combobox would otherwise clear the saved selection and
+        // consume Escape before the enclosing editor can dismiss itself.
+        if (
+          event.key === "Escape" &&
+          !open &&
+          event.currentTarget.closest('dialog, [role="dialog"]')
+        ) {
+          event.preventBaseUIHandler();
+          return;
+        }
         if (
           event.key !== "Enter" ||
           enterPicks === undefined ||

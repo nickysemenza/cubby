@@ -251,6 +251,7 @@ export function VirtualTableBody<TItem extends RowData>({
       return [
         {
           columnId: total.columnId,
+          label: total.label,
           node: total.node,
           numeric: column.columnDef.meta?.numeric ?? false,
           width: columnWidthValue(column.id, columnSizeVars),

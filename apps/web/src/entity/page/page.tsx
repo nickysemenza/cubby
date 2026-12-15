@@ -1,5 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
+import { ClientOnly } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   createContext,
@@ -144,6 +145,10 @@ interface PageListProps extends PageBaseProps {
    * renderers, so page identity and primary actions never jump with the view.
    */
   listChrome?: "hero" | "workbench";
+  /** A loader starts optional reads without awaiting them. Their cache may
+   * settle between shell render and hydration. Keep the first body stable
+   * on these dashboards while the header and navigation render on the server. */
+  deferredBody?: boolean;
   /** View/mode control rendered beside the workbench query tier. */
   workbenchControls?: ReactNode;
   /** Today keeps its compact greeting visible; other phone route titles live in the contextual bar. */
@@ -240,7 +245,15 @@ function ListPageShell(props: PageListProps) {
             loadingLabel={loadingLabel}
             setCount={setCount}
           >
-            {children}
+            {props.deferredBody ? (
+              <ClientOnly
+                fallback={<ListLoadingSkeleton label={loadingLabel} />}
+              >
+                {children}
+              </ClientOnly>
+            ) : (
+              children
+            )}
           </ListPageBody>
         </PageIdentityContext.Provider>
       </div>

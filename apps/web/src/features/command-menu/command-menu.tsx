@@ -25,13 +25,11 @@ import {
   SearchFacts,
   SearchShortcode,
 } from "~/entity/presentation/search-facts";
-import { SearchServiceNotice } from "~/features/search/search-service-notice";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { EqualsIcon } from "~/ui/icons/equals.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
-import { SettingsIcon } from "~/ui/icons/settings.gen";
 import { Badge } from "~/ui/primitives/badge";
 import {
   CommandDialog,
@@ -41,7 +39,6 @@ import {
   CommandList,
   CommandSeparator,
 } from "~/ui/primitives/command";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
 
@@ -66,10 +63,17 @@ import {
 } from "../search/search-scope-strip";
 import { recordCommandMenuOpened } from "./command-menu-loader";
 import {
+  canonicalCommandPage,
+  commandPageLabel,
+  recentCommandPages,
+  uniqueCommandPages,
+} from "./command-navigation";
+import {
   EntityPaletteActionGroup,
   EntityPaletteActionsHost,
   type PaletteAction,
 } from "./entity-palette-actions";
+import { PaletteSearchNotice } from "./palette-search-notice";
 import { parsePastedShortcode } from "./pasted-shortcode";
 import { quickActions } from "./quick-actions";
 import type { QuickAction } from "./quick-actions";
@@ -91,18 +95,20 @@ import { useGlobalSearch } from "./use-global-search";
 // that otherwise installs the feature registry; its entity actions read it.
 installFeatures();
 
-const quickActionPaths = new Set(quickActions.map((action) => action.path));
+const quickActionPaths = new Set(
+  quickActions.filter((action) => !action.search).map((action) => action.path),
+);
 type RoutedNavItem = NavItem & { to: string };
 const hasRoutedPath = (leaf: NavItem): leaf is RoutedNavItem =>
   typeof leaf.to === "string";
 const RECENT_PAGE_LIMIT = 5;
 const recentPagesSchema = z.array(z.string());
 const noRecentPages: string[] = [];
-const goToLeaves = completeNavLeaves.filter(
-  (leaf): leaf is RoutedNavItem =>
-    hasRoutedPath(leaf) &&
-    leaf.to !== "/settings" &&
-    !quickActionPaths.has(leaf.to),
+const goToLeaves = uniqueCommandPages(
+  completeNavLeaves.filter(
+    (leaf): leaf is RoutedNavItem =>
+      hasRoutedPath(leaf) && !quickActionPaths.has(leaf.to),
+  ),
 );
 
 interface GlobalCommandMenuProps {
@@ -164,6 +170,8 @@ export function GlobalCommandMenu({
   const open = externalOpen ?? internalOpen;
   const setOpen = externalOnOpenChange ?? setInternalOpen;
   const [search, setSearch] = React.useState("");
+  const [showSimilarPhotos, setShowSimilarPhotos] = React.useState(false);
+  React.useEffect(() => setShowSimilarPhotos(false), [search, open]);
   const [searchScope, setSearchScope] = React.useState<SearchableEntity | null>(
     null,
   );
@@ -181,6 +189,9 @@ export function GlobalCommandMenu({
     results,
     relatedResults,
     isRelatedLoading,
+    relatedError,
+    relatedStatus,
+    retryRelated,
     media,
     filteredActions,
     isLoading,
@@ -191,7 +202,7 @@ export function GlobalCommandMenu({
     countsByKind,
   } = useGlobalSearch(
     // A `/command` is composer input, never search text.
-    !searchScope && search.trimStart().startsWith("/") ? "" : search,
+    !open || (!searchScope && search.trimStart().startsWith("/")) ? "" : search,
     searchScope ?? undefined,
   );
   const conversion = useConversionAnswer(
@@ -245,11 +256,12 @@ export function GlobalCommandMenu({
     noRecentPages,
   );
   const goToPage: GoToPage = (path, searchParams) => {
+    path = canonicalCommandPage(path);
     setRecentPages((recent) =>
-      [path, ...recent.filter((item) => item !== path)].slice(
-        0,
-        RECENT_PAGE_LIMIT,
-      ),
+      [
+        path,
+        ...recent.filter((item) => canonicalCommandPage(item) !== path),
+      ].slice(0, RECENT_PAGE_LIMIT),
     );
     void navigate({
       to: path,
@@ -267,6 +279,13 @@ export function GlobalCommandMenu({
     searchScope || quickAdd || slashCommands ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
   const hasRelatedResults = relatedResults.length > 0;
+  const similarPhotos = media.photos.filter(
+    (photo) =>
+      !(results ?? []).some(
+        (group) =>
+          group.primary.entityKind === "image" && group.primary.id === photo.id,
+      ),
+  );
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
   const showSplitView =
     hasSearch && !quickAdd && !slashCommands && !parsedShortcode;
@@ -384,6 +403,9 @@ export function GlobalCommandMenu({
           >
             <CommandInput
               ref={searchInputRef}
+              aria-label={
+                scopeLabel ? `Search ${scopeLabel}` : "Search, go, or add"
+              }
               placeholder={
                 scopeLabel ? `Search ${scopeLabel}…` : "Search, go, or add…"
               }
@@ -588,10 +610,19 @@ export function GlobalCommandMenu({
                   </output>
                 ) : null}
 
+                {(relatedError || relatedStatus === "unavailable") && (
+                  <div className="px-2 py-1.5">
+                    <PaletteSearchNotice
+                      title="Related matches"
+                      error={relatedError}
+                      status={relatedStatus}
+                      onRetry={retryRelated}
+                    />
+                  </div>
+                )}
                 {media.photosError || media.photosStatus === "unavailable" ? (
                   <div className="px-2 py-1.5">
-                    <SearchServiceNotice
-                      visible
+                    <PaletteSearchNotice
                       title="Photo search"
                       error={media.photosError}
                       status={media.photosStatus}
@@ -600,29 +631,41 @@ export function GlobalCommandMenu({
                       onRetry={media.refetchPhotos}
                     />
                   </div>
-                ) : media.photos.length > 0 ? (
-                  <CommandGroup heading="Photos">
-                    {media.photos.map((photo) => (
-                      <CommandItem
-                        key={photo.id}
-                        value={`photo-${photo.id}`}
-                        onSelect={() => goToSearchResult(photo)}
-                      >
-                        <SearchResultMedia item={photo} />
-                        <span className="min-w-0 flex-1 truncate">
-                          {photo.title}
-                        </span>
-                        <SearchShortcode item={photo} />
-                      </CommandItem>
-                    ))}
+                ) : similarPhotos.length > 0 ? (
+                  <CommandGroup heading="Similar images">
+                    <CommandItem
+                      value="toggle:similar-images"
+                      aria-expanded={showSimilarPhotos}
+                      onSelect={() => setShowSimilarPhotos((value) => !value)}
+                    >
+                      {showSimilarPhotos ? "Hide" : "Explore"} similar images (
+                      {similarPhotos.length}{" "}
+                      {similarPhotos.length === 1
+                        ? "suggestion"
+                        : "suggestions"}
+                      )
+                    </CommandItem>
+                    {showSimilarPhotos &&
+                      similarPhotos.map((photo) => (
+                        <CommandItem
+                          key={photo.id}
+                          value={`photo-${photo.id}`}
+                          onSelect={() => goToSearchResult(photo)}
+                        >
+                          <SearchResultMedia item={photo} />
+                          <span className="min-w-0 flex-1 truncate">
+                            {photo.title}
+                          </span>
+                          <SearchShortcode item={photo} />
+                        </CommandItem>
+                      ))}
                   </CommandGroup>
                 ) : null}
 
                 {media.documentsError ||
                 media.documentsStatus === "unavailable" ? (
                   <div className="px-2 py-1.5">
-                    <SearchServiceNotice
-                      visible
+                    <PaletteSearchNotice
                       title="PDF document search"
                       error={media.documentsError}
                       status={media.documentsStatus}
@@ -667,8 +710,6 @@ export function GlobalCommandMenu({
                   filteredActions={filteredActions}
                   hasSearch={hasSearch}
                   isLoading={isLoading}
-                  navigate={navigate}
-                  onClose={() => setOpen(false)}
                   onGoToPage={goToPage}
                   searchScope={searchScope}
                 />
@@ -757,6 +798,7 @@ function ShortcodeCommandItems({
     <>
       <CommandGroup heading="Go to">
         <CommandItem
+          value={`shortcode:${parsedShortcode.shortcode}`}
           onSelect={onGoToShortcode}
           className="flex items-center gap-2"
         >
@@ -825,11 +867,11 @@ function MatchingPages({
         {pages.map((leaf) => (
           <CommandItem
             key={leaf.to}
-            value={`page ${leaf.label}`}
+            value={`page:${leaf.to}`}
             onSelect={() => onGoToPage(leaf.to)}
           >
             <leaf.icon className="size-4" />
-            <span>{leaf.label}</span>
+            <span>{commandPageLabel(leaf, goToLeaves)}</span>
           </CommandItem>
         ))}
       </CommandGroup>
@@ -858,11 +900,11 @@ function SearchResultsList({
 }) {
   if (error && !isLoading) {
     return (
-      <CommandGroup heading="Search unavailable">
-        <div className="px-2 py-1.5">
-          <ErrorDisplay error={error} title="search results" onRetry={retry} />
-        </div>
-      </CommandGroup>
+      <PaletteSearchNotice
+        title="Search results"
+        error={error}
+        onRetry={retry}
+      />
     );
   }
   if (!hasResults || isLoading || !results) return null;
@@ -962,8 +1004,6 @@ function DefaultCommandMenu({
   filteredActions,
   hasSearch,
   isLoading,
-  navigate,
-  onClose,
   onGoToPage,
   recentPages,
   searchScope,
@@ -971,18 +1011,14 @@ function DefaultCommandMenu({
   filteredActions: QuickAction[];
   hasSearch: boolean;
   isLoading: boolean;
-  navigate: ReturnType<typeof useNavigate>;
-  onClose: () => void;
   onFill: (text: string) => void;
   onGoToPage: GoToPage;
   recentPages: readonly string[];
   searchScope: SearchableEntity | null;
 }) {
   if (hasSearch || searchScope || isLoading) return null;
-  const recentLeaves = recentPages.flatMap((path) => {
-    const leaf = goToLeaves.find((item) => item.to === path);
-    return leaf ? [leaf] : [];
-  });
+  const recentLeaves = recentCommandPages(goToLeaves, recentPages);
+  const recentPaths = new Set(recentLeaves.map((leaf) => leaf.to));
 
   return (
     <>
@@ -992,11 +1028,11 @@ function DefaultCommandMenu({
             {recentLeaves.map((leaf) => (
               <CommandItem
                 key={leaf.to}
-                value={`recent ${leaf.label}`}
+                value={`page:${leaf.to}`}
                 onSelect={() => onGoToPage(leaf.to)}
               >
                 <leaf.icon className="size-4" />
-                <span>{leaf.label}</span>
+                <span>{commandPageLabel(leaf, goToLeaves)}</span>
               </CommandItem>
             ))}
           </CommandGroup>
@@ -1008,24 +1044,18 @@ function DefaultCommandMenu({
       <QuickActionItems actions={filteredActions} onGoToPage={onGoToPage} />
       <CommandSeparator />
       <CommandGroup heading="Go to">
-        {goToLeaves.map((leaf) => (
-          <CommandItem key={leaf.to} onSelect={() => onGoToPage(leaf.to)}>
-            <leaf.icon className="size-4" />
-            <span>{leaf.label}</span>
-          </CommandItem>
-        ))}
-      </CommandGroup>
-      <CommandSeparator />
-      <CommandGroup heading="Settings">
-        <CommandItem
-          onSelect={() => {
-            void navigate({ to: "/settings" });
-            onClose();
-          }}
-        >
-          <SettingsIcon className="size-4" />
-          <span>Settings</span>
-        </CommandItem>
+        {goToLeaves
+          .filter((leaf) => !recentPaths.has(leaf.to))
+          .map((leaf) => (
+            <CommandItem
+              key={leaf.to}
+              value={`page:${leaf.to}`}
+              onSelect={() => onGoToPage(leaf.to)}
+            >
+              <leaf.icon className="size-4" />
+              <span>{commandPageLabel(leaf, goToLeaves)}</span>
+            </CommandItem>
+          ))}
       </CommandGroup>
     </>
   );
@@ -1043,6 +1073,7 @@ function QuickActionItems({
       {actions.map((action) => (
         <CommandItem
           key={action.id}
+          value={`action:${action.id}`}
           onSelect={() => onGoToPage(action.path, action.search)}
         >
           <action.icon className="size-4" />

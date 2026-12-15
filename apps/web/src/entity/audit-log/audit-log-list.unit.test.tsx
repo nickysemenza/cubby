@@ -162,4 +162,43 @@ describe("AuditLogList", () => {
     expect(link.getAttribute("href")).toContain(after);
     expect(screen.getByText("Synthetic carrot")).toBeVisible();
   });
+
+  it("uses declared field labels and keeps stored keys inside technical details", async () => {
+    const operations: AuditLogListOperations = {
+      list: auditLog.list.withTransport(async () => ({
+        entries: [
+          {
+            entryKey: "a",
+            entityKind: "product",
+            entityId: testShortcode("product", "audit-label"),
+            canonicalEntityId: null,
+            entityName: "Synthetic oats",
+            displayImage: null,
+            action: "update",
+            changes: {
+              fdc_id: { from: 990001, to: 990002 },
+              old_import_key: { to: "example" },
+            },
+            references: {},
+            userId: "user-a",
+            channel: "web",
+            oauthClient: null,
+            device: null,
+            runId: null,
+            createdAt: new Date(Date.UTC(2026, 9, 11, 12, 0)),
+            user: null,
+          },
+        ],
+      })),
+    };
+    render(
+      <AuditLogList operations={operations} session={authenticatedSession} />,
+      { wrapper: harness.wrapper },
+    );
+    expect(await screen.findByText("FDC ID")).toBeVisible();
+    expect(screen.getByText("old import key")).toBeVisible();
+    expect(screen.queryByText(/fdc_id/u)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Technical details" }));
+    expect(screen.getByText("fdc_id, old_import_key")).toBeVisible();
+  });
 });

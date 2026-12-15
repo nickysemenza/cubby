@@ -139,7 +139,12 @@ export function renderedColumnFitScope<TData extends RowData>(
   table: CubbyTable<TData>,
 ) {
   return JSON.stringify([
-    table.getVisibleLeafColumns().map((column) => column.id),
+    // A responsive omission is not a new data scope; retain its measured
+    // width so a column returning after an inspector closes does not oscillate.
+    table
+      .getAllLeafColumns()
+      .map((column) => column.id)
+      .sort(),
     table.state.columnFilters,
     table.state.sorting,
     table.state.pagination?.pageIndex,

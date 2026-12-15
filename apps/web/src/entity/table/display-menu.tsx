@@ -40,11 +40,13 @@ export const ListDisplaySectionsContext = createContext<ReactNode>(null);
 export function DisplayMenu({
   children,
   columns,
+  hiddenColumnCount = 0,
   customized = false,
 }: {
   children?: ReactNode;
   /** The table's column customizer; lists without a table omit it. */
   columns?: ReactNode;
+  hiddenColumnCount?: number;
   customized?: boolean;
 }) {
   const [columnsOpen, setColumnsOpen] = useState(false);
@@ -84,6 +86,11 @@ export function DisplayMenu({
               >
                 <OptionsIcon className="size-3.5" />
                 Columns…
+                {hiddenColumnCount > 0 && (
+                  <span className="text-muted-foreground">
+                    {hiddenColumnCount} hidden
+                  </span>
+                )}
               </Button>
             </DisplayRow>
           )}

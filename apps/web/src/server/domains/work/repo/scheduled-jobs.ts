@@ -11,7 +11,6 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/shared/client-constants";
-import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -25,14 +24,9 @@ import {
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  getCronGateStub,
-  readCronGateStatus,
-} from "~/server/machinery/cron-gate/client";
 import type {
   CronGateJobKey,
   CronGateJobRecord,
-  CronGateStatus,
   CronGateSweepProgress,
 } from "~/server/machinery/cron-gate/rpc";
 import {
@@ -45,7 +39,7 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-const log = createLogger("scheduled-jobs");
+import { readCronGate } from "./read-cron-gate";
 
 const scheduledJobKey = z.enum(
   // SAFETY: every live descriptor key is a cron gate job key.
@@ -115,7 +109,7 @@ const runProgress = (run: RecentRunRow): ScheduledJobProgress | null =>
       }
     : null;
 
-function summarizeJobRuns(runs: readonly RecentRunRow[]) {
+function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
   const active = runs.filter(
     (run) => run.status !== "cancelled" && run.failureCode !== "user_cancelled",
   );
@@ -153,9 +147,9 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
   if (latest.status === "paused_auth") {
     return {
       ...base,
-      outcome: "failed" as const,
-      consecutiveFailures: 1,
-      waitCause: latest.failureCode ?? latest.status,
+      outcome: "waiting" as const,
+      consecutiveFailures: 0,
+      waitCause: latest.status,
       lastError: `${latest.purpose} run ${latest.shortcode} paused for auth: ${rawError ?? "Authorization required"}`,
     };
   }
@@ -166,7 +160,10 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
         outcome: "waiting" as const,
         consecutiveFailures: 0,
         waitCause: "rate_limited",
-        availableAt: latest.waitingUntil,
+        availableAt:
+          latest.waitingUntil && Date.parse(latest.waitingUntil) > now.getTime()
+            ? latest.waitingUntil
+            : null,
         lastError: null,
       };
     }
@@ -177,7 +174,11 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
       lastError: null,
     };
   }
-  if (latest.status === "paused" || latest.status === "needs_review") {
+  if (
+    latest.status === "paused" ||
+    latest.status === "paused_offline" ||
+    latest.status === "needs_review"
+  ) {
     return {
       ...base,
       outcome: "waiting" as const,
@@ -188,7 +189,10 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
   }
   return {
     ...base,
-    outcome: "done" as const,
+    outcome:
+      latest.status === "completed"
+        ? ("done" as const)
+        : ("unobserved" as const),
     consecutiveFailures: 0,
     lastError: null,
   };
@@ -196,7 +200,6 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
 
 const HOUR_MS = 60 * 60 * 1000;
 const STALE_RUNNING_MS = 2 * HOUR_MS;
-const DO_TIMEOUT_MS = 2_500;
 
 /** The next hourly cron tick the worker acts on: quiet hours return early. */
 function nextHourlyTick(now: Date): Date {
@@ -231,27 +234,9 @@ function householdWeekStart(day: string): string {
   return weekday === 0 ? day : shiftPlainDate(day, -weekday);
 }
 
-async function readCronGate(): Promise<CronGateStatus | null> {
-  const stub = getCronGateStub();
-  if (!stub) return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), DO_TIMEOUT_MS);
-    });
-    const status = await Promise.race([readCronGateStatus(stub), timeout]);
-    if (!status) log.warn("cron gate status read timed out");
-    return status;
-  } catch (error) {
-    log.warn("cron gate status read failed", { error });
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 const runOutcome = (status: string): ScheduledJobOutcome => {
-  if (status === "completed" || status === "cancelled") return "done";
+  if (status === "completed") return "done";
+  if (status === "cancelled") return "cancelled";
   if (status === "running") return "running";
   if (status === "failed" || status === "dispatch_failed") return "failed";
   return "waiting";
@@ -382,6 +367,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     if (job.cadence === "every_two_hours")
       return nextTwoHourTick(now).toISOString();
     if (job.cadence === "twice_daily") return nextTickAt.toISOString();
+    if (!gate) return null;
     const pending = staggeredUntil(job);
     if (pending !== null) return new Date(pending).toISOString();
     if (job.cadence === "weekly_upkeep") {
@@ -402,7 +388,9 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     const record = cronJobs.get(job.key);
     if (job.carrier === "run") {
       if (!latestRun) {
-        return record ? projectCronJob(record) : { ...EMPTY, outcome: "never" };
+        return record
+          ? projectCronJob(record)
+          : { ...EMPTY, outcome: gate ? "never" : "unobserved" };
       }
       const outcome = runOutcome(latestRun.status);
       const durations = maintenanceRuns
@@ -435,7 +423,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
 
     const runPurposeKey = JOB_RUN_PURPOSES[job.key];
     const runSummary = runPurposeKey
-      ? summarizeJobRuns(runsByPurpose.get(runPurposeKey) ?? [])
+      ? summarizeJobRuns(runsByPurpose.get(runPurposeKey) ?? [], now)
       : null;
     // Jobs CronGateDO does not track keep no row Cubby can read.
     if (!record && !runSummary) {
@@ -542,6 +530,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
 
   return {
     observedAt: now.toISOString(),
+    schedulerAvailable: gate !== null,
     timeZone: HOUSEHOLD_TIMEZONE,
     quietHours: {
       startHour: QUIET_HOURS_START,

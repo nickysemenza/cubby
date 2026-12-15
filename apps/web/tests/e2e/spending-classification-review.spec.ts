@@ -156,7 +156,7 @@ test("reviews historical item classification and preserves explicit purpose", as
     .getByRole("row")
     .filter({ has: page.getByRole("link", { name: childName, exact: true }) });
   await expect(
-    parent.getByRole("checkbox", { name: "Select row", exact: true }),
+    parent.getByRole("checkbox", { name: /^Select row \d+/ }),
   ).toHaveCount(0);
   await expect(
     child.getByRole("button", { name: "Expand", exact: true }),

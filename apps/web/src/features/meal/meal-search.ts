@@ -57,6 +57,17 @@ export const mealSuggestionFilters = [
 export type MealSuggestionFilter =
   (typeof mealSuggestionFilters)[number]["value"];
 
+/**
+ * A readiness filter's recipes from the one unfiltered read. That read ranks
+ * by coverage, highest first, before taking its top rows, so the rows at or
+ * above a threshold are exactly the top rows the server returns when asked
+ * for that threshold — switching filters re-scores nothing.
+ */
+export const suggestionsAtCoverage = <T extends { coverage: number }>(
+  recipes: readonly T[],
+  minCoverage: number,
+): T[] => recipes.filter((recipe) => recipe.coverage >= minCoverage);
+
 export const mealSuggestionsSearchSchema = z.object({
   filter: z.enum(["almost", "ready"]).optional().catch(undefined),
 });

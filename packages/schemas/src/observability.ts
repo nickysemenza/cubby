@@ -388,8 +388,12 @@ const vitals = z.object({
 });
 const pulseSummary = z.object({
   caughtUpSentence: z.string(),
+  /** Open Needs you questions across urgency bands. */
   needsYouCount: count,
-  retryingCount: count,
+  pausedWorkCount: count.nullable().default(null),
+  blockedProviderCount: count.nullable().default(null),
+  /** A confirmed future retry from scheduler evidence. */
+  retryingCount: count.nullable().default(null),
   sourceHeartbeats: z.array(heartbeat),
   vitals,
   paidAiWeekCents: count,

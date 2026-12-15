@@ -61,13 +61,16 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 
+import {
+  MAKEABLE_CANDIDATE_CAP,
+  rankMakeableRecipes,
+} from "./makeable-ranking";
 import * as imports from "./recipe-import.server";
 import { patchRecipeLine } from "./recipe-line-patch";
 import { reparseRecipeLine } from "./recipe-line-reparse";
 
 const recipeShortcodes = bindShortcodeResolver("recipe");
 const cookbookShortcodes = bindShortcodeResolver("cookbook");
-const CANDIDATE_CAP = 500;
 
 async function getManyRecipesByIDs(
   db: Database,
@@ -259,22 +262,17 @@ export async function getMakeableWorkflow(
   const candidates = await recipeScaffold.read(db, {
     filters: { subRecipe: false },
     sorts: [{ orderBy: "name", direction: "asc" }],
-    pagination: { pageIndex: 0, pageSize: CANDIDATE_CAP },
+    pagination: { pageIndex: 0, pageSize: MAKEABLE_CANDIDATE_CAP },
     projection: ["id"],
   });
   const availabilities = await availability.getRecipesAvailability(
     candidates.data.map((item) => parseShortcodeFor("recipe", item.id)),
   );
-  return {
-    recipes: availabilities
-      .filter(
-        (availability) => availability.coverage >= (input.minCoverage ?? 0),
-      )
-      .sort((a, b) => b.coverage - a.coverage)
-      .slice(0, input.limit),
-    truncated: z.number().parse(candidates.count) > CANDIDATE_CAP,
-    candidateCap: CANDIDATE_CAP,
-  };
+  return rankMakeableRecipes(
+    availabilities,
+    z.number().parse(candidates.count),
+    input,
+  );
 }
 
 export async function explainCostingWorkflow(

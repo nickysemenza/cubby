@@ -1,8 +1,14 @@
-import { and, isNotNull, sql } from "drizzle-orm";
+import { and, getTableColumns, isNotNull, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
+import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
+import { productCategoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.productCategory.gen";
 import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.task.gen";
-import { task } from "~/server/db/schema";
+import type { Database } from "~/server/db";
+import { createDatabase } from "~/server/db/database-runtime";
+import { product, productCategory, task } from "~/server/db/schema";
 import { renderWhereSql } from "~/server/testing/mock-db";
 
 import { ListContext } from "./field-compiler";
@@ -121,6 +127,266 @@ describe("listScaffold", () => {
         take: 25,
         skip: 50,
       });
+    });
+  });
+
+  describe("readColumns pruning, grouped reads, and parallelization", () => {
+    const syntheticProductReadSchema = {
+      ...productRepositoryReadSchema,
+      schema: productRepositoryReadSchema.schema.pick({
+        id: true,
+        name: true,
+        machinery: true,
+        brandName: true,
+        classificationEvidence: true,
+      }),
+      listKeys: new Set(["id", "name", "machinery", "brandName"]),
+      listEnvelopeKeys: [],
+      omittable: new Set<string>(),
+    };
+    const syntheticTaskReadSchema = {
+      ...taskRepositoryReadSchema,
+      schema: taskRepositoryReadSchema.schema.pick({
+        id: true,
+        name: true,
+        status: true,
+        projectName: true,
+      }),
+      listKeys: new Set(["id", "name", "status", "projectName"]),
+      listEnvelopeKeys: [],
+      omittable: new Set<string>(),
+    };
+
+    function createDispatchDb(
+      handler: (
+        sqlText: string,
+        values: unknown[],
+        rowMode?: string,
+      ) => Promise<unknown[]> | unknown[],
+    ): { db: Database; queries: Array<{ text: string; values: unknown[] }> } {
+      const queries: Array<{ text: string; values: unknown[] }> = [];
+      const fakePool = {
+        query: async (config: {
+          text: string;
+          values?: unknown[];
+          rowMode?: string;
+        }) => {
+          queries.push({ text: config.text, values: config.values ?? [] });
+          const rows = await handler(
+            config.text,
+            config.values ?? [],
+            config.rowMode,
+          );
+          return { rows, rowCount: rows.length };
+        },
+      };
+      const client = drizzle({ client: fakePool as never });
+      const db = createDatabase(() => ({
+        client,
+        withConnection: (fn) => fn(client),
+      }));
+      return { db, queries };
+    }
+
+    it("prunes unrequested detail read-schema columns and helper columns when no row-reading binding is admitted", async () => {
+      const productReadScaffold = listScaffold("product", product, {
+        // SAFETY: this projection-only fixture never sorts, filters or loads a product relation.
+        ...({ derived: {}, rows: {} } as Pick<
+          Parameters<typeof listScaffold<"product", typeof product>>[2],
+          "derived" | "rows"
+        >),
+        readSchema: syntheticProductReadSchema,
+        read: {
+          columns: {
+            classificationEvidence: sql<string>`'SYNTHETIC_CLASSIFICATION_MARKER'`,
+            categorySummary: sql<string>`'SYNTHETIC_HELPER_MARKER'`,
+          },
+          bindings: (bind) => [
+            bind(z.object({ brandName: z.string().nullable() }), () => ({
+              brandName: "Synthetic Brand",
+            })),
+          ],
+        },
+      });
+
+      // 1. No row-reading bindings (only physical + synthetic machinery): skips BOTH helper and detail read-schema columns.
+      const first = createDispatchDb(() => []);
+      await productReadScaffold.read(first.db, {
+        filters: {},
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        includeCount: false,
+        includeMetrics: false,
+        projection: ["name", "machinery"],
+      });
+      expect(first.queries).toHaveLength(1);
+      expect(first.queries[0]!.text).not.toContain(
+        "SYNTHETIC_CLASSIFICATION_MARKER",
+      );
+      expect(first.queries[0]!.text).not.toContain("SYNTHETIC_HELPER_MARKER");
+
+      // 2. Row-reading binding admitted (`brandName`): keeps helper column, still skips unrequested `classificationEvidence`!
+      const second = createDispatchDb(() => []);
+      await productReadScaffold.read(second.db, {
+        filters: {},
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        includeCount: false,
+        includeMetrics: false,
+        projection: ["name", "brandName"],
+      });
+      expect(second.queries).toHaveLength(1);
+      expect(second.queries[0]!.text).toContain("SYNTHETIC_HELPER_MARKER");
+      expect(second.queries[0]!.text).not.toContain(
+        "SYNTHETIC_CLASSIFICATION_MARKER",
+      );
+
+      // 3. Explicitly requesting `classificationEvidence` selects it.
+      const third = createDispatchDb(() => []);
+      await productReadScaffold.read(third.db, {
+        filters: {},
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        includeCount: false,
+        includeMetrics: false,
+        projection: ["name", "classificationEvidence"],
+      });
+      expect(third.queries).toHaveLength(1);
+      expect(third.queries[0]!.text).toContain(
+        "SYNTHETIC_CLASSIFICATION_MARKER",
+      );
+    });
+
+    it("does not re-evaluate list filter predicates in the second-stage grouped row fetch", async () => {
+      const taskReadScaffold = listScaffold("task", task, {
+        derived: {
+          effectiveTrade: sql`NULL`,
+          effectiveDueDate: sql`NULL`,
+          completion: sql`NULL`,
+          topLevel: sql`true`,
+        },
+        scopes: { projectScope: () => projects },
+        readSchema: syntheticTaskReadSchema,
+        read: {
+          bindings: (bind) => [
+            bind(z.object({ projectName: z.string().nullable() }), () => ({
+              projectName: null,
+            })),
+          ],
+        },
+      });
+      const { db, queries } = createDispatchDb((sqlText) => {
+        if (sqlText.includes("grouped_query")) {
+          return [
+            [
+              {
+                ids: ["uuid-1"],
+                count: 1,
+                membershipCount: 1,
+                memberships: [{ id: "TSK-4K7M", path: ["todo"] }],
+                groups: [],
+                margins: [],
+                metrics: {},
+              },
+            ],
+          ];
+        }
+        return [["uuid-1", "TSK-4K7M", "Task A"]];
+      });
+
+      await taskReadScaffold.read(db, {
+        filters: { status: "todo", groupBy: [{ key: "status" }] },
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        includeCount: true,
+        projection: ["name"],
+      });
+
+      expect(queries).toHaveLength(2);
+      // First query is grouped_query with status filter; second query fetches rows by id + notDeleted only.
+      expect(queries[0]!.text).toContain("grouped_query");
+      expect(queries[0]!.text).toContain('"status"');
+      expect(queries[1]!.text).not.toContain('"status"');
+      expect(queries[1]!.text).toContain('"id" in (');
+    });
+
+    it("starts nested tree childCounts in parallel with hydration when raw rows carry shortcode", async () => {
+      const syntheticCategoryReadSchema = {
+        ...productCategoryRepositoryReadSchema,
+        schema: productCategoryRepositoryReadSchema.schema.pick({
+          id: true,
+          name: true,
+          parentName: true,
+        }),
+        listKeys: new Set(["id", "name", "parentName"]),
+        listEnvelopeKeys: [],
+        omittable: new Set<string>(),
+      };
+      const events: string[] = [];
+      const hydrateGate = Promise.withResolvers<void>();
+      const nestedScaffold = listScaffold("productCategory", productCategory, {
+        derived: { needsClassification: sql`false` },
+        readSchema: syntheticCategoryReadSchema,
+        read: {
+          bindings: (bind) => {
+            const batch = bind.batch(async () => {
+              events.push("hydrate-start");
+              await hydrateGate.promise;
+              events.push("hydrate-end");
+              return new Map();
+            });
+            return [
+              batch.fields(
+                z.object({ parentName: z.string().nullable() }),
+                () => ({
+                  parentName: null,
+                }),
+              ),
+            ];
+          },
+        },
+      });
+      const makeCategoryTableRow = (
+        id: string,
+        shortcode: string,
+        name: string,
+      ) =>
+        Object.keys(getTableColumns(productCategory)).map((column) => {
+          if (column === "id") return id;
+          if (column === "shortcode") return shortcode;
+          if (column === "name") return name;
+          if (column === "createdAt" || column === "updatedAt")
+            return "2026-01-01 00:00:00+00";
+          return null;
+        });
+      const { db } = createDispatchDb((sqlText) => {
+        if (sqlText.includes("group by")) {
+          events.push("child-counts-query");
+          return [["CAT-4K7M", 4]];
+        }
+        return [
+          makeCategoryTableRow("uuid-1", "CAT-4K7M", "Synthetic Category"),
+        ];
+      });
+
+      const pending = nestedScaffold.read(db, {
+        filters: { nesting: { scope: "roots" } },
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        includeCount: false,
+        projection: ["parentName"],
+      });
+
+      await vi.waitFor(() => {
+        expect(events).toContain("child-counts-query");
+        expect(events).toContain("hydrate-start");
+      });
+      expect(events).not.toContain("hydrate-end");
+      hydrateGate.resolve();
+      const page = await pending;
+      expect(page.data).toEqual([
+        { id: "CAT-4K7M", parentName: null, childCount: 4 },
+      ]);
     });
   });
 });

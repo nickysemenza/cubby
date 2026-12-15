@@ -21,7 +21,7 @@ export const Route = createFileRoute("/_authenticated/finance/insights")({
 /** Money only: what looks off in the ledger, then where recent spend went. */
 function InsightsPage() {
   return (
-    <Page variant="list" title="Insights" layout="full">
+    <Page variant="list" deferredBody title="Insights" layout="full">
       <Stack gap="lg" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
         <FinanceAnomalies />
         <CategorySpend />

@@ -21,6 +21,7 @@ const scheduledJobOutcome = z.enum([
   "done",
   "running",
   "waiting",
+  "cancelled",
   "failed",
   "never",
   "unobserved",
@@ -59,12 +60,12 @@ const scheduledJob = z.object({
   lastDurationMs: z.number().nonnegative().nullable(),
   /** Recent durations, oldest first, at most ten. */
   durationHistoryMs: z.array(z.number().nonnegative()),
-  /** A waiting row's next claim time. */
+  /** Earliest eligibility observed for a waiting row. */
   availableAt: z.iso.datetime().nullable(),
   waitCause: z.string().nullable(),
   attempts: z.number().int().nonnegative().nullable(),
   lastError: z.string().nullable(),
-  /** The next scheduled start; null for event-driven jobs. */
+  /** Estimated next cadence slot, if it can be inferred from scheduler state. */
   nextRunAt: z.iso.datetime().nullable(),
   /** Minutes past the 07:00 PT daily slot the job's admission is delayed. */
   staggerMinutes: z.number().int().nonnegative().default(0),
@@ -77,6 +78,7 @@ export type ScheduledJob = z.infer<typeof scheduledJob>;
 
 export const scheduledJobs = z.object({
   observedAt: z.iso.datetime(),
+  schedulerAvailable: z.boolean(),
   timeZone: z.literal("America/Los_Angeles"),
   quietHours: z.object({
     /** Local hour quiet hours start (23) and end (7). */

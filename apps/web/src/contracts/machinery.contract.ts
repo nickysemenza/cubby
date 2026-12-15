@@ -57,7 +57,7 @@ export const machineryContract = defineContract(
     }),
     scheduledJobs: query({
       description:
-        "Read every scheduled and recurring household job: its cadence, quiet-hours gate, last start, finish, duration and outcome from its Run, and its next Pacific start.",
+        "Read scheduled and recurring household jobs, their last observed outcomes, quiet-hours gates, and estimated Pacific cadence slots.",
       input: z.strictObject({}),
       output: scheduledJobs,
       cache: { tags: [], profile: "live-status" },

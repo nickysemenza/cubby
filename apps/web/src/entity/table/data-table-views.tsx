@@ -23,6 +23,7 @@ import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 import { formatCount } from "~/lib/number-format";
 import { applyColumnLayout } from "~/ui/data-ink/table/column-layout";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
+import { Picker } from "~/ui/forms/picker";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { SavedViewIcon } from "~/ui/icons/saved-view.gen";
@@ -35,6 +36,11 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 import { Stack } from "~/ui/surfaces/stack";
 
 interface DataTableViewsProps<TData extends RowData> {
@@ -77,27 +83,31 @@ function applyTableLayout<TData extends RowData>(
   const defaults = table.options.meta?.defaultLayout;
   if (!defaults) return;
   const { columnOrder, columnPinning, columnSizing } = savedLayout;
-  applyColumnLayout(table, {
-    columnOrder: columnOrder.length > 0 ? columnOrder : defaults.columnOrder,
-    columnPinning: {
-      start:
-        columnPinning.start.length > 0
-          ? columnPinning.start
-          : defaults.columnPinning.start,
-      end:
-        columnPinning.end.length > 0
-          ? columnPinning.end
-          : defaults.columnPinning.end,
+  applyColumnLayout(
+    table,
+    {
+      columnOrder: columnOrder.length > 0 ? columnOrder : defaults.columnOrder,
+      columnPinning: {
+        start:
+          columnPinning.start.length > 0
+            ? columnPinning.start
+            : defaults.columnPinning.start,
+        end:
+          columnPinning.end.length > 0
+            ? columnPinning.end
+            : defaults.columnPinning.end,
+      },
+      columnVisibility: {
+        ...defaults.columnVisibility,
+        ...savedLayout.columnVisibility,
+      },
+      columnSizing:
+        Object.keys(columnSizing).length > 0
+          ? columnSizing
+          : defaults.columnSizing,
     },
-    columnVisibility: {
-      ...defaults.columnVisibility,
-      ...savedLayout.columnVisibility,
-    },
-    columnSizing:
-      Object.keys(columnSizing).length > 0
-        ? columnSizing
-        : defaults.columnSizing,
-  });
+    Object.keys(savedLayout.columnVisibility).length === 0,
+  );
 }
 
 /**
@@ -207,8 +217,10 @@ function ViewTabs({
 }) {
   const { containerRef, indicatorRef } = useSlidingIndicator<HTMLElement>(
     tabs.find((tab) => tab.active)?.key,
+    { scrollActiveIntoView: true },
   );
   const [overflows, setOverflows] = useState(false);
+  const [open, setOpen] = useState(false);
   useOverflowFade(containerRef);
   useEffect(() => {
     const node = containerRef.current;
@@ -282,8 +294,14 @@ function ViewTabs({
         />
       </nav>
       {overflows && tabs.length > 1 ? (
-        <DropdownMenu onOpenChange={(open) => open && onRequestCounts?.()}>
-          <DropdownMenuTrigger
+        <Popover
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (next) onRequestCounts?.();
+          }}
+        >
+          <PopoverTrigger
             render={
               <Button
                 variant="ghost"
@@ -293,31 +311,31 @@ function ViewTabs({
               />
             }
           >
-            More
+            All views ({tabs.length})
             <ChevronDownIcon className="size-3" aria-hidden="true" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-52">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>{label}</DropdownMenuLabel>
-              {tabs.map((tab) => (
-                <DropdownMenuItem key={tab.key} onClick={tab.onSelect}>
-                  <CheckIcon
-                    aria-hidden="true"
-                    className={
-                      tab.active ? "size-3.5" : "size-3.5 text-transparent"
-                    }
-                  />
-                  <span className="flex-1 truncate">{tab.label}</span>
-                  {tab.count !== undefined ? (
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                      {formatCount(tab.count)}
-                    </span>
-                  ) : null}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            className="max-h-(--available-height) w-72 p-1"
+          >
+            <Picker
+              presentation="inline"
+              label={label}
+              options={tabs.map((tab) => ({
+                value: tab.key,
+                label: tab.label,
+                hint:
+                  tab.count === undefined ? undefined : formatCount(tab.count),
+              }))}
+              value={tabs.find((tab) => tab.active)?.key ?? null}
+              onValueChange={(key) => {
+                if (key === null) return;
+                setOpen(false);
+                tabs.find((tab) => tab.key === key)?.onSelect();
+              }}
+            />
+          </PopoverContent>
+        </Popover>
       ) : null}
     </div>
   );

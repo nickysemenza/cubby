@@ -42,7 +42,8 @@ struct HouseholdPulseSnapshotTests {
         let body =
             data
             ? """
-            {"caughtUpSentence":"Caught up","needsYouCount":\(needsYou),"retryingCount":0,
+            {"caughtUpSentence":"Caught up","needsYouCount":\(needsYou),"retryingCount":null,
+             "pausedWorkCount":0,"blockedProviderCount":null,
              "sourceHeartbeats":[],
              "vitals":{"pantryRecountAgeDays":null,"recipesMissingNutritionCount":0,
                "gardenLogAgeDays":null,"overdueMaintenanceTasksCount":0,"moneyImportedThroughDate":null},

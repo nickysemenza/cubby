@@ -34,7 +34,13 @@ export function PipelinesPage({
   const now = useDisplayNow() ?? renderedAt;
 
   return (
-    <Page variant="list" title="Pipelines" layout="full" bodyGutter="standard">
+    <Page
+      variant="list"
+      deferredBody
+      title="Pipelines"
+      layout="full"
+      bodyGutter="standard"
+    >
       <Stack gap="lg">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Picker

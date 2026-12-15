@@ -32,6 +32,14 @@ export function reconcileRowSelection(
   return changed ? next : current;
 }
 
+function rowDescription(row: unknown, position: number) {
+  const name =
+    row && typeof row === "object" && "name" in row ? row.name : null;
+  return typeof name === "string" && name.trim()
+    ? `${position}, ${name}`
+    : String(position);
+}
+
 /** Tracks the row density; the primitive's `after:` inset keeps the hit target. */
 const TABLE_CHECKBOX_CLASS =
   "size-(--table-checkbox-size) [&_svg]:size-(--table-checkbox-glyph)!";
@@ -75,7 +83,7 @@ function SelectColumnCell<T extends RowData>({
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A native checkbox input cannot hold the check glyph; Base UI's checkbox is the same role on a non-input element.
       role="checkbox"
       aria-checked={selected}
-      aria-label="Select row"
+      aria-label={`Select row ${rowDescription(row.original, row.index + 1)}`}
       data-slot="checkbox"
       data-checked={selected ? "" : undefined}
       data-unchecked={selected ? undefined : ""}

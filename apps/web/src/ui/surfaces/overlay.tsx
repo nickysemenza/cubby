@@ -42,6 +42,7 @@ export function Overlay({
   description,
   size = "sm",
   placement = "dialog",
+  finalFocus,
   trigger,
   primary,
   pending = false,
@@ -61,6 +62,7 @@ export function Overlay({
   description?: ReactNode;
   size?: ComponentProps<typeof DialogContent>["size"];
   placement?: "dialog" | "panel";
+  finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
   trigger?: ReactNode;
   primary?: OverlayAction;
   /** Whole-body writes without a primary button also block user dismissal. */
@@ -133,6 +135,7 @@ export function Overlay({
         {...(isMobile || placement === "panel"
           ? { side: isMobile ? ("bottom" as const) : ("right" as const) }
           : { size })}
+        finalFocus={finalFocus}
         data-theme={theme}
         showCloseButton={!phoneActions}
         closeDisabled={busy}

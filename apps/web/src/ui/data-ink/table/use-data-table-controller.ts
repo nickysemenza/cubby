@@ -7,7 +7,11 @@ import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-l
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
-import { columnWidthVariables } from "./column-layout";
+import { hasAdaptiveLayout, reportAdaptiveLayout } from "./adaptive-layout";
+import {
+  columnWidthVariables,
+  resolvedTableColumnWidths,
+} from "./column-layout";
 import { buildColumnRenderCache } from "./column-render-cache";
 import { useRowDensity } from "./density";
 import type { CubbyTable as ITable } from "./table-features";
@@ -180,7 +184,17 @@ export function useDataTableController<TItem extends RowData>({
     const measure = () => {
       const top = wrapper.getBoundingClientRect().top + window.scrollY;
       setPaneMaxHeight(Math.max(320, Math.round(window.innerHeight - top - 8)));
-      setTableContainerWidth(Math.round(pane.clientWidth));
+      const style = getComputedStyle(pane);
+      setTableContainerWidth(
+        Math.max(
+          0,
+          Math.round(
+            pane.clientWidth -
+              (parseFloat(style.paddingLeft) || 0) -
+              (parseFloat(style.paddingRight) || 0),
+          ),
+        ),
+      );
     };
     measure();
     window.addEventListener("resize", measure);
@@ -202,6 +216,80 @@ export function useDataTableController<TItem extends RowData>({
     fitScope,
     hydrated,
   );
+  // Automatic omissions are presentation only: do not feed them to the list
+  // query. Include hidden columns here so they can return as the pane widens.
+  const leaves = table.getAllLeafColumns();
+  const sizing = table.state.columnSizing;
+  const pinning = table.state.columnPinning;
+  const adaptiveMeasurement = useMemo(() => {
+    // No fit is possible during SSR or before the pane has a content box.
+    if (tableContainerWidth <= 0 || !hasAdaptiveLayout(table)) return null;
+    const columns = leaves.filter((column) => !unpaintedColumns.has(column.id));
+    const { widths } = resolvedTableColumnWidths(
+      columns,
+      tableContainerWidth,
+      new Set(Object.keys(sizing ?? {})),
+      renderedWidths,
+    );
+    const pinned = new Set([
+      ...(pinning?.start ?? []),
+      ...(pinning?.end ?? []),
+    ]);
+    return {
+      width: tableContainerWidth,
+      columns: columns.map((column) => ({
+        id: column.id,
+        width: widths[column.id] ?? column.getSize(),
+        required:
+          pinned.has(column.id) ||
+          column.columnDef.meta?.entityColumnRole === "identity" ||
+          Boolean(sizing?.[column.id]),
+      })),
+    };
+  }, [
+    table,
+    leaves,
+    tableContainerWidth,
+    sizing,
+    pinning,
+    renderedWidths,
+    unpaintedColumns,
+  ]);
+  const lastAdaptiveWidth = useRef(0);
+  const restoreHorizontal = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!adaptiveMeasurement) return;
+    const pane = tableContainerRef.current;
+    const report = () => {
+      // Never remove a focused cell or editor during a resize or fit update.
+      if (pane?.contains(document.activeElement)) return;
+      const previousWidth = lastAdaptiveWidth.current;
+      if (
+        pane &&
+        previousWidth > 0 &&
+        tableContainerWidth < previousWidth &&
+        restoreHorizontal.current === null
+      )
+        restoreHorizontal.current = pane.scrollLeft;
+      if (
+        pane &&
+        tableContainerWidth > previousWidth &&
+        restoreHorizontal.current !== null
+      ) {
+        const left = restoreHorizontal.current;
+        restoreHorizontal.current = null;
+        requestAnimationFrame(() => {
+          pane.scrollLeft = left;
+        });
+      }
+      lastAdaptiveWidth.current = tableContainerWidth;
+      reportAdaptiveLayout(table, adaptiveMeasurement);
+    };
+    const afterFocus = () => queueMicrotask(report);
+    report();
+    pane?.addEventListener("focusout", afterFocus);
+    return () => pane?.removeEventListener("focusout", afterFocus);
+  }, [table, tableContainerRef, tableContainerWidth, adaptiveMeasurement]);
   const columnSizesKey = table
     .getVisibleLeafColumns()
     .map((column) => `${column.id}:${column.getSize()}`)

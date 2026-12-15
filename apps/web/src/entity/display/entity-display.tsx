@@ -762,11 +762,21 @@ function renderEditableField<TRecord extends object>(
     case "text":
     case "textarea": {
       const prose = isProseField(key, control);
+      // Links and timestamp tooltips have their own interactive triggers.
+      const separateTrigger =
+        prose ||
+        format === "timestamp" ||
+        format === "external-link" ||
+        control.renderer === "url";
       return (
         <EditableCell
           value={asText(editValue)}
           trigger={
-            prose ? (surface === "detail" ? "pencil-wrap" : "pencil") : "wrap"
+            separateTrigger
+              ? surface === "detail"
+                ? "pencil-wrap"
+                : "pencil"
+              : "wrap"
           }
           config={
             control.kind === "textarea"

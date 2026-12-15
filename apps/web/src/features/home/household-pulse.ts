@@ -28,10 +28,12 @@ export const householdPulseQueryOptions = () => ({
  * so the server markup and the first client render agree.
  */
 export function useHouseholdPulse() {
-  const { data, isPending, isError } = useQuery(householdPulseQueryOptions());
+  const { data, isPending, isError, refetch } = useQuery(
+    householdPulseQueryOptions(),
+  );
   return useHydrated()
-    ? { data, isPending, isError }
-    : { data: undefined, isPending: true, isError: false };
+    ? { data, isPending, isError, refetch }
+    : { data: undefined, isPending: true, isError: false, refetch };
 }
 
 /** "7:00 AM PT" from the server's quiet-hours instant, or "morning". */

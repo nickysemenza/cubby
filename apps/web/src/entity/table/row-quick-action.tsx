@@ -42,6 +42,11 @@ export function RowQuickAction<TRow extends { id: string | number }>({
       variant={needs ? "default" : "outline"}
       size="xs"
       disabled={pending}
+      aria-label={`${label} · ${
+        "name" in row && typeof row.name === "string"
+          ? `${row.name}, ${row.id}`
+          : String(row.id)
+      }`}
       className={cn(
         "shadow-[-10px_0_10px_-2px_var(--table-row-surface)]",
         !needs &&

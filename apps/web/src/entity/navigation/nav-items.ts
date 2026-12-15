@@ -172,9 +172,10 @@ export const topNavItems = sidebarSections
   .flatMap((section) => section.children);
 const todayNavItem: NavItem = { to: "/", label: "Today", icon: TodayIcon };
 export const settingsNavItem: NavItem = {
-  to: "/settings",
+  to: "/settings/account",
   label: "Settings",
   icon: SettingsIcon,
+  hub: "settings",
 };
 /** Hub pages beyond each hub's first tab, so search still finds every page. */
 export const hubPageLeaves: NavItem[] = HUBS.flatMap((hub) => {

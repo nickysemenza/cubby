@@ -105,9 +105,10 @@ use a disposable profile.
 
 ## Policy lives in Cubby
 
-Cubby's **Settings → Browser Companion** (`/settings#browser-companion`, the
-section the Mac app opens too) holds every policy: member defaults, approved
-and denied domains, and background limits. The extension syncs it from
+Open **Settings → Connections → Browser Companion** in Cubby to manage member
+defaults, approved and denied domains, and background limits. The Mac app opens
+the same section at `/settings/connections#browser-companion`. The extension
+syncs these policies from
 `GET /api/capture/config` with `If-None-Match`/`ETag` when it starts, when
 the popup opens, and every 15 minutes. Each sync is followed by
 `POST /api/capture/heartbeat` with the extension version and the Chrome host

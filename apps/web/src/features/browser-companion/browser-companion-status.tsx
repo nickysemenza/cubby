@@ -51,7 +51,7 @@ export function BrowserCompanionStatus({
   const now = useDisplayNow();
   const settingsLink = (
     <Link
-      to="/settings"
+      to="/settings/connections"
       hash="browser-companion"
       className="text-xs underline underline-offset-2"
     >

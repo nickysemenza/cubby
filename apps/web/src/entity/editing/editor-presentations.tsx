@@ -491,9 +491,7 @@ function genericPresentation<E extends EditableEntity>(
   const isUpdate = input.operation === "update";
   return {
     title: () => (isUpdate ? `Edit ${singular}` : `New ${singular}`),
-    // An update's subtitle is the record's own name (the dialog shell).
-    description: () =>
-      isUpdate ? "" : `Add a ${singular.toLocaleLowerCase()}.`,
+    description: () => "",
     submitLabel: isUpdate ? "Save changes" : "Create",
     Fields: genericFields(input.entity, input.intent, isUpdate),
     successMessage: () =>

@@ -21,6 +21,8 @@ import {
 } from "~/server/generic/work-queue/repo/work-source";
 
 export const LIVE_DIAGNOSTIC_BUDGET_MS = 2_000;
+// The two integrity detectors cap the returned set at 50 rows.
+export const LIVE_DIAGNOSTIC_ROW_CAP = 50;
 
 type PrivateEntry = WorkDiagnosticFacts["privateEntries"][string][number];
 type PrivateReference = PrivateEntry["refs"][number];
@@ -72,25 +74,41 @@ export async function runBoundedDiagnosticRead<T>(
   }
 }
 
-/**
- * Live integrity diagnostic counts for Stuck reporting. Replaces the stale
- * `ProjectReadSnapshot.workDiagnosticFacts` JSON blob so status reflects the
- * database now rather than an hourly snapshot.
- */
-export const loadWorkDiagnosticFacts = async (db: Database) => {
-  const [cancellations, duplicateMoney] = await Promise.all([
-    runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
-      findCancellationConservationViolations(tx).then((rows) => rows.length),
-    ),
-    runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
-      findDuplicateSettledMoney(tx).then((rows) => rows.length),
-    ),
-  ]);
+/** Unavailable detectors leave their findings unknown. */
+export async function readIntegrityCount(
+  db: Database,
+  budgetMs: number,
+  read: (tx: Database) => Promise<number>,
+): Promise<number | null> {
+  if (budgetMs <= 0) return null;
+  try {
+    const result = await runBoundedDiagnosticRead(db, budgetMs, read);
+    return result.timedOut ? null : result.value;
+  } catch {
+    return null;
+  }
+}
+
+/** Live integrity diagnostic counts for Stuck reporting. */
+export const loadWorkDiagnosticFacts = async (
+  db: Database,
+  deadline = Date.now() + LIVE_DIAGNOSTIC_BUDGET_MS,
+) => {
+  // A transaction-bound caller must release each savepoint before opening another.
+  const cancellations = await readIntegrityCount(
+    db,
+    Math.min(LIVE_DIAGNOSTIC_BUDGET_MS, deadline - Date.now()),
+    async (tx) => (await findCancellationConservationViolations(tx)).length,
+  );
+  const duplicateMoney = await readIntegrityCount(
+    db,
+    Math.min(LIVE_DIAGNOSTIC_BUDGET_MS, deadline - Date.now()),
+    async (tx) => (await findDuplicateSettledMoney(tx)).length,
+  );
   const counts: Record<string, number> = {};
-  if (!cancellations.timedOut)
-    counts.cancellationConservationViolations = cancellations.value;
-  if (!duplicateMoney.timedOut)
-    counts.duplicateSettledMoney = duplicateMoney.value;
+  if (cancellations !== null)
+    counts.cancellationConservationViolations = cancellations;
+  if (duplicateMoney !== null) counts.duplicateSettledMoney = duplicateMoney;
   return {
     id: "",
     counts,

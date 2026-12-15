@@ -10,7 +10,10 @@ import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
 import { defaultSortFor } from "~/entity/sortable-fields";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { isTableLayoutCustomized } from "~/ui/data-ink/table/column-layout";
+import {
+  isLiveTableLayoutCustomized,
+  isLockedColumn,
+} from "~/ui/data-ink/table/column-layout";
 import {
   ColumnEntityMark,
   ListFieldTypeMark,
@@ -383,7 +386,7 @@ function QueryTierFieldset<TData extends RowData>({
   const ownSections = useContext(ListDisplaySectionsContext);
   const defaultSort = entity ? defaultSortFor(queryClient, entity) : undefined;
   const customized =
-    isTableLayoutCustomized(table.state, table.options.meta?.defaultLayout) ||
+    isLiveTableLayoutCustomized(table) ||
     table.state.sorting.some((sort) => sort.id !== defaultSort) ||
     Boolean(table.options.meta?.grouping?.active);
   const hasSort = sortableFields(table).length > 0;
@@ -391,6 +394,16 @@ function QueryTierFieldset<TData extends RowData>({
   const display = !isPage ? null : (
     <DisplayMenu
       customized={customized}
+      hiddenColumnCount={
+        table
+          .getAllLeafColumns()
+          .filter(
+            (column) =>
+              !isLockedColumn(column) &&
+              column.getCanHide() &&
+              !column.getIsVisible(),
+          ).length
+      }
       columns={
         showViewOptions ? <ColumnVisibilityList table={table} /> : undefined
       }

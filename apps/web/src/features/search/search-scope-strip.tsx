@@ -3,7 +3,7 @@ import {
   searchableEntities,
 } from "@cubby/schemas/search";
 import { cn } from "cn";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import { EntityIcon, entities } from "~/entity/entities";
 import {
@@ -115,7 +115,8 @@ export function SearchScopeStrip({
   showOverflowMenu?: boolean;
   className?: string;
 }) {
-  const scroller = useRef<HTMLFieldSetElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const selected = useRef<HTMLButtonElement>(null);
   useOverflowFade(scroller);
   const { visible, overflow } = buildVisibleSearchScopes({
     active,
@@ -123,52 +124,75 @@ export function SearchScopeStrip({
     maxVisible,
   });
 
+  // Keep the selected type in view as results reorder, without scrolling
+  // the page or moving keyboard focus out of the query.
+  useEffect(() => {
+    const pane = scroller.current;
+    const button = selected.current;
+    if (!pane || !button) return;
+    const reveal = () => {
+      const { left, right } = button.getBoundingClientRect();
+      const bounds = pane.getBoundingClientRect();
+      if (left < bounds.left + 20) pane.scrollLeft += left - bounds.left - 20;
+      else if (right > bounds.right - 20)
+        pane.scrollLeft += right - bounds.right + 20;
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [active, counts, maxVisible]);
   return (
     <fieldset
-      ref={scroller}
       aria-label="Filter search by type"
-      className={cn(
-        "flex min-w-0 items-center gap-1 overflow-x-auto px-2 py-1.5",
-        OVERFLOW_FADE_X,
-        className,
-      )}
+      className={cn("flex min-w-0 items-center gap-1 px-2 py-1.5", className)}
     >
-      {visible.map((scope) => {
-        const isSelected = active === scope;
-        const label = scope === null ? "All" : entities[scope].pluralLabel;
-        const count = scope === null ? null : (counts?.get(scope) ?? null);
-        return (
-          <button
-            key={scope ?? "all"}
-            type="button"
-            aria-pressed={isSelected}
-            onClick={() => onSelect(scope)}
-            className={cn(
-              "inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium transition-colors duration-100",
-              isSelected
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            {scope !== null ? (
-              <EntityIcon entity={scope} className="size-3 shrink-0" />
-            ) : null}
-            <span>{label}</span>
-            {count !== null && count > 0 ? (
-              <span
-                className={cn(
-                  "font-mono text-2xs tabular-nums",
-                  isSelected
-                    ? "text-primary-foreground/80"
-                    : "text-muted-foreground",
-                )}
-              >
-                {count}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
+      <div
+        ref={scroller}
+        className={cn(
+          "flex min-w-0 items-center gap-1 overflow-x-auto",
+          OVERFLOW_FADE_X,
+        )}
+      >
+        {visible.map((scope) => {
+          const isSelected = active === scope;
+          const label = scope === null ? "All" : entities[scope].pluralLabel;
+          const count = scope === null ? null : (counts?.get(scope) ?? null);
+          return (
+            <button
+              key={scope ?? "all"}
+              type="button"
+              ref={isSelected ? selected : undefined}
+              aria-pressed={isSelected}
+              onClick={() => onSelect(scope)}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium transition-colors duration-100",
+                isSelected
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              {scope !== null ? (
+                <EntityIcon entity={scope} className="size-3 shrink-0" />
+              ) : null}
+              <span>{label}</span>
+              {count !== null && count > 0 ? (
+                <span
+                  className={cn(
+                    "font-mono text-2xs tabular-nums",
+                    isSelected
+                      ? "text-primary-foreground/80"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {count}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
       {showOverflowMenu && overflow.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -182,7 +206,7 @@ export function SearchScopeStrip({
               </button>
             }
           />
-          <DropdownMenuContent align="start">
+          <DropdownMenuContent align="end">
             {overflow.map((kind) => (
               <DropdownMenuItem key={kind} onClick={() => onSelect(kind)}>
                 <EntityIcon entity={kind} className="size-3.5 shrink-0" />

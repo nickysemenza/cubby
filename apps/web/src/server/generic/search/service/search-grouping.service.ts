@@ -52,6 +52,7 @@ import {
 } from "~/server/generic/search/repo/search-lexical";
 import {
   findRelatedSearchCandidates,
+  raceWithSignal,
   hydrateSearchHitRefs,
   type InternalSearchCandidate,
   type InternalSearchHit,
@@ -1066,6 +1067,7 @@ export async function loadSearchProductFamily(
 export async function findRelatedSearchGroups(
   db: Database,
   input: SearchQueryInput,
+  signal?: AbortSignal,
 ) {
   const timings = new SearchTimings();
   const related = await findRelatedSearchCandidates(
@@ -1074,14 +1076,19 @@ export async function findRelatedSearchGroups(
     undefined,
     50,
     timings,
+    signal,
   );
   const { results, ...coverage } = related;
   if (related.status === "unavailable") return { ...coverage, groups: [] };
-  const selected = await timings.measure("grouping", () =>
-    selectSearchGroups(db, results, input),
+  signal?.throwIfAborted();
+  const selected = await raceWithSignal(
+    timings.measure("grouping", () => selectSearchGroups(db, results, input)),
+    signal,
   );
-  const groups = await timings.measure("hydrate", () =>
-    hydrateSearchGroups(db, selected),
+  signal?.throwIfAborted();
+  const groups = await raceWithSignal(
+    timings.measure("hydrate", () => hydrateSearchGroups(db, selected)),
+    signal,
   );
   return {
     ...coverage,

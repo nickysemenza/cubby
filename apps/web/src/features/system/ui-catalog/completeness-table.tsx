@@ -71,6 +71,7 @@ export function CompletenessTable({
       <StaticTable
         data-testid="ui-catalog-completeness"
         aria-label="ui/ file coverage"
+        containerClassName="max-h-[70dvh] overflow-auto [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-20"
         rows={rows}
         rowKey={(row) => row.file}
         emptyMessage="No ui/ files match the search."
@@ -79,7 +80,9 @@ export function CompletenessTable({
             id: "file",
             header: "File",
             rowHeader: true,
-            cellClassName: "font-mono text-xs [overflow-wrap:anywhere]",
+            headClassName: "sticky left-0 z-10 bg-card",
+            cellClassName:
+              "sticky left-0 z-10 max-w-[min(42vw,24rem)] border-r border-border bg-card font-mono text-xs whitespace-normal [overflow-wrap:anywhere]",
             cell: (row) => row.file,
           },
           {

@@ -617,7 +617,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         ...displayItemsField("openItems", "Review stops, failures and waits"),
-        label: "Needs you",
+        label: "Review, failures and waits",
         display: { list: false, itemsPath: "openItems" },
       },
       {

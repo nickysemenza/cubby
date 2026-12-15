@@ -65,10 +65,14 @@ const OUTCOME_STATE = {
   done: { option: { label: "Done", stage: "done" }, phase: "finished" },
   running: { option: { label: "Running", stage: "working" }, phase: "active" },
   waiting: { option: { label: "Waiting", stage: "waiting" }, phase: "active" },
+  cancelled: {
+    option: { label: "Cancelled", stage: "ended" },
+    phase: "finished",
+  },
   failed: { option: { label: "Failed", stage: "stuck" }, phase: "active" },
   never: { option: { label: "Not run", stage: "ended" }, phase: "finished" },
   unobserved: {
-    option: { label: "On demand", stage: "ended" },
+    option: { label: "No observed history", stage: "ended" },
     phase: "finished",
   },
 } as const satisfies Record<
@@ -100,7 +104,15 @@ const JOB_GROUP_OPTIONS: readonly LocalGroupOption<ScheduledJob>[] = [
     label: "Outcome",
     value: (job) => job.outcome,
     groupLabel: (_value, job) => OUTCOME_STATE[job.outcome].option.label,
-    order: ["failed", "running", "waiting", "done", "never", "unobserved"],
+    order: [
+      "failed",
+      "running",
+      "waiting",
+      "done",
+      "cancelled",
+      "never",
+      "unobserved",
+    ],
   },
 ];
 
@@ -246,14 +258,18 @@ function ScheduleSummary({
             ? now === undefined
               ? formatInstant(data.lastMailCheck, "clock")
               : formatCompactRelative(data.lastMailCheck, now)
-            : "None",
+            : data.schedulerAvailable
+              ? "None"
+              : "Unavailable",
           context: data.lastMailCheck
             ? `${formatInstant(data.lastMailCheck, "dateShortTime")} PT`
-            : "Never recorded",
+            : data.schedulerAvailable
+              ? "No recorded check"
+              : "Scheduler status unavailable",
         },
         {
           id: "next-tick",
-          label: "Next tick",
+          label: "Expected mail slot",
           value:
             now === undefined
               ? formatInstant(data.nextTickAt, "clock")
@@ -411,7 +427,7 @@ function ScheduledJobsTable({
         add(
           jobHelper.accessor((job) => job.nextRunAt ?? "", {
             id: "next",
-            header: "Next run",
+            header: "Expected slot",
             size: 110,
             meta: attachCubbyColumnMeta<ScheduledJob>({ numeric: true }),
             cell: ({ row }) => at(row.original.nextRunAt, now),
@@ -492,7 +508,7 @@ export function ScheduledJobsSection() {
     mutationFn: () => machinery.runScheduledJobNow.mutationOptions(),
     success: (result: { started: boolean; reason?: string }) =>
       result.started
-        ? "Job started"
+        ? "Job queued"
         : result.reason === "already_running"
           ? "Job is already running"
           : "Job could not start",
@@ -516,20 +532,38 @@ export function ScheduledJobsSection() {
           error={read.error}
           onRetry={() => void read.refetch()}
         />
-      ) : !data ? (
+      ) : null}
+      {data && (read.isError || !data.schedulerAvailable) ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {read.isError
+            ? `Observed ${formatInstant(data.observedAt, "timestampExact")}`
+            : "Scheduler status unavailable"}
+          {!read.isError ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={read.isFetching}
+              onClick={() => void read.refetch()}
+            >
+              Retry scheduler status
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {read.isPending ? (
         <Stack gap="xs" aria-busy="true" aria-label="Loading scheduled jobs">
           <Skeleton className="h-5.5 w-full" />
           <Skeleton className="h-5.5 w-full" />
           <Skeleton className="h-5.5 w-2/3" />
         </Stack>
-      ) : (
+      ) : data ? (
         <ScheduledJobsTable
           data={data}
           now={now}
           pendingJobKey={pendingJobKey}
           onRun={(jobKey) => run.mutate({ jobKey })}
         />
-      )}
+      ) : null}
     </Section>
   );
 }

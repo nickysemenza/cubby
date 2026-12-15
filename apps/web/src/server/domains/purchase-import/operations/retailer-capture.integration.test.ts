@@ -2,6 +2,7 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -224,6 +225,62 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(filtered.totalRetailers).toBe(1);
     expect(filtered.retailers[0]?.purchases).toHaveLength(1);
     expect(filtered.retailers[0]?.purchases[0]?.orderNumber).toBe("SYN-BK-2");
+
+    const engineering = () =>
+      readRetailerShortlist(ctx.db, {
+        lane: "engineering",
+        includeReceiptOnly: false,
+        order: "most_recent",
+        limit: 1,
+        ordersPerRetailer: 1,
+      });
+    expect((await engineering()).totalOpenPurchases).toBe(0);
+    const observation = {
+      purchaseId: openBig.id,
+      vendorId: bigRetailer.id,
+      orderKey: "synthetic-open-order",
+      sourceKind: "mail_message",
+      productBindings: [],
+    };
+    const db = repositoryQueries(ctx.db);
+    await db.insert(sourceOrderObservation).values({
+      ...observation,
+      createdAt: new Date("2026-10-05T11:00:00Z"),
+      sourceExternalKey: "first",
+      checksum: "1".repeat(64),
+      contentFingerprint: "2".repeat(64),
+      extraction: { status: "unreadable", detail: "No readable lines" },
+    });
+    const review = await engineering();
+    expect(review.totalOpenPurchases).toBe(1);
+    expect(review.retailers[0]).toMatchObject({
+      account: null,
+      openTotalAmount: 120,
+      purchases: [
+        { purchaseId: openBig.shortcode, blocker: "review_extraction" },
+      ],
+    });
+    await db.insert(sourceOrderObservation).values({
+      ...observation,
+      createdAt: new Date("2026-10-05T12:00:00Z"),
+      sourceExternalKey: "second",
+      checksum: "3".repeat(64),
+      contentFingerprint: "4".repeat(64),
+      extraction: importExtractionOutcome.parse({
+        status: "ready",
+        candidate: {
+          orderId: "SYN-HW-100",
+          orderedAt: "2026-10-05T10:00:00Z",
+          merchant: "Synthetic Hardware Supply",
+          currency: "USD",
+          printedGrandTotal: 120,
+          lines: [],
+          payments: [],
+          allShipmentsDelivered: true,
+        },
+      }),
+    });
+    expect((await engineering()).totalOpenPurchases).toBe(0);
   });
 
   it("separates verified sessions before pagination and keeps an unproven legacy assignment unresolved", async () => {

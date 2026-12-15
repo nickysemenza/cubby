@@ -68,7 +68,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     ),
   ).toBeVisible();
 
-  await gotoAuthenticatedPage(page, "/settings#maintenance");
+  await gotoAuthenticatedPage(page, "/settings/maintenance");
   await expect(
     page.getByRole("heading", { name: "Daily maintenance", exact: true }),
   ).toBeVisible();

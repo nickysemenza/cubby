@@ -1,5 +1,5 @@
 import { relatedSearchOutSchema, searchHitSchema } from "@cubby/schemas/search";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createDatabase } from "~/server/db/database-runtime";
 import type { VectorStorePort } from "~/server/generic/embedding/service/semantic/vector-store";
@@ -8,7 +8,10 @@ import {
   searchTerms,
 } from "~/server/generic/search/repo/search-lexical";
 
-import { findRelatedSearchHits } from "./search.service";
+import {
+  findRelatedSearchCandidates,
+  findRelatedSearchHits,
+} from "./search.service";
 import type { RelatedSearchPort } from "./search.service";
 
 const unavailableVectorStore: VectorStorePort = {
@@ -96,4 +99,35 @@ describe("related search availability", () => {
       diagnostics: { stages: [], returnedCount: 0, candidateCount: 0 },
     });
   });
+});
+
+it("stops before vector work when an in-flight embedding is cancelled", async () => {
+  const embedding =
+    Promise.withResolvers<
+      Awaited<ReturnType<RelatedSearchPort["embedWithMeta"]>>
+    >();
+  const vectorQuery = vi.fn(unavailableVectorStore.query);
+  const port: RelatedSearchPort = {
+    ...unavailableRelatedSearch,
+    configured: () => true,
+    embedWithMeta: () => embedding.promise,
+    vectorStore: { ...unavailableVectorStore, query: vectorQuery },
+  };
+  const controller = new AbortController();
+  const db = createDatabase(() => {
+    throw new Error("No database work expected");
+  });
+  const result = findRelatedSearchCandidates(
+    db,
+    { query: "sample query", limit: 5 },
+    port,
+    50,
+    undefined,
+    controller.signal,
+  );
+  controller.abort(new Error("superseded"));
+  await expect(result).rejects.toThrow("superseded");
+  embedding.resolve(null);
+  await Promise.resolve();
+  expect(vectorQuery).not.toHaveBeenCalled();
 });

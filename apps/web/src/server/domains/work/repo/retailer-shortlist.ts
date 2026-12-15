@@ -12,7 +12,7 @@ import {
 } from "@cubby/schemas/retailer-capture";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -130,8 +130,37 @@ export async function readRetailerShortlist(
       AND intake.purpose IN (${runPurpose.enum.mail_import},${runPurpose.enum.file_import},${runPurpose.enum.shop_sync},${runPurpose.enum.account_sync})
       AND intake."vendorAccountId" = va.id AND intake."vendorId" = va."vendorId"
       AND intake."ledgerPartyId" = va."ledgerPartyId"`;
+  const engineering = input.lane === "engineering";
+  const observationAt = engineering
+    ? sql`candidate."createdAt"`
+    : sql`proof.at`;
+  const needsExtraction = (status: SQL) =>
+    sql`${status} IN (${"needs_review"}, ${"unreadable"})`;
+  const eligiblePurchase = sql`${notDeleted("p")}
+        ${purchaseCode ? sql`AND p.shortcode = ${purchaseCode}` : sql``}
+        ${vendorFilter}
+        ${evidenceFilter}
+        AND NOT ${purchaseListsItemsSql("p")}
+        AND ${purchaseItemizationExpectationSql("p")} = ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}`;
+  // Take the latest observation before testing its status. The materialized
+  // filter keeps account proof and expense reads off orders in other lanes.
+  const extractionCandidates = engineering
+    ? sql`extraction_candidates AS MATERIALIZED (
+        SELECT p.id, latest.status, latest."createdAt"
+        FROM "Purchase" p
+        JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+        JOIN LATERAL (
+          SELECT o.extraction->>'status' AS status, o."createdAt"
+          FROM "SourceOrderObservation" o
+          WHERE o."purchaseId" = p.id AND o."vendorId" = p."vendorId"
+          ORDER BY o."createdAt" DESC, o.id DESC
+          LIMIT 1
+        ) latest ON ${needsExtraction(sql`latest.status`)}
+        WHERE ${eligiblePurchase}
+      ),`
+    : sql``;
   const result = await q.execute<ShortlistPurchaseRow>(sql`
-    WITH candidate_purchases AS (
+    WITH ${extractionCandidates} candidate_purchases AS (
       SELECT
         v.id AS "vendorUuid",
         v.shortcode AS "vendorShortcode",
@@ -146,10 +175,10 @@ export async function readRetailerShortlist(
         p."displayLabel" AS description,
         CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN va.shortcode END AS "accountCode",
         CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN party.name END AS "memberName",
-        CASE WHEN proof.at IS NOT NULL THEN ${"Order observation"} WHEN ${completedIntake} THEN intake.purpose END AS source,
-        to_char(coalesce(proof.at, CASE WHEN ${completedIntake} THEN intake."startedAt" END), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastAttemptAt",
-        proof.status AS "extractionStatus",
-        ${purchaseHasPrimaryDocumentSql("p")} AS "hasDocument",
+        CASE WHEN ${observationAt} IS NOT NULL THEN ${"Order observation"} WHEN ${completedIntake} THEN intake.purpose END AS source,
+        to_char(coalesce(${observationAt}, CASE WHEN ${completedIntake} THEN intake."startedAt" END), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastAttemptAt",
+        ${engineering ? sql`candidate.status` : sql`proof.status`} AS "extractionStatus",
+        ${engineering ? sql`false` : purchaseHasPrimaryDocumentSql("p")} AS "hasDocument",
         coalesce(
           (SELECT sum(abs(e."costMinor"))::bigint FROM "Expense" e
             WHERE e."purchaseId" = p.id
@@ -159,14 +188,18 @@ export async function readRetailerShortlist(
           abs(p."statedTotalMinor"),
           0::bigint
         ) AS "amountMinor"
-      FROM "Purchase" p
+      FROM ${engineering ? sql`extraction_candidates candidate JOIN "Purchase" p ON p.id = candidate.id` : sql`"Purchase" p`}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "Run" intake ON intake.id = p."runId" AND ${notDeleted("intake")}
       LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND va."vendorId" = p."vendorId" AND ${notDeleted("va")}
       LEFT JOIN "LedgerParty" party ON party.id = va."ledgerPartyId" AND ${notDeleted("party")}
       LEFT JOIN LATERAL (
-        SELECT max(o."createdAt") AS at,
-          (array_agg(o.extraction->>'status' ORDER BY o."createdAt" DESC,o.id DESC))[1] AS status,
+        SELECT ${
+          engineering
+            ? sql``
+            : sql`max(o."createdAt") AS at,
+          (array_agg(o.extraction->>'status' ORDER BY o."createdAt" DESC,o.id DESC))[1] AS status,`
+        }
           coalesce(bool_or(o."ledgerPartyId" = va."ledgerPartyId" AND
             ((capture."vendorAccountId" = va.id AND capture."vendorId"=va."vendorId" AND capture."ledgerPartyId"=va."ledgerPartyId") OR assignment.account = va.id::text)), false)
             OR coalesce(intake."vendorAccountId" = va.id AND intake."ledgerPartyId" = va."ledgerPartyId" AND intake."vendorId" = va."vendorId", false) AS confirmed,
@@ -182,14 +215,14 @@ export async function readRetailerShortlist(
           ORDER BY d.at DESC,d.id DESC LIMIT 1
         ) assignment ON true
         WHERE o."purchaseId"=p.id AND o."vendorId"=p."vendorId"
+          ${engineering ? sql`AND party.id IS NOT NULL` : sql``}
       ) proof ON true
-      WHERE ${notDeleted("p")}
-        ${purchaseCode ? sql`AND p.shortcode = ${purchaseCode}` : sql``}
-        ${vendorFilter}
-        ${evidenceFilter}
-        AND NOT ${purchaseListsItemsSql("p")}
-        AND (NOT ${purchaseHasPrimaryDocumentSql("p")} OR proof.status IN (${"needs_review"}, ${"unreadable"}))
-        AND ${purchaseItemizationExpectationSql("p")} = ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
+      ${
+        engineering
+          ? sql``
+          : sql`WHERE ${eligiblePurchase}
+        AND (NOT ${purchaseHasPrimaryDocumentSql("p")} OR ${needsExtraction(sql`proof.status`)})`
+      }
     )
     SELECT
       "vendorUuid"::text AS "vendorUuid",

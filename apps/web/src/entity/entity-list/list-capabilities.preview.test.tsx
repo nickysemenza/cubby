@@ -377,22 +377,26 @@ it.each([1440, 402])(
         }),
       ),
     );
-    if (!screen.queryByRole("button", { name: "Columns…" }))
+    if (!screen.queryByRole("button", { name: /^Columns…/ }))
       fireEvent.click(screen.getByRole("button", { name: "Display" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Columns…" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Columns…/ }));
     const columns = await screen.findByRole("dialog", { name: "Columns" });
-    fireEvent.click(
-      within(columns).getByRole("checkbox", { name: "Hide Cost" }),
-    );
-    expect(
-      await within(columns).findByRole("checkbox", { name: "Show Cost" }),
-    ).not.toBeChecked();
-    fireEvent.click(
-      within(columns).getByRole("checkbox", { name: "Show Cost" }),
-    );
-    expect(
-      await within(columns).findByRole("checkbox", { name: "Hide Cost" }),
-    ).toBeChecked();
+    // At phone width Cost starts outside the automatic column budget.
+    const costHeader = () =>
+      surface.querySelector('thead th[data-column-id="cost"]');
+    expect(costHeader()).toBeNull();
+    const showCost = within(columns).getByRole("checkbox", {
+      name: "Show Cost",
+    });
+    expect(showCost).not.toBeChecked();
+    fireEvent.click(showCost);
+    await waitFor(() => expect(costHeader()).not.toBeNull());
+    const hideCost = within(columns).getByRole("checkbox", {
+      name: "Hide Cost",
+    });
+    expect(hideCost).toBeChecked();
+    fireEvent.click(hideCost);
+    await waitFor(() => expect(costHeader()).toBeNull());
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   },
 );
@@ -533,7 +537,7 @@ it("fits populated declared money, count, date and identifier columns", async ()
     "$12.00",
   );
   fireEvent.click(screen.getByRole("button", { name: "Display" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Columns…" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Columns…/ }));
   const columns = await screen.findByRole("dialog", { name: "Columns" });
   fireEvent.click(
     within(columns).getByRole("checkbox", { name: "Show Primary GTIN" }),
@@ -583,7 +587,7 @@ it("fits populated declared money, count, date and identifier columns", async ()
 
 // SQL quality ordering has its real PostgreSQL owner; the shared control must
 // still emit the declared sort instead of sorting only the current page.
-it("keeps quality beside identity and emits its server sort", async () => {
+it("places Quality after product priorities and emits its server sort", async () => {
   await page.viewport(1440, 900);
   const state = await mount("/products?view=table");
   await screen.findByRole("link", { name: productName });
@@ -592,7 +596,11 @@ it("keeps quality beside identity and emits its server sort", async () => {
     document.querySelectorAll("thead th[data-column-id]"),
     (header) => header.getAttribute("data-column-id"),
   );
-  expect(ids.indexOf("dataQuality")).toBe(ids.indexOf("name") + 1);
+  expect(ids).toContain("primaryPlacement");
+  expect(ids.indexOf("primaryPlacement")).toBeGreaterThan(ids.indexOf("name"));
+  expect(ids.indexOf("dataQuality")).toBeGreaterThan(
+    ids.indexOf("primaryPlacement"),
+  );
   fireEvent.click(screen.getByRole("button", { name: "Sort by Quality" }));
   await waitFor(() =>
     expect(state.requests.at(-1)).toEqual(

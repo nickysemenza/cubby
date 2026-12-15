@@ -1026,6 +1026,15 @@ function PanelRow({
 }) {
   const label = labelOf(field);
   const summary = filterSummary(field, filter);
+  const multiple = field.type === "multiselect" && filter;
+  const included = multiple ? sideValues(multiple.values, "is").length : 0;
+  const excluded = multiple ? sideValues(multiple.values, "isNot").length : 0;
+  const compact =
+    included + excluded > 1
+      ? [included && `${included} selected`, excluded && `${excluded} excluded`]
+          .filter(Boolean)
+          .join(" · ")
+      : summary;
   const triState = isTriState(field);
   if (field.unsupportedReason)
     return (
@@ -1054,13 +1063,15 @@ function PanelRow({
         <span className={cn("min-w-0 truncate", summary && "font-medium")}>
           {label}
         </span>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {filterTypeLabel(field)}
-        </span>
+        {!summary && filterTypeLabel(field) !== "choice" && (
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {filterTypeLabel(field)}
+          </span>
+        )}
         {!triState && summary && (
           <span className="ml-auto flex min-w-0 items-center gap-1 font-medium">
             <FilterMark field={field} filter={filter} />
-            <span className="truncate">{summary}</span>
+            <span className="truncate">{compact}</span>
           </span>
         )}
       </Label>
@@ -1277,7 +1288,14 @@ function FilterChip({
 }) {
   const label = labelOf(field);
   const summary = filterSummary(field, filter, side);
-  const values = filterSummary(field, filter, side, ", ");
+  const count =
+    field.type === "multiselect"
+      ? sideValues(filter?.values ?? [], side).length
+      : 0;
+  const values =
+    count > 1
+      ? `${count} ${side === "isNot" ? "excluded" : "selected"}`
+      : filterSummary(field, filter, side, ", ");
   const operator = chipOperator(field, filter, side);
   const name = summary ? `${label}: ${summary}` : label;
   const clearSide = () => {

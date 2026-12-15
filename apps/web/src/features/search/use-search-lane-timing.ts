@@ -11,6 +11,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { recordCommandSearch } from "~/lib/perf/perf-store";
 
+import { withSearchDeadline } from "./search-deadline";
+
 const labels = {
   lexical: "Lexical",
   semantic: "Semantic",
@@ -115,7 +117,19 @@ export function useSearchLaneQuery<
   gate: SearchLaneGate,
   options: UseQueryOptions<Data, Error, Data, Key>,
 ) {
-  const query = useQuery(options);
+  const queryFn = options.queryFn;
+  const query = useQuery({
+    ...options,
+    ...(id !== "lexical" && typeof queryFn === "function"
+      ? {
+          retry: false,
+          queryFn: (context: Parameters<typeof queryFn>[0]) =>
+            withSearchDeadline(context.signal, (signal) =>
+              Promise.resolve(queryFn({ ...context, signal })),
+            ),
+        }
+      : {}),
+  });
   const active = gate === "active";
   const activation = useMemo(
     () => ({ timeline, active, at: performance.now() }),

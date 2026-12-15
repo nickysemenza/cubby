@@ -34,6 +34,10 @@ function orderHistory(session: Session) {
 }
 
 export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
+  return <RetailerSessionPage key={lane} lane={lane} />;
+}
+
+function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
   const [offset, setOffset] = useState(0);
   const [orderOffset, setOrderOffset] = useState(0);
   const orderPageSize = 25;
@@ -49,17 +53,17 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
       orderOffset,
       includeReceiptOnly: false,
     }),
-    refetchOnWindowFocus: "always",
   });
-  if (read.isError)
-    return (
+  if (!read.data)
+    return read.isError ? (
       <ErrorDisplay
         title={title}
         error={read.error}
         onRetry={() => void read.refetch()}
       />
+    ) : (
+      <output>Loading {title.toLowerCase()}…</output>
     );
-  if (!read.data) return <output>Loading {title.toLowerCase()}…</output>;
   const { retailers, totalSessions } = read.data;
   const active =
     retailers.find((item) => sessionKey(item) === selected) ?? retailers[0];
@@ -80,6 +84,20 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
           {read.isFetching ? "Refreshing…" : "Refresh"}
         </Button>
       </div>
+      <p className="text-xs text-muted-foreground">
+        Observed{" "}
+        {formatInstant(
+          new Date(read.dataUpdatedAt).toISOString(),
+          "timestampExact",
+        )}
+      </p>
+      {read.isError ? (
+        <ErrorDisplay
+          title={`${title} refresh`}
+          error={read.error}
+          onRetry={() => void read.refetch()}
+        />
+      ) : null}
       {active ? (
         <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(16rem,1fr)_2fr]">
           <div className="divide-y divide-border overflow-hidden rounded-sheet border border-border bg-card">

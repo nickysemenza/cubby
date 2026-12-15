@@ -8,6 +8,7 @@ import {
 import type { Database } from "~/server/db";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
+import { withOptionalSearchDeadline } from "~/server/generic/search/service/optional-search-deadline";
 import { searchPhotos } from "~/server/generic/search/service/photo-search";
 import {
   findGroupedSearchHits,
@@ -69,7 +70,15 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     ),
   related: (context, input) => findRelatedSearchHits(context.db, input),
   relatedGrouped: (context, input) =>
-    findRelatedSearchGroups(context.db, input),
+    withOptionalSearchDeadline(
+      context.signal,
+      (signal) => findRelatedSearchGroups(context.db, input, signal),
+      {
+        status: "unavailable" as const,
+        groups: [],
+        detail: "Search timed out.",
+      },
+    ),
   debug: async (context, input) => {
     const [lexical, related] = await Promise.all([
       findSearchHits(context.db, input),
@@ -99,7 +108,14 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     ]);
     const [results, related] = await Promise.all([
       findSearchHits(lexicalDb, query),
-      findRelatedSearchHits(context.db, query, undefined, relatedSignal),
+      findRelatedSearchHits(context.db, query, undefined, relatedSignal).catch(
+        (error: unknown) => {
+          if (context.signal.aborted) throw error;
+          if (relatedSignal.aborted)
+            return { status: "unavailable" as const, results: [] };
+          throw error;
+        },
+      ),
     ]);
     const primaryKeys = new Set(
       results.map((result) => `${result.entityKind}:${result.id}`),
@@ -113,8 +129,26 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     };
   },
   similar: (context, input) => findSimilarEntitiesWorkflow(context.db, input),
-  photos: (context, input) => searchPhotos(context.db, input),
-  documents: (context, input) => searchDocumentPdfs(context.db, input),
+  photos: (context, input) =>
+    withOptionalSearchDeadline(
+      context.signal,
+      (signal) => searchPhotos(context.db, input, signal),
+      {
+        status: "unavailable" as const,
+        results: [],
+        detail: "Search timed out.",
+      },
+    ),
+  documents: (context, input) =>
+    withOptionalSearchDeadline(
+      context.signal,
+      (signal) => searchDocumentPdfs(context.db, input, undefined, signal),
+      {
+        status: "unavailable" as const,
+        results: [],
+        detail: "Search timed out.",
+      },
+    ),
 });
 
 export const searchStreamHandlers = implementSubscriptionDomain(

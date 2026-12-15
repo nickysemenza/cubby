@@ -840,7 +840,7 @@ function ReceiptRows({ lines }: { lines: readonly ReceiptLine[] }) {
           </span>
         ) : null}
       </dt>
-      <dd className="shrink-0 text-right font-mono text-foreground tabular-nums">
+      <dd className="min-w-0 text-right font-mono [overflow-wrap:anywhere] text-foreground tabular-nums">
         {line.value}
       </dd>
     </div>

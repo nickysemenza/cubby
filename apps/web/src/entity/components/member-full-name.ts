@@ -1,6 +1,7 @@
 import {
   QueryClient,
   QueryClientContext,
+  skipToken,
   useQuery,
 } from "@tanstack/react-query";
 import { useContext } from "react";
@@ -64,7 +65,7 @@ function useCachedMemberIndex(): MemberIndex | undefined {
   const { data } = useQuery<MemberLogins, Error, MemberIndex>(
     {
       queryKey: MEMBER_LOGINS_QUERY_KEY,
-      enabled: false,
+      queryFn: skipToken,
       select: buildMemberIndex,
     },
     client,

@@ -27,11 +27,9 @@ import {
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { jsonCursor } from "~/server/lib/json-cursor";
-import {
-  getCronGateStub,
-  readCronGateStatus,
-} from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+
+import { readCronGate } from "./read-cron-gate";
 
 const groupCursor = jsonCursor(
   z.object({ group: z.string(), after: z.string() }),
@@ -70,9 +68,14 @@ function runReason(
   row: ActiveRunRow,
   quietHold: boolean,
   rateLimited: boolean,
+  waitingForEligibility: boolean,
 ): string {
   if (rateLimited) return "Waiting for a provider rate limit";
   if (quietHold) return "Waiting for quiet hours to end";
+  if (waitingForEligibility)
+    return row.purpose === "shop_sync"
+      ? "Waiting for Shop to become eligible"
+      : "Paused until eligible";
   switch (row.status) {
     case runStatus.enum.running:
       return "In progress";
@@ -96,15 +99,13 @@ function runItem(
   nowMs: number,
 ): Item {
   const waitingUntilMs = row.waitingUntil ? Date.parse(row.waitingUntil) : NaN;
-  const scheduledWait =
+  const eligibleAt =
     Number.isFinite(waitingUntilMs) && waitingUntilMs > nowMs
       ? row.waitingUntil
       : null;
   const rateLimited = row.failureCode === "rate_limited";
   // A routine Run admitted before quiet hours yields until daylight; a member may promote it.
-  const quietHold =
-    !rateLimited &&
-    ((row.routine && quietHoursUntil !== null) || scheduledWait !== null);
+  const quietHold = !rateLimited && row.routine && quietHoursUntil !== null;
   const running = row.status === runStatus.enum.running;
   return {
     id: md5(`run:${row.purpose}:${row.id}`),
@@ -113,17 +114,20 @@ function runItem(
     producer: row.purpose,
     workClass: row.routine ? "routine" : "immediate",
     actor: null,
-    state: running && !quietHold && !rateLimited ? "active" : "waiting",
-    reason: runReason(row, quietHold, rateLimited),
+    state:
+      running && !quietHold && !rateLimited && eligibleAt === null
+        ? "active"
+        : "waiting",
+    reason: runReason(row, quietHold, rateLimited, eligibleAt !== null),
     canRunNow:
       viewerCanRunNow &&
       row.controlledByViewer &&
       running &&
       quietHold &&
       !rateLimited &&
-      scheduledWait === null &&
+      eligibleAt === null &&
       row.failureCode === null,
-    eligibleAt: scheduledWait ?? (quietHold ? quietHoursUntil : null),
+    eligibleAt: eligibleAt ?? (quietHold ? quietHoursUntil : null),
     record: null,
     run: { entity: "run", id: row.shortcode },
   };
@@ -208,14 +212,6 @@ function buildGroups(items: readonly Item[]): Group[] {
     };
     return [group];
   });
-}
-
-async function readCronGate(): Promise<CronGateStatus | null> {
-  try {
-    return await readCronGateStatus(getCronGateStub());
-  } catch {
-    return null;
-  }
 }
 
 const imagesWaitingForDeviceSql = (observed: SQL) => sql`

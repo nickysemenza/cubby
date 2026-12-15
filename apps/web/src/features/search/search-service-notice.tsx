@@ -3,6 +3,8 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 
+import { SearchDeadlineError } from "./search-deadline";
+
 export function SearchServiceNotice({
   visible,
   title,
@@ -21,6 +23,22 @@ export function SearchServiceNotice({
   onRetry: () => void;
 }) {
   if (!visible) return null;
+  if (error instanceof SearchDeadlineError) {
+    return (
+      <output className="flex items-center justify-between gap-2 rounded-sm border border-border/80 px-3 py-2 text-xs">
+        <span>
+          {title} did not finish within 6 seconds. Results are incomplete.
+        </span>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="shrink-0 font-medium text-primary hover:underline"
+        >
+          Retry
+        </button>
+      </output>
+    );
+  }
   if (error) {
     return <ErrorDisplay error={error} title={title} onRetry={onRetry} />;
   }

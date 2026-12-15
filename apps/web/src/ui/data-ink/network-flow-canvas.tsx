@@ -17,13 +17,13 @@ import {
   memo,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { MaximizeIcon } from "~/ui/icons/maximize.gen";
 import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
 import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
@@ -252,7 +252,10 @@ export function NetworkFlowCanvas({
   const colorScheme = useColorScheme();
   const flowRef = useRef<ReactFlowInstance<NetworkFlowNode, Edge> | null>(null);
   const [hoveredId, setHoveredId] = useState<string | undefined>();
-  const [ready, setReady] = useState(false);
+  const reducedMotion = useMediaQuery(
+    "(prefers-reduced-motion: reduce)",
+    false,
+  );
 
   const selectMap = useMemo(() => {
     const map = new Map<string, () => void>();
@@ -353,17 +356,15 @@ export function NetworkFlowCanvas({
   );
 
   const fitAll = useCallback(() => {
-    void flowRef.current?.fitView({ padding: 0.16, duration: 200 });
-  }, []);
-
-  useEffect(() => {
-    if (!flowRef.current || flowNodes.length === 0) return;
-    const frame = requestAnimationFrame(() => {
-      void flowRef.current?.fitView({ padding: 0.16 });
-      setReady(true);
+    void flowRef.current?.fitView({
+      padding: 0.16,
+      duration: reducedMotion ? 0 : 200,
     });
-    return () => cancelAnimationFrame(frame);
-  }, [flowNodes.length]);
+  }, [reducedMotion]);
+
+  // React Flow fits after measuring its nodes. A different graph can have the
+  // same node count, so reset the viewport on layout changes, never on hover.
+  const layoutKey = useMemo(() => JSON.stringify([...positions]), [positions]);
 
   return (
     <section
@@ -373,10 +374,9 @@ export function NetworkFlowCanvas({
     >
       <NetworkHoverContext.Provider value={hoverContext}>
         <ReactFlow<NetworkFlowNode, Edge>
-          className={cn(
-            "opacity-0 transition-opacity duration-200 ease-out data-[ready=true]:opacity-100 motion-reduce:transition-none",
-          )}
-          data-ready={ready}
+          key={layoutKey}
+          fitView
+          fitViewOptions={{ padding: 0.16 }}
           colorMode={colorScheme}
           nodes={flowNodes}
           edges={flowEdges}
@@ -412,7 +412,11 @@ export function NetworkFlowCanvas({
                 size="icon-sm"
                 mobileSize="compact"
                 aria-label="Zoom out"
-                onClick={() => void flowRef.current?.zoomOut({ duration: 150 })}
+                onClick={() =>
+                  void flowRef.current?.zoomOut({
+                    duration: reducedMotion ? 0 : 150,
+                  })
+                }
               >
                 <ZoomOutIcon className="size-3.5" aria-hidden />
               </Button>
@@ -422,7 +426,11 @@ export function NetworkFlowCanvas({
                 size="icon-sm"
                 mobileSize="compact"
                 aria-label="Zoom in"
-                onClick={() => void flowRef.current?.zoomIn({ duration: 150 })}
+                onClick={() =>
+                  void flowRef.current?.zoomIn({
+                    duration: reducedMotion ? 0 : 150,
+                  })
+                }
               >
                 <ZoomInIcon className="size-3.5" aria-hidden />
               </Button>

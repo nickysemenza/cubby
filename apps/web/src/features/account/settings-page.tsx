@@ -5,7 +5,6 @@ import {
   useQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { useSearch } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -46,119 +45,153 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+type SettingsSection =
+  | "account"
+  | "access"
+  | "appearance"
+  | "connections"
+  | "purchases"
+  | "household"
+  | "maintenance";
+
+const sectionTitles: Record<SettingsSection, string> = {
+  account: "Account",
+  access: "Access",
+  appearance: "Appearance",
+  connections: "Connections",
+  purchases: "Mail & purchases",
+  household: "Household",
+  maintenance: "Maintenance",
+};
+
 export function SettingsPage({
+  section,
   purchaseAgent,
 }: {
-  purchaseAgent: z.infer<typeof purchaseAgentConnectionStatus> | undefined;
+  section: SettingsSection;
+  purchaseAgent?: z.infer<typeof purchaseAgentConnectionStatus>;
 }) {
-  // Hosted native workspaces always follow the system appearance.
-  const hosted = useSearch({
-    from: "__root__",
-    select: (search) => search.nativeWorkspace !== undefined,
-  });
-  const account = useAccountSettingsGroups();
   return (
-    <Page variant="list" title="Settings" canvas>
-      <IndexedSections
-        groups={[
-          ...account,
-          ...(hosted
-            ? []
-            : [
-                {
-                  id: "detail-group-browser",
-                  title: "This browser",
-                  sections: [
-                    {
-                      id: "appearance",
-                      title: "Appearance",
-                      description:
-                        "Light, dark, or follow this device's setting.",
-                      content: <AppearanceSettings />,
-                    },
-                  ],
-                },
-              ]),
-          {
-            id: "detail-group-connections",
-            title: "Connections",
-            sections: [
-              {
-                id: "calendar",
-                title: "Calendar",
-                description:
-                  "Set up editable Calendar access or read-only subscriptions.",
-                content: <CalendarConnectDialog />,
-              },
-              {
-                id: "chatgpt",
-                title: "ChatGPT plan",
-                content: <ChatGptPlanSettings />,
-              },
-              { id: "shop", title: "Shop", content: <ShopConnection /> },
-              {
-                id: "parcel",
-                title: "Parcel",
-                content: <ParcelConnection />,
-              },
-              {
-                id: "browser-companion",
-                title: "Browser Companion",
-                description:
-                  "Connected Chrome browsers, approved stores and capture defaults.",
-                content: <BrowserCompanionSettings />,
-              },
-            ],
-          },
-          {
-            id: "detail-group-purchases",
-            title: "Mail & purchases",
-            sections: [
-              {
-                id: "purchase-email",
-                title: "Purchase email",
-                content: <GmailAccessSettings />,
-              },
-              {
-                id: "mail-import",
-                title: "Mail import",
-                content: <MailImportSettings />,
-              },
-              {
-                id: "purchase-agent",
-                title: "Purchase import agent",
-                content: (
-                  <PurchaseImportAgentConnection feedback={purchaseAgent} />
-                ),
-              },
-            ],
-          },
-          {
-            id: "detail-group-household",
-            title: "Household access",
-            sections: [
-              {
-                id: "member-logins",
-                title: "Member logins",
-                content: <MemberLoginsSettings />,
-              },
-            ],
-          },
-          {
-            id: "detail-group-maintenance",
-            title: "Maintenance",
-            sections: [
-              {
-                id: "maintenance",
-                title: "Work and maintenance",
-                content: <MaintenanceSettings />,
-              },
-            ],
-          },
-        ]}
-      />
+    <Page variant="list" title={sectionTitles[section]} canvas>
+      {section === "account" || section === "access" ? (
+        <AccountSections section={section} />
+      ) : (
+        <IndexedSections groups={settingsGroups(section, purchaseAgent)} />
+      )}
     </Page>
   );
+}
+
+function AccountSections({ section }: { section: "account" | "access" }) {
+  const groups = useAccountSettingsGroups(section);
+  return <IndexedSections groups={groups} />;
+}
+
+function settingsGroups(
+  section: Exclude<SettingsSection, "account" | "access">,
+  purchaseAgent: z.infer<typeof purchaseAgentConnectionStatus> | undefined,
+) {
+  switch (section) {
+    case "appearance":
+      return [
+        {
+          id: "detail-group-browser",
+          title: "This browser",
+          sections: [
+            {
+              id: "appearance",
+              title: "Appearance",
+              description: "Light, dark, or follow this device's setting.",
+              content: <AppearanceSettings />,
+            },
+          ],
+        },
+      ];
+    case "connections":
+      return [
+        {
+          id: "detail-group-connections",
+          title: "Connections",
+          sections: [
+            {
+              id: "calendar",
+              title: "Calendar",
+              description:
+                "Set up editable Calendar access or read-only subscriptions.",
+              content: <CalendarConnectDialog />,
+            },
+            {
+              id: "chatgpt",
+              title: "ChatGPT plan",
+              content: <ChatGptPlanSettings />,
+            },
+            { id: "shop", title: "Shop", content: <ShopConnection /> },
+            { id: "parcel", title: "Parcel", content: <ParcelConnection /> },
+            {
+              id: "browser-companion",
+              title: "Browser Companion",
+              description:
+                "Connected Chrome browsers, approved stores and capture defaults.",
+              content: <BrowserCompanionSettings />,
+            },
+          ],
+        },
+      ];
+    case "purchases":
+      return [
+        {
+          id: "detail-group-purchases",
+          title: "Mail & purchases",
+          sections: [
+            {
+              id: "purchase-email",
+              title: "Purchase email",
+              content: <GmailAccessSettings />,
+            },
+            {
+              id: "mail-import",
+              title: "Mail import",
+              content: <MailImportSettings />,
+            },
+            {
+              id: "purchase-agent",
+              title: "Purchase import agent",
+              content: (
+                <PurchaseImportAgentConnection feedback={purchaseAgent} />
+              ),
+            },
+          ],
+        },
+      ];
+    case "household":
+      return [
+        {
+          id: "detail-group-household",
+          title: "Household access",
+          sections: [
+            {
+              id: "member-logins",
+              title: "Member logins",
+              content: <MemberLoginsSettings />,
+            },
+          ],
+        },
+      ];
+    case "maintenance":
+      return [
+        {
+          id: "detail-group-maintenance",
+          title: "Maintenance",
+          sections: [
+            {
+              id: "maintenance",
+              title: "Work and maintenance",
+              content: <MaintenanceSettings />,
+            },
+          ],
+        },
+      ];
+  }
 }
 
 function MemberLoginsSettings() {
@@ -296,7 +329,7 @@ function GmailAccessSettings() {
     setBusy(true);
     const result = await authClient.linkSocial({
       provider: "google",
-      callbackURL: "/settings",
+      callbackURL: "/settings/purchases#purchase-email",
       scopes: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
     });
     if (result.error) {

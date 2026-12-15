@@ -22,10 +22,12 @@ const META: HouseholdPulse["meta"] = {
 };
 
 const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
-  caughtUpSentence: "Caught up · bank synced 3h ago",
+  caughtUpSentence: "No open questions · bank synced 3h ago",
   statusTone: "ok",
   needsYouCount: 0,
-  retryingCount: 0,
+  pausedWorkCount: 0,
+  blockedProviderCount: 0,
+  retryingCount: null,
   paidAiWeekCents: 0,
   sourceHeartbeats: [
     {
@@ -143,9 +145,9 @@ function serve(pulse: HouseholdPulse | Error, seen: unknown[] = []) {
 function Today() {
   return (
     <>
-      <p>
+      <div>
         <WorkStatusLine />
-      </p>
+      </div>
       <HouseholdVitals />
       <CubbyHandled />
       <Arriving />
@@ -158,11 +160,11 @@ function Today() {
 // $0, a quiet feed or retry count loses its link, receipts read as raw
 // labels, or marking caught up leaves the "since you last looked" badges.
 describe("Today household refresh", () => {
-  it("reads caught up in plain words and hides paid AI at $0", async () => {
+  it("reports a known zero question count and hides paid AI at $0", async () => {
     const h = serve({ meta: META, data: pulseData() });
     render(<Today />, { wrapper: h.wrapper });
     const line = await screen.findByTestId("caught-up-line");
-    expect(line).toHaveTextContent("Caught up · bank synced 3h ago");
+    expect(line).toHaveTextContent("No open questions · bank synced 3h ago");
     expect(line.querySelector("[data-tone]")).toHaveAttribute(
       "data-tone",
       "ok",
@@ -170,14 +172,16 @@ describe("Today household refresh", () => {
     expect(screen.queryByTestId("paid-ai-line")).toBeNull();
   });
 
-  it("links a quiet feed to Sources, quiet retries to Pipelines and paid AI to Infra", async () => {
+  it("links decisions, paused work and unavailable providers to their views", async () => {
     const h = serve({
       meta: META,
       data: pulseData({
         statusTone: "warn",
         caughtUpSentence:
-          "Bank feed quiet 9 days · 1 package arriving · 2 imports retrying quietly",
-        retryingCount: 2,
+          "1 open question · Bank feed quiet 9 days · 2 paused work items · Provider status unavailable",
+        needsYouCount: 1,
+        pausedWorkCount: 2,
+        blockedProviderCount: null,
         paidAiWeekCents: 42,
         sourceHeartbeats: [
           {
@@ -196,8 +200,14 @@ describe("Today household refresh", () => {
       await screen.findByRole("link", { name: "Bank feed quiet 9 days" }),
     ).toHaveAttribute("href", "/system/sources");
     expect(
-      screen.getByRole("link", { name: "2 imports retrying quietly" }),
+      screen.getByRole("link", { name: "Provider status unavailable" }),
     ).toHaveAttribute("href", "/system/pipelines");
+    expect(
+      screen.getByRole("link", { name: "2 paused work items" }),
+    ).toHaveAttribute("href", "/system/pipelines?view=queue");
+    expect(
+      screen.getByRole("link", { name: "1 open question" }),
+    ).toHaveAttribute("href", "/work");
     expect(
       screen.getByTestId("caught-up-line").querySelector("[data-tone]"),
     ).toHaveAttribute("data-tone", "warn");

@@ -65,6 +65,7 @@ import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
 import { viewsForEntity } from "~/entity/model/view-manifest";
 import { usePageCount } from "~/entity/page/page";
 import { useFindSuggestionsAction } from "~/entity/suggestions/find-suggestions-dialog";
+import { adaptiveColumnPriority } from "~/entity/table/adaptive-column-priorities";
 import { declaredColumnExplanation } from "~/entity/table/column-explanation";
 import {
   createImageColumn,
@@ -264,9 +265,28 @@ function useListInitialColumnVisibility(
       // while it is the sort.
       createdAt: false,
       updatedAt: false,
+      // Stage is operational evidence. Keep it available in Display while
+      // leaving the daily comparison and the Run's own status unobstructed.
+      machineryStage: false,
       ...overrides,
     }),
     [entity, overrides, queryClient],
+  );
+}
+
+function useAdaptiveColumns(
+  entity: BrowserRoutedEntity,
+  options?: { initialColumnVisibility?: Record<string, boolean> },
+) {
+  const overrides = options?.initialColumnVisibility;
+  return useMemo(
+    () => ({
+      priority: adaptiveColumnPriority(entity),
+      forceVisible: Object.entries(overrides ?? {})
+        .filter(([, visible]) => visible)
+        .map(([id]) => id),
+    }),
+    [entity, overrides],
   );
 }
 
@@ -681,6 +701,7 @@ function ServerListBody({
     entity,
     listOptions?.initialColumnVisibility,
   );
+  const adaptiveColumns = useAdaptiveColumns(entity, listOptions);
   const list = useEntityList<BaseListRow, object, BaseListRow>({
     entity,
     queryOptions,
@@ -691,6 +712,7 @@ function ServerListBody({
     ...listOptions,
     preview: previewOptions,
     initialColumnVisibility,
+    adaptiveColumns,
     filterOptions,
     // SAFETY: the flat and tree overloads only differ in whether `tree` is
     // present; the hook branches on it at runtime.

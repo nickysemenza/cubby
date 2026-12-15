@@ -5,10 +5,15 @@ import type {
   RowData,
   RowSelectionState,
 } from "@tanstack/react-table";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import type { TableStateReturn } from "~/entity/table/use-table-state";
 
+import {
+  adaptiveVisibility,
+  bindAdaptiveLayout,
+  type AdaptiveMeasurement,
+} from "./adaptive-layout";
 import { useTableColumnLayout } from "./column-layout";
 import type { FilterBarField } from "./filter-bar-core";
 import {
@@ -45,6 +50,10 @@ interface UseTableConfigOptions<TData extends RowData> {
    */
   columnVisibility?: ColumnVisibilityState;
   onColumnVisibilityChange?: OnChangeFn<ColumnVisibilityState>;
+  adaptiveColumns?: {
+    priority: readonly string[];
+    forceVisible: readonly string[];
+  };
   /**
    * Stable id for the desktop scroll pane (see `table-meta.ts`). Omit for a
    * table with no scroll-restoration need.
@@ -105,6 +114,7 @@ export function useTableConfig<TData extends RowData>({
   initialColumnVisibility,
   columnVisibility: controlledVisibility,
   onColumnVisibilityChange: controlledOnVisibilityChange,
+  adaptiveColumns,
   scrollRestorationId,
   serverTotals,
   filterFields,
@@ -132,6 +142,7 @@ export function useTableConfig<TData extends RowData>({
   const { columns: tableColumns, defaultLayout } = useTableColumnLayout({
     columns,
     initialColumnVisibility,
+    priority: adaptiveColumns?.priority,
   });
   // A filter with no column (a relation scope, the primary search) reaches
   // the server through `tableState`. Only the client filtered row model
@@ -147,9 +158,56 @@ export function useTableConfig<TData extends RowData>({
   const [internalVisibility, setInternalVisibility] = useState<
     Record<string, boolean>
   >(defaultLayout.columnVisibility);
-  const columnVisibility = controlledVisibility ?? internalVisibility;
-  const setColumnVisibility =
+  const baseVisibility = controlledVisibility ?? internalVisibility;
+  const setBaseVisibility =
     controlledOnVisibilityChange ?? setInternalVisibility;
+  const [measurement, setMeasurement] = useState<AdaptiveMeasurement | null>(
+    null,
+  );
+  const [adaptiveEnabled, setAdaptiveEnabled] = useState(true);
+  const [userCustomized, setUserCustomized] = useState(false);
+  const [overrides, setOverrides] = useState<ColumnVisibilityState>({});
+  const applyingLayout = useRef(false);
+  const columnVisibility = useMemo(
+    () =>
+      adaptiveColumns && adaptiveEnabled
+        ? adaptiveVisibility(
+            measurement,
+            baseVisibility,
+            {
+              ...Object.fromEntries(
+                adaptiveColumns.forceVisible.map((id) => [id, true]),
+              ),
+              ...overrides,
+            },
+            adaptiveColumns.priority,
+          )
+        : baseVisibility,
+    [adaptiveColumns, adaptiveEnabled, baseVisibility, measurement, overrides],
+  );
+  const setColumnVisibility = useCallback<OnChangeFn<ColumnVisibilityState>>(
+    (updater) => {
+      const next =
+        typeof updater === "function" ? updater(columnVisibility) : updater;
+      if (!adaptiveColumns || applyingLayout.current) {
+        applyingLayout.current = false;
+        setBaseVisibility(next);
+        return;
+      }
+      const changes: ColumnVisibilityState = {};
+      for (const id of new Set([
+        ...Object.keys(next),
+        ...Object.keys(columnVisibility),
+      ])) {
+        if ((next[id] !== false) !== (columnVisibility[id] !== false))
+          changes[id] = next[id] !== false;
+      }
+      if (Object.keys(changes).length > 0) setUserCustomized(true);
+      setOverrides((previous) => ({ ...previous, ...changes }));
+      setBaseVisibility((previous) => ({ ...previous, ...changes }));
+    },
+    [adaptiveColumns, columnVisibility, setBaseVisibility],
+  );
 
   // Memoize table options to prevent recreating on every render
   const tableOptions = useMemo(() => {
@@ -290,5 +348,24 @@ export function useTableConfig<TData extends RowData>({
     onExpandedChange,
   ]);
 
-  return useCubbyTable<TData>(tableOptions);
+  const table = useCubbyTable<TData>(tableOptions);
+  if (adaptiveColumns) {
+    bindAdaptiveLayout(table, {
+      report: (next) =>
+        setMeasurement((previous) =>
+          JSON.stringify(previous) === JSON.stringify(next) ? previous : next,
+        ),
+      applyLayout: (isDefault) => {
+        applyingLayout.current = true;
+        setAdaptiveEnabled(isDefault);
+        setUserCustomized(!isDefault);
+        setOverrides({});
+      },
+      customization: () => ({
+        visibility: baseVisibility,
+        customized: userCustomized,
+      }),
+    });
+  }
+  return table;
 }

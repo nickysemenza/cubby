@@ -49,11 +49,13 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
   });
   await expect(feed.getByRole("link", { name: productName })).toBeVisible();
   await feed
-    .getByRole("button", { name: "How Cubby changed this", exact: true })
+    .getByRole("button", { name: "Technical details", exact: true })
     .first()
     .click();
-  await expect(feed).toContainText("fields");
-  await expect(feed).toContainText("version");
+  await expect(feed.getByText(/^Stored fields/)).toContainText("categoryId");
+  const provenance = feed.locator("pre");
+  await expect(provenance).toContainText("fields");
+  await expect(provenance).toContainText("version");
   await feed.getByRole("button", { name: "Keep", exact: true }).first().click();
   await expect(feed).toContainText("Decision recorded.");
   const kept = await getDb(db)

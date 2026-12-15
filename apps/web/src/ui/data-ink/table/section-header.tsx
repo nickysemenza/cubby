@@ -36,6 +36,7 @@ export function SectionPhaseMark({
 
 /** A section total drawn under its own column. */
 export interface SectionColumnTotal {
+  label: string;
   columnId: string;
   /** Inset from the table's start edge; a CSS length over the column widths. */
   start: string;
@@ -112,21 +113,6 @@ export function SectionHeader({
         className,
       )}
     >
-      {columnTotals?.map((total) => (
-        <span
-          key={total.columnId}
-          data-section-total={total.columnId}
-          className={cn(
-            // Beneath the sticky label and actions (z-10, opaque), so a total
-            // under a scrolled column never paints over the section's name.
-            "pointer-events-none absolute inset-y-0 z-0 flex items-center truncate px-1 text-xs tabular-nums",
-            total.numeric && "justify-end",
-          )}
-          style={{ insetInlineStart: total.start, width: total.width }}
-        >
-          {total.node}
-        </span>
-      ))}
       <div
         // The label stays readable on a horizontally scrolled table: the band
         // spans every column, and the sticky run parks at the pane's edge.
@@ -228,6 +214,43 @@ export function SectionHeader({
           {actions}
         </div>
       ) : null}
+      {columnTotals?.map((total) => (
+        <span
+          key={total.columnId}
+          data-section-total={total.columnId}
+          className={cn(
+            // Beneath the sticky label and actions (z-10, opaque), so a total
+            // under a scrolled column never paints over the section's name.
+            "absolute inset-y-0 z-0 flex items-center px-1 text-xs tabular-nums focus-within:z-20 focus-within:bg-card",
+            total.numeric && "justify-end",
+          )}
+          style={{ insetInlineStart: total.start, width: total.width }}
+        >
+          <LazyPopover
+            align={total.numeric ? "end" : "start"}
+            stopPropagation
+            trigger={
+              <button
+                type="button"
+                className="max-w-full truncate rounded-sm underline decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&_[data-metric-average]]:hidden"
+              >
+                <span className="sr-only">
+                  {total.label} for {title}:{" "}
+                </span>
+                {total.node}
+              </button>
+            }
+            content={() => (
+              <div className="space-y-1 text-sm tabular-nums">
+                <p className="font-medium">
+                  {total.label} · {title}
+                </p>
+                {total.node}
+              </div>
+            )}
+          />
+        </span>
+      ))}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
+import { useRef } from "react";
 
 import { EntityIcon, entityIdentity } from "~/entity/entity-identity";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -25,10 +26,12 @@ import { navGroups } from "./nav-items";
 const createActions = actionsForSurface("navbar-create");
 const domainGroups = navGroups.map((group) => ({
   label: group.label,
-  actions: createActions.filter(
-    (action) =>
-      action.entity && domainForEntity(action.entity) === group.domain,
-  ),
+  actions: createActions.filter(({ entity }) => {
+    if (!entity) return false;
+    const domain = domainForEntity(entity);
+    // Records and System can share a domain. Each command has one home.
+    return navGroups.find((candidate) => candidate.domain === domain) === group;
+  }),
 }));
 const groupedActions = new Set(domainGroups.flatMap((group) => group.actions));
 /** Create follows the sidebar's domains; anything without one leads as Create. */
@@ -41,8 +44,14 @@ const createGroups = [
 ].filter((group) => group.actions.length > 0);
 
 export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
+  // A newly opened editor owns focus. Restore the trigger only on dismissal.
+  const navigating = useRef(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open, details) => {
+        navigating.current = !open && details.reason === "item-press";
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
@@ -69,7 +78,11 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
           <p>Quick actions</p>
         </TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="w-48">
+      <DropdownMenuContent
+        finalFocus={() => !navigating.current}
+        align="end"
+        className="w-48"
+      >
         {createGroups.map((group) => (
           <DropdownMenuGroup key={group.label}>
             <DropdownMenuLabel>{group.label}</DropdownMenuLabel>

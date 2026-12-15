@@ -12,22 +12,31 @@ const stuckGroup = z.object({
     "unknown_outcome",
     "attempt_limit",
     "attempt_limit_retrying",
+    "provider_blocked",
     "unregistered_reconciler",
     "integrity_violation",
   ]),
   count: z.number().int().positive(),
+  /** A bounded detector reached its row limit. */
+  countAtLeast: z.boolean().optional(),
 });
 
-/** Aggregate household work health. Item diagnostics live in workDiagnostics. */
+const healthSources = z.object({
+  runsAvailable: z.boolean(),
+  providersAvailable: z.boolean(),
+});
+
+/** Aggregate Run and provider health. Integrity findings live in workDiagnostics. */
 export const workStatus = z.object({
   readAt: z.iso.datetime(),
   lastFinishedAt: z.iso.datetime().nullable(),
   /** Work has waited a while but is still finishing. */
-  behind: z.boolean(),
+  behind: z.boolean().nullable(),
   stuckGroups: z.array(stuckGroup).default([]),
   stuckCount: z.number().int().nonnegative().default(0),
-  /** Actionable Needs-you holds visible to the signed-in member. */
-  needsYouCount: z.number().int().nonnegative().default(0),
+  sources: healthSources,
+  /** Open Needs you questions, across urgency bands, visible to the member. */
+  needsYouCount: z.number().int().nonnegative().nullable(),
 });
 export type WorkStatus = z.infer<typeof workStatus>;
 
@@ -41,6 +50,10 @@ const workDiagnosticTarget = z.discriminatedUnion("type", [
   ...workRetryTarget.options,
 ]);
 export const workDiagnostics = z.object({
+  observedAt: z.iso.datetime(),
+  sources: healthSources.extend({
+    unavailableIntegrityChecks: z.array(z.string()),
+  }),
   /** Latest retained write failure per open work item, grouped by class. */
   retainedWriteFailures: z
     .array(

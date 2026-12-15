@@ -29,6 +29,7 @@ function QualityRoute() {
   return (
     <Page
       variant="list"
+      deferredBody
       title="Data quality"
       layout="full"
       bodyGutter="standard"

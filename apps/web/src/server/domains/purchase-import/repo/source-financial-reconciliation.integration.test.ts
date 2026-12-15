@@ -1496,6 +1496,12 @@ describe("accepted source financial reconciliation", () => {
       notes: "Synthetic retained header note",
       defaultTrade: "other",
     });
+    // Settlement compares createdAt with the import transaction's start.
+    // Model a retained header independently of the host and Postgres clocks.
+    await database
+      .update(purchase)
+      .set({ createdAt: sql`transaction_timestamp() - interval '1 day'` })
+      .where(eq(purchase.shortcode, header.id));
     const repurchase = await memberImport(ctx.db, ctx.actor, {
       key: "unlinked-pass-repurchase",
       orders: [

@@ -34,12 +34,29 @@ function useWorkNavStatus() {
   });
   // The count is the last good publication; Home and Work say how old.
   if (!hydrated)
-    return { needsYou: undefined, stuck: false, stuckCount: 0, behind: false };
+    return {
+      needsYou: undefined,
+      stuck: false,
+      stuckCount: undefined,
+      behind: false,
+      stuckUnavailable: false,
+    };
+  const stuckUnavailable =
+    status.isError ||
+    Boolean(
+      status.data &&
+      (!status.data.sources.runsAvailable ||
+        !status.data.sources.providersAvailable),
+    );
   return {
     needsYou: status.data?.needsYouCount,
     stuck: Boolean(status.data?.stuckCount),
-    stuckCount: status.data?.stuckCount ?? 0,
-    behind: status.isError || (status.data !== undefined && statusBehind),
+    stuckCount: status.data?.stuckCount,
+    stuckUnavailable,
+    behind:
+      status.isError ||
+      (status.data !== undefined &&
+        (statusBehind || status.data.needsYouCount === null)),
   };
 }
 
@@ -51,8 +68,10 @@ type ShellWork = {
   running: number | undefined;
   /** Ready or waiting items behind them. */
   queued: number | undefined;
+  partial: boolean;
   /** Work that cannot finish on its own. */
-  stuck: number;
+  stuck: number | undefined;
+  stuckUnavailable: boolean;
 };
 
 /**
@@ -73,7 +92,10 @@ function useShellWork(): ShellWork {
         : false,
     refetchIntervalInBackground: false,
   });
-  const groups = hydrated ? work.data?.groups : undefined;
+  const groups =
+    hydrated && !work.isError && work.data?.sources?.runsAvailable
+      ? work.data.groups
+      : undefined;
   let running: number | undefined;
   let queued: number | undefined;
   if (groups) {
@@ -84,14 +106,38 @@ function useShellWork(): ShellWork {
       else queued += group.count;
     }
   }
-  return { running, queued, stuck: nav.stuckCount };
+  return {
+    running,
+    queued,
+    partial: Boolean(
+      hydrated &&
+      (work.isError ||
+        work.data?.partialReason ||
+        work.data?.sources?.runsTruncated ||
+        work.data?.sources?.runsAvailable === false ||
+        work.data?.sources?.passesAvailable === false),
+    ),
+    stuck: nav.stuckCount,
+    stuckUnavailable: nav.stuckUnavailable,
+  };
 }
 
-function workPhrases({ running = 0, queued = 0, stuck }: ShellWork) {
+function workPhrases({
+  running = 0,
+  queued = 0,
+  partial,
+  stuck = 0,
+  stuckUnavailable,
+}: ShellWork) {
+  const prefix = partial ? "At least " : "";
   return [
-    running > 0 ? `${formatCount(running)} running` : null,
-    queued > 0 ? `${formatCount(queued)} queued` : null,
-    stuck > 0 ? `${formatCount(stuck)} stuck` : null,
+    running > 0 ? `${prefix}${formatCount(running)} running` : null,
+    queued > 0 ? `${prefix}${formatCount(queued)} queued` : null,
+    partial && !running && !queued ? "Queue incomplete" : null,
+    stuck > 0
+      ? `${stuckUnavailable ? "At least " : ""}${formatCount(stuck)} stuck`
+      : null,
+    stuckUnavailable ? "Stuck count needs a refresh" : null,
   ].filter((phrase) => phrase !== null);
 }
 
@@ -113,7 +159,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
         title={label}
         className="mx-auto flex size-7 items-center justify-center rounded-well hover:bg-sidebar-accent"
       >
-        {status.stuck > 0 && !active ? (
+        {((status.stuck ?? 0) > 0 || status.stuckUnavailable) && !active ? (
           <WarningIcon aria-hidden className="size-3.5 text-warning-ink" />
         ) : (
           <RunningPulse active={active} animate={false} />
@@ -131,9 +177,14 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
         <RunningPulse active={active} animate={false} />
         <span className="min-w-0 truncate">
           {workPhrases({ ...status, stuck: 0 }).join(" · ")}
-          {status.stuck > 0 ? (
+          {status.stuck ? (
             <span className="text-warning-ink">
-              {(status.running ?? 0) + (status.queued ?? 0) > 0 ? " · " : ""}
+              {(status.running ?? 0) + (status.queued ?? 0) > 0 ||
+              status.partial ||
+              status.stuckUnavailable
+                ? " · "
+                : ""}
+              {status.stuckUnavailable ? "At least " : ""}
               {formatCount(status.stuck)} stuck
             </span>
           ) : null}
@@ -151,7 +202,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
 export function WorkBadgeLink(link: BadgeLinkProps) {
   const { needsYou, behind } = useWorkNavStatus();
   const badge =
-    needsYou !== undefined && needsYou > 0 ? (
+    needsYou != null && needsYou > 0 ? (
       <span
         className={cn(
           link.railLabel
@@ -170,7 +221,10 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
             link.railLabel && "ring-2 ring-sidebar",
           )}
         >
-          <BadgeCount count={needsYou} noun="waiting on you" />
+          <BadgeCount
+            count={needsYou}
+            noun={needsYou === 1 ? "open question" : "open questions"}
+          />
         </Badge>
       </span>
     ) : null;
@@ -206,7 +260,10 @@ export function WorkTabStatus() {
       className="font-mono tabular-nums"
     >
       <span aria-hidden="true">{formatCount(needsYou)}</span>
-      <span className="sr-only">, {formatCount(needsYou)} waiting on you</span>
+      <span className="sr-only">
+        , {formatCount(needsYou)}{" "}
+        {needsYou === 1 ? "open question" : "open questions"}
+      </span>
     </Badge>
   );
 }

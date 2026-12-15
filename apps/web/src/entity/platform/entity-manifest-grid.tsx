@@ -17,6 +17,7 @@ import {
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { QuerySection } from "~/ui/primitives/query-section";
 import {
   Table,
@@ -315,6 +316,21 @@ const COLUMN_GROUPS: readonly ColumnGroup[] = [
 
 const COLUMNS = COLUMN_GROUPS.flatMap((group) => group.columns);
 
+const overviewFields = new Set([
+  "domain",
+  "code",
+  "table",
+  "rows",
+  "omitted",
+  "overrides",
+]);
+const overviewVisibility = Object.fromEntries(
+  COLUMNS.filter(({ id }) => !overviewFields.has(id)).map(({ id }) => [
+    id,
+    false,
+  ]),
+);
+
 const schemaHelper = createCubbyColumnHelper<SchemaRow>();
 const schemaId = (row: SchemaRow) => row.entity;
 const schemaSearch = {
@@ -387,29 +403,48 @@ function SchemaTable({
     columns: schemaColumns,
     getRowId: schemaId,
     search: schemaSearch,
+    initialVisibility: overviewVisibility,
   });
   const close = () => onSelect(null);
   return (
-    <RTable
-      table={table}
-      embedded
-      showColumnMenu
-      ariaLabel="Entity schema"
-      withoutImages="Schema declarations describe entity types, not household records."
-      currentRowId={selected ?? undefined}
-      onRowClick={(row) => onSelect(row.original.entity)}
-      inspector={{
-        content: selected ? (
-          <EntitySchemaPanel
-            entity={selected}
-            onSelect={onSelect}
-            onClose={close}
-          />
-        ) : null,
-        title: "Entity schema",
-        onClose: close,
-      }}
-    />
+    <>
+      <div className="flex items-center gap-1">
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => table.resetColumnVisibility()}
+        >
+          Overview columns
+        </Button>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => table.setColumnVisibility({ _search: false })}
+        >
+          All columns
+        </Button>
+      </div>
+      <RTable
+        table={table}
+        embedded
+        showColumnMenu
+        ariaLabel="Entity schema"
+        withoutImages="Schema declarations describe entity types, not household records."
+        currentRowId={selected ?? undefined}
+        onRowClick={(row) => onSelect(row.original.entity)}
+        inspector={{
+          content: selected ? (
+            <EntitySchemaPanel
+              entity={selected}
+              onSelect={onSelect}
+              onClose={close}
+            />
+          ) : null,
+          title: "Entity schema",
+          onClose: close,
+        }}
+      />
+    </>
   );
 }
 

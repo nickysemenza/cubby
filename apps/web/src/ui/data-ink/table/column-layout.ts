@@ -24,6 +24,7 @@ import {
 } from "~/ui/forms/accessibility";
 import { useCubbyDndSensors } from "~/ui/forms/sensors";
 
+import { adaptiveCustomization, applyAdaptiveLayout } from "./adaptive-layout";
 import {
   type ColumnKind,
   columnKindOf,
@@ -356,7 +357,9 @@ export function useColumnLayoutDndProps(targetNoun: string) {
 export function applyColumnLayout<TData extends RowData>(
   table: CubbyTable<TData>,
   layout: CubbyDefaultTableLayout,
+  fitToWidth = layout === table.options.meta?.defaultLayout,
 ) {
+  applyAdaptiveLayout(table, fitToWidth);
   const groupFor = (id: string) =>
     table.getColumn(id)?.columnDef.meta?.columnGroup;
   const order = contiguousOrder(
@@ -919,6 +922,7 @@ export interface CubbyDefaultTableLayout {
 function computeDefaultLayout(
   descriptors: readonly ColumnDescriptor[],
   initialColumnVisibility: ColumnVisibilityState,
+  priority?: readonly string[],
 ): CubbyDefaultTableLayout {
   const idsForRole = (role: EntityColumnRole) =>
     descriptors
@@ -933,7 +937,15 @@ function computeDefaultLayout(
   const columnIds = descriptors.map(({ id }) => id);
   const rest = columnIds.filter((id) => !lockedIds.has(id));
   const qualityIndex = rest.indexOf("dataQuality");
-  if (qualityIndex >= 0) {
+  if (priority) {
+    const rank = (id: string) => {
+      if (descriptors.find((entry) => entry.id === id)?.role === "identity")
+        return -1;
+      const index = priority.indexOf(id);
+      return index >= 0 ? index : id === "dataQuality" ? 10000 : 1000;
+    };
+    rest.sort((a, b) => rank(a) - rank(b));
+  } else if (qualityIndex >= 0) {
     rest.splice(qualityIndex, 1);
     const identityIndex = descriptors.findIndex(
       (descriptor) => descriptor.role === "identity",
@@ -987,9 +999,11 @@ export interface UseTableColumnLayoutResult<TData extends RowData> {
 export function useTableColumnLayout<TData extends RowData>({
   columns,
   initialColumnVisibility = {},
+  priority,
 }: {
   columns: CubbyColumnCollection<TData>;
   initialColumnVisibility?: ColumnVisibilityState;
+  priority?: readonly string[];
 }): UseTableColumnLayoutResult<TData> {
   const rowHeight = useRowDensity({}).row;
   const normalizedColumns = useMemo(
@@ -1005,12 +1019,18 @@ export function useTableColumnLayout<TData extends RowData>({
     .map(({ id, role, group }) => `${id}:${role ?? ""}:${group ?? ""}`)
     .join("");
   const visibilityKey = JSON.stringify(initialColumnVisibility);
+  const priorityKey = JSON.stringify(priority);
   // Fresh column-def arrays are common; their stable signatures are the
   // intended inputs, not their referential identities.
   const defaultLayout = useMemo(
-    () => computeDefaultLayout(columnDescriptors, initialColumnVisibility),
+    () =>
+      computeDefaultLayout(
+        columnDescriptors,
+        initialColumnVisibility,
+        priority,
+      ),
     // oxlint-disable-next-line react/exhaustive-deps -- signatures stand in for fresh values
-    [definitionKey, visibilityKey],
+    [definitionKey, visibilityKey, priorityKey],
   );
   return { columns: normalizedColumns, defaultLayout };
 }
@@ -1039,7 +1059,7 @@ export function useRevealTableColumnsOnce(
 }
 
 /** Whether the table's current in-session layout differs from its computed default. */
-export function isTableLayoutCustomized(
+function isTableLayoutCustomized(
   current: CubbyDefaultTableLayout,
   defaults: CubbyDefaultTableLayout | undefined,
 ): boolean {
@@ -1064,5 +1084,22 @@ export function isTableLayoutCustomized(
     (id) =>
       (current.columnVisibility[id] !== false) !==
       (defaults.columnVisibility[id] !== false),
+  );
+}
+
+/** Compare member choices, excluding columns omitted only to fit the pane. */
+export function isLiveTableLayoutCustomized<TData extends RowData>(
+  table: CubbyTable<TData>,
+) {
+  const adaptive = adaptiveCustomization(table);
+  return (
+    Boolean(adaptive?.customized) ||
+    isTableLayoutCustomized(
+      {
+        ...table.state,
+        columnVisibility: adaptive?.visibility ?? table.state.columnVisibility,
+      },
+      table.options.meta?.defaultLayout,
+    )
   );
 }

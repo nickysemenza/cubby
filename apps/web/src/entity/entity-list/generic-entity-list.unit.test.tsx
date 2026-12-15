@@ -90,6 +90,7 @@ async function renderListPage(
   path: string,
   rows: { id: string }[],
   operation?: ListQueryOptionsFn<object, { id: string }>,
+  onHarness?: () => void,
 ) {
   const Page = listPage({
     entity,
@@ -100,6 +101,7 @@ async function renderListPage(
     initialPath: path,
     route: { path: entities[entity].routes.list, component: Page },
   });
+  onHarness?.();
   await harness.loadRouter();
   const wrapper = harness.routerWrapper;
   return act(async () => render(<div />, { wrapper }));
@@ -113,6 +115,55 @@ async function displayControl(name: string | RegExp) {
 }
 
 describe("listPage", () => {
+  it("orders the transaction facts ahead of lower-priority columns", async () => {
+    const dispatch = { restore: undefined as (() => void) | undefined };
+    try {
+      await renderListPage(
+        "financialTransaction",
+        `${entities.financialTransaction.routes.list}?view=table`,
+        [],
+        undefined,
+        () => {
+          dispatch.restore = overrideOperationDispatch(async (operation) => {
+            if (operation !== "financialTransaction.sourceOptions")
+              throw new Error("Unexpected operation");
+            return { ok: true, data: [] };
+          });
+        },
+      );
+      await screen.findByRole("columnheader", { name: /Amount/ });
+      const headers = screen
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent ?? "");
+      const amount = headers.findIndex((label) => label.includes("Amount"));
+      const date = headers.findIndex((label) => label === "Date");
+      const account = headers.findIndex((label) => label.includes("Account"));
+      const status = headers.findIndex((label) => label.includes("Status"));
+      expect([amount, date, account, status].every((index) => index >= 0)).toBe(
+        true,
+      );
+      expect(amount).toBeLessThan(date);
+      expect(date).toBeLessThan(account);
+      expect(account).toBeLessThan(status);
+    } finally {
+      dispatch.restore?.();
+    }
+  });
+
+  it("shows a Run's own state and keeps the generic stage available but hidden", async () => {
+    await renderListPage("run", "/runs?view=table", []);
+    expect(
+      await screen.findByRole("columnheader", { name: /State/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: /^Stage/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Display" }));
+    const columns = await screen.findByRole("button", { name: /Columns…/ });
+    expect(columns.textContent).toMatch(/\d+ hidden/);
+    fireEvent.click(columns);
+    expect(
+      await screen.findByRole("checkbox", { name: "Show Stage" }),
+    ).not.toBeChecked();
+  });
   it("discloses incomplete counts and switches between known and unresolved records", async () => {
     const party = mock(ledgerPartyListItem, {
       overrides: {
@@ -232,7 +283,7 @@ describe("listPage", () => {
     await renderListPage("ledgerParty", "/ledger-parties?view=table", [party]);
 
     const rowSelection = await screen.findByRole("checkbox", {
-      name: "Select row",
+      name: /^Select row 1\b/,
     });
     fireEvent.click(rowSelection);
     expect(rowSelection).toBeChecked();
@@ -247,7 +298,7 @@ describe("listPage", () => {
     fireEvent.click(await displayControl(/People view:/i));
     fireEvent.click(await screen.findByRole("menuitem", { name: "List view" }));
     const restoredRowSelection = await screen.findByRole("checkbox", {
-      name: "Select row",
+      name: /^Select row 1\b/,
     });
     await waitFor(() => expect(restoredRowSelection).not.toBeChecked());
     expect(screen.queryByText("1 selected")).toBeNull();
