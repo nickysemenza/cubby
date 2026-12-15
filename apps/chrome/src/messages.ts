@@ -117,7 +117,6 @@ export type WorkerRequest =
   | { type: "updater-status" }
   | { type: "updater-check" }
   | { type: "updater-activate" }
-  | { type: "updater-hold"; hold: boolean }
   | { type: "updater-reset-release" };
 
 export function sendToWorker<T>(request: WorkerRequest): Promise<T> {

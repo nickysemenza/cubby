@@ -75,8 +75,6 @@ import {
   checkAndMaybeActivateUpdate,
   getUpdaterStatus,
   isUpdateActivating,
-  restoreDedupeAfterReload,
-  setUpdaterHold,
   tryActivateStagedUpdate,
 } from "./updater.ts";
 
@@ -141,7 +139,6 @@ function setupContextMenus() {
 
 async function startup() {
   await prepareStorage();
-  await restoreDedupeAfterReload();
   setupContextMenus();
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
     await chrome.alarms.create(CONFIG_ALARM, { periodInMinutes: 15 });
@@ -150,9 +147,7 @@ async function startup() {
   const state = await readState();
   if (!isQuietHoursNow(state.config?.config.quietHours)) await refreshConfig();
   connectNativeHost();
-  void checkAndMaybeActivateUpdate(isUpdaterBusy, {
-    isRunStillRunning: isInvestigationStillRunning,
-  }).catch(() => {});
+  void checkAndMaybeActivateUpdate(isUpdaterBusy).catch(() => {});
 }
 
 async function refreshConfig(): Promise<boolean> {
@@ -172,7 +167,6 @@ chrome.runtime.onStartup.addListener(() => {
 });
 // Every worker start, not only install and browser start.
 void prepareStorage()
-  .then(restoreDedupeAfterReload)
   .then(recoverInterruptedWork)
   .then(() => {
     connectNativeHost();
@@ -187,9 +181,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     if (isQuietHoursNow(state.config?.config.quietHours)) return;
     if (alarm.name === CONFIG_ALARM) {
       await refreshConfig();
-      await checkAndMaybeActivateUpdate(isUpdaterBusy, {
-        isRunStillRunning: isInvestigationStillRunning,
-      });
+      await checkAndMaybeActivateUpdate(isUpdaterBusy);
     }
     if (alarm.name === TASKS_ALARM) {
       await runAgentCommands();
@@ -300,22 +292,6 @@ async function applyTabBadge(
 const passiveInFlight = new Set<string>();
 let activeManualClips = 0;
 const isUpdaterBusy = () => activeManualClips > 0 || passiveInFlight.size > 0;
-
-/** Queries Cubby to determine whether an un-dismissed Run is still actively running. */
-async function isInvestigationStillRunning(
-  runShortcode: string,
-): Promise<boolean> {
-  const { connection } = await readState();
-  if (!connection || connection.refusedAt) return false;
-  const res = await cubby<RunStatusResponse>(
-    connection,
-    `runs/${encodeURIComponent(runShortcode)}`,
-  ).catch(() => null);
-  if (!res) return true;
-  if (res.status === 404 || res.revoked) return false;
-  if (!res.ok) return true;
-  return res.body.status === "running";
-}
 
 /** Whether passive capture sent this receipt recently; records it if not. */
 async function claimFingerprint(fingerprint: string) {
@@ -1323,15 +1299,11 @@ async function handle(request: WorkerRequest): Promise<unknown> {
     case "updater-activate":
       return tryActivateStagedUpdate(isUpdaterBusy, {
         allowOpenPopup: true,
-        isRunStillRunning: isInvestigationStillRunning,
       });
-    case "updater-hold":
-      return setUpdaterHold(request.hold);
     case "updater-reset-release":
       return tryActivateStagedUpdate(isUpdaterBusy, {
         allowOpenPopup: true,
         resetToRelease: true,
-        isRunStillRunning: isInvestigationStillRunning,
       });
   }
 }
