@@ -112,6 +112,9 @@ for (const name of ["Rolled oats", "Crunchy granola"]) {
       ).toHaveCount(4);
     } else {
       await expect(sources.getByText("Not counted")).toHaveCount(3);
+      await expect(
+        sources.getByText("Maple oat clusters", { exact: true }),
+      ).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(calories).toBeVisible();
       await expect(page.getByText(/A serving size alone/)).toBeVisible();

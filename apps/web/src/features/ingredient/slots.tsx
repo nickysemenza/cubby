@@ -131,7 +131,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     groups.sort((a, b) => rank(a) - rank(b));
     const known = hasKnownEstimate(estimate);
     const coverage = "coverage" in estimate ? estimate.coverage : undefined;
-    const precision = (n: number) => Number(n.toPrecision(7));
+    const precision = (n: number) => Number(n.toPrecision(5));
     return (
       <NestedSheet
         open
@@ -202,7 +202,16 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
               return (
                 <div key={group.formulationKey} className="space-y-1 py-3">
                   <div className="flex flex-wrap justify-between gap-2 font-medium">
-                    <span>{first.brandName || first.name}</span>
+                    <span>
+                      {first.brandName &&
+                      !groups.some(
+                        (other) =>
+                          other !== group &&
+                          other.packages[0]?.brandName === first.brandName,
+                      )
+                        ? first.brandName
+                        : first.name}
+                    </span>
                     <span className="tabular-nums">
                       {label && `${label} · `}
                       {included

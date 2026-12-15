@@ -258,12 +258,10 @@ const datedDeliveryForecast = sql`e.forecast AND e.kind = ${shipmentEventKind.en
 const forecastRecency = sql`e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id`;
 
 /** All arrival surfaces use the carrier forecast first, then recency. */
-export const shipmentObservationEtaDaySql =
-  sql`(array_agg(e.day ORDER BY e.carrier DESC NULLS LAST, ${forecastRecency})
+export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e.carrier DESC NULLS LAST, ${forecastRecency})
     FILTER (WHERE ${datedDeliveryForecast}))[1]`;
 
-export const shipmentObservationEtaCandidatesSql =
-  sql`coalesce(jsonb_agg(jsonb_build_object(
+export const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object(
   'day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind",
   'timeValue', e."timeValue", 'bounds', e.bounds, 'carrier', coalesce(e.carrier, false)
 ) ORDER BY ${forecastRecency}) FILTER (WHERE ${datedDeliveryForecast}), '[]'::jsonb)`;
