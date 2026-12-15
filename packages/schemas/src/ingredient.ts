@@ -13,11 +13,6 @@ export const ingredientFilterFields = {
   ...ingredientBaseFilterFields,
   productPresenceFilter: presenceFilter,
   /**
-   * `"none"` is the orphaned-ingredient worklist. The list already excludes
-   * recipe-as-ingredient pointer rows (`ingredient.recipeId IS NULL`), so a
-   * `"none"` hit really is an ingredient no live recipe references.
-   */
-  /**
    * Like {@link recipePresenceFilter}, but counting only NON-COOKBOOK recipes.
    *
    * `"has"` plus `productPresenceFilter: "none"` is the costing worklist: an

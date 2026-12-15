@@ -248,7 +248,7 @@ describe("recipeScaffold.where", () => {
   it("drops sub-recipes with subRecipe=false", async () => {
     const rendered = await where({ subRecipe: false });
     expect(rendered).toContain(
-      'NOT COALESCE((COALESCE(("Recipe"."id" in (select "Ingredient"."recipeId"',
+      'NOT COALESCE((COALESCE(("Recipe"."id" in (select "RecipeSectionIngredient"."subRecipeId"',
     );
   });
 
@@ -309,10 +309,6 @@ describe("ingredientScaffold.where", () => {
         ingredientScaffold.where(ingredientFiltersSchema.parse(filters)),
       ),
     );
-
-  it("never lists recipe-scoped ingredient rows", async () => {
-    expect(await where({})).toContain('"Ingredient"."recipeId" is null');
-  });
 
   it("matches the name or any alias", async () => {
     const rendered = await where({ nameFilter: "scallion" });

@@ -12,7 +12,6 @@ type StoredIngredient = {
   shortcode: string;
   name: string;
   aliases: string[];
-  recipeId: string | null;
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -96,7 +95,7 @@ function createSavepointCheckingTx(options?: {
                   externalCommittedRows.push(
                     options.externalWinnerOnFirstInsert(),
                   );
-                  throw uniqueViolation("Ingredient_recipeId_key");
+                  throw uniqueViolation("Ingredient_name_key");
                 }
                 const inserted: StoredIngredient[] = [];
                 for (const raw of list as Array<{
@@ -104,17 +103,15 @@ function createSavepointCheckingTx(options?: {
                   shortcode: string;
                   name: string;
                   aliases?: string[];
-                  recipeId?: string | null;
                 }>) {
                   if (
-                    raw.recipeId &&
                     visibleRows().some(
                       (existing) =>
-                        existing.recipeId === raw.recipeId &&
+                        existing.name === raw.name &&
                         existing.deletedAt === null,
                     )
                   ) {
-                    throw uniqueViolation("Ingredient_recipeId_key");
+                    throw uniqueViolation("Ingredient_name_key");
                   }
                   const now = new Date();
                   const row: StoredIngredient = {
@@ -122,7 +119,6 @@ function createSavepointCheckingTx(options?: {
                     shortcode: raw.shortcode,
                     name: raw.name,
                     aliases: raw.aliases ?? [],
-                    recipeId: raw.recipeId ?? null,
                     createdAt: now,
                     updatedAt: now,
                     deletedAt: null,
@@ -183,23 +179,22 @@ function createSavepointCheckingTx(options?: {
 describe("findOrCreateWithShortcode transaction safety", () => {
   it("serializes concurrent findOrCreateWithShortcode calls on the same transaction without overlapping savepoints", async () => {
     const sim = createSavepointCheckingTx();
-    const recipeId = testEntityId("recipe", "dup-subrecipe");
+    const name = "Synthetic Spice Blend";
     const values = vi.fn(async () => {
       await Promise.resolve();
       return {
-        name: "Recipe: Synthetic Spice Blend",
+        name,
         aliases: [],
-        recipeId,
       };
     });
 
     const [first, second] = await Promise.all([
       findOrCreateWithShortcode(sim.tx, "ingredient", {
-        where: eq(ingredient.recipeId, recipeId),
+        where: eq(ingredient.name, name),
         values,
       }),
       findOrCreateWithShortcode(sim.tx, "ingredient", {
-        where: eq(ingredient.recipeId, recipeId),
+        where: eq(ingredient.name, name),
         values,
       }),
     ]);
@@ -214,16 +209,15 @@ describe("findOrCreateWithShortcode transaction safety", () => {
   });
 
   it("recovers from a cross-transaction 23505 via savepoint rollback without poisoning the enclosing transaction", async () => {
-    const recipeId = testEntityId("recipe", "raced-subrecipe");
-    const winnerId = testEntityId("ingredient", "winner-shadow");
-    const winnerCode = testShortcode("ingredient", "winner-shadow");
+    const name = "Synthetic Raced Sauce";
+    const winnerId = testEntityId("ingredient", "race-winner");
+    const winnerCode = testShortcode("ingredient", "race-winner");
     const sim = createSavepointCheckingTx({
       externalWinnerOnFirstInsert: () => ({
         id: winnerId,
         shortcode: winnerCode,
-        name: "Recipe: Synthetic Raced Sauce",
+        name,
         aliases: [],
-        recipeId,
         createdAt: new Date(),
         updatedAt: new Date(),
         deletedAt: null,
@@ -231,11 +225,10 @@ describe("findOrCreateWithShortcode transaction safety", () => {
     });
 
     const result = await findOrCreateWithShortcode(sim.tx, "ingredient", {
-      where: eq(ingredient.recipeId, recipeId),
+      where: eq(ingredient.name, name),
       values: () => ({
-        name: "Recipe: Synthetic Raced Sauce",
+        name,
         aliases: [],
-        recipeId,
       }),
     });
 
@@ -246,7 +239,7 @@ describe("findOrCreateWithShortcode transaction safety", () => {
     expect(sim.identities.size).toBe(0);
     // Enclosing transaction remains usable for subsequent calls.
     const repeat = await findOrCreateWithShortcode(sim.tx, "ingredient", {
-      where: eq(ingredient.recipeId, recipeId),
+      where: eq(ingredient.name, name),
       values: () => {
         throw new Error("Should find existing winner");
       },

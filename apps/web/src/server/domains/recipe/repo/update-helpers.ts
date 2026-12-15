@@ -25,13 +25,11 @@ import {
 import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { z } from "zod";
 
-import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import type { DrizzleTransaction } from "~/server/db";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   cookbook,
-  ingredient,
   recipe,
   recipeSection,
   recipeSectionIngredient,
@@ -48,66 +46,48 @@ import {
 } from "~/server/domains/recipe/repo/source";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 /**
- * Process a single ingredient input.
- * For regular ingredients, returns the ingredient ID.
- * For recipe references, finds or creates an ingredient pointing to the recipe.
+ * What a line or option points at: exactly one of an Ingredient or a
+ * sub-recipe. Writes always set both columns, so switching a line between the
+ * two satisfies the table's target CHECK.
  */
-/**
- * Find or create the synthetic `ingredient` row that points at a recipe (the
- * "sub-recipe" link). One per referenced recipe; named `Recipe: <name>`.
- * Rendering auto-detects it as a `type:"recipe"` section ingredient via the
- * `ingredient.recipeId` relation. Shared by `processIngredient` and the cookbook
- * import's reference linking.
- */
-const findOrCreateRecipeLinkIngredient = async (
-  db: Database | DrizzleTransaction,
-  recipeId: RecipeId,
-): Promise<IngredientId> => {
-  // Atomic find-or-create. Identity is recipeId — the `Ingredient_recipeId_key`
-  // unique index (partial, WHERE deletedAt IS NULL) backs the race and the match
-  // predicate. The name lookup is deferred to the create path via the values
-  // thunk. See findOrCreate for the race it closes.
-  //
-  // `notDeleted` is what makes the predicate MATCH that partial index rather
-  // than merely resemble it. Without it a soft-deleted link row is "found" and
-  // reused, re-pointing a live section at a deleted ingredient — a referential
-  // liveness violation — even though the index would happily accept a fresh row.
-  const { row } = await findOrCreateWithShortcode(db, "ingredient", {
-    where: and(eq(ingredient.recipeId, recipeId), notDeleted(ingredient)),
-    values: async () => {
-      const [recipeRecord] = await unwrapDb(db)
-        .select({ name: recipe.name })
-        .from(recipe)
-        .where(eq(recipe.id, recipeId))
-        .limit(1);
-      if (!recipeRecord) {
-        throw createAppError(
-          "RECIPE_NOT_FOUND",
-          `Recipe with ID ${recipeId} not found`,
-        );
+type LineTarget =
+  | { ingredientId: IngredientId; subRecipeId: null }
+  | { ingredientId: null; subRecipeId: RecipeId };
+
+const lineTargetKey = (target: LineTarget): string =>
+  target.subRecipeId === null
+    ? `i:${target.ingredientId}`
+    : `r:${target.subRecipeId}`;
+
+const resolveLineTarget = async (
+  tx: DrizzleTransaction,
+  input: RecipeLineOptionInput | z.infer<typeof recipeIngredientInput>,
+): Promise<LineTarget> =>
+  input.type === "ingredient"
+    ? {
+        ingredientId: await resolveOrThrow(
+          tx,
+          "ingredient",
+          input.ingredientId,
+        ),
+        subRecipeId: null,
       }
-      return {
-        name: `Recipe: ${recipeRecord.name}`,
-        aliases: [],
-        recipeId,
+    : {
+        ingredientId: null,
+        subRecipeId: await resolveOrThrow(tx, "recipe", input.recipeId),
       };
-    },
-  });
-  return row.id;
-};
 
 type ProcessedOption = {
-  ingredientId: IngredientId;
+  target: LineTarget;
   amounts: z.infer<typeof amount>[];
   quantity: StoredIngredientQuantity | null;
   modifier: string | null;
 };
 
 type ProcessedIngredient = {
-  ingredientId: IngredientId;
+  target: LineTarget;
   amounts: z.infer<typeof amount>[];
   options: ProcessedOption[] | undefined;
   rawLine: string | null;
@@ -124,42 +104,21 @@ type ProcessedIngredient = {
   hasV2Metadata: boolean;
 };
 
-const resolveOptionTargetIngredientId = async (
-  tx: DrizzleTransaction,
-  option: RecipeLineOptionInput,
-  recipeLinkIds?: Map<RecipeId, IngredientId>,
-): Promise<IngredientId> => {
-  if (option.type === "ingredient") {
-    return resolveOrThrow(tx, "ingredient", option.ingredientId);
-  }
-  const recipeId = await resolveOrThrow(tx, "recipe", option.recipeId);
-  let ingredientId = recipeLinkIds?.get(recipeId);
-  if (!ingredientId) {
-    ingredientId = await findOrCreateRecipeLinkIngredient(tx, recipeId);
-    recipeLinkIds?.set(recipeId, ingredientId);
-  }
-  return ingredientId;
-};
-
 const processOptions = async (
   tx: DrizzleTransaction,
-  primaryIngredientId: IngredientId,
+  primary: LineTarget,
   options: readonly RecipeLineOptionInput[] | undefined,
-  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<ProcessedOption[] | undefined> => {
   if (options === undefined) return undefined;
-  const seen = new Set<IngredientId>([primaryIngredientId]);
+  const seen = new Set([lineTargetKey(primary)]);
   const processed: ProcessedOption[] = [];
   for (const option of options) {
-    const ingredientId = await resolveOptionTargetIngredientId(
-      tx,
-      option,
-      recipeLinkIds,
-    );
-    if (seen.has(ingredientId)) continue;
-    seen.add(ingredientId);
+    const target = await resolveLineTarget(tx, option);
+    const key = lineTargetKey(target);
+    if (seen.has(key)) continue;
+    seen.add(key);
     processed.push({
-      ingredientId,
+      target,
       amounts: option.amounts ?? [],
       quantity: option.quantity ?? null,
       modifier: option.modifier ?? null,
@@ -171,7 +130,6 @@ const processOptions = async (
 const processIngredient = async (
   tx: DrizzleTransaction,
   ingredientInput: z.infer<typeof recipeIngredientInput>,
-  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<ProcessedIngredient> => {
   // Provenance (raw import line + parser modifier + v2 AST columns) rides along
   // on both branches; null when the input came from a manual/UI edit.
@@ -194,56 +152,25 @@ const processIngredient = async (
     hasV2Metadata,
   };
 
-  let ingredientId: IngredientId;
-  if (ingredientInput.type === "ingredient") {
-    ingredientId = await resolveOrThrow(
-      tx,
-      "ingredient",
-      ingredientInput.ingredientId,
-    );
-  } else {
-    const recipeId = await resolveOrThrow(
-      tx,
-      "recipe",
-      ingredientInput.recipeId,
-    );
-    const existing = recipeLinkIds?.get(recipeId);
-    if (existing) {
-      ingredientId = existing;
-    } else {
-      ingredientId = await findOrCreateRecipeLinkIngredient(tx, recipeId);
-      recipeLinkIds?.set(recipeId, ingredientId);
-    }
-  }
-
-  const options = await processOptions(
-    tx,
-    ingredientId,
-    ingredientInput.options,
-    recipeLinkIds,
-  );
+  const target = await resolveLineTarget(tx, ingredientInput);
+  const options = await processOptions(tx, target, ingredientInput.options);
 
   return {
-    ingredientId,
+    target,
     amounts: ingredientInput.amounts,
     options,
     ...provenance,
   };
 };
 
-/**
- * Process multiple ingredients sequentially on the active transaction and
- * deduplicate shadow sub-recipe link creation per distinct `RecipeId`.
- * Running sequentially avoids overlapping savepoints on one `tx` connection.
- */
+/** Resolve lines one at a time on the transaction's single connection. */
 const processIngredients = async (
   tx: DrizzleTransaction,
   ingredients: z.infer<typeof recipeIngredientInput>[],
-  recipeLinkIds: Map<RecipeId, IngredientId> = new Map(),
 ): Promise<ProcessedIngredient[]> => {
   const processed: ProcessedIngredient[] = [];
   for (const ing of ingredients) {
-    processed.push(await processIngredient(tx, ing, recipeLinkIds));
+    processed.push(await processIngredient(tx, ing));
   }
   return processed;
 };
@@ -257,7 +184,7 @@ const processIngredients = async (
 const sectionIngredientValues = (
   recipeSectionId: string,
   ing: {
-    ingredientId: IngredientId;
+    target: LineTarget;
     amounts: z.infer<typeof amount>[];
     rawLine?: string | null;
     modifier?: string | null;
@@ -274,7 +201,7 @@ const sectionIngredientValues = (
   sortOrder: number,
 ) => ({
   recipeSectionId,
-  ingredientId: ing.ingredientId,
+  ...ing.target,
   amounts: ing.amounts,
   rawLine: ing.rawLine ?? null,
   modifier: ing.modifier ?? null,
@@ -297,7 +224,7 @@ const optionInsertRows = (
   options.map((option, sortOrder) => ({
     recipeSectionIngredientId,
     sortOrder,
-    ingredientId: option.ingredientId,
+    ...option.target,
     amounts: option.amounts,
     quantity: option.quantity,
     modifier: option.modifier,
@@ -323,10 +250,7 @@ const replaceLineOptions = async (
   }
 };
 
-/**
- * Resolve a recipe's `defaultSubstituteIngredientId` shortcode to a live,
- * standalone (non-recipe) Ingredient uuid.
- */
+/** Resolve a recipe's `defaultSubstituteIngredientId` shortcode to a live Ingredient uuid. */
 export async function resolveDefaultSubstituteIngredientId(
   tx: DrizzleTransaction,
   defaultSubstituteIngredientId: RecipeCreateInput["defaultSubstituteIngredientId"],
@@ -334,23 +258,7 @@ export async function resolveDefaultSubstituteIngredientId(
   if (defaultSubstituteIngredientId === null) return null;
   if (defaultSubstituteIngredientId === undefined) return undefined;
 
-  const resolved = await resolveOrThrow(
-    tx,
-    "ingredient",
-    defaultSubstituteIngredientId,
-  );
-  const [target] = await tx
-    .select({ recipeId: ingredient.recipeId })
-    .from(ingredient)
-    .where(and(eq(ingredient.id, resolved), notDeleted(ingredient)))
-    .limit(1);
-  if (target?.recipeId != null) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Default substitute must be a standalone ingredient, not a sub-recipe.",
-    );
-  }
-  return resolved;
+  return resolveOrThrow(tx, "ingredient", defaultSubstituteIngredientId);
 }
 
 /**
@@ -603,10 +511,9 @@ export async function createSectionWithIngredients(
   recipeId: RecipeId,
   sectionInput: RecipeCreateInput["sections"][number],
   sortOrder: number,
-  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<void> {
   const processedIngredients = sectionInput.ingredients
-    ? await processIngredients(tx, sectionInput.ingredients, recipeLinkIds)
+    ? await processIngredients(tx, sectionInput.ingredients)
     : [];
 
   const createdSection = await insertAndReturn(tx, recipeSection, {
@@ -660,9 +567,8 @@ export async function replaceRecipeSections(
     existingSections.map((s) => s.id),
   );
 
-  const recipeLinkIds = new Map<RecipeId, IngredientId>();
   for (const [i, section] of sections.entries()) {
-    await createSectionWithIngredients(tx, recipeId, section, i, recipeLinkIds);
+    await createSectionWithIngredients(tx, recipeId, section, i);
   }
 }
 
@@ -673,13 +579,8 @@ async function updateSectionIngredients(
     NonNullable<RecipeUpdateInput["data"]["sections"]>[number]["ingredients"]
   >,
   existingIngredients: Array<typeof recipeSectionIngredient.$inferSelect>,
-  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<void> {
-  const processedIngredients = await processIngredients(
-    tx,
-    ingredientUpdates,
-    recipeLinkIds,
-  );
+  const processedIngredients = await processIngredients(tx, ingredientUpdates);
 
   const newIngredients: Array<{
     values: ReturnType<typeof sectionIngredientValues>;
@@ -708,7 +609,7 @@ async function updateSectionIngredients(
         tx
           .update(recipeSectionIngredient)
           .set({
-            ingredientId: processedIngredient.ingredientId,
+            ...processedIngredient.target,
             amounts: processedIngredient.amounts,
             // Omit (undefined) rather than null on manual edits so provenance
             // captured at import time isn't erased; when v2 metadata is
@@ -800,7 +701,6 @@ async function updateExistingSection(
   },
   existingSection: ExistingRecipeWithSections["sections"][number],
   sortOrder: number,
-  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<void> {
   // Always stamp the section's position from its index in the update array —
   // this is what persists reorders (and backfills legacy null rows on edit).
@@ -822,7 +722,6 @@ async function updateExistingSection(
       sectionUpdate.id,
       sectionUpdate.ingredients,
       existingSection.ingredients,
-      recipeLinkIds,
     );
   }
 }
@@ -845,16 +744,9 @@ export async function handleSectionUpdates(
     );
   }
 
-  const recipeLinkIds = new Map<RecipeId, IngredientId>();
   for (const [i, sectionUpdate] of sectionUpdates.entries()) {
     if (!sectionUpdate.id) {
-      await createSectionWithIngredients(
-        tx,
-        recipeId,
-        sectionUpdate,
-        i,
-        recipeLinkIds,
-      );
+      await createSectionWithIngredients(tx, recipeId, sectionUpdate, i);
     } else {
       const existingSection = existingRecipe.sections.find(
         (s) => s.id === sectionUpdate.id,
@@ -872,7 +764,6 @@ export async function handleSectionUpdates(
         { ...sectionUpdate, id: sectionUpdate.id },
         existingSection,
         i,
-        recipeLinkIds,
       );
     }
   }

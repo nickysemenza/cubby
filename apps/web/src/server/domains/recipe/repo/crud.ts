@@ -8,7 +8,6 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type IngredientShortcode,
   type CookbookId,
-  type IngredientId,
   parseEntityId,
   parseShortcodeFor,
   type RecipeId,
@@ -297,6 +296,7 @@ export const getRecipesForCosting = async (
                 id: recipeSectionIngredient.id,
                 recipeSectionId: recipeSectionIngredient.recipeSectionId,
                 ingredientId: recipeSectionIngredient.ingredientId,
+                subRecipeId: recipeSectionIngredient.subRecipeId,
                 amounts: recipeSectionIngredient.amounts,
                 rawLine: recipeSectionIngredient.rawLine,
                 modifier: recipeSectionIngredient.modifier,
@@ -336,6 +336,7 @@ export const getRecipesForCosting = async (
                   recipeSectionIngredientOption.recipeSectionIngredientId,
                 sortOrder: recipeSectionIngredientOption.sortOrder,
                 ingredientId: recipeSectionIngredientOption.ingredientId,
+                subRecipeId: recipeSectionIngredientOption.subRecipeId,
                 amounts: recipeSectionIngredientOption.amounts,
                 quantity: recipeSectionIngredientOption.quantity,
                 modifier: recipeSectionIngredientOption.modifier,
@@ -363,8 +364,9 @@ export const getRecipesForCosting = async (
             ? [row.defaultSubstituteIngredientId]
             : [],
         ),
-        ...lineRows.map((row) => row.ingredientId),
-        ...optionRows.map((row) => row.ingredientId),
+        ...[...lineRows, ...optionRows].flatMap((row) =>
+          row.ingredientId ? [row.ingredientId] : [],
+        ),
       ]);
 
       const ingredientRows =
@@ -375,7 +377,6 @@ export const getRecipesForCosting = async (
                 shortcode: ingredient.shortcode,
                 name: ingredient.name,
                 aliases: ingredient.aliases,
-                recipeId: ingredient.recipeId,
                 createdAt: ingredient.createdAt,
                 updatedAt: ingredient.updatedAt,
               })
@@ -387,7 +388,9 @@ export const getRecipesForCosting = async (
       );
 
       const subRecipeIds = uniq(
-        ingredientRows.flatMap((row) => (row.recipeId ? [row.recipeId] : [])),
+        [...lineRows, ...optionRows].flatMap((row) =>
+          row.subRecipeId ? [row.subRecipeId] : [],
+        ),
       );
       const subRecipeRows =
         subRecipeIds.length > 0
@@ -420,7 +423,6 @@ export const getRecipesForCosting = async (
             shortcode: ingredient.shortcode,
             name: ingredient.name,
             aliases: ingredient.aliases,
-            recipeId: ingredient.recipeId,
             createdAt: ingredient.createdAt,
             updatedAt: ingredient.updatedAt,
           })
@@ -439,8 +441,6 @@ export const getRecipesForCosting = async (
       const mapOption = (
         option: (typeof optionRows)[number],
       ): RecipeLineOptionOut | null => {
-        const ing = ingredientById.get(option.ingredientId);
-        if (!ing) return null;
         const shared = {
           id: option.id,
           sortOrder: option.sortOrder,
@@ -448,8 +448,9 @@ export const getRecipesForCosting = async (
           quantity: option.quantity,
           modifier: option.modifier,
         };
-        const sub = ing.recipeId ? subRecipeById.get(ing.recipeId) : undefined;
-        if (sub) {
+        if (option.subRecipeId) {
+          const sub = subRecipeById.get(option.subRecipeId);
+          if (!sub) return null;
           const defaultSub = sub.defaultSubstituteIngredientId
             ? ingredientById.get(sub.defaultSubstituteIngredientId)
             : undefined;
@@ -467,6 +468,10 @@ export const getRecipesForCosting = async (
             ingredient: null,
           };
         }
+        const ing = option.ingredientId
+          ? ingredientById.get(option.ingredientId)
+          : undefined;
+        if (!ing) return null;
         return {
           ...shared,
           type: "ingredient",
@@ -484,8 +489,6 @@ export const getRecipesForCosting = async (
       const mapLine = (
         line: (typeof lineRows)[number],
       ): CostingRecipeSectionLine | null => {
-        const ing = ingredientById.get(line.ingredientId);
-        if (!ing) return null;
         const shared = {
           id: line.id,
           amounts: line.amounts,
@@ -507,8 +510,9 @@ export const getRecipesForCosting = async (
           createdAt: line.createdAt,
           updatedAt: line.updatedAt,
         };
-        const sub = ing.recipeId ? subRecipeById.get(ing.recipeId) : undefined;
-        if (sub) {
+        if (line.subRecipeId) {
+          const sub = subRecipeById.get(line.subRecipeId);
+          if (!sub) return null;
           const defaultSub = sub.defaultSubstituteIngredientId
             ? ingredientById.get(sub.defaultSubstituteIngredientId)
             : undefined;
@@ -527,6 +531,10 @@ export const getRecipesForCosting = async (
             ingredient: null,
           };
         }
+        const ing = line.ingredientId
+          ? ingredientById.get(line.ingredientId)
+          : undefined;
+        if (!ing) return null;
         return {
           ...shared,
           type: "ingredient",
@@ -877,24 +885,17 @@ const recipeIdsWithInstructions = qb
     ),
   );
 
-// Recipes currently used as a sub-recipe: a live recipe-as-ingredient row
-// (`ingredient.recipeId`) reached through a LIVE link — section-ingredient →
-// section → parent recipe, each non-deleted. Matching the "in use" scoping the
-// ingredient usage SQL uses (helpers.ts) matters because removing a sub-recipe
-// line only soft-deletes the link, never the pointer `Ingredient` row: keying
-// off the pointer alone would exclude a recipe from suggestions forever.
-// Deliberately UNCORRELATED (no back-reference to the outer recipe.id): the RQB
-// data query aliases the root table while `countWhere` doesn't, so a correlated
-// EXISTS resolves against different names in each. `isNotNull` is load-bearing —
-// a NULL in a NOT IN list matches no rows at all.
+// Recipes currently used as a sub-recipe: named by a LIVE line of a live
+// section of a live parent recipe, the same "in use" scoping the ingredient
+// usage SQL uses (helpers.ts). Deliberately UNCORRELATED (no back-reference to
+// the outer recipe.id): the RQB data query aliases the root table while
+// `countWhere` doesn't, so a correlated EXISTS resolves against different names
+// in each. `isNotNull` is load-bearing — a NULL in a NOT IN list matches no
+// rows at all.
 const parentRecipe = alias(recipe, "parentRecipe");
 const subRecipeIds = qb
-  .select({ recipeId: ingredient.recipeId })
-  .from(ingredient)
-  .innerJoin(
-    recipeSectionIngredient,
-    eq(recipeSectionIngredient.ingredientId, ingredient.id),
-  )
+  .select({ recipeId: recipeSectionIngredient.subRecipeId })
+  .from(recipeSectionIngredient)
   .innerJoin(
     recipeSection,
     eq(recipeSection.id, recipeSectionIngredient.recipeSectionId),
@@ -902,8 +903,7 @@ const subRecipeIds = qb
   .innerJoin(parentRecipe, eq(parentRecipe.id, recipeSection.recipeId))
   .where(
     and(
-      isNotNull(ingredient.recipeId),
-      notDeleted(ingredient),
+      isNotNull(recipeSectionIngredient.subRecipeId),
       notDeleted(recipeSectionIngredient),
       notDeleted(recipeSection),
       notDeleted(parentRecipe),
@@ -1127,15 +1127,8 @@ const createRecipeReturningId = async (
     });
     const createdRecipeId = createdRecipe.id;
 
-    const recipeLinkIds = new Map<RecipeId, IngredientId>();
     for (const [i, section] of recipeInput.sections.entries()) {
-      await createSectionWithIngredients(
-        tx,
-        createdRecipeId,
-        section,
-        i,
-        recipeLinkIds,
-      );
+      await createSectionWithIngredients(tx, createdRecipeId, section, i);
     }
 
     // Associate images if provided. `pendingImageIds` arrives as public
@@ -1671,9 +1664,9 @@ export const updateRecipe = defineMutationWriter({
 
 /**
  * The graph's second hop, which no recipe edge names: the lines under its
- * sections, and the portions sourced from its meal-plan occurrences. The
- * sub-recipe pointer (`Ingredient.recipeId`) is `preserve`: the recipe Job
- * recomputes parents.
+ * sections, and the portions sourced from its meal-plan occurrences. Other
+ * recipes' lines and options that use it as a sub-recipe (`subRecipeId`) are
+ * `preserve`: the recipe Job recomputes those parents.
  */
 export const removeRecipeGrandchildren = async (
   tx: DrizzleTransaction,

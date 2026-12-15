@@ -542,11 +542,11 @@ describe("MCP protocol smoke", () => {
       },
     });
     const recipe = {
-      ...mock(ingredientSchema.shape.recipe.unwrap()),
+      ...mock(ingredientSchema.shape.appearsInRecipes.element),
       notes: "a headnote that repeats once per usage row",
     };
     const ingredient = mock(ingredientSchema, {
-      overrides: { recipe, appearsInRecipes: [recipe], product: [embedded] },
+      overrides: { appearsInRecipes: [recipe], product: [embedded] },
     });
     const runEntity: ExecuteEntity = async (_context, command) =>
       command.entity === "product"

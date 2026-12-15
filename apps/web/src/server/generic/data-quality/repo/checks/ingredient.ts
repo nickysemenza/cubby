@@ -20,7 +20,7 @@ import {
   siblingPriceVerdict,
 } from "./food-mapping-signals";
 
-const INGREDIENT_QUALITY_RULES_VERSION = 2;
+const INGREDIENT_QUALITY_RULES_VERSION = 3;
 
 type IngredientQualityRecord = Awaited<
   ReturnType<typeof loadIngredientQualityRecords>
@@ -39,17 +39,11 @@ export const ingredientChecks = defineStoredEntityChecks({
     ingredient_display_image: qualityCheck.hasImage,
     ingredient_product: when(
       (record) =>
-        record.recipeId === null &&
         !(
           record.derivedFromIngredientId !== null &&
           record.nutritionMode === "conserved"
-        ) &&
-        record.usedByOwnRecipe,
+        ) && record.usedByOwnRecipe,
       observed((record) => record.hasProduct),
-    ),
-    ingredient_recipe_deleted: when(
-      (record) => record.recipeId !== null,
-      observed((record) => record.hasLiveRecipe),
     ),
     // A prepared dip or lemonade box linked to fresh garlic or lemon juice
     // shows up as a >5x $/g spread against its siblings.
@@ -160,7 +154,6 @@ async function loadIngredientRows(
     .select({
       id: ingredient.id,
       shortcode: ingredient.shortcode,
-      recipeId: ingredient.recipeId,
       derivedFromIngredientId: ingredient.derivedFromIngredientId,
       nutritionMode: ingredient.nutritionMode,
       usedByOwnRecipe: sql<boolean>`EXISTS (
@@ -179,11 +172,6 @@ async function loadIngredientRows(
         SELECT 1 FROM "Product" dq_ingredient_product
         WHERE dq_ingredient_product."ingredientId" = ${ingredientColumn("id")}
           AND ${notDeleted("dq_ingredient_product")}
-      )`,
-      hasLiveRecipe: sql<boolean>`EXISTS (
-        SELECT 1 FROM "Recipe" dq_ingredient_recipe
-        WHERE dq_ingredient_recipe."id" = ${ingredientColumn("recipeId")}
-          AND ${notDeleted("dq_ingredient_recipe")}
       )`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "ingredient",

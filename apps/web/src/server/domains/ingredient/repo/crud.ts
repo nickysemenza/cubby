@@ -99,7 +99,6 @@ async function validateDerivedIngredientTriple(
   const [source] = await tx
     .select({
       id: ingredient.id,
-      recipeId: ingredient.recipeId,
       derivedFromIngredientId: ingredient.derivedFromIngredientId,
     })
     .from(ingredient)
@@ -111,12 +110,6 @@ async function validateDerivedIngredientTriple(
     throw createAppError(
       "INGREDIENT_NOT_FOUND",
       "Source ingredient for derivedFromIngredientId not found.",
-    );
-  }
-  if (source.recipeId !== null) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "A derived ingredient cannot derive from a sub-recipe link ingredient.",
     );
   }
   if (source.derivedFromIngredientId !== null) {
@@ -206,7 +199,6 @@ export const updateIngredient = ingredientCrud.updateWriter(
     if (touchesDerived) {
       const [existing] = await tx
         .select({
-          recipeId: ingredient.recipeId,
           derivedFromIngredientId: ingredient.derivedFromIngredientId,
           yieldFactor: ingredient.yieldFactor,
           nutritionMode: ingredient.nutritionMode,
@@ -247,15 +239,6 @@ export const updateIngredient = ingredientCrud.updateWriter(
             ? nextData.derivedPart
             : existing.derivedPart,
       };
-      if (
-        existing.recipeId !== null &&
-        nextTriple.derivedFromIngredientId !== null
-      ) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "A sub-recipe link ingredient cannot be configured as a derived ingredient.",
-        );
-      }
       await validateDerivedIngredientTriple(tx, prepared.id, nextTriple);
     }
     return { id: prepared.id, data: nextData };
@@ -331,10 +314,10 @@ export const findOrCreateIngredient = async (
 };
 
 /**
- * Append a distinct surface name to an existing standalone ingredient's
+ * Append a distinct surface name to an existing ingredient's
  * `aliases` array ONLY when it does not duplicate the ingredient's own name or
  * aliases and does not collide (case-insensitively) with any other live
- * standalone ingredient's name or aliases.
+ * ingredient's name or aliases.
  */
 export const appendIngredientAliasIfSafe = async (
   db: Database | DrizzleTransaction,
@@ -358,13 +341,7 @@ export const appendIngredientAliasIfSafe = async (
       aliases: ingredient.aliases,
     })
     .from(ingredient)
-    .where(
-      and(
-        eq(ingredient.id, ingredientId),
-        isNull(ingredient.recipeId),
-        notDeleted(ingredient),
-      ),
-    )
+    .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
     .limit(1);
 
   if (!target) return false;

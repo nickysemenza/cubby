@@ -20,6 +20,8 @@ import type {
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
 
+const subRecipe = alias(recipe, "subRecipe");
+
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
@@ -32,7 +34,7 @@ async function loadEmbeddingText(
       notes: recipe.notes,
       ingredientNames: sql<
         string[]
-      >`array_remove(array_agg(DISTINCT ${ingredient.name}), NULL)`.as(
+      >`array_remove(array_agg(DISTINCT COALESCE(${ingredient.name}, ${subRecipe.name})), NULL)`.as(
         "ingredientNames",
       ),
     })
@@ -46,6 +48,7 @@ async function loadEmbeddingText(
       ingredient,
       eq(ingredient.id, recipeSectionIngredient.ingredientId),
     )
+    .leftJoin(subRecipe, eq(subRecipe.id, recipeSectionIngredient.subRecipeId))
     .where(
       and(
         notDeleted(recipe),

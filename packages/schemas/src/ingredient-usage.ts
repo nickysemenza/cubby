@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { ingredientShortcode } from "./identifiers";
 
-// How many distinct recipes use each (real) ingredient, optionally scoped to a
-// cookbook. Sub-recipe pointers (ingredient.recipeId set) are excluded upstream.
+// How many distinct recipes use each ingredient, optionally scoped to a
+// cookbook. Sub-recipe lines name a Recipe, not an Ingredient, so they never count.
 const ingredientUsageRowSchema = z.object({
   ingredientId: ingredientShortcode,
   name: z.string(),

@@ -174,7 +174,7 @@ export const { definition, readSchemas } = defineEntityModel(
           role: "usage",
           label: "recipe line options",
           description:
-            "An alternative ingredient or sub-recipe option attached to a recipe section line.",
+            "An alternative ingredient option attached to a recipe section line.",
         },
         order: 5,
         onDelete: {
@@ -313,17 +313,14 @@ export const { definition, readSchemas } = defineEntityModel(
         ],
       },
       list: {
-        // A recipe's own ingredient rows (a recipe used as an ingredient) are
-        // never listed or counted.
-        scope: ["recipeId"],
         savedViews: [
           {
             id: "needs-a-product",
             label: "Needs a product",
             description:
               "Used by one of your own recipes, with nothing to cost it",
-            // `ingredient_product`'s own `expected` is "not a sub-recipe, used by
-            // one of the household's own recipes" (checks/ingredient.ts) — the
+            // `ingredient_product`'s own `expected` is "used by one of the
+            // household's own recipes" (checks/ingredient.ts) — the
             // cookbook import supplies the overwhelming majority of ingredient
             // usages on this database, and counting them turns ~24 actionable rows
             // into ~1000. A cookbook recipe you can't cost is not a gap in your own
@@ -337,10 +334,6 @@ export const { definition, readSchemas } = defineEntityModel(
             id: "unused-with-product",
             label: "Unused (has product)",
             description: "Used in no recipe, but still linked to a product",
-            // `appearsInRecipes: none` already excludes recipe-as-ingredient pointer
-            // rows — `ingredientList` applies `isNull(ingredient.recipeId)`
-            // unconditionally — so a hit really is an ingredient no live recipe
-            // references, which is what the detector's own NOT EXISTS meant.
             filters: [
               { id: "appearsInRecipes", value: "none" },
               { id: "product", value: "has" },
@@ -548,14 +541,6 @@ export const { definition, readSchemas } = defineEntityModel(
         borrowedImagesField([{ entity: "product", relation: "products" }]),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-        {
-          output: false,
-          display: { detail: false },
-          key: "recipeId",
-          kind: "identifier",
-          nullable: true,
-          reference: { entity: "recipe" },
-        },
       ],
       storage: [
         {
@@ -595,7 +580,6 @@ export const { definition, readSchemas } = defineEntityModel(
         { key: "createdAt" },
         { key: "updatedAt", specialized: "updated-at" },
         "deletedAt",
-        "recipeId",
       ],
 
       derived: {
@@ -652,11 +636,6 @@ export const { definition, readSchemas } = defineEntityModel(
           entity: "product",
           projections: ["list", "detail", "mcpList", "mcpDetail"],
         },
-        {
-          path: ["recipe"],
-          entity: "recipe",
-          projections: ["detail", "mcpDetail"],
-        },
       ],
 
       mcpList: {
@@ -676,9 +655,8 @@ export const { definition, readSchemas } = defineEntityModel(
           name: "Ingredient_name_key",
           on: [{ sql: "lower({name})" }],
           unique: true,
-          where: "{deletedAt} IS NULL AND {recipeId} IS NULL",
+          where: "{deletedAt} IS NULL",
         },
-        { on: ["recipeId"], unique: true, where: "{deletedAt} IS NULL" },
         { on: ["createdAt"] },
         { trigram: "name" },
         {
@@ -690,11 +668,10 @@ export const { definition, readSchemas } = defineEntityModel(
       checks: [
         {
           name: "Ingredient_derived_transform_check",
-          sql: "({derivedFromIngredientId} IS NULL AND {yieldFactor} IS NULL AND {nutritionMode} IS NULL AND {derivedPart} IS NULL) OR ({derivedFromIngredientId} IS NOT NULL AND {derivedFromIngredientId} <> {id} AND {recipeId} IS NULL AND {yieldFactor} IS NOT NULL AND {yieldFactor} > 0 AND {yieldFactor} < 'Infinity'::double precision AND {nutritionMode} IN ('conserved', 'override') AND ({derivedPart} IS NULL OR {derivedPart} IN ('whole', 'zest', 'juice', 'flesh', 'peel', 'yolk', 'white', 'seed', 'leaf', 'stem', 'skin', 'bone')))",
+          sql: "({derivedFromIngredientId} IS NULL AND {yieldFactor} IS NULL AND {nutritionMode} IS NULL AND {derivedPart} IS NULL) OR ({derivedFromIngredientId} IS NOT NULL AND {derivedFromIngredientId} <> {id} AND {yieldFactor} IS NOT NULL AND {yieldFactor} > 0 AND {yieldFactor} < 'Infinity'::double precision AND {nutritionMode} IN ('conserved', 'override') AND ({derivedPart} IS NULL OR {derivedPart} IN ('whole', 'zest', 'juice', 'flesh', 'peel', 'yolk', 'white', 'seed', 'leaf', 'stem', 'skin', 'bone')))",
         },
       ],
       relations: {
-        recipe: "recipeId",
         derivedFrom: {
           field: "derivedFromIngredientId",
           relationName: "IngredientDerivedFrom",
@@ -723,13 +700,6 @@ export const { definition, readSchemas } = defineEntityModel(
         export: "ingredientFilterFields",
       },
       descriptors: [
-        {
-          columnId: "recipeId",
-          kind: "idMulti",
-          deriveSchema: true,
-          brandRef: { entity: "recipe" },
-          placeholder: "Filter by recipe...",
-        },
         {
           columnId: "name",
           field: "nameFilter",
@@ -857,13 +827,7 @@ export const { definition, readSchemas } = defineEntityModel(
       merge: true,
       // Web merges through `ingredient.merge`, which also reconciles aliases.
       mergeFlow: "specialized",
-      // Standalone ingredients only: a recipe's own ingredient rows (`recipeId`
-      // set) are never a resolve target.
-      resolve: {
-        match: ["name", "aliases"],
-        createMissing: true,
-        scope: ["recipeId"],
-      },
+      resolve: { match: ["name", "aliases"], createMissing: true },
       dataQuality: {
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
@@ -897,11 +861,6 @@ export const { definition, readSchemas } = defineEntityModel(
             { table: "Product", from: "brandId", to: "ingredientId" },
             { table: "Ingredient", from: "id", to: "id" },
           ]),
-          {
-            table: "Recipe",
-            match: { id: "recipeId" },
-            columns: ["deletedAt"],
-          },
           {
             table: "Recipe",
             match: { id: "id" },
@@ -957,15 +916,6 @@ export const { definition, readSchemas } = defineEntityModel(
             label: "Product link",
             message: "No product is linked to this ingredient.",
             coverage: "ingredientsWithoutProduct",
-          },
-          {
-            id: "ingredient_recipe_deleted",
-            satisfiedLabel: "Sub-recipe available",
-            placement: { section: "recipe-usages" },
-            facet: "integrity",
-            kind: "defect",
-            label: "Deleted sub-recipe",
-            message: "This sub-recipe ingredient's recipe is deleted.",
           },
           {
             id: "ingredient_product_price_outlier",
@@ -1036,13 +986,6 @@ export default defineEntity(
           ])
           .named("recipes", "Recipes"),
         "recipe.ingredients",
-      ),
-      r.declare(
-        r.field("recipeId").named("recipe", "Recipe", {
-          inverseOmit:
-            "The recipe page is custom; its workflow slot shows where a recipe is used as an ingredient.",
-        }),
-        "recipe.ingredient.recipe",
       ),
       r.declare(
         r

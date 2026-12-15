@@ -8,7 +8,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
  * ingredients (split by linked-product), and the alias-pruning fix.
  */
 import type { IngredientWithUnusedAliases } from "@cubby/schemas/problems-raw-read";
-import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
@@ -29,7 +29,7 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 // re-parse every live recipe line with the current parser (same machinery as
 // findStaleIngredientParses) to learn which names actually resolve to which
 // ingredient, then ask the pure computeUnusedAliases for the verdict per row.
-// Excludes sub-recipe pointers (recipeId set), which carry system names, not aliases.
+// Sub-recipe lines have no Ingredient, so the joins below skip them.
 export const findIngredientsWithUnusedAliases = async (
   db: Database,
 ): Promise<IngredientWithUnusedAliases[]> => {
@@ -79,7 +79,6 @@ export const findIngredientsWithUnusedAliases = async (
       and(
         notDeleted(recipeSectionIngredient),
         isNotNull(recipeSectionIngredient.rawLine),
-        isNull(ingredient.recipeId),
       ),
     );
 
@@ -137,11 +136,7 @@ export const findIngredientsWithUnusedAliases = async (
     })
     .from(ingredient)
     .where(
-      and(
-        notDeleted(ingredient),
-        isNull(ingredient.recipeId),
-        sql`cardinality(${ingredient.aliases}) > 0`,
-      ),
+      and(notDeleted(ingredient), sql`cardinality(${ingredient.aliases}) > 0`),
     );
 
   const problems: IngredientWithUnusedAliases[] = [];

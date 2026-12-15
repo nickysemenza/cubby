@@ -21,6 +21,7 @@ import { locationDerivedComputes } from "~/server/domains/location/repo/derived"
 import {
   MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
   commitMealRecipeDecisionTotals,
+  enumerateStaleMealRecipeDecisionTotals,
   prepareMealRecipeDecisionTotals,
 } from "~/server/domains/meal/repo/decision-totals";
 import { productDerivedComputes } from "~/server/domains/product/repo/derived";
@@ -39,6 +40,7 @@ import {
   type DerivedComputes,
   derivedSink,
 } from "~/server/generic/derived/repo/compute";
+import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import {
   prepareSearchDocuments,
@@ -134,7 +136,11 @@ const recipeTotalsSink = derivedSink({
       const value = totals.get(id);
       return value ? [{ id: parseEntityId("recipe", id), totals: value }] : [];
     });
+    if (updates.length === 0) return;
     await commitRecipeTotals(tx, { updates, freshOnlyIds: [] });
+    // Planned decision totals derive from these and drain only in catch-up.
+    if ((await enumerateStaleMealRecipeDecisionTotals(tx, null, 1)).length > 0)
+      await requestDerivedCatchUp(tx);
   },
 });
 

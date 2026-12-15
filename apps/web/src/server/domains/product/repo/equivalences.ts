@@ -1,5 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -18,8 +18,8 @@ import type { HarvestRow } from "~/server/domains/product/repo/harvest-equivalen
  * secondary measure as a second element in `amounts` (e.g. "1 bunch kale (about
  * 5 cups)" → `[{1 bunch}, {5 cup}]`), so this is the only place those pairs live.
  *
- * Recipe-link ingredients (recipe-as-ingredient, `ingredient.recipeId` set) are
- * excluded — their amounts are recipe yields, not measurements of a food. Pure
+ * Sub-recipe lines have no Ingredient, so the inner join drops them: their
+ * amounts are recipe yields, not measurements of a food. Pure
  * DB: dimension classification + pairing happen in `harvestEquivalences`. Branded
  * ids (`ingredient.id`, `recipe.id`) and `amounts` (`$type<Amount[]>`) come back
  * natively typed; shortcode columns are deliberately unbranded in the schema, so
@@ -53,7 +53,6 @@ export const getMultiMeasureRecipeIngredients = async (
       and(
         notDeleted(recipeSectionIngredient),
         notDeleted(recipe),
-        isNull(ingredient.recipeId),
         sql`jsonb_array_length(${recipeSectionIngredient.amounts}) >= 2`,
       ),
     );

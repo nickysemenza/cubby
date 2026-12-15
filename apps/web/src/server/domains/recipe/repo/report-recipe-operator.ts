@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import type {
   EntityReportOut,
   OperatorHealth,
@@ -50,8 +51,9 @@ const parseStats = z.object({
 const weakLine = z.object({
   id: z.uuid(),
   rawLine: z.string().nullable(),
-  ingredient: z.string().nullable(),
-  ingredientName: z.string().nullable(),
+  targetKind: z.enum(["ingredient", "recipe"]),
+  target: z.string().nullable(),
+  targetName: z.string().nullable(),
   confidence: z.string().nullable(),
   fellBack: z.boolean(),
   unparsedDigit: z.boolean(),
@@ -112,12 +114,15 @@ export async function recipeOperatorReport(
     operatorRows(
       db,
       weakLine,
-      sql`SELECT l.id::text AS id, l."rawLine", g.shortcode AS ingredient, g.name AS "ingredientName",
+      sql`SELECT l.id::text AS id, l."rawLine",
+        CASE WHEN l."subRecipeId" IS NULL THEN ${entitySchema.enum.ingredient} ELSE ${entitySchema.enum.recipe} END AS "targetKind",
+        coalesce(g.shortcode, sub.shortcode) AS target, coalesce(g.name, sub.name) AS "targetName",
         l."parseQuality"->>'confidence' AS confidence,
         coalesce((l."parseQuality"->>'fell_back')::boolean, false) AS "fellBack",
         coalesce((l."parseQuality"->>'unparsed_digit')::boolean, false) AS "unparsedDigit"
       FROM "RecipeSection" s JOIN "RecipeSectionIngredient" l ON l."recipeSectionId" = s.id AND ${notDeleted("l")}
       LEFT JOIN "Ingredient" g ON g.id = l."ingredientId"
+      LEFT JOIN "Recipe" sub ON sub.id = l."subRecipeId"
       WHERE s."recipeId" = ${recipe.id}::uuid AND ${notDeleted("s")}
         AND (l."parseQuality"->>'confidence' = ${parseConfidenceSchema.enum.low} OR (l."parseQuality"->>'fell_back')::boolean OR (l."parseQuality"->>'unparsed_digit')::boolean)
       ORDER BY s."sortOrder" NULLS LAST, l."sortOrder" NULLS LAST LIMIT 15`,
@@ -230,10 +235,10 @@ export async function recipeOperatorReport(
       title: "Lines to check",
       empty: "Every line parsed with confidence.",
       rows: weak.map((line): ReportRecordRow => ({
-        entity: line.ingredient ? "ingredient" : null,
-        id: line.ingredient,
+        entity: line.target ? line.targetKind : null,
+        id: line.target,
         key: `line:${line.id}`,
-        title: line.rawLine ?? line.ingredientName ?? "Line",
+        title: line.rawLine ?? line.targetName ?? "Line",
         trailing: line.confidence,
         state: {
           kind: "warning",
@@ -243,8 +248,8 @@ export async function recipeOperatorReport(
               ? "Unparsed number"
               : "Low confidence",
         },
-        lines: line.ingredientName
-          ? [{ text: `Resolved to ${line.ingredientName}`, tone: "muted" }]
+        lines: line.targetName
+          ? [{ text: `Resolved to ${line.targetName}`, tone: "muted" }]
           : undefined,
       })),
     },

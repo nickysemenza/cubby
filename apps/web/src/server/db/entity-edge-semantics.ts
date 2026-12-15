@@ -41,8 +41,10 @@
  * `liveness` is the one place this file *does* make a normative claim: for
  * almost every edge, a live source row pointing at a soft-deleted target is a
  * bug (`must-target-live`, the referential-liveness audit's invariant). The
- * lone exception is `recipe`'s `"Ingredient.recipeId"` — see its own comment
- * in `entity-edges.ts`.
+ * exceptions are `recipe`'s two sub-recipe edges,
+ * `"RecipeSectionIngredient.subRecipeId"` and
+ * `"RecipeSectionIngredientOption.subRecipeId"` — see their own comments in
+ * the Recipe entity definition.
  */
 
 import type { EntityEdge } from "./entity-edge-types";

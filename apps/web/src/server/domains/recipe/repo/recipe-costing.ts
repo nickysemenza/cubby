@@ -594,14 +594,10 @@ export class RecipeCostingService {
       return value ? [{ id, totals: value }] : [];
     });
     if (updates.length === 0) return 0;
-    const changed = await commitRecipeTotals(this.db, {
-      updates,
-      freshOnlyIds: [],
-    });
+    await commitRecipeTotals(this.db, { updates, freshOnlyIds: [] });
     if (
-      changed.length > 0 &&
       (await enumerateStaleMealRecipeDecisionTotals(this.db, null, 1)).length >
-        0
+      0
     ) {
       await requestDerivedCatchUp(this.db);
     }

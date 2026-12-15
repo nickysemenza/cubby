@@ -10,7 +10,7 @@ import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entit
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const RECIPE_QUALITY_RULES_VERSION = 2;
+const RECIPE_QUALITY_RULES_VERSION = 3;
 
 type RecipeQualityRecord = Awaited<
   ReturnType<typeof loadRecipeQualityRecords>
@@ -68,11 +68,15 @@ async function loadRecipeQualityRecords(
         JOIN "RecipeSectionIngredient" dq_recipe_line
           ON dq_recipe_line."recipeSectionId" = dq_recipe_section."id"
           AND ${notDeleted("dq_recipe_line")}
-        JOIN "Ingredient" dq_recipe_ingredient
+        LEFT JOIN "Ingredient" dq_recipe_ingredient
           ON dq_recipe_ingredient."id" = dq_recipe_line."ingredientId"
           AND ${notDeleted("dq_recipe_ingredient")}
+        LEFT JOIN "Recipe" dq_recipe_sub_recipe
+          ON dq_recipe_sub_recipe."id" = dq_recipe_line."subRecipeId"
+          AND ${notDeleted("dq_recipe_sub_recipe")}
         WHERE dq_recipe_section."recipeId" = ${recipeColumn("id")}
           AND ${notDeleted("dq_recipe_section")}
+          AND (dq_recipe_ingredient."id" IS NOT NULL OR dq_recipe_sub_recipe."id" IS NOT NULL)
       )`,
       hasInstructions: sql<boolean>`EXISTS (
         SELECT 1 FROM "RecipeSection" dq_recipe_instructions

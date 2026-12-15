@@ -22,28 +22,26 @@ type RecipeWithRefsDB = typeof recipe.$inferSelect & {
 };
 
 /**
- * An ingredient row joined with its optional backing Recipe (set when the
- * ingredient is itself a sub-recipe). Shared building block for the types below.
+ * What a line or option points at: exactly one of the two is set (the tables'
+ * target CHECK). Shared building block for the types below.
  */
-type IngredientWithRecipeDB = typeof ingredient.$inferSelect & {
-  recipe: RecipeWithRefsDB | null;
+type LineTargetDB = {
+  ingredient: typeof ingredient.$inferSelect | null;
+  subRecipe: RecipeWithRefsDB | null;
 };
 
 /**
  * Type for one alternative option row attached to a recipe section line.
  */
 export type SectionIngredientOptionDB =
-  typeof recipeSectionIngredientOption.$inferSelect & {
-    ingredient: IngredientWithRecipeDB;
-  };
+  typeof recipeSectionIngredientOption.$inferSelect & LineTargetDB;
 
 /**
  * Type for recipe section ingredient with relations.
  * Also the element type of a deeply-nested section's `ingredients` array.
  */
-export type SectionIngredientDB =
-  typeof recipeSectionIngredient.$inferSelect & {
-    ingredient: IngredientWithRecipeDB;
+export type SectionIngredientDB = typeof recipeSectionIngredient.$inferSelect &
+  LineTargetDB & {
     options?: Array<SectionIngredientOptionDB>;
   };
 

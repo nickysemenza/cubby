@@ -423,9 +423,10 @@ Two different "a recipe inside something" relationships — don't conflate them:
   `RecipeSection`s; each section has ordered `RecipeSectionIngredient` rows
   (ingredient + `amounts` + `rawLine` + `modifier`). This is the recipe's own
   structure.
-- **Recipe-as-ingredient (composition).** When an `Ingredient.recipeId` is set,
-  that ingredient _is_ a sub-recipe; using it in another recipe's section nests
-  one recipe inside another. Costing memoizes sub-recipes (with a cycle guard).
+- **Sub-recipe line (composition).** A `RecipeSectionIngredient` or
+  `RecipeSectionIngredientOption` names exactly one target: `ingredientId` or
+  `subRecipeId`. A `subRecipeId` nests one recipe inside another; there is no
+  stand-in Ingredient row. Costing memoizes sub-recipes (with a cycle guard).
 - **MealRecipe (occurrence and preparation).** A `Meal` (a calendar day
   occasion) groups `MealRecipe` rows — each a recipe planned at a numeric
   `scale`, and optionally one physical preparation with expected and measured

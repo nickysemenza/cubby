@@ -3,242 +3,119 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { DrizzleTransaction } from "~/server/db";
 import {
-  entityIdentity,
   ingredient,
   recipe,
   recipeSection,
   recipeSectionIngredient,
+  recipeSectionIngredientOption,
 } from "~/server/db/schema";
 
 import { replaceRecipeSections } from "./update-helpers";
 
-type ShadowIngredientRow = {
-  id: string;
-  shortcode: string;
-  name: string;
-  aliases: string[];
-  recipeId: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-  deletedAt: Date | null;
-};
+type TargetRow = { ingredientId: string | null; subRecipeId: string | null };
 
-describe("replaceRecipeSections sub-recipe link deduplication", () => {
-  it("resolves a repeated sub-recipe shadow ingredient once across duplicate lines in the same section and across sections", async () => {
+describe("replaceRecipeSections line targets", () => {
+  it("writes exactly one of ingredientId or subRecipeId per line and option, and creates no ingredients", async () => {
     const parentRecipeId = testEntityId("recipe", "parent-curry");
     const subRecipeId = testEntityId("recipe", "sub-spice-blend");
     const subRecipeCode = testShortcode("recipe", "sub-spice-blend");
-    const regularIngredientId = testEntityId("ingredient", "onion");
-    const regularIngredientCode = testShortcode("ingredient", "onion");
+    const onionId = testEntityId("ingredient", "onion");
+    const onionCode = testShortcode("ingredient", "onion");
 
-    const shadowIngredients: ShadowIngredientRow[] = [];
-    const insertedSectionIngredients: Array<
-      Array<{
-        recipeSectionId: string;
-        ingredientId: string;
-        rawLine: string | null;
-      }>
-    > = [];
-    let sectionCounter = 0;
-    let activeSavepoints = 0;
-    let maxConcurrentSavepoints = 0;
-    let shadowInsertCount = 0;
+    const lines: TargetRow[] = [];
+    const options: TargetRow[] = [];
+    const writtenTables: unknown[] = [];
+    let generatedId = 0;
 
-    const txObj = {
+    const tx = {
       rollback() {
         throw new Error("rollback");
       },
-      select(cols: Record<string, unknown>) {
-        return {
-          from(table: unknown) {
-            return {
-              where() {
-                if (table === recipeSection) {
-                  return Promise.resolve([]);
-                }
-                return {
-                  limit: async () => {
-                    await Promise.resolve();
-                    if (table === recipe) {
-                      if ("name" in cols) {
-                        return [{ name: "Synthetic Spice Blend" }];
-                      }
-                      return [{ id: subRecipeId }];
-                    }
-                    if (table === ingredient) {
-                      // `resolveLiveShortcode` selects only `{ id }`;
-                      // `findOrCreateWithShortcode` selects full table columns.
-                      if (Object.keys(cols).length === 1 && "id" in cols) {
-                        return [{ id: regularIngredientId }];
-                      }
-                      return shadowIngredients.slice(0, 1);
-                    }
-                    return [];
-                  },
-                };
-              },
-            };
-          },
-        };
-      },
-      insert(table: unknown) {
-        return {
-          values(rawValues: unknown) {
-            const rows = Array.isArray(rawValues) ? rawValues : [rawValues];
-            if (table === entityIdentity) {
-              return Promise.resolve([]);
-            }
-            if (table === recipeSectionIngredient) {
-              insertedSectionIngredients.push(
-                rows as Array<{
-                  recipeSectionId: string;
-                  ingredientId: string;
-                  rawLine: string | null;
-                }>,
-              );
-              const returned = rows.map((_, idx) => ({
-                id: `line-${insertedSectionIngredients.length}-${idx}`,
-              }));
-              return {
-                returning: async () => {
-                  await Promise.resolve();
-                  return returned;
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () =>
+            table === recipeSection
+              ? Promise.resolve([])
+              : {
+                  limit: async () =>
+                    table === recipe
+                      ? [{ id: subRecipeId }]
+                      : table === ingredient
+                        ? [{ id: onionId }]
+                        : [],
                 },
-              };
-            }
-            return {
-              returning: async () => {
-                await Promise.resolve();
-                if (table === recipeSection) {
-                  return rows.map((row) => ({
-                    ...(row as Record<string, unknown>),
-                    id: `section-${++sectionCounter}`,
-                  }));
-                }
-                if (table === ingredient) {
-                  shadowInsertCount += 1;
-                  const inserted: ShadowIngredientRow[] = [];
-                  for (const raw of rows as Array<{
-                    id: string;
-                    shortcode: string;
-                    name: string;
-                    aliases?: string[];
-                    recipeId?: string | null;
-                  }>) {
-                    if (
-                      raw.recipeId &&
-                      shadowIngredients.some(
-                        (existing) =>
-                          existing.recipeId === raw.recipeId &&
-                          existing.deletedAt === null,
-                      )
-                    ) {
-                      throw Object.assign(
-                        new Error(
-                          'duplicate key value violates unique constraint "Ingredient_recipeId_key"',
-                        ),
-                        {
-                          code: "23505",
-                          constraint: "Ingredient_recipeId_key",
-                        },
-                      );
-                    }
-                    const now = new Date();
-                    const stored: ShadowIngredientRow = {
-                      id: raw.id,
-                      shortcode: raw.shortcode,
-                      name: raw.name,
-                      aliases: raw.aliases ?? [],
-                      recipeId: raw.recipeId ?? null,
-                      createdAt: now,
-                      updatedAt: now,
-                      deletedAt: null,
-                    };
-                    shadowIngredients.push(stored);
-                    inserted.push(stored);
-                  }
-                  return inserted;
-                }
-                return [];
-              },
-            };
-          },
-        };
-      },
-      async transaction<T>(
-        run: (sp: DrizzleTransaction) => Promise<T>,
-      ): Promise<T> {
-        if (activeSavepoints > 0) {
-          throw new Error("Overlapping SAVEPOINT detected on tx");
-        }
-        activeSavepoints += 1;
-        maxConcurrentSavepoints = Math.max(
-          maxConcurrentSavepoints,
-          activeSavepoints,
-        );
-        try {
-          return await run(txObj as unknown as DrizzleTransaction);
-        } finally {
-          activeSavepoints -= 1;
-        }
-      },
+        }),
+      }),
+      insert: (table: unknown) => ({
+        values(rawValues: unknown) {
+          const rows = (
+            Array.isArray(rawValues) ? rawValues : [rawValues]
+          ) as Array<Record<string, unknown> & TargetRow>;
+          writtenTables.push(table);
+          if (table === recipeSectionIngredient) lines.push(...rows);
+          if (table === recipeSectionIngredientOption) options.push(...rows);
+          const returned = rows.map((row) => ({
+            ...row,
+            id: `row-${++generatedId}`,
+          }));
+          return Object.assign(Promise.resolve(returned), {
+            returning: async () => returned,
+          });
+        },
+      }),
+    } as unknown as DrizzleTransaction;
+
+    const subRecipeLine = {
+      type: "recipe" as const,
+      recipeId: subRecipeCode,
+      ingredientId: null,
+      amounts: [{ value: 1, unit: "tsp" }],
+      rawLine: "1 tsp synthetic spice blend",
     };
-
-    const tx = txObj as unknown as DrizzleTransaction;
-
     await replaceRecipeSections(tx, parentRecipeId, [
       {
         name: "Marinade",
         instructions: [{ instruction: "Coat with half the spice blend." }],
         ingredients: [
           {
-            type: "recipe",
-            recipeId: subRecipeCode,
-            ingredientId: null,
-            amounts: [{ value: 1, unit: "tsp" }],
-            rawLine: "1 tsp synthetic spice blend",
-          },
-          {
-            type: "recipe",
-            recipeId: subRecipeCode,
-            ingredientId: null,
-            amounts: [{ value: 0.5, unit: "tsp" }],
-            rawLine: "1/2 tsp synthetic spice blend, reserved",
+            ...subRecipeLine,
+            options: [
+              // Same target as the line itself: not an alternative.
+              { type: "recipe", recipeId: subRecipeCode },
+              { type: "ingredient", ingredientId: onionCode },
+            ],
           },
           {
             type: "ingredient",
-            ingredientId: regularIngredientCode,
+            ingredientId: onionCode,
             recipeId: null,
             amounts: [{ value: 1, unit: "whole" }],
             rawLine: "1 onion, diced",
+            options: [{ type: "recipe", recipeId: subRecipeCode }],
           },
         ],
       },
       {
         name: "Finishing Sauce",
         instructions: [{ instruction: "Stir in remaining spice blend." }],
-        ingredients: [
-          {
-            type: "recipe",
-            recipeId: subRecipeCode,
-            ingredientId: null,
-            amounts: [{ value: 1, unit: "tsp" }],
-            rawLine: "1 tsp synthetic spice blend",
-          },
-        ],
+        ingredients: [subRecipeLine],
       },
     ]);
 
-    expect(shadowIngredients).toHaveLength(1);
-    expect(shadowInsertCount).toBe(1);
-    expect(maxConcurrentSavepoints).toBe(1);
-    const shadowIngredientId = shadowIngredients[0]!.id;
-    expect(insertedSectionIngredients).toHaveLength(2);
-    expect(
-      insertedSectionIngredients[0]?.map((row) => row.ingredientId),
-    ).toEqual([shadowIngredientId, shadowIngredientId, regularIngredientId]);
-    expect(
-      insertedSectionIngredients[1]?.map((row) => row.ingredientId),
-    ).toEqual([shadowIngredientId]);
+    const targets = (rows: TargetRow[]) =>
+      rows.map(({ ingredientId, subRecipeId: recipeTarget }) => ({
+        ingredientId,
+        subRecipeId: recipeTarget,
+      }));
+    expect(targets(lines)).toEqual([
+      { ingredientId: null, subRecipeId },
+      { ingredientId: onionId, subRecipeId: null },
+      { ingredientId: null, subRecipeId },
+    ]);
+    expect(targets(options)).toEqual([
+      { ingredientId: onionId, subRecipeId: null },
+      { ingredientId: null, subRecipeId },
+    ]);
+    expect(writtenTables).not.toContain(ingredient);
   });
 });

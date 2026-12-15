@@ -19,7 +19,6 @@ import { rawProductWithMappings } from "@cubby/schemas/product-raw-read";
  * these mutate.
  */
 import { type RecipeRef } from "@cubby/schemas/recipe";
-import type { RawRecipeTopLevel as RecipeTopLevel } from "@cubby/schemas/recipe-shared";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import {
   and,
@@ -61,7 +60,6 @@ import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helper
 import {
   appearsInRecipesRefsForIngredientSql,
   computeRecipeUsages,
-  dbRecipeToTopLevel,
   liveRecipeCountForIngredientSql,
   ownRecipeCountForIngredientSql,
 } from "~/server/domains/recipe/repo/helpers";
@@ -90,7 +88,7 @@ export const getIngredientsByIDsLean = async (
   }));
 };
 
-/** The standalone ingredient named exactly (name or alias, any case), or null. */
+/** The ingredient named exactly (name or alias, any case), or null. */
 export const findIngredientIdByName = async (
   db: Database,
   name: string,
@@ -171,7 +169,7 @@ export interface IngredientMergeCandidate {
 
 /**
  * One batched SQL query for Stage 1 deterministic ingredient matching:
- * returns live standalone ingredients matching any requested name/canonical key
+ * returns live ingredients matching any requested name/canonical key
  * on exact lowercased `name`/`aliases` OR via English-stemmed FTS (so stored
  * plurals like "scallions" are fetched alongside exact matches for JS-side
  * canonical verification).
@@ -206,13 +204,7 @@ export const findExactIngredientCandidatesBatch = async (
       aliases: ingredient.aliases,
     })
     .from(ingredient)
-    .where(
-      and(
-        notDeleted(ingredient),
-        isNull(ingredient.recipeId),
-        or(exactPredicate, stemmedPredicate),
-      ),
-    );
+    .where(and(notDeleted(ingredient), or(exactPredicate, stemmedPredicate)));
 
   return rows.map((row) => ({
     id: row.id,
@@ -235,7 +227,7 @@ const lexicalIngredientRowSchema = z.object({
 
 /**
  * Batched Postgres trigram + FTS shortlist retrieval for Stage 2 ingredient
- * merge candidates. Returns up to `limitPerQuery` live standalone ingredients
+ * merge candidates. Returns up to `limitPerQuery` live ingredients
  * per query, each annotated with its live linked-product count.
  */
 export const findLexicalIngredientCandidatesBatch = async (
@@ -303,11 +295,7 @@ export const findLexicalIngredientCandidatesBatch = async (
                 ${ingredient.name} ASC
             ) AS "rank"
           FROM ${ingredient}
-          WHERE ${and(
-            notDeleted(ingredient),
-            isNull(ingredient.recipeId),
-            or(...predicates),
-          )}
+          WHERE ${and(notDeleted(ingredient), or(...predicates))}
           ORDER BY "rank"
           LIMIT ${limitPerQuery}
         )`,
@@ -336,7 +324,7 @@ export const findLexicalIngredientCandidatesBatch = async (
   return byQuery;
 };
 
-/** Hydrate live standalone ingredients (with product counts) by entity ID. */
+/** Hydrate live ingredients (with product counts) by entity ID. */
 export const loadIngredientMergeCandidatesByIds = async (
   db: Database | DrizzleTransaction,
   ids: readonly IngredientId[],
@@ -354,13 +342,7 @@ export const loadIngredientMergeCandidatesByIds = async (
       productCount: productCountSql,
     })
     .from(ingredient)
-    .where(
-      and(
-        notDeleted(ingredient),
-        isNull(ingredient.recipeId),
-        inArray(ingredient.id, uniqueIds),
-      ),
-    );
+    .where(and(notDeleted(ingredient), inArray(ingredient.id, uniqueIds)));
 
   return new Map(
     rows.map((row) => [
@@ -413,7 +395,14 @@ const ingredientIdsInLiveRecipes = (ownOnly: boolean) =>
         ownOnly ? isNull(recipe.cookbookId) : undefined,
       ),
     )
-    .where(notDeleted(recipeSectionIngredient));
+    .where(
+      and(
+        notDeleted(recipeSectionIngredient),
+        // A sub-recipe line has no Ingredient; a NULL in a NOT IN list matches
+        // no rows at all.
+        isNotNull(recipeSectionIngredient.ingredientId),
+      ),
+    );
 
 // Live products whose persisted conversion coverage is complete. A product
 // with no current coverage row is unknown, so it does not close the gap. The
@@ -524,38 +513,9 @@ const loadIngredientRecipeUsages = async (
 };
 
 /** The recipe a recipe-as-ingredient row stands for, while it is live. */
-const loadIngredientRecipes = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly string[],
-) => {
-  const rows = await getRelationalDb(db).query.ingredient.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          inArray(
-            ingredient.id,
-            ids.map((id) => parseEntityId("ingredient", id)),
-          ),
-        ),
-    },
-    columns: { id: true },
-    with: { recipe: { with: recipeSourceRelations } },
-  });
-  return new Map<string, RecipeTopLevel | null>(
-    rows.map((row) => [
-      row.id,
-      row.recipe && row.recipe.deletedAt === null
-        ? dbRecipeToTopLevel(row.recipe)
-        : null,
-    ]),
-  );
-};
-
 /**
  * The Ingredient read, stated once: list pages, selected projections and the
- * single-record read all select through it. The declared list scope keeps a
- * recipe's own ingredient rows out of pages.
+ * single-record read all select through it.
  */
 export const ingredientScaffold = listScaffold("ingredient", ingredient, {
   readSchema: ingredientRepositoryReadSchema,
@@ -652,7 +612,6 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
       const usages = bind.ids(({ db, ids }) =>
         loadIngredientRecipeUsages(db, ids),
       );
-      const recipes = bind.ids(({ db, ids }) => loadIngredientRecipes(db, ids));
       return [
         summaries.fields(
           rawIngredientList.pick({ productSummaries: true }),
@@ -685,11 +644,6 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
         usages.fields(
           rawIngredientDetail.pick({ recipeUsages: true }),
           (row, loaded) => ({ recipeUsages: loaded.get(row.id) ?? [] }),
-          { scope: "detail" },
-        ),
-        recipes.fields(
-          rawIngredientDetail.pick({ recipe: true }),
-          (row, loaded) => ({ recipe: loaded.get(row.id) ?? null }),
           { scope: "detail" },
         ),
       ];

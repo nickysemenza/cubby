@@ -111,6 +111,15 @@ export const computeRecipeUsages = (
   return { recipeUsages, appearsInRecipes };
 };
 
+/** The target CHECK guarantees an Ingredient wherever a row has no sub-recipe. */
+const requireLineIngredient = (
+  row: SectionIngredientDB | SectionIngredientOptionDB,
+) => {
+  if (!row.ingredient)
+    throw new Error(`Recipe line ${row.id} names no ingredient or sub-recipe`);
+  return row.ingredient;
+};
+
 const sectionIngredientOptionToAPI = (
   option: SectionIngredientOptionDB,
 ): RecipeLineOptionOut => {
@@ -121,8 +130,8 @@ const sectionIngredientOptionToAPI = (
     quantity: option.quantity,
     modifier: option.modifier,
   };
-  if (option.ingredient?.recipe) {
-    const sub = option.ingredient.recipe;
+  if (option.subRecipe) {
+    const sub = option.subRecipe;
     return {
       ...shared,
       type: "recipe",
@@ -140,7 +149,7 @@ const sectionIngredientOptionToAPI = (
       ingredient: null,
     };
   }
-  const ing = option.ingredient;
+  const ing = requireLineIngredient(option);
   return {
     ...shared,
     type: "ingredient",
@@ -179,15 +188,15 @@ const sectionIngredientToAPI = (
     createdAt: sectionIngredient.createdAt,
     updatedAt: sectionIngredient.updatedAt,
   };
-  if (sectionIngredient.ingredient?.recipe) {
+  if (sectionIngredient.subRecipe) {
     return {
       ...sharedFields,
       type: "recipe",
-      recipe: dbRecipeToTopLevel(sectionIngredient.ingredient.recipe),
+      recipe: dbRecipeToTopLevel(sectionIngredient.subRecipe),
       ingredient: null,
     };
   } else {
-    const ingredient = sectionIngredient.ingredient;
+    const ingredient = requireLineIngredient(sectionIngredient);
     return {
       ...sharedFields,
       type: "ingredient",
@@ -224,7 +233,7 @@ export const recipeProvenanceFields = (recipeData: RecipeProvenanceRow) => ({
   }),
 });
 
-export const dbRecipeToTopLevel = (
+const dbRecipeToTopLevel = (
   recipeData: RecipeProvenanceRow,
 ): RecipeTopLevel => {
   return {

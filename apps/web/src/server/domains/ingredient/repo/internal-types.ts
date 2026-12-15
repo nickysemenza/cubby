@@ -1,4 +1,4 @@
-import { isNull, or } from "drizzle-orm";
+import { or } from "drizzle-orm";
 
 import {
   buildSearchConditions,
@@ -39,13 +39,5 @@ export const buildIngredientWhere = (
         ),
       );
 
-  return buildSearchConditions(
-    ingredient,
-    [],
-    [
-      nameOrAliasCondition,
-      // Filter for standalone ingredients only, not recipe ingredients
-      isNull(ingredient.recipeId),
-    ],
-  );
+  return buildSearchConditions(ingredient, [], [nameOrAliasCondition]);
 };
