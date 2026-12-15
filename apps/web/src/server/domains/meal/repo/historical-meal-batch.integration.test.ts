@@ -1,3 +1,4 @@
+import { diaryLogInput } from "@cubby/schemas/diary";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { count, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -8,13 +9,14 @@ import {
   historicalMealBatchOut,
 } from "~/contracts/historical-meal.schemas";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   meal,
   mealFoodEntry,
   mealRecipePortion,
   mealSourceReceipt,
 } from "~/server/db/schema";
+import { logDiaryFoodsTx } from "~/server/domains/diary/repo/move";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { createMcpServer } from "~/server/mcp/server";
 import {
@@ -288,6 +290,47 @@ describe("historical Meal batches", () => {
     expect((await tableRows()).map((receipt) => receipt.mealId)).toEqual(
       Array(2).fill((await tableRows())[0]?.mealId),
     );
+  });
+
+  it("serializes a concurrent Diary log and a historical apply into one empty slot", async () => {
+    const memberId = await seedMember("Concurrent eater");
+    const input = batch(memberId, [manual("historical")]);
+    const preview = await run(input);
+    const current = diaryLogInput.parse({
+      date,
+      mealType: "breakfast",
+      entries: [
+        {
+          ledgerPartyId: memberId,
+          sourceKind: "manual",
+          name: "Fixture cereal",
+          nutrients: { kcal: 110 },
+          amount: null,
+          isEstimate: false,
+        },
+      ],
+    });
+    const [history, logged] = await Promise.all([
+      run(input, preview.previewToken),
+      withTransaction(ctx.db, (tx) => logDiaryFoodsTx(tx, current, ctx.actor)),
+    ]);
+    // When Diary wins, the import must return for review. When the import
+    // wins, the Diary log must append to its meal.
+    expect(["applied", "blocked"]).toContain(history.outcome);
+    const db = getDb(ctx.db);
+    const meals = await db
+      .select({ shortcode: meal.shortcode })
+      .from(meal)
+      .where(eq(meal.date, date));
+    expect(meals).toEqual([{ shortcode: logged.mealId }]);
+    expect(await tableRows()).toHaveLength(
+      history.outcome === "applied" ? 1 : 0,
+    );
+    expect(
+      await db.select({ id: mealFoodEntry.id }).from(mealFoodEntry),
+    ).toHaveLength(history.outcome === "applied" ? 2 : 1);
+    if (history.outcome === "blocked")
+      expect(history.slots[0]?.rows[0]?.status).toBe("overlap");
   });
 
   it("requires review for overlap and rejects a stale preview without touching plans or other eaters", async () => {

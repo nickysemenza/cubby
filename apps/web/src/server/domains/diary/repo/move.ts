@@ -345,6 +345,5 @@ async function lockSlot(
   tx: DrizzleTransaction,
   input: Omit<DiaryMoveInput, "entry">,
 ) {
-  if (!input.targetMealId)
-    await lockMealSlots(tx, [input]);
+  if (!input.targetMealId) await lockMealSlots(tx, [input]);
 }

@@ -47,6 +47,7 @@ import {
   saveMealRecipePreparation,
   yieldBasisFor,
 } from "./portions";
+import { lockMealSlots } from "./slot-lock";
 
 type BatchRow = HistoricalMealBatchOut["slots"][number]["rows"][number];
 type PlannedRow = {
@@ -163,13 +164,12 @@ export async function historicalMealBatch(
       const transactionDb = databaseForTransaction(tx);
       // Serialize imports into each household slot across sources and members.
       // Row locks below also keep ordinary diary edits off the reviewed meals.
-      if (apply)
+      if (apply) {
         await advisoryXactLocks(tx, "source", [
           JSON.stringify(["historical-meal-member", input.memberId]),
-          ...input.slots.map(({ date, mealType }) =>
-            JSON.stringify(["historical-meal-slot", date, mealType]),
-          ),
         ]);
+        await lockMealSlots(tx, input.slots);
+      }
       const parties = apply
         ? await lockLedgerPartiesForReference(tx, [input.memberId])
         : await tx
