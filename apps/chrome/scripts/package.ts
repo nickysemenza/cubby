@@ -92,7 +92,6 @@ async function verifyRelease(origins: string[]) {
     fail("dist/manifest.json is missing the pinned public key");
   const required = [
     "manifest.json",
-    "build-info.json",
     "brand.css",
     "orchard.css",
     "browser-domains.js",

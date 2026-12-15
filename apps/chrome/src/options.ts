@@ -24,11 +24,7 @@ import type {
 } from "./api.ts";
 import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
-import {
-  BUILD_ID,
-  CAPTURE_ORIGINS,
-  UPDATER_ENABLED,
-} from "./capture-origins.ts";
+import { CAPTURE_ORIGINS, UPDATER_ENABLED } from "./capture-origins.ts";
 import {
   BROAD_ORIGINS,
   hasBroadAccess,
@@ -475,7 +471,6 @@ function renderUpdater() {
   const statusText = byId("updater-status-text");
   const devRow = byId("updater-dev-row");
   const devLabel = byId("updater-dev-label");
-  const holdInput = byId<HTMLInputElement>("updater-hold");
 
   if (!UPDATER_ENABLED || !updaterStatus?.ok) {
     banner.hidden = true;
@@ -487,8 +482,7 @@ function renderUpdater() {
   checkRow.hidden = false;
   const hasStaged = Boolean(
     updaterStatus.stagedVersion &&
-    updaterStatus.stagedBuildId &&
-    updaterStatus.stagedBuildId !== BUILD_ID,
+    updaterStatus.stagedVersion !== updaterStatus.runningVersion,
   );
   banner.hidden = !hasStaged;
   if (hasStaged) {
@@ -517,7 +511,6 @@ function renderUpdater() {
     devLabel.textContent = updaterStatus.releaseFloor
       ? `Local build · floor ${updaterStatus.releaseFloor}`
       : "Local build";
-    holdInput.checked = Boolean(updaterStatus.holdLocal);
   }
 }
 
@@ -2173,19 +2166,6 @@ byId("updater-check").addEventListener("click", () => {
       btn.disabled = false;
       updaterStatus = res;
       updaterMessage = null;
-      renderUpdater();
-    });
-});
-
-byId<HTMLInputElement>("updater-hold").addEventListener("change", (event) => {
-  const checked = (event.target as HTMLInputElement).checked;
-  void sendToWorker<UpdaterStatus | null>({
-    type: "updater-hold",
-    hold: checked,
-  })
-    .catch(() => null)
-    .then((res) => {
-      if (res) updaterStatus = res;
       renderUpdater();
     });
 });

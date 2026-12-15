@@ -12,7 +12,6 @@
  * server is accepted.
  */
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
@@ -79,9 +78,6 @@ if (versionOverride) {
   }
 }
 const version = versionOverride || String(rawManifest["version"] ?? "2.72.0");
-const buildId =
-  process.env["CUBBY_CAPTURE_BUILD_ID"]?.trim() ||
-  `${version}-${randomBytes(4).toString("hex")}`;
 const buildLabel = `v${version} · ${gitBuildLabel()}`;
 
 const captureOrigins = (process.env["CUBBY_CAPTURE_ORIGINS"] ?? "")
@@ -141,7 +137,6 @@ await writeFile(
     `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};`,
     `export const ALLOW_LOCAL_ORIGINS = ${JSON.stringify(allowLocalOrigins)};`,
     `export const UPDATER_ENABLED = ${JSON.stringify(updaterEnabled)};`,
-    `export const BUILD_ID = ${JSON.stringify(buildId)};`,
   ].join("\n") + "\n",
 );
 await mkdir(join(dist, "wasm"));
@@ -167,18 +162,6 @@ if (cubbyMatches.length) {
 await writeFile(
   join(dist, "manifest.json"),
   JSON.stringify(manifestObj, null, 2) + "\n",
-);
-await writeFile(
-  join(dist, "build-info.json"),
-  JSON.stringify(
-    {
-      version,
-      buildId,
-      builtAt: new Date().toISOString(),
-    },
-    null,
-    2,
-  ) + "\n",
 );
 await cp(
   join(repo, "packages/design-tokens/brand.css"),

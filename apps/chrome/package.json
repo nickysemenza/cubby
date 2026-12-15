@@ -8,7 +8,6 @@
     "build": "node scripts/build.ts",
     "build:prod": "CUBBY_CAPTURE_ORIGINS=https://cubby.nickysemenza.com node scripts/build.ts",
     "package": "node scripts/package.ts",
-    "sign-release": "node scripts/sign-release.ts",
     "sync": "node scripts/sync.ts",
     "test": "node scripts/build.ts && playwright test",
     "test:ci": "playwright install --no-shell chromium && pnpm test",

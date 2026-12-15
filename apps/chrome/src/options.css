@@ -1046,19 +1046,13 @@ details[open] > summary::before {
 
 .updater-dev-row {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: var(--brand-radius-well);
-  background: var(--brand-tray);
-}
-
-.updater-dev-meta {
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 8px;
   font-size: 12px;
+  border-radius: var(--brand-radius-well);
+  background: var(--brand-tray);
 }
 
 footer {
