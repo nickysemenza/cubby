@@ -679,9 +679,7 @@ export function RecordGlance<E extends GenericDetailEntity>({
               <dt className="text-muted-foreground">
                 <GlanceLabel item={item} />
               </dt>
-              <dd className="font-mono tabular-nums">
-                {item.value}
-              </dd>
+              <dd className="font-mono tabular-nums">{item.value}</dd>
             </div>
           ) : (
             <GlanceFigure key={item.id} item={item} hero={index === 0} />
