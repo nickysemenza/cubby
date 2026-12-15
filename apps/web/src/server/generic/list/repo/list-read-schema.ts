@@ -1,8 +1,5 @@
 import { type ListEntity } from "~/entity/model/list-contracts";
-import {
-  type ListProjection,
-  type ListReadRow,
-} from "~/entity/model/list-read-fields";
+import { type ListReadRow } from "~/entity/model/list-read-fields";
 import type { compileListReadSchema } from "~/entity/model/list-read-fields";
 
 export type RepositoryReadSchema = ReturnType<typeof compileListReadSchema> & {
@@ -58,12 +55,4 @@ export function selectListReadRows(
       fields.filter((field) => Object.hasOwn(row, field)),
     ),
   );
-}
-
-export function projectListRows(
-  read: RepositoryReadSchema,
-  rows: ListReadRow[],
-  projection: ListProjection,
-) {
-  return validateListReadRows(read, rows, projection);
 }

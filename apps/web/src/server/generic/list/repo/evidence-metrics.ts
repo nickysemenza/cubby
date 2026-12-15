@@ -32,12 +32,63 @@ export function compileEvidenceMetrics(input: {
     facts.evidenceMetrics;
   const rowSets: Readonly<Record<string, GeneratedRowSet>> = facts.rows;
   const sourceKeys = [...new Set(metrics.map((metric) => metric.rows))];
+  const sourceUsage = new Map<string, number>();
+  for (const metric of metrics)
+    sourceUsage.set(metric.rows, (sourceUsage.get(metric.rows) ?? 0) + 1);
+  for (const metric of metrics) {
+    const rowSet = rowSets[metric.rows];
+    if (rowSet?.storage.kind !== "repository")
+      throw new Error(
+        `${input.entity}.${metric.key} needs repository evidence`,
+      );
+  }
   const sources = sourceKeys.map((key, index) => {
-    return sql`${sql.identifier(`evidence_rows_${index}`)} AS (
+    const materialize = (sourceUsage.get(key) ?? 0) > 1;
+    return sql`${sql.identifier(`evidence_rows_${index}`)} AS ${materialize ? sql`MATERIALIZED ` : sql``}(
       SELECT row_set.* FROM (${repositoryRowSetSql(input.entity, key, input.rows, input.context)}) row_set
       WHERE row_set.owner IN (SELECT id FROM memberships)
     )`;
   });
+  const ungrouped = input.groupBy.length === 0;
+  if (ungrouped) {
+    const totals = metrics.map((metric, index) => {
+      const column = (name: string) => sql`row_set.${sql.identifier(name)}`;
+      const sourceIndex = sourceKeys.indexOf(metric.rows);
+      // An absent contributor set is a known zero. A present set containing
+      // only NULL values keeps its NULL sum and zero coverage.
+      return sql`${sql.identifier(`evidence_totals_${index}`)} AS (
+        SELECT CASE WHEN count(*) = 0 THEN
+          jsonb_build_object('sum', 0, 'presentCount', 0, 'totalCount', 0, 'coverage', NULL)
+        ELSE
+          jsonb_build_object(
+            'sum', sum(value)::double precision, 'presentCount', count(value)::int,
+            'totalCount', count(*)::int,
+            'coverage', count(value)::double precision / nullif(count(*), 0))
+        END AS value
+        FROM (SELECT DISTINCT ${column(metric.identity)}::text AS identity,
+          ${column(metric.value)}::numeric AS value
+          FROM ${sql.identifier(`evidence_rows_${sourceIndex}`)} row_set
+          WHERE ${metric.where === undefined ? sql`true` : column(metric.where)}) contributors
+      )`;
+    });
+    const all = [...sources, ...totals];
+    return (
+      _scopes: readonly (readonly number[])[],
+      _options?: { uniqueRoots?: boolean },
+    ) => ({
+      ctes: metrics.length ? sql`, ${sql.join(all, sql`, `)}` : sql``,
+      object: (_dimensions: "prefix" | readonly number[], _path: SQL): SQL => {
+        if (metrics.length === 0) return sql`'{}'::jsonb`;
+        return sql`jsonb_build_object(${sql.join(
+          metrics.flatMap((metric, index) => [
+            sql`${metric.key}::text`,
+            sql`(SELECT metric_total.value FROM ${sql.identifier(`evidence_totals_${index}`)} metric_total)`,
+          ]),
+          sql`, `,
+        )})`;
+      },
+    });
+  }
   const ctes = [
     ...sources,
     ...metrics.map((metric, index) => {
@@ -74,7 +125,11 @@ export function compileEvidenceMetrics(input: {
     )`;
     }),
   ];
-  return (scopes: readonly (readonly number[])[]) => {
+  return (
+    scopes: readonly (readonly number[])[],
+    options?: { uniqueRoots?: boolean },
+  ) => {
+    const distinct = options?.uniqueRoots ? sql`` : sql`DISTINCT `;
     // One coordinate per root and scope, irrespective of overlapping leaves.
     const coordinates = sql`metric_coordinates AS (${sql.join(
       scopes.map((dimensions) => {
@@ -84,7 +139,7 @@ export function compileEvidenceMetrics(input: {
         const path = dimensions.map(
           (dimension) => sql`m.path[${sql.raw(String(dimension + 1))}]`,
         );
-        return sql`SELECT DISTINCT id, ARRAY[${sql.join(indexes, sql`, `)}]::int[] AS dimensions,
+        return sql`SELECT ${distinct}id, ARRAY[${sql.join(indexes, sql`, `)}]::int[] AS dimensions,
         ARRAY[${sql.join(path, sql`, `)}]::text[] AS path FROM memberships m`;
       }),
       sql` UNION ALL `,

@@ -235,7 +235,7 @@ async function loadRows(
   db: Database,
   input: Extract<FilterOptionsInput, { kind: FilterOptionKind }>,
   selectedOnly: boolean,
-): Promise<OptionRow[]> {
+): Promise<{ rows: OptionRow[]; hasNextPage: boolean }> {
   const dbClient = getDb(db);
   const spec = optionSpec(input.kind, kernelScaffold);
   const offset = selectedOnly ? 0 : Number(input.cursor ?? "0");
@@ -262,7 +262,7 @@ async function loadRows(
 
   // Parse this dynamic projection once at the raw-query seam. `internalId`
   // exists only for the location decorator.
-  const rows = await query
+  const fetched = await query
     .where(
       and(
         notDeleted(spec.from),
@@ -278,12 +278,16 @@ async function loadRows(
     .limit(limit ?? 50)
     .offset(offset);
 
+  const hasNextPage = !selectedOnly && fetched.length > input.limit;
+  // Drop the lookahead row before parsing or decorating.
+  const rows = selectedOnly ? fetched : fetched.slice(0, input.limit);
   const parsedRows = rows.map((row) => ({
     ...parseOptionQueryRow(row),
     detail: detailOf(spec.detail, row.details),
   }));
-  if (!spec.decorate) return parsedRows.map(toOptionRow);
-  return spec.decorate(
+  if (!spec.decorate || parsedRows.length === 0)
+    return { rows: parsedRows.map(toOptionRow), hasNextPage };
+  const decorated = await spec.decorate(
     db,
     parsedRows.map((row) => {
       if (row.internalId === undefined) {
@@ -295,13 +299,14 @@ async function loadRows(
       };
     }),
   );
+  return { rows: decorated, hasNextPage };
 }
 
 async function loadEntityRows(
   db: Database,
   input: Extract<FilterOptionsInput, { source: "entity" }>,
   selectedOnly: boolean,
-): Promise<EntityOptionRow[]> {
+): Promise<{ rows: EntityOptionRow[]; hasNextPage: boolean }> {
   const entity: ShortcodeEntity = input.entity;
   const table: ShortcodeTable = SHORTCODE_TABLE[entity];
   const scaffold = kernelScaffold(entity);
@@ -326,7 +331,7 @@ async function loadEntityRows(
   if (withDates && !scaffold?.optionDates)
     throw new Error(`Filter option dates are not defined for ${entity}`);
   const selected = selectedOnly ? input.selectedIds : [];
-  const rows = await getDb(db)
+  const fetched = await getDb(db)
     .select({
       details: detailSql(detail),
       entityId: table.id,
@@ -350,31 +355,38 @@ async function loadEntityRows(
     .orderBy(...(count ? [desc(count)] : []), asc(label), asc(table.shortcode))
     .limit(selectedOnly ? 50 : input.limit + 1)
     .offset(selectedOnly ? 0 : Number(input.cursor ?? "0"));
+  const hasNextPage = !selectedOnly && fetched.length > input.limit;
+  // Drop the lookahead row before image resolution and row decoration.
+  const rows = selectedOnly ? fetched : fetched.slice(0, input.limit);
   const imageRows = rows.map((row) => ({
     ...row,
     entityId: z.string().parse(row.entityId),
   }));
-  const images = withLogo
-    ? await resolveEntityDisplayImages(
-        db,
-        imageRows.map((row) => ({
-          entityKind: entity,
-          entityId: row.entityId,
-        })),
-      )
-    : new Map();
-  return imageRows.map((row) => {
-    const option: EntityOptionRow = toOptionRow(
-      parseOptionQueryRow({ id: row.id, label: row.label }),
-    );
-    if (detail) option.detail = detailOf(detail, row.details);
-    if (count) option.count = Number(row.count);
-    if (withLogo)
-      option.logo = images.get(entityRefKey(entity, row.entityId)) ?? null;
-    if (kindColumn) option.kind = ledgerPartyKind.parse(row.kind);
-    if (emojiColumn) option.emoji = z.string().nullable().parse(row.emoji);
-    return option;
-  });
+  const images =
+    withLogo && imageRows.length > 0
+      ? await resolveEntityDisplayImages(
+          db,
+          imageRows.map((row) => ({
+            entityKind: entity,
+            entityId: row.entityId,
+          })),
+        )
+      : new Map();
+  return {
+    hasNextPage,
+    rows: imageRows.map((row) => {
+      const option: EntityOptionRow = toOptionRow(
+        parseOptionQueryRow({ id: row.id, label: row.label }),
+      );
+      if (detail) option.detail = detailOf(detail, row.details);
+      if (count) option.count = Number(row.count);
+      if (withLogo)
+        option.logo = images.get(entityRefKey(entity, row.entityId)) ?? null;
+      if (kindColumn) option.kind = ledgerPartyKind.parse(row.kind);
+      if (emojiColumn) option.emoji = z.string().nullable().parse(row.emoji);
+      return option;
+    }),
+  };
 }
 
 type EntityOptionRow = OptionRow &
@@ -468,41 +480,44 @@ export async function getFilterOptions(
   if (input.source === "tags") return getTagFilterOptions(db, input);
   if (input.source === "entity") {
     const withDates = input.include.includes("dates");
-    const [pageRowsRaw, selectedRowsRaw] = await Promise.all([
+    const [pageResult, selectedResult] = await Promise.all([
       loadEntityRows(db, input, false),
-      input.selectedIds.length > 0 ? loadEntityRows(db, input, true) : [],
+      input.selectedIds.length > 0
+        ? loadEntityRows(db, input, true)
+        : { rows: [], hasNextPage: false },
     ]);
-    const datedRows = withDates
-      ? await withOptionDates(db, input, [...pageRowsRaw, ...selectedRowsRaw])
-      : null;
+    const pageRowsRaw = pageResult.rows;
+    const selectedRowsRaw = selectedResult.rows;
+    const combinedRaw = [...pageRowsRaw, ...selectedRowsRaw];
+    const datedRows =
+      withDates && combinedRaw.length > 0
+        ? await withOptionDates(db, input, combinedRaw)
+        : null;
     const pageRows = datedRows
       ? datedRows.slice(0, pageRowsRaw.length)
       : pageRowsRaw;
     const selectedRows = datedRows
       ? datedRows.slice(pageRowsRaw.length)
       : selectedRowsRaw;
-    const hasNextPage = pageRows.length > input.limit;
-    const byId = new Map(
-      pageRows.slice(0, input.limit).map((row) => [row.id, row]),
-    );
+    const byId = new Map(pageRows.map((row) => [row.id, row]));
     for (const row of selectedRows) byId.set(row.id, row);
     return {
       items: [...byId.values()].map(({ detail, ...row }) =>
         detail ? { ...row, detail } : row,
       ),
-      nextCursor: hasNextPage
+      nextCursor: pageResult.hasNextPage
         ? String(Number(input.cursor ?? "0") + input.limit)
         : null,
     };
   }
-  const [pageRows, selectedRows] = await Promise.all([
+  const [pageResult, selectedResult] = await Promise.all([
     loadRows(db, input, false),
-    input.selectedIds.length > 0 ? loadRows(db, input, true) : [],
+    input.selectedIds.length > 0
+      ? loadRows(db, input, true)
+      : { rows: [], hasNextPage: false },
   ]);
-  const hasNextPage = pageRows.length > input.limit;
-  const page = pageRows.slice(0, input.limit);
-  const byId = new Map(page.map((row) => [row.id, row]));
-  for (const row of selectedRows) byId.set(row.id, row);
+  const byId = new Map(pageResult.rows.map((row) => [row.id, row]));
+  for (const row of selectedResult.rows) byId.set(row.id, row);
 
   const items = [...byId.values()].map(({ id, label, detail }) => {
     const item: FilterOptionsOut["items"][number] = { id, label };
@@ -511,7 +526,7 @@ export async function getFilterOptions(
   });
   return {
     items,
-    nextCursor: hasNextPage
+    nextCursor: pageResult.hasNextPage
       ? String(Number(input.cursor ?? "0") + input.limit)
       : null,
   };

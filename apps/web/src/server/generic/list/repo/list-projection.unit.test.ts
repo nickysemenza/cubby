@@ -1,11 +1,13 @@
 import { rawProductList } from "@cubby/schemas/product-raw-read";
-import { describe, expect, it } from "vite-plus/test";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { declaredListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { plantRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.plant.gen";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
+import { shipmentRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.shipment.gen";
 import { entityMetadata } from "~/entity/metadata";
 import { listEntities } from "~/entity/model/list-contracts";
 import { expenseListReadProjection } from "~/features/expense/list-read";
@@ -14,7 +16,9 @@ import { ingredientListReadProjection } from "~/features/ingredient/list-read";
 import { inventoryListReadProjection } from "~/features/inventory/list-read";
 import { locationListReadProjection } from "~/features/location/list-read";
 import { mealListReadProjection } from "~/features/meal/list-read";
-import { db } from "~/server/db";
+import { db, type Database } from "~/server/db";
+import { createDatabase } from "~/server/db/database-runtime";
+import * as readBoundary from "~/server/entity-kernel/read.boundary";
 import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";
 import {
   selectListReadRows,
@@ -275,5 +279,184 @@ describe("list projection group execution", () => {
     expect(() =>
       selectedListProjection(productRepositoryReadSchema, ["unknownField"]),
     ).toThrow("Unknown list field");
+  });
+
+  it("keeps machinery synchronous without consuming a prefetch limiter slot or marking row bindings", async () => {
+    const started: string[] = [];
+    const gateA = Promise.withResolvers<Map<string, string | null>>();
+    const gateB = Promise.withResolvers<Map<string, string | null>>();
+    const plan = listReadPlan<{ id: string; shortcode: string }>(
+      productRepositoryReadSchema,
+      {
+        bindings: (bind) => {
+          const batchA = bind.ids(() => {
+            started.push("A");
+            return gateA.promise;
+          });
+          const batchB = bind.ids(() => {
+            started.push("B");
+            return gateB.promise;
+          });
+          return [
+            batchA.fields(
+              rawProductList.pick({ brandName: true }),
+              (row, loaded) => ({ brandName: loaded.get(row.id) ?? null }),
+            ),
+            batchB.fields(
+              rawProductList.pick({ unitPriceLabel: true }),
+              (row, loaded) => ({ unitPriceLabel: loaded.get(row.id) ?? null }),
+            ),
+          ];
+        },
+      },
+    );
+
+    const machineryOnly = selectedListProjection(productRepositoryReadSchema, [
+      "id",
+      "machinery",
+    ]);
+    expect(plan.hasRowBindings(machineryOnly, "list")).toBe(false);
+    expect(
+      plan.hasRowBindings(
+        selectedListProjection(productRepositoryReadSchema, ["brandName"]),
+        "list",
+      ),
+    ).toBe(true);
+
+    // With limiter cap 2, both real prefetches must start synchronously even when `machinery` is projected.
+    const projection = selectedListProjection(productRepositoryReadSchema, [
+      "machinery",
+      "brandName",
+      "unitPriceLabel",
+    ]);
+    const early = plan.prefetch(db, ["private-1"], projection);
+    expect(started).toEqual(["A", "B"]);
+    gateA.resolve(new Map([["private-1", "Synthetic Brand"]]));
+    gateB.resolve(new Map([["private-1", "$1.00 / ea"]]));
+    expect(
+      await plan.read(
+        db,
+        [{ id: "private-1", shortcode: "PRD-4K7M" }],
+        projection,
+        undefined,
+        "stored",
+        early,
+      ),
+    ).toEqual([
+      {
+        id: "PRD-4K7M",
+        machinery: null,
+        brandName: "Synthetic Brand",
+        unitPriceLabel: "$1.00 / ea",
+      },
+    ]);
+  });
+
+  it("batches multiple FK lookup targets into one UNION ALL query and skips titles when only shortcodes are projected", async () => {
+    const executed: Array<{ text: string; values: unknown[] }> = [];
+
+    type ShipmentRow = {
+      id: string;
+      shortcode: string;
+      purchaseId: string | null;
+      carrierId: string | null;
+    };
+    const plan = listReadPlan<ShipmentRow>(shipmentRepositoryReadSchema, {
+      references: {
+        purchaseId: { kind: "lookup", missing: "null", includeDeleted: true },
+        carrierId: { kind: "lookup", missing: "null", includeDeleted: true },
+      },
+    });
+    const rows: ShipmentRow[] = [
+      {
+        id: "ship-uuid-1",
+        shortcode: "SHIP-4K7M",
+        purchaseId: "pur-uuid-1",
+        carrierId: "ven-uuid-1",
+      },
+      {
+        id: "ship-uuid-2",
+        shortcode: "SHIP-8R2T",
+        purchaseId: null,
+        carrierId: null,
+      },
+    ];
+
+    // 1. Shortcode-only projection across 2 target tables: ONE UNION ALL query, zero title() lookups.
+    const bindingSpy = vi.spyOn(readBoundary, "repositoryReadBinding");
+    const fixtureByTable: Record<
+      string,
+      {
+        id: string;
+        shortcode: string;
+        name: string | null;
+        emoji: string | null;
+      }
+    > = {
+      '"Purchase"': {
+        id: "pur-uuid-1",
+        shortcode: "PUR-4K7M",
+        name: null,
+        emoji: null,
+      },
+      '"Vendor"': {
+        id: "ven-uuid-1",
+        shortcode: "VEN-4K7M",
+        name: null,
+        emoji: null,
+      },
+    };
+    const dynamicPool = {
+      query: async (config: { text: string; values?: unknown[] }) => {
+        executed.push({ text: config.text, values: config.values ?? [] });
+        const branches = config.text.split(" UNION ALL ");
+        const rowsOut = branches.flatMap((branch, bucket) => {
+          const entry = Object.entries(fixtureByTable).find(([tableName]) =>
+            branch.includes(`FROM ${tableName}`),
+          );
+          return entry ? [{ bucket, ...entry[1] }] : [];
+        });
+        return { rows: rowsOut, rowCount: rowsOut.length };
+      },
+    };
+    const dynamicClient = drizzle({ client: dynamicPool as never });
+    const dynamicDb: Database = createDatabase(() => ({
+      client: dynamicClient,
+      withConnection: (fn) => fn(dynamicClient),
+    }));
+    const codesOnly = selectedListProjection(shipmentRepositoryReadSchema, [
+      "purchaseId",
+      "carrierId",
+    ]);
+    const codeResult = await plan.read(dynamicDb, rows, codesOnly);
+    expect(executed).toHaveLength(1);
+    expect(executed[0]!.text).toContain("UNION ALL");
+    expect(bindingSpy).not.toHaveBeenCalled();
+    expect(codeResult).toEqual([
+      {
+        id: "SHIP-4K7M",
+        purchaseId: "PUR-4K7M",
+        carrierId: "VEN-4K7M",
+      },
+      {
+        id: "SHIP-8R2T",
+        purchaseId: null,
+        carrierId: null,
+      },
+    ]);
+
+    // 2. All-null FKs execute zero DB queries.
+    executed.length = 0;
+    const allNullResult = await plan.read(dynamicDb, [rows[1]!], codesOnly);
+    expect(executed).toHaveLength(0);
+    expect(allNullResult).toEqual([
+      {
+        id: "SHIP-8R2T",
+        purchaseId: null,
+        carrierId: null,
+      },
+    ]);
+
+    bindingSpy.mockRestore();
   });
 });

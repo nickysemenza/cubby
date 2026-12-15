@@ -5,7 +5,7 @@ import {
   listGroupMembershipSchema,
   listGroupSummarySchema,
 } from "@cubby/schemas/pagination";
-import { sql, type SQL } from "drizzle-orm";
+import { SQL, sql } from "drizzle-orm";
 import type { PgAsyncSelect, PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -93,46 +93,67 @@ export async function readGroupedQuery(input: {
   const { db, metrics } = input;
   const fence = fenceGroups(input.groups);
   const { groups } = fence;
+  // Without extra joins or set-valued group members, each root table row
+  // produces exactly one expanded row — no duplicate root ids can exist.
+  const uniqueRoots =
+    !(input.source instanceof SQL) &&
+    !input.joins &&
+    groups.every((group) => group.members === undefined);
   const marginSets = marginDimensions(groups.length);
-  const evidence = input.evidence?.([
-    [],
-    ...groups.map((_, index) =>
-      Array.from({ length: index + 1 }, (_, dimension) => dimension),
-    ),
-    ...marginSets,
-  ]);
+  const evidence = input.evidence?.(
+    [
+      [],
+      ...groups.map((_, index) =>
+        Array.from({ length: index + 1 }, (_, dimension) => dimension),
+      ),
+      ...marginSets,
+    ],
+    { uniqueRoots },
+  );
+  const hasGroups = groups.length > 0;
   const selection = {
     id: input.id,
     code: input.code,
-    path: sql`ARRAY[${sql.join(
-      groups.map((group) => sql`coalesce(${group.key}::text, ${FILTER_NONE})`),
-      sql`, `,
-    )}]::text[]`,
-    labels: sql`ARRAY[${sql.join(
-      groups.map((group) => {
-        const value = group.choice.value;
-        const options =
-          value !== null && "options" in value ? value.options : null;
-        const optionLabel = options?.length
-          ? sql`CASE ${group.key} ${sql.join(
-              options.map(
-                (option) => sql`WHEN ${option.value} THEN ${option.label}`,
-              ),
-              sql` `,
-            )} ELSE ${group.key}::text END`
-          : group.key;
-        const label =
-          group.label === null
-            ? optionLabel
-            : sql`coalesce(${group.label}::text, ${optionLabel}::text)`;
-        return sql`CASE WHEN ${group.key} IS NULL THEN ${group.choice.noValueLabel} ELSE coalesce(${label}::text, ${group.key}::text) END`;
-      }),
-      sql`, `,
-    )}]::text[]`,
-    subtrees: sql`ARRAY[${sql.join(
-      groups.map((group) => group.subtree ?? sql`false`),
-      sql`, `,
-    )}]::boolean[]`,
+    ...(hasGroups || !uniqueRoots
+      ? {
+          path: sql`ARRAY[${sql.join(
+            groups.map(
+              (group) => sql`coalesce(${group.key}::text, ${FILTER_NONE})`,
+            ),
+            sql`, `,
+          )}]::text[]`,
+          labels: sql`ARRAY[${sql.join(
+            groups.map((group) => {
+              const value = group.choice.value;
+              const options =
+                value !== null && "options" in value ? value.options : null;
+              const optionLabel = options?.length
+                ? sql`CASE ${group.key} ${sql.join(
+                    options.map(
+                      (option) =>
+                        sql`WHEN ${option.value} THEN ${option.label}`,
+                    ),
+                    sql` `,
+                  )} ELSE ${group.key}::text END`
+                : group.key;
+              const label =
+                group.label === null
+                  ? optionLabel
+                  : sql`coalesce(${group.label}::text, ${optionLabel}::text)`;
+              return sql`CASE WHEN ${group.key} IS NULL THEN ${group.choice.noValueLabel} ELSE coalesce(${label}::text, ${group.key}::text) END`;
+            }),
+            sql`, `,
+          )}]::text[]`,
+          subtrees: sql`ARRAY[${sql.join(
+            groups.map((group) =>
+              group.subtree === null
+                ? sql`false`
+                : sql`coalesce(${group.subtree}, false)`,
+            ),
+            sql`, `,
+          )}]::boolean[]`,
+        }
+      : {}),
     ordinal: sql`row_number() OVER (ORDER BY ${sql.join([...groups.flatMap(groupOrderBy), ...input.order], sql`, `)})`,
     ...Object.fromEntries(
       metrics.map((metric, index) => [`m${index}`, metric.value]),
@@ -164,44 +185,11 @@ export async function readGroupedQuery(input: {
         sql`, `,
       )})`
     : sql`'{}'::jsonb`;
-  // A root contributes once per prefix, even when several expanded leaves
-  // share it. This also prevents overlapping paths from multiplying money.
-  const prefixes = groups.length
-    ? sql.join(
-        groups.map((_, index) => {
-          // Bounds are compiler-owned integers. Bind parameters would give SELECT
-          // and GROUP BY different expression identities in PostgreSQL.
-          const depth = sql.raw(String(index + 1));
-          return sql`
-      SELECT id, path[1:${depth}] AS path, labels[1:${depth}] AS labels,
-        bool_or(coalesce(subtrees[${depth}], false)) AS subtree, min(ordinal) AS ordinal${extraColumns}
-      FROM memberships GROUP BY id, path[1:${depth}], labels[1:${depth}]${extraColumns}
-    `;
-        }),
-        sql` UNION ALL `,
-      )
-    : sql`SELECT id, path, labels, false AS subtree, ordinal${extraColumns} FROM memberships WHERE false`;
-  // Distinct roots per combination, like prefixes: a record holding several
-  // values in another dimension still counts once in its column total.
-  const margins = marginSets.length
-    ? sql.join(
-        marginSets.map((dimensions) => {
-          const parts = dimensions.map(
-            (dimension) => sql`path[${sql.raw(String(dimension + 1))}]`,
-          );
-          const key = sql`ARRAY[${sql.join(parts, sql`, `)}]::text[]`;
-          const marginEvidence =
-            evidence?.object(dimensions, sql`margin_roots.path`) ??
-            sql`'{}'::jsonb`;
-          return sql`SELECT ${sql.raw(`'${JSON.stringify(dimensions)}'`)}::jsonb AS dimensions, margin_roots.path, count(*)::int AS count,
-            ${metricObject} || ${marginEvidence} AS metrics
-            FROM (SELECT DISTINCT id, ${key} AS path${extraColumns} FROM memberships) margin_roots GROUP BY margin_roots.path`;
-        }),
-        sql` UNION ALL `,
-      )
-    : sql`SELECT NULL::jsonb AS dimensions, NULL::text[] AS path, 0 AS count, '{}'::jsonb AS metrics WHERE false`;
-  const relation = sql`(
-    WITH expanded(id, code, path, labels, subtrees, ordinal${extraColumns}) AS (${expanded}),
+  const membershipsCte = uniqueRoots
+    ? hasGroups
+      ? sql`memberships(id, code, path, labels, subtrees, ordinal${extraColumns}) AS (${expanded})`
+      : sql`memberships(id, code, ordinal${extraColumns}) AS (${expanded})`
+    : sql`expanded(id, code, path, labels, subtrees, ordinal${extraColumns}) AS (${expanded}),
     memberships AS (
       SELECT id, code, path, labels, ARRAY[${sql.join(
         groups.map(
@@ -210,32 +198,114 @@ export async function readGroupedQuery(input: {
         sql`, `,
       )}]::boolean[] AS subtrees, min(ordinal) AS ordinal${extraColumns}
       FROM expanded GROUP BY id, code, path, labels${extraColumns}
-    )${evidence?.ctes ?? sql``},
-    prefixes AS (${prefixes}),
+    )`;
+  // A root contributes once per prefix, even when several expanded leaves
+  // share it. This also prevents overlapping paths from multiplying money.
+  const summariesCtes = !hasGroups
+    ? sql``
+    : uniqueRoots && groups.length === 1
+      ? sql`,
+    summaries AS (
+      SELECT path, labels[1] AS label, count(*)::int AS count,
+        bool_or(subtrees[1]) AS subtree, min(ordinal) AS ordinal,
+        ${metricObject} || ${evidence?.object("prefix", sql`memberships.path`) ?? sql`'{}'::jsonb`} AS metrics
+      FROM memberships GROUP BY path, labels[1]
+    )`
+      : sql`,
+    prefixes AS (${sql.join(
+      groups.map((_, index) => {
+        // Bounds are compiler-owned integers. Bind parameters would give SELECT
+        // and GROUP BY different expression identities in PostgreSQL.
+        const depth = sql.raw(String(index + 1));
+        return uniqueRoots
+          ? sql`
+      SELECT id, path[1:${depth}] AS path, labels[1:${depth}] AS labels,
+        subtrees[${depth}] AS subtree, ordinal${extraColumns}
+      FROM memberships
+    `
+          : sql`
+      SELECT id, path[1:${depth}] AS path, labels[1:${depth}] AS labels,
+        bool_or(coalesce(subtrees[${depth}], false)) AS subtree, min(ordinal) AS ordinal${extraColumns}
+      FROM memberships GROUP BY id, path[1:${depth}], labels[1:${depth}]${extraColumns}
+    `;
+      }),
+      sql` UNION ALL `,
+    )}),
     summaries AS (
       SELECT path, labels[cardinality(path)] AS label, count(*)::int AS count,
         bool_or(subtree) AS subtree, min(ordinal) AS ordinal,
         ${metricObject} || ${evidence?.object("prefix", sql`prefixes.path`) ?? sql`'{}'::jsonb`} AS metrics
       FROM prefixes GROUP BY path, labels[cardinality(path)]
-    ),
-    margins AS (${margins}),
-    population AS (SELECT count(DISTINCT id)::int AS count, count(*)::int AS membership_count FROM memberships),
-    global_metrics AS (SELECT count(*) AS roots, ${metricObject} || ${evidence?.object([], sql`ARRAY[]::text[]`) ?? sql`'{}'::jsonb`} AS metrics FROM (SELECT DISTINCT id${extraColumns} FROM memberships) global_roots),
-    page AS (SELECT * FROM memberships ORDER BY ordinal LIMIT ${input.limit} OFFSET ${input.offset})
-    SELECT jsonb_build_object(
-      'ids', coalesce((SELECT jsonb_agg(id ORDER BY ordinal) FROM (SELECT id, min(ordinal) ordinal FROM page GROUP BY id) ids), '[]'::jsonb),
-      'count', population.count,
-      'membershipCount', population.membership_count,
-      'metrics', (SELECT metrics FROM global_metrics),
-      'memberships', ${groups.length ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object('id', code, 'path', path) ORDER BY ordinal) FROM page), '[]'::jsonb)` : sql`'[]'::jsonb`},
-      'groups', coalesce((SELECT jsonb_agg(jsonb_build_object(
+    )`;
+  // Distinct roots per combination, like prefixes: a record holding several
+  // values in another dimension still counts once in its column total.
+  const marginsCte = marginSets.length
+    ? sql`,
+    margins AS (${sql.join(
+      marginSets.map((dimensions) => {
+        const parts = dimensions.map(
+          (dimension) => sql`path[${sql.raw(String(dimension + 1))}]`,
+        );
+        const key = sql`ARRAY[${sql.join(parts, sql`, `)}]::text[]`;
+        if (uniqueRoots) {
+          const marginEvidence =
+            evidence?.object(dimensions, key) ?? sql`'{}'::jsonb`;
+          return sql`SELECT ${sql.raw(`'${JSON.stringify(dimensions)}'`)}::jsonb AS dimensions, ${key} AS path, count(*)::int AS count,
+            ${metricObject} || ${marginEvidence} AS metrics
+            FROM memberships GROUP BY ${key}`;
+        }
+        const marginEvidence =
+          evidence?.object(dimensions, sql`margin_roots.path`) ??
+          sql`'{}'::jsonb`;
+        return sql`SELECT ${sql.raw(`'${JSON.stringify(dimensions)}'`)}::jsonb AS dimensions, margin_roots.path, count(*)::int AS count,
+            ${metricObject} || ${marginEvidence} AS metrics
+            FROM (SELECT DISTINCT id, ${key} AS path${extraColumns} FROM memberships) margin_roots GROUP BY margin_roots.path`;
+      }),
+      sql` UNION ALL `,
+    )})`
+    : sql``;
+  const populationCte = uniqueRoots
+    ? sql`population AS (SELECT count(*)::int AS count, count(*)::int AS membership_count FROM memberships)`
+    : sql`population AS (SELECT count(DISTINCT id)::int AS count, count(*)::int AS membership_count FROM memberships)`;
+  const globalMetricsCte = uniqueRoots
+    ? sql`global_metrics AS (SELECT count(*) AS roots, ${metricObject} || ${evidence?.object([], sql`ARRAY[]::text[]`) ?? sql`'{}'::jsonb`} AS metrics FROM memberships)`
+    : sql`global_metrics AS (SELECT count(*) AS roots, ${metricObject} || ${evidence?.object([], sql`ARRAY[]::text[]`) ?? sql`'{}'::jsonb`} AS metrics FROM (SELECT DISTINCT id${extraColumns} FROM memberships) global_roots)`;
+  const idsExpr = uniqueRoots
+    ? sql`coalesce((SELECT jsonb_agg(id ORDER BY ordinal) FROM page), '[]'::jsonb)`
+    : sql`coalesce((SELECT jsonb_agg(id ORDER BY ordinal) FROM (SELECT id, min(ordinal) ordinal FROM page GROUP BY id) ids), '[]'::jsonb)`;
+  const groupsExpr = !hasGroups
+    ? sql`'[]'::jsonb`
+    : uniqueRoots && groups.length === 1
+      ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object(
+        'key', array_to_json(s.path)::text, 'path', s.path, 'label', s.label, 'count', s.count,
+        'parentCount', population.count,
+        'fraction', s.count::double precision / nullif(population.count, 0),
+        'overlapping', false,
+        'subtree', s.subtree, 'metrics', s.metrics
+      ) ORDER BY s.ordinal, cardinality(s.path)) FROM summaries s), '[]'::jsonb)`
+      : sql`coalesce((SELECT jsonb_agg(jsonb_build_object(
         'key', array_to_json(s.path)::text, 'path', s.path, 'label', s.label, 'count', s.count,
         'parentCount', coalesce(parent.count, population.count),
         'fraction', s.count::double precision / nullif(coalesce(parent.count, population.count), 0),
-        'overlapping', (SELECT sum(sibling.count) FROM summaries sibling WHERE sibling.path[1:cardinality(sibling.path)-1] = s.path[1:cardinality(s.path)-1] AND cardinality(sibling.path) = cardinality(s.path)) > coalesce(parent.count, population.count),
+        'overlapping', ${uniqueRoots ? sql`false` : sql`(SELECT sum(sibling.count) FROM summaries sibling WHERE sibling.path[1:cardinality(sibling.path)-1] = s.path[1:cardinality(s.path)-1] AND cardinality(sibling.path) = cardinality(s.path)) > coalesce(parent.count, population.count)`},
         'subtree', s.subtree, 'metrics', s.metrics
-      ) ORDER BY s.ordinal, cardinality(s.path)) FROM summaries s LEFT JOIN summaries parent ON parent.path = s.path[1:cardinality(s.path)-1]), '[]'::jsonb),
-      'margins', coalesce((SELECT jsonb_agg(jsonb_build_object('dimensions', m.dimensions, 'path', m.path, 'count', m.count, 'metrics', m.metrics)) FROM margins m), '[]'::jsonb)
+      ) ORDER BY s.ordinal, cardinality(s.path)) FROM summaries s LEFT JOIN summaries parent ON parent.path = s.path[1:cardinality(s.path)-1]), '[]'::jsonb)`;
+  const marginsExpr = marginSets.length
+    ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object('dimensions', m.dimensions, 'path', m.path, 'count', m.count, 'metrics', m.metrics)) FROM margins m), '[]'::jsonb)`
+    : sql`'[]'::jsonb`;
+  const relation = sql`(
+    WITH ${membershipsCte}${evidence?.ctes ?? sql``}${summariesCtes}${marginsCte},
+    ${populationCte},
+    ${globalMetricsCte},
+    page AS (SELECT * FROM memberships ORDER BY ordinal LIMIT ${input.limit} OFFSET ${input.offset})
+    SELECT jsonb_build_object(
+      'ids', ${idsExpr},
+      'count', population.count,
+      'membershipCount', population.membership_count,
+      'metrics', (SELECT metrics FROM global_metrics),
+      'memberships', ${hasGroups ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object('id', code, 'path', path) ORDER BY ordinal) FROM page), '[]'::jsonb)` : sql`'[]'::jsonb`},
+      'groups', ${groupsExpr},
+      'margins', ${marginsExpr}
     ) AS payload FROM population
   ) grouped_query`;
   const [row] = await unwrapDb(db)

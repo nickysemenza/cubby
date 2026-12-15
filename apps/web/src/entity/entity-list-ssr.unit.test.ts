@@ -201,6 +201,49 @@ describe("ensureEntityListSsr", () => {
     expect(ensure).not.toHaveBeenCalled();
   });
 
+  it("short-circuits aborted loaders before loading metadata or decoding filters", async () => {
+    const coldClient = new QueryClient();
+    const ensureMetadataSpy = vi.spyOn(coldClient, "ensureQueryData");
+    const ensureListSpy = vi.spyOn(coldClient, "ensureInfiniteQueryData");
+    const abortController = new AbortController();
+    abortController.abort();
+
+    const load = entityListLoader("product");
+    await load({
+      context: { queryClient: coldClient },
+      deps: {},
+      abortController,
+      preload: true,
+    });
+    await ensureEntityListSsr({
+      queryClient: coldClient,
+      entity: "product",
+      search: {},
+      signal: abortController.signal,
+    });
+
+    expect(ensureMetadataSpy).not.toHaveBeenCalled();
+    expect(ensureListSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips redundant ensureQueryData calls when primary metadata is already admitted", async () => {
+    const queryClient = await metadataQueryClient();
+    const ensureMetadataSpy = vi.spyOn(queryClient, "ensureQueryData");
+    const ensureListSpy = vi
+      .spyOn(queryClient, "ensureInfiniteQueryData")
+      .mockResolvedValue({ pages: [], pageParams: [] });
+
+    const load = entityListLoader("product", productListReadProjection);
+    await load({
+      context: { queryClient },
+      deps: {},
+      abortController: new AbortController(),
+    });
+
+    expect(ensureMetadataSpy).not.toHaveBeenCalled();
+    expect(ensureListSpy).toHaveBeenCalledOnce();
+  });
+
   it("cancels a route preload abandoned after it starts", async () => {
     const queryClient = await metadataQueryClient();
     let finishPreload: (() => void) | undefined;

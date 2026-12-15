@@ -22,6 +22,31 @@ import {
 const identitySchema = z.object({ id: z.string(), shortcode: z.string() });
 const rowValues = z.record(z.string(), z.unknown());
 
+function parsePageIdentity(row: unknown) {
+  if (
+    row !== null &&
+    typeof row === "object" &&
+    !Array.isArray(row) &&
+    "id" in row &&
+    typeof row.id === "string" &&
+    "shortcode" in row &&
+    typeof row.shortcode === "string"
+  ) {
+    return {
+      internalId: row.id,
+      id: row.shortcode,
+      // SAFETY: narrowed to a non-null non-array object; `withPageFields` never mutates `raw`.
+      raw: row as Record<string, unknown>,
+    };
+  }
+  const identity = identitySchema.parse(row);
+  return {
+    internalId: identity.id,
+    id: identity.shortcode,
+    raw: rowValues.parse(row),
+  };
+}
+
 /** Start stored metadata alongside page hydration, while storage identities are still available. */
 export async function withPageFields<Row>(
   db: RepositoryQueryInput,
@@ -42,28 +67,31 @@ export async function withPageFields<Row>(
     physicalColumns?: "all" | ReadonlySet<string>;
   } = {},
 ): Promise<{ data: Row[]; fieldReads: PageFieldReadContexts }> {
-  const identities = rows.map((row) => {
-    const identity = identitySchema.parse(row);
-    return {
-      internalId: identity.id,
-      id: identity.shortcode,
-      raw: rowValues.parse(row),
-    };
-  });
+  const identities = rows.map(parsePageIdentity);
   const rawRows = new Map(
     identities.map((identity) => [identity.internalId, identity.raw]),
   );
   const ids = [...rawRows.keys()];
   const demand = suppliedDemand ?? compileReadDemand(entity, projection);
   const shortcodeEntity = z.enum(shortcodeEntities).safeParse(entity);
+  const needsStored = (demand.facts?.stored.length ?? 0) > 0;
+  const needsAssignments =
+    demand.facts !== null &&
+    demand.facts.assignments.length > 0 &&
+    shortcodeEntity.success;
   const [data, storedRows, assignments] = await Promise.all([
     hydrate(),
     demand.facts
-      ? (started ?? loadStoredDerived(db, entity, ids, demand.facts.stored))
+      ? (started ??
+        (needsStored
+          ? loadStoredDerived(db, entity, ids, demand.facts.stored)
+          : Promise.resolve(
+              new Map<string, ReadonlyMap<string, StoredDerivedRead>>(),
+            )))
       : Promise.resolve(
           new Map<string, ReadonlyMap<string, StoredDerivedRead>>(),
         ),
-    demand.facts && shortcodeEntity.success
+    needsAssignments
       ? loadCurrentAssignmentFacts(
           db,
           shortcodeEntity.data,
@@ -78,12 +106,14 @@ export async function withPageFields<Row>(
       if (!storedRows.get(id)?.has(key))
         throw new Error(`Stored field was not loaded: ${entity}.${key}`);
   let stored = storedRows;
-  const recordPublications = entityStoredDerivedDeclarations().filter(
-    (declaration) =>
-      declaration.entity === entity &&
-      declaration.recordSource !== null &&
-      demand.facts?.stored.includes(declaration.key),
-  );
+  const recordPublications = needsStored
+    ? entityStoredDerivedDeclarations().filter(
+        (declaration) =>
+          declaration.entity === entity &&
+          declaration.recordSource !== null &&
+          demand.facts?.stored.includes(declaration.key),
+      )
+    : [];
   if (recordPublications.length > 0) {
     const publications = new Map(storedRows);
     for (const identity of identities) {
