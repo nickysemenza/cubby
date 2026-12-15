@@ -36,12 +36,17 @@ const pauseText: Record<string, string> = {
 };
 
 /** "About 3 min left", "2–6 min left" or "At least 4 min left". Mirrors Swift `etaText`. */
-export function etaText(run: NonNullable<HealthStatus["run"]>) {
+export function etaText(
+  run: NonNullable<HealthStatus["run"]>,
+): string | undefined {
   const { etaLowSeconds: low, etaHighSeconds: high } = run;
   if (low === null || high === null)
     return run.phase === "history" || run.phase === "recent"
       ? "Estimating time left…"
       : undefined;
+  // The recent step's estimate leaves out the older history that follows it.
+  if (run.phase === "recent")
+    return `${etaText({ ...run, phase: "history" })}, then older history`;
   const minutes = (s: number) => Math.max(1, Math.round(s / 60));
   const text = (s: number) => {
     const m = minutes(s);

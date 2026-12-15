@@ -84,5 +84,13 @@ describe("syncNarrative", () => {
     expect(etaText({ ...run, etaLowSeconds: 10, etaHighSeconds: 30 })).toBe(
       "Less than a minute left",
     );
+    expect(
+      etaText({
+        ...run,
+        phase: "recent",
+        etaLowSeconds: 10,
+        etaHighSeconds: 30,
+      }),
+    ).toBe("Less than a minute left, then older history");
   });
 });

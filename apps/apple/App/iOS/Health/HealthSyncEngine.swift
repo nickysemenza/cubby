@@ -127,7 +127,10 @@ public actor HealthSyncEngine {
     private struct RunState {
         let startedAt = Date()
         var planned: Set<String> = []
+        /// Types with no work left. New Apple Health data takes a type back out.
         var done: Set<String> = []
+        /// Types that finished at least once this run. Only grows, so the shown count never drops.
+        var checked: Set<String> = []
         var samples = 0
         var deletions = 0
         var firstUploadAt: Date?
@@ -863,6 +866,7 @@ public actor HealthSyncEngine {
                 activeSyncIdentifiers.remove(identifier)
                 if !pendingIdentifiers.contains(identifier) {
                     run?.done.insert(identifier)
+                    run?.checked.insert(identifier)
                     run?.typeSeconds.append(seconds)
                 }
                 broadcastStatus()
@@ -874,22 +878,33 @@ public actor HealthSyncEngine {
         }
     }
 
+    /// Queued types that are not already running, with those still missing their recent window
+    /// first. Otherwise long histories ahead in the queue would delay current readings.
+    private func nextQueued() -> String? {
+        let queued = pendingIdentifiers.filter { !activeSyncIdentifiers.contains($0) }
+        return queued.first(where: needsRecentWindow) ?? queued.first
+    }
+
+    private func needsRecentWindow(_ identifier: String) -> Bool {
+        if let checkpoint = checkpoints[identifier],
+            checkpoint.recentPassComplete || checkpoint.backfillComplete
+        {
+            return false
+        }
+        return HealthKitCatalog.sampleType(for: identifier) != nil
+    }
+
     /// Next queued type that is not already running and is not backing off.
     private func takeNextReady(scope: HealthSyncScope) -> String? {
         guard isRunning, activeScope == scope, pausedReason == nil, !Task.isCancelled else { return nil }
         let now = Date()
-        var index = 0
-        while index < pendingIdentifiers.count {
-            let identifier = pendingIdentifiers[index]
-            if activeSyncIdentifiers.contains(identifier) {
-                index += 1
-                continue
-            }
-            pendingIdentifiers.remove(at: index)
+        while let identifier = nextQueued() {
+            pendingIdentifiers.removeAll { $0 == identifier }
             let backingOff =
                 (loadCheckpoint(scope: scope, identifier: identifier).nextRetryAt ?? .distantPast) > now
             if backingOff && !pendingForceReplayIdentifiers.contains(identifier) {
                 run?.done.insert(identifier)
+                run?.checked.insert(identifier)
                 continue
             }
             return identifier
@@ -2096,7 +2111,7 @@ public actor HealthSyncEngine {
         let historyComplete = automatic.filter { $0.backfillComplete && $0.lastSuccessAt != nil }.count
         let nextRetryAt = types.compactMap(\.nextRetryAt).filter { $0 > now }.min()
         let waiting = types.contains { $0.state == .waitingForUnlock }
-        let next = pendingIdentifiers.first { !activeSyncIdentifiers.contains($0) }
+        let next = nextQueued()
         let active = prioritizeIdentifiers(Array(activeSyncIdentifiers))
 
         guard let run, isRefreshing else {
@@ -2111,14 +2126,14 @@ public actor HealthSyncEngine {
 
         let remaining = run.planned.subtracting(run.done)
         let remainingCheckpoints = remaining.compactMap { checkpoints[$0] }
-        let anchored = Set(selectedIdentifiers.filter { HealthKitCatalog.sampleType(for: $0) != nil })
+        let recentRemaining = remaining.filter(needsRecentWindow)
+        // Count the same types as the history bar, unless this run only covers others.
+        let automaticPlanned = run.planned.intersection(automatic.map(\.identifier))
+        let counted = automaticPlanned.isEmpty ? run.planned : automaticPlanned
         let phase: HealthSyncRunPhase
         if pausedReason != nil {
             phase = .paused
-        } else if remaining.contains(where: {
-            anchored.contains($0)
-                && checkpoints[$0].map { !$0.recentPassComplete && !$0.backfillComplete } ?? true
-        }) {
+        } else if !recentRemaining.isEmpty {
             phase = .recent
         } else if remainingCheckpoints.contains(where: { !$0.backfillComplete }) {
             phase = .history
@@ -2153,19 +2168,28 @@ public actor HealthSyncEngine {
             etaHigh = eta * 2
         } else if phase == .recent || phase == .catchUp, run.typeSeconds.count >= 3 {
             let mean = run.typeSeconds.reduce(0, +) / Double(run.typeSeconds.count)
-            let eta = Double(remaining.count) * mean / Double(configuration.typeConcurrency)
+            let count = phase == .recent ? recentRemaining.count : remaining.count
+            let eta = Double(count) * mean / Double(configuration.typeConcurrency)
             etaLow = eta * 0.7
             etaHigh = eta * 1.6
         }
 
         return HealthSyncRunProgress(
-            phase: phase, startedAt: run.startedAt, typesPlanned: run.planned.count,
-            typesDone: run.done.intersection(run.planned).count,
+            phase: phase, startedAt: run.startedAt, typesPlanned: counted.count,
+            typesDone: Self.typesDone(
+                counted: counted, checked: run.checked, remaining: remaining),
             historyComplete: historyComplete, historyTotal: automatic.count,
             samples: run.samples, deletions: run.deletions, samplesPerSecond: rate,
             etaLowSeconds: etaLow, etaHighSeconds: etaHigh, etaIsLowerBound: lowerBound,
             active: Array(active.prefix(16)), next: next, pausedReason: pausedReason,
             nextRetryAt: nextRetryAt, lastSuccessAt: lastSuccessAt)
+    }
+
+    /// Types checked at least once this run. A type queued again for new data stays counted, but
+    /// the count holds one short of the total until no work is left.
+    static func typesDone(counted: Set<String>, checked: Set<String>, remaining: Set<String>) -> Int {
+        let done = counted.intersection(checked).count
+        return counted.isDisjoint(with: remaining) ? done : min(done, counted.count - 1)
     }
 
     /// While a run is busy, coalesce updates to four a second. Every snapshot rebuilds all

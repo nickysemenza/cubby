@@ -58,6 +58,17 @@ struct HealthSyncPresentationTests {
         #expect(
             HealthPresentation.etaText(low: 10, high: 30, isLowerBound: false, phase: .catchUp)
                 == "Less than a minute left")
+        #expect(
+            HealthPresentation.etaText(low: 10, high: 30, isLowerBound: false, phase: .recent)
+                == "Less than a minute left, then older history")
+    }
+
+    /// New Apple Health data queues a finished type again. That used to lower "This check".
+    @Test func requeuedTypesStayCounted() {
+        let all: Set = ["a", "b", "c"]
+        #expect(HealthSyncEngine.typesDone(counted: all, checked: ["a", "b"], remaining: ["a", "c"]) == 2)
+        #expect(HealthSyncEngine.typesDone(counted: all, checked: all, remaining: ["a"]) == 2)
+        #expect(HealthSyncEngine.typesDone(counted: all, checked: all, remaining: []) == 3)
     }
 
     @Test func historyEstimateExtrapolatesRecentDensity() {
