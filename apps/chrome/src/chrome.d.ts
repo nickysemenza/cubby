@@ -47,6 +47,18 @@ declare namespace chrome {
         ) => void)
       | undefined;
     function reload(): void;
+    interface ExtensionContext {
+      contextType?: string;
+      windowId?: number;
+      tabId?: number;
+      documentUrl?: string;
+    }
+    const getContexts:
+      | ((filter: {
+          contextTypes?: string[];
+          windowIds?: number[];
+        }) => Promise<ExtensionContext[]>)
+      | undefined;
   }
 
   namespace storage {
@@ -105,6 +117,12 @@ declare namespace chrome {
     function get(tabId: number): Promise<Tab>;
     function update(tabId: number, options: { url: string }): Promise<Tab>;
     function remove(tabId: number): Promise<void>;
+    const captureVisibleTab:
+      | ((
+          windowId: number | undefined,
+          options?: { format?: "jpeg" | "png"; quality?: number },
+        ) => Promise<string>)
+      | undefined;
     const group:
       | ((options: {
           tabIds: number | number[];

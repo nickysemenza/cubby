@@ -16,7 +16,11 @@ import {
   browserRunDecisionOut,
   browserRunInterventionInput,
   browserRunInterventionOut,
+  browserRunScreenshotInput,
+  browserRunScreenshotOut,
   browserRunStatusOut,
+  browserRunUndoInput,
+  browserRunUndoOut,
   browserSearchInput,
   browserSearchOut,
   type BrowserClipInput,
@@ -37,7 +41,11 @@ import {
   type BrowserRunDecisionOut,
   type BrowserRunInterventionInput,
   type BrowserRunInterventionOut,
+  type BrowserRunScreenshotInput,
+  type BrowserRunScreenshotOut,
   type BrowserRunStatusOut,
+  type BrowserRunUndoInput,
+  type BrowserRunUndoOut,
   type BrowserSearchInput,
   type BrowserSearchOut,
 } from "@cubby/schemas/browser-companion";
@@ -124,6 +132,16 @@ export type CaptureEndpointDeps = {
     runShortcode: string,
     input: BrowserRunInterventionInput,
   ): Promise<BrowserRunInterventionOut>;
+  runUndo?(
+    grant: ActiveGrant,
+    runShortcode: string,
+    input: BrowserRunUndoInput,
+  ): Promise<BrowserRunUndoOut>;
+  runScreenshot?(
+    grant: ActiveGrant,
+    runShortcode: string,
+    input: BrowserRunScreenshotInput,
+  ): Promise<BrowserRunScreenshotOut>;
   search?(
     grant: ActiveGrant,
     input: BrowserSearchInput,
@@ -695,6 +713,67 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
   );
 
+  /** `POST /api/capture/runs/$shortcode/undo`: Side Panel instant Undo. */
+  const runUndo: HttpRouteHandlers<{ shortcode: string }, "POST" | "OPTIONS"> =
+    {
+      OPTIONS: preflight,
+      POST: async ({ request, params }) => {
+        const headers = corsHeaders(request);
+        const grant = await activeGrant(request, headers);
+        if (!grant.ok) return grant.refusal;
+        const parsed = runShortcode.safeParse(params.shortcode);
+        if (!parsed.success)
+          return refuse("invalid_payload", "Not a Run shortcode.", headers);
+        const body = await parseBody(request, browserRunUndoInput, headers);
+        if (!body.ok) return body.response;
+        return guarded(headers, async () => {
+          if (!deps.runUndo) {
+            return refuse("not_found", "Run undo is unavailable.", headers);
+          }
+          const out = await deps.runUndo(grant.grant, parsed.data, body.value);
+          return json(browserRunUndoOut.parse(out), 200, headers);
+        });
+      },
+    };
+
+  /** `POST /api/capture/runs/$shortcode/screenshot`: Member-confirmed foreground screenshot. */
+  const runScreenshot: HttpRouteHandlers<
+    { shortcode: string },
+    "POST" | "OPTIONS"
+  > = {
+    OPTIONS: preflight,
+    POST: async ({ request, params }) => {
+      const headers = corsHeaders(request);
+      const grant = await activeGrant(request, headers);
+      if (!grant.ok) return grant.refusal;
+      const parsed = runShortcode.safeParse(params.shortcode);
+      if (!parsed.success)
+        return refuse("invalid_payload", "Not a Run shortcode.", headers);
+      const body = await parseBody(
+        request,
+        browserRunScreenshotInput,
+        headers,
+        6 * 1024 * 1024,
+      );
+      if (!body.ok) return body.response;
+      return guarded(headers, async () => {
+        if (!deps.runScreenshot) {
+          return refuse(
+            "not_found",
+            "Run screenshot upload is unavailable.",
+            headers,
+          );
+        }
+        const out = await deps.runScreenshot(
+          grant.grant,
+          parsed.data,
+          body.value,
+        );
+        return json(browserRunScreenshotOut.parse(out), 200, headers);
+      });
+    },
+  };
+
   return {
     grant,
     config,
@@ -706,6 +785,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     runStatus,
     runDecision,
     runIntervention,
+    runUndo,
+    runScreenshot,
     search,
     quickAction,
     commandsNext,

@@ -120,10 +120,18 @@ export const plugin = defineEntityWebPlugin("run")({
       () => named(import("./run-detail"), "RunDecisions"),
       (run) => isStepRunPurpose(run.purpose),
     ),
-    diagnostics: detailSlot(() =>
-      named(import("./run-detail"), "RunDiagnostics"),
+    diagnostics: detailSlot(
+      () => named(import("./run-detail"), "RunDiagnostics"),
+      (run) => run.purpose !== "purchase_repair",
     ),
-    "live-progress": runReportSlot("live-progress"),
+    "live-progress": runReportSlot(
+      "live-progress",
+      (run) => run.purpose !== "purchase_repair",
+    ),
+    "browser-repair": detailSlot(
+      () => named(import("./purchase-import-run-detail"), "RunBrowserRepair"),
+      (run) => run.purpose === "purchase_repair",
+    ),
     "import-controls": detailSlot(
       () => named(import("./purchase-import-run-detail"), "RunImportControls"),
       isImportRun,

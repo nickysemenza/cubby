@@ -87,11 +87,17 @@ Clef, and propose typed, evidence-cited repairs for explicit member approval.
        \`record_browser_evidence\` for the target \`productShortcode\`.
    - Ignore boilerplate Return Policy / Money-Back Guarantee / FAQ prose unless
      the order itself actually shows a refund, cancellation, or return.
+   - Before proposing \`createProduct\` on any \`link_expense_product\` action,
+     ALWAYS call \`search_product_candidates\` with the item's receipt title,
+     brand, and SKU so you reuse an existing Product whenever one matches.
 6. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
    typed \`actions\`.
-   - In \`repair\` mode with actions, the tool pauses until the member approves.
-   - When the member approves, \`apply_purchase_repair\` unlocks: call it once
-     with the exact \`proposalId\`, then finish.
+   - Safe reversible Tier 1–2 actions (verified order URLs, missing Clef-verified
+     covers, additive metadata, and exact Product links/creates after catalog
+     lookup) apply automatically with instant Undo.
+   - Ambiguous matches, overwrites, renames, and financial notes stay held for
+     member approval; if \`apply_purchase_repair\` unlocks after approval, call it
+     once with the exact \`proposalId\`, then finish.
 `;
 
 /** The run carries identity and tools; the workflow is shared Markdown. */

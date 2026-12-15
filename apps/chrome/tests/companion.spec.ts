@@ -170,7 +170,7 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
       title: `Order #${FIRST_ORDER} - Shop Example - Account`,
     });
 
-    await memory.getByRole("button", { name: "Investigate" }).click();
+    await memory.getByRole("button", { name: "Check order" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
@@ -183,7 +183,7 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
     await expect(runStrip).toContainText("Reading store page");
     await expect(
       runStrip.getByRole("button", { name: "Open Side Panel" }),
-    ).toBeVisible();
+    ).toBeHidden();
     await expect(runStrip.getByRole("link", { name: "Cubby ↗" })).toBeVisible();
 
     await runStrip.getByRole("button", { name: "Dismiss" }).click();
@@ -448,7 +448,7 @@ test("an unseen product attaches to a Project with a note and an order list laun
     await popupFor(options, listPage);
     await options
       .getByRole("button", {
-        name: `Investigate ${shopAccount.vendorName} orders`,
+        name: "Review order history",
       })
       .click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);

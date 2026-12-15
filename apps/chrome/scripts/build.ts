@@ -108,7 +108,7 @@ for (const name of await readdir(src)) {
       join(dist, name.replace(/\.ts$/u, ".js")),
       await toJs(from),
     );
-  else if (name === "options.html" || name === "sidepanel.html")
+  else if (name === "options.html")
     await writeFile(
       join(dist, name),
       (await readFile(from, "utf8")).replace("__CUBBY_BUILD__", buildLabel),

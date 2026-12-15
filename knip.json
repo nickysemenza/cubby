@@ -34,7 +34,6 @@
         "src/background.ts!",
         "src/cubby-bridge.ts!",
         "src/options.ts!",
-        "src/sidepanel.ts!",
         "scripts/*.ts",
         "tests/**/*.ts"
       ],

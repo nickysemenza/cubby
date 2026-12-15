@@ -878,6 +878,94 @@ export function RunImportAgentStopped({ record }: { record: RunOut }) {
 }
 
 /**
+ * Dedicated high-density Run detail slot for `purchase_repair` Runs.
+ * Surfaces decisions, applied changes (with instant Undo), and Evidence right
+ * at the top; folds transcript, token accounting, and restart inputs under
+ * Diagnostics so ordinary runs fit above the fold.
+ */
+export function RunBrowserRepair({ record }: { record: RunOut }) {
+  return (
+    <RunGate record={record}>
+      {(run) => <BrowserRepairRunWorkspace run={run} />}
+    </RunGate>
+  );
+}
+
+function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
+  const active = isActiveRun(run);
+  const observing = Boolean(runPollInterval(run, 2_500)) && runHasAgent(run);
+  const observation = useAgentObservation(run.publicId, observing);
+  const liveSnapshot = useSyncExternalStore(
+    observation?.subscribe ?? noopAgentSubscribe,
+    observation?.getSnapshot ?? emptyAgentSnapshot,
+    emptyAgentSnapshot,
+  );
+  const history = useQuery({
+    queryKey: ["agent-history", run.publicId],
+    queryFn: () => fetchAgentHistory(run.publicId),
+    enabled: !observing,
+    refetchInterval: (query) =>
+      query.state.data?.status === "running" &&
+      run.endedAt !== null &&
+      Date.now() < Date.parse(run.endedAt) + USAGE_SETTLE_MS
+        ? 1_000
+        : false,
+  });
+  const conversation = observing ? liveSnapshot.conversation : history.data;
+  const messages = conversation?.messages ?? [];
+  const settlements = conversation?.settlements ?? [];
+  const modelUsage = conversation?.modelUsage;
+  const refresh = () => {
+    if (observation) observation.refresh();
+    else void history.refetch();
+  };
+
+  return (
+    <Stack gap="sm">
+      <DetailAction>
+        <RunActionButtons runId={run.publicId} actions={runActions(run)} />
+      </DetailAction>
+      <BrowserRepairRunView
+        run={run}
+        browserState={conversation?.browserState}
+        onRefresh={refresh}
+      />
+      <Panel tone="default">
+        <Disclosure
+          trace
+          summary="Diagnostics · transcript, tokens & restart inputs"
+        >
+          <Stack gap="md" className="pt-2">
+            {messages.length > 0 ? (
+              <>
+                <AgentContextPerCall messages={messages} />
+                <AgentTokenAccounting
+                  piUsage={modelUsage}
+                  recorded={undefined}
+                  settled={!active}
+                />
+                <AgentTranscript
+                  messages={messages}
+                  settlements={settlements}
+                  live={active}
+                />
+              </>
+            ) : null}
+            <RestartInputs run={run} />
+            <EntityReportSlot
+              slot="run.import-timeline"
+              id={run.publicId}
+              status={run.status}
+              nested
+            />
+          </Stack>
+        </Disclosure>
+      </Panel>
+    </Stack>
+  );
+}
+
+/**
  * Run detail slot for an agent-proposed photo review.
  */
 export function RunPhotoBatch({ record }: { record: RunOut }) {

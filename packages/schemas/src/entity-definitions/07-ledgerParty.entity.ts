@@ -279,6 +279,37 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserRunScreenshot.ledgerPartyId",
+      from: "row:BrowserRunScreenshot",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason: "Run-scoped opt-in foreground screenshot evidence.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser run screenshots",
+        description:
+          "Opt-in foreground screenshots attached by this member to a Pi Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "Historical Run screenshots remain scoped to their Run.",
+        },
+      },
+      order: 97,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description: "Run screenshot evidence stays with its Run.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Run screenshots stay with the party that initiated the Run.",
+      },
+    }),
+    fkEdge({
       column: "GoogleCalendarSource.memberId",
       from: "row:GoogleCalendarSource",
       to: "ledgerParty",

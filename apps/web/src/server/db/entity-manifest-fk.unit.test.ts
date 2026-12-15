@@ -505,6 +505,15 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "scopes a repair proposal to the initiating member",
   },
+  "BrowserRunScreenshot.runId": {
+    classification: "ownership",
+    reason:
+      "run-scoped opt-in foreground screenshots owned by their repair Run",
+  },
+  "BrowserRunScreenshot.ledgerPartyId": {
+    classification: "metadata",
+    reason: "scopes attached run screenshots to the initiating member",
+  },
   "ImportSourceClaim.ledgerPartyId": {
     classification: "metadata",
     reason: "scopes import provenance to a household member",

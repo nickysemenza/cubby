@@ -1,6 +1,7 @@
 import {
   browserApprovalDecisionInput,
   browserInterventionDecisionInput,
+  browserUndoDecisionInput,
 } from "@cubby/schemas/browser-repair";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
@@ -19,6 +20,10 @@ const decisionRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("intervention"),
     taskId: z.string().trim().min(1).max(256),
     payload: browserInterventionDecisionInput,
+  }),
+  z.object({
+    kind: z.literal("undo"),
+    payload: browserUndoDecisionInput,
   }),
 ]);
 
@@ -47,10 +52,24 @@ export const Route = createFileRoute(
             { status: 400 },
           );
         }
-        const { decideBrowserRepairProposal, respondBrowserIntervention } =
+        const {
+          decideBrowserRepairProposal,
+          respondBrowserIntervention,
+          undoBrowserRepairProposal,
+        } =
           await import("~/server/domains/retailer-capture/operations/browser-repair");
         if (parsed.data.kind === "approval") {
           const result = await decideBrowserRepairProposal(
+            context.db,
+            { userId: context.auth.userId },
+            party,
+            params.publicId,
+            parsed.data.payload,
+          );
+          return Response.json(result, { status: 200 });
+        }
+        if (parsed.data.kind === "undo") {
+          const result = await undoBrowserRepairProposal(
             context.db,
             { userId: context.auth.userId },
             party,

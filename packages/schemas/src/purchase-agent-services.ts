@@ -330,6 +330,9 @@ export const saveBrowserRepairProposalResult = z.object({
   status: browserRepairProposalStatus,
   approvedActionIds: z.array(z.string()).nullable(),
   decisionNote: z.string().nullable(),
+  autoApprovedActionIds: z.array(z.string()).optional(),
+  pendingReviewActionIds: z.array(z.string()).optional(),
+  applyResult: browserRepairApplySummary.nullable().optional(),
 });
 
 export const readBrowserRepairProposalInput = z.object({
@@ -352,7 +355,7 @@ export const applyBrowserRepairProposalResult = z.object({
 const repairExpenseContext = z.object({
   shortcode: z.string(),
   title: z.string(),
-  amount: z.number(),
+  amount: z.number().nullable(),
   quantity: z.number().nullable(),
   kind: z.string(),
   productShortcode: z.string().nullable(),
@@ -450,6 +453,43 @@ export const verifyStagedImageResult = z.object({
   confidence: z.number().nullable(),
   model: z.string(),
 });
+export const searchRepairProductCandidatesInput = z.object({
+  items: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(300),
+        brand: z.string().trim().max(120).optional(),
+        sku: z.string().trim().max(120).optional(),
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
+export const searchRepairProductCandidatesResult = z.object({
+  entries: z.array(
+    z.object({
+      query: z.string(),
+      candidates: z.array(
+        z.object({
+          shortcode: z.string(),
+          name: z.string(),
+          brand: z.string().nullable(),
+          matchReason: z.string(),
+          hasImage: z.boolean(),
+        }),
+      ),
+      skuCollision: z
+        .object({
+          productShortcode: z.string(),
+          productName: z.string(),
+          externalId: z.string(),
+        })
+        .nullable(),
+    }),
+  ),
+});
+
 export type PurchaseRepairContextResult = z.infer<
   typeof purchaseRepairContextResult
 >;

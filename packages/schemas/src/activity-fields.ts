@@ -244,22 +244,21 @@ export const RUN_KINDS = {
   },
   purchase_repair: {
     fundingRecoverable: true,
-    importReport: true,
     explanation: {
-      targets: "One Purchase and its linked order pages in Chrome.",
+      targets: "A Purchase, Vendor account, or Product inspected via Chrome.",
       exclusions:
-        "Read-only browser evidence never mutates financial spend; repairs apply only after explicit member approval.",
+        "Browser repairs never mutate financial spend; ambiguous matches, overwrites, and financial notes stay gated for review.",
       effects:
-        "Inspects the retailer order page in Chrome, cites discrepancies, and applies approved Product, cover, and metadata repairs.",
+        "Inspects retailer pages in Chrome, auto-applies reversible Tier 1–2 metadata/cover/Product links with Undo, and holds ambiguous or financial items for review.",
       dependencies:
         "A connected Browser Companion installation and an approved store origin.",
       cost: "AI calls use the configured model and funding policy; recorded usage belongs to the Run.",
       recovery:
-        "Continue after signing in, approve or reject the proposal, or re-run investigation from the Purchase.",
+        "Undo any applied change in one click, continue after signing in, or approve/reject held items.",
     },
     label: "Purchase repair",
     description:
-      "An agent investigating a purchase with Chrome and applying approved repairs.",
+      "An agent investigating store pages with Chrome and applying reversible repairs.",
     trigger: "member",
     progress: "operations",
   },

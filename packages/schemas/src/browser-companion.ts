@@ -744,8 +744,20 @@ export const browserRunStatusOut = z.object({
       url: z.string(),
       title: z.string().nullable(),
       status: z.string(),
+      capturedAt: z.string().nullable().optional(),
     }),
   ),
+  screenshots: z
+    .array(
+      z.object({
+        imageShortcode: z.string(),
+        pageUrl: z.string(),
+        title: z.string(),
+        capturedAt: z.string(),
+        note: z.string().nullable().optional(),
+      }),
+    )
+    .optional(),
   pendingIntervention: z
     .object({
       interventionId: z.string().nullable(),
@@ -763,6 +775,8 @@ export const browserRunStatusOut = z.object({
       actionCount: z.int().nonnegative(),
       findingCount: z.int().nonnegative(),
       hasFinancialActions: z.boolean(),
+      decisionSource: z.enum(["auto", "member", "mixed"]).nullable().optional(),
+      pendingReviewActionIds: z.array(z.string()).optional(),
       actions: z.array(
         z.object({
           id: z.string(),
@@ -771,6 +785,15 @@ export const browserRunStatusOut = z.object({
           rationale: z.string(),
           nonFinancial: z.boolean(),
           purchaseShortcode: z.string().nullable(),
+          outcomeStatus: z
+            .enum(["applied", "skipped", "failed", "undone"])
+            .nullable()
+            .optional(),
+          outcomeDetail: z.string().nullable().optional(),
+          entityShortcode: z.string().nullable().optional(),
+          reversible: z.boolean().optional(),
+          landedCostAttribution: z.boolean().optional(),
+          stagedMediaKey: z.string().nullable().optional(),
         }),
       ),
       findings: z.array(
@@ -807,6 +830,46 @@ export const browserRunDecisionOut = z.object({
   approvedActionIds: z.array(z.string()),
 });
 export type BrowserRunDecisionOut = z.infer<typeof browserRunDecisionOut>;
+
+/** `POST /api/capture/runs/:shortcode/undo`: Side Panel or web instant Undo. */
+export const browserRunUndoInput = z.strictObject({
+  proposalId: z.uuid(),
+  actionIds: z.array(z.string().trim().min(1).max(64)).max(25).optional(),
+});
+export type BrowserRunUndoInput = z.infer<typeof browserRunUndoInput>;
+
+export const browserRunUndoOut = z.object({
+  proposalId: z.uuid(),
+  status: z.string(),
+  undoneCount: z.int().nonnegative(),
+  failedCount: z.int().nonnegative(),
+  undoneActionIds: z.array(z.string()),
+  messages: z.array(z.string()),
+});
+export type BrowserRunUndoOut = z.infer<typeof browserRunUndoOut>;
+
+/** `POST /api/capture/runs/:shortcode/screenshot`: Explicit member-confirmed screenshot evidence. */
+export const browserRunScreenshotInput = z.strictObject({
+  dataUrl: z
+    .string()
+    .min(32)
+    .max(5_500_000)
+    .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/u),
+  pageUrl: httpsUrl,
+  title: z.string().trim().max(240).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+export type BrowserRunScreenshotInput = z.infer<
+  typeof browserRunScreenshotInput
+>;
+
+export const browserRunScreenshotOut = z.object({
+  imageShortcode: z.string(),
+  pageUrl: z.string(),
+  title: z.string(),
+  capturedAt: z.string(),
+});
+export type BrowserRunScreenshotOut = z.infer<typeof browserRunScreenshotOut>;
 
 /** `POST /api/capture/runs/:shortcode/intervention`: Side Panel sign-in/captcha handoff. */
 export const browserRunInterventionInput = z.strictObject({

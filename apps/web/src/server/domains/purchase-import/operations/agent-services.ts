@@ -23,6 +23,7 @@ import {
   readBrowserRepairProposalInput,
   reconcileSettledRunInput,
   saveBrowserRepairProposalInput,
+  searchRepairProductCandidatesInput,
   stopForReviewInput,
   verifyStagedImageInput,
 } from "@cubby/schemas/purchase-agent-services";
@@ -56,6 +57,7 @@ import {
   readBrowserCommand,
   readBrowserRepairProposal,
   saveBrowserRepairProposal,
+  searchRepairProductCandidates,
   verifyStagedImageForRun,
 } from "~/server/domains/retailer-capture/operations/browser-repair";
 import {
@@ -762,6 +764,13 @@ export function runServicesFor(
       const parsed = verifyStagedImageInput.parse(input);
       return withAgentDatabase((db) =>
         verifyStagedImageForRun(db, runId, parsed),
+      );
+    },
+
+    searchRepairProductCandidates: (input) => {
+      const parsed = searchRepairProductCandidatesInput.parse(input);
+      return withAgentDatabase((db) =>
+        searchRepairProductCandidates(db, runId, parsed),
       );
     },
   };
