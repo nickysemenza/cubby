@@ -195,8 +195,8 @@ export async function readArrivals(
     db,
     arrivalRow,
     // Tracking is aggregated once across live observations, joined to live
-    // Shipments, and narrowed to the 50 arrivals kept before probing source
-    // captures, Email, ShopOrder, line items, labels, and convergence.
+    // Shipments, and narrowed to the 50 arrivals kept before probing
+    // Email, ShopOrder, line items, labels, and convergence.
     sql`WITH obs AS (
       SELECT e."shipmentId",
         (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS status,
@@ -206,13 +206,17 @@ export async function readArrivals(
         bool_or(e.forecast IS NOT TRUE AND e.kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal
       FROM (
         SELECT o."shipmentId",o.id,o."firstSeenAt",o."lastSeenAt",o.event->>'kind' AS kind,
+          c.source->>'kind' = ${"carrier_api"} AS carrier,
           o.event->'estimateBounds' AS bounds,
           o.event->>'rawStatus' AS "rawStatus",
           o.event->'time'->>'kind' AS "timeKind",
           o.event->'time'->>'value' AS "timeValue",
           o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
           ${shipmentObservationDaySql} AS day
-        FROM "ShipmentObservation" o WHERE o."supersededById" IS NULL) e
+        FROM "ShipmentObservation" o
+        LEFT JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
+          AND o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate}
+        WHERE o."supersededById" IS NULL) e
       GROUP BY e."shipmentId"),
     arriving AS (
     SELECT s.id,s.shortcode,s.name,s."trackingNumber",s."purchaseId",s."carrierId",

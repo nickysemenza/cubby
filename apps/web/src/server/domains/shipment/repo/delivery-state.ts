@@ -257,21 +257,16 @@ export const shipmentObservationDaySql = eventDay;
 const datedDeliveryForecast = sql`e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL`;
 const forecastRecency = sql`e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id`;
 
-/** Pass carrier evidence when the observation subquery joins its source capture. */
-const etaDaySql = (carrierAware: boolean) =>
-  sql`(array_agg(e.day ORDER BY ${carrierAware ? sql`e.carrier DESC NULLS LAST, ` : sql``}${forecastRecency})
+/** All arrival surfaces use the carrier forecast first, then recency. */
+export const shipmentObservationEtaDaySql =
+  sql`(array_agg(e.day ORDER BY e.carrier DESC NULLS LAST, ${forecastRecency})
     FILTER (WHERE ${datedDeliveryForecast}))[1]`;
 
-const etaCandidatesSql = (carrierAware: boolean) =>
+export const shipmentObservationEtaCandidatesSql =
   sql`coalesce(jsonb_agg(jsonb_build_object(
   'day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind",
-  'timeValue', e."timeValue", 'bounds', e.bounds${carrierAware ? sql`, 'carrier', coalesce(e.carrier, false)` : sql``}
+  'timeValue', e."timeValue", 'bounds', e.bounds, 'carrier', coalesce(e.carrier, false)
 ) ORDER BY ${forecastRecency}) FILTER (WHERE ${datedDeliveryForecast}), '[]'::jsonb)`;
-
-export const shipmentObservationEtaDaySql = etaDaySql(false);
-export const shipmentObservationEtaCandidatesSql = etaCandidatesSql(false);
-const carrierAwareEtaDaySql = etaDaySql(true);
-const carrierAwareEtaCandidatesSql = etaCandidatesSql(true);
 
 /**
  * Same-day event precedence when one carrier poll records multiple scans on the
@@ -338,8 +333,8 @@ export async function loadCalendarShipmentDates(
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
         max(e.day) FILTER (WHERE e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveryNoticeDay",
-        ${carrierAwareEtaDaySql} AS "etaDay",
-        ${carrierAwareEtaCandidatesSql} AS "etaCandidates",
+        ${shipmentObservationEtaDaySql} AS "etaDay",
+        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (
@@ -431,8 +426,8 @@ export async function loadShipmentDeliveryStates(
         ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
         e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
-        ${carrierAwareEtaDaySql} AS "etaDay",
-        ${carrierAwareEtaCandidatesSql} AS "etaCandidates",
+        ${shipmentObservationEtaDaySql} AS "etaDay",
+        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (
