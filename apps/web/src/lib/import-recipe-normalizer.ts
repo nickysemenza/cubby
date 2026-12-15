@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/import-recipe";
 import {
   type RecipeYield,
+  recipeYieldServingBounds,
   recipeYieldSchema,
   type YieldAmount,
 } from "@cubby/schemas/recipe-shared";
@@ -167,7 +168,7 @@ export const normalizeImportYield = (
     const structured = wRecipeYieldToRecipeYield(parsed.recipe_yield);
     return {
       yield: structured,
-      servingsFromYield: parsed.servings ?? structured?.servings?.min ?? null,
+      servingsFromYield: exactServingsFromYield(structured),
     };
   }
 
@@ -181,8 +182,15 @@ export const normalizeImportYield = (
   const parsedYield = recipeYieldSchema.parse(recipeYield);
   return {
     yield: parsedYield,
-    servingsFromYield: parsedYield.servings?.min ?? null,
+    servingsFromYield: exactServingsFromYield(parsedYield),
   };
+};
+
+const exactServingsFromYield = (yieldAmount: RecipeYield | null) => {
+  const bounds = recipeYieldServingBounds(yieldAmount);
+  return bounds && bounds.upper == null && Number.isInteger(bounds.lower)
+    ? bounds.lower
+    : null;
 };
 
 export const normalizeImportRecipe = (

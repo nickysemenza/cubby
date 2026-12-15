@@ -608,8 +608,8 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           validation: readOnly(recipeTotals.nullable().optional()),
         },
-        // Flat preview projections of `totals` (`totalsPreview`): a partial
-        // estimate shows what is known, anything else reads as absent.
+        // Scalar previews require complete, single-valued, fully covered
+        // estimates. Other totals retain their full estimate representation.
         readField(
           "cost",
           "number",
@@ -617,7 +617,7 @@ export const { definition, readSchemas } = defineEntityModel(
             .number()
             .nullable()
             .default(null)
-            .describe("Known cost of the totals, in dollars"),
+            .describe("Complete single-valued cost of the totals, in dollars"),
           {
             nullable: true,
             display: {
@@ -635,7 +635,7 @@ export const { definition, readSchemas } = defineEntityModel(
             .number()
             .nullable()
             .default(null)
-            .describe("Known kilocalories of the totals"),
+            .describe("Complete single-valued kilocalories of the totals"),
           {
             nullable: true,
             display: { detail: false, list: false, preview: true },

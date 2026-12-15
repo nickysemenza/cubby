@@ -19,12 +19,16 @@ import type {
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 
+import { hasCurrentNutritionTotals } from "~/lib/nutrition-estimates";
 import {
   aggregateTotals,
   pendingTotals,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
-import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
+import {
+  hasNutritionAffectingDecisions,
+  hasRecipeProductChoices,
+} from "~/lib/recipe-decisions";
 import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import { mealCostLabel } from "~/server/generic/list/repo/list-display-labels";
 
@@ -54,11 +58,14 @@ type MealRecipeTotalsSource = {
  * decision-adjusted `decisionTotals` while its decisions change cost or
  * nutrition and the drain has stored them, else its recipe's `totals`. A
  * stale `decisionTotalsComputedAt` reads as stale, like a stale recipe.
+ * Product choices require their own totals so the batch can never display
+ * the unresolved recipe estimate as though it describes the chosen product.
  */
 export const effectiveMealRecipeTotals = (
   entry: MealRecipeTotalsSource,
 ): { totals: StoredRecipeTotals | null; computedAt: Date | null } =>
-  hasNutritionAffectingDecisions(entry.decisions) && entry.decisionTotals
+  (hasNutritionAffectingDecisions(entry.decisions) && entry.decisionTotals) ||
+  hasRecipeProductChoices(entry.decisions)
     ? {
         totals: entry.decisionTotals,
         computedAt: entry.decisionTotalsComputedAt,
@@ -80,7 +87,8 @@ export const needsLiveDecisionTotals = (
   >,
 ): boolean =>
   hasNutritionAffectingDecisions(entry.decisions) &&
-  (entry.decisionTotals == null || entry.decisionTotalsComputedAt == null);
+  (!hasCurrentNutritionTotals(entry.decisionTotals) ||
+    entry.decisionTotalsComputedAt == null);
 
 const scaledMealRecipeTotals = (
   entry: MealRecipeTotalsSource & { scale: number },
@@ -176,7 +184,10 @@ export const mealRecipeFields = (
         name: mr.recipe.name,
         servings: mr.recipe.servings,
         yield: mr.recipe.yield,
-        totals: mr.recipe.totals ? withMacros(mr.recipe.totals) : null,
+        totals:
+          mr.recipe.totals && mr.recipe.totalsPublishedAt
+            ? withMacros(mr.recipe.totals)
+            : null,
         storedProjectionVersions: {
           totals: mr.recipe.totalsPublishedAt?.toISOString() ?? null,
         },

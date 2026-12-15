@@ -147,15 +147,10 @@ export const { definition, readSchemas } = defineEntityModel({
         "timeline",
       ],
       timeline: {
-        fields: [
-          "season.start",
-          "transplantedOn",
-          "expectedHarvestStart",
-          "season.end",
-        ],
+        fields: ["season.start", "transplantedOn", "season.end"],
         lifecycle: {
           start: ["season.start", "transplantedOn"],
-          milestones: ["transplantedOn", "expectedHarvestStart"],
+          milestones: ["transplantedOn"],
           end: "season.end",
         },
       },
@@ -442,7 +437,7 @@ export const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "planting.expected-harvest-summary",
           description:
-            "The expected harvest range with the source of its days to maturity.",
+            "The expected first harvest with the anchor and maturity source for each known bound.",
           readPath: "expectedHarvest",
           sourceDependencies: [{ path: "plantId", label: "Plant" }],
         },

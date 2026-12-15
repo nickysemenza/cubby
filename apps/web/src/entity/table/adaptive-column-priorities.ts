@@ -29,7 +29,7 @@ const priorities: Readonly<Record<string, readonly string[]>> = {
   shipment: [
     "vendorId",
     "deliveryStatus",
-    "expectedDeliveryDate",
+    "expectedDeliveryWindow",
     "purchaseId",
   ],
   shopOrder: [

@@ -16,6 +16,7 @@ import {
 } from "@cubby/schemas/project";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import type { RawProjectOut } from "@cubby/schemas/work-raw-read";
+import { cents, dollars } from "@cubby/shared";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
@@ -232,7 +233,7 @@ function aggregateSubtreeRollups(
     // costEstimate is nullable end-to-end: an unestimated subtree stays null
     // rather than collapsing to a misleading $0.
     const ownEstimate = estimateById.get(id) ?? null;
-    let costEstimate = ownEstimate ?? 0;
+    let estimateCents = cents(ownEstimate ?? 0);
     let hasEstimate = ownEstimate !== null;
 
     if (depth < MAX_PROJECT_TREE_DEPTH) {
@@ -246,8 +247,8 @@ function aggregateSubtreeRollups(
         taskCount += child.taskCount;
         doneTaskCount += child.doneTaskCount;
         projectCount += 1 + child.projectCount;
-        if (child.costEstimate !== null) {
-          costEstimate += child.costEstimate;
+        if (ownEstimate === null && child.costEstimate !== null) {
+          estimateCents += cents(child.costEstimate);
           hasEstimate = true;
         }
       }
@@ -262,7 +263,7 @@ function aggregateSubtreeRollups(
       taskCount,
       doneTaskCount,
       projectCount,
-      costEstimate: hasEstimate ? costEstimate : null,
+      costEstimate: hasEstimate ? dollars(estimateCents) : null,
     };
     memo.set(id, result);
     return result;
@@ -369,6 +370,40 @@ export type ProjectTree = {
   nameById: Map<ProjectId, string>;
   shortcodeById: Map<ProjectId, string>;
 };
+
+/**
+ * An entered estimate covers its entire subtree. Descendant estimates inside
+ * that envelope describe portions of it. Only branches without an estimated
+ * ancestor contribute separate envelopes to the total.
+ */
+export function projectEstimateCoverage(
+  tree: Pick<ProjectTree, "rowsById" | "childrenByParent">,
+  id: ProjectId,
+) {
+  let totalCents: number | null = null;
+  let projectsCovered = 0;
+  let projectsInScope = 0;
+  const seen = new Set<ProjectId>();
+  const visit = (id: ProjectId, covered: boolean, depth: number) => {
+    const row = tree.rowsById.get(id);
+    if (!row || seen.has(id)) return;
+    seen.add(id);
+    projectsInScope++;
+    if (!covered && row.costEstimate !== null)
+      totalCents = (totalCents ?? 0) + cents(row.costEstimate);
+    const hasCoverage = covered || row.costEstimate !== null;
+    if (hasCoverage) projectsCovered++;
+    if (depth < MAX_PROJECT_TREE_DEPTH)
+      for (const child of tree.childrenByParent.get(id) ?? [])
+        visit(child, hasCoverage, depth + 1);
+  };
+  visit(id, false, 0);
+  return {
+    estimate: totalCents === null ? null : dollars(totalCents),
+    projectsCovered,
+    projectsInScope,
+  };
+}
 
 /**
  * {@link ProjectTree} plus the OWN and SUBTREE rollups for the loaded ids, and

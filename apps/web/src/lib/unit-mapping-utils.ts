@@ -14,7 +14,7 @@ import {
 } from "@cubby/usda";
 import type { ReadonlyDeep } from "type-fest";
 
-import { labelNutritionMappings } from "~/lib/label-nutrition";
+import { labelNutritionMappings, productEvidence } from "~/lib/label-nutrition";
 import { wasm } from "~/lib/wasm";
 
 // Mapping synthesis (portions, the bare-count-guarded serving edge, nutrition
@@ -134,11 +134,8 @@ export const servingBasisUnit = (
  * lists and coverage chips), so the two surfaces can't disagree about label
  * precedence.
  *
- * Precedence is label > fdc_id (USDA) > none: a `labelNutrition` override
- * synthesizes its own `100 g = X <unit>` edges and the USDA nutrient edges are
- * dropped outright (`nutrients_per_100: []`) rather than merged — the label
- * wins, it doesn't supplement. USDA's portion/serving weight edges are kept
- * either way; only the nutrient contribution is a precedence choice.
+ * Only verified same-formulation USDA nutrients can fill gaps in a label.
+ * Preserve their original source on the mapping and keep serving distinct from each.
  */
 export const productWasmInputs = (product: {
   id: ProductShortcode;
@@ -146,21 +143,40 @@ export const productWasmInputs = (product: {
   food: FoodSummary | null;
   labelNutrition: ProductLabelNutrition | null;
 }): Pick<WProductInputLike, "unit_mappings" | "food"> => {
-  if (product.labelNutrition == null) {
-    return {
-      unit_mappings: product.unitMappings,
-      food: product.food ? toWFoodInput(product.food) : null,
-    };
+  const label = product.labelNutrition;
+  const food = product.food ? toWFoodInput(product.food) : null;
+  const evidence = productEvidence(label, product.food);
+  if (
+    food &&
+    (product.food?.brandedFoodInfo ||
+      product.food?.foodInfo.data_type === "branded_food")
+  ) {
+    food.nutrients_per_100 = food.nutrients_per_100.filter(
+      (n) => n.amount !== 0,
+    );
   }
+  if (!label) return { unit_mappings: product.unitMappings, food };
+  const filled = new Set(evidence.supplements.map(getNutrientUnitString));
   return {
     unit_mappings: [
       ...product.unitMappings,
-      ...labelNutritionMappings(product.id, product.labelNutrition),
+      ...labelNutritionMappings(product.id, {
+        ...label,
+        inferredZeroNutrients: evidence.inferred,
+      }),
+      {
+        a: { value: 1, unit: "serving" },
+        b: { value: label.servingGrams, unit: "g" },
+        source: "label serving",
+        sourceMetadata: { type: "product", productId: product.id },
+      },
     ],
-    food: product.food
+    food: food
       ? {
-          ...toWFoodInput(product.food),
-          nutrients_per_100: [],
+          ...food,
+          nutrients_per_100: food.nutrients_per_100.filter((n) =>
+            filled.has(n.unit),
+          ),
           food_state: null,
         }
       : null,

@@ -6,7 +6,6 @@ import type {
 } from "@cubby/schemas/meal";
 import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -14,7 +13,6 @@ import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { formatCount } from "~/lib/number-format";
-import { compactEstimateText } from "~/lib/nutrition-format";
 import { draftNumber, numberDraft, NumberInput } from "~/ui/forms/number-input";
 import { AdjustIcon } from "~/ui/icons/adjust.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -31,10 +29,16 @@ import { Well } from "~/ui/surfaces/sunroom";
 import {
   computeBudgetImpact,
   deltaFromTotals,
-  estimateValue,
+  computeDiaryPersonBudget,
   suggestBalancedPortionGrams,
   type DiaryPersonBudget,
 } from "./diary-model";
+import { BudgetImpactValue, SpokenMeasure } from "./meal-contributions";
+import {
+  amountRange,
+  mealEstimateText,
+  supportedNutritionPoint,
+} from "./meal-measurement";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 function effectiveBatchGrams(prep: MealRecipePreparationOut): number | null {
@@ -42,49 +46,6 @@ function effectiveBatchGrams(prep: MealRecipePreparationOut): number | null {
   if (prep.estimatedYieldGrams != null) return prep.estimatedYieldGrams;
   if (prep.yieldBasis.kind !== "missing") return prep.yieldBasis.lowerGrams;
   return null;
-}
-
-function subtractExistingFromBudget(
-  budget: DiaryPersonBudget,
-  existingPortion: MealRecipePreparationOut["portions"][number] | undefined,
-): DiaryPersonBudget {
-  if (!existingPortion) return budget;
-  const exKcal = estimateValue(existingPortion.totals.nutrition.kcal) ?? 0;
-  const exProtein =
-    estimateValue(existingPortion.totals.nutrition.protein) ?? 0;
-  const exCarbs = estimateValue(existingPortion.totals.nutrition.carbs) ?? 0;
-  const exFat = estimateValue(existingPortion.totals.nutrition.fat) ?? 0;
-
-  const adjustRow = (row: DiaryPersonBudget["macros"]["kcal"], sub: number) => {
-    const nextActual =
-      row.actualValue != null ? Math.max(0, row.actualValue - sub) : null;
-    const nextProjected =
-      row.projectedValue != null ? Math.max(0, row.projectedValue - sub) : null;
-    return {
-      ...row,
-      actualValue: nextActual,
-      projectedValue: nextProjected,
-      remaining:
-        row.target != null && nextActual != null
-          ? row.target - nextActual
-          : null,
-      projectedRemaining:
-        row.target != null && nextProjected != null
-          ? row.target - nextProjected
-          : null,
-    };
-  };
-
-  return {
-    ...budget,
-    macros: {
-      ...budget.macros,
-      kcal: adjustRow(budget.macros.kcal, exKcal),
-      protein: adjustRow(budget.macros.protein, exProtein),
-      carbs: adjustRow(budget.macros.carbs, exCarbs),
-      fat: adjustRow(budget.macros.fat, exFat),
-    },
-  };
 }
 
 export type DiaryPreparationTarget = {
@@ -171,14 +132,17 @@ function SharedPortionBalancerContent({
 
   const baseBudgets = useMemo(() => {
     if (!preparation) return budgets;
-    return budgets.map((budget) => {
-      const existing = preparation.portions.find(
-        (portion) =>
-          portion.targetMeal.id === targetMealId &&
-          portion.eater.id === budget.eater.id,
-      );
-      return subtractExistingFromBudget(budget, existing);
-    });
+    return budgets.map((budget) =>
+      computeDiaryPersonBudget(
+        { foods: budget.projectedFoods },
+        budget.eater,
+        budget.targets,
+        (food) =>
+          food.sourceKind === "recipe" &&
+          food.mealRecipeId === preparation.mealRecipeId &&
+          food.meal.id === targetMealId,
+      ),
+    );
   }, [budgets, preparation, targetMealId]);
 
   const previews = useMemo(() => {
@@ -196,13 +160,14 @@ function SharedPortionBalancerContent({
               yieldBasis: preparation.yieldBasis,
               recipeYield: preparation.recipeYield,
               servings: preparation.recipeServings,
+              servingsUpper: preparation.recipeServingsUpper,
               scale: preparation.scale,
             },
           )
         : null;
       const impact = computeBudgetImpact(
         baseBudget,
-        deltaFromTotals(calc?.totals ?? null),
+        calc ? deltaFromTotals(calc.totals) : null,
       );
       return {
         eater: baseBudget.eater,
@@ -256,47 +221,62 @@ function SharedPortionBalancerContent({
   );
   const isSaving = save.isPending || saveToSlot.isPending;
 
+  const exactYield =
+    preparation &&
+    (preparation.actualYieldGrams != null ||
+      (preparation.yieldBasis.kind !== "missing" &&
+        (preparation.yieldBasis.upperGrams == null ||
+          preparation.yieldBasis.lowerGrams ===
+            preparation.yieldBasis.upperGrams)));
+  const pool =
+    currentAssignedHere > 0 ? currentAssignedHere : (availableBatchGrams ?? 0);
+  const batchAvailable =
+    preparation &&
+    exactYield &&
+    availableBatchGrams != null &&
+    preparation.portions.every(
+      (portion) =>
+        portion.targetMeal.id === targetMealId || portion.grams != null,
+    );
+  const autoSplit =
+    batchAvailable &&
+    pool <= availableBatchGrams &&
+    supportedNutritionPoint(preparation.totals.nutrition.kcal) != null
+      ? suggestBalancedPortionGrams(pool, baseBudgets)
+      : null;
+  const canAutoBalance = autoSplit != null && autoSplit.size > 0;
+
   const handleAutoBalance = () => {
-    if (!usesGrams) return;
-    const pool =
-      currentAssignedHere > 0
-        ? currentAssignedHere
-        : availableBatchGrams != null && availableBatchGrams > 0
-          ? availableBatchGrams
-          : 500;
-    const split = suggestBalancedPortionGrams(pool, baseBudgets);
+    if (!canAutoBalance) return;
     setDraftValues((prev) => {
       const next = { ...prev };
-      for (const [partyId, grams] of split) {
+      for (const [partyId, grams] of autoSplit) {
         next[partyId] = String(grams);
       }
       return next;
     });
   };
 
+  const evenPool =
+    currentAssignedHere > 0
+      ? currentAssignedHere
+      : batchAvailable
+        ? availableBatchGrams
+        : 0;
+
   const handleEvenSplit = () => {
-    if (budgets.length === 0) return;
-    if (usesGrams) {
-      const pool =
-        currentAssignedHere > 0
-          ? currentAssignedHere
-          : availableBatchGrams != null && availableBatchGrams > 0
-            ? availableBatchGrams
-            : 400;
-      const each = Math.round(pool / budgets.length);
-      setDraftValues(
-        Object.fromEntries(budgets.map((b) => [b.eater.id, String(each)])),
-      );
-    } else {
-      const servings =
-        preparation?.recipeServings != null
-          ? (preparation.recipeServings * preparation.scale) / budgets.length
-          : 1;
-      const rounded = Math.round(servings * 10) / 10;
-      setDraftValues(
-        Object.fromEntries(budgets.map((b) => [b.eater.id, String(rounded)])),
-      );
-    }
+    if (evenPool <= 0 || budgets.length === 0) return;
+    const precision = usesGrams ? 1 : 100;
+    const units = Math.round(evenPool * precision);
+    setDraftValues(
+      Object.fromEntries(
+        budgets.map(({ eater }, index) => {
+          const before = Math.round((units * index) / budgets.length);
+          const after = Math.round((units * (index + 1)) / budgets.length);
+          return [eater.id, String((after - before) / precision)];
+        }),
+      ),
+    );
   };
 
   const handleSubmit = () => {
@@ -407,17 +387,34 @@ function SharedPortionBalancerContent({
                 Batch ({formatCount(preparation.scale, 2)}×)
               </span>
               <span className="font-mono text-muted-foreground tabular-nums">
-                {compactEstimateText(preparation.totals.nutrition.kcal, "kcal")}{" "}
-                kcal · P{" "}
-                {compactEstimateText(
-                  preparation.totals.nutrition.protein,
-                  "macro",
-                )}
-                g
+                <SpokenMeasure
+                  {...mealEstimateText(
+                    preparation.totals.nutrition.kcal,
+                    "kcal",
+                    "kcal",
+                  )}
+                />
+                {" · Protein "}
+                <SpokenMeasure
+                  {...mealEstimateText(
+                    preparation.totals.nutrition.protein,
+                    "macro",
+                    "g",
+                  )}
+                />
               </span>
               {batchGrams != null ? (
                 <Badge variant="secondary" size="xs">
-                  {formatCount(Math.round(batchGrams), 0)} g yield
+                  <SpokenMeasure
+                    {...amountRange(
+                      batchGrams,
+                      preparation.actualYieldGrams ??
+                        preparation.yieldBasis.upperGrams ??
+                        batchGrams,
+                      0,
+                    )}
+                  />{" "}
+                  g yield
                 </Badge>
               ) : (
                 <Badge variant="outline" size="xs">
@@ -432,6 +429,7 @@ function SharedPortionBalancerContent({
                   {remainingAfterHere >= 0
                     ? `${formatCount(remainingAfterHere, 0)} g left for leftovers`
                     : `${formatCount(Math.abs(remainingAfterHere), 0)} g over batch`}
+                  {!exactYield ? " at low yield" : ""}
                 </Badge>
               ) : null}
             </div>
@@ -441,6 +439,7 @@ function SharedPortionBalancerContent({
                   type="button"
                   size="xs"
                   variant="outline"
+                  disabled={!canAutoBalance}
                   onClick={handleAutoBalance}
                 >
                   <AdjustIcon className="size-3" />
@@ -452,19 +451,28 @@ function SharedPortionBalancerContent({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  disabled={evenPool <= 0}
                   onClick={handleEvenSplit}
                 >
                   Split evenly
                 </Button>
               ) : null}
             </Row>
+            {budgets.length > 1 && evenPool <= 0 ? (
+              <Description size="xs">
+                Enter an amount to split evenly.
+              </Description>
+            ) : null}
+            {usesGrams && budgets.length > 1 && !canAutoBalance ? (
+              <Description size="xs">
+                Balancing needs supported calorie amounts, positive headroom for
+                at least one diner, and a known amount available to split.
+              </Description>
+            ) : null}
           </Well>
 
           <div className="grid gap-3 md:grid-cols-2">
             {previews.map((row) => {
-              const afterKcal = row.impact.afterRemainingKcal;
-              const afterProtein = row.impact.afterRemainingProtein;
-              const overKcal = afterKcal != null && afterKcal < 0;
               return (
                 <Panel key={row.eater.id} tone="default" className="p-3">
                   <Stack gap="sm">
@@ -474,16 +482,21 @@ function SharedPortionBalancerContent({
                       </span>
                       {row.calc ? (
                         <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                          {compactEstimateText(
-                            row.calc.totals.nutrition.kcal,
-                            "kcal",
-                          )}{" "}
-                          kcal · P{" "}
-                          {compactEstimateText(
-                            row.calc.totals.nutrition.protein,
-                            "macro",
-                          )}
-                          g
+                          <SpokenMeasure
+                            {...mealEstimateText(
+                              row.calc.totals.nutrition.kcal,
+                              "kcal",
+                              "kcal",
+                            )}
+                          />
+                          {" · Protein "}
+                          <SpokenMeasure
+                            {...mealEstimateText(
+                              row.calc.totals.nutrition.protein,
+                              "macro",
+                              "g",
+                            )}
+                          />
                         </span>
                       ) : (
                         <span className="text-2xs text-muted-foreground">
@@ -547,35 +560,22 @@ function SharedPortionBalancerContent({
                         <div className="text-muted-foreground">
                           After · Calories
                         </div>
-                        <div
-                          className={cn(
-                            "font-mono font-medium tabular-nums",
-                            overKcal
-                              ? "text-warning-ink"
-                              : "text-foreground-strong",
-                          )}
-                        >
-                          {afterKcal != null
-                            ? overKcal
-                              ? `${formatCount(Math.abs(Math.round(afterKcal)), 0)} over`
-                              : `${formatCount(Math.round(afterKcal), 0)} left`
-                            : row.impact.afterProjectedKcal != null
-                              ? `${formatCount(Math.round(row.impact.afterProjectedKcal), 0)} kcal`
-                              : "—"}
+                        <div className="font-mono font-medium tabular-nums">
+                          <BudgetImpactValue
+                            value={row.impact.kcal}
+                            nutrient="kcal"
+                          />
                         </div>
                       </div>
                       <div>
                         <div className="text-muted-foreground">
                           After · Protein
                         </div>
-                        <div className="font-mono font-medium text-foreground-strong tabular-nums">
-                          {afterProtein != null
-                            ? afterProtein < 0
-                              ? `${formatCount(Math.abs(Math.round(afterProtein)), 0)}g over`
-                              : `${formatCount(Math.round(afterProtein), 0)}g left`
-                            : row.impact.afterProjectedProtein != null
-                              ? `${formatCount(Math.round(row.impact.afterProjectedProtein), 0)} g`
-                              : "—"}
+                        <div className="font-mono font-medium tabular-nums">
+                          <BudgetImpactValue
+                            value={row.impact.protein}
+                            nutrient="protein"
+                          />
                         </div>
                       </div>
                     </Well>

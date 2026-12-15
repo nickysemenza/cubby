@@ -6,6 +6,7 @@ import { optionalFieldResolutionsSchema } from "./field-resolution";
 import {
   cookbookShortcode,
   ingredientShortcode,
+  productShortcode,
   recipeShortcode,
 } from "./identifier-fields";
 import {
@@ -213,6 +214,11 @@ const recipeLineDecision = z.strictObject({
   substituteIngredientId: ingredientShortcode
     .optional()
     .describe("Ad-hoc store-bought ingredient override for this line."),
+  productId: productShortcode
+    .optional()
+    .describe(
+      "Explicit product linked to the resolved ingredient on this meal recipe line.",
+    ),
   amountsOverride: z.array(amount).min(1).optional(),
   retainedFraction: z.number().gt(0).lte(1).optional(),
 });
@@ -485,15 +491,46 @@ export const servingYieldWarning = z
   .meta({ id: "ServingYieldWarning" });
 export type ServingYieldWarning = z.infer<typeof servingYieldWarning>;
 
-/** The stored rule is shared with legacy read shapes that predate resolutions. */
+export type RecipeServingBounds = { lower: number; upper?: number };
+
+const positiveServingBounds = (
+  lower: number,
+  upper?: number,
+): RecipeServingBounds | null => {
+  if (!Number.isFinite(lower) || lower <= 0) return null;
+  if (upper === undefined || upper === lower) return { lower };
+  return Number.isFinite(upper) && upper > lower ? { lower, upper } : null;
+};
+
+export const recipeYieldServingBounds = (
+  recipeYield: RecipeYield | null | undefined,
+): RecipeServingBounds | null => {
+  if (recipeYield?.servings) {
+    return positiveServingBounds(
+      recipeYield.servings.min,
+      recipeYield.servings.max,
+    );
+  }
+  if (!recipeYield) return null;
+  const amount = [recipeYield, ...(recipeYield.equivalents ?? [])].find(
+    ({ unit }) => unit === "serving" || unit === "servings",
+  );
+  return amount ? positiveServingBounds(amount.value, amount.upperValue) : null;
+};
+
+export const resolveRecipeServingBounds = (
+  recipe: Pick<RawRecipeTopLevel, "servings" | "yield">,
+): RecipeServingBounds | null =>
+  // A legacy imported minimum can equal an authored override. Preserve the
+  // stored assignment until its provenance has been verified.
+  recipe.servings != null
+    ? positiveServingBounds(recipe.servings)
+    : recipeYieldServingBounds(recipe.yield);
+
+/** Compatibility accessor for older clients and scalar field envelopes. */
 export const resolveRecipeServingValue = (
   recipe: Pick<RawRecipeTopLevel, "servings" | "yield">,
-): number | null =>
-  recipe.servings ??
-  recipe.yield?.servings?.min ??
-  (recipe.yield?.unit === "serving" || recipe.yield?.unit === "servings"
-    ? recipe.yield.value
-    : null);
+): number | null => resolveRecipeServingBounds(recipe)?.lower ?? null;
 
 /** Read consumers use the same effective result as lists and explanations. */
 export const recipeServingsForRead = (
@@ -503,4 +540,18 @@ export const recipeServingsForRead = (
   return result.kind !== "missing" && result.decision.outcome.kind === "value"
     ? result.decision.outcome.value
     : null;
+};
+
+export const recipeServingBoundsForRead = (
+  recipe: RecipeServingBasis,
+): RecipeServingBounds | null => {
+  const servingField = recipe.fields.servings;
+  const lower = recipeServingsForRead(recipe);
+  if (lower === null) return null;
+  const assignment = servingField.current.assignment;
+  if (assignment?.kind === "inherit" || assignment == null) {
+    const yieldBounds = recipeYieldServingBounds(recipe.yield);
+    if (yieldBounds?.lower === lower) return yieldBounds;
+  }
+  return positiveServingBounds(lower);
 };

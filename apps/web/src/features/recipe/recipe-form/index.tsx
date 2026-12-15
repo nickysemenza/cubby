@@ -3,6 +3,12 @@ import type { RecipeShortcode } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
+import {
+  recipeServingBoundsForRead,
+  recipeYieldSchema,
+  resolveRecipeServingBounds,
+  type RecipeServingBounds,
+} from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -248,11 +254,27 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
   const cookbookChanged = form.formState.dirtyFields.cookbookId;
   const draftServings = useWatch({ control: form.control, name: "servings" });
-  const canEstimateServingChange =
+  const draftYield = useWatch({ control: form.control, name: "yield" });
+  const parsedYield = recipeYieldSchema.safeParse(
+    draftYield && {
+      ...draftYield,
+      upperValue: draftYield.upperValue ?? undefined,
+    },
+  );
+  const draftServingBounds = resolveRecipeServingBounds({
+    servings: draftServings,
+    yield: parsedYield.data,
+  });
+  const previousServingBounds = recipe
+    ? recipeServingBoundsForRead(recipe)
+    : null;
+  const proposedServings =
     !form.formState.dirtyFields.sections &&
-    draftServings != null &&
-    draftServings > 0 &&
-    draftServings !== form.formState.defaultValues?.servings;
+    draftServingBounds &&
+    (draftServingBounds.lower !== previousServingBounds?.lower ||
+      draftServingBounds.upper !== previousServingBounds?.upper)
+      ? draftServingBounds
+      : null;
 
   const {
     fields: sectionFields,
@@ -712,8 +734,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
       {recipe && (
         <RecipeEditImpact
           recipeId={recipe.id}
-          draftServings={draftServings}
-          canEstimateServingChange={canEstimateServingChange}
+          proposedServings={proposedServings}
         />
       )}
       <div className="gap-6 xl:grid xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start">
@@ -923,29 +944,31 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
 function RecipeEditImpact({
   recipeId,
-  draftServings,
-  canEstimateServingChange,
+  proposedServings,
 }: {
   recipeId: RecipeShortcode;
-  draftServings: number | null | undefined;
-  canEstimateServingChange: boolean;
+  proposedServings: RecipeServingBounds | null;
 }) {
   const costing = useQuery({
     ...recipeOperations.explainCosting.queryOptions({ id: recipeId }),
-    enabled: canEstimateServingChange,
+    enabled: proposedServings != null,
   });
   const kcal = costing.data?.computed.totals.nutrition.kcal;
-  const proposedKcalPerServing =
-    canEstimateServingChange &&
-    draftServings &&
-    kcal?.status === "complete" &&
-    (kcal.upper == null || kcal.upper === kcal.lower)
-      ? kcal.lower / draftServings
-      : undefined;
+  const proposed =
+    proposedServings && kcal?.status === "complete"
+      ? {
+          lower:
+            kcal.lower / (proposedServings.upper ?? proposedServings.lower),
+          upper: (kcal.upper ?? kcal.lower) / proposedServings.lower,
+        }
+      : null;
   return (
     <FoodEditImpactBanner
       subject={{ kind: "recipe", recipeId }}
-      proposedKcalPerServing={proposedKcalPerServing}
+      proposedKcalPerServing={proposed?.lower}
+      proposedKcalPerServingUpper={
+        proposed && proposed.upper > proposed.lower ? proposed.upper : undefined
+      }
     />
   );
 }

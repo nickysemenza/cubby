@@ -73,6 +73,7 @@ package struct RecipeSummaryView: View {
                 case .matrix:
                     RecipeMatrixView(model: model, factor: factor)
                 }
+                RecipeNutritionFacts(raw: row.raw, factor: factor)
             }
             .task(id: row.id) {
                 await loadPreviousCooks()
@@ -223,12 +224,15 @@ private struct RecipeFormulaView: View {
         GridRow {
             HStack(spacing: CubbyTokens.Space.xs) {
                 Text(section.name ?? "Ingredients").font(.cubbyTitle)
-                if model.totalGrams > 0, section.grams > 0 {
-                    Text(
-                        "\(ValueFormat.displayQuantity(value: section.grams * factor, unit: "g")) · \((section.grams / model.totalGrams).formatted(.percent.precision(.fractionLength(1))))"
-                    )
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                if section.grams.upper > 0 {
+                    // A share is stated only when both masses are single figures.
+                    let share =
+                        section.grams.isPoint && model.totalGrams.isPoint
+                        ? " · \(ValueFormat.count(section.grams.lower / model.totalGrams.lower * 100, maxFractionDigits: 1))%"
+                        : ""
+                    Text("\(RecipeSummaryModel.massLabel(section.grams, factor: factor))\(share)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 if section.isPartial { SummaryFloorMarker(reason: "A line in this section states no mass") }
             }
@@ -258,7 +262,7 @@ private struct RecipeFormulaView: View {
 
     @ViewBuilder private func massCell(_ line: RecipeSummaryModel.Line) -> some View {
         if let grams = line.grams {
-            Text(ValueFormat.displayQuantity(value: grams * factor, unit: "g")).font(.cubbyData)
+            Text(RecipeSummaryModel.massLabel(grams, factor: factor)).font(.cubbyData)
         } else {
             SummaryFloorMarker(reason: "This line states no mass")
         }
@@ -270,7 +274,7 @@ private struct RecipeFormulaView: View {
             Button {
                 anchorOverride = line.id
             } label: {
-                Text(percent.formatted(.percent.precision(.fractionLength(isAnchor ? 0 : 1))))
+                Text(percentText(percent, isAnchor: isAnchor))
                     .font(.caption.monospacedDigit().weight(isAnchor ? .semibold : .regular))
                     .foregroundStyle(CubbyTokens.interaction)
                     .padding(.horizontal, isAnchor ? CubbyTokens.Space.xs : 0)
@@ -287,19 +291,22 @@ private struct RecipeFormulaView: View {
         }
     }
 
+    private func percentText(_ share: MeasuredBounds, isAnchor: Bool) -> String {
+        func percent(_ value: Double) -> String {
+            ValueFormat.count(value * 100, maxFractionDigits: isAnchor ? 0 : 1)
+        }
+        let (lower, upper) = (percent(share.lower), percent(share.upper))
+        return lower == upper ? "\(lower)%" : "\(lower)–\(upper)%"
+    }
+
     private var footer: some View {
         HeroFigureStripView(
             hero: SummaryFigure(
-                "Weigh-out", value: ValueFormat.displayQuantity(value: model.totalGrams * factor, unit: "g"),
+                "Weigh-out", value: RecipeSummaryModel.massLabel(model.totalGrams, factor: factor),
                 isFloor: model.massIsPartial),
             secondary: [
-                model.cost.map {
-                    SummaryFigure(
-                        "Cost", value: ValueFormat.currency($0.lower * factor), isFloor: $0.isPartial)
-                },
-                model.calories.map {
-                    SummaryFigure("Energy", value: ValueFormat.kcal($0.lower * factor), isFloor: $0.isPartial)
-                },
+                SummaryFigure("Cost", amount: model.cost.scaled(by: factor), style: .currency),
+                SummaryFigure("Energy", amount: model.calories.scaled(by: factor), style: .calories),
             ].compactMap { $0 }
         )
     }

@@ -254,11 +254,7 @@ private struct DiaryMealSlotCard: View {
     }
 
     private var slotRollup: MacroRollup {
-        var rollup = MacroRollup()
-        for entry in entriesForCurrentScope where entry.food.countsAsProjected {
-            rollup.add(food: entry.food)
-        }
-        return rollup
+        MacroRollup(foods: entriesForCurrentScope.map(\.food).filter(\.countsAsProjected))
     }
 
     private var isSelecting: Bool { selection != nil }
@@ -363,23 +359,14 @@ private struct DiaryMealSlotCard: View {
     /// Meal subtotal: calories as the figure, macros as quieter grams.
     private var subtotalLine: some View {
         let rollup = slotRollup
-        let prefix = rollup.hasEstimates ? "~" : ""
-        let suffix = (rollup.hasPartial || rollup.hasUnavailable) ? "+" : ""
-        let kcalText =
-            rollup.hasKnownCalories ? "\(prefix)\(NutritionFormat.kcal(rollup.calories))\(suffix)" : "—"
         return WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-            Text("\(kcalText) kcal")
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(CubbyTokens.foreground)
-            Text("P \(NutritionFormat.grams(rollup.protein))g")
-            Text("C \(NutritionFormat.grams(rollup.carbs))g")
-            Text("F \(NutritionFormat.grams(rollup.fat))g")
+            DiaryMacroFacts(rollup: rollup)
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(CubbyTokens.graphiteSecondary)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(slot.title) subtotal \(kcalText) kilocalories, protein \(NutritionFormat.grams(rollup.protein)) grams, carbs \(NutritionFormat.grams(rollup.carbs)) grams, fat \(NutritionFormat.grams(rollup.fat)) grams"
+            "\(slot.title) subtotal: \(rollup.spokenSummary())"
         )
     }
 
@@ -600,7 +587,13 @@ private struct DiaryFoodRowView: View {
         let amount = food.amountDescription
         return WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
             if let totals = food.totals {
-                compactMacroLine(totals: totals)
+                let rollup = rollup(totals)
+                DiaryMacroFacts(rollup: rollup)
+                if DiaryNutrient.allCases.dropLast().contains(where: {
+                    rollup[$0].bounds != nil && rollup[$0].hasUnknownContribution
+                }) {
+                    SummaryFloorMarker()
+                }
             }
             if let source = food.sourceLabel {
                 Text(source).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -692,34 +685,33 @@ private struct DiaryFoodRowView: View {
         }
     }
 
-    private func compactMacroLine(totals: MealTotals) -> some View {
-        let prefix = food.isEstimate ? "~" : ""
-        let kcal = ValueFormat.compactEstimate(totals.macros.calories, unit: .kcal)
-        let protein = ValueFormat.compactEstimate(totals.macros.protein, unit: .macro)
-        let carbs = ValueFormat.compactEstimate(totals.macros.carbs, unit: .macro)
-        let fat = ValueFormat.compactEstimate(totals.macros.fat, unit: .macro)
-        return HStack(spacing: CubbyTokens.Space.sm) {
-            Text(kcal == "—" ? "— kcal" : "\(prefix)\(kcal) kcal")
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(CubbyTokens.foreground)
-            Text("P \(protein == "—" ? "—" : "\(protein)g")")
-            Text("C \(carbs == "—" ? "—" : "\(carbs)g")")
-            Text("F \(fat == "—" ? "—" : "\(fat)g")")
-            if totals.macros.containsPartialEstimate {
-                SummaryFloorMarker()
-            }
-        }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(CubbyTokens.graphiteSecondary)
+    private func rollup(_ totals: MealTotals) -> MacroRollup {
+        var rollup = MacroRollup()
+        rollup.add(totals: totals)
+        rollup.hasEstimates = food.isEstimate
+        return rollup
     }
 
     private static func weightText(_ weight: MeasureEstimate) -> String {
-        switch weight {
-        case .complete(let known)
-        where known.upper == nil || abs((known.upper ?? known.lower) - known.lower) < 0.5:
-            return ValueFormat.dualWeight(grams: known.lower)
-        default:
-            return "\(ValueFormat.compactEstimate(weight, unit: .macro)) g"
+        MeasuredText.weight(MeasuredAmount(weight))
+    }
+}
+
+/// Calories as the figure and macros as quieter grams, one wrapping item each so a range moves to
+/// the next line whole. Each reads its full nutrient name and unit.
+private struct DiaryMacroFacts: View {
+    let rollup: MacroRollup
+
+    var body: some View {
+        Text(rollup.label(.calories))
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(CubbyTokens.foreground)
+            .accessibilityLabel(rollup.spoken(.calories))
+        ForEach([DiaryNutrient.protein, .carbs, .fat]) { nutrient in
+            Text("\(nutrient.initial) \(rollup.label(nutrient))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .accessibilityLabel(rollup.spoken(nutrient))
         }
     }
 }

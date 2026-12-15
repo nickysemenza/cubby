@@ -519,7 +519,7 @@ function ProposalBreakdown({
           </p>
           <Description size="xs" className="font-mono tabular-nums">
             {proposal.expenditureKcal != null
-              ? `${formatKcal(proposal.expenditureKcal)} ±${formatCount(Math.round(proposal.expenditureUncertaintyKcal ?? 0))}`
+              ? `${formatKcal(proposal.expenditureKcal)}${proposal.expenditureUncertaintyKcal != null ? ` · Heuristic uncertainty ±${formatKcal(proposal.expenditureUncertaintyKcal)}` : ""}`
               : "Expenditure pending"}
           </Description>
         </div>

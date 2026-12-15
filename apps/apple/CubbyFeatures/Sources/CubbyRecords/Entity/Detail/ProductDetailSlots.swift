@@ -1,5 +1,6 @@
 import CubbyAppCore
 import CubbyAppServices
+import CubbyCooking
 import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
@@ -35,14 +36,11 @@ struct ProductNutritionDetailSlot: View {
         } else {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Text(display.title).font(.headline)
-                Text(display.basis).font(.caption).foregroundStyle(.secondary)
-                ForEach(display.rows, id: \.key) { nutrient in
-                    LabeledContent(
-                        nutrient.label,
-                        value: nutrient.inferred
-                            ? "0 · inferred from label"
-                            : nutrient.amount.formatted(.number.precision(.fractionLength(0...3))))
-                }
+                NutritionDisplayFacts(
+                    basis: display.basis,
+                    rows: display.rows.map {
+                        .init(key: $0.key, label: $0.label, amount: $0.amount, isInferred: $0.inferred)
+                    })
                 if let evidence = display.inferenceEvidence {
                     Text(evidence).font(.caption).foregroundStyle(.secondary)
                 }

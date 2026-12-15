@@ -7,6 +7,8 @@ import { drainStoredDerived } from "~/server/testing/background-queue";
 
 import { readProjectById, updateProject } from "./crud";
 import { projectScaffold } from "./lookup";
+import { projectBudgetReport } from "./report-project";
+import { loadProjectSubtreeRollups, projectEstimateCoverage } from "./subtree";
 
 describe("project repository", () => {
   const ctx = withTestDb();
@@ -93,6 +95,64 @@ describe("project repository", () => {
 
 describe("project repository — sub-projects (parentProjectId)", () => {
   const ctx = withTestDb();
+
+  it("counts an inclusive budget once and discloses branches without an estimate", async () => {
+    const overview = await createRepoEntity(ctx, "project", {
+      name: "Synthetic overview",
+    });
+    const budget = await createRepoEntity(ctx, "project", {
+      name: "Synthetic budget",
+      parentProjectId: overview.output.id,
+      costEstimate: 500.01,
+    });
+    await createRepoEntity(ctx, "project", {
+      name: "Synthetic portion",
+      parentProjectId: budget.output.id,
+      costEstimate: 100.25,
+    });
+    const tree = await loadProjectSubtreeRollups(ctx.db);
+    expect(tree.subtreeRollups.get(budget.entityId)?.costEstimate).toBe(500.01);
+    expect(projectEstimateCoverage(tree, overview.entityId)).toEqual({
+      estimate: 500.01,
+      projectsCovered: 2,
+      projectsInScope: 3,
+    });
+
+    const report = await projectBudgetReport(
+      {
+        code: budget.output.id,
+        id: budget.entityId,
+        tree,
+        projectIds: [budget.entityId],
+      },
+      {
+        actual: 50,
+        credits: 10.02,
+        committed: 0,
+        net: 39.98,
+        count: 3,
+        actualCount: 3,
+        plannedCount: 0,
+        unpricedCount: 1,
+      },
+    );
+    expect(report).toContainEqual(
+      expect.objectContaining({
+        kind: "stats",
+        figures: expect.arrayContaining([
+          expect.objectContaining({ label: "Actual", value: 50 }),
+          expect.objectContaining({ label: "Credits", value: -10.02 }),
+          expect.objectContaining({ label: "Remaining", value: null }),
+        ]),
+      }),
+    );
+    expect(report).toContainEqual(
+      expect.objectContaining({
+        kind: "note",
+        text: expect.stringContaining("1 expense has no recorded cost"),
+      }),
+    );
+  });
 
   it("rejects a cycle (A -> B -> C; making A a child of C) with PROJECT_CYCLE", async () => {
     const { output: a, entityId: aEntityId } = await createRepoEntity(

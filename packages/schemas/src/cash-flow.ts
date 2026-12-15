@@ -1,7 +1,11 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
-import { projectShortcode, spendingCategoryShortcode } from "./identifiers";
+import {
+  expenseShortcode,
+  projectShortcode,
+  spendingCategoryShortcode,
+} from "./identifiers";
 import { money, wholeCentAmount } from "./money";
 import { projectStatusSchema } from "./project-fields";
 
@@ -31,12 +35,28 @@ export type CashFlowScenario = z.infer<typeof cashFlowScenarioSchema>;
 
 export const CASH_FLOW_MAX_SCENARIOS = 20;
 
+const cashFlowCommitmentMoveSchema = z.object({
+  id: expenseShortcode,
+  date: plainDate,
+});
+
+export const cashFlowCommitmentMovesSchema = z
+  .array(cashFlowCommitmentMoveSchema)
+  .max(CASH_FLOW_MAX_SCENARIOS)
+  .refine(
+    (moves) => new Set(moves.map((move) => move.id)).size === moves.length,
+    {
+      message: "A commitment can be moved only once",
+    },
+  );
+
 export const cashFlowProjectionInput = z.object({
   horizonMonths: cashFlowHorizonSchema.default(12),
   includeNotStarted: z.boolean().default(false),
   irregular: cashFlowIrregularModeSchema.default("grouped"),
   /** Root Spending Categories narrowing the baseline; omitted means all. */
   categoryIds: z.array(spendingCategoryShortcode).max(50).optional(),
+  commitmentMoves: cashFlowCommitmentMovesSchema.optional(),
   scenarios: z
     .array(cashFlowScenarioSchema)
     .max(CASH_FLOW_MAX_SCENARIOS)
@@ -77,6 +97,7 @@ const projectRef = {
   actual: money,
   committed: money,
   remaining: money,
+  budgetBalance: money,
   endDate: plainDate.nullable(),
 };
 
@@ -99,6 +120,7 @@ const cashFlowMonth = z.object({
   committed: money,
   /** Part of `committed` dated before the current month. */
   committedOverdue: money,
+  currentPlanOutflow: money,
   scenarioOutflow: money,
   scenarioInflow: money,
   outflow: money,
@@ -106,6 +128,14 @@ const cashFlowMonth = z.object({
   net: money,
 });
 export type CashFlowMonth = z.infer<typeof cashFlowMonth>;
+
+const historicalMonth = z.object({
+  month,
+  recorded: money,
+  hasRecordedAmounts: z.boolean(),
+  hasUnpricedExpenses: z.boolean(),
+  ledgerFilter,
+});
 
 /**
  * A forward monthly projection computed on read: a flat baseline from the
@@ -117,11 +147,34 @@ export const cashFlowProjectionOut = z.object({
   baselineWindow: z.object({ from: plainDate, to: plainDate }),
   irregular: cashFlowIrregularModeSchema,
   baseline: z.array(cashFlowBaselineRow),
+  history: z.object({
+    months: z.array(historicalMonth),
+    minimum: historicalMonth,
+    maximum: historicalMonth,
+    recordedTotal: money,
+  }),
+  estimateCoverage: z.object({
+    projectsCovered: z.number().int().nonnegative(),
+    projectsInScope: z.number().int().nonnegative(),
+    excludedProjects: z.number().int().nonnegative(),
+  }),
+  commitments: z.array(
+    z.object({
+      id: expenseShortcode,
+      name: z.string(),
+      date: plainDate,
+      amount: money.nullable(),
+      scenarioDate: plainDate.nullable(),
+    }),
+  ),
+  unavailableCommitmentMoves: z.array(expenseShortcode),
   envelopes: z.array(cashFlowEnvelope),
   months: z.array(cashFlowMonth),
   unscheduled: z.array(cashFlowUnscheduled),
   totals: z.object({
     baselineMonthly: money,
+    currentPlanOutflow: money,
+    committedInHorizon: money,
     horizonOutflow: money,
     horizonInflow: money,
     unscheduledTotal: money,

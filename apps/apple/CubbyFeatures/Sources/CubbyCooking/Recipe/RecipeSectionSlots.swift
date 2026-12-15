@@ -6,9 +6,9 @@ import CubbyRecordUI
 import CubbyRecordWorkflows
 import SwiftUI
 
-/// `ingredient.nutrition-product`: the nutrition of the one product the server chose to supply
-/// this ingredient (`nutritionProduct`, shared with web). Which product and which source lead
-/// are server decisions; this only draws them.
+/// `ingredient.nutrition-product`: what this ingredient holds across the products that could supply it
+/// (`nutritionComparison`). A server without the comparison names one product instead
+/// (`nutritionProduct`), shown as that product's figures and not as the ingredient's.
 package struct IngredientNutritionProductSlot: View {
     let row: EntityRow
 
@@ -17,30 +17,21 @@ package struct IngredientNutritionProductSlot: View {
     }
 
     package var body: some View {
-        if let chosen = row.raw["nutritionProduct"], let display = chosen["display"],
-            let title = display["title"]?.stringValue
+        if let comparison = IngredientNutritionComparison(row.raw["nutritionComparison"]) {
+            IngredientNutritionComparisonView(comparison: comparison)
+        } else if let chosen = row.raw["nutritionProduct"], let display = chosen["display"],
+            display["title"]?.stringValue != nil
         {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("From one product, used for this ingredient")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let productID = chosen["productId"]?.stringValue {
                     NavigationLink(value: Route.entityDetail(.product, id: productID)) {
-                        Text(Self.caption(chosen)).frame(minHeight: CubbyTokens.touchTarget)
+                        Text(FoodIdentityPresentation.productCaption(chosen))
+                            .frame(minHeight: CubbyTokens.touchTarget)
                     }
                 }
-                Text(title).font(.headline)
-                if let basis = display["basis"]?.stringValue, !basis.isEmpty {
-                    Text(basis).font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(display["rows"]?.arrayValue ?? [], id: \.self) { nutrient in
-                    LabeledContent(
-                        nutrient["label"]?.stringValue ?? "",
-                        value: Self.amount(nutrient))
-                }
-                if let evidence = display["inferenceEvidence"]?.stringValue {
-                    Text(evidence).font(.caption).foregroundStyle(.secondary)
-                }
-                if let note = display["sourceNote"]?.stringValue {
-                    Text(note).font(.caption).foregroundStyle(.secondary)
-                }
+                ProductNutritionFacts(display: display)
             }
         } else {
             Text(
@@ -48,18 +39,6 @@ package struct IngredientNutritionProductSlot: View {
             )
             .foregroundStyle(.secondary)
         }
-    }
-
-    static func caption(_ chosen: JSONValue) -> String {
-        let name = chosen["name"]?.stringValue ?? "Product"
-        guard let maker = chosen["brandName"]?.stringValue, !maker.isEmpty else { return name }
-        return "\(name) by \(maker)"
-    }
-
-    static func amount(_ nutrient: JSONValue) -> String {
-        guard let value = nutrient["amount"]?.doubleValue else { return "" }
-        let text = ValueFormat.number(value)
-        return nutrient["inferred"]?.boolValue == true ? "\(text) · inferred from label" : text
     }
 }
 

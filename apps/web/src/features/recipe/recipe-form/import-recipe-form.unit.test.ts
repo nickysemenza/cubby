@@ -127,7 +127,7 @@ describe("importRecipeToFormPatch", () => {
       notes: null,
     });
     expect(stringPatch.servings).toBe(4);
-    expect(stringPatch.yield).toEqual({ value: 4, unit: "serving" });
+    expect(stringPatch.yield).toMatchObject({ value: 4, unit: "serving" });
 
     const withNullYield = {
       meta: {
@@ -145,6 +145,30 @@ describe("importRecipeToFormPatch", () => {
     });
     expect(nullPatch.servings).toBe(2);
     expect(nullPatch.yield).toBeNull();
+  });
+
+  it("keeps the imported serving range and accepts a separate serving override", () => {
+    const recipe: ImportRecipe = {
+      meta: {
+        title: "Synthetic Soup",
+        recipe_yield: "Serves 4–6",
+      },
+      sections: [{ ingredients: [], instructions: [] }],
+    };
+    const current = { name: "", meta: null, notes: null };
+    const inherited = importRecipeToFormPatch(recipe, current);
+    expect(inherited.servings).toBeNull();
+    expect(inherited.yield).toMatchObject({
+      value: 4,
+      upperValue: 6,
+      servings: { min: 4, max: 6 },
+    });
+    const authored = importRecipeToFormPatch(
+      { ...recipe, servings: 4 },
+      current,
+    );
+    expect(authored.servings).toBe(4);
+    expect(authored.yield).toEqual(inherited.yield);
   });
 });
 

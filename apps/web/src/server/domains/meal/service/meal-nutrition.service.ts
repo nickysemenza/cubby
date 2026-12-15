@@ -20,7 +20,7 @@ import {
 import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
 import {
-  resolveRecipeServingValue,
+  resolveRecipeServingBounds,
   type RecipeDecisions,
   type RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
@@ -42,7 +42,6 @@ import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
 import { productNutritionProvenance } from "~/lib/nutrition-provenance";
 import type { Database } from "~/server/db";
 import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
-import { selectNutritionProduct } from "~/server/domains/ingredient/repo/nutrition-product";
 import { getMealNutritionRows } from "~/server/domains/meal/repo/food";
 import { needsLiveDecisionTotals } from "~/server/domains/meal/repo/helpers";
 import {
@@ -172,7 +171,8 @@ const ingredientNutritionProduct = (
     source.nutritionMode === "conserved" && source.derivedFromIngredientId
       ? ingredientById.get(source.derivedFromIngredientId)
       : undefined;
-  return selectNutritionProduct((parent ?? source).product);
+  const products = (parent ?? source).product;
+  return products.length === 1 ? products[0] : undefined;
 };
 
 /** Current calories in one amount of a catalog food; null unless fully known. */
@@ -181,7 +181,7 @@ export async function currentFoodKcal(
   usdaClient: UsdaFoodBatchPort,
   subject: DiaryHistorySubject,
   amount: MealFoodAmount,
-): Promise<number | null> {
+): Promise<{ lower: number; upper: number | null } | null> {
   const source = await (async (): Promise<FoodAmountSource> => {
     if (subject.kind === "product") {
       const { productById } = await loadFoodSources(db, usdaClient, {
@@ -209,7 +209,9 @@ export async function currentFoodKcal(
     );
   })();
   const { kcal } = calculateFoodAmount(amount, source).totals.nutrition;
-  return kcal.status === "complete" ? kcal.lower : null;
+  return kcal.status === "complete"
+    ? { lower: kcal.lower, upper: kcal.upper }
+    : null;
 }
 
 async function hydrateMealNutritionRows(
@@ -382,6 +384,10 @@ export function assembleMealNutrition(
     const batch = decisionTotals
       ? scaleTotals(decisionTotals, p.scale)
       : effectiveBatchTotalsFor(p);
+    const servings = resolveRecipeServingBounds({
+      servings: p.recipeServings,
+      yield: p.recipeYield,
+    });
     const result = calculateFoodAmount(amount, {
       kind: "recipe",
       batch,
@@ -392,10 +398,8 @@ export function assembleMealNutrition(
         p.scale,
       ),
       recipeYield: p.recipeYield,
-      servings: resolveRecipeServingValue({
-        servings: p.recipeServings,
-        yield: p.recipeYield,
-      }),
+      servings: servings?.lower ?? null,
+      servingsUpper: servings?.upper,
       scale: p.scale,
     });
     append(
@@ -494,6 +498,7 @@ export function assembleMealNutrition(
         }),
       );
     } else if (e.sourceKind === "manual" && e.nutrients && e.name) {
+      const { usda, ...nutrients } = e.nutrients;
       append(
         row.eaterId,
         row.eaterName,
@@ -501,11 +506,18 @@ export function assembleMealNutrition(
           ...common,
           sourceKind: "manual",
           name: e.name,
-          nutrients: e.nutrients,
-          nutritionProvenance: { source: "manual", detail: null, usda: null },
+          nutrients,
+          usda,
+          nutritionProvenance: usda
+            ? {
+                source: "usda",
+                detail: usda.food.dataTypeLabel,
+                usda: usda.food,
+              }
+            : { source: "manual", detail: null, usda: null },
           ...calculateFoodAmount(amount, {
             kind: "manual",
-            nutrients: e.nutrients,
+            nutrients,
           }),
         }),
       );

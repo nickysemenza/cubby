@@ -9,7 +9,6 @@ import {
   contributesToShoppingList,
   MEAL_TYPE_LABELS,
 } from "@cubby/schemas/meal-classification";
-import type { MeasureEstimate } from "@cubby/schemas/nutrition";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -44,6 +43,11 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { AddFoodDialog } from "./add-food-dialog";
+import { MealMacroInline, MealTotalDisclosure } from "./meal-contributions";
+import {
+  hasMissingAlternatives,
+  supportedNutritionPoint,
+} from "./meal-measurement";
 import { PortionSheet } from "./meal-preparation/portion-sheet";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
@@ -69,11 +73,6 @@ const MODE_OPTIONS: readonly (PickerOption & { value: MealSummaryMode })[] = [
 
 const SCALE_STEP = 0.5;
 
-const knownLower = (estimate: MeasureEstimate): number | null =>
-  estimate.status === "complete" || estimate.status === "partial"
-    ? estimate.lower
-    : null;
-
 const scaleLabel = (scale: number): string => `×${formatCount(scale, 2)}`;
 
 // ── Per-diner nutrition ─────────────────────────────────────────────────────
@@ -85,9 +84,21 @@ function useMealNutrition(mealId: MealShortcode) {
 /** A diner's protein / carbs / fat as a 2px energy-split bar. */
 function MacroSplitBar({ person }: { person: MealNutritionPerson }) {
   const n = person.totals.nutrition;
-  const protein = (knownLower(n.protein) ?? 0) * 4;
-  const carbs = (knownLower(n.carbs) ?? 0) * 4;
-  const fat = (knownLower(n.fat) ?? 0) * 9;
+  const p = supportedNutritionPoint(n.protein);
+  const c = supportedNutritionPoint(n.carbs);
+  const f = supportedNutritionPoint(n.fat);
+  if (p == null || c == null || f == null || person.hasEstimates) return null;
+  if (
+    eatenFoods(person).some((food) =>
+      (["protein", "carbs", "fat"] as const).some((key) =>
+        hasMissingAlternatives(food.totals.nutrition[key]),
+      ),
+    )
+  )
+    return null;
+  const protein = p * 4;
+  const carbs = c * 4;
+  const fat = f * 9;
   const total = protein + carbs + fat;
   if (total <= 0) return null;
   const segments = [
@@ -108,33 +119,31 @@ function MacroSplitBar({ person }: { person: MealNutritionPerson }) {
   );
 }
 
-function macroText(person: MealNutritionPerson): string {
-  const n = person.totals.nutrition;
-  const grams = (estimate: MeasureEstimate) => {
-    const value = knownLower(estimate);
-    return value != null ? `${formatCount(value)} g` : "—";
-  };
-  return `P ${grams(n.protein)} · C ${grams(n.carbs)} · F ${grams(n.fat)}`;
+function eatenFoods(person: MealNutritionPerson) {
+  return person.foods.filter(
+    (food) =>
+      food.intakeState === "logged" || food.intakeState === "assumed_eaten",
+  );
 }
 
 function DinerMacroRow({ person }: { person: MealNutritionPerson }) {
-  const kcal = person.totals.nutrition.kcal;
-  const kcalValue = knownLower(kcal);
+  const foods = eatenFoods(person);
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,8rem)_5rem_minmax(0,1fr)] items-center gap-x-3 border-b border-border py-1 text-xs">
+    <div className="grid min-w-0 grid-cols-[minmax(0,8rem)_minmax(0,1fr)] items-start gap-x-3 border-b border-border py-1 text-xs">
       <span className="truncate font-medium text-foreground">
         {person.eater.name}
       </span>
-      <span className="text-right font-mono tabular-nums">
-        {kcalValue != null ? `${formatCount(kcalValue)} kcal` : "—"}
-        {kcal.status === "partial" ? "+" : ""}
-      </span>
-      <span className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-1">
         <MacroSplitBar person={person} />
-        <span className="truncate font-mono text-2xs text-muted-foreground tabular-nums">
-          {macroText(person)}
+        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+          <MealMacroInline
+            nutrition={person.totals.nutrition}
+            foods={foods}
+            rough={person.hasEstimates}
+          />
         </span>
-      </span>
+        <MealTotalDisclosure totals={person.totals} foods={foods} />
+      </div>
     </div>
   );
 }
@@ -392,7 +401,7 @@ function DinerPortionCards({ mealId }: { mealId: MealShortcode }) {
   return (
     <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
       {people.map((person) => {
-        const kcal = knownLower(person.totals.nutrition.kcal);
+        const foods = eatenFoods(person);
         return (
           <div
             key={person.eater.id}
@@ -402,14 +411,16 @@ function DinerPortionCards({ mealId }: { mealId: MealShortcode }) {
               <span className="font-editorial text-base text-foreground">
                 {person.eater.name}
               </span>
-              <span className="font-mono text-xs tabular-nums">
-                {kcal != null ? `${formatCount(kcal)} kcal` : "—"}
-              </span>
             </Row>
             <MacroSplitBar person={person} />
             <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-              {macroText(person)}
+              <MealMacroInline
+                nutrition={person.totals.nutrition}
+                foods={foods}
+                rough={person.hasEstimates}
+              />
             </span>
+            <MealTotalDisclosure totals={person.totals} foods={foods} />
             {person.foods.length > 0 ? (
               <span className="text-xs text-muted-foreground">
                 {person.foods.map((food) => food.name).join(" · ")}

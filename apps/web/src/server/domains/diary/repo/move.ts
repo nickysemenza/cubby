@@ -15,6 +15,7 @@ import {
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { type MealIntakeIntent, mealScale } from "@cubby/schemas/meal-shared";
 import { resolveRecipeServingValue } from "@cubby/schemas/recipe-shared";
+import type { FoodSummary } from "@cubby/usda";
 import { and, asc, eq } from "drizzle-orm";
 
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
@@ -34,6 +35,7 @@ import {
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import { saveMealFoodsTx } from "~/server/domains/meal/repo/food";
 import { saveMealRecipePreparationTx } from "~/server/domains/meal/repo/portions";
+import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -356,6 +358,8 @@ export async function logDiaryFoodsTx(
   tx: DrizzleTransaction,
   input: DiaryLogInput,
   actor: ActorContext,
+  usdaClient?: UsdaFoodBatchPort,
+  resolvedSources?: Map<number, FoodSummary>,
 ) {
   await lockSlot(tx, input);
   const target = await resolveTargetMeal(tx, actor, input);
@@ -368,6 +372,8 @@ export async function logDiaryFoodsTx(
       intakeIntent: input.intakeIntent,
     })),
     actor,
+    usdaClient,
+    resolvedSources,
   );
   return { ...result, mealId };
 }

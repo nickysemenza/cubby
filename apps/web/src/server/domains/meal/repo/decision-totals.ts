@@ -2,18 +2,21 @@
  * Persistence + invalidation for decision-adjusted `MealRecipe.decisionTotals`.
  *
  * A planned recipe whose `decisions` change cost or nutrition (substitutions,
- * exclusions, option picks, amount overrides, retained fractions) stores its
+ * exclusions, option picks, product picks, amount overrides, retained fractions) stores its
  * own unscaled totals so meal reads, list filters and data-quality checks never
  * run the costing engine per read. `decisionTotals` is non-null only while the
  * decisions affect totals; readers fall back to `Recipe.totals` otherwise.
  *
- * Staleness mirrors `Recipe.totals`: `decisionTotalsComputedAt IS NULL` with
- * `decisions` set marks a row for the derived catch-up drain
- * (`MealRecipe_decisionTotals_stale_idx`). Rows go stale when their decisions
+ * The derived catch-up drains rows with decisions and a missing timestamp
+ * or an outdated calculation version. Rows go stale when their decisions
  * change, when their recipe's totals change, and when a substitute ingredient
- * named in their decisions (or one of its Products) changes.
+ * or product named in their decisions changes.
  */
 import type { RecipeId } from "@cubby/schemas/identifiers";
+import {
+  NUTRITION_TOTALS_CALCULATION_VERSION,
+  toStoredTotals,
+} from "@cubby/schemas/nutrition";
 import type {
   RecipeDecisions,
   StoredRecipeTotals,
@@ -32,6 +35,14 @@ import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-c
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 type Db = RepositoryQueryInput;
+
+// Non-affecting decisions may have a fresh timestamp and no stored payload.
+const decisionTotalsAreStale = sql`(
+  mr."decisionTotalsComputedAt" IS NULL OR (
+    mr."decisionTotals" IS NOT NULL AND
+    mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
+  )
+)`;
 
 /**
  * Registry key of the catch-up sink that recomputes stale decision totals
@@ -60,10 +71,8 @@ export const decisionTotalsNeedDrain = (
 ): boolean => hasNutritionAffectingDecisions(decisions);
 
 /**
- * Mark stored decision totals stale where a decision substitutes one of these
- * ingredients — directly, or through a written Product of that ingredient.
- * Decisions store ingredient shortcodes, so the match resolves the written ids
- * to shortcodes first. Returns how many rows went stale.
+ * Match explicit product picks by shortcode even if the write removed the
+ * ingredient link. Also match substitute ingredients and changes to their products.
  */
 export const markMealRecipeDecisionTotalsStaleForWrite = async (
   db: Db,
@@ -101,6 +110,16 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
                   AND p."ingredientId" IS NOT NULL`
           : null;
   if (!baseIngredientIds) return 0;
+  const pickedProductCodes =
+    write.table === "Product"
+      ? sql`SELECT lower(p.shortcode) AS code FROM "Product" p
+            WHERE p.id = ANY(${uuidArrayParam(write.ids)})`
+      : write.table === "ProductUnitMapping"
+        ? sql`SELECT lower(p.shortcode) AS code FROM "Product" p
+              WHERE p.id = ANY(${uuidArrayParam(previousProductIds)})
+                 OR p.id IN (SELECT m."productId" FROM "ProductUnitMapping" m
+                             WHERE m.id = ANY(${uuidArrayParam(write.ids)}))`
+        : sql`SELECT NULL::text AS code WHERE false`;
   const result = await getDb(db).execute<{ id: string }>(sql`
     WITH base AS MATERIALIZED (${baseIngredientIds}),
       codes AS MATERIALIZED (
@@ -109,7 +128,7 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
         UNION
         SELECT lower(d.shortcode) AS code FROM "Ingredient" d
         JOIN base ON base.id = d."derivedFromIngredientId"
-      )
+      ), picked_products AS MATERIALIZED (${pickedProductCodes})
     UPDATE "MealRecipe" mr
     SET "decisionTotalsComputedAt" = NULL
     WHERE mr."decisionTotals" IS NOT NULL
@@ -117,13 +136,14 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
       AND ${notDeleted("mr")}
       AND EXISTS (
         SELECT 1 FROM jsonb_each(mr.decisions) d
-        JOIN codes ON codes.code = lower(d.value ->> 'substituteIngredientId')
+        WHERE lower(d.value ->> 'substituteIngredientId') IN (SELECT code FROM codes)
+           OR lower(d.value ->> 'productId') IN (SELECT code FROM picked_products)
       )
     RETURNING mr.id`);
   return result.rows.length;
 };
 
-/** Live stale occurrences after `afterId`, in id order, via the partial index. */
+/** Live stale occurrences after `afterId`, in id order. */
 export const enumerateStaleMealRecipeDecisionTotals = async (
   db: Db,
   afterId: string | null,
@@ -133,7 +153,7 @@ export const enumerateStaleMealRecipeDecisionTotals = async (
     SELECT mr.id::text AS id
     FROM "MealRecipe" mr
     WHERE mr.decisions IS NOT NULL
-      AND mr."decisionTotalsComputedAt" IS NULL
+      AND ${decisionTotalsAreStale}
       AND ${notDeleted("mr")}
       ${afterId ? sql`AND mr.id > ${afterId}::uuid` : sql``}
     ORDER BY mr.id
@@ -172,7 +192,7 @@ export const prepareMealRecipeDecisionTotals = async (
     JOIN "Recipe" r ON r.id = mr."recipeId"
     WHERE mr.id = ANY(${uuidArrayParam(ids)})
       AND mr.decisions IS NOT NULL
-      AND mr."decisionTotalsComputedAt" IS NULL
+      AND ${decisionTotalsAreStale}
       AND ${notDeleted("mr")}`);
   const affecting = rows.filter((row) =>
     hasNutritionAffectingDecisions(row.decisions),
@@ -212,7 +232,7 @@ export const commitMealRecipeDecisionTotals = async (
     prepared.map(
       (entry) =>
         sql`(${entry.id}::uuid, ${JSON.stringify(entry.decisions)}::jsonb, ${
-          entry.totals ? JSON.stringify(entry.totals) : null
+          entry.totals ? JSON.stringify(toStoredTotals(entry.totals)) : null
         }::jsonb, ${entry.recipeTotalsPublishedAt}::text)`,
     ),
     sql`, `,
@@ -225,7 +245,7 @@ export const commitMealRecipeDecisionTotals = async (
     FROM input, "Recipe" r
     WHERE mr.id = input.id
       AND r.id = mr."recipeId"
-      AND mr."decisionTotalsComputedAt" IS NULL
+      AND ${decisionTotalsAreStale}
       AND ${notDeleted("mr")}
       AND mr.decisions IS NOT DISTINCT FROM input.decisions
       AND r."totalsPublishedAt"::text IS NOT DISTINCT FROM input."recipeTotalsPublishedAt"

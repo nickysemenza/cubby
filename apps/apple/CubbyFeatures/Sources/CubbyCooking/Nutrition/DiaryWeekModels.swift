@@ -30,11 +30,10 @@ struct DiaryWeekDaySummary: Identifiable, Hashable, Sendable {
     let eaten: Int
     let planned: Int
     let skipped: Int
-    /// Logged plus assumed-eaten calories (lower bound); `nil` when nothing eaten has a value.
-    let eatenKcal: Double?
-    /// Eaten plus planned calories; `nil` when unknown.
-    let projectedKcal: Double?
-    let eatenKcalIsPartial: Bool
+    /// Logged plus assumed-eaten calories.
+    let eatenCalories: MeasuredAmount
+    /// Eaten plus planned calories.
+    let projectedCalories: MeasuredAmount
     let hasEstimates: Bool
     let review: DayCompletenessReview?
     let reviewNote: String?
@@ -70,6 +69,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
     var personID: String
     var amount: DiaryAmount?
     var isEstimate: Bool
+    var fdcID: Int?
 
     var icon: CubbyIcon {
         switch source {
@@ -94,7 +94,8 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
             guard let amount else { return false }
             return amount.value > 0 && !amount.unit.isEmpty
         case .manual(let nutrients):
-            return !nutrients.isEmpty
+            return fdcID != nil
+                ? amount.map { $0.value > 0 && ["g", "ml"].contains($0.unit) } ?? false : !nutrients.isEmpty
         }
     }
 
@@ -112,6 +113,11 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         case .ingredient(let id):
             body["ingredientId"] = .string(id)
         case .manual(let nutrients):
+            if let fdcID {
+                body["sourceKind"] = .string("usda")
+                body["fdcId"] = .number(Double(fdcID))
+                break
+            }
             body["name"] = .string(name)
             let factor = Self.scale(from: originalAmount, to: amount)
             var scaled: [String: JSONValue] = [:]
@@ -154,7 +160,8 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         case .manual(let m):
             self.init(
                 id: food.diaryKey(personID: personID), name: m.name, source: .manual(nutrients: m.nutrients),
-                personID: personID, amount: amount, isEstimate: m.isEstimate)
+                personID: personID, amount: amount, isEstimate: m.isEstimate,
+                fdcID: (m.nutritionProvenance.valueIfPresent ?? nil)?.usda?.fdcId)
         case .recipe, .unrecognized:
             return nil
         }
@@ -162,7 +169,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
 
     init(
         id: String, name: String, source: Source, personID: String, amount: DiaryAmount?,
-        isEstimate: Bool
+        isEstimate: Bool, fdcID: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -170,6 +177,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         self.personID = personID
         self.amount = amount
         self.isEstimate = isEstimate
+        self.fdcID = fdcID
     }
 }
 

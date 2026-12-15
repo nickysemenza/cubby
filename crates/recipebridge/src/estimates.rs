@@ -14,7 +14,11 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+/// Two independent kinds of completeness. `covered`/`total` count contributors
+/// (recipe lines, meal entries); `alternatives_*` count the candidate
+/// formulations behind those contributors. A fully covered recipe can still
+/// rest on one known product out of four, so neither implies the other.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
 pub struct WEstimateCoverage {
     pub covered: u32,
@@ -22,6 +26,96 @@ pub struct WEstimateCoverage {
     #[serde(rename = "inferredZero", default, skip_serializing_if = "is_zero")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub inferred_zero: u32,
+    /// Distinct formulations with a known value for this measure, summed over
+    /// contributors when aggregated.
+    #[serde(
+        rename = "alternativesCovered",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternatives_covered: Option<u32>,
+    /// Distinct linked formulations, known or not.
+    #[serde(
+        rename = "alternativesTotal",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternatives_total: Option<u32>,
+    /// Arithmetic mean over the known formulations, each weighted once. Absent
+    /// when any input is itself a range: a midpoint is a different statistic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub mean: Option<f64>,
+    /// Product that produced the lower endpoint.
+    #[serde(
+        rename = "lowerProductId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub lower_product_id: Option<String>,
+    /// Product that produced the upper endpoint.
+    #[serde(
+        rename = "upperProductId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub upper_product_id: Option<String>,
+}
+
+/// The alternative-product half of [`WEstimateCoverage`], carried through the
+/// costing engine beside a value before contributor coverage is known.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AlternativeEvidence {
+    pub covered: Option<u32>,
+    pub total: Option<u32>,
+    pub mean: Option<f64>,
+    pub lower_product_id: Option<String>,
+    pub upper_product_id: Option<String>,
+}
+
+impl AlternativeEvidence {
+    /// Evidence for the same value multiplied by an exact factor.
+    pub fn scaled(&self, factor: f64) -> Self {
+        Self {
+            mean: self.mean.map(|mean| mean * factor),
+            ..self.clone()
+        }
+    }
+}
+
+impl WEstimateCoverage {
+    pub(crate) fn alternatives(&self) -> AlternativeEvidence {
+        AlternativeEvidence {
+            covered: self.alternatives_covered,
+            total: self.alternatives_total,
+            mean: self.mean,
+            lower_product_id: self.lower_product_id.clone(),
+            upper_product_id: self.upper_product_id.clone(),
+        }
+    }
+
+    pub(crate) fn with_alternatives(self, evidence: AlternativeEvidence) -> Self {
+        Self {
+            covered: self.covered,
+            total: self.total,
+            inferred_zero: self.inferred_zero,
+            alternatives_covered: evidence.covered,
+            alternatives_total: evidence.total,
+            mean: evidence.mean,
+            lower_product_id: evidence.lower_product_id,
+            upper_product_id: evidence.upper_product_id,
+        }
+    }
+}
+
+/// The mean a known value contributes to a sum: its recorded mean, or the value
+/// itself when it is a point. A range without a mean has none to offer.
+pub(crate) fn contributed_mean(lower: f64, upper: Option<f64>, mean: Option<f64>) -> Option<f64> {
+    mean.or_else(|| upper.is_none_or(|bound| bound == lower).then_some(lower))
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,11 +185,21 @@ impl WMeasureEstimate {
         self
     }
 
+    pub(crate) fn with_alternatives(mut self, evidence: AlternativeEvidence) -> Self {
+        match &mut self {
+            Self::Complete { coverage, .. } | Self::Partial { coverage, .. } => {
+                *coverage = std::mem::take(coverage).with_alternatives(evidence);
+            }
+            _ => {}
+        }
+        self
+    }
+
     pub(crate) fn known(lower: f64, upper: Option<f64>, covered: bool, total: u32) -> Self {
         let coverage = WEstimateCoverage {
-            inferred_zero: 0,
             covered: u32::from(covered),
             total,
+            ..Default::default()
         };
         if covered {
             Self::Complete {
@@ -146,17 +250,32 @@ fn add_count(total: &mut u32, value: u32) {
     *total = total.saturating_add(value);
 }
 
+fn add_optional_count(total: &mut Option<u32>, value: Option<u32>) {
+    if let Some(value) = value {
+        *total = Some(total.unwrap_or(0).saturating_add(value));
+    }
+}
+
 pub(crate) fn scale_estimate_impl(
     estimate: &WMeasureEstimate,
     lower_factor: f64,
     upper_factor: Option<f64>,
 ) -> WMeasureEstimate {
-    let scale_known = |lower: f64, upper: Option<f64>, coverage: WEstimateCoverage| {
+    let exact_factor = upper_factor.is_none_or(|factor| factor == lower_factor);
+    let scale_known = |lower: f64, upper: Option<f64>, coverage: &WEstimateCoverage| {
         let scaled_lower = lower * lower_factor;
         let scaled_upper = match (upper, upper_factor) {
             (Some(value), factor) => Some(value * factor.unwrap_or(lower_factor)),
             (None, Some(factor)) if factor != lower_factor => Some(lower * factor),
             _ => None,
+        };
+        // An uncertain factor has no single multiplier, so it leaves no mean.
+        let coverage = WEstimateCoverage {
+            mean: coverage
+                .mean
+                .filter(|_| exact_factor)
+                .map(|mean| mean * lower_factor),
+            ..coverage.clone()
         };
         (scaled_lower, scaled_upper, coverage)
     };
@@ -167,7 +286,7 @@ pub(crate) fn scale_estimate_impl(
             upper,
             coverage,
         } => {
-            let (lower, upper, coverage) = scale_known(*lower, *upper, *coverage);
+            let (lower, upper, coverage) = scale_known(*lower, *upper, coverage);
             WMeasureEstimate::Complete {
                 lower,
                 upper,
@@ -179,7 +298,7 @@ pub(crate) fn scale_estimate_impl(
             upper,
             coverage,
         } => {
-            let (lower, upper, coverage) = scale_known(*lower, *upper, *coverage);
+            let (lower, upper, coverage) = scale_known(*lower, *upper, coverage);
             WMeasureEstimate::Partial {
                 lower,
                 upper,
@@ -208,32 +327,46 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
     let mut incomplete = false;
     let mut pending_reason = None;
     let mut unavailable_reason = None;
+    let mut alternatives_covered = None;
+    let mut alternatives_total = None;
+    // `None` once any known contributor is a range without its own mean.
+    let mut mean = Some(0.0);
+    // All-point sums stay bare: their mean is the value itself.
+    let mut any_mean = false;
+    let mut endpoints = AlternativeEvidence::default();
 
     for entry in entries {
+        if let WMeasureEstimate::Complete { coverage, .. }
+        | WMeasureEstimate::Partial { coverage, .. }
+        | WMeasureEstimate::Unavailable {
+            coverage: Some(coverage),
+            ..
+        } = entry
+        {
+            add_optional_count(&mut alternatives_covered, coverage.alternatives_covered);
+            add_optional_count(&mut alternatives_total, coverage.alternatives_total);
+        }
         match entry {
             WMeasureEstimate::Complete {
                 lower: value,
                 upper: bound,
                 coverage,
-            } => {
-                known_count = known_count.saturating_add(1);
-                lower += value;
-                upper += bound.unwrap_or(*value);
-                any_upper |= bound.is_some();
-                add_count(&mut covered, coverage.covered);
-                add_count(&mut inferred_zero, coverage.inferred_zero);
-                add_count(&mut total, coverage.total);
             }
-            WMeasureEstimate::Partial {
+            | WMeasureEstimate::Partial {
                 lower: value,
                 upper: bound,
                 coverage,
             } => {
                 known_count = known_count.saturating_add(1);
-                incomplete = true;
+                incomplete |= matches!(entry, WMeasureEstimate::Partial { .. });
                 lower += value;
                 upper += bound.unwrap_or(*value);
                 any_upper |= bound.is_some();
+                any_mean |= coverage.mean.is_some();
+                mean = mean
+                    .zip(contributed_mean(*value, *bound, coverage.mean))
+                    .map(|(sum, contribution)| sum + contribution);
+                endpoints = coverage.alternatives();
                 add_count(&mut covered, coverage.covered);
                 add_count(&mut inferred_zero, coverage.inferred_zero);
                 add_count(&mut total, coverage.total);
@@ -253,7 +386,7 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
             } => {}
             WMeasureEstimate::Unavailable { reason, coverage } => {
                 incomplete = true;
-                add_count(&mut total, coverage.map_or(1, |c| c.total));
+                add_count(&mut total, coverage.as_ref().map_or(1, |c| c.total));
                 unavailable_reason = Some(match (unavailable_reason, reason) {
                     (None, reason) => *reason,
                     (Some(current), reason) if current == *reason => current,
@@ -265,25 +398,30 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
 
     if known_count > 0 {
         let upper = any_upper.then_some(upper);
+        // A sum's endpoint belongs to one product only when one contributor
+        // supplied the whole value.
+        let sole = |id: Option<String>| id.filter(|_| known_count == 1);
+        let coverage = WEstimateCoverage {
+            covered,
+            total,
+            inferred_zero,
+            alternatives_covered,
+            alternatives_total,
+            mean: mean.filter(|_| any_mean),
+            lower_product_id: sole(endpoints.lower_product_id),
+            upper_product_id: sole(endpoints.upper_product_id),
+        };
         if incomplete || covered < total {
             WMeasureEstimate::Partial {
                 lower,
                 upper,
-                coverage: WEstimateCoverage {
-                    covered,
-                    total,
-                    inferred_zero,
-                },
+                coverage,
             }
         } else {
             WMeasureEstimate::Complete {
                 lower,
                 upper,
-                coverage: WEstimateCoverage {
-                    covered,
-                    total,
-                    inferred_zero,
-                },
+                coverage,
             }
         }
     } else if let Some(reason) = pending_reason {
@@ -291,10 +429,11 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
     } else {
         WMeasureEstimate::Unavailable {
             reason: unavailable_reason.unwrap_or(WUnavailableReason::NotApplicable),
-            coverage: (total > 0).then_some(WEstimateCoverage {
-                covered: 0,
+            coverage: (total > 0).then(|| WEstimateCoverage {
                 total,
-                inferred_zero: 0,
+                alternatives_covered,
+                alternatives_total,
+                ..Default::default()
             }),
         }
     }
@@ -410,9 +549,9 @@ mod tests {
             lower,
             upper,
             coverage: WEstimateCoverage {
-                inferred_zero: 0,
                 covered: 1,
                 total: 1,
+                ..Default::default()
             },
         }
     }
@@ -425,9 +564,9 @@ mod tests {
                 lower: 20.0,
                 upper: Some(36.0),
                 coverage: WEstimateCoverage {
-                    inferred_zero: 0,
                     covered: 1,
-                    total: 1
+                    total: 1,
+                    ..Default::default()
                 }
             }
         );
@@ -446,9 +585,9 @@ mod tests {
                 lower: 4.0,
                 upper: None,
                 coverage: WEstimateCoverage {
-                    inferred_zero: 0,
                     covered: 1,
-                    total: 2
+                    total: 2,
+                    ..Default::default()
                 }
             }
         );
@@ -462,9 +601,9 @@ mod tests {
                     lower: 5.0,
                     upper: None,
                     coverage: WEstimateCoverage {
-                        inferred_zero: 0,
                         covered: 0,
                         total: 1,
+                        ..Default::default()
                     },
                 },
                 WMeasureEstimate::Pending {
@@ -475,9 +614,9 @@ mod tests {
                 lower: 5.0,
                 upper: None,
                 coverage: WEstimateCoverage {
-                    inferred_zero: 0,
                     covered: 0,
                     total: 2,
+                    ..Default::default()
                 },
             }
         );
@@ -530,9 +669,9 @@ mod tests {
             WMeasureEstimate::Unavailable {
                 reason: WUnavailableReason::NoData,
                 coverage: Some(WEstimateCoverage {
-                    inferred_zero: 0,
                     covered: 0,
                     total: 3,
+                    ..Default::default()
                 }),
             }
         );
@@ -548,9 +687,9 @@ mod tests {
             WMeasureEstimate::Unavailable {
                 reason: WUnavailableReason::NoData,
                 coverage: Some(WEstimateCoverage {
-                    inferred_zero: 0,
                     covered: 0,
                     total: 2,
+                    ..Default::default()
                 }),
             }
         );
@@ -563,9 +702,9 @@ mod tests {
                 WMeasureEstimate::Unavailable {
                     reason: WUnavailableReason::NoData,
                     coverage: Some(WEstimateCoverage {
-                        inferred_zero: 0,
                         covered: 0,
                         total: 3,
+                        ..Default::default()
                     }),
                 },
                 unavailable(WUnavailableReason::NoData),
@@ -573,9 +712,9 @@ mod tests {
             WMeasureEstimate::Unavailable {
                 reason: WUnavailableReason::NoData,
                 coverage: Some(WEstimateCoverage {
-                    inferred_zero: 0,
                     covered: 0,
                     total: 4,
+                    ..Default::default()
                 }),
             }
         );

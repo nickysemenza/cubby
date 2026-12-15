@@ -646,8 +646,18 @@ struct ExpenditureIntakeChartView: View {
                 chart
                     .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 legend
+                Text(assumptions)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var assumptions: String {
+        let hasMargin = expenditureRuns.contains { run in run.points.contains { $0.lowBand != nil } }
+        return [CoachingFormat.pointIntakeNote, hasMargin ? CoachingFormat.modelMarginNote : nil]
+            .compactMap { $0 }.joined(separator: " ")
     }
 
     private var header: some View {
@@ -688,7 +698,7 @@ struct ExpenditureIntakeChartView: View {
                     if let exp = point.expenditure {
                         let unc =
                             point.status == .active
-                            ? point.uncertainty.map { " ±\(CoachingFormat.kcalNumber(Int($0.rounded())))" }
+                            ? point.uncertainty.map { " · \(CoachingFormat.modelMargin($0))" }
                                 ?? ""
                             : ""
                         Text("\(expenditureLabel(point.status)) \(CoachingFormat.kcal(exp))\(unc)")
@@ -715,7 +725,7 @@ struct ExpenditureIntakeChartView: View {
                         let kind =
                             point.completeness == .partial || point.completeness == .uncertain
                             ? CoachingFormat.completenessLabel(point.completeness)
-                            : (point.hasEstimates ? "Includes estimates" : "Measured")
+                            : (point.hasEstimates ? "Includes estimates" : "Logged")
                         Text("Intake \(CoachingFormat.kcal(intake)) · \(kind)")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(CubbyTokens.foregroundSecondary)
@@ -918,7 +928,7 @@ struct ExpenditureIntakeChartView: View {
                 expenditureLegend(other.status)
             }
             if hasMeasuredIntake {
-                legendItem(color: CubbyTokens.categoryRamp[2], label: "Measured intake", style: .dot)
+                legendItem(color: CubbyTokens.categoryRamp[2], label: "Logged intake", style: .dot)
             }
             if estimatedCount > 0 {
                 legendItem(color: CubbyTokens.categoryRamp[2], label: "Includes estimates", style: .ring)
@@ -952,7 +962,7 @@ struct ExpenditureIntakeChartView: View {
             let hasLine = runs.contains { $0.points.count > 1 }
             legendItem(
                 color: expenditureColor(status),
-                label: expenditureLabel(status) + (hasBand ? " (± band)" : ""),
+                label: expenditureLabel(status) + (hasBand ? " (band is the model margin)" : ""),
                 style: hasLine ? (status == .active ? .line : .dashed) : .dot
             )
         }

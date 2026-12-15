@@ -26,6 +26,7 @@ import {
   type RecipeDecisions,
   type RecipeYield,
   resolveRecipeServingValue,
+  resolveRecipeServingBounds,
   type StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { and, eq, inArray, or } from "drizzle-orm";
@@ -150,10 +151,7 @@ export const recipeAmountSource = async (
     batch: batchTotalsFor(row.totals, row.totalsComputedAt, 1),
     yieldBasis: yieldBasisFor(null, null, row.yield, 1),
     recipeYield: row.yield,
-    servings: resolveRecipeServingValue({
-      servings: row.servings,
-      yield: row.yield,
-    }),
+    ...portionServings(row),
     scale: 1,
   };
 };
@@ -273,10 +271,7 @@ const resolvePreparationYield = async (
         occurrence.scale,
       ),
       recipeYield: sourceRecipe.yield,
-      servings: resolveRecipeServingValue({
-        servings: sourceRecipe.servings,
-        yield: sourceRecipe.yield,
-      }),
+      ...portionServings(sourceRecipe),
       scale: occurrence.scale,
     },
     nextActualYield,
@@ -1013,6 +1008,7 @@ const getMealPreparationsRaw = async (
       yieldBasis: MealPreparationYieldBasis;
       recipeYield: RecipeYield | null;
       recipeServings: number | null;
+      recipeServingsUpper?: number;
       totals: NutritionTotals;
       portions: PortionRow[];
     }
@@ -1054,6 +1050,10 @@ const getMealPreparationsRaw = async (
           servings: row.recipeServings,
           yield: row.recipeYield,
         }),
+        recipeServingsUpper: resolveRecipeServingBounds({
+          servings: row.recipeServings,
+          yield: row.recipeYield,
+        })?.upper,
         totals: effectiveBatchTotalsFor(row),
         portions: [],
       };
@@ -1136,6 +1136,7 @@ const getMealPreparationsRaw = async (
         yieldBasis: preparation.yieldBasis,
         recipeYield: preparation.recipeYield,
         servings: preparation.recipeServings,
+        servingsUpper: preparation.recipeServingsUpper,
         scale: preparation.scale,
       }),
     }));
@@ -1223,6 +1224,7 @@ const getMealPreparationsRaw = async (
       yieldBasis: preparation.yieldBasis,
       recipeYield: preparation.recipeYield,
       recipeServings: preparation.recipeServings,
+      recipeServingsUpper: preparation.recipeServingsUpper,
       warnings: preparationWarnings(preparation),
       totals: preparation.totals,
       sourceSummary: preparedHere
@@ -1271,3 +1273,10 @@ export const getMealPreparations = (
   asOf?: Date,
 ): Promise<GetMealPreparationsOut> =>
   getMealPreparationsRaw(db, input, recipeCosting, asOf);
+
+function portionServings(
+  recipe: Parameters<typeof resolveRecipeServingBounds>[0],
+) {
+  const bounds = resolveRecipeServingBounds(recipe);
+  return { servings: bounds?.lower ?? null, servingsUpper: bounds?.upper };
+}

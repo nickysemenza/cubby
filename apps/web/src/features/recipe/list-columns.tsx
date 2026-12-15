@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { recipeServingBoundsForRead } from "@cubby/schemas/recipe-shared";
 
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 type RecipeListItem = ListRowOf<"recipe">;
@@ -8,6 +9,7 @@ import { useMemo } from "react";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import type { EntityListParamsByEntity } from "~/entity/model/list-contracts";
+import { buildRecipeKicker } from "~/entity/presentation/recipe-utils";
 import { formatYield } from "~/entity/presentation/recipe-yield";
 import { EditableCell } from "~/entity/table/editable-cell";
 import { EditableTagsCell } from "~/features/recipe/editable-tags-cell";
@@ -122,7 +124,14 @@ export const recipeListOverride = defineListOverride<
               cell: (info) => {
                 const recipe = info.row.original;
                 // A structured yield is owned by the detail page's editor.
-                if (recipe.yield) return formatYield(recipe.yield);
+                if (recipe.yield) {
+                  const servings = recipeServingBoundsForRead(recipe);
+                  if (!servings) return formatYield(recipe.yield);
+                  return buildRecipeKicker({
+                    yield: recipe.yield,
+                    servings,
+                  }).join(" · ");
+                }
                 return (
                   <EditableCell
                     value={fieldValueOf(recipe.fields.servings)}

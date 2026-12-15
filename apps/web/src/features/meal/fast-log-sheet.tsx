@@ -59,7 +59,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { householdHour, shiftPlainDate } from "~/lib/household-date";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { formatCount } from "~/lib/number-format";
-import { compactEstimateText } from "~/lib/nutrition-format";
+import { aggregateEstimates } from "~/lib/nutrition-estimates";
 import { formatYieldContainersLabel } from "~/lib/preparation-yield";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { draftNumber, numberDraft, NumberInput } from "~/ui/forms/number-input";
@@ -93,6 +93,7 @@ import {
   computeBudgetImpact,
   defaultSlotForHour,
   deltaFromTotals,
+  pointDelta,
   extractRecentAndFrequentFoods,
   impliedMacroKcal,
   mealSlotDisplayName,
@@ -109,6 +110,13 @@ import {
   formatFoodAmount,
   nutritionDisplaySource,
 } from "./food-amount-editor";
+import {
+  BudgetImpactValue,
+  MealMacroInline,
+  SpokenMeasure,
+} from "./meal-contributions";
+import { amountRange } from "./meal-measurement";
+import { mealEstimateText } from "./meal-measurement";
 import { RecipeLogEditor, recentPreparationText } from "./recipe-log-editor";
 import type { DiaryPreparationTarget } from "./shared-portion-balancer";
 import { useInvalidateMeals } from "./use-meal-mutations";
@@ -742,6 +750,7 @@ function FastLogSheetContent({
                 return {
                   ledgerPartyId: eaterId,
                   sourceKind: "manual",
+                  ...(item.fdcId ? { fdcId: item.fdcId } : {}),
                   name: item.name,
                   amount: item.amount
                     ? {
@@ -950,13 +959,10 @@ function LiveBudgetImpactStrip({
   partnerScale,
 }: {
   targetBudgets: readonly DiaryPersonBudget[];
-  baseDelta: BudgetDelta;
+  baseDelta: BudgetDelta | null;
   partnerScale: number;
 }) {
-  if (
-    targetBudgets.length === 0 ||
-    (baseDelta.kcal == null && baseDelta.protein == null)
-  ) {
+  if (targetBudgets.length === 0 || !baseDelta) {
     return null;
   }
   return (
@@ -974,16 +980,7 @@ function LiveBudgetImpactStrip({
       >
         {targetBudgets.map((budget, index) => {
           const scale = index === 0 ? 1 : partnerScale;
-          const scaledDelta: BudgetDelta = {
-            kcal: baseDelta.kcal != null ? baseDelta.kcal * scale : null,
-            protein:
-              baseDelta.protein != null ? baseDelta.protein * scale : null,
-            carbs: baseDelta.carbs != null ? baseDelta.carbs * scale : null,
-            fat: baseDelta.fat != null ? baseDelta.fat * scale : null,
-          };
-          const impact = computeBudgetImpact(budget, scaledDelta);
-          const over =
-            impact.afterRemainingKcal != null && impact.afterRemainingKcal < 0;
+          const impact = computeBudgetImpact(budget, baseDelta, scale);
           return (
             <div
               key={budget.eater.id}
@@ -998,27 +995,14 @@ function LiveBudgetImpactStrip({
                 ) : null}
               </span>
               <span className="font-mono text-2xs tabular-nums">
-                <span
-                  className={cn(
-                    over ? "font-medium text-warning-ink" : "text-foreground",
-                  )}
-                >
-                  {impact.afterRemainingKcal != null
-                    ? over
-                      ? `${formatCount(Math.abs(Math.round(impact.afterRemainingKcal)), 0)} kcal over`
-                      : `${formatCount(Math.round(impact.afterRemainingKcal), 0)} kcal left`
-                    : impact.afterProjectedKcal != null
-                      ? `${formatCount(Math.round(impact.afterProjectedKcal), 0)} kcal`
-                      : "—"}
+                <BudgetImpactValue value={impact.kcal} nutrient="kcal" />
+                <span className="block text-muted-foreground">
+                  Protein{" "}
+                  <BudgetImpactValue
+                    value={impact.protein}
+                    nutrient="protein"
+                  />
                 </span>
-                {impact.afterRemainingProtein != null ? (
-                  <span className="ml-2 text-muted-foreground">
-                    P{" "}
-                    {impact.afterRemainingProtein < 0
-                      ? `${formatCount(Math.abs(Math.round(impact.afterRemainingProtein)), 0)}g over`
-                      : `${formatCount(Math.round(impact.afterRemainingProtein), 0)}g left`}
-                  </span>
-                ) : null}
               </span>
             </div>
           );
@@ -1397,7 +1381,7 @@ function RecentAndSearchPanel({
                       recentPreparation &&
                         `Leftovers · ${recentPreparationText(recentPreparation)}`,
                       kcalPerServing != null &&
-                        `${formatCount(kcalPerServing, 0)} kcal per serving`,
+                        `${amountRange(kcalPerServing, suggestion.kcalPerServingUpper ?? kcalPerServing, 0).text} kcal per serving`,
                       item.secondary,
                     ]
                       .filter(Boolean)
@@ -1696,12 +1680,7 @@ function QuickMacrosPanel({
         <LiveBudgetImpactStrip
           targetBudgets={targetBudgets}
           partnerScale={partnerScale}
-          baseDelta={{
-            kcal: kcalNum,
-            protein: pNum,
-            carbs: cNum,
-            fat: fNum,
-          }}
+          baseDelta={pointDelta(kcalNum, pNum, isEstimate)}
         />
 
         <Row justify="end">
@@ -2035,26 +2014,9 @@ function BarcodeLogPanel({
                 </div>
                 {productCalculation ? (
                   <div className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {compactEstimateText(
-                      productCalculation.totals.nutrition.kcal,
-                      "kcal",
-                    )}{" "}
-                    kcal · P{" "}
-                    {compactEstimateText(
-                      productCalculation.totals.nutrition.protein,
-                      "macro",
-                    )}
-                    g · C{" "}
-                    {compactEstimateText(
-                      productCalculation.totals.nutrition.carbs,
-                      "macro",
-                    )}
-                    g · F{" "}
-                    {compactEstimateText(
-                      productCalculation.totals.nutrition.fat,
-                      "macro",
-                    )}
-                    g
+                    <MealMacroInline
+                      nutrition={productCalculation.totals.nutrition}
+                    />
                   </div>
                 ) : null}
               </div>
@@ -2074,7 +2036,11 @@ function BarcodeLogPanel({
             <LiveBudgetImpactStrip
               targetBudgets={targetBudgets}
               partnerScale={partnerScale}
-              baseDelta={deltaFromTotals(productCalculation?.totals ?? null)}
+              baseDelta={
+                productCalculation
+                  ? deltaFromTotals(productCalculation.totals)
+                  : null
+              }
             />
 
             <Row justify="end">
@@ -2549,23 +2515,26 @@ function scaleNumericText(text: string, scale: number): string {
   return String(Math.round(n * scale * 10) / 10);
 }
 
-function sumDraftDelta(drafts: readonly ParsedFoodDraft[]): BudgetDelta {
-  let kcal: number | null = null;
-  let protein: number | null = null;
-  let carbs: number | null = null;
-  let fat: number | null = null;
-  const add = (curr: number | null, text: string) => {
+function sumDraftDelta(drafts: readonly ParsedFoodDraft[]): BudgetDelta | null {
+  const numberFrom = (text: string) => {
     const n = Number(text.trim());
-    if (text.trim() === "" || !Number.isFinite(n)) return curr;
-    return (curr ?? 0) + n;
+    return text.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : null;
   };
-  for (const d of drafts) {
-    kcal = add(kcal, d.kcal);
-    protein = add(protein, d.protein);
-    carbs = add(carbs, d.carbs);
-    fat = add(fat, d.fat);
-  }
-  return { kcal, protein, carbs, fat };
+  const deltas = drafts
+    .filter((draft) => draft.name.trim() !== "")
+    .map((draft) =>
+      pointDelta(
+        numberFrom(draft.kcal),
+        numberFrom(draft.protein),
+        draft.isEstimate,
+      ),
+    );
+  if (deltas.length === 0) return null;
+  return {
+    kcal: aggregateEstimates(deltas.map((delta) => delta.kcal)),
+    protein: aggregateEstimates(deltas.map((delta) => delta.protein)),
+    rough: deltas.some((delta) => delta.rough),
+  };
 }
 
 function DraftEstimateEditorList({
@@ -2730,10 +2699,15 @@ function LeftoversQuickPanel({
             sourceMealName: m.name,
             scale: mr.scale,
             containers,
-            kcal: compactEstimateText(mr.scaledTotals.nutrition.kcal, "kcal"),
-            protein: compactEstimateText(
+            kcal: mealEstimateText(
+              mr.scaledTotals.nutrition.kcal,
+              "kcal",
+              "kcal",
+            ),
+            protein: mealEstimateText(
               mr.scaledTotals.nutrition.protein,
               "macro",
+              "g",
             ),
           };
         }),
@@ -2824,7 +2798,8 @@ function LeftoversQuickPanel({
                   ) : null}
                   {batch.containers ? <span>{batch.containers}</span> : null}
                   <span className="font-mono tabular-nums">
-                    {batch.kcal} kcal · P {batch.protein}g total
+                    <SpokenMeasure {...batch.kcal} /> · Protein{" "}
+                    <SpokenMeasure {...batch.protein} />
                   </span>
                 </div>
               </div>

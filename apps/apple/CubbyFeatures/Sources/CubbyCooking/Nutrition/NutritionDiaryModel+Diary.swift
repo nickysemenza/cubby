@@ -54,12 +54,13 @@ extension NutritionDiaryModel {
             case .partial: .partial
             default: .empty
             }
-        let eaten = DiaryCompact(day.nutrition.kcal)
-        let projected = DiaryCompact(day.projectedNutrition.kcal)
         return DiaryWeekDaySummary(
             date: day.date.rawValue, status: status, entries: day.entries, eaten: day.eaten,
-            planned: day.planned, skipped: day.skipped, eatenKcal: eaten.lower,
-            projectedKcal: projected.lower, eatenKcalIsPartial: eaten.isPartial,
+            planned: day.planned, skipped: day.skipped,
+            // With nothing eaten there is no contribution, rather than a missing one.
+            eatenCalories: day.eaten > 0 ? MeasuredAmount(day.nutrition.kcal) : .empty,
+            projectedCalories: day.eaten + day.planned > 0
+                ? MeasuredAmount(day.projectedNutrition.kcal) : .empty,
             hasEstimates: day.hasEstimates || day.projectedHasEstimates,
             review: day.review?.completeness, reviewNote: day.review?.note,
             targetKcal: day.targets?.kcal)
@@ -200,7 +201,7 @@ extension NutritionDiaryModel {
                 id: key, name: value.name, source: .manual(nutrients: value.nutrients),
                 personID: value.ledgerPartyId,
                 amount: value.amount.map { DiaryAmount(value: $0.value, unit: $0.unit) },
-                isEstimate: value.isEstimate)
+                isEstimate: value.isEstimate, fdcID: value.fdcId)
         default:
             return nil
         }
@@ -322,25 +323,5 @@ extension NutritionDiaryModel {
         if target == current { return slot.title.lowercased() }
         let date = DatePresentation.format(day: target, as: .weekdayMonthDay) ?? target
         return "\(slot.title.lowercased()), \(date)"
-    }
-}
-
-/// Reads a `diary.*` compact estimate: one number, bounds with a partial flag, pending, or none.
-struct DiaryCompact {
-    let lower: Double?
-    let isPartial: Bool
-
-    init(_ estimate: CompactNutrientEstimate?) {
-        switch estimate {
-        case .value1(let value):
-            lower = value
-            isPartial = false
-        case .value3(let value):
-            lower = value.lower
-            isPartial = value.partial
-        default:
-            lower = nil
-            isPartial = false
-        }
     }
 }

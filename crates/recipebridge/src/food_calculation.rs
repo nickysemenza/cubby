@@ -85,6 +85,9 @@ pub enum WFoodAmountSource {
         #[serde(default)]
         #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
         servings: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "wasm", tsify(optional, type = "number"))]
+        servings_upper: Option<f64>,
         scale: f64,
     },
     Manual {
@@ -126,9 +129,9 @@ fn known(lower: f64, upper: Option<f64>) -> WMeasureEstimate {
         lower,
         upper: upper.filter(|value| value.is_finite() && *value > lower),
         coverage: WEstimateCoverage {
-            inferred_zero: 0,
             covered: 1,
             total: 1,
+            ..Default::default()
         },
     }
 }
@@ -279,7 +282,7 @@ fn recipe_factor(
     yield_basis: &WFoodYieldBasis,
     recipe_yield: Option<&WAmount>,
     recipe_yield_equivalents: &[WAmount],
-    servings: Option<f64>,
+    servings: Option<(f64, Option<f64>)>,
     scale: f64,
 ) -> Result<(f64, Option<f64>), WUnavailableReason> {
     if !scale.is_finite() || scale <= 0.0 {
@@ -310,15 +313,24 @@ fn recipe_factor(
         return Ok(factor);
     }
 
-    if let Some(servings) = servings.filter(|value| value.is_finite() && *value > 0.0) {
-        let current_servings = WAmount {
-            value: servings * scale,
-            upper_value: None,
-            unit: "serving".to_string(),
-        };
-        if let Some(factor) = ratio_from_yield(amount, &current_servings) {
-            return Ok(factor);
+    if ingredient::unit::singular(amount.unit.trim()).eq_ignore_ascii_case("serving")
+        && let Some((lower, upper)) = servings
+    {
+        let current_lower = lower * scale;
+        let current_upper = upper.unwrap_or(lower) * scale;
+        if !current_lower.is_finite()
+            || current_lower <= 0.0
+            || !current_upper.is_finite()
+            || current_upper < current_lower
+        {
+            return Err(WUnavailableReason::YieldMissing);
         }
+        let lower = amount.value / current_upper;
+        let upper = amount.upper_value.unwrap_or(amount.value) / current_lower;
+        if lower.is_finite() && lower > 0.0 && upper.is_finite() && upper >= lower {
+            return Ok((lower, (upper > lower).then_some(upper)));
+        }
+        return Err(WUnavailableReason::NoData);
     }
 
     let measures = [amount.to_measure()];
@@ -329,7 +341,7 @@ fn recipe_factor(
             return Err(WUnavailableReason::YieldMissing);
         };
         let factor_lower = weight.value() / upper.unwrap_or(lower);
-        let factor_upper = weight.value() / lower;
+        let factor_upper = weight.upper_value().unwrap_or(weight.value()) / lower;
         if factor_lower.is_finite() && factor_lower > 0.0 && factor_upper.is_finite() {
             return Ok((
                 factor_lower,
@@ -396,7 +408,7 @@ fn recipe_food(
     yield_basis: WFoodYieldBasis,
     recipe_yield: Option<WAmount>,
     recipe_yield_equivalents: Vec<WAmount>,
-    servings: Option<f64>,
+    servings: Option<(f64, Option<f64>)>,
     scale: f64,
 ) -> WFoodAmountResult {
     let Some(amount) = amount else {
@@ -517,6 +529,7 @@ pub fn calculate_food_amount_impl(input: WFoodAmountInput) -> Result<WFoodAmount
             recipe_yield,
             recipe_yield_equivalents,
             servings,
+            servings_upper,
             scale,
         } => Ok(recipe_food(
             amount,
@@ -524,7 +537,7 @@ pub fn calculate_food_amount_impl(input: WFoodAmountInput) -> Result<WFoodAmount
             yield_basis,
             recipe_yield,
             recipe_yield_equivalents,
-            servings,
+            servings.map(|lower| (lower, servings_upper)),
             scale,
         )),
         WFoodAmountSource::Manual { nutrients } => {
@@ -574,6 +587,23 @@ mod tests {
 
     fn complete(value: f64) -> WMeasureEstimate {
         known(value, None)
+    }
+
+    fn from_sole_product(value: f64, product_id: &str) -> WMeasureEstimate {
+        WMeasureEstimate::Complete {
+            lower: value,
+            upper: None,
+            coverage: WEstimateCoverage {
+                covered: 1,
+                total: 1,
+                alternatives_covered: Some(1),
+                alternatives_total: Some(1),
+                mean: Some(value),
+                lower_product_id: Some(product_id.to_string()),
+                upper_product_id: Some(product_id.to_string()),
+                ..Default::default()
+            },
+        }
     }
 
     fn batch() -> WNutritionTotals {
@@ -635,6 +665,7 @@ mod tests {
                 products: vec![WProductInput {
                     name: None,
                     package_form: None,
+                    formulation_id: None,
                     id: "product".to_string(),
                     price: Some(4.0),
                     unit_mappings: vec![
@@ -670,7 +701,10 @@ mod tests {
         assert_eq!(result.grams, Some(50.0));
         assert_eq!(result.weight, complete(50.0));
         assert_eq!(result.totals.cost, complete(1.0));
-        assert_eq!(result.totals.nutrition[0].estimate, complete(150.0));
+        assert_eq!(
+            result.totals.nutrition[0].estimate,
+            from_sole_product(150.0, "product")
+        );
     }
 
     #[test]
@@ -683,6 +717,7 @@ mod tests {
                 products: vec![WProductInput {
                     name: None,
                     package_form: None,
+                    formulation_id: None,
                     id: "product".to_string(),
                     price: None,
                     unit_mappings: vec![
@@ -720,7 +755,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result.grams, Some(30.0));
-        assert_eq!(result.totals.nutrition[0].estimate, complete(120.0));
+        assert_eq!(
+            result.totals.nutrition[0].estimate,
+            from_sole_product(120.0, "product")
+        );
     }
 
     #[test]
@@ -731,13 +769,78 @@ mod tests {
             basis(800.0, None),
             None,
             vec![],
-            Some(8.0),
+            Some((8.0, None)),
             2.0,
         );
         assert_eq!(result.batch_share, complete(0.125));
         assert_eq!(result.weight, complete(100.0));
         assert_eq!(result.grams, Some(100.0));
         assert_eq!(result.totals.nutrition[0].estimate, complete(125.0));
+    }
+
+    #[test]
+    fn serving_range_reverses_denominators_and_cancels_batch_scale() {
+        let base = scale_totals_impl(&batch(), 1.2, None);
+        for scale in [0.3333, 1.0, 2.0] {
+            let result = recipe_food(
+                Some(amount(1.0, "serving")),
+                scale_totals_impl(&base, scale, None),
+                basis(900.0 * scale, Some(1_200.0 * scale)),
+                None,
+                vec![],
+                Some((4.0, Some(6.0))),
+                scale,
+            );
+            let WMeasureEstimate::Complete {
+                lower,
+                upper: Some(upper),
+                ..
+            } = result.totals.nutrition[0].estimate
+            else {
+                panic!("expected bounded kcal per serving");
+            };
+            assert!((lower - 200.0).abs() < 1e-9, "{scale}: {lower}–{upper}");
+            assert!((upper - 300.0).abs() < 1e-9);
+            assert_eq!(result.grams, None);
+        }
+    }
+
+    #[test]
+    fn explicit_servings_override_declared_serving_yield() {
+        let result = recipe_food(
+            Some(amount(1.0, "serving")),
+            batch(),
+            basis(900.0, None),
+            Some(WAmount {
+                value: 4.0,
+                upper_value: Some(6.0),
+                unit: "serving".to_string(),
+            }),
+            vec![],
+            Some((4.0, None)),
+            1.0,
+        );
+        assert_eq!(result.totals.nutrition[0].estimate, complete(250.0));
+    }
+
+    #[test]
+    fn zero_serving_denominator_is_unavailable() {
+        let result = recipe_food(
+            Some(amount(1.0, "serving")),
+            batch(),
+            basis(900.0, None),
+            None,
+            vec![],
+            Some((0.0, Some(6.0))),
+            1.0,
+        );
+        assert!(matches!(
+            result.batch_share,
+            WMeasureEstimate::Unavailable {
+                reason: WUnavailableReason::YieldMissing,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -762,6 +865,25 @@ mod tests {
             result.totals.nutrition[0].estimate,
             known(100.0, Some(125.0))
         );
+    }
+
+    #[test]
+    fn ranged_weight_amount_and_yield_keep_both_endpoints() {
+        let result = recipe_food(
+            Some(WAmount {
+                value: 100.0,
+                upper_value: Some(200.0),
+                unit: "g".to_string(),
+            }),
+            batch(),
+            basis(800.0, Some(1_000.0)),
+            None,
+            vec![],
+            None,
+            1.0,
+        );
+        assert_eq!(result.batch_share, known(0.1, Some(0.25)));
+        assert_eq!(result.weight, known(100.0, Some(200.0)));
     }
 
     #[test]

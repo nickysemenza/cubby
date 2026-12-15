@@ -17,27 +17,66 @@ struct DiaryWeekStrip: View {
         DiaryWeekMath.days(from: DiaryWeekMath.weekStart(for: selectedDay) ?? selectedDay)
     }
 
+    /// Arrows beside the days where a full week of tap targets fits between them; otherwise the arrows
+    /// take their own row, and the days scroll once even a row to themselves is too narrow.
     var body: some View {
-        HStack(spacing: CubbyTokens.Space.xs) {
-            shiftButton(-1)
+        Group {
             if dynamicTypeSize.isAccessibilitySize {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: CubbyTokens.Space.xs) { cells }
-                    }
-                    .onAppear { proxy.scrollTo(selectedDay, anchor: .center) }
-                    .onChange(of: selectedDay) { _, day in proxy.scrollTo(day, anchor: .center) }
+                VStack(spacing: CubbyTokens.Space.xs) {
+                    navigationRow
+                    scrollingDays
                 }
             } else {
-                HStack(spacing: 2) { cells }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        shiftButton(-1)
+                        HStack(spacing: 2) { cells(stretch: true) }
+                        shiftButton(1)
+                    }
+                    VStack(spacing: CubbyTokens.Space.xs) {
+                        navigationRow
+                        HStack(spacing: 2) { cells(stretch: true) }
+                    }
+                    VStack(spacing: CubbyTokens.Space.xs) {
+                        navigationRow
+                        scrollingDays
+                    }
+                }
             }
-            shiftButton(1)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Week")
     }
 
-    @ViewBuilder private var cells: some View {
+    private var navigationRow: some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            shiftButton(-1)
+            Text(weekSpan)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            shiftButton(1)
+        }
+    }
+
+    private var weekSpan: String {
+        [days.first, days.last].compactMap { day in
+            day.flatMap { DatePresentation.format(day: $0, as: .monthDay) }
+        }.joined(separator: " – ")
+    }
+
+    private var scrollingDays: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: CubbyTokens.Space.xs) { cells(stretch: false) }
+            }
+            .onAppear { proxy.scrollTo(selectedDay, anchor: .center) }
+            .onChange(of: selectedDay) { _, day in proxy.scrollTo(day, anchor: .center) }
+        }
+    }
+
+    private func cells(stretch: Bool) -> some View {
         ForEach(days, id: \.self) { day in
             DiaryWeekDayCell(
                 day: day,
@@ -45,7 +84,7 @@ struct DiaryWeekStrip: View {
                 target: model.stripCalorieTarget(for: day),
                 isSelected: day == selectedDay,
                 isToday: day == HouseholdDay.string(for: .now),
-                stretches: !dynamicTypeSize.isAccessibilitySize
+                stretches: stretch
             ) {
                 onSelect(day)
             }
@@ -60,7 +99,7 @@ struct DiaryWeekStrip: View {
             Image(direction < 0 ? CubbyIcon.chevronLeft : CubbyIcon.chevronRight)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .frame(width: 24, height: CubbyTokens.hitTarget)
+                .frame(width: CubbyTokens.hitTarget, height: CubbyTokens.hitTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -93,17 +132,33 @@ private struct DiaryWeekDayCell: View {
         return "\(calendar.component(.day, from: date))"
     }
 
-    private var eatenFraction: Double {
-        guard let target, target > 0, let kcal = summary?.eatenKcal else { return 0 }
-        return max(0, kcal / target)
+    /// Calories certainly eaten. The ring never fills for an amount that is only possible.
+    private var eatenFraction: Double { fraction(summary?.eatenCalories.bounds?.lower) }
+
+    /// The most the day could reach: the upper end eaten, or with planned meals included.
+    private var possibleFraction: Double {
+        max(
+            fraction(summary?.eatenCalories.bounds?.upper),
+            fraction(summary?.projectedCalories.bounds?.upper))
     }
 
-    private var projectedFraction: Double {
-        guard let target, target > 0, let kcal = summary?.projectedKcal else { return 0 }
-        return max(0, kcal / target)
+    private func fraction(_ calories: Double?) -> Double {
+        guard let target, target > 0, let calories else { return 0 }
+        return max(0, calories / target)
     }
 
-    private var isOver: Bool { eatenFraction > 1.02 }
+    private var eatenStatus: GoalProgress? {
+        guard let summary, let target, target > 0 else { return nil }
+        return GoalProgress(intake: summary.eatenCalories, goal: .budget(target))
+    }
+
+    private var isOver: Bool { eatenStatus?.isOver == true }
+
+    /// Something is eaten whose calories are missing in whole or part.
+    private var hasUnknownCalories: Bool {
+        guard let eaten = summary?.eatenCalories else { return false }
+        return eaten.isPartial || (eaten.bounds == nil && !eaten.isEmpty)
+    }
 
     var body: some View {
         Button(action: action) {
@@ -125,7 +180,9 @@ private struct DiaryWeekDayCell: View {
             }
             .padding(.vertical, 6)
             .frame(maxWidth: stretches ? .infinity : nil)
-            .frame(minWidth: ringSize + 8, minHeight: CubbyTokens.hitTarget)
+            .frame(
+                minWidth: max(ringSize + 8, CubbyTokens.hitTarget), minHeight: CubbyTokens.hitTarget
+            )
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
@@ -143,9 +200,9 @@ private struct DiaryWeekDayCell: View {
         ZStack {
             Circle()
                 .stroke(CubbyTokens.hairline, lineWidth: 3)
-            if projectedFraction > eatenFraction {
+            if possibleFraction > eatenFraction {
                 Circle()
-                    .trim(from: 0, to: min(projectedFraction, 1))
+                    .trim(from: 0, to: min(possibleFraction, 1))
                     .stroke(
                         CubbyTokens.interaction.opacity(0.28),
                         style: StrokeStyle(lineWidth: 3, lineCap: .round)
@@ -172,6 +229,11 @@ private struct DiaryWeekDayCell: View {
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(CubbyTokens.warningInk)
                 .frame(height: 8)
+        } else if hasUnknownCalories {
+            Text("+")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .frame(height: 8)
         } else if summary?.status == .planned || summary?.status == .partial {
             Circle()
                 .strokeBorder(CubbyTokens.graphiteSecondary, lineWidth: 1)
@@ -192,12 +254,17 @@ private struct DiaryWeekDayCell: View {
             DatePresentation.format(day: day, as: .weekdayLongMonthDay) ?? day
         ]
         if isToday { parts.append("today") }
-        if let kcal = summary?.eatenKcal, kcal > 0 {
-            if let target {
+        if let summary, summary.eaten > 0 {
+            let eaten = MeasuredText.spoken(
+                summary.eatenCalories, style: .calories, target: target, estimated: summary.hasEstimates)
+            if summary.eatenCalories.bounds == nil {
+                parts.append("calories eaten \(eaten)")
+            } else if let target, let eatenStatus {
+                let budget = MeasuredText.spoken(MeasuredAmount(known: target), style: .calories)
                 parts.append(
-                    "\(NutritionFormat.kcal(kcal)) of \(NutritionFormat.kcal(target)) kilocalories eaten")
+                    "\(eaten) eaten of \(budget), \(eatenStatus.spoken(style: .calories))")
             } else {
-                parts.append("\(NutritionFormat.kcal(kcal)) kilocalories eaten")
+                parts.append("\(eaten) eaten")
             }
         } else if (summary?.entries ?? 0) == 0 {
             parts.append("nothing logged")

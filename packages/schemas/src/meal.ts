@@ -272,6 +272,7 @@ const mealRecipePreparationFields = {
   recipe: recipeRefOut,
   scale: mealScale,
   recipeServings: z.number().positive().nullable(),
+  recipeServingsUpper: z.number().positive().optional(),
   recipeYield: recipeYieldSchema.nullable(),
   estimatedYieldGrams: mealYieldGrams.nullable(),
   actualYieldGrams: mealYieldGrams.nullable(),

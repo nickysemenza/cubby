@@ -88,36 +88,20 @@ struct SharedPortionAndLeftoversSheet: View {
 
     private var liveBudgetImpacts: [BudgetImpactPreview] {
         guard let prep = selectedPrep else { return [] }
-        var deltas: [String: (calories: Double, protein: Double, carbs: Double, fat: Double)] = [:]
+        var portions: [String: MacroRollup] = [:]
         for person in model.people {
             guard let raw = Double(portionTexts[person.id]?.trimmingCharacters(in: .whitespaces) ?? ""),
                 raw > 0,
                 let macros = prep.macros(
                     for: raw, unit: portionUnit, overrideYieldGrams: effectiveYieldGrams)
             else { continue }
-            // Subtract any existing portion of this same mealRecipeId on today's meal so the
-            // preview reflects the net change rather than double-counting an edited portion.
-            let existingFood = model.summary?.people
-                .first(where: { $0.id == person.id })?
-                .foods.first(where: { food in
-                    if case .recipe(let r) = food {
-                        return r.mealRecipeId == prep.mealRecipeID
-                            && r.meal.id == targetMealID && food.countsAsProjected
-                    }
-                    return false
-                })
-            let oldKcal = existingFood?.totals?.macros.calories.knownLower ?? 0
-            let oldProtein = existingFood?.totals?.macros.protein.knownLower ?? 0
-            let oldCarbs = existingFood?.totals?.macros.carbs.knownLower ?? 0
-            let oldFat = existingFood?.totals?.macros.fat.knownLower ?? 0
-            deltas[person.id] = (
-                calories: macros.calories - oldKcal,
-                protein: macros.protein - oldProtein,
-                carbs: macros.carbs - oldCarbs,
-                fat: macros.fat - oldFat
-            )
+            portions[person.id] = macros
         }
-        return model.budgetImpacts(deltasByPerson: deltas)
+        // An edited portion takes the place of the one this preparation already has on the meal.
+        return model.budgetImpacts(portionsByPerson: portions) { food in
+            guard case .recipe(let recipe) = food else { return false }
+            return recipe.mealRecipeId == prep.mealRecipeID && recipe.meal.id == targetMealID
+        }
     }
 
     var body: some View {
@@ -254,8 +238,8 @@ struct SharedPortionAndLeftoversSheet: View {
         if let yield = prep.effectiveYieldGrams {
             parts.append("\(NutritionFormat.kcal(yield)) g yield")
         }
-        if let kcal = prep.batchCalories {
-            parts.append("\(NutritionFormat.kcal(kcal))\(prep.caloriesIsPartial ? "+" : "") kcal batch")
+        if prep.batch.calories.bounds != nil {
+            parts.append("\(prep.batch.label(.calories)) batch")
         }
         return parts.joined(separator: " · ")
     }
@@ -475,11 +459,11 @@ struct SharedPortionAndLeftoversSheet: View {
                         let macros = prep.macros(
                             for: val, unit: portionUnit, overrideYieldGrams: effectiveYieldGrams)
                     {
-                        Text(
-                            "\(NutritionFormat.kcal(macros.calories)) kcal · P \(NutritionFormat.grams(macros.protein))g · C \(NutritionFormat.grams(macros.carbs))g · F \(NutritionFormat.grams(macros.fat))g"
-                        )
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        Text("\(macros.label(.calories)) · \(macros.macroLabel)")
+                            .accessibilityLabel(macros.spokenSummary())
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if let val = Double(binding.wrappedValue), val > 0 {
                         NutritionWarningLine(
                             message:
@@ -556,15 +540,19 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     /// Proportions a shared recipe across two diners to fit each person's remaining daily calories.
+    /// Plans on the safe end of every range: the least each person may have left and the most the
+    /// batch may hold. It does not run on a total with calories missing.
     private func applyBudgetFittedSplit(prep: RecipePreparationCandidate) {
         guard model.people.count >= 2 else { return }
-        let p0 = model.progress(for: model.people[0])
-        let p1 = model.progress(for: model.people[1])
-        guard let first = p0.projectedRemainingCalories, let second = p1.projectedRemainingCalories,
-            let batchKcal = prep.batchCalories, batchKcal > 0, !prep.caloriesIsPartial,
-            let otherGrams, let yield = effectiveYieldGrams, yield > 0
+        let remaining = model.people.prefix(2).map {
+            model.progress(for: $0).goalProgress(.calories)?.supportedRemaining
+        }
+        guard let first = remaining[0]?.lower, let second = remaining[1]?.lower,
+            let batchKcal = prep.batch.calories.bounds?.upper, batchKcal > 0,
+            !prep.batch.calories.isPartial, let otherGrams, let yield = effectiveYieldGrams, yield > 0
         else {
-            errorMessage = "Set both budgets and check the batch weight and calories before balancing."
+            errorMessage =
+                "Balancing needs both budgets, the batch weight, and complete calories for the batch and today's food."
             return
         }
         let rem0 = max(0, first)
@@ -635,16 +623,6 @@ struct SharedPortionAndLeftoversSheet: View {
             dismiss()
         } catch {
             errorMessage = error.userMessage
-        }
-    }
-}
-
-private extension MeasureEstimate {
-    var knownLower: Double {
-        switch self {
-        case .complete(let v): v.lower
-        case .partial(let v): v.lower
-        case .unavailable, .pending, .unrecognized: 0
         }
     }
 }

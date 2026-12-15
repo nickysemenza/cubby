@@ -248,12 +248,22 @@ enum CoachingFormat {
         case .active:
             let updated = updatedOn.map { "Updated \(fullDate($0))" } ?? "Active"
             guard let state else { return updated }
-            let uncertainty = state.expenditureUncertaintyKcal.map { " ±\(kcal($0))" } ?? ""
-            return "\(updated) · \(confidenceLabel(state.confidence))\(uncertainty)"
+            let margin = state.expenditureUncertaintyKcal.map(modelMargin)
+            return [updated, confidenceLabel(state.confidence), margin].compactMap { $0 }
+                .joined(separator: " · ")
         case .unrecognized:
             return "Expenditure estimate"
         }
     }
+
+    /// The model's own rule-based margin. It is not a statistical interval, so it never reads as odds.
+    static func modelMargin(_ kcalPerDay: Double) -> String { "model margin ±\(kcal(kcalPerDay))" }
+
+    static let modelMarginNote =
+        "The model margin follows fixed rules about recent days, weigh-ins and estimated foods. It is not a probability."
+
+    static let pointIntakeNote =
+        "The estimate reads one calorie figure per day and leaves out partial and untracked days."
 
     static func resumeCriterionCounts(_ criterion: CoachingResumeCriterion) -> String {
         switch criterion.code {

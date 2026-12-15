@@ -13,15 +13,12 @@
 //!   recomputes. Only cycle-free computations are cached: a result produced
 //!   under a fired cycle guard depends on the visited set, not just the id.
 //!
-//! - Products share density, food, and nutrition edges. Package edges stay
-//!   product-specific for physical conversion as well as price; conflicting
-//!   package interpretations are unavailable rather than order-dependent.
+//! - Each linked product is evaluated alone (`ProductAlternatives`), then the
+//!   results are compared. Weight and each nutrient span the lowest to highest
+//!   product that resolves; cost takes the cheapest single product. No step
+//!   combines one product's package, serving, or density with another's food.
 //!
-//!   Scalar price resolves `each` through the priced product's own package
-//!   plus shared edges, then chooses the cheapest product. A price-only
-//!   product can borrow an unambiguous sibling package (branded eggs price via
-//!   the generic shell's bridge).
-//!
+//!   Scalar price resolves `each` through the priced product's own package.
 //!   That `each` is fractional — 825 g of a 5 lb bag is 0.363763 bags. It relies
 //!   on `ingredient` NOT rounding a conversion to a whole count; when it did, every
 //!   sub-package amount priced at exactly $0 while still reporting as covered.
@@ -35,6 +32,7 @@ use ingredient::unit::{ConversionStep, Measure, MeasureKind, Unit, make_graph};
 use ingredient::usage::IngredientUsage;
 use ingredient::{DensityQualifier, FULL_RECIPE_UNIT, classify_usage, yield_mappings};
 
+use super::alternatives::{Alternative, ProductAlternatives};
 use super::consumption::{ComponentSource, PlanTrio, plan_for};
 use super::graphs::{ProductGraphs, ResolvedConversion, resolve_on_graph};
 use super::types::{
@@ -47,21 +45,24 @@ use crate::WConversionStep;
 use crate::decisions::{
     PrimaryLine, ResolvedLine, WRecipeDecisions, has_scoped_decisions, join_path, resolve_line,
 };
+use crate::estimates::{AlternativeEvidence, contributed_mean};
 use crate::food_calculation::WFoodDerivedFrom;
 use crate::food_mappings::{WFoodState, WProductInput};
 use crate::reconcile::finite;
 use crate::{
-    WAmount, WMeasureEstimate, WNamedEstimate, WNutritionTotals, WUnavailableReason,
-    aggregate_estimates_impl,
+    WAmount, WEstimateCoverage, WMeasureEstimate, WNamedEstimate, WNutritionTotals,
+    WUnavailableReason, aggregate_estimates_impl,
 };
 
 /// One recipe row paired with its resolved decision state, usage, and the
 /// consumption plan that usage implies. Built up front (before the two
 /// resolution passes) so each pass reads a stable per-row plan.
-struct Planned<'r> {
+struct Planned<'r, 'a> {
     row: &'r WCostingRow,
     line_path: String,
     resolved: ResolvedLine,
+    /// The ingredient restricted to this line's chosen product, when it has one.
+    pinned: Option<IngredientCtx<'a>>,
     measures: Vec<Measure>,
     /// Residual cross-dimension quantified `plus_extra` measures that need the
     /// ingredient's unit graph to combine with `measures` (e.g. `"200 g flour, plus 2 tbsp"`).
@@ -105,7 +106,7 @@ fn detect_salt_class(text: &str) -> Option<SaltClass> {
     None
 }
 
-fn line_specifies_drained_container_weight(p: &Planned<'_>) -> bool {
+fn line_specifies_drained_container_weight(p: &Planned<'_, '_>) -> bool {
     if p.resolved.retained_fraction.is_some() {
         return false;
     }
@@ -165,7 +166,7 @@ fn has_word(haystack: &str, word: &str) -> bool {
     false
 }
 
-fn infer_row_state(p: &Planned<'_>) -> Option<WFoodState> {
+fn infer_row_state(p: &Planned<'_, '_>) -> Option<WFoodState> {
     if p.resolved.active_option_index == Some(0)
         && let Some(form) = p.row.form.as_deref()
     {
@@ -244,7 +245,12 @@ struct MeasureVal {
     value: f64,
     unit: String,
     upper: Option<f64>,
+    /// Route of the lower endpoint.
     steps: Vec<ConversionStep>,
+    /// Routes other products took, so an implausible sibling is still flagged.
+    sibling_steps: Vec<ConversionStep>,
+    /// Products behind each endpoint, only when products disagree.
+    alternatives: AlternativeEvidence,
 }
 
 impl From<ResolvedConversion> for MeasureVal {
@@ -255,14 +261,25 @@ impl From<ResolvedConversion> for MeasureVal {
             unit: m.unit().to_str().into_owned(),
             upper: m.upper_value(),
             steps: resolved.steps,
+            sibling_steps: Vec::new(),
+            alternatives: AlternativeEvidence::default(),
         }
     }
 }
 
 type MeasureRes = Result<MeasureVal, String>;
-/// Per-nutrient `(code, lower, upper)` — `upper` is `Some` only when the amount
-/// resolved to a range (a ranged written amount, or a ranged sub-recipe rate).
-type NutrientsRes = Result<Vec<(String, f64, Option<f64>)>, String>;
+
+/// One nutrient's bounds. `upper` is `Some` only when products, the written
+/// amount, or a sub-recipe rate made it a range.
+#[derive(Clone, Debug)]
+struct NutrientVal {
+    code: String,
+    lower: f64,
+    upper: Option<f64>,
+    alternatives: AlternativeEvidence,
+}
+
+type NutrientsRes = Result<Vec<NutrientVal>, String>;
 
 /// Price, weight, and nutrient results for one row (the old IngredientPriceInfo).
 #[derive(Clone, Debug)]
@@ -270,7 +287,12 @@ struct Trio {
     price: MeasureRes,
     gram: MeasureRes,
     nutrients: NutrientsRes,
+    /// Alternative counts for targets `nutrients` does not carry.
+    unresolved_alternatives: HashMap<String, AlternativeEvidence>,
     calorie_steps: Option<Vec<ConversionStep>>,
+    /// Highest kcal/g any one product implies. Dividing the combined bounds
+    /// instead would pair one product's calories with another's weight.
+    energy_density: Option<f64>,
     inferred_nutrient_codes: HashSet<String>,
     opted_out_nutrient_codes: HashSet<String>,
     /// True when a sub-recipe row's reported weight fell back to summing raw
@@ -285,7 +307,9 @@ impl Trio {
             price: Err(e.clone()),
             gram: Err(e.clone()),
             nutrients: Err(e),
+            unresolved_alternatives: HashMap::new(),
             calorie_steps: None,
+            energy_density: None,
             inferred_nutrient_codes: HashSet::new(),
             opted_out_nutrient_codes: HashSet::new(),
             used_raw_weight_fallback: false,
@@ -293,71 +317,79 @@ impl Trio {
     }
 }
 
-fn sum_measure_res(base: MeasureRes, add: MeasureRes) -> MeasureRes {
-    match (base, add) {
-        (Ok(b), Ok(a)) if b.value.is_finite() && a.value.is_finite() => {
-            let lo = b.value + a.value;
-            let hi = match (b.upper, a.upper) {
-                (Some(bu), Some(au)) => Some(bu + au),
-                (Some(bu), None) => Some(bu + a.value),
-                (None, Some(au)) => Some(b.value + au),
-                (None, None) => None,
-            }
-            .filter(|u| u.is_finite() && *u > lo);
-            Ok(MeasureVal {
-                value: lo,
-                unit: b.unit,
-                upper: hi,
-                steps: b.steps,
+/// Add one product's results for the additive parts of a quantity (`200 g, plus
+/// 2 tbsp`). `None` unless every part resolved: a partial sum is not an amount.
+fn sum_parts(parts: impl Iterator<Item = Option<MeasureVal>>) -> Option<MeasureVal> {
+    parts
+        .reduce(|sum, part| {
+            let (sum, part) = (sum?, part?);
+            let value = sum.value + part.value;
+            let upper = (sum.upper.is_some() || part.upper.is_some())
+                .then(|| sum.upper.unwrap_or(sum.value) + part.upper.unwrap_or(part.value))
+                .filter(|upper| *upper > value);
+            // A sequential conversion chain cannot encode addition. Keep
+            // every route for diagnostics without presenting the first path
+            // as a derivation of the combined quantity.
+            let mut routes = sum.sibling_steps;
+            routes.extend(sum.steps);
+            routes.extend(part.steps);
+            routes.extend(part.sibling_steps);
+            Some(MeasureVal {
+                value,
+                upper,
+                steps: Vec::new(),
+                sibling_steps: routes,
+                ..sum
             })
-        }
-        (Err(e), _) | (_, Err(e)) => Err(e),
-        (Ok(_), _) => Err("non-finite measure".to_string()),
-    }
+        })
+        .flatten()
+        .filter(|sum| sum.value.is_finite() && sum.upper.is_none_or(f64::is_finite))
 }
 
-fn sum_nutrients_res(base: NutrientsRes, add: NutrientsRes) -> NutrientsRes {
-    match (base, add) {
-        (Ok(mut b_entries), Ok(a_entries)) => {
-            for (code, a_lo, a_hi) in a_entries {
-                if !a_lo.is_finite() {
-                    continue;
-                }
-                if let Some((_, b_lo, b_hi)) = b_entries.iter_mut().find(|(c, ..)| *c == code) {
-                    let next_lo = *b_lo + a_lo;
-                    let next_hi = match (*b_hi, a_hi) {
-                        (Some(bh), Some(ah)) => Some(bh + ah),
-                        (Some(bh), None) => Some(bh + a_lo),
-                        (None, Some(ah)) => Some(*b_lo + ah),
-                        (None, None) => None,
-                    }
-                    .filter(|u| u.is_finite() && *u > next_lo);
-                    *b_lo = next_lo;
-                    *b_hi = next_hi;
-                } else {
-                    b_entries.push((code, a_lo, a_hi));
-                }
+/// The lowest and highest of several products' results for one measure.
+struct ProductSpan<'v> {
+    lower: &'v MeasureVal,
+    lower_id: &'v str,
+    upper: f64,
+    upper_id: &'v str,
+}
+
+impl<'v> ProductSpan<'v> {
+    /// Equal endpoints go to the smallest id, so input order never shows.
+    fn over(values: impl Iterator<Item = (&'v str, &'v MeasureVal)>) -> Option<Self> {
+        values.fold(None, |span: Option<Self>, (id, value)| {
+            let top = value.upper.unwrap_or(value.value);
+            let Some(mut span) = span else {
+                return Some(Self {
+                    lower: value,
+                    lower_id: id,
+                    upper: top,
+                    upper_id: id,
+                });
+            };
+            if (value.value, id) < (span.lower.value, span.lower_id) {
+                span.lower = value;
+                span.lower_id = id;
             }
-            Ok(b_entries)
-        }
-        (Err(e), _) | (_, Err(e)) => Err(e),
+            if top > span.upper || (top == span.upper && id < span.upper_id) {
+                span.upper = top;
+                span.upper_id = id;
+            }
+            Some(span)
+        })
+    }
+
+    fn range_upper(&self) -> Option<f64> {
+        (self.upper > self.lower.value).then_some(self.upper)
     }
 }
 
-fn combine_extra_trio(base: Trio, add: Trio) -> Trio {
-    let mut inferred = base.inferred_nutrient_codes;
-    inferred.extend(add.inferred_nutrient_codes);
-    let mut opted_out = base.opted_out_nutrient_codes;
-    opted_out.extend(add.opted_out_nutrient_codes);
-    Trio {
-        price: sum_measure_res(base.price, add.price),
-        gram: sum_measure_res(base.gram, add.gram),
-        nutrients: sum_nutrients_res(base.nutrients, add.nutrients),
-        calorie_steps: base.calorie_steps,
-        inferred_nutrient_codes: inferred,
-        opted_out_nutrient_codes: opted_out,
-        used_raw_weight_fallback: base.used_raw_weight_fallback || add.used_raw_weight_fallback,
-    }
+/// Everything one product says about an amount. `nutrients` parallels the
+/// engine's targets.
+struct ProductMeasures<'c> {
+    product: &'c Alternative,
+    gram: Option<MeasureVal>,
+    nutrients: Vec<Option<MeasureVal>>,
 }
 
 #[derive(Clone, Debug)]
@@ -392,6 +424,8 @@ fn scale_measure(r: &MeasureRes, fraction: f64) -> MeasureRes {
             unit: v.unit.clone(),
             upper: v.upper.map(|u| u * fraction),
             steps: scaled_steps(&v.steps, &v.unit, fraction),
+            sibling_steps: v.sibling_steps.clone(),
+            alternatives: v.alternatives.scaled(fraction),
         }),
         Err(e) => Err(e.clone()),
     }
@@ -414,7 +448,12 @@ fn scale_nutrients(r: &NutrientsRes, fraction: f64) -> NutrientsRes {
     match r {
         Ok(entries) => Ok(entries
             .iter()
-            .map(|(code, v, u)| (code.clone(), v * fraction, u.map(|x| x * fraction)))
+            .map(|entry| NutrientVal {
+                code: entry.code.clone(),
+                lower: entry.lower * fraction,
+                upper: entry.upper.map(|upper| upper * fraction),
+                alternatives: entry.alternatives.scaled(fraction),
+            })
             .collect()),
         Err(e) => Err(e.clone()),
     }
@@ -456,10 +495,10 @@ fn to_nutrients_result(r: &NutrientsRes) -> WNutrientsResult {
             ok: true,
             entries: entries
                 .iter()
-                .map(|(code, value, upper)| WNutrientAmount {
-                    code: code.clone(),
-                    value: *value,
-                    upper_value: *upper,
+                .map(|entry| WNutrientAmount {
+                    code: entry.code.clone(),
+                    value: entry.lower,
+                    upper_value: entry.upper,
                 })
                 .collect(),
         }),
@@ -473,6 +512,13 @@ struct Target {
     code: String,
     unit: String,
     kind: MeasureKind,
+}
+
+/// Conversions round to significant figures while a mean does not, so keep it
+/// from landing a rounding error outside the bounds it summarizes.
+fn within(mean: f64, value: &MeasureVal) -> f64 {
+    mean.max(value.value)
+        .min(value.upper.unwrap_or(value.value))
 }
 
 fn targets_from(inputs: &[WNutrientTarget]) -> Vec<Target> {
@@ -490,10 +536,11 @@ fn targets_from(inputs: &[WNutrientTarget]) -> Vec<Target> {
         .collect()
 }
 
-/// Per-ingredient mappings synthesized once, plus linked scalar prices.
-struct IngredientCtx {
-    graphs: ProductGraphs,
-    prices: Vec<Option<f64>>,
+/// One ingredient's products, each with mappings synthesized once.
+struct IngredientCtx<'a> {
+    /// Source records, kept to re-resolve a line that pins one product.
+    products: &'a [WProductInput],
+    alternatives: ProductAlternatives,
     opted_out_nutrient_codes: HashSet<String>,
     /// Unambiguous USDA thermal state across nutrient-bearing products (None if mixed/absent/label-only).
     food_state: Option<WFoodState>,
@@ -501,47 +548,60 @@ struct IngredientCtx {
     derived_from: Option<WDerivedFrom>,
 }
 
-impl IngredientCtx {
-    fn new(products: &[WProductInput]) -> Self {
-        let mut saw_raw = false;
-        let mut saw_cooked = false;
-        for product in products {
-            if let Some(food) = &product.food
-                && !food.nutrients_per_100.is_empty()
-            {
-                match food.food_state {
-                    Some(WFoodState::Raw) => saw_raw = true,
-                    Some(WFoodState::Cooked) => saw_cooked = true,
-                    None => {}
-                }
-            }
+fn food_state_across<'p>(products: impl Iterator<Item = &'p WProductInput>) -> Option<WFoodState> {
+    let mut saw_raw = false;
+    let mut saw_cooked = false;
+    for food in products
+        .filter_map(|product| product.food.as_ref())
+        .filter(|food| !food.nutrients_per_100.is_empty())
+    {
+        match food.food_state {
+            Some(WFoodState::Raw) => saw_raw = true,
+            Some(WFoodState::Cooked) => saw_cooked = true,
+            None => {}
         }
-        let food_state = match (saw_raw, saw_cooked) {
-            (true, false) => Some(WFoodState::Raw),
-            (false, true) => Some(WFoodState::Cooked),
-            _ => None,
-        };
+    }
+    match (saw_raw, saw_cooked) {
+        (true, false) => Some(WFoodState::Raw),
+        (false, true) => Some(WFoodState::Cooked),
+        _ => None,
+    }
+}
+
+impl<'a> IngredientCtx<'a> {
+    fn new(products: &'a [WProductInput]) -> Self {
         Self {
-            graphs: ProductGraphs::new(products),
-            prices: products.iter().map(|product| product.price).collect(),
+            products,
+            alternatives: ProductAlternatives::new(products),
             opted_out_nutrient_codes: HashSet::new(),
-            food_state,
+            food_state: food_state_across(products.iter()),
             derived_from: None,
         }
     }
 
-    fn has_priced_product(&self) -> bool {
-        self.prices.iter().any(Option::is_some)
+    /// The same ingredient with one product eligible. The product must be linked
+    /// here directly. Otherwise the line has no known food at all, so a derived
+    /// ingredient's source cannot answer for it either.
+    fn restricted_to(&self, product_id: &str) -> Self {
+        let chosen = || {
+            self.products
+                .iter()
+                .filter(|product| product.id == product_id)
+        };
+        Self {
+            products: self.products,
+            alternatives: ProductAlternatives::pinned(self.products, product_id),
+            opted_out_nutrient_codes: self.opted_out_nutrient_codes.clone(),
+            food_state: food_state_across(chosen()),
+            derived_from: self
+                .derived_from
+                .clone()
+                .filter(|_| chosen().next().is_some()),
+        }
     }
 
-    /// Resolve the written amount to money through scalar prices AND stored
-    /// money edges, returning the cheapest finite route.
-    fn cheapest_money(
-        &self,
-        amounts: &[Measure],
-        qualifier: Option<DensityQualifier>,
-    ) -> Option<ResolvedConversion> {
-        self.graphs.cheapest_money(&self.prices, amounts, qualifier)
+    fn has_conversions(&self) -> bool {
+        self.alternatives.has_mappings() || self.alternatives.has_price()
     }
 }
 
@@ -556,7 +616,8 @@ struct SubTotals {
     price_has_known: bool,
     weight: f64,
     weight_upper: Option<f64>,
-    nutrients: Vec<(String, f64, Option<f64>)>,
+    nutrients: Vec<NutrientVal>,
+    unresolved_alternatives: HashMap<String, AlternativeEvidence>,
     missing: WRowMissing,
     missing_nutrient_codes: HashSet<String>,
     inferred_nutrient_codes: HashSet<String>,
@@ -564,6 +625,9 @@ struct SubTotals {
 }
 
 struct SubRecipePairs {
+    /// Batch totals behind `pairs`, for the evidence an edge cannot carry.
+    nutrients: Vec<NutrientVal>,
+    unresolved_alternatives: HashMap<String, AlternativeEvidence>,
     inferred_nutrient_codes: HashSet<String>,
     opted_out_nutrient_codes: HashSet<String>,
     pairs: Vec<(Measure, Measure)>,
@@ -577,11 +641,11 @@ struct SubRecipePairs {
 
 pub(crate) struct Engine<'a> {
     recipes: HashMap<&'a str, &'a WCostingRecipe>,
-    ingredients: HashMap<&'a str, IngredientCtx>,
+    ingredients: HashMap<&'a str, IngredientCtx<'a>>,
     targets: Vec<Target>,
     /// Fallback for rows referencing an ingredient that wasn't provided —
     /// conversions fail exactly like the TS `mappings = []` path.
-    empty_ctx: IngredientCtx,
+    empty_ctx: IngredientCtx<'a>,
     /// Sub-recipe totals memo. Cycle-tainted computations are never cached
     /// (their value depends on where in the recursion they were observed).
     sub_totals: RefCell<HashMap<String, SubTotals>>,
@@ -594,8 +658,6 @@ impl<'a> Engine<'a> {
             ingredients: input
                 .ingredients
                 .iter()
-                // Products complete each other's shared mappings while package
-                // identities remain separate — see `ProductGraphs`.
                 .map(|i| {
                     let mut ctx = IngredientCtx::new(&i.products);
                     ctx.opted_out_nutrient_codes
@@ -614,10 +676,23 @@ impl<'a> Engine<'a> {
         self.recipes.get(id).copied()
     }
 
-    fn ctx_for(&self, ingredient_id: &str) -> &IngredientCtx {
+    fn ctx_for(&self, ingredient_id: &str) -> &IngredientCtx<'a> {
         self.ingredients
             .get(ingredient_id)
             .unwrap_or(&self.empty_ctx)
+    }
+
+    /// The products eligible on one line: every linked one, or only its pin.
+    fn line_ctx<'p>(&'p self, p: &'p Planned<'_, 'a>) -> &'p IngredientCtx<'a> {
+        p.pinned
+            .as_ref()
+            .unwrap_or_else(|| self.ctx_for(&p.resolved.target_id))
+    }
+
+    /// Max depth 1: never chain the source's own `derived_from`.
+    fn source_ctx(&self, ctx: &IngredientCtx<'a>) -> Option<&IngredientCtx<'a>> {
+        let derived = ctx.derived_from.as_ref()?;
+        self.ingredients.get(derived.source_ingredient_id.as_str())
     }
 
     /// Requested targets absent from a resolved nutrient result. This is
@@ -627,8 +702,8 @@ impl<'a> Engine<'a> {
         self.targets
             .iter()
             .filter(|target| {
-                !matches!(nutrients, Ok(entries) if entries.iter().any(|(code, value, _)| {
-                    code == &target.code && value.is_finite()
+                !matches!(nutrients, Ok(entries) if entries.iter().any(|entry| {
+                    entry.code == target.code && entry.lower.is_finite()
                 }))
             })
             .map(|target| target.code.clone())
@@ -645,7 +720,7 @@ impl<'a> Engine<'a> {
         recipe: &'r WCostingRecipe,
         path_prefix: &str,
         decisions: &WRecipeDecisions,
-    ) -> Vec<Planned<'r>> {
+    ) -> Vec<Planned<'r, 'a>> {
         recipe
             .rows
             .iter()
@@ -716,10 +791,15 @@ impl<'a> Engine<'a> {
                     };
                 }
                 let flour = !resolved.excluded && is_flour(&resolved.name);
+                let pinned = resolved
+                    .product_id
+                    .as_deref()
+                    .map(|id| self.ctx_for(&resolved.target_id).restricted_to(id));
                 Planned {
                     row,
                     line_path,
                     resolved,
+                    pinned,
                     measures,
                     extra_measures,
                     usage,
@@ -730,7 +810,7 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    fn subrecipe_lacks_weight_yield_for_row(&self, p: &Planned<'_>) -> bool {
+    fn subrecipe_lacks_weight_yield_for_row(&self, p: &Planned<'_, '_>) -> bool {
         if p.resolved.kind != WRowKind::Recipe
             || p.measures.is_empty()
             || has_positive_batch_measure(&p.measures)
@@ -753,7 +833,7 @@ impl<'a> Engine<'a> {
         })
     }
 
-    fn subrecipe_yield_unit_mismatch_for_row(&self, p: &Planned<'_>) -> bool {
+    fn subrecipe_yield_unit_mismatch_for_row(&self, p: &Planned<'_, '_>) -> bool {
         if p.resolved.kind != WRowKind::Recipe
             || p.measures.is_empty()
             || has_positive_batch_measure(&p.measures)
@@ -779,7 +859,7 @@ impl<'a> Engine<'a> {
         .is_none()
     }
 
-    fn unavailable_reason_for_row(&self, p: &Planned<'_>) -> WUnavailableReason {
+    fn unavailable_reason_for_row(&self, p: &Planned<'_, '_>) -> WUnavailableReason {
         if p.resolved.kind == WRowKind::Recipe
             && !has_positive_batch_measure(&p.measures)
             && (self
@@ -794,7 +874,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn warnings_for_row(&self, p: &Planned<'_>, trio: &Trio) -> Vec<WRowWarning> {
+    fn warnings_for_row(&self, p: &Planned<'_, 'a>, trio: &Trio) -> Vec<WRowWarning> {
         let mut warnings = Vec::new();
         match p.resolved.kind {
             WRowKind::Recipe => {
@@ -840,7 +920,7 @@ impl<'a> Engine<'a> {
                         ),
                     });
                 }
-                let ctx = self.ctx_for(&p.resolved.target_id);
+                let ctx = self.line_ctx(p);
                 let skip_raw_cooked = ctx
                     .derived_from
                     .as_ref()
@@ -892,35 +972,36 @@ impl<'a> Engine<'a> {
                     let is_small_piece_spice = SMALL_PIECE_SPICE_WORDS
                         .iter()
                         .any(|w| has_word(&lower_name, w));
-                    let suspicious_step = gram.steps.iter().any(|step| {
-                        let grams_factor = match &step.to_unit {
-                            Unit::Gram => Some(step.factor),
-                            Unit::Kilogram => Some(step.factor * 1000.0),
-                            Unit::Ounce => Some(step.factor * 28.349523125),
-                            Unit::Pound => Some(step.factor * 453.59237),
-                            _ => None,
-                        };
-                        let Some(g) = grams_factor else {
-                            return false;
-                        };
-                        if !g.is_finite() {
-                            return false;
-                        }
-                        match &step.from_unit {
-                            Unit::Whole if is_small_piece_spice => g >= 10.0,
-                            Unit::Teaspoon => g > 40.0,
-                            Unit::Tablespoon => g > 120.0,
-                            Unit::Other(u)
-                                if matches!(
-                                    u.as_str(),
-                                    "pinch" | "dash" | "sprig" | "leaf" | "pod"
-                                ) =>
-                            {
-                                g > 25.0
+                    let suspicious_step =
+                        gram.steps.iter().chain(&gram.sibling_steps).any(|step| {
+                            let grams_factor = match &step.to_unit {
+                                Unit::Gram => Some(step.factor),
+                                Unit::Kilogram => Some(step.factor * 1000.0),
+                                Unit::Ounce => Some(step.factor * 28.349523125),
+                                Unit::Pound => Some(step.factor * 453.59237),
+                                _ => None,
+                            };
+                            let Some(g) = grams_factor else {
+                                return false;
+                            };
+                            if !g.is_finite() {
+                                return false;
                             }
-                            _ => false,
-                        }
-                    });
+                            match &step.from_unit {
+                                Unit::Whole if is_small_piece_spice => g >= 10.0,
+                                Unit::Teaspoon => g > 40.0,
+                                Unit::Tablespoon => g > 120.0,
+                                Unit::Other(u)
+                                    if matches!(
+                                        u.as_str(),
+                                        "pinch" | "dash" | "sprig" | "leaf" | "pod"
+                                    ) =>
+                                {
+                                    g > 25.0
+                                }
+                                _ => false,
+                            }
+                        });
                     let suspicious_input_ratio = p.measures.iter().any(|m| {
                         let qty = m.value();
                         if !qty.is_finite() || qty <= 0.0 || !gram.value.is_finite() {
@@ -952,17 +1033,17 @@ impl<'a> Engine<'a> {
                     if gram.value.is_finite()
                         && gram.value > 0.1
                         && let Ok(entries) = &trio.nutrients
-                        && let Some((_, kcal, _)) = entries.iter().find(|(code, ..)| code == "208")
-                        && kcal.is_finite()
-                        && *kcal > 1.0
-                        && (*kcal / gram.value) > 9.5
+                        && entries.iter().any(|entry| {
+                            entry.code == "208" && entry.upper.unwrap_or(entry.lower) > 1.0
+                        })
+                        && let Some(density) = trio.energy_density
+                        && density > 9.5
                     {
                         warnings.push(WRowWarning {
                             code: WRowWarningCode::ImprobableEnergyDensity,
                             message: format!(
-                                "Resolved energy density ({:.1} kcal/g) exceeds 9.5 kcal/g (pure fat is 9 kcal/g); check unit mappings or nutrition data.",
-                                *kcal / gram.value
-                            ),
+"Resolved energy density ({density:.1} kcal/g) exceeds 9.5 kcal/g (pure fat is 9 kcal/g); check unit mappings or nutrition data."
+),
                         });
                     }
                 }
@@ -980,6 +1061,7 @@ impl<'a> Engine<'a> {
         match measure {
             Ok(value) if value.value.is_finite() => {
                 WMeasureEstimate::known(value.value, value.upper.and_then(finite), !missing, 1)
+                    .with_alternatives(value.alternatives.clone())
             }
             _ => WMeasureEstimate::Unavailable {
                 reason: unavailable_reason,
@@ -1000,7 +1082,7 @@ impl<'a> Engine<'a> {
                 let resolved = match &trio.nutrients {
                     Ok(entries) => entries
                         .iter()
-                        .find(|(code, value, _)| code == &target.code && value.is_finite()),
+                        .find(|entry| entry.code == target.code && entry.lower.is_finite()),
                     Err(_) => None,
                 };
                 let estimate = if trio.opted_out_nutrient_codes.contains(&target.code) {
@@ -1010,18 +1092,27 @@ impl<'a> Engine<'a> {
                     }
                 } else {
                     match resolved {
-                        Some((_, lower, upper)) => WMeasureEstimate::known(
-                            *lower,
-                            upper.and_then(finite),
+                        Some(entry) => WMeasureEstimate::known(
+                            entry.lower,
+                            entry.upper.and_then(finite),
                             !missing_nutrient_codes.contains(&target.code),
                             1,
                         )
+                        .with_alternatives(entry.alternatives.clone())
                         .with_inferred_zero(u32::from(
                             trio.inferred_nutrient_codes.contains(&target.code),
                         )),
                         None => WMeasureEstimate::Unavailable {
                             reason: unavailable_reason,
-                            coverage: None,
+                            coverage: trio.unresolved_alternatives.get(&target.code).map(
+                                |evidence| {
+                                    WEstimateCoverage {
+                                        total: 1,
+                                        ..Default::default()
+                                    }
+                                    .with_alternatives(evidence.clone())
+                                },
+                            ),
                         },
                     }
                 };
@@ -1033,122 +1124,314 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    /// Convert one amount to every costing measure through one resolver — the old
-    /// `conv_amount_all` + `measuresFromMappings` reshaping, inline. kcal rides
-    /// the dedicated Calories conversion and is appended last (TS insertion
-    /// order); per-target failures simply drop that nutrient.
-    fn measures(
-        &self,
-        conv: impl Fn(MeasureKind) -> Option<ResolvedConversion>,
-        price: Option<ResolvedConversion>,
-    ) -> Trio {
-        // Resolve every measure from ONE canonical amount, so a row's weight,
-        // cost, and nutrients share a single basis (a row is one physical
-        // quantity). Prefer a mass amount — the stated weight, resolved exactly
-        // via the unit engine's mass identity — over a volume that needs a
-        // density. Only fall back to another amount for a measure the canonical
-        // one genuinely can't reach.
-        // Two independent ways to reach a cost: a linked product's scalar price
-        // (resolved via `each`) and a stored money edge in the graph
-        // ("499.79 ml = $7.79"). Take the cheaper, extending the same
-        // cheapest-wins rule that already picks between priced products — an
-        // `or_else` here let a scalar price mask a stored edge that was both
-        // cheaper and more precise, which is how olive oil ignored a real
-        // per-ml price in favor of a whole-bottle one. Both sides denormalize
-        // to `Unit::Dollar`, so the bare value comparison is sound.
-        let money = match (price, conv(MeasureKind::Money)) {
-            (Some(scalar), Some(edge)) => Some(if edge.measure.value() < scalar.measure.value() {
-                edge
-            } else {
-                scalar
-            }),
-            (scalar, edge) => scalar.or(edge),
-        };
-        let weight = conv(MeasureKind::Weight);
-        let calories = conv(MeasureKind::Calories);
-
-        let mut entries: Vec<(String, f64, Option<f64>)> = Vec::new();
-        let mut kcal_code: Option<&str> = None;
-        for t in &self.targets {
-            match &t.kind {
-                MeasureKind::Calories => kcal_code = Some(&t.code),
-                kind => {
-                    if let Some(c) = conv(kind.clone()) {
-                        entries.push((t.code.clone(), c.measure.value(), c.measure.upper_value()));
-                    }
-                }
-            }
-        }
-        if let (Some(code), Some(c)) = (kcal_code, &calories) {
-            entries.push((code.to_string(), c.measure.value(), c.measure.upper_value()));
-        }
-
-        Trio {
-            calorie_steps: calories.map(|resolved| resolved.steps),
-            price: money
-                .map(MeasureVal::from)
-                .ok_or_else(|| "Error converting to money".to_string()),
-            gram: weight
-                .map(MeasureVal::from)
-                .ok_or_else(|| "Error converting to weight".to_string()),
-            inferred_nutrient_codes: HashSet::new(),
-            opted_out_nutrient_codes: HashSet::new(),
-            used_raw_weight_fallback: false,
-            nutrients: if entries.is_empty() {
-                Err("No nutrient conversions succeeded".to_string())
-            } else {
-                Ok(entries)
-            },
-        }
-    }
-
-    fn direct_ingredient_measures(
+    /// A sub-recipe's measures through its own yield graph, every measure from
+    /// one canonical amount so weight, cost, and nutrients share a basis (a row
+    /// is one physical quantity). Per-target failures simply drop that nutrient.
+    fn sub_recipe_measures(
         &self,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
-        ctx: &IngredientCtx,
+        sub: &SubRecipePairs,
+        graph: &ingredient::unit::MeasureGraph,
     ) -> Trio {
-        let weight = ctx.graphs.resolve(amounts, qualifier, MeasureKind::Weight);
-        let mass_nutrient = |kind: MeasureKind| -> Option<ResolvedConversion> {
-            let w = weight.as_ref()?;
-            let resolved = ctx
-                .graphs
-                .resolve(std::slice::from_ref(&w.measure), None, kind)?;
-            // Only prefer mass-basis nutrition when a direct per-gram edge
-            // exists (e.g. SR Legacy 100 g = 884 kcal), avoiding FDA-rounded
-            // per-mL Branded shortcuts on volume lines while keeping pure
-            // per-mL beverages untouched.
-            if resolved.steps.len() != 1 {
-                return None;
+        let conv = |kind| resolve_on_graph(amounts, qualifier, graph, kind);
+        // A mean survives only an exact share of the batch.
+        let batches = conv(MeasureKind::Other(FULL_RECIPE_UNIT.to_string()))
+            .filter(|share| share.measure.upper_value().is_none())
+            .map(|share| share.measure.value());
+        let resolved = self.targets.iter().map(|target| {
+            let value = conv(target.kind.clone()).map(MeasureVal::from)?;
+            let totals = sub.nutrients.iter().find(|n| n.code == target.code)?;
+            let mut alternatives = totals.alternatives.clone();
+            alternatives.mean = alternatives
+                .mean
+                .zip(batches)
+                .map(|(mean, batches)| within(mean * batches, &value));
+            Some((value, alternatives))
+        });
+        let (nutrients, calorie_steps) = self.nutrient_entries(resolved);
+        Trio {
+            price: conv(MeasureKind::Money)
+                .map(MeasureVal::from)
+                .ok_or_else(|| "Error converting to money".to_string()),
+            gram: conv(MeasureKind::Weight)
+                .map(MeasureVal::from)
+                .ok_or_else(|| "Error converting to weight".to_string()),
+            nutrients,
+            unresolved_alternatives: sub.unresolved_alternatives.clone(),
+            calorie_steps,
+            energy_density: None,
+            inferred_nutrient_codes: sub.inferred_nutrient_codes.clone(),
+            opted_out_nutrient_codes: sub.opted_out_nutrient_codes.clone(),
+            used_raw_weight_fallback: false,
+        }
+    }
+
+    /// Per-target results (parallel to `self.targets`) as output entries plus the
+    /// calorie route. kcal is appended last (TS insertion order).
+    fn nutrient_entries(
+        &self,
+        resolved: impl Iterator<Item = Option<(MeasureVal, AlternativeEvidence)>>,
+    ) -> (NutrientsRes, Option<Vec<ConversionStep>>) {
+        let mut entries = Vec::new();
+        let mut calories = None;
+        for (target, value) in self.targets.iter().zip(resolved) {
+            let Some((value, alternatives)) = value else {
+                continue;
+            };
+            let entry = NutrientVal {
+                code: target.code.clone(),
+                lower: value.value,
+                upper: value.upper,
+                alternatives,
+            };
+            if target.kind == MeasureKind::Calories {
+                calories = Some((entry, value.steps));
+            } else {
+                entries.push(entry);
             }
-            let mut steps = Vec::with_capacity(w.steps.len() + resolved.steps.len());
-            steps.extend(w.steps.iter().cloned());
-            steps.extend(resolved.steps);
-            Some(ResolvedConversion {
-                measure: resolved.measure,
-                steps,
+        }
+        let calorie_steps = calories.map(|(entry, steps)| {
+            entries.push(entry);
+            steps
+        });
+        if entries.is_empty() {
+            (
+                Err("No nutrient conversions succeeded".to_string()),
+                calorie_steps,
+            )
+        } else {
+            (Ok(entries), calorie_steps)
+        }
+    }
+
+    /// One product's weight and nutrients for a quantity, from its own facts.
+    fn product_measures<'c>(
+        &self,
+        product: &'c Alternative,
+        parts: &[&[Measure]],
+        qualifier: Option<DensityQualifier>,
+    ) -> ProductMeasures<'c> {
+        let graphs = &product.graphs;
+        let weights: Vec<_> = parts
+            .iter()
+            .map(|amounts| graphs.resolve(amounts, qualifier, MeasureKind::Weight))
+            .collect();
+        let nutrient =
+            |amounts: &[Measure], weight: Option<&ResolvedConversion>, kind: &MeasureKind| {
+                // Only prefer mass-basis nutrition when a direct per-gram edge
+                // exists (e.g. SR Legacy 100 g = 884 kcal), avoiding FDA-rounded
+                // per-mL Branded shortcuts on volume lines while keeping pure
+                // per-mL beverages untouched.
+                weight
+                    .and_then(|weight| {
+                        let by_mass = graphs
+                            .resolve(std::slice::from_ref(&weight.measure), None, kind.clone())
+                            .filter(|resolved| resolved.steps.len() == 1)?;
+                        Some(ResolvedConversion {
+                            measure: by_mass.measure,
+                            steps: weight.steps.iter().cloned().chain(by_mass.steps).collect(),
+                        })
+                    })
+                    .or_else(|| graphs.resolve(amounts, qualifier, kind.clone()))
+                    .map(MeasureVal::from)
+            };
+        let nutrients =
+            self.targets
+                .iter()
+                .map(|target| {
+                    sum_parts(
+                        parts.iter().zip(&weights).map(|(amounts, weight)| {
+                            nutrient(amounts, weight.as_ref(), &target.kind)
+                        }),
+                    )
+                })
+                .collect();
+        ProductMeasures {
+            product,
+            gram: sum_parts(
+                weights
+                    .into_iter()
+                    .map(|weight| weight.map(MeasureVal::from)),
+            ),
+            nutrients,
+        }
+    }
+
+    /// One target across products: the span of those that resolve, and the mean
+    /// over distinct formulations. Two packages of one food get one vote. When
+    /// a formulation is itself a range (a ranged amount, or two package sizes
+    /// behind `1 each`) it has no single value to average.
+    fn nutrient_across(
+        index: usize,
+        unit: &str,
+        formulation_count: usize,
+        measured: &[ProductMeasures<'_>],
+    ) -> Option<(MeasureVal, AlternativeEvidence)> {
+        let known = || {
+            measured.iter().filter_map(|m| {
+                let value = m.nutrients.get(index)?.as_ref()?;
+                Some((m.product, value))
             })
         };
-        let mut trio = self.measures(
-            |kind| match kind {
-                MeasureKind::Weight => weight.clone(),
-                MeasureKind::Money => ctx.graphs.resolve(amounts, qualifier, kind),
-                other => mass_nutrient(other.clone())
-                    .or_else(|| ctx.graphs.resolve(amounts, qualifier, other)),
-            },
-            ctx.cheapest_money(amounts, qualifier),
-        );
-        trio.inferred_nutrient_codes = self
+        let span = ProductSpan::over(known().map(|(product, value)| {
+            let supplier = product.supplied_by.get(unit).unwrap_or(&product.id);
+            (supplier.as_str(), value)
+        }))?;
+        let formulations: Vec<Option<f64>> = (0..formulation_count)
+            .filter_map(|formulation| {
+                let one = ProductSpan::over(
+                    known()
+                        .filter(|(product, _)| product.formulation == formulation)
+                        .map(|(product, value)| (product.id.as_str(), value)),
+                )?;
+                Some(contributed_mean(one.lower.value, one.range_upper(), None))
+            })
+            .collect();
+        let value = MeasureVal {
+            upper: span.range_upper(),
+            ..span.lower.clone()
+        };
+        let mean = formulations
+            .iter()
+            .copied()
+            .sum::<Option<f64>>()
+            .map(|sum| within(sum / formulations.len() as f64, &value));
+        let alternatives = AlternativeEvidence {
+            covered: u32::try_from(formulations.len()).ok(),
+            total: u32::try_from(formulation_count).ok(),
+            mean,
+            lower_product_id: Some(span.lower_id.to_string()),
+            upper_product_id: Some(span.upper_id.to_string()),
+        };
+        Some((value, alternatives))
+    }
+
+    fn weight_across(measured: &[ProductMeasures<'_>]) -> Option<MeasureVal> {
+        let span = ProductSpan::over(
+            measured
+                .iter()
+                .filter_map(|m| Some((m.product.id.as_str(), m.gram.as_ref()?))),
+        )?;
+        // Package counts are not formulation counts, so a weight names the
+        // products behind a disagreement and claims nothing more.
+        let alternatives = if span.lower_id == span.upper_id {
+            AlternativeEvidence::default()
+        } else {
+            AlternativeEvidence {
+                lower_product_id: Some(span.lower_id.to_string()),
+                upper_product_id: Some(span.upper_id.to_string()),
+                ..Default::default()
+            }
+        };
+        Some(MeasureVal {
+            upper: span.range_upper(),
+            sibling_steps: measured
+                .iter()
+                .filter(|m| m.product.id != span.lower_id)
+                .filter_map(|m| m.gram.as_ref())
+                .flat_map(|gram| gram.steps.iter().cloned())
+                .collect(),
+            alternatives,
+            ..span.lower.clone()
+        })
+    }
+
+    /// `parts` are additive; each part lists equivalent spellings of one amount.
+    fn direct_ingredient_measures(
+        &self,
+        parts: &[&[Measure]],
+        qualifier: Option<DensityQualifier>,
+        ctx: &IngredientCtx<'_>,
+    ) -> Trio {
+        let alternatives = &ctx.alternatives;
+        let measured: Vec<_> = alternatives
+            .products
+            .iter()
+            .map(|product| self.product_measures(product, parts, qualifier))
+            .collect();
+        let gram = if measured.is_empty() {
+            // A written mass needs no product.
+            let unlinked = ProductGraphs::single(Vec::new(), Vec::new());
+            sum_parts(parts.iter().map(|amounts| {
+                unlinked
+                    .resolve(amounts, qualifier, MeasureKind::Weight)
+                    .map(MeasureVal::from)
+            }))
+        } else {
+            Self::weight_across(&measured)
+        };
+
+        let opted_out = &ctx.opted_out_nutrient_codes;
+        let (nutrients, calorie_steps) =
+            self.nutrient_entries(self.targets.iter().enumerate().map(|(index, target)| {
+                if opted_out.contains(&target.code) {
+                    return None;
+                }
+                Self::nutrient_across(
+                    index,
+                    &target.unit,
+                    alternatives.formulation_count,
+                    &measured,
+                )
+            }));
+        let resolved = |code: &str| matches!(&nutrients, Ok(entries) if entries.iter().any(|entry| entry.code == code));
+        let unresolved_alternatives = self
             .targets
             .iter()
-            .filter(|target| ctx.graphs.inferred_units.contains(&target.unit))
-            .map(|target| target.code.clone())
+            .filter(|target| alternatives.formulation_count > 0 && !resolved(&target.code))
+            .map(|target| {
+                (
+                    target.code.clone(),
+                    AlternativeEvidence {
+                        covered: Some(0),
+                        total: u32::try_from(alternatives.formulation_count).ok(),
+                        ..Default::default()
+                    },
+                )
+            })
             .collect();
-        trio.opted_out_nutrient_codes = ctx.opted_out_nutrient_codes.clone();
-        if let Ok(entries) = &mut trio.nutrients {
-            entries.retain(|(code, ..)| !trio.opted_out_nutrient_codes.contains(code));
+        let inferred_nutrient_codes = self
+            .targets
+            .iter()
+            .enumerate()
+            .filter(|(index, target)| {
+                measured.iter().any(|m| {
+                    m.product.inferred_units.contains(&target.unit)
+                        && m.nutrients.get(*index).is_some_and(Option::is_some)
+                })
+            })
+            .map(|(_, target)| target.code.clone())
+            .collect();
+        let energy_density = self
+            .targets
+            .iter()
+            .position(|target| target.kind == MeasureKind::Calories)
+            .and_then(|index| {
+                measured
+                    .iter()
+                    .filter_map(|m| {
+                        let kcal = m.nutrients.get(index)?.as_ref()?.value;
+                        Some(kcal / m.gram.as_ref()?.value).filter(|density| density.is_finite())
+                    })
+                    .reduce(f64::max)
+            });
+        Trio {
+            price: alternatives
+                .cheapest_money(parts, qualifier)
+                .and_then(|priced| {
+                    sum_parts(priced.into_iter().map(|part| Some(MeasureVal::from(part))))
+                })
+                .ok_or_else(|| "Error converting to money".to_string()),
+            gram: gram.ok_or_else(|| "Error converting to weight".to_string()),
+            nutrients,
+            unresolved_alternatives,
+            calorie_steps,
+            energy_density,
+            inferred_nutrient_codes,
+            opted_out_nutrient_codes: opted_out.clone(),
+            used_raw_weight_fallback: false,
         }
-        trio
     }
 
     fn prepend_measure_steps(prefix: &[ConversionStep], mut res: MeasureRes) -> MeasureRes {
@@ -1163,34 +1446,29 @@ impl<'a> Engine<'a> {
 
     fn derived_ingredient_measures(
         &self,
-        amounts: &[Measure],
+        parts: &[&[Measure]],
         qualifier: Option<DensityQualifier>,
-        ctx: &IngredientCtx,
+        ctx: &IngredientCtx<'_>,
+        source: Option<&IngredientCtx<'_>>,
         derived: &WDerivedFrom,
     ) -> Trio {
+        // Cooked weight comes strictly from D's own products (never borrow raw
+        // source volume densities).
+        let own = self.direct_ingredient_measures(parts, qualifier, ctx);
         if !derived.yield_factor.is_finite() || derived.yield_factor <= 0.0 {
-            return self.direct_ingredient_measures(amounts, qualifier, ctx);
+            return own;
         }
-        // Resolve cooked weight strictly on D's own product graph (never borrow
-        // raw source volume densities).
-        let cooked_weight = ctx.graphs.resolve(amounts, qualifier, MeasureKind::Weight);
-        let gram: MeasureRes = cooked_weight
-            .clone()
-            .map(MeasureVal::from)
-            .ok_or_else(|| "Error converting to weight".to_string());
-
         let inv = 1.0 / derived.yield_factor;
-        let raw_conversion = cooked_weight.as_ref().and_then(|cw| {
-            let raw_lo = cw.measure.value() * inv;
+        let raw_conversion = own.gram.as_ref().ok().and_then(|cooked| {
+            let raw_lo = cooked.value * inv;
             if !raw_lo.is_finite() || raw_lo <= 0.0 {
                 return None;
             }
-            let raw_hi = cw
-                .measure
-                .upper_value()
+            let raw_hi = cooked
+                .upper
                 .map(|u| u * inv)
                 .filter(|u| u.is_finite() && *u > raw_lo);
-            let mut prefix_steps = cw.steps.clone();
+            let mut prefix_steps = cooked.steps.clone();
             prefix_steps.push(ConversionStep {
                 from_unit: Unit::Gram,
                 to_unit: Unit::Gram,
@@ -1201,68 +1479,49 @@ impl<'a> Engine<'a> {
                 prefix_steps,
             ))
         });
-
-        // Max depth 1: never chain `source_ctx.derived_from`.
-        let source_ctx = self.ingredients.get(derived.source_ingredient_id.as_str());
-        let source_trio = match (source_ctx, &raw_conversion) {
-            (Some(src), Some((raw_measure, _))) => {
-                Some(self.direct_ingredient_measures(std::slice::from_ref(raw_measure), None, src))
-            }
-            _ => None,
-        };
-
-        let price: MeasureRes = match (&source_trio, &raw_conversion) {
-            (Some(src_trio), Some((_, prefix))) => {
-                Self::prepend_measure_steps(prefix, src_trio.price.clone())
-            }
-            _ => Err("Error converting to money".to_string()),
-        };
-
-        match derived.nutrition_mode {
-            WDerivedNutritionMode::Conserved => match (source_trio, &raw_conversion) {
-                (Some(mut src_trio), Some((_, prefix))) => {
-                    let calorie_steps = src_trio.calorie_steps.map(|steps| {
-                        let mut combined = Vec::with_capacity(prefix.len() + steps.len());
-                        combined.extend_from_slice(prefix);
-                        combined.extend(steps);
-                        combined
-                    });
-                    src_trio
-                        .opted_out_nutrient_codes
-                        .extend(ctx.opted_out_nutrient_codes.iter().cloned());
-                    if let Ok(entries) = &mut src_trio.nutrients {
-                        entries
-                            .retain(|(code, ..)| !src_trio.opted_out_nutrient_codes.contains(code));
-                    }
-                    Trio {
-                        price,
-                        gram,
-                        nutrients: src_trio.nutrients,
-                        calorie_steps,
-                        inferred_nutrient_codes: src_trio.inferred_nutrient_codes,
-                        opted_out_nutrient_codes: src_trio.opted_out_nutrient_codes,
-                        used_raw_weight_fallback: false,
-                    }
-                }
-                _ => Trio {
+        let source = source
+            .zip(raw_conversion)
+            .map(|(source, (raw_measure, prefix))| {
+                let trio = self.direct_ingredient_measures(
+                    &[std::slice::from_ref(&raw_measure)],
+                    None,
+                    source,
+                );
+                (trio, prefix)
+            });
+        let Some((source, prefix)) = source else {
+            let price = Err("Error converting to money".to_string());
+            return match derived.nutrition_mode {
+                WDerivedNutritionMode::Override => Trio { price, ..own },
+                WDerivedNutritionMode::Conserved => Trio {
                     price,
-                    gram,
-                    nutrients: Err("No nutrient conversions succeeded".to_string()),
-                    calorie_steps: None,
-                    inferred_nutrient_codes: HashSet::new(),
-                    opted_out_nutrient_codes: ctx.opted_out_nutrient_codes.clone(),
-                    used_raw_weight_fallback: false,
+                    gram: own.gram,
+                    opted_out_nutrient_codes: own.opted_out_nutrient_codes,
+                    ..Trio::all_err("No nutrient conversions succeeded")
                 },
-            },
-            WDerivedNutritionMode::Override => {
-                let own_trio = self.direct_ingredient_measures(amounts, qualifier, ctx);
+            };
+        };
+        let price = Self::prepend_measure_steps(&prefix, source.price);
+        match derived.nutrition_mode {
+            WDerivedNutritionMode::Override => Trio { price, ..own },
+            WDerivedNutritionMode::Conserved => {
+                let mut opted_out_nutrient_codes = source.opted_out_nutrient_codes;
+                opted_out_nutrient_codes.extend(own.opted_out_nutrient_codes);
+                let mut nutrients = source.nutrients;
+                if let Ok(entries) = &mut nutrients {
+                    entries.retain(|entry| !opted_out_nutrient_codes.contains(&entry.code));
+                }
                 Trio {
                     price,
-                    gram,
-                    nutrients: own_trio.nutrients,
-                    calorie_steps: own_trio.calorie_steps,
-                    inferred_nutrient_codes: own_trio.inferred_nutrient_codes,
-                    opted_out_nutrient_codes: own_trio.opted_out_nutrient_codes,
+                    gram: own.gram,
+                    nutrients,
+                    unresolved_alternatives: source.unresolved_alternatives,
+                    calorie_steps: source
+                        .calorie_steps
+                        .map(|steps| prefix.into_iter().chain(steps).collect()),
+                    energy_density: source.energy_density.map(|density| density * inv),
+                    inferred_nutrient_codes: source.inferred_nutrient_codes,
+                    opted_out_nutrient_codes,
                     used_raw_weight_fallback: false,
                 }
             }
@@ -1271,13 +1530,19 @@ impl<'a> Engine<'a> {
 
     fn ingredient_measures(
         &self,
-        amounts: &[Measure],
+        parts: &[&[Measure]],
         qualifier: Option<DensityQualifier>,
-        ctx: &IngredientCtx,
+        ctx: &IngredientCtx<'a>,
     ) -> Trio {
         match &ctx.derived_from {
-            Some(derived) => self.derived_ingredient_measures(amounts, qualifier, ctx, derived),
-            None => self.direct_ingredient_measures(amounts, qualifier, ctx),
+            Some(derived) => self.derived_ingredient_measures(
+                parts,
+                qualifier,
+                ctx,
+                self.source_ctx(ctx),
+                derived,
+            ),
+            None => self.direct_ingredient_measures(parts, qualifier, ctx),
         }
     }
 
@@ -1286,7 +1551,7 @@ impl<'a> Engine<'a> {
     /// through their product mappings.
     fn own_trio(
         &self,
-        p: &Planned<'_>,
+        p: &Planned<'_, 'a>,
         visited: &HashSet<String>,
         taint: &mut bool,
         decisions: &WRecipeDecisions,
@@ -1322,10 +1587,7 @@ impl<'a> Engine<'a> {
                 ) {
                     Some(sub) => {
                         let graph = make_graph(&sub.pairs);
-                        let mut trio = self.measures(
-                            |kind| resolve_on_graph(measures, qualifier, &graph, kind),
-                            None,
-                        );
+                        let mut trio = self.sub_recipe_measures(measures, qualifier, &sub, &graph);
                         if trio.gram.is_err()
                             && let Some((w_lo, w_hi)) = sub.fallback_batch_weight
                             && let Some(batch_res) = resolve_on_graph(
@@ -1357,12 +1619,12 @@ impl<'a> Engine<'a> {
                                     unit: "g".to_string(),
                                     upper: hi,
                                     steps,
+                                    sibling_steps: Vec::new(),
+                                    alternatives: AlternativeEvidence::default(),
                                 });
                                 trio.used_raw_weight_fallback = true;
                             }
                         }
-                        trio.inferred_nutrient_codes = sub.inferred_nutrient_codes;
-                        trio.opted_out_nutrient_codes = sub.opted_out_nutrient_codes;
                         (trio, sub.missing, sub.missing_nutrient_codes)
                     }
                     None => (
@@ -1383,13 +1645,10 @@ impl<'a> Engine<'a> {
                 }
             }
             WRowKind::Ingredient => {
-                let ctx = self.ctx_for(&p.resolved.target_id);
-                let mut trio = self.ingredient_measures(measures, qualifier, ctx);
-                for extra in &p.extra_measures {
-                    let extra_trio =
-                        self.ingredient_measures(std::slice::from_ref(extra), qualifier, ctx);
-                    trio = combine_extra_trio(trio, extra_trio);
-                }
+                let parts: Vec<&[Measure]> = std::iter::once(measures.as_slice())
+                    .chain(p.extra_measures.iter().map(std::slice::from_ref))
+                    .collect();
+                let trio = self.ingredient_measures(&parts, qualifier, self.line_ctx(p));
                 (trio, WRowMissing::default(), HashSet::new())
             }
         };
@@ -1476,6 +1735,46 @@ impl<'a> Engine<'a> {
                     })
                     .map(|entry| entry.code.clone())
                     .collect();
+                let coverage: HashMap<&str, &WEstimateCoverage> = out
+                    .estimates
+                    .nutrition
+                    .iter()
+                    .filter_map(|entry| match &entry.estimate {
+                        WMeasureEstimate::Complete { coverage, .. }
+                        | WMeasureEstimate::Partial { coverage, .. }
+                        | WMeasureEstimate::Unavailable {
+                            coverage: Some(coverage),
+                            ..
+                        } => Some((entry.code.as_str(), coverage)),
+                        _ => None,
+                    })
+                    .collect();
+                let nutrients: Vec<_> = out
+                    .nutrients
+                    .iter()
+                    .map(|n| {
+                        let mut alternatives = coverage
+                            .get(n.code.as_str())
+                            .map(|coverage| coverage.alternatives())
+                            .unwrap_or_default();
+                        alternatives.mean =
+                            contributed_mean(n.value, n.upper_value, alternatives.mean);
+                        NutrientVal {
+                            code: n.code.clone(),
+                            lower: n.value,
+                            upper: n.upper_value,
+                            alternatives,
+                        }
+                    })
+                    .collect();
+                let unresolved_alternatives = coverage
+                    .iter()
+                    .filter(|(code, coverage)| {
+                        coverage.alternatives_total.is_some()
+                            && !nutrients.iter().any(|n| n.code == **code)
+                    })
+                    .map(|(code, coverage)| ((*code).to_string(), coverage.alternatives()))
+                    .collect();
                 let t = SubTotals {
                     inferred_nutrient_codes,
                     opted_out_nutrient_codes,
@@ -1484,11 +1783,8 @@ impl<'a> Engine<'a> {
                     price_has_known,
                     weight: out.weight,
                     weight_upper: out.weight_upper,
-                    nutrients: out
-                        .nutrients
-                        .into_iter()
-                        .map(|n| (n.code, n.value, n.upper_value))
-                        .collect(),
+                    nutrients,
+                    unresolved_alternatives,
                     missing: WRowMissing {
                         price: !out.missing_by_type.price.is_empty(),
                         weight: !out.missing_by_type.weight.is_empty(),
@@ -1548,16 +1844,16 @@ impl<'a> Engine<'a> {
         // ranged sub total makes the edge a range, which the parent conversion
         // scales and propagates.
         for t in &self.targets {
-            if let Some((_, value, upper)) =
-                totals.nutrients.iter().find(|(code, ..)| *code == t.code)
-            {
+            if let Some(n) = totals.nutrients.iter().find(|n| n.code == t.code) {
                 pairs.push((
                     batch_anchor.clone(),
-                    measure_with_optional_upper(&t.unit, *value, *upper),
+                    measure_with_optional_upper(&t.unit, n.lower, n.upper),
                 ));
             }
         }
         Some(SubRecipePairs {
+            nutrients: totals.nutrients,
+            unresolved_alternatives: totals.unresolved_alternatives,
             inferred_nutrient_codes: totals.inferred_nutrient_codes,
             opted_out_nutrient_codes: totals.opted_out_nutrient_codes,
             pairs,
@@ -1571,22 +1867,21 @@ impl<'a> Engine<'a> {
     /// ingredient's own mappings — calories, sodium, and (tiny) cost all come
     /// from the linked food with no hardcoded per-food constants. Errors when
     /// there's no estimable basis (renders as "—").
-    fn estimated_trio(&self, grams: f64, p: &Planned<'_>) -> Trio {
+    fn estimated_trio(&self, grams: f64, p: &Planned<'_, 'a>) -> Trio {
         // `!(grams > 0.0)` also rejects NaN (every NaN comparison is false), so a
         // non-finite basis can't slip past into a poisoned conversion.
         if p.resolved.kind != WRowKind::Ingredient || !grams.is_finite() || grams <= 0.0 {
             return Trio::all_err("no basis for estimate");
         }
         let amounts = [Measure::new("g", grams)];
-        let ctx = self.ctx_for(&p.resolved.target_id);
-        self.ingredient_measures(&amounts, None, ctx)
+        self.ingredient_measures(&[&amounts], None, self.line_ctx(p))
     }
 
     /// Resolve a row's three measures per its plan. Returns the resolved trio
     /// plus the own trio when it was computed (own-gram feeds baker %).
     fn resolve_row(
         &self,
-        p: &Planned<'_>,
+        p: &Planned<'_, 'a>,
         basis_grams: f64,
         visited: &HashSet<String>,
         taint: &mut bool,
@@ -1667,6 +1962,10 @@ impl<'a> Engine<'a> {
                     _ => steps.clone(),
                 })
             }),
+            unresolved_alternatives: nutrition_source
+                .map(|trio| trio.unresolved_alternatives.clone())
+                .unwrap_or_default(),
+            energy_density: nutrition_source.and_then(|trio| trio.energy_density),
             inferred_nutrient_codes: nutrition_source
                 .map(|trio| trio.inferred_nutrient_codes.clone())
                 .unwrap_or_default(),
@@ -1679,12 +1978,8 @@ impl<'a> Engine<'a> {
             used_raw_weight_fallback: own_ref().is_some_and(|o| o.used_raw_weight_fallback),
         };
         if p.resolved.kind == WRowKind::Ingredient {
-            trio.opted_out_nutrient_codes.extend(
-                self.ctx_for(&p.resolved.target_id)
-                    .opted_out_nutrient_codes
-                    .iter()
-                    .cloned(),
-            );
+            trio.opted_out_nutrient_codes
+                .extend(self.line_ctx(p).opted_out_nutrient_codes.iter().cloned());
         }
         let own_missing = own.as_ref().map(|o| o.missing).unwrap_or_default();
         let own_missing_nutrient_codes = own
@@ -1796,9 +2091,12 @@ impl<'a> Engine<'a> {
 
             match &trio.nutrients {
                 Ok(entries) => {
-                    for (code, lo, hi) in entries {
-                        let Some(lo) = finite(*lo) else { continue };
-                        let hi = (*hi).and_then(finite);
+                    for entry in entries {
+                        let code = &entry.code;
+                        let Some(lo) = finite(entry.lower) else {
+                            continue;
+                        };
+                        let hi = entry.upper.and_then(finite);
                         let upper = hi.unwrap_or(lo);
                         match total_nutrients.iter_mut().find(|(c, _)| c == code) {
                             Some((_, acc)) => {
@@ -1911,8 +2209,8 @@ impl<'a> Engine<'a> {
                             outcome.as_ref().is_some_and(
                                 |(trio, _, _, _, missing_nutrient_codes)| {
                                     !missing_nutrient_codes.contains(&target.code)
-                                        && matches!(&trio.nutrients, Ok(entries) if entries.iter().any(|(code, value, _)| {
-                                            code == &target.code && value.is_finite()
+                                        && matches!(&trio.nutrients, Ok(entries) if entries.iter().any(|entry| {
+                                            entry.code == target.code && entry.lower.is_finite()
                                         }))
                                 },
                             )
@@ -2032,13 +2330,9 @@ impl<'a> Engine<'a> {
                 paths: if explain
                     && p.resolved.kind == WRowKind::Ingredient
                     && {
-                        let ctx = self.ctx_for(&p.resolved.target_id);
-                        let source_has = ctx
-                            .derived_from
-                            .as_ref()
-                            .and_then(|d| self.ingredients.get(d.source_ingredient_id.as_str()))
-                            .is_some_and(|s| s.graphs.has_mappings() || s.has_priced_product());
-                        ctx.graphs.has_mappings() || ctx.has_priced_product() || source_has
+                        let ctx = self.line_ctx(p);
+                        ctx.has_conversions()
+                            || self.source_ctx(ctx).is_some_and(|s| s.has_conversions())
                     }
                     && (!p.measures.is_empty() || p.plan.is_estimated())
                 {
@@ -2110,8 +2404,8 @@ impl<'a> Engine<'a> {
 
 /// Direct one-amount resolution through the same ingredient context as recipe
 /// rows. Meal food entries are not recipes: this seam deliberately bypasses
-/// row classification and the consumption model while sharing label/USDA
-/// mappings, package isolation, and cheapest-price selection.
+/// row classification and the consumption model while sharing per-product
+/// evaluation, nutrient evidence, and cheapest-price selection.
 pub(crate) fn resolve_mapped_food(
     amount: &WAmount,
     products: &[WProductInput],
@@ -2143,7 +2437,7 @@ pub(crate) fn resolve_mapped_food(
         sub_totals: RefCell::new(HashMap::new()),
     };
     let amounts = [amount.to_measure()];
-    let trio = engine.ingredient_measures(&amounts, None, &ctx);
+    let trio = engine.ingredient_measures(&[&amounts], None, &ctx);
     let missing_nutrient_codes = engine.missing_nutrient_codes(&trio.nutrients);
     let totals = WNutritionTotals {
         cost: engine.estimate_for_measure(
@@ -2174,6 +2468,7 @@ mod tests {
         WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: id.to_string(),
             price,
             unit_mappings: vec![],
@@ -2204,9 +2499,10 @@ mod tests {
         let ctx = engine.ctx_for("ingredient");
         let amounts = [Measure::new("each", 3.0)];
         let price = ctx
-            .cheapest_money(&amounts, None)
+            .alternatives
+            .cheapest_money(&[&amounts], None)
             .expect("priced each amount");
-        assert_eq!(price.measure.value(), 6.0);
+        assert_eq!(price[0].measure.value(), 6.0);
     }
 
     #[test]
@@ -3189,7 +3485,7 @@ mod tests {
     }
 
     #[test]
-    fn volume_line_prefers_mass_basis_nutrition_over_rounded_ml_branded_food() {
+    fn volume_line_prefers_a_products_mass_basis_over_its_rounded_ml_figure() {
         let input: WCostingInput = serde_json::from_value(serde_json::json!({
             "root_ids": ["root"],
             "explain": false,
@@ -3198,23 +3494,12 @@ mod tests {
                 "id": "olive-oil",
                 "products": [
                     {
-                        "id": "p-branded",
-                        "price": 12.0,
-                        "unit_mappings": [
-                            {"a": {"value": 1, "unit": "each"}, "b": {"value": 750, "unit": "ml"}},
-                            {"a": {"value": 1, "unit": "ml"}, "b": {"value": 0.9, "unit": "g"}}
-                        ],
-                        "food": {
-                            "fdc_id": 100,
-                            "portions": [],
-                            "serving": {"serving_size": 15, "serving_size_unit": "ml"},
-                            "nutrients_per_100": [{"unit": "kcal", "amount": 867}]
-                        }
-                    },
-                    {
                         "id": "p-sr-legacy",
                         "price": null,
-                        "unit_mappings": [],
+                        "unit_mappings": [
+                            {"a": {"value": 100, "unit": "ml"}, "b": {"value": 867, "unit": "kcal"}},
+                            {"a": {"value": 1, "unit": "ml"}, "b": {"value": 0.9, "unit": "g"}}
+                        ],
                         "food": {
                             "fdc_id": 101,
                             "portions": [],

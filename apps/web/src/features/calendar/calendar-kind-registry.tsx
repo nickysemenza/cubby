@@ -36,7 +36,7 @@ import {
 } from "~/entity/editing/editor-requests";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import { formatCurrency } from "~/lib/number-format";
-import { compactEstimateText } from "~/lib/nutrition-format";
+import { compactCostText, compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
 import { compactTrackingNumber } from "~/lib/shipment-label";
 import type { Icon } from "~/ui/icon";
@@ -192,8 +192,7 @@ const STATUS_MARKS = {
 /** Compact trailing cost figure for calendar rows — never long prose that crushes titles. */
 const compactCostEstimate = (estimate: MeasureEstimate): string | null => {
   if (!hasKnownEstimate(estimate)) return null;
-  const amount = formatCurrency(estimate.lower);
-  return estimate.status === "partial" ? `~${amount}` : amount;
+  return compactCostText(estimate);
 };
 
 const compactKcalEstimate = (estimate: MeasureEstimate): string | null =>
@@ -359,11 +358,22 @@ const calendarKindRegistry = {
   shipment: {
     card: (item, today) => {
       const isEta = item.stage === "eta";
-      const isPastEta = isEta && Boolean(today && item.startDate < today);
-      const isTodayEta = isEta && Boolean(today && item.startDate === today);
+      const isPastEta =
+        isEta &&
+        item.etaBounds?.until !== null &&
+        Boolean(today && item.endDateExclusive <= today);
+      const isTodayEta =
+        isEta &&
+        Boolean(
+          today && item.startDate <= today && today < item.endDateExclusive,
+        );
       const isOutForDelivery = item.statusLabel === "Out for delivery";
       const money: CalendarCardLines["money"] = !isEta
-        ? { text: "Delivered", tone: "positive", icon: CheckIcon }
+        ? {
+            text: item.statusLabel ?? "Delivered",
+            tone: "positive",
+            icon: CheckIcon,
+          }
         : isPastEta
           ? { text: "Late", tone: "warning", icon: WarningIcon }
           : isTodayEta

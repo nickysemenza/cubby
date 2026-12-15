@@ -1,5 +1,9 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { recipeTopLevel, type SectionIngredient } from "@cubby/schemas/recipe";
+import {
+  recipeServingBoundsForRead,
+  resolveRecipeServingBounds,
+} from "@cubby/schemas/recipe-shared";
 import { testCompleteDataQuality, testShortcode } from "@cubby/schemas/testing";
 import { expect, it } from "vite-plus/test";
 
@@ -7,14 +11,59 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { servingBasisFixture } from "~/features/recipe/recipe-read.fixtures";
+import { scaleEstimate } from "~/lib/nutrition-estimates";
 
 import {
+  buildRecipeKicker,
   getEffectiveServings,
   getIngredientName,
   getRecipeNutritionBasis,
   getServingBasis,
 } from "./recipe-utils";
 import { formatYield } from "./recipe-yield";
+
+it("ranges inherited servings but preserves a stored serving count at the same minimum", () => {
+  const recipeYield = {
+    value: 4,
+    unit: "servings",
+    upperValue: 6,
+    raw: "Serves 4–6",
+  };
+  const explicit = servingBasisFixture({ servings: 4, yield: recipeYield });
+  const inherited = {
+    ...explicit,
+    fields: {
+      servings: {
+        ...explicit.fields.servings,
+        current: {
+          ...explicit.fields.servings.current,
+          assignment: { kind: "inherit" as const },
+        },
+      },
+    },
+  };
+  expect(recipeServingBoundsForRead(explicit)).toEqual({ lower: 4 });
+  expect(
+    resolveRecipeServingBounds({ servings: 4, yield: recipeYield }),
+  ).toEqual({ lower: 4 });
+  expect(recipeServingBoundsForRead(inherited)).toEqual({ lower: 4, upper: 6 });
+  const basis = getRecipeNutritionBasis(inherited, "serving", 2);
+  expect(
+    scaleEstimate(
+      {
+        status: "complete",
+        lower: 2400,
+        upper: null,
+        coverage: { covered: 1, total: 1 },
+      },
+      basis.factor,
+      basis.upperFactor,
+    ),
+  ).toMatchObject({ status: "complete", lower: 200, upper: 300 });
+  expect(
+    buildRecipeKicker({ yield: recipeYield, servings: { lower: 4, upper: 6 } }),
+  ).toEqual(["Makes 4–6 servings"]);
+});
 
 it("reads the serving envelope without recomputing a fallback from yield", () => {
   expect(

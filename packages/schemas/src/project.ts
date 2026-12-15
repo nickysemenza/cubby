@@ -1314,18 +1314,13 @@ export const projectDashboardSummaryOut = z.object({
     actualSpend: money,
     committedSpend: money,
     /**
-     * Sum of each scoped project's own SUBTREE `costEstimate` (portfolio
-     * equivalent of the project budget's "Estimate" figure) — over ONLY the
-     * projects that have one. `costEstimate` is nullable end-to-end (an
-     * unestimated subtree is UNKNOWN, not zero — see `helpers.ts`'s
-     * `EMPTY_PROJECT_SUBTREE_ROLLUP` doc comment), so summing a missing
-     * estimate as 0 would understate the total for the wrong reason. Null
-     * when NO scoped project has an estimate; a caller MUST pair this with
-     * `estimateCoverage` and disclose the population ("across N of M
-     * projects") rather than presenting a partial sum as a complete total.
+     * Sum of inclusive budgets over disjoint project scopes. An estimate
+     * covers the projects beneath it. Uncovered branches are described by
+     * estimateCoverage, and a scope with no estimates has a null total.
      */
     estimateTotal: moneyNullable,
     estimateCoverage: z.object({
+      /** Includes descendants covered by an inclusive parent estimate. */
       projectsWithEstimate: z.number().int(),
       projectsInScope: z.number().int(),
     }),

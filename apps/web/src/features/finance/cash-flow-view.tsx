@@ -44,6 +44,7 @@ import { Input } from "~/ui/primitives/input";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -82,14 +83,14 @@ const FRAME = "mx-auto w-full max-w-6xl px-4 py-4 md:px-6";
 const FIELD = "flex flex-col gap-1 text-xs";
 const FIELD_LABEL = "text-muted-foreground";
 
-function chartSummary(data: CashFlowProjectionOut): string {
+function chartSummary(data: CashFlowProjectionOut, showNet: boolean): string {
   const first = data.months[0];
   const last = data.months.at(-1);
   if (!first || !last) return "No months projected.";
   const peak = data.months.reduce((max, month) =>
     month.outflow > max.outflow ? month : max,
   );
-  return `Projected outflow ${money(data.totals.horizonOutflow)} from ${monthLabel(first.month)} to ${monthLabel(last.month)}, with a flat baseline of ${money(data.totals.baselineMonthly)} a month. Highest month ${monthLabel(peak.month)} at ${money(peak.outflow)}. Net after scenarios ${money(data.totals.netAfterScenarios)}.`;
+  return `Projected outflow ${money(data.totals.horizonOutflow)} from ${monthLabel(first.month)} to ${monthLabel(last.month)}, with a flat baseline of ${money(data.totals.baselineMonthly)} a month. Highest month ${monthLabel(peak.month)} at ${money(peak.outflow)}.${showNet ? ` Modeled net ${money(data.totals.netAfterScenarios)}.` : ""}`;
 }
 
 type ScenarioDraft = Omit<CashFlowScenario, "amount" | "until"> & {
@@ -291,9 +292,16 @@ function ScenarioEditor({
   );
 }
 
-function Legend({ data }: { data: CashFlowProjectionOut }) {
+function Legend({
+  data,
+  showNet,
+}: {
+  data: CashFlowProjectionOut;
+  showNet: boolean;
+}) {
   const seen = new Set<string>();
   const items = cashFlowSegments(data).filter((segment) => {
+    if (!showNet && segment.key.startsWith("scenario")) return false;
     // Envelopes share one hue; list them once.
     const name = segment.key.startsWith("envelope:")
       ? "Project envelopes"
@@ -325,21 +333,25 @@ function Legend({ data }: { data: CashFlowProjectionOut }) {
           )}
         </li>
       ))}
-      <li className="flex items-center gap-1.5">
-        <span
-          className="relative flex h-0.5 w-3 items-center justify-center bg-chart-5"
-          aria-hidden="true"
-        >
-          <span className="size-1.5 rounded-full border border-chart-5 bg-card" />
-        </span>
-        Net
-      </li>
+      {showNet && (
+        <li className="flex items-center gap-1.5">
+          <span
+            className="relative flex h-0.5 w-3 items-center justify-center bg-chart-5"
+            aria-hidden="true"
+          >
+            <span className="size-1.5 rounded-full border border-chart-5 bg-card" />
+          </span>
+          Modeled net
+        </li>
+      )}
     </ul>
   );
 }
 
 const BREAKDOWN_BANDS = [
+  { id: "history", title: "Observed household spending" },
   { id: "baseline", title: "Baseline by spending category" },
+  { id: "commitments", title: "Recorded commitments" },
   {
     id: "scheduled-envelopes",
     title: "Scheduled envelopes",
@@ -479,7 +491,19 @@ export function CashFlowView({
         <CashFlowProjection
           options={options}
           scenarios={scenarios}
-          scenarioCount={search.scenarios?.length ?? 0}
+          scenarioCount={
+            (search.scenarios?.length ?? 0) +
+            (search.commitmentMoves?.length ?? 0)
+          }
+          moveCount={search.commitmentMoves?.length ?? 0}
+          onMove={(id, date) => {
+            const next = (search.commitmentMoves ?? []).filter(
+              (move) => move.id !== id,
+            );
+            if (date !== null) next.push({ id, date });
+            onSearchChange({ commitmentMoves: next.length ? next : undefined });
+          }}
+          clearMoves={() => onSearchChange({ commitmentMoves: undefined })}
         />
       </QuerySection>
     </Stack>
@@ -530,10 +554,19 @@ function CashFlowProjection({
   options,
   scenarios,
   scenarioCount,
+  moveCount,
+  onMove,
+  clearMoves,
 }: {
   options: ReturnType<typeof cashFlow.projection.queryOptions>;
   scenarios: ReactNode;
   scenarioCount: number;
+  moveCount: number;
+  onMove: (
+    id: CashFlowProjectionOut["commitments"][number]["id"],
+    date: string | null,
+  ) => void;
+  clearMoves: () => void;
 }) {
   const navigate = useNavigate();
   const { data, error, refetch } = useSuspenseQuery(options);
@@ -542,7 +575,12 @@ function CashFlowProjection({
     isLoading: false,
     error,
     empty: data.months.every(
-      (month) => month.outflow === 0 && month.scenarioInflow === 0,
+      (month) =>
+        month.baseline.every((row) => row.amount === 0) &&
+        month.envelopes.length === 0 &&
+        month.committed === 0 &&
+        month.scenarioOutflow === 0 &&
+        month.scenarioInflow === 0,
     ),
     onRetry: () => void refetch(),
   });
@@ -559,6 +597,21 @@ function CashFlowProjection({
         });
 
   const breakdown = {
+    history: {
+      count: data.history.months.length,
+      content: <HistoricalSpending data={data} />,
+    },
+    commitments: {
+      count: data.commitments.length,
+      content: (
+        <CommitmentTable
+          data={data}
+          moveCount={moveCount}
+          onMove={onMove}
+          clearMoves={clearMoves}
+        />
+      ),
+    },
     baseline: {
       count: data.baseline.length,
       content: <BaselineTable rows={data.baseline} />,
@@ -601,8 +654,8 @@ function CashFlowProjection({
         label="Cash flow totals"
         items={[
           {
-            label: `Outflow, next ${data.months.length} months`,
-            value: money(data.totals.horizonOutflow),
+            label: "Current plan outflow",
+            value: money(data.totals.currentPlanOutflow),
             money: true,
             context: horizonRange,
           },
@@ -613,21 +666,26 @@ function CashFlowProjection({
             context: "Trailing 12 months",
           },
           {
-            label: "Net after scenarios",
-            value: money(data.totals.netAfterScenarios),
+            label: "Commitments in horizon",
+            value: money(data.totals.committedInHorizon),
             money: true,
-            // A deficit reads crimson, a surplus green; zero stays plain.
-            tone:
-              data.totals.netAfterScenarios < 0
-                ? "destructive"
-                : data.totals.netAfterScenarios > 0
-                  ? "positive"
-                  : undefined,
-            context:
-              scenarioCount === 0
-                ? "No scenarios"
-                : countLabel(scenarioCount, "scenario"),
+            context: scenarioCount > 0 ? "With scenarios" : undefined,
           },
+          ...(scenarioCount > 0
+            ? [
+                {
+                  label: "Scenario outflow",
+                  value: money(data.totals.horizonOutflow),
+                  money: true,
+                },
+                {
+                  label: "Scenario net",
+                  value: money(data.totals.netAfterScenarios),
+                  money: true,
+                  context: "Scenario inflow less modeled outflow",
+                },
+              ]
+            : []),
           {
             label: "Unscheduled remaining",
             value: money(data.totals.unscheduledTotal),
@@ -635,49 +693,235 @@ function CashFlowProjection({
             context: countLabel(data.unscheduled.length, "project"),
           },
           {
-            label: "Beyond horizon",
-            value: money(
-              data.totals.beyondHorizon + data.totals.committedBeyondHorizon,
-            ),
+            label: "Envelopes beyond horizon",
+            value: money(data.totals.beyondHorizon),
             money: true,
-            context: lastMonth
-              ? `After ${monthLabel(lastMonth.month)}`
-              : "Envelopes and committed",
+          },
+          {
+            label: "Commitments beyond horizon",
+            value: money(data.totals.committedBeyondHorizon),
+            money: true,
+            context: scenarioCount > 0 ? "With scenarios" : undefined,
           },
         ]}
       />
 
+      <Description className="my-0">
+        Project estimates cover {data.estimateCoverage.projectsCovered} of{" "}
+        {data.estimateCoverage.projectsInScope} eligible projects.{" "}
+        {countLabel(data.estimateCoverage.excludedProjects, "project")} excluded
+        by status or the not-started filter. An included parent estimate covers
+        its subtree. Remaining scheduled costs and commitments are included
+        once.
+      </Description>
+
       <IndexedSections
         groups={cashFlowGroups({
           projection: {
-            description: `Baseline from ${data.baselineWindow.from} to ${data.baselineWindow.to}`,
+            description:
+              scenarioCount > 0
+                ? "What-if outflow, inflow and modeled net by month"
+                : `Current plan using the baseline from ${data.baselineWindow.from} to ${data.baselineWindow.to}`,
             content: (
-              <Visualization
-                state={state}
-                icon={BreakdownIcon}
-                message="Nothing to project."
-                subMessage="No landed spend in the last 12 months, no project envelopes, no committed Expenses, and no scenarios."
-                height={340}
-              >
-                <figure
-                  aria-label={chartSummary(data)}
-                  className="m-0 space-y-2"
+              <Stack gap="sm">
+                <Visualization
+                  state={state}
+                  icon={BreakdownIcon}
+                  message="Nothing to project."
+                  subMessage="The current settings produce no chartable amounts."
+                  height={340}
                 >
-                  <figcaption className="sr-only">
-                    {chartSummary(data)}
-                  </figcaption>
-                  <CashFlowChart
-                    data={data}
-                    onOpen={open}
-                    legend={<Legend data={data} />}
-                  />
-                </figure>
-              </Visualization>
+                  <figure
+                    aria-label={chartSummary(data, scenarioCount > 0)}
+                    className="m-0 space-y-2"
+                  >
+                    <figcaption className="sr-only">
+                      {chartSummary(data, scenarioCount > 0)}
+                    </figcaption>
+                    <CashFlowChart
+                      data={data}
+                      onOpen={open}
+                      showNet={scenarioCount > 0}
+                      legend={
+                        <Legend data={data} showNet={scenarioCount > 0} />
+                      }
+                    />
+                  </figure>
+                </Visualization>
+                {scenarioCount > 0 && (
+                  <ScenarioComparison months={data.months} />
+                )}
+              </Stack>
             ),
           },
           scenarios,
           breakdown: (band) => breakdown[band],
         })}
+      />
+    </Stack>
+  );
+}
+
+function ScenarioComparison({
+  months,
+}: {
+  months: CashFlowProjectionOut["months"];
+}) {
+  return (
+    <Disclosure summary="Compare monthly outflows" className="text-sm">
+      <StaticTable
+        rows={months}
+        rowKey={(row) => row.month}
+        columns={[
+          {
+            id: "month",
+            header: "Month",
+            cell: (row) => monthLabel(row.month),
+          },
+          {
+            id: "current",
+            header: "Current plan",
+            headClassName: numeric,
+            cellClassName: numeric,
+            cell: (row) => money(row.currentPlanOutflow),
+          },
+          {
+            id: "scenario",
+            header: "With scenarios",
+            headClassName: numeric,
+            cellClassName: numeric,
+            cell: (row) => money(row.outflow),
+          },
+        ]}
+      />
+    </Disclosure>
+  );
+}
+
+function HistoricalSpending({ data }: { data: CashFlowProjectionOut }) {
+  const { history } = data;
+  return (
+    <Stack gap="sm">
+      <Description className="my-0">
+        {money(history.recordedTotal)} recorded across the 12 complete months.
+        Observed monthly totals ranged from {money(history.minimum.recorded)} in{" "}
+        {monthLabel(history.minimum.month)} to {money(history.maximum.recorded)}{" "}
+        in {monthLabel(history.maximum.month)}. Months without priced entries
+        contribute zero to the baseline. Import completeness is unknown.
+        Project-envelope spending and commitments are outside this history.
+      </Description>
+      <StaticTable
+        rows={history.months}
+        rowKey={(row) => row.month}
+        columns={[
+          {
+            id: "month",
+            header: "Month",
+            cell: (row) => (
+              <Link
+                to="/finance/expenses"
+                search={{ ...row.ledgerFilter, view: "table" }}
+              >
+                {monthLabel(row.month)}
+              </Link>
+            ),
+          },
+          {
+            id: "recorded",
+            header: "Recorded net",
+            headClassName: numeric,
+            cellClassName: numeric,
+            cell: (row) => money(row.recorded),
+          },
+          {
+            id: "coverage",
+            header: "Ledger coverage",
+            cell: (row) =>
+              row.hasUnpricedExpenses
+                ? "Contains unpriced expenses"
+                : row.hasRecordedAmounts
+                  ? "Priced entries recorded"
+                  : "No priced entries",
+          },
+        ]}
+      />
+    </Stack>
+  );
+}
+
+function CommitmentTable({
+  data,
+  moveCount,
+  onMove,
+  clearMoves,
+}: {
+  data: CashFlowProjectionOut;
+  moveCount: number;
+  onMove: (
+    id: CashFlowProjectionOut["commitments"][number]["id"],
+    date: string | null,
+  ) => void;
+  clearMoves: () => void;
+}) {
+  return (
+    <Stack gap="sm">
+      <Description className="my-0">
+        Use the what-if date to move a commitment in this plan link. Unpriced
+        commitments have no modeled amount.
+      </Description>
+      {data.unavailableCommitmentMoves.length > 0 && (
+        <Description className="my-0">
+          {countLabel(data.unavailableCommitmentMoves.length, "move")} could not
+          be applied because the commitment is unavailable or has no amount.
+        </Description>
+      )}
+      {moveCount > 0 && (
+        <Button size="sm" variant="outline" onClick={clearMoves}>
+          Clear commitment moves
+        </Button>
+      )}
+      <StaticTable
+        rows={data.commitments}
+        rowKey={(row) => row.id}
+        columns={[
+          {
+            id: "commitment",
+            header: "Expense",
+            cell: (row) => (
+              <EntityRefLink entity="expense" id={row.id} name={row.name} />
+            ),
+          },
+          { id: "date", header: "Recorded date", cell: (row) => row.date },
+          {
+            id: "amount",
+            header: "Amount",
+            headClassName: numeric,
+            cellClassName: numeric,
+            cell: (row) =>
+              row.amount === null ? "Unpriced" : money(row.amount),
+          },
+          {
+            id: "move",
+            header: "What-if date",
+            cell: (row) =>
+              row.amount === null ? (
+                "—"
+              ) : (
+                <DatePickerInput
+                  aria-label={`What-if date for ${row.name}`}
+                  className="w-36"
+                  value={row.scenarioDate}
+                  onChange={(date) =>
+                    onMove(row.id, date === row.date ? null : date)
+                  }
+                  disabled={
+                    !row.scenarioDate && moveCount >= CASH_FLOW_MAX_SCENARIOS
+                  }
+                  clearable
+                />
+              ),
+          },
+        ]}
       />
     </Stack>
   );
@@ -762,6 +1006,7 @@ function ProjectTable({
     actual: number;
     committed: number;
     remaining: number;
+    budgetBalance: number;
     endDate: string | null;
     note: string | null;
   }>;
@@ -800,14 +1045,14 @@ function ProjectTable({
         },
         {
           id: "column-2",
-          header: "Estimate",
+          header: "Inclusive estimate",
           headClassName: numeric,
           cellClassName: numeric,
           cell: (row) => formatCurrency(row.estimate, 2, { fixedCents: true }),
         },
         {
           id: "column-3",
-          header: "Actual",
+          header: "Recorded net",
           headClassName: numeric,
           cellClassName: numeric,
           cell: (row) => formatCurrency(row.actual, 2, { fixedCents: true }),
@@ -821,10 +1066,18 @@ function ProjectTable({
         },
         {
           id: "column-5",
-          header: "Remaining",
+          header: "Still schedulable",
           headClassName: numeric,
           cellClassName: `${numeric} font-medium`,
           cell: (row) => formatCurrency(row.remaining, 2, { fixedCents: true }),
+        },
+        {
+          id: "budget-balance",
+          header: "Budget balance",
+          headClassName: numeric,
+          cellClassName: numeric,
+          cell: (row) =>
+            formatCurrency(row.budgetBalance, 2, { fixedCents: true }),
         },
       ]}
     />

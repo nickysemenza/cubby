@@ -1,20 +1,20 @@
-import {
-  hasKnownEstimate,
-  type MeasureEstimate,
-} from "@cubby/schemas/nutrition";
+import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
-import {
-  compactEstimateText,
-  estimateStatusText,
-} from "~/lib/nutrition-format";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type {
   DiaryMacroBudgetRow,
   DiaryMacroKey,
   DiaryPersonBudget,
 } from "./diary-model";
+import { MealContributions, SpokenMeasure } from "./meal-contributions";
+import {
+  amountRange,
+  headroomText,
+  mealEstimateText,
+} from "./meal-measurement";
 
 const MACROS = ["kcal", "protein", "carbs", "fat", "fiber"] as const;
 
@@ -26,22 +26,6 @@ const FILLS: Record<DiaryMacroKey, string> = {
   fiber: "bg-domain-pantry",
 };
 
-function amount(value: number, row: DiaryMacroBudgetRow) {
-  return formatCount(Math.abs(value), row.key === "kcal" ? 0 : 1);
-}
-
-function remainingText(
-  value: number,
-  row: DiaryMacroBudgetRow,
-  estimate: MeasureEstimate,
-) {
-  const uncertain =
-    hasKnownEstimate(estimate) &&
-    (estimate.status === "partial" || estimate.upper != null);
-  const prefix = uncertain ? (value < 0 ? "At least " : "Up to ") : "";
-  return `${prefix}${amount(value, row)} ${row.unit} ${value < 0 ? "over" : "left"}`;
-}
-
 function BudgetMacro({
   row,
   hasPlans,
@@ -49,78 +33,109 @@ function BudgetMacro({
   row: DiaryMacroBudgetRow;
   hasPlans: boolean;
 }) {
-  const actual =
-    row.actualValue === 0 && !hasKnownEstimate(row.actual)
-      ? "0"
-      : compactEstimateText(row.actual, row.key === "kcal" ? "kcal" : "macro");
-  const target = row.target ?? 0;
-  const actualRatio =
-    target > 0 ? Math.min(100, ((row.actualValue ?? 0) / target) * 100) : 0;
-  const plannedRatio =
-    target > 0 ? Math.min(100, ((row.projectedValue ?? 0) / target) * 100) : 0;
+  const kind = row.key === "kcal" ? "kcal" : "macro";
+  const target = row.target;
+  const actual = mealEstimateText(row.actual, kind, row.unit, {
+    ...row.actualEvidence,
+    target,
+  });
+  const projected = mealEstimateText(row.projected, kind, row.unit, {
+    ...row.projectedEvidence,
+    target,
+  });
+  const progress = (value: number | null | undefined) =>
+    target != null && target > 0
+      ? Math.min(100, Math.max(0, ((value ?? 0) / target) * 100))
+      : 0;
+  const signed = row.actualGoal?.headroom;
   return (
     <div className="min-w-0">
       <dt className="text-2xs font-medium text-muted-foreground">
         {row.label}
       </dt>
-      <dd
-        className="mt-0.5 text-xs break-words tabular-nums"
-        title={
-          row.actualValue == null
-            ? (estimateStatusText(row.actual) ?? undefined)
-            : undefined
-        }
-      >
-        <span className="font-semibold text-foreground-strong">{actual}</span>
-        {row.target != null ? (
+      <dd className="mt-0.5 text-xs break-words tabular-nums">
+        <span className="font-semibold text-foreground-strong">
+          <SpokenMeasure {...actual} />
+        </span>
+        {target != null ? (
           <span className="text-muted-foreground">
-            {" "}
-            / {amount(row.target, row)} {row.unit}
+            {" · "}
+            {
+              amountRange(target, target, kind === "kcal" ? 0 : 1, target).text
+            }{" "}
+            {row.unit} target
           </span>
-        ) : actual !== "—" ? (
-          <span className="text-muted-foreground"> {row.unit}</span>
         ) : null}
       </dd>
-      {target > 0 ? (
+      {target != null && target > 0 ? (
         <div
           aria-hidden="true"
           className="relative my-1 h-1 overflow-hidden rounded-full bg-well"
         >
-          <div
-            className={cn(
-              "absolute inset-y-0 left-0 opacity-35",
-              FILLS[row.key],
-            )}
-            style={{ width: plannedRatio + "%" }}
-          />
+          {hasPlans && hasKnownEstimate(row.projected) ? (
+            <div
+              className={cn(
+                "absolute inset-y-0 left-0 opacity-25",
+                FILLS[row.key],
+              )}
+              style={{
+                width:
+                  progress(
+                    row.projectedEvidence.fullySupported
+                      ? (row.projected.upper ?? row.projected.lower)
+                      : row.projectedEvidence.supportedLower,
+                  ) + "%",
+              }}
+            />
+          ) : null}
+          {row.actualEvidence.fullySupported &&
+          hasKnownEstimate(row.actual) &&
+          row.actual.upper != null ? (
+            <div
+              className={cn(
+                "absolute inset-y-0 left-0 opacity-50",
+                FILLS[row.key],
+              )}
+              style={{ width: progress(row.actual.upper) + "%" }}
+            />
+          ) : null}
           <div
             className={cn("absolute inset-y-0 left-0", FILLS[row.key])}
-            style={{ width: actualRatio + "%" }}
+            style={{ width: progress(row.actualEvidence.supportedLower) + "%" }}
           />
         </div>
       ) : null}
-      {row.remaining != null ? (
+      {row.actualGoal ? (
         <dd
           className={cn(
             "text-2xs tabular-nums",
-            row.remaining < 0 ? "text-warning-ink" : "text-muted-foreground",
+            signed && signed.upper < 0
+              ? "text-warning-ink"
+              : "text-muted-foreground",
           )}
         >
-          {remainingText(row.remaining, row, row.actual)}
+          {signed ? (
+            <span className="block">
+              {headroomText(signed, kind, row.unit)}
+            </span>
+          ) : null}
+          {row.actualGoal.status}
         </dd>
       ) : null}
-      {hasPlans && row.projectedRemaining != null ? (
-        <dd className="text-2xs text-muted-foreground tabular-nums">
-          {remainingText(row.projectedRemaining, row, row.projected)} after
-          plans
-        </dd>
-      ) : hasPlans && row.projectedValue != null ? (
-        <dd className="text-2xs text-muted-foreground tabular-nums">
-          {compactEstimateText(
-            row.projected,
-            row.key === "kcal" ? "kcal" : "macro",
-          )}{" "}
-          {row.unit} with plans
+      {hasPlans ? (
+        <dd className="mt-0.5 text-2xs text-muted-foreground tabular-nums">
+          <SpokenMeasure
+            text={`With plans · ${projected.text}`}
+            spoken={`With plans. ${projected.spoken}`}
+          />
+          {row.projectedGoal?.headroom ? (
+            <span className="block">
+              {headroomText(row.projectedGoal.headroom, kind, row.unit)}
+            </span>
+          ) : null}
+          {row.projectedGoal ? (
+            <span className="block">{row.projectedGoal.status}</span>
+          ) : null}
         </dd>
       ) : null}
     </div>
@@ -166,7 +181,7 @@ export function DiaryBudgetStrip({
             </p>
           </div>
           {budget.completeness !== "empty" || budget.targetSource != null ? (
-            <dl className="mt-1.5 grid grid-cols-5 gap-2">
+            <dl className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
               {MACROS.map((key) => (
                 <BudgetMacro
                   key={key}
@@ -175,6 +190,44 @@ export function DiaryBudgetStrip({
                 />
               ))}
             </dl>
+          ) : null}
+          {budget.projectedFoods.length > 0 ? (
+            <Disclosure
+              summary={
+                showMembers
+                  ? `Explain totals for ${budget.eater.name}`
+                  : "Explain day totals"
+              }
+              keepFolded
+              className="mt-2"
+            >
+              {MACROS.map((key) => {
+                const row = budget.macros[key];
+                return (
+                  <div key={key} className="my-1">
+                    <MealContributions
+                      foods={budget.actualFoods}
+                      estimate={row.actual}
+                      nutrient={key}
+                      label={row.label}
+                      unit={row.unit}
+                      target={row.target}
+                    />
+                    {budget.counts.planned > 0 ? (
+                      <MealContributions
+                        foods={budget.projectedFoods}
+                        estimate={row.projected}
+                        nutrient={key}
+                        label={row.label}
+                        unit={row.unit}
+                        target={row.target}
+                        summary={`Explain ${row.label.toLowerCase()} with plans`}
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </Disclosure>
           ) : null}
         </div>
       ))}

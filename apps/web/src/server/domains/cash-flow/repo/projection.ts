@@ -9,13 +9,17 @@ import {
   type CashFlowUnscheduled,
 } from "@cubby/schemas/cash-flow";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import { type ProjectId, projectShortcode } from "@cubby/schemas/identifiers";
+import {
+  expenseShortcode,
+  type ProjectId,
+  projectShortcode,
+} from "@cubby/schemas/identifiers";
 import {
   HOUSEHOLD_PROJECT_SHORTCODE,
   type ProjectStatus,
 } from "@cubby/schemas/project";
-import { cents, dollars } from "@cubby/shared";
-import { and, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { cents, dollars, nullableMinorToMoney } from "@cubby/shared";
+import { and, asc, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -94,7 +98,8 @@ type BaselineShare = {
   month: string;
   key: string;
   label: string;
-  cents: string;
+  cents: string | null;
+  hasUnpricedExpenses: boolean;
 };
 
 /**
@@ -120,7 +125,10 @@ async function loadBaselineShares(
       month: monthSql,
       key: rootSpendingCategoryKeySql,
       label: rootSpendingCategoryLabelSql,
-      cents: sql<string>`sum(allocation."attributedCents"::bigint)::text`,
+      cents: sql<
+        string | null
+      >`sum(allocation."attributedCents"::bigint)::text`,
+      hasUnpricedExpenses: sql<boolean>`bool_or(${expense.cost} IS NULL)`,
     })
     .from(expense)
     .innerJoin(read.allocations, sql`allocation."expenseId" = ${expense.id}`)
@@ -136,7 +144,6 @@ async function loadBaselineShares(
     .where(
       and(
         read.where,
-        sql`allocation."attributedCents" IS NOT NULL`,
         sql`(${shareProject.id} IS NULL OR ${shareProject.shortcode} = ${HOUSEHOLD_PROJECT_SHORTCODE})`,
       ),
     )
@@ -147,16 +154,18 @@ async function loadBaselineShares(
     );
 }
 
-/** Committed (`future`) Expenses by date; their dates are never null. */
+/** Source rows stay signed so a moved credit has the same value as before. */
 const loadCommitted = (db: Database) =>
   unwrapDb(db)
     .select({
+      id: expense.shortcode,
+      name: expense.name,
       date: sql<string>`${expense.date}::text`,
-      cents: sql<string>`sum(${expense.cost})::text`,
+      cost: expense.cost,
     })
     .from(expense)
-    .where(and(notDeleted(expense), plannedExpense(), isNotNull(expense.cost)))
-    .groupBy(expense.date);
+    .where(and(notDeleted(expense), plannedExpense()))
+    .orderBy(asc(expense.date), asc(expense.shortcode));
 
 async function assertRootCategories(db: Database, codes: readonly string[]) {
   const live = await unwrapDb(db)
@@ -224,8 +233,33 @@ export async function cashFlowProjection(
   const narrowed = input.categoryIds
     ? new Set<string>(input.categoryIds)
     : null;
+  const householdLedgerFilter = {
+    future: "false",
+    project: `${FILTER_NONE},${HOUSEHOLD_PROJECT_SHORTCODE}`,
+    includeSubProjects: "false",
+    ...(input.categoryIds?.length
+      ? {
+          spendingCategory: input.categoryIds.join(","),
+          includeSubSpendingCategories: "true",
+        }
+      : {}),
+  };
+  const observed = new Map<
+    string,
+    { cents: number; hasRecordedAmounts: boolean; hasUnpricedExpenses: boolean }
+  >();
   for (const share of shares) {
     if (narrowed && !narrowed.has(share.key)) continue;
+    const observation = observed.get(share.month) ?? {
+      cents: 0,
+      hasRecordedAmounts: false,
+      hasUnpricedExpenses: false,
+    };
+    observation.cents += Number(share.cents);
+    observation.hasRecordedAmounts ||= share.cents !== null;
+    observation.hasUnpricedExpenses ||= share.hasUnpricedExpenses;
+    observed.set(share.month, observation);
+    if (share.cents === null) continue;
     const bucket = buckets.get(share.key) ?? {
       label: share.label,
       byMonth: new Map(),
@@ -270,9 +304,9 @@ export async function cashFlowProjection(
       ...definedEntries(rootSpendingCategoryBucketFilter(row.key)),
       dateFrom: baselineWindow.from,
       dateTo: baselineWindow.to,
-      future: "false",
-      project: `${FILTER_NONE},${HOUSEHOLD_PROJECT_SHORTCODE}`,
-      includeSubProjects: "false",
+      future: householdLedgerFilter.future,
+      project: householdLedgerFilter.project,
+      includeSubProjects: householdLedgerFilter.includeSubProjects,
     },
   });
   const irregularRows = categoryRows.filter((row) => row.irregular);
@@ -307,15 +341,53 @@ export async function cashFlowProjection(
     0,
   );
 
+  const observedMonths = windowMonths.map((month) => {
+    const entry = observed.get(month);
+    return {
+      month,
+      recorded: dollars(entry?.cents ?? 0),
+      hasRecordedAmounts: entry?.hasRecordedAmounts ?? false,
+      hasUnpricedExpenses: entry?.hasUnpricedExpenses ?? false,
+      ledgerFilter: {
+        ...householdLedgerFilter,
+        dateFrom: `${month}-01`,
+        dateTo: shiftPlainDate(`${shiftMonth(month, 1)}-01`, -1),
+      },
+    };
+  });
+  const history = {
+    months: observedMonths,
+    minimum: observedMonths.reduce((min, row) =>
+      row.recorded < min.recorded ? row : min,
+    ),
+    maximum: observedMonths.reduce((max, row) =>
+      row.recorded > max.recorded ? row : max,
+    ),
+    recordedTotal: dollars(
+      [...observed.values()].reduce((sum, row) => sum + row.cents, 0),
+    ),
+  };
+
   // Envelopes (decisions 15–16).
   const { allRows, rowsById, subtreeRollups, dateWindows } = tree;
+  const projectRows = allRows.filter(
+    (row) => row.shortcode !== HOUSEHOLD_PROJECT_SHORTCODE,
+  );
+  const eligibleProjects = projectRows.filter(
+    (row) =>
+      COUNTED_STATUSES.has(row.status) &&
+      (row.status !== "not_started" || input.includeNotStarted),
+  );
+  const estimateIds = new Set(
+    projectRows.filter((row) => row.costEstimate !== null).map((row) => row.id),
+  );
   const hasEstimatedAncestor = (parentId: ProjectId | null): boolean => {
     const seen = new Set<ProjectId>();
     for (let current = parentId; current !== null && !seen.has(current);) {
       seen.add(current);
       const parent = rowsById.get(current);
       if (!parent) return false;
-      if (parent.costEstimate !== null) return true;
+      if (estimateIds.has(current)) return true;
       current = parent.parentProjectId;
     }
     return false;
@@ -324,21 +396,24 @@ export async function cashFlowProjection(
   const unscheduled: Omit<CashFlowUnscheduled, "emoji">[] = [];
   const envelopeCents = new Map<string, Map<string, number>>();
   let beyondHorizonCents = 0;
-  for (const row of allRows) {
-    if (row.shortcode === HOUSEHOLD_PROJECT_SHORTCODE) continue;
-    if (!COUNTED_STATUSES.has(row.status)) continue;
-    if (row.status === "not_started" && !input.includeNotStarted) continue;
-    if (row.costEstimate === null || row.costEstimate <= 0) continue;
-    if (hasEstimatedAncestor(row.parentProjectId)) continue;
+  let projectsCovered = 0;
+  for (const row of eligibleProjects) {
+    if (hasEstimatedAncestor(row.parentProjectId)) {
+      projectsCovered++;
+      continue;
+    }
+    if (row.costEstimate === null) continue;
+    projectsCovered++;
+    if (row.costEstimate <= 0) continue;
     const subtree = subtreeRollups.get(row.id);
-    const actual = subtree?.actualSpent ?? 0;
+    const actual = dollars(
+      cents(subtree?.actualSpent ?? 0) - cents(subtree?.credits ?? 0),
+    );
     const committed = subtree?.committedSpent ?? 0;
     // Net spend (decision 15): `spent` already includes committed and nets
     // credits, so a refund restores the envelope.
-    const remainingCents = Math.max(
-      0,
-      cents(row.costEstimate) - cents(subtree?.spent ?? 0),
-    );
+    const budgetBalance = cents(row.costEstimate) - cents(subtree?.spent ?? 0);
+    const remainingCents = Math.max(0, budgetBalance);
     const endDate = dateWindows.get(row.id)?.effectiveEnd ?? null;
     const base = {
       id: projectShortcode.parse(row.shortcode),
@@ -348,6 +423,7 @@ export async function cashFlowProjection(
       actual,
       committed,
       remaining: dollars(remainingCents),
+      budgetBalance: dollars(budgetBalance),
       endDate,
     };
     if (endDate === null || endDate <= today) {
@@ -371,15 +447,39 @@ export async function cashFlowProjection(
     envelopes.push({ ...base, beyondHorizon: dollars(beyond) });
   }
 
-  // Committed: own month; before the current month lands now as overdue.
+  const moveById = new Map(
+    input.commitmentMoves?.map((move) => [move.id, move.date]),
+  );
+  const commitments = committedRows.map((row) => {
+    const id = expenseShortcode.parse(row.id);
+    const scenarioDate = row.cost === null ? null : (moveById.get(id) ?? null);
+    if (scenarioDate !== null) moveById.delete(id);
+    return {
+      id,
+      name: row.name,
+      date: row.date,
+      amount: nullableMinorToMoney(row.cost),
+      scenarioDate,
+    };
+  });
   const committedByMonth = new Map<
     string,
     { total: number; overdue: number }
   >();
+  const planCommittedByMonth = new Map<string, number>();
   let committedBeyondCents = 0;
-  for (const row of committedRows) {
-    const amount = Number(row.cents);
-    const month = monthOf(row.date);
+  let committedInHorizonCents = 0;
+  for (const row of commitments) {
+    if (row.amount === null) continue;
+    const amount = cents(row.amount);
+    const planMonth = monthOf(row.date);
+    const planTarget = planMonth < currentMonth ? currentMonth : planMonth;
+    planCommittedByMonth.set(
+      planTarget,
+      (planCommittedByMonth.get(planTarget) ?? 0) + amount,
+    );
+
+    const month = monthOf(row.scenarioDate ?? row.date);
     if (month > lastMonth) {
       committedBeyondCents += amount;
       continue;
@@ -389,6 +489,7 @@ export async function cashFlowProjection(
     entry.total += amount;
     if (month < currentMonth) entry.overdue += amount;
     committedByMonth.set(target, entry);
+    committedInHorizonCents += amount;
   }
 
   const scenarioCents = new Map<string, { inflow: number; outflow: number }>();
@@ -401,6 +502,7 @@ export async function cashFlowProjection(
   }
 
   let horizonOutflowCents = 0;
+  let currentPlanOutflowCents = 0;
   let horizonInflowCents = 0;
   const months: CashFlowMonth[] = horizon.map((month) => {
     const monthEnvelopes = envelopes
@@ -414,6 +516,11 @@ export async function cashFlowProjection(
     const scenario = scenarioCents.get(month) ?? { inflow: 0, outflow: 0 };
     const outflow =
       baselineMonthlyCents + envelopeTotal + committed.total + scenario.outflow;
+    const currentPlanOutflow =
+      baselineMonthlyCents +
+      envelopeTotal +
+      (planCommittedByMonth.get(month) ?? 0);
+    currentPlanOutflowCents += currentPlanOutflow;
     horizonOutflowCents += outflow;
     horizonInflowCents += scenario.inflow;
     return {
@@ -428,6 +535,7 @@ export async function cashFlowProjection(
       })),
       committed: dollars(committed.total),
       committedOverdue: dollars(committed.overdue),
+      currentPlanOutflow: dollars(currentPlanOutflow),
       scenarioOutflow: dollars(scenario.outflow),
       scenarioInflow: dollars(scenario.inflow),
       outflow: dollars(outflow),
@@ -456,6 +564,14 @@ export async function cashFlowProjection(
     currentMonth,
     baselineWindow,
     irregular: input.irregular,
+    history,
+    commitments,
+    unavailableCommitmentMoves: [...moveById.keys()],
+    estimateCoverage: {
+      projectsCovered,
+      projectsInScope: eligibleProjects.length,
+      excludedProjects: projectRows.length - eligibleProjects.length,
+    },
     baseline: baselineRows.map((row) => ({
       ...row,
       emoji: categoryEmoji.get(row.key) ?? null,
@@ -465,6 +581,8 @@ export async function cashFlowProjection(
     unscheduled: unscheduled.map(projectMark),
     totals: {
       baselineMonthly: dollars(baselineMonthlyCents),
+      currentPlanOutflow: dollars(currentPlanOutflowCents),
+      committedInHorizon: dollars(committedInHorizonCents),
       horizonOutflow: dollars(horizonOutflowCents),
       horizonInflow: dollars(horizonInflowCents),
       unscheduledTotal: dollars(

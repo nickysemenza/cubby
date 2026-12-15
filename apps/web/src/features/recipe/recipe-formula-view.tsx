@@ -5,14 +5,19 @@ import type {
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
-import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import {
+  recipeServingBoundsForRead,
+  type RecipeDecisions,
+} from "@cubby/schemas/recipe-shared";
 import { cn } from "cn";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrencyRange } from "~/lib/number-format";
+import { scaleEstimate } from "~/lib/nutrition-estimates";
+import { compactCostText, compactEstimateText } from "~/lib/nutrition-format";
 import {
   buildWeightPresentation,
   resolveQuantityDisplay,
@@ -42,10 +47,13 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
-  getEffectiveServings,
+  getRecipeNutritionBasis,
   recipeTimeEntries,
 } from "../../entity/presentation/recipe-utils";
-import { formatYield } from "../../entity/presentation/recipe-yield";
+import {
+  formatRecipeBounds,
+  formatYield,
+} from "../../entity/presentation/recipe-yield";
 import { FloorGlyph, FloorLegend } from "./floor-glyph";
 import {
   type InstructionIngredientRef,
@@ -142,22 +150,29 @@ const linesOf = (node: RecipeTreeNode): SummaryLine[] =>
  * one full batch of its parts; an already-made one weighs its as-used share
  * from the jar.
  */
-const weighOutGrams = (node: RecipeTreeNode): number => {
-  let total = 0;
+const weighOutGrams = (
+  node: RecipeTreeNode,
+): { lower: number; upper: number } => {
+  let lower = 0;
+  let upper = 0;
   for (const section of node.sections) {
     for (const row of section.rows) {
       if (row.resolved.excluded) continue;
       if (row.kind === "subrecipe") {
         const child = row.child;
-        const batchFactor = Math.max(1, child.cumulativeFactor);
-        total +=
-          (weighOutGrams(child) / (child.cumulativeFactor || 1)) * batchFactor;
+        const batchFactor =
+          Math.max(1, child.cumulativeFactor) / (child.cumulativeFactor || 1);
+        const batch = weighOutGrams(child);
+        lower += batch.lower * batchFactor;
+        upper += batch.upper * batchFactor;
         continue;
       }
-      total += summaryLineFor(node, row).grams ?? 0;
+      const line = summaryLineFor(node, row);
+      lower += line.grams ?? 0;
+      upper += line.gramsUpper ?? line.grams ?? 0;
     }
   }
-  return total;
+  return { lower, upper };
 };
 
 function SpecFigure({
@@ -187,19 +202,20 @@ function SpecStrip({
   decisions: RecipeDecisions;
 }) {
   const scaled = model.scaledRecipe;
-  const servings = getEffectiveServings(scaled);
+  const servings = recipeServingBoundsForRead(scaled);
   const times = recipeTimeEntries(recipe.meta?.times);
   const active =
     times.find((t) => t.label === "Active") ??
     times.find((t) => t.label === "Total");
   const cost = model.totals?.estimates.cost;
   const kcal = model.totals?.estimates.nutrition.kcal;
-  const costLower = knownLower(cost);
-  const kcalLower = knownLower(kcal);
-  const perServing = (value: number | null) =>
-    value != null && servings != null && servings > 0 ? value / servings : null;
-  const costPer = perServing(costLower);
-  const kcalPer = perServing(kcalLower);
+  const basis = getRecipeNutritionBasis(scaled, "serving");
+  const perServing = (estimate: MeasureEstimate | undefined) =>
+    estimate && basis.hasServing
+      ? scaleEstimate(estimate, basis.factor, basis.upperFactor)
+      : null;
+  const costPer = perServing(cost);
+  const kcalPer = perServing(kcal);
   const weighOut = model.tree ? weighOutGrams(model.tree) : null;
   const hasOnHand = Object.values(decisions).some(
     (entry) => entry.subRecipeMode === "on_hand",
@@ -210,20 +226,18 @@ function SpecStrip({
         {scaled.yield?.value ? formatYield(scaled.yield) : "—"}
       </SpecFigure>
       <SpecFigure label="Serves">
-        {servings != null ? formatCount(servings, 1) : "—"}
+        {servings != null
+          ? formatRecipeBounds(servings.lower, servings.upper)
+          : "—"}
       </SpecFigure>
       <SpecFigure label={active?.label ?? "Active"}>
         {active?.value ?? "—"}
       </SpecFigure>
       <SpecFigure label="Cost / srv">
-        {costPer != null ? formatCurrency(costPer, 2) : "—"}
-        {cost?.status === "partial" ? <FloorGlyph /> : null}
+        {costPer ? compactCostText(costPer) : "—"}
       </SpecFigure>
       <SpecFigure label="kcal / srv">
-        {kcalPer != null ? formatCount(kcalPer) : "—"}
-        {kcal?.status === "partial" ? (
-          <FloorGlyph reason="Known subtotal only — some ingredients have no nutrition data yet." />
-        ) : null}
+        {kcalPer ? compactEstimateText(kcalPer, "kcal") : "—"}
       </SpecFigure>
       <SpecFigure label="Weigh-out">
         <span
@@ -233,8 +247,8 @@ function SpecStrip({
               : "Grams on the scale, including a full batch of every sub-recipe you make"
           }
         >
-          {weighOut != null && weighOut > 0
-            ? `${formatCount(weighOut)} g`
+          {weighOut && weighOut.lower > 0
+            ? `${formatRecipeBounds(weighOut.lower, weighOut.upper)} g`
             : "—"}
         </span>
       </SpecFigure>
@@ -385,7 +399,9 @@ function FormulaRow({
         {line.grams != null ? (
           <>
             {line.estimated ? "~" : ""}
-            {formatGrams(line.grams, ctx.preference)}
+            {line.gramsUpper != null && line.gramsUpper !== line.grams
+              ? `${formatRecipeBounds(line.grams, line.gramsUpper)} g`
+              : formatGrams(line.grams, ctx.preference)}
           </>
         ) : line.excluded ? (
           "—"
@@ -400,7 +416,7 @@ function FormulaRow({
       <TableCell className={NUM}>
         {line.cost != null ? (
           <>
-            {formatCurrency(line.cost, 2, { fixedCents: true })}
+            {formatCurrencyRange(line.cost, line.costUpper ?? undefined)}
             {line.costPartial ? (
               <FloorGlyph reason="Known subtotal only — part of this line has no price yet." />
             ) : null}
@@ -415,7 +431,7 @@ function FormulaRow({
       <TableCell className={cn(WIDE_ONLY, NUM, "pr-0")}>
         {line.kcal != null ? (
           <>
-            {formatCount(line.kcal)}
+            {formatRecipeBounds(line.kcal, line.kcalUpper ?? undefined)}
             {line.kcalPartial ? <FloorGlyph /> : null}
           </>
         ) : line.excluded ? (
@@ -452,10 +468,19 @@ function SubRecipeDecisionStrip({
   const isOnHand = row.resolved.subRecipeMode === "on_hand";
   const child = row.kind === "subrecipe" ? row.child : null;
   const batchGrams = child ? weighOutGrams(child) : null;
-  const usedGrams = line.grams;
+  const batchFactor = child?.cumulativeFactor || 1;
+  const batchWeight =
+    batchGrams && batchGrams.lower > 0
+      ? ` (${formatRecipeBounds(batchGrams.lower / batchFactor, batchGrams.upper / batchFactor)} g)`
+      : "";
+  const usedWeight =
+    line.grams == null
+      ? "the amount"
+      : `${formatRecipeBounds(line.grams, line.gramsUpper ?? undefined)} g`;
   const consequence = isOnHand
-    ? `Weigh ${usedGrams != null ? `${formatCount(usedGrams)} g` : "the amount"} from the jar — its parts are skipped on prep and shopping; cost is the jar share.`
-    : `Make a full batch${batchGrams != null && batchGrams > 0 ? ` (${formatCount(batchGrams / (child?.cumulativeFactor || 1))} g)` : ""} — the parts expand below and the batch is yours to keep.`;
+    ? `Weigh ${usedWeight} from the jar — its parts are skipped on prep and shopping; cost is the jar share.`
+    : `Make a full batch${batchWeight} — the parts expand below and the batch is yours to keep.`;
+
   return (
     <TableRow className="border-border bg-well/60 hover:bg-well/60">
       <TableCell colSpan={6} className="h-auto py-1.5 whitespace-normal">
@@ -589,6 +614,10 @@ function FormulaTable({
   if (!tree) return <LoadingLine align="center" />;
   const rootLines = linesOf(tree);
   const totalGrams = rootLines.reduce((sum, l) => sum + (l.grams ?? 0), 0);
+  const totalGramsUpper = rootLines.reduce(
+    (sum, l) => sum + (l.gramsUpper ?? l.grams ?? 0),
+    0,
+  );
   const multipleSections = tree.sections.length > 1;
   return (
     <Table aria-label="Recipe formula" containerClassName="min-w-0">
@@ -688,7 +717,11 @@ function FormulaTable({
           </TableBody>
         );
       })}
-      <FormulaTotals model={model} totalGrams={totalGrams} />
+      <FormulaTotals
+        model={model}
+        totalGrams={totalGrams}
+        totalGramsUpper={totalGramsUpper}
+      />
     </Table>
   );
 }
@@ -696,32 +729,30 @@ function FormulaTable({
 function FormulaTotals({
   model,
   totalGrams,
+  totalGramsUpper,
 }: {
   model: RecipeSummaryModel;
   totalGrams: number;
+  totalGramsUpper: number;
 }) {
   const cost = model.totals?.estimates.cost;
   const kcal = model.totals?.estimates.nutrition.kcal;
-  const costLower = knownLower(cost);
-  const kcalLower = knownLower(kcal);
   return (
     <TableFooter className="border-t-2 border-foreground">
       <TableRow className="text-sm hover:bg-transparent">
         <TableCell className="pl-0">Total</TableCell>
         <TableCell className={NUM}>
-          {totalGrams > 0 ? `${formatCount(totalGrams)} g` : "—"}
+          {totalGrams > 0
+            ? `${formatRecipeBounds(totalGrams, totalGramsUpper)} g`
+            : "—"}
         </TableCell>
         <TableCell className={WIDE_ONLY} />
         <TableCell />
         <TableCell className={NUM}>
-          {costLower != null
-            ? formatCurrency(costLower, 2, { fixedCents: true })
-            : "—"}
-          {cost?.status === "partial" ? <FloorGlyph /> : null}
+          {cost ? compactCostText(cost) : "—"}
         </TableCell>
         <TableCell className={cn(WIDE_ONLY, NUM, "pr-0")}>
-          {kcalLower != null ? formatCount(kcalLower) : "—"}
-          {kcal?.status === "partial" ? <FloorGlyph /> : null}
+          {kcal ? compactEstimateText(kcal, "kcal") : "—"}
         </TableCell>
       </TableRow>
     </TableFooter>

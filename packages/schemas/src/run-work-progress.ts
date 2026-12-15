@@ -107,7 +107,13 @@ export function formatRunWorkEstimate(
   const label = unit === 60 ? "min" : unit === 3600 ? "h" : "days";
   const lower = Math.floor(estimate.lowerSeconds / unit);
   const upper = Math.max(lower + 1, Math.ceil(estimate.upperSeconds / unit));
-  return `${lower < 1 ? "under 1" : lower}–${upper} ${label} remaining · ${estimate.confidence} confidence · ${estimate.samples} active progress intervals`;
+  const span =
+    upper === 1
+      ? "under 1"
+      : lower < 1
+        ? `up to ${upper}`
+        : `${lower}–${upper}`;
+  return `${span} ${label} of active work remaining · based on ${estimate.samples} progress intervals · excludes pauses`;
 }
 
 /** Statuses a Run reaches only after it ended; its last phase is finished, never paused. */

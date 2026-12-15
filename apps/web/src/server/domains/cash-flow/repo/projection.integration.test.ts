@@ -2,7 +2,11 @@ import {
   cashFlowProjectionInput,
   type CashFlowProjectionInput,
 } from "@cubby/schemas/cash-flow";
-import type { ProjectId, SpendingCategoryId } from "@cubby/schemas/identifiers";
+import {
+  expenseShortcode,
+  type ProjectId,
+  type SpendingCategoryId,
+} from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { nullableWholeCentToMinor } from "@cubby/shared";
 import { withTestDb } from "tooling/test/test-setup";
@@ -21,7 +25,7 @@ const ctx = withTestDb();
 
 const spend = (
   name: string,
-  cost: number,
+  cost: number | null,
   date: string,
   links: {
     spendingCategoryId?: SpendingCategoryId;
@@ -158,6 +162,83 @@ const project6 = (input: Partial<CashFlowProjectionInput> = {}) =>
   );
 
 describe("cashFlowProjection", () => {
+  it("preserves signed observations and distinguishes zero from missing amounts", async () => {
+    await spend("refund", -34.21, "2025-10-02");
+    await spend("zero", 0, "2025-12-02");
+    await spend("unpriced", null, "2026-01-03");
+    await spend("positive", 52.76, "2026-05-03");
+    const out = await project6();
+
+    expect(out.history.recordedTotal).toBe(18.55);
+    expect(out.history.minimum).toMatchObject({
+      month: "2025-10",
+      recorded: -34.21,
+      ledgerFilter: { dateFrom: "2025-10-01", dateTo: "2025-10-31" },
+    });
+    expect(out.history.maximum).toMatchObject({
+      month: "2026-05",
+      recorded: 52.76,
+    });
+    expect(out.history.months.slice(1, 4)).toMatchObject([
+      { recorded: 0, hasRecordedAmounts: false, hasUnpricedExpenses: false },
+      { recorded: 0, hasRecordedAmounts: true, hasUnpricedExpenses: false },
+      { recorded: 0, hasRecordedAmounts: false, hasUnpricedExpenses: true },
+    ]);
+  });
+
+  it("moves a signed commitment once and keeps the current plan and horizon total", async () => {
+    const budget = await projectRow("inclusive", {
+      costEstimate: 500,
+      endDate: "2027-02-01",
+    });
+    const child = await projectRow("portion", {
+      costEstimate: 100,
+      parentProjectId: budget.id,
+    });
+    const credit = await spend("planned credit", -12.34, "2026-11-01", {
+      future: true,
+      projectId: child.id,
+    });
+    const first = await project6();
+    const moved = await project6({
+      commitmentMoves: [
+        { id: expenseShortcode.parse(credit.shortcode), date: "2026-12-01" },
+      ],
+    });
+    expect(moved.history).toEqual(first.history);
+    expect(moved.envelopes).toEqual(first.envelopes);
+    expect(moved.envelopes).toMatchObject([
+      { id: budget.shortcode, committed: -12.34, remaining: 512.34 },
+    ]);
+    expect(moved.estimateCoverage).toMatchObject({
+      projectsCovered: 2,
+      projectsInScope: 2,
+    });
+    expect(moved.months[1]).toMatchObject({
+      committed: 0,
+      currentPlanOutflow: first.months[1]?.outflow,
+    });
+    expect(moved.months[2]?.committed).toBe(-12.34);
+    expect(moved.totals.horizonOutflow).toBe(first.totals.horizonOutflow);
+    expect(moved.totals.currentPlanOutflow).toBe(first.totals.horizonOutflow);
+  });
+
+  it("keeps a signed over-budget balance and clamps only schedulable cost", async () => {
+    const budget = await projectRow("over budget", {
+      costEstimate: 500,
+      endDate: "2027-02-01",
+    });
+    await spend("recorded spending", 600.05, "2026-09-02", {
+      projectId: budget.id,
+    });
+    const out = await project6();
+    expect(out.envelopes[0]).toMatchObject({
+      actual: 600.05,
+      budgetBalance: -100.05,
+      remaining: 0,
+    });
+  });
+
   it("carries a lumpy category at its mean so the baseline reconciles to trailing spend", async () => {
     await fixture();
     const lumpy = await insertWithShortcode(ctx.db, "spendingCategory", {

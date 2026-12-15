@@ -1,3 +1,4 @@
+import { fdcId } from "@cubby/usda";
 /**
  * Per-person food diary reads and moves layered over Meals.
  *
@@ -26,7 +27,7 @@ import {
   saveMealRecipePreparationOut,
 } from "./meal";
 import { mealTypeSchema } from "./meal-classification";
-import { mealFoodNutrients } from "./meal-fields";
+import { mealFoodNutrients, mealUsdaFoodSelection } from "./meal-fields";
 import {
   mealFoodAmount,
   mealIntakeIntent,
@@ -45,6 +46,9 @@ export const compactNutrientEstimate = z.union([
     lower: z.number(),
     upper: z.number().nullable(),
     partial: z.boolean(),
+    alternativesCovered: z.number().int().nonnegative().optional(),
+    alternativesTotal: z.number().int().positive().optional(),
+    inferredZero: z.number().int().nonnegative().optional(),
   }),
 ]);
 export type CompactNutrientEstimate = z.infer<typeof compactNutrientEstimate>;
@@ -260,6 +264,7 @@ const diaryFoodSource = z
     }),
     z.object({
       sourceKind: z.literal("manual"),
+      fdcId: fdcId.optional(),
       name: z.string(),
       nutrients: mealFoodNutrients,
     }),
@@ -290,6 +295,7 @@ const diaryFoodDraft = z
     }),
     z.object({
       sourceKind: z.literal("manual"),
+      fdcId: fdcId.optional(),
       ledgerPartyId: ledgerPartyShortcode,
       name: z.string().trim().min(1).max(200),
       nutrients: mealFoodNutrients,
@@ -303,7 +309,19 @@ export type DiaryFoodDraft = z.infer<typeof diaryFoodDraft>;
 export const diaryLogInput = diaryMoveInput
   .omit({ entry: true })
   .extend({
-    entries: z.array(diaryFoodDraft).min(1).max(64),
+    entries: z
+      .array(
+        z.discriminatedUnion("sourceKind", [
+          ...diaryFoodDraft.options,
+          z.object({
+            ...mealUsdaFoodSelection,
+            ledgerPartyId: ledgerPartyShortcode,
+            isEstimate: z.boolean(),
+          }),
+        ]),
+      )
+      .min(1)
+      .max(64),
     intakeIntent: mealIntakeIntent.optional(),
   })
   .meta({ id: "DiaryLogInput" });
@@ -489,6 +507,9 @@ const diaryRecentPreparation = z
     mealRecipeId,
     mealId: mealShortcode.describe("Meal the batch was cooked for"),
     cookedOn: plainDate,
+    totalYieldGramsUpper: z.number().positive().optional(),
+    remainingGramsUpper: z.number().positive().optional(),
+    remainingServingsUpper: z.number().positive().optional(),
     remainingGrams: z
       .number()
       .positive()
@@ -517,6 +538,9 @@ const diaryRecipeSuggestion = z
     timesInMealType: z.number().int().nonnegative(),
     lastLoggedOn: plainDate,
     servings: z.number().positive().nullable().describe("Servings per batch"),
+    servingsUpper: z.number().positive().optional(),
+    yieldGramsUpper: z.number().positive().optional(),
+    kcalPerServingUpper: z.number().nonnegative().optional(),
     yieldGrams: z.number().positive().nullable().describe("Grams per batch"),
     kcalPerServing: z
       .number()
@@ -687,7 +711,16 @@ export const diaryFoodEditImpactInput = z
     subject: diaryHistorySubject,
     proposedKcalPer100g: z.number().nonnegative().nullable().optional(),
     proposedKcalPerServing: z.number().nonnegative().nullable().optional(),
+    proposedKcalPerServingUpper: z.number().nonnegative().optional(),
   })
+  .refine(
+    ({ proposedKcalPerServing: lower, proposedKcalPerServingUpper: upper }) =>
+      upper == null || (lower != null && upper >= lower),
+    {
+      path: ["proposedKcalPerServingUpper"],
+      error: "Upper calories per serving must be at least the lower estimate",
+    },
+  )
   .meta({ id: "DiaryFoodEditImpactInput" });
 
 const diaryEditImpactMember = z
@@ -711,7 +744,10 @@ const diaryKcalDelta = z
       .nullable()
       .describe("Null when current calories are unknown or incomplete"),
     proposedKcalPerUnit: z.number().nonnegative(),
+    currentKcalPerUnitUpper: z.number().nonnegative().optional(),
+    proposedKcalPerUnitUpper: z.number().nonnegative().optional(),
     deltaKcalPerUnit: z.number().nullable(),
+    deltaKcalPerUnitUpper: z.number().optional(),
     unitLabel: z.enum(["100 g", "serving"]),
   })
   .meta({ id: "DiaryKcalDelta" });

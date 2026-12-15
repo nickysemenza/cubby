@@ -72,32 +72,25 @@ struct PhotoVoiceEstimateSheet: View {
         items.filter { $0.included && $0.isValid }
     }
 
-    private var totalSelectedMacros: (calories: Double, protein: Double, carbs: Double, fat: Double) {
-        includedValidItems.reduce((0, 0, 0, 0)) { acc, item in
-            (
-                acc.0 + (item.calories ?? 0),
-                acc.1 + (item.protein ?? 0),
-                acc.2 + (item.carbs ?? 0),
-                acc.3 + (item.fat ?? 0)
-            )
+    /// Every included item, keeping a figure left blank as missing rather than zero.
+    private var selectedPortion: MacroRollup {
+        includedValidItems.reduce(into: MacroRollup()) { total, item in
+            let nutrients = [
+                "kcal": item.calories, "protein": item.protein, "carbs": item.carbs, "fat": item.fat,
+                "fiber": item.fiber,
+            ]
+            total =
+                total + MacroRollup(manual: nutrients.compactMapValues { $0 }, isEstimate: true)
         }
     }
 
     private var previewImpacts: [BudgetImpactPreview] {
         guard !includedValidItems.isEmpty, !selectedPersonID.isEmpty else { return [] }
-        let totals = totalSelectedMacros
-        var deltas: [String: (calories: Double, protein: Double, carbs: Double, fat: Double)] = [
-            selectedPersonID: totals
-        ]
+        var portions = [selectedPersonID: selectedPortion]
         if logForBoth, let other = otherPerson {
-            deltas[other.id] = (
-                totals.calories * secondPersonScale,
-                totals.protein * secondPersonScale,
-                totals.carbs * secondPersonScale,
-                totals.fat * secondPersonScale
-            )
+            portions[other.id] = selectedPortion.scaled(by: secondPersonScale)
         }
-        return model.budgetImpacts(deltasByPerson: deltas)
+        return model.budgetImpacts(portionsByPerson: portions)
     }
 
     var body: some View {

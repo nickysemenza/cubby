@@ -9,7 +9,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
 import {
-  resolveRecipeServingValue,
+  resolveRecipeServingBounds,
   type RecipeYield,
   type StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
@@ -18,7 +18,8 @@ import { groupBy } from "es-toolkit";
 
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { type IntakeClock, resolveMealIntake } from "~/lib/meal-intake";
-import { recipeYieldGrams } from "~/lib/preparation-yield";
+import { recipeYieldGramRange } from "~/lib/preparation-yield";
+import { safeConvertAmount } from "~/lib/recipe-costing";
 import type { ServingObservation } from "~/lib/usual-serving";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -42,8 +43,11 @@ interface DiaryRecipeFacts {
   recipeId: RecipeShortcode;
   name: string;
   servings: number | null;
+  servingsUpper?: number;
   yieldGrams: number | null;
+  yieldGramsUpper?: number;
   kcalPerServing: number | null;
+  kcalPerServingUpper?: number;
 }
 
 /** One recipe portion addressed to a person, resolved at one clock. */
@@ -61,17 +65,28 @@ function recipeFacts(row: {
   totals: StoredRecipeTotals | null;
   totalsComputedAt: Date | null;
 }): DiaryRecipeFacts {
-  const servings = resolveRecipeServingValue(row);
+  const servings = resolveRecipeServingBounds(row);
+  const yieldGrams = recipeYieldGramRange(row.yield);
   const kcal = batchTotalsFor(row.totals, row.totalsComputedAt, 1).nutrition
     .kcal;
+  // A partial subtotal must not read as a low-calorie dish.
+  const lower =
+    servings && kcal.status === "complete"
+      ? kcal.lower / (servings.upper ?? servings.lower)
+      : null;
+  const upper =
+    servings && kcal.status === "complete"
+      ? (kcal.upper ?? kcal.lower) / servings.lower
+      : null;
   return {
     recipeId: parseShortcodeFor("recipe", row.shortcode),
     name: row.name,
-    servings,
-    yieldGrams: recipeYieldGrams(row.yield),
-    // A partial sum would read as a low-calorie dish, so only full coverage counts.
-    kcalPerServing:
-      servings && kcal.status === "complete" ? kcal.lower / servings : null,
+    servings: servings?.lower ?? null,
+    ...(servings?.upper != null ? { servingsUpper: servings.upper } : {}),
+    yieldGrams: yieldGrams?.lower ?? null,
+    ...(yieldGrams?.upper != null ? { yieldGramsUpper: yieldGrams.upper } : {}),
+    kcalPerServing: lower,
+    ...(upper != null && upper !== lower ? { kcalPerServingUpper: upper } : {}),
   };
 }
 
@@ -157,8 +172,39 @@ export async function readPersonRecipeRows(
   });
 }
 
-const floorTo = (value: number, step: number) =>
-  Math.floor(value / step + 1e-9) * step;
+const roundRemaining = (value: number, precision: number) =>
+  Math.max(0, Math.floor(value * precision + 1e-6) / precision);
+
+type Bounds = { lower: number; upper: number };
+
+const remainingInBasis = (
+  basis: Bounds | null,
+  otherShare: Bounds,
+  used: number,
+  precision: number,
+): Bounds | null =>
+  basis && {
+    lower: roundRemaining(
+      basis.lower * (1 - otherShare.upper) - used,
+      precision,
+    ),
+    upper: roundRemaining(
+      basis.upper * (1 - otherShare.lower) - used,
+      precision,
+    ),
+  };
+
+const addPortionShare = (
+  total: Bounds,
+  used: number,
+  basis: Bounds | null,
+): Bounds =>
+  used > 0 && basis
+    ? {
+        lower: total.lower + used / basis.upper,
+        upper: total.upper + used / basis.lower,
+      }
+    : total;
 
 /**
  * What a batch still has to give. Planned portions count as spoken for, so a
@@ -176,61 +222,107 @@ function remainingOf(batch: {
   totals: StoredRecipeTotals | null;
   totalsComputedAt: Date | null;
   portions: readonly (MealFoodAmount | null)[];
-}): Pick<
-  DiaryRecentPreparation,
-  "remainingGrams" | "remainingServings" | "totalYieldGrams"
-> | null {
+}):
+  | (Pick<
+      DiaryRecentPreparation,
+      "remainingGrams" | "remainingServings" | "totalYieldGrams"
+    > & {
+      totalYieldGramsUpper?: number;
+      remainingGramsUpper?: number;
+      remainingServingsUpper?: number;
+    })
+  | null {
   const yieldBasis = yieldBasisFor(
     batch.actualYieldGrams,
     batch.estimatedYieldGrams,
     batch.recipeYield,
     batch.scale,
   );
-  const totalYieldGrams =
-    yieldBasis.upperGrams == null ? yieldBasis.lowerGrams : null;
+  const weight =
+    yieldBasis.lowerGrams != null && yieldBasis.lowerGrams > 0
+      ? {
+          lower: yieldBasis.lowerGrams,
+          upper: yieldBasis.upperGrams ?? yieldBasis.lowerGrams,
+        }
+      : null;
+  const totalYieldGrams = weight?.lower ?? null;
+  const totalYield = {
+    totalYieldGrams,
+    ...(weight && weight.upper !== weight.lower
+      ? { totalYieldGramsUpper: weight.upper }
+      : {}),
+  };
   const unknown = {
     remainingGrams: null,
     remainingServings: null,
-    totalYieldGrams,
+    ...totalYield,
   };
-  let taken = 0;
-  if (batch.sharedGrams > 0) {
-    if (totalYieldGrams == null) return unknown;
-    taken += batch.sharedGrams / totalYieldGrams;
-  }
-  const servings = resolveRecipeServingValue({
+  const servings = resolveRecipeServingBounds({
     servings: batch.servings,
     yield: batch.recipeYield,
   });
+  const scaledServings =
+    servings && batch.scale > 0
+      ? {
+          lower: servings.lower * batch.scale,
+          upper: (servings.upper ?? servings.lower) * batch.scale,
+        }
+      : null;
   const source = {
     kind: "recipe" as const,
     batch: batchTotalsFor(batch.totals, batch.totalsComputedAt, batch.scale),
     yieldBasis,
     recipeYield: batch.recipeYield,
-    servings,
+    servings: servings?.lower ?? null,
+    servingsUpper: servings?.upper,
     scale: batch.scale,
   };
+  let usedGrams = batch.sharedGrams;
+  let usedServings = 0;
+  const otherShare = { lower: 0, upper: 0 };
   for (const amount of batch.portions) {
+    if (!amount) return unknown;
+    const gram = safeConvertAmount(amount, [], "weight");
+    if (gram.isOk()) {
+      usedGrams += gram.value.value;
+      continue;
+    }
+    if (scaledServings && /^servings?$/i.test(amount.unit)) {
+      usedServings += amount.value;
+      continue;
+    }
     const { batchShare } = calculateFoodAmount(amount, source);
-    if (
-      batchShare.status !== "complete" ||
-      (batchShare.upper != null && batchShare.upper !== batchShare.lower)
-    )
-      return unknown;
-    taken += batchShare.lower;
+    if (batchShare.status !== "complete") return unknown;
+    otherShare.lower += batchShare.lower;
+    otherShare.upper += batchShare.upper ?? batchShare.lower;
   }
-  const share = 1 - taken;
-  if (share <= 1e-6) return null;
-  const remainingGrams =
-    totalYieldGrams == null ? null : Math.floor(totalYieldGrams * share + 1e-6);
-  const remainingServings =
-    servings == null ? null : floorTo(servings * batch.scale * share, 0.01);
-  if (remainingGrams === 0 || remainingServings === 0) return null;
+  if (usedGrams > 0 && !weight) return unknown;
+  // Subtract quantities in the output unit directly, so one serving from a
+  // batch of 4–6 leaves 3–5 rather than combining opposite batch endpoints.
+  const grams = remainingInBasis(
+    weight,
+    addPortionShare(otherShare, usedServings, scaledServings),
+    usedGrams,
+    1,
+  );
+  const servingsLeft = remainingInBasis(
+    scaledServings,
+    addPortionShare(otherShare, usedGrams, weight),
+    usedServings,
+    100,
+  );
+  if (otherShare.lower >= 1 || grams?.upper === 0 || servingsLeft?.upper === 0)
+    return null;
   return {
-    remainingGrams,
-    remainingServings:
-      remainingServings == null ? null : Number(remainingServings.toFixed(2)),
-    totalYieldGrams,
+    ...totalYield,
+    remainingGrams: grams?.lower || null,
+    remainingServings: servingsLeft?.lower || null,
+    ...(grams && grams.upper > grams.lower
+      ? { remainingGramsUpper: grams.upper }
+      : {}),
+    ...(servingsLeft && servingsLeft.upper > servingsLeft.lower
+      ? { remainingServingsUpper: servingsLeft.upper }
+      : {}),
   };
 }
 

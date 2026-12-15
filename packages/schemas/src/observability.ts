@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { shipmentEstimateBounds } from "./shipment-evidence";
 import { scoredEntities } from "./generated/data-quality-checks.gen";
 import {
   googleCalendarKindSchema,
@@ -427,10 +428,11 @@ export const householdPulseData = pulseSummary.extend({
       delayed: z.boolean(),
       /** The latest delivery estimate's day. */
       etaDate: z.iso.date().nullable(),
-      /** The earliest current estimate when sources disagree; equal to `etaDate` or null otherwise. */
+      /** The first day of a multi-day estimate when the same source supplies both bounds. */
       etaFrom: z.iso.date().nullable(),
-      /** Displayable delivery time window for `etaDate` (e.g. "10:45 AM – 2:45 PM"), when known. */
+      /** Displayable delivery date or time window, when known. */
       etaWindow: textOrNull,
+      etaBounds: shipmentEstimateBounds.nullable().optional(),
       itemSummary: textOrNull,
       itemCount: count,
       /** What this box holds (its ShipmentItems), first few; empty when only the order is known. */

@@ -8,6 +8,10 @@ import {
 import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
+import {
+  hasRecipeProductChoices,
+  withoutRecipeProductChoices,
+} from "~/lib/recipe-decisions";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -22,7 +26,13 @@ import {
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+import {
+  decisionTotalsColumnsFor,
+  decisionTotalsNeedDrain,
+} from "./decision-totals";
 
 /** A copy that must stay a plan-sized write: a couple of months of meals. */
 const MAX_COPY_RANGE_DAYS = 62;
@@ -98,19 +108,31 @@ const copyMealsTx = async (
     )
     .orderBy(asc(mealRecipe.sortOrder), asc(mealRecipe.createdAt));
   const occurrenceMap = new Map<MealRecipeId, MealRecipeId>();
+  let needsDecisionDrain = false;
   for (const { occurrence } of occurrences) {
+    const hasProductChoices = hasRecipeProductChoices(occurrence.decisions);
+    const decisions =
+      hasProductChoices && occurrence.decisions
+        ? withoutRecipeProductChoices(occurrence.decisions)
+        : occurrence.decisions;
+    if (hasProductChoices && decisionTotalsNeedDrain(decisions))
+      needsDecisionDrain = true;
     const created = await insertAndReturn(tx, mealRecipe, {
       mealId: mealMap.get(occurrence.mealId)!,
       recipeId: occurrence.recipeId,
       scale: occurrence.scale,
       sortOrder: occurrence.sortOrder,
-      decisions: occurrence.decisions,
-      // Same recipe and decisions: the stored decision totals carry over as-is.
-      decisionTotals: occurrence.decisionTotals,
-      decisionTotalsComputedAt: occurrence.decisionTotalsComputedAt,
+      decisions,
+      ...(hasProductChoices
+        ? decisionTotalsColumnsFor(decisions)
+        : {
+            decisionTotals: occurrence.decisionTotals,
+            decisionTotalsComputedAt: occurrence.decisionTotalsComputedAt,
+          }),
     });
     occurrenceMap.set(occurrence.id, created.id);
   }
+  if (needsDecisionDrain) await requestDerivedCatchUp(tx);
 
   const foods = await tx
     .select()

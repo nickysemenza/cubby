@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { rawMealFoodEntryOut } from "@cubby/schemas/meal-fields";
 import {
+  toStoredTotals,
   buildNutrition,
   type MeasureEstimate,
   type NutritionTotals,
@@ -88,7 +89,7 @@ describe("meal portion estimates", () => {
       2,
     );
     const portion = portionTotalsFor(
-      batchTotalsFor(totals(), new Date(), 2),
+      batchTotalsFor(toStoredTotals(totals()), new Date(), 2),
       basis,
       200,
     );

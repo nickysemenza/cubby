@@ -1,5 +1,6 @@
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import { sql } from "drizzle-orm";
 
 import { HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
@@ -87,9 +88,9 @@ export async function getDiaryDayStamps(
       SELECT m."date",
              concat_ws(':', 'r', pr.id, m.xmin, m.ctid, pr.xmin, pr.ctid,
                mr.xmin, mr.ctid, r.xmin, r.ctid) AS part,
-             (r."totals" IS NULL OR r."totalsComputedAt" IS NULL OR
+             (r.totals ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)} OR r."totalsComputedAt" IS NULL OR
               (mr."decisions" IS NOT NULL AND mr."decisions" <> '{}'::jsonb AND
-               (mr."decisionTotals" IS NULL OR
+               (mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)} OR
                 mr."decisionTotalsComputedAt" IS NULL))) AS uncacheable
         FROM "MealRecipePortion" pr
         JOIN "Meal" m ON m.id = pr."mealId" AND ${notDeleted("m")}

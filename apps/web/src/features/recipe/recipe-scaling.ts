@@ -1,5 +1,6 @@
 import type { Amount } from "@cubby/schemas/codec";
 import type { SectionIngredientOut } from "@cubby/schemas/recipe";
+import type { RecipeYield, YieldAmount } from "@cubby/schemas/recipe-shared";
 import { match } from "ts-pattern";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -78,6 +79,38 @@ const scaleAmountList = (amounts: readonly Amount[], factor: number) =>
     ...fromWAmount(wasm.scale_amount(toWAmount(a), factor)),
   }));
 
+const scaleYieldAmount = <T extends YieldAmount>(
+  amount: T,
+  factor: number,
+): T => ({
+  ...amount,
+  value: amount.value * factor,
+  ...(amount.upperValue != null
+    ? { upperValue: amount.upperValue * factor }
+    : {}),
+});
+
+const scaleYield = (amount: RecipeYield, factor: number): RecipeYield => ({
+  ...scaleYieldAmount(amount, factor),
+  ...(amount.equivalents
+    ? {
+        equivalents: amount.equivalents.map((entry) =>
+          scaleYieldAmount(entry, factor),
+        ),
+      }
+    : {}),
+  ...(amount.servings
+    ? {
+        servings: {
+          min: amount.servings.min * factor,
+          ...(amount.servings.max != null
+            ? { max: amount.servings.max * factor }
+            : {}),
+        },
+      }
+    : {}),
+});
+
 /**
  * Produce a derived recipe with every amount (and yield/servings) multiplied by
  * `factor`. IDs are preserved so strike-through state and the costing data fetch
@@ -108,12 +141,7 @@ export const scaleRecipe = (recipe: RecipeOut, factor: number): RecipeOut => {
     // Scale yield/servings too so the summary card's "Makes" line stays coherent
     // and per-serving cost/calories stay invariant (both numerator and divisor
     // scale by the same factor).
-    yield: recipe.yield
-      ? {
-          ...recipe.yield,
-          value: wasm.scale_display_count(recipe.yield.value, factor),
-        }
-      : recipe.yield,
+    yield: recipe.yield ? scaleYield(recipe.yield, factor) : recipe.yield,
     fields: {
       ...recipe.fields,
       servings: {
@@ -130,11 +158,9 @@ export const scaleRecipe = (recipe: RecipeOut, factor: number): RecipeOut => {
                     "value"
                       ? {
                           kind: "value",
-                          value: wasm.scale_display_count(
+                          value:
                             recipe.fields.servings.result.decision.outcome
-                              .value,
-                            factor,
-                          ),
+                              .value * factor,
                         }
                       : recipe.fields.servings.result.decision.outcome,
                 },

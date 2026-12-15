@@ -16,7 +16,11 @@ import {
   type LedgerPartyShortcode,
   type UserId,
 } from "@cubby/schemas/identifiers";
-import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
+import {
+  buildNutrition,
+  type MeasureEstimate,
+  withMacros,
+} from "@cubby/schemas/nutrition";
 import { describe, expect, it } from "vite-plus/test";
 
 import { enumeratePlainDates } from "~/lib/coaching-algorithm";
@@ -1148,6 +1152,7 @@ describe("coaching incremental replay", () => {
     const store = makeInMemoryCoachingRepo();
     const versions = new Map<string, number>();
     const kcalByDate = new Map<string, number>();
+    const kcalEstimates = new Map<string, MeasureEstimate>();
     const weights = new Map<string, number>();
     /** Days with one more eaten food whose amount has no calorie conversion. */
     const unmeasured = new Set<string>();
@@ -1175,6 +1180,14 @@ describe("coaching incremental replay", () => {
             { name: "Soup", state: "logged" },
             { name: "Rice bowl", state: "logged" },
           ]);
+          const kcalEstimate = kcalEstimates.get(date);
+          if (kcalEstimate) {
+            const [person] = day.people;
+            person!.totals = withMacros({
+              cost: person!.totals.cost,
+              nutrition: { ...person!.totals.nutrition, kcal: kcalEstimate },
+            });
+          }
           if (unmeasured.has(date)) {
             const [person] = day.people;
             const unknown = withMacros({
@@ -1215,6 +1228,7 @@ describe("coaching incremental replay", () => {
       owner,
       versions,
       kcalByDate,
+      kcalEstimates,
       weights,
       unmeasured,
       hydrations,
@@ -1496,11 +1510,49 @@ describe("coaching incremental replay", () => {
     const state = (date: string) =>
       overview.series.find((day) => day.date === date);
     expect(state("2026-05-19")).toMatchObject({ dayCompleteness: "complete" });
-    // The known foods still show, but as a floor instead of the day's intake.
     expect(state("2026-05-20")).toMatchObject({
       dayCompleteness: "partial",
-      intakeKcal: fx.kcalByDate.get("2026-05-20"),
+      intakeKcal: null,
     });
+  });
+
+  it("uses a covered formulation mean and skips unsupported diary figures", async () => {
+    const fx = makeReplayFixture({ from: "2026-05-26", to: "2026-05-31" });
+    const ranged = {
+      status: "complete",
+      lower: 1800,
+      upper: 2400,
+      coverage: { covered: 1, total: 1 },
+    } as const;
+    fx.kcalEstimates.set("2026-05-26", ranged);
+    fx.kcalEstimates.set("2026-05-27", {
+      ...ranged,
+      coverage: {
+        ...ranged.coverage,
+        alternativesCovered: 3,
+        alternativesTotal: 3,
+        mean: 1900,
+      },
+    });
+    fx.kcalEstimates.set("2026-05-28", {
+      ...ranged,
+      upper: null,
+      coverage: {
+        ...ranged.coverage,
+        alternativesCovered: 1,
+        alternativesTotal: 3,
+        mean: 1800,
+      },
+    });
+    const overview = await fx.service.getOverview(fx.owner, {
+      asOfDate: "2026-05-31",
+      rangeDays: 7,
+    });
+    const intake = (date: string) =>
+      overview.series.find((day) => day.date === date)?.intakeKcal;
+    expect(intake("2026-05-26")).toBeNull();
+    expect(intake("2026-05-27")).toBe(1900);
+    expect(intake("2026-05-28")).toBeNull();
   });
 
   it("rejects a pathological replay span before hydrating Diary evidence", async () => {

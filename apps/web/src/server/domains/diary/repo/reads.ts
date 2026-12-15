@@ -58,6 +58,7 @@ export interface DiaryFoodRow {
   productId: ProductShortcode | null;
   ingredientId: IngredientShortcode | null;
   name: string;
+  fdcId?: number;
   nutrients: MealFoodNutrients | null;
   amount: MealFoodAmount | null;
   isEstimate: boolean;
@@ -118,6 +119,7 @@ export async function readPersonFoodRows(
     .limit(MAX_DIARY_ROWS);
   return rows.flatMap((row): DiaryFoodRow[] => {
     const { entry } = row;
+    const { usda: _usda, ...nutrients } = entry.nutrients ?? {};
     if (entry.sourceKind === "product" && !row.productShortcode) return [];
     if (entry.sourceKind === "ingredient" && !row.ingredientShortcode)
       return [];
@@ -140,13 +142,21 @@ export async function readPersonFoodRows(
         ingredientId: row.ingredientShortcode
           ? parseShortcodeFor("ingredient", row.ingredientShortcode)
           : null,
+        ...(entry.nutrients?.usda
+          ? { fdcId: entry.nutrients.usda.food.fdcId }
+          : {}),
         name:
           entry.sourceKind === "product"
             ? (row.productName ?? "")
             : entry.sourceKind === "ingredient"
               ? (row.ingredientName ?? "")
               : (entry.name ?? ""),
-        nutrients: entry.sourceKind === "manual" ? entry.nutrients : null,
+        nutrients:
+          entry.sourceKind === "manual" &&
+          entry.nutrients &&
+          Object.keys(nutrients).length
+            ? nutrients
+            : null,
         amount: optionalAmountFromColumns(entry),
         isEstimate: entry.isEstimate,
         intakeState: resolved.state,

@@ -1,5 +1,6 @@
 import {
   CASH_FLOW_MAX_SCENARIOS,
+  cashFlowCommitmentMovesSchema,
   cashFlowHorizonSchema,
   cashFlowIrregularModeSchema,
   type CashFlowProjectionInput,
@@ -22,6 +23,7 @@ export const cashFlowSearchSchema = z.object({
     .max(50)
     .optional()
     .catch(undefined),
+  commitmentMoves: cashFlowCommitmentMovesSchema.optional().catch(undefined),
   scenarios: z
     .array(cashFlowScenarioSchema)
     .max(CASH_FLOW_MAX_SCENARIOS)
@@ -36,6 +38,7 @@ export const cashFlowSearchDefaults = {
   irregular: undefined,
   category: undefined,
   scenarios: undefined,
+  commitmentMoves: undefined,
 } as const;
 
 export const cashFlowInputFromSearch = (
@@ -46,4 +49,5 @@ export const cashFlowInputFromSearch = (
   irregular: search.irregular ?? "grouped",
   ...(search.category?.length ? { categoryIds: search.category } : {}),
   scenarios: search.scenarios ?? [],
+  commitmentMoves: search.commitmentMoves,
 });

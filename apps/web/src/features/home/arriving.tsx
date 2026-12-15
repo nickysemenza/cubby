@@ -160,13 +160,19 @@ function ArrivalDetails({
   repeatsCarrier: boolean;
 }) {
   const status = arrivalStatusBadge(arrival, referenceDay);
-  // Sources that disagree on the day show the window they span.
+  const bounds = arrival.etaBounds;
+  const dateWindow = bounds && bounds.from !== bounds.until;
   const eta =
     arrival.convergence.delivered || !arrival.etaDate
       ? null
-      : arrival.etaFrom
-        ? `ETA ${formatCalendarDay(arrival.etaFrom, "weekdayMonthDay")} – ${formatCalendarDay(arrival.etaDate, "weekdayMonthDay")}`
-        : `ETA ${formatCalendarDay(arrival.etaDate, "weekdayMonthDay")}`;
+      : dateWindow && arrival.etaWindow
+        ? `ETA ${arrival.etaWindow}`
+        : [
+            `ETA ${formatCalendarDay(arrival.etaDate, "weekdayMonthDay")}`,
+            arrival.etaWindow,
+          ]
+            .filter(Boolean)
+            .join(" · ");
   const boxContents =
     arrival.items.length > 1
       ? arrival.items

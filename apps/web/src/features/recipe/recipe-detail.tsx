@@ -186,6 +186,7 @@ function RecipeViewContent({
   nutrition,
   nutritionBasisLabel,
   nutritionFactor,
+  nutritionUpperFactor,
   useServerCost,
 }: {
   viewMode: RecipeViewMode;
@@ -215,6 +216,7 @@ function RecipeViewContent({
   nutrition: React.ComponentProps<typeof NutritionLabel>["estimates"] | null;
   nutritionBasisLabel: string;
   nutritionFactor: number;
+  nutritionUpperFactor?: number;
   useServerCost: boolean;
 }) {
   if (viewMode === "prep") {
@@ -252,6 +254,7 @@ function RecipeViewContent({
       nutrition={nutrition}
       nutritionBasisLabel={nutritionBasisLabel}
       nutritionFactor={nutritionFactor}
+      nutritionUpperFactor={nutritionUpperFactor}
       useServerCost={useServerCost}
     />
   );
@@ -285,6 +288,7 @@ function RecipeStandardView({
   nutrition,
   nutritionBasisLabel,
   nutritionFactor,
+  nutritionUpperFactor,
   useServerCost,
 }: {
   scaledRecipe: RecipeOut;
@@ -313,6 +317,7 @@ function RecipeStandardView({
   nutrition: React.ComponentProps<typeof NutritionLabel>["estimates"] | null;
   nutritionBasisLabel: string;
   nutritionFactor: number;
+  nutritionUpperFactor?: number;
   useServerCost: boolean;
 }) {
   return (
@@ -331,6 +336,7 @@ function RecipeStandardView({
         gaps={totalsGaps}
         recipeShortcode={recipeShortcode}
         nutritionFactor={nutritionFactor}
+        nutritionUpperFactor={nutritionUpperFactor}
         rootRecipe={scaledRecipe}
         recipeMap={recipeMap}
         decisions={decisions}
@@ -356,6 +362,7 @@ function RecipeStandardView({
         nutrition={nutrition}
         nutritionBasisLabel={nutritionBasisLabel}
         nutritionFactor={nutritionFactor}
+        nutritionUpperFactor={nutritionUpperFactor}
       />
       {recipeImages.length > 1 ? (
         <Section headingAs="h2" title="More images">
@@ -438,6 +445,7 @@ function RecipeDataCharts({
   nutrition,
   nutritionBasisLabel,
   nutritionFactor,
+  nutritionUpperFactor,
 }: {
   loading: boolean;
   ingredients: RecipeCosting["rows"];
@@ -445,7 +453,22 @@ function RecipeDataCharts({
   nutrition: React.ComponentProps<typeof NutritionLabel>["estimates"] | null;
   nutritionBasisLabel: string;
   nutritionFactor: number;
+  nutritionUpperFactor?: number;
 }) {
+  const chartIngredients = useMemo(
+    () =>
+      nutritionUpperFactor == null
+        ? ingredients
+        : ingredients.map((row) => ({
+            ...row,
+            nutrition: scaleNutrition(
+              row.nutrition,
+              nutritionFactor,
+              nutritionUpperFactor,
+            ),
+          })),
+    [ingredients, nutritionFactor, nutritionUpperFactor],
+  );
   if (loading) return <LoadingRecipeView />;
   // Nothing to break down; the ingredient table above already says so.
   // Regression: an ingredient-less recipe spun here forever.
@@ -460,10 +483,10 @@ function RecipeDataCharts({
       </Section>
       <Section headingAs="h2" title="Nutrition breakdown">
         <NutritionBars
-          ingredients={ingredients}
+          ingredients={chartIngredients}
           nutrition={nutrition}
           basisLabel={nutritionBasisLabel}
-          factor={nutritionFactor}
+          factor={nutritionUpperFactor == null ? nutritionFactor : 1}
         />
       </Section>
     </div>
@@ -550,6 +573,11 @@ function RecipeWorkflowContent({
   costingCoverageResolved: boolean;
 }) {
   const activeDecisionCount = Object.keys(decisions).length;
+  const nutritionScale = getRecipeNutritionBasis(
+    recipe,
+    nutritionBasis,
+    factor,
+  );
   return (
     <Stack gap="lg">
       <RecipeWorkflowControls
@@ -596,9 +624,8 @@ function RecipeWorkflowContent({
         totalsGaps={totalsGaps}
         nutrition={nutritionNutrients}
         nutritionBasisLabel={nutritionServingLabel}
-        nutritionFactor={
-          getRecipeNutritionBasis(recipe, nutritionBasis, factor).factor
-        }
+        nutritionFactor={nutritionScale.factor}
+        nutritionUpperFactor={nutritionScale.upperFactor}
         useServerCost={factor === 1 && activeDecisionCount === 0}
       />
       <RecipeWorkflowSupplemental
@@ -991,9 +1018,13 @@ const RecipeDetailInner: React.FC<{
   const nutritionNutrients = useMemo(
     () =>
       totals
-        ? scaleNutrition(totals.estimates.nutrition, nutritionView.factor)
+        ? scaleNutrition(
+            totals.estimates.nutrition,
+            nutritionView.factor,
+            nutritionView.upperFactor,
+          )
         : null,
-    [totals, nutritionView.factor],
+    [totals, nutritionView.factor, nutritionView.upperFactor],
   );
 
   const totalsGaps = useMemo(

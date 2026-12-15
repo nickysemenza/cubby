@@ -7,25 +7,16 @@ import {
   TIER1_NUTRIENTS,
 } from "@cubby/usda";
 
-import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
+import { formatEstimate } from "~/lib/nutrition-format";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+
+import { EstimateEvidence, SpokenMeasure } from "./meal-contributions";
+import { mealEstimateText } from "./meal-measurement";
 
 const DEFAULT_NUTRIENTS = new Set<NutrientKey>(KEY_NUTRIENT_KEYS);
 
 export const formatCostEstimate = (totals: NutritionTotals): string =>
   formatEstimate(totals.cost, "cost");
-
-const formatNutrientEstimate = (
-  totals: NutritionTotals,
-  key: NutrientKey,
-): string => {
-  const unit = TIER1_NUTRIENTS[key].unit.toLowerCase();
-  return formatEstimate(
-    totals.nutrition[key],
-    key === "kcal" ? "kcal" : "macro",
-    unit,
-  );
-};
 
 function NutrientRows({
   totals,
@@ -44,11 +35,18 @@ function NutrientRows({
           <dt className="min-w-0 text-muted-foreground">
             {TIER1_NUTRIENTS[key].displayName}
           </dt>
-          <dd
-            className="shrink-0 text-right font-mono whitespace-nowrap tabular-nums"
-            title={estimateStatusText(totals.nutrition[key]) ?? undefined}
-          >
-            {formatNutrientEstimate(totals, key)}
+          <dd className="min-w-0 text-right font-mono tabular-nums">
+            <SpokenMeasure
+              {...mealEstimateText(
+                totals.nutrition[key],
+                key === "kcal" ? "kcal" : "macro",
+                TIER1_NUTRIENTS[key].unit.toLowerCase(),
+              )}
+            />
+            <EstimateEvidence
+              estimate={totals.nutrition[key]}
+              unit={TIER1_NUTRIENTS[key].unit.toLowerCase()}
+            />
           </dd>
         </div>
       ))}

@@ -332,7 +332,7 @@ function OverviewSummaryNumbers({
   const expenditureContext = [
     statusLabel,
     status === "active" && uncertainty != null
-      ? `±${formatKcal(uncertainty)}`
+      ? `Heuristic uncertainty ±${formatKcal(uncertainty)}`
       : null,
     updateDate && (paused || status === "active")
       ? `${paused ? "Last updated" : "Updated"} ${formatCalendarDay(updateDate, "monthDay")}`

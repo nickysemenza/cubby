@@ -11,7 +11,10 @@ import {
   type ShipmentTrackingRegistrationStatus,
   type ShipmentTrackingRegistrationSummary,
 } from "@cubby/schemas/parcel";
-import { shipmentTrackingLinkStatus } from "@cubby/schemas/shipment-evidence";
+import {
+  shipmentTimeBasis,
+  shipmentTrackingLinkStatus,
+} from "@cubby/schemas/shipment-evidence";
 import { countLabel } from "@cubby/shared/pluralize";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -562,7 +565,8 @@ export async function shipmentOperatorReport(
       sourceRow,
       sql`SELECT c.source->>'kind' AS kind, count(*)::int AS observations,
         ${isoText(sql`max(o."lastSeenAt")`)} AS "lastSeenAt", ${isoText(sql`min(o."firstSeenAt")`)} AS "firstSeenAt",
-        (array_agg(o.event->>'kind' ORDER BY o."lastSeenAt" DESC))[1] AS "latestKind"
+        (array_agg(o.event->>'kind' ORDER BY o."lastSeenAt" DESC)
+          FILTER (WHERE o.event->>'timeBasis' IS DISTINCT FROM ${shipmentTimeBasis.enum.estimate}))[1] AS "latestKind"
       FROM "ShipmentObservation" o JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
       WHERE o."shipmentId" = ${shipment.id}::uuid AND o."supersededById" IS NULL
       GROUP BY 1 ORDER BY max(o."lastSeenAt") DESC`,
@@ -640,11 +644,15 @@ export async function shipmentOperatorReport(
     : state?.lifecycle === "closed"
       ? "closed"
       : "no tracking yet";
+  const eta =
+    state?.etaDay && state.lifecycle !== "closed"
+      ? state.etaBounds && state.etaBounds.from !== state.etaBounds.until
+        ? state.etaWindow
+        : [state.etaDay, state.etaWindow].filter(Boolean).join(" · ")
+      : null;
   const summary = [
     `${statusWord[0]!.toUpperCase()}${statusWord.slice(1)}`,
-    state?.etaDay && state.status !== "delivered"
-      ? `ETA ${state.etaDay}`
-      : null,
+    eta ? `ETA ${eta}` : null,
     ...problems,
   ]
     .filter(Boolean)
@@ -688,7 +696,7 @@ export async function shipmentOperatorReport(
           text: state?.lifecycle ?? "unknown",
         },
         {
-          label: "Last scan",
+          label: "Last status date",
           value: null,
           format: "text",
           text: state?.lastEventDay ?? "—",
@@ -697,7 +705,7 @@ export async function shipmentOperatorReport(
           label: "ETA",
           value: null,
           format: "text",
-          text: state?.etaDay ?? "—",
+          text: eta ?? "—",
         },
       ],
     },

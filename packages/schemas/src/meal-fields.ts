@@ -1,3 +1,4 @@
+import { fdcId, nutritionInfo } from "@cubby/usda";
 import { z } from "zod";
 import { timestampedFields } from "./base-entity";
 import { dateTime } from "./codec";
@@ -18,20 +19,43 @@ import {
   mealScale,
   mealYieldGrams,
 } from "./meal-shared";
-import { nutrientKey, nutritionTotals } from "./nutrition";
+import { nutrientKey, nutritionTotals, usdaFoodSource } from "./nutrition";
 import {
   rawRecipeTopLevel,
   recipeDecisions,
   recipeTotals,
 } from "./recipe-shared";
 
-export const mealFoodNutrients = z
-  .partialRecord(nutrientKey, z.number().nonnegative())
-  .refine(
-    (values) => Object.values(values).some((value) => value != null),
-    "Enter at least one nutrient",
-  );
+export const mealFoodNutrientValues = z.partialRecord(
+  nutrientKey,
+  z.number().nonnegative(),
+);
+export const mealFoodNutrients = mealFoodNutrientValues.refine(
+  (values) => Object.values(values).some((value) => value != null),
+  "Enter at least one nutrient",
+);
 export type MealFoodNutrients = z.infer<typeof mealFoodNutrients>;
+
+const mealUsdaBasisUnit = z.union([z.literal("g"), z.literal("ml")]);
+
+export const mealUsdaFoodSelection = {
+  sourceKind: z.literal("usda"),
+  fdcId,
+  amount: mealFoodAmount.extend({ unit: mealUsdaBasisUnit }),
+};
+
+export const mealUsdaFoodSnapshot = z
+  .object({
+    food: usdaFoodSource,
+    basis: z.object({ value: z.literal(100), unit: mealUsdaBasisUnit }),
+    nutritionInfo,
+  })
+  .meta({ id: "MealUsdaFoodSnapshot" });
+
+/** Existing JSONB rows also support a USDA snapshot beside the portion totals. */
+export type StoredMealFoodNutrients = MealFoodNutrients & {
+  usda?: z.infer<typeof mealUsdaFoodSnapshot>;
+};
 
 const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
 
@@ -45,7 +69,8 @@ export const rawMealFoodEntryOut = z.object({
   ingredientId: ingredientShortcode.nullable(),
   name: z.string(),
   amount: mealFoodAmount.nullable(),
-  nutrients: mealFoodNutrients.nullable(),
+  nutrients: mealFoodNutrientValues.nullable(),
+  usda: usdaFoodSource.optional(),
   isEstimate: z.boolean().default(false),
   intakeIntent: mealIntakeIntent.nullable().default(null),
   intakeUpdatedAt: dateTime.nullable().default(null),

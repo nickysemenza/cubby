@@ -33,7 +33,7 @@ import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-att
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import {
   etaCandidateSchema,
-  resolveEtaWindow,
+  resolveDeliveryEstimate,
   shipmentEventKindPrecedenceSql,
   shipmentObservationDaySql,
   shipmentObservationEtaCandidatesSql,
@@ -147,6 +147,8 @@ const arrivalRow = shape.arriving.element
     vendorName: true,
     itemSummary: true,
     etaWindow: true,
+    etaFrom: true,
+    etaBounds: true,
     imageUrl: true,
     imageIsBrandMark: true,
     carrierImageUrl: true,
@@ -201,10 +203,10 @@ export async function readArrivals(
         (array_agg(coalesce(e.day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY e.day DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "statusDay",
         ${shipmentObservationEtaDaySql} AS eta,
         ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
-        min(e.day) FILTER (WHERE e.forecast AND e.kind=${event.delivered} AND e.day>=${today}-3) AS "etaFrom",
         bool_or(e.forecast IS NOT TRUE AND e.kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal
       FROM (
-        SELECT o."shipmentId",o.id,o."lastSeenAt",o.event->>'kind' AS kind,
+        SELECT o."shipmentId",o.id,o."firstSeenAt",o."lastSeenAt",o.event->>'kind' AS kind,
+          o.event->'estimateBounds' AS bounds,
           o.event->>'rawStatus' AS "rawStatus",
           o.event->'time'->>'kind' AS "timeKind",
           o.event->'time'->>'value' AS "timeValue",
@@ -214,7 +216,7 @@ export async function readArrivals(
       GROUP BY e."shipmentId"),
     arriving AS (
     SELECT s.id,s.shortcode,s.name,s."trackingNumber",s."purchaseId",s."carrierId",
-      t.status,t."statusDay",t.eta,t."etaCandidates",t."etaFrom",t.terminal,
+      t.status,t."statusDay",t.eta,t."etaCandidates",t.terminal,
       coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery"
     FROM obs t
     JOIN "Shipment" s ON s.id=t."shipmentId"
@@ -229,7 +231,6 @@ export async function readArrivals(
     SELECT a.id::text AS "shipmentId",carrier.id::text AS "carrierId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",v.name AS "sellerName",a.name AS "shipmentName",
       carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",
       coalesce(a.status=${event.delayed},false) AS delayed,a.eta::text AS "etaDate",
-      CASE WHEN a."etaFrom"<a.eta THEN a."etaFrom"::text END AS "etaFrom",
       a."etaCandidates",
       coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
       coalesce(box."itemCount",0)::int AS "boxItemCount",box.items AS "boxItems",coalesce(box.receivable,'[]'::jsonb) AS receivable,
@@ -316,12 +317,21 @@ export async function readArrivals(
           carrierName: rest.carrier,
           trackingNumber: rest.trackingNumber,
         });
+      const eta = resolveDeliveryEstimate(
+        rest.convergence.delivered ? null : rest.etaDate,
+        etaCandidates,
+      );
       return {
         ...rest,
         vendorName,
-        etaWindow: rest.convergence.delivered
-          ? null
-          : resolveEtaWindow(rest.etaDate, etaCandidates),
+        etaFrom:
+          eta.bounds?.from &&
+          eta.bounds.until &&
+          eta.bounds.from < eta.bounds.until
+            ? eta.bounds.from
+            : null,
+        etaBounds: eta.bounds,
+        etaWindow: eta.window,
         itemCount,
         items: items.slice(0, BOX_ITEMS_SHOWN),
         itemSummary: summarizeItems(

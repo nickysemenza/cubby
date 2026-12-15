@@ -269,9 +269,12 @@ function modelOutputToImportRecipe(
     },
     sections,
     servings:
-      output.servings ??
-      parsedYield?.servings ??
-      structuredYield?.servings?.min,
+      structuredYield?.servings?.max != null &&
+      structuredYield.servings.max > structuredYield.servings.min
+        ? undefined
+        : (output.servings ??
+          parsedYield?.servings ??
+          structuredYield?.servings?.min),
     url: options.url,
   };
 }

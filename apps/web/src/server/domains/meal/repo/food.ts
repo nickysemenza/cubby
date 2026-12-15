@@ -1,5 +1,6 @@
 import { optionalAmountFromColumns } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
+import type { DiaryLogInput } from "@cubby/schemas/diary";
 import {
   type LedgerPartyId,
   type MealId,
@@ -15,15 +16,28 @@ import {
   type SetMealIntakeIntentOut,
   type removeMealFoodInput,
 } from "@cubby/schemas/meal";
+import {
+  mealFoodNutrientValues,
+  mealUsdaFoodSnapshot,
+  type StoredMealFoodNutrients,
+} from "@cubby/schemas/meal-fields";
 import type { RawMealFoodEntryOut } from "@cubby/schemas/meal-raw-read";
+import {
+  dataTypeLabel,
+  getNutrientValueByKey,
+  TIER1_NUTRIENT_KEYS,
+  type FoodSummary,
+} from "@cubby/usda";
 import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { productEvidence } from "~/lib/label-nutrition";
 import {
   createIntakeClock,
   defaultIntakeIntentForDate,
   resolveMealIntake,
 } from "~/lib/meal-intake";
+import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -42,40 +56,137 @@ import {
   recipe,
 } from "~/server/db/schema";
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
+import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-export const saveMealFood = (
+export const saveMealFood = async (
   db: Database,
   input: SaveMealFoodInput,
   actor: ActorContext,
-) => withTransaction(db, (tx) => writeFood(tx, input, actor));
+  usdaClient?: UsdaFoodBatchPort,
+) => {
+  const sources = await resolveUsdaSources([input], usdaClient);
+  return withTransaction(db, (tx) => writeFood(tx, input, actor, sources));
+};
 
-export const saveMealFoods = (
+export const saveMealFoods = async (
   db: Database,
   entries: SaveMealFoodInput[],
   actor: ActorContext,
-) => withTransaction(db, (tx) => saveMealFoodsTx(tx, entries, actor));
+  usdaClient?: UsdaFoodBatchPort,
+) => {
+  const sources = await resolveUsdaSources(entries, usdaClient);
+  return withTransaction(db, (tx) =>
+    saveMealFoodsTx(tx, entries, actor, usdaClient, sources),
+  );
+};
 
 export async function saveMealFoodsTx(
   tx: DrizzleTransaction,
   entries: SaveMealFoodInput[],
   actor: ActorContext,
+  usdaClient?: UsdaFoodBatchPort,
+  resolvedSources?: Map<number, FoodSummary>,
 ) {
+  const sources =
+    resolvedSources ?? (await resolveUsdaSources(entries, usdaClient));
   await lockLedgerPartiesForReference(
     tx,
     [...new Set(entries.map((entry) => entry.ledgerPartyId))].sort(),
   );
-  for (const entry of entries) await writeFood(tx, entry, actor);
+  for (const entry of entries) await writeFood(tx, entry, actor, sources);
   return { saved: entries.length };
+}
+
+export async function resolveUsdaSources(
+  entries: (SaveMealFoodInput | DiaryLogInput["entries"][number])[],
+  usdaClient: UsdaFoodBatchPort | undefined,
+): Promise<Map<number, FoodSummary>> {
+  const ids = [
+    ...new Set(
+      entries.flatMap((entry) =>
+        entry.sourceKind === "usda" ||
+        (entry.sourceKind === "manual" && entry.fdcId)
+          ? [entry.fdcId!]
+          : [],
+      ),
+    ),
+  ];
+  if (ids.length === 0) return new Map();
+  if (!usdaClient)
+    throw new Error("USDA client is required for USDA diary logging");
+  const foods = await usdaClient.findFoodsBatch(
+    ids.map((fdc_id) => ({ kind: "fdc", fdc_id })),
+  );
+  return new Map(
+    ids.map((id, index) => {
+      const food = foods[index];
+      if (food?.fdc_id !== id)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The selected USDA food is no longer available.",
+        );
+      return [id, food];
+    }),
+  );
+}
+
+function usdaFoodNutrients(
+  food: FoodSummary,
+  amount: Extract<SaveMealFoodInput, { sourceKind: "usda" }>["amount"],
+): StoredMealFoodNutrients {
+  const unit = servingBasisUnit(food);
+  if (unit !== amount.unit)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `This USDA food uses ${unit}. Enter an amount in ${unit}.`,
+    );
+  const usda = mealUsdaFoodSnapshot.parse({
+    food: {
+      fdcId: food.fdc_id,
+      dataType: food.foodInfo.data_type,
+      dataTypeLabel: dataTypeLabel(food.foodInfo.data_type),
+      description: food.foodInfo.description,
+    },
+    basis: { value: 100, unit },
+    nutritionInfo: food.nutritionInfo,
+  });
+  const { nutrients } = productEvidence(null, food);
+  const portion = mealFoodNutrientValues.parse(
+    Object.fromEntries(
+      TIER1_NUTRIENT_KEYS.flatMap((key) => {
+        const value = getNutrientValueByKey(nutrients, key);
+        return value != null && value >= 0
+          ? [[key, value * (amount.value / usda.basis.value)]]
+          : [];
+      }),
+    ),
+  );
+  return { ...portion, usda };
 }
 
 async function writeFood(
   tx: DrizzleTransaction,
   input: SaveMealFoodInput,
   actor: ActorContext,
+  usdaSources: Map<number, FoodSummary>,
 ) {
+  if (input.sourceKind === "manual" && input.fdcId) {
+    const amount = input.amount;
+    if (!amount || (amount.unit !== "g" && amount.unit !== "ml"))
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Choose grams or milliliters for a USDA food.",
+      );
+    input = {
+      ...input,
+      sourceKind: "usda",
+      fdcId: input.fdcId,
+      amount: { value: amount.value, unit: amount.unit },
+    };
+  }
   const [eater] = await lockLedgerPartiesForReference(tx, [
     input.ledgerPartyId,
   ]);
@@ -117,17 +228,62 @@ async function writeFood(
       throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
   }
   const now = new Date();
+  const usdaFood =
+    input.sourceKind === "usda" ? usdaSources.get(input.fdcId) : undefined;
+  if (input.sourceKind === "usda" && !usdaFood)
+    throw new Error("Missing resolved USDA diary food");
   const baseValues = {
     mealId,
     ledgerPartyId: eater.id,
     productId,
     ingredientId,
-    sourceKind: input.sourceKind,
+    sourceKind:
+      input.sourceKind === "usda" ? ("manual" as const) : input.sourceKind,
     ...optionalAmountToColumns(input.amount ?? null),
-    name: input.sourceKind === "manual" ? input.name : null,
-    nutrients: input.sourceKind === "manual" ? input.nutrients : null,
+    name:
+      input.sourceKind === "manual"
+        ? input.name
+        : (usdaFood?.foodInfo.description ?? null),
+    nutrients:
+      input.sourceKind === "manual"
+        ? input.nutrients
+        : input.sourceKind === "usda" && usdaFood
+          ? usdaFoodNutrients(usdaFood, input.amount)
+          : null,
     isEstimate: input.isEstimate ?? false,
   };
+  // Older clients save USDA entries through the manual editor. Preserve
+  // the verified source only while the submitted nutrient values still match.
+  if (input.id && input.sourceKind === "manual") {
+    const [existing] = await tx
+      .select()
+      .from(mealFoodEntry)
+      .where(
+        and(
+          eq(mealFoodEntry.id, input.id),
+          eq(mealFoodEntry.mealId, mealId),
+          notDeleted(mealFoodEntry),
+        ),
+      )
+      .for("update");
+    const previous = existing?.nutrients;
+    const submitted = input.nutrients;
+    const sameNutrients =
+      previous?.usda &&
+      TIER1_NUTRIENT_KEYS.every(
+        (key) => submitted[key] == null || previous[key] === submitted[key],
+      );
+    const previousAmount = existing && optionalAmountFromColumns(existing);
+    const sameAmount =
+      !input.amount ||
+      (previousAmount?.value === input.amount.value &&
+        previousAmount.unit === input.amount.unit);
+    if (previous?.usda && sameNutrients && sameAmount) {
+      baseValues.nutrients = { ...previous, ...submitted };
+      if (!input.amount && previousAmount)
+        Object.assign(baseValues, optionalAmountToColumns(previousAmount));
+    }
+  }
   const rows = input.id
     ? await tx
         .update(mealFoodEntry)
@@ -436,6 +592,7 @@ export function mapMealFoodEntryRow(
       : entry.sourceKind === "ingredient"
         ? (row.ingredientName ?? entry.name ?? "")
         : (entry.name ?? "");
+  const { usda, ...nutrients } = entry.nutrients ?? {};
   return {
     id: entry.id,
     mealId,
@@ -449,7 +606,9 @@ export function mapMealFoodEntryRow(
     ingredientId,
     name,
     amount: optionalAmountFromColumns(entry),
-    nutrients: entry.sourceKind === "manual" ? (entry.nutrients ?? null) : null,
+    nutrients:
+      entry.sourceKind === "manual" && entry.nutrients ? nutrients : null,
+    usda: usda?.food,
     isEstimate: entry.isEstimate,
     intakeIntent: entry.intakeIntent ?? null,
     intakeUpdatedAt: entry.intakeUpdatedAt ?? null,

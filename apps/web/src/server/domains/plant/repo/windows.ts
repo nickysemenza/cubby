@@ -205,7 +205,7 @@ export function plantRoutesFor(
     .join(" · ");
 }
 
-type DayRange = readonly [number, number];
+type DayRange = readonly [number | null, number | null];
 
 /** Cultivar days from the Plant's packet fields; either side may be unset. */
 export type PlantMaturityDays = {
@@ -216,15 +216,15 @@ export type PlantMaturityDays = {
 };
 
 export type ExpectedHarvest = {
-  start: string;
-  end: string;
-  /** "cultivar packet", a cited crop source's name, or "crop estimate". */
-  basis: string;
+  start: string | null;
+  end: string | null;
+  startSource: string | null;
+  endSource: string | null;
   summary: string;
 };
 
 const packetRange = (min: number | null, max: number | null): DayRange | null =>
-  min === null && max === null ? null : [min ?? max!, max ?? min!];
+  min === null && max === null ? null : [min, max];
 
 const formatDay = (date: string): string => formatCalendarDay(date, "monthDay");
 
@@ -242,8 +242,8 @@ const cropBasis = (source: string | undefined): string =>
 const TRANSPLANT_NURSERY_DAYS = 14;
 
 const shiftRange = ([min, max]: DayRange, by: number): DayRange => [
-  Math.max(1, min + by),
-  Math.max(1, max + by),
+  min === null ? null : Math.max(1, min + by),
+  max === null ? null : Math.max(1, max + by),
 ];
 
 /**
@@ -289,32 +289,53 @@ export function expectedHarvestFor(args: {
               basis: `${sowRange.basis}, less ${TRANSPLANT_NURSERY_DAYS} nursery days`,
             }
           : null;
-  const estimates = [
-    { date: args.sowedOn, days: sowRange },
-    { date: args.transplantedOn, days: transplantRange },
-  ].flatMap(({ date, days }) =>
-    date === null || days === null
-      ? []
-      : [
-          {
-            start: shiftPlainDate(date, days.range[0]),
-            end: shiftPlainDate(date, days.range[1]),
-            basis: days.basis,
-          },
-        ],
-  );
-  if (estimates.length === 0) return null;
-  const latest = estimates.reduce((a, b) => (b.start > a.start ? b : a));
-  const start = latest.start;
-  const end = estimates.reduce((a, b) => (b.end > a ? b.end : a), start);
+  const anchors = [
+    { date: args.sowedOn, days: sowRange, label: "sowing" },
+    {
+      date: args.transplantedOn,
+      days: transplantRange,
+      label: "transplanting",
+    },
+  ];
+  const latestBound = (index: 0 | 1) =>
+    anchors
+      .flatMap(({ date, days, label }) => {
+        const offset = days?.range[index];
+        return date && days && offset != null
+          ? [
+              {
+                date: shiftPlainDate(date, offset),
+                source: `${label} · ${days.basis}`,
+              },
+            ]
+          : [];
+      })
+      .sort((left, right) => right.date.localeCompare(left.date))[0];
+  const earliest = latestBound(0);
+  const latest = latestBound(1);
+  if (!earliest && !latest) return null;
+  const start = earliest?.date ?? null;
+  // A maximum from an earlier anchor cannot bound a later minimum.
+  const end = latest && (!start || latest.date >= start) ? latest.date : null;
+  const startSource = earliest?.source ?? null;
+  const endSource = end ? (latest?.source ?? null) : null;
   const span =
-    start === end
-      ? formatDay(start)
-      : `${formatDay(start)} – ${formatDay(end)}`;
+    start && end
+      ? start === end
+        ? formatDay(start)
+        : `${formatDay(start)} – ${formatDay(end)}`
+      : start
+        ? `From ${formatDay(start)}`
+        : `By ${formatDay(end!)}`;
+  const sources =
+    startSource && endSource && startSource !== endSource
+      ? `Earliest from ${startSource}. Latest from ${endSource}`
+      : (startSource ?? endSource);
   return {
     start,
     end,
-    basis: latest.basis,
-    summary: `${span} (${latest.basis})`,
+    startSource,
+    endSource,
+    summary: `${span} (${sources})`,
   };
 }

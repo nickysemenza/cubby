@@ -1143,7 +1143,9 @@ function selectObservationRevision(input: {
     current &&
     (current.memberReviewed ||
       (prior && !restored) ||
-      current.lastSeenAt >= observedAt);
+      (input.revisesFromSameCapture
+        ? current.lastSeenAt > observedAt
+        : current.lastSeenAt >= observedAt));
   const canSupersede =
     !current ||
     (!current.memberReviewed &&
@@ -1198,7 +1200,17 @@ async function resolveObservationIdentities(
       occurrenceKey: observation.sourceEventKey
         ? `event:${observation.sourceEventKey}`
         : `content:${literalFingerprint}:${ordinal}`,
-      revisesFromSameCapture: false,
+      // A re-extraction of an unchanged source can enrich an existing estimate
+      // at the same observed time without creating a second live occurrence.
+      revisesFromSameCapture:
+        Boolean(observation.estimateBounds) &&
+        history.some(
+          (version) =>
+            version.occurrenceKey === `event:${observation.sourceEventKey}` &&
+            version.event.timeBasis === "estimate" &&
+            !version.supersededById &&
+            !version.event.estimateBounds,
+        ),
     });
   }
   const known = new Set(history.map((version) => version.occurrenceKey));

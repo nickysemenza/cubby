@@ -1,3 +1,4 @@
+import { recipeDecisions } from "@cubby/schemas/recipe-shared";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -16,9 +17,12 @@ import {
   type DecisionRecipeGraph,
   hasNutritionAffectingDecisions,
   joinLinePath,
+  newRecipeProductChoices,
   pruneDefaultDecisions,
+  recipeProductChoiceFits,
   resolveLineChoice,
   toWRecipeDecisions,
+  withoutRecipeProductChoices,
 } from "~/lib/recipe-decisions";
 import {
   getRecipeIngredientName,
@@ -29,6 +33,61 @@ import { expandRecipeNeeds } from "~/server/lib/recipe-availability";
 const now = new Date("2026-01-01T00:00:00.000Z");
 
 describe("recipe-decisions pure helpers", () => {
+  it("saves, clears and copies product decisions by exact line path", () => {
+    const productId = testShortcode("product", "selected");
+    const path = "sauce/paste";
+    const decisions = recipeDecisions.parse({
+      [path]: { productId, excluded: false },
+      "sibling/paste": { optionIndex: 1 },
+    });
+    expect(hasNutritionAffectingDecisions({ [path]: { productId } })).toBe(
+      true,
+    );
+    expect(toWRecipeDecisions(decisions)[path]?.product_id).toBe(productId);
+    expect(newRecipeProductChoices(decisions)).toEqual([[path, productId]]);
+    expect(newRecipeProductChoices(decisions, decisions)).toEqual([]);
+    expect(withoutRecipeProductChoices(decisions)).toEqual({
+      [path]: { excluded: false },
+      "sibling/paste": { optionIndex: 1 },
+    });
+    expect(
+      applySubRecipeDecision(decisions, [], path, { optionIndex: 1 }, "single"),
+    ).toEqual({
+      [path]: { optionIndex: 1, excluded: false },
+      "sibling/paste": { optionIndex: 1 },
+    });
+  });
+
+  it("validates membership against the resolved alternative on the actual line", () => {
+    const primary = testShortcode("ingredient", "primary");
+    const alternate = testShortcode("ingredient", "alternate");
+    const row = {
+      id: "line",
+      type: "ingredient" as const,
+      ingredient: { id: primary, name: "Primary" },
+      amounts: [{ value: 100, unit: "g" }],
+      options: [
+        {
+          type: "ingredient" as const,
+          ingredient: { id: alternate, name: "Alternative" },
+        },
+      ],
+    };
+    const resolved = resolveLineChoice(
+      row,
+      "line",
+      {},
+      { line: { optionIndex: 1 } },
+    );
+    expect(recipeProductChoiceFits(resolved, alternate)).toBe(true);
+    expect(recipeProductChoiceFits(resolved, primary)).toBe(false);
+    expect(recipeProductChoiceFits(resolved, undefined)).toBe(false);
+    expect(
+      recipeProductChoiceFits({ ...resolved, excluded: true }, alternate),
+    ).toBe(false);
+    expect(recipeProductChoiceFits(undefined, alternate)).toBe(false);
+  });
+
   it("joins paths cleanly without leading or trailing slashes", () => {
     expect(joinLinePath("", "row-1")).toBe("row-1");
     expect(joinLinePath("row-sauce", "row-spice")).toBe("row-sauce/row-spice");

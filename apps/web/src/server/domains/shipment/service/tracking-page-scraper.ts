@@ -65,6 +65,7 @@ export type TrackingPageParcel = {
   eventDay: string | null;
   expectedFrom: string | null;
   expectedUntil: string | null;
+  expectedText?: string;
 };
 
 export type TrackingPageReading =
@@ -132,6 +133,36 @@ function statusLine(
   return null;
 }
 
+/** Read dates from one labelled estimate, keeping the printed direction or span. */
+function expectedPageDates(markdown: string, today: string) {
+  const day = (value: string) => {
+    const iso = /^\s*(\d{4}-\d{2}-\d{2})\b/u.exec(value)?.[1];
+    return iso && isDay(iso)
+      ? iso
+      : labelledDay(`Date ${value}`, /^Date/u, today);
+  };
+  for (const line of markdown.split("\n")) {
+    const label = EXPECTED_LABEL.exec(line);
+    if (!label) continue;
+    const tail = line
+      .slice(label.index + label[0].length)
+      .replace(/^[\s:]+/u, "");
+    const [first, last] = tail
+      .replace(/^(?:between|from|after|by|before|on)\s+/iu, "")
+      .split(/\s+(?:to|through|and|-)\s+|\s*[–—]\s*/u, 2);
+    const from = day(first ?? "");
+    if (!from) continue;
+    const until = last ? day(last) : null;
+    if (until && until >= from) return { from, until, text: line.trim() };
+    if (/\bby$/iu.test(label[0]) || /^(?:by|before)\s+/iu.test(tail))
+      return { from: null, until: from, text: line.trim() };
+    if (/^(?:from|after)\s+/iu.test(tail))
+      return { from, until: null, text: line.trim() };
+    return { from, until: from, text: line.trim() };
+  }
+  return null;
+}
+
 /** Deterministic reading of a page's Markdown, or null for an unknown layout. */
 function parseTrackingPageText(
   markdown: string,
@@ -139,8 +170,8 @@ function parseTrackingPageText(
   today: string,
 ): TrackingPageParcel[] | null {
   const found = statusLine(markdown);
-  const expectedDay = labelledDay(markdown, EXPECTED_LABEL, today);
-  if (!found && !expectedDay) return null;
+  const expected = expectedPageDates(markdown, today);
+  if (!found && !expected) return null;
   const text = compact(markdown);
   const numbers = expectedNumbers.filter((number) =>
     text.includes(compact(number)),
@@ -155,8 +186,9 @@ function parseTrackingPageText(
     status: found?.status ?? null,
     rawStatus: found?.line ?? "Estimated delivery",
     eventDay: eventDay && eventDay <= today ? eventDay : null,
-    expectedFrom: expectedDay,
-    expectedUntil: expectedDay,
+    expectedFrom: expected?.from ?? null,
+    expectedUntil: expected?.until ?? null,
+    ...(expected ? { expectedText: expected.text } : {}),
   });
   // Several numbers on one page share no per-parcel status Cubby can read.
   return numbers.length > 1 ? null : [parcel(numbers[0] ?? null)];
@@ -186,7 +218,7 @@ function verifiedModelParcels(
         rawStatus: parcel.statusText,
         eventDay: eventDay && eventDay <= today ? eventDay : null,
         expectedFrom: day(parcel.expectedFrom),
-        expectedUntil: day(parcel.expectedUntil) ?? day(parcel.expectedFrom),
+        expectedUntil: day(parcel.expectedUntil),
       },
     ];
   });
@@ -208,8 +240,7 @@ function markupParcels(html: string, today: string): TrackingPageParcel[] {
                 ? parcel.eventDay
                 : null,
             expectedFrom: parcel.expectedArrivalFrom,
-            expectedUntil:
-              parcel.expectedArrivalUntil ?? parcel.expectedArrivalFrom,
+            expectedUntil: parcel.expectedArrivalUntil,
           },
         ]
       : [],

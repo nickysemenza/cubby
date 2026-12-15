@@ -49,6 +49,7 @@ import {
   removeLineDecision,
   summarizeRecipeDecisions,
 } from "../recipe-decision-summary";
+import { MealRecipeProductChoices } from "./product-choices";
 import {
   mealLabel,
   type MealPreparation,
@@ -1029,6 +1030,15 @@ function YieldFields({
           </Stack>
         </Panel>
       )}
+      {onUpdateDecisions && (
+        <Disclosure summary="Ingredient products">
+          <MealRecipeProductChoices
+            source={source}
+            disabled={isUpdatingDecisions}
+            onUpdate={onUpdateDecisions}
+          />
+        </Disclosure>
+      )}
       <Disclosure
         summary="Recipe nutrition details"
         meta={
@@ -1227,6 +1237,7 @@ function PortionDraftRow({
                   yieldBasis: source.yieldBasis,
                   recipeYield: source.recipeYield,
                   servings: source.recipeServings,
+                  servingsUpper: source.recipeServingsUpper,
                   scale: source.scale,
                 })
               : null

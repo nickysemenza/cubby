@@ -42,6 +42,7 @@ fn costing_ing(id: &str, price_per_100g: f64, kcal_per_100g: f64) -> WCostingIng
         products: vec![WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: format!("prod-{id}"),
             price: None,
             unit_mappings: vec![
@@ -783,6 +784,7 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
                         product: WProductInput {
                             name: None,
                             package_form: None,
+                            formulation_id: None,
                             id: "p-ginger".to_string(),
                             price: None,
                             unit_mappings: vec![],

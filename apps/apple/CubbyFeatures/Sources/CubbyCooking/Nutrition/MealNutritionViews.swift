@@ -151,13 +151,7 @@ struct MealNutritionPeopleView: View {
     }
 
     private static func formattedFoodWeight(_ weight: MeasureEstimate) -> String {
-        switch weight {
-        case .complete(let known)
-        where known.upper == nil || abs((known.upper ?? known.lower) - known.lower) < 0.5:
-            return ValueFormat.dualWeight(grams: known.lower)
-        default:
-            return "\(weight.formatted(calories: false)) g"
-        }
+        MeasuredText.weight(MeasuredAmount(weight))
     }
 
     @ViewBuilder private func foodLink(_ food: MealNutritionFood) -> some View {
@@ -221,83 +215,17 @@ private struct MacroGrid: View {
     var prominent = false
     var estimated = false
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    /// Four across, then two by two, then one column: a figure never wraps its unit or its
-    /// partial-estimate "+" onto a second line.
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.md) { cells }
-                Grid(
-                    alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
-                    verticalSpacing: CubbyTokens.Space.sm
-                ) {
-                    GridRow {
-                        macro("Calories", amount: totals.calories, unit: "kcal", calories: true)
-                        macro("Protein", amount: totals.protein, unit: "g")
-                    }
-                    GridRow {
-                        macro("Carbs", amount: totals.carbs, unit: "g")
-                        macro("Fat", amount: totals.fat, unit: "g")
-                    }
-                }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
-            }
-        }
+        NutrientGrid(
+            facts: [
+                fact(.calories, totals.calories), fact(.protein, totals.protein), fact(.carbs, totals.carbs),
+                fact(.fat, totals.fat),
+            ], prominent: prominent)
     }
 
-    @ViewBuilder private var cells: some View {
-        macro("Calories", amount: totals.calories, unit: "kcal", calories: true)
-        macro("Protein", amount: totals.protein, unit: "g")
-        macro("Carbs", amount: totals.carbs, unit: "g")
-        macro("Fat", amount: totals.fat, unit: "g")
-    }
-
-    private func macro(
-        _ label: String, amount: MeasureEstimate, unit: String, calories: Bool = false
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            let value = amount.formatted(calories: calories)
-            let displayValue = estimated && value != "—" ? "~\(value)" : value
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(displayValue)
-                    .font(
-                        prominent ? .title3.weight(.semibold).monospacedDigit() : .callout.monospacedDigit())
-                // The shared cell writes "—" for an unavailable value; a unit beside it says nothing.
-                if value != "—" {
-                    Text(unit)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(1)
-            .fixedSize()
-            if let count = amount.inferredZeroCount, count > 0 {
-                Text("\(count) inferred from label")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(label): \(amount.accessibilityValue(calories: calories, unit: unit))\(estimated && amount.formatted(calories: calories) != "—" ? " (rough estimate)" : "")\(amount.inferredZeroCount.map { $0 > 0 ? ", \($0) contributors inferred from label" : "" } ?? "")"
-        )
-    }
-}
-
-private extension MeasureEstimate {
-    /// The cell text pinned by `golden-vectors/display-format.json`, shared with the web.
-    func formatted(calories: Bool) -> String {
-        ValueFormat.compactEstimate(self, unit: calories ? .kcal : .macro)
-    }
-
-    func accessibilityValue(calories: Bool, unit: String) -> String {
-        ValueFormat.estimate(self, measure: calories ? .kcal : .macro, unit: unit)
+    private func fact(_ nutrient: DiaryNutrient, _ estimate: MeasureEstimate) -> NutrientFact {
+        NutrientFact(
+            id: nutrient.manualKey, label: nutrient.label, amount: MeasuredAmount(estimate),
+            style: nutrient.style, estimated: estimated)
     }
 }

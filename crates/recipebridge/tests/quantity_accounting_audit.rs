@@ -310,11 +310,12 @@ fn dual_weight_equivalents_prefer_metric_grams_deterministically_in_needs_and_co
 }
 
 #[test]
-fn canonical_nutrition_selects_sr_legacy_over_branded_regardless_of_product_order() {
+fn sparse_branded_zeros_never_lower_a_reported_nutrient() {
     let sr_legacy = WProductInput {
         id: "prd-sr".to_string(),
         name: Some("White Rice SR Legacy".to_string()),
         package_form: None,
+        formulation_id: None,
         price: Some(5.14),
         unit_mappings: vec![WUnitMapping {
             a: recipebridge::WAmount {
@@ -357,6 +358,7 @@ fn canonical_nutrition_selects_sr_legacy_over_branded_regardless_of_product_orde
         id: "prd-branded".to_string(),
         name: Some("Organic White Rice Branded".to_string()),
         package_form: None,
+        formulation_id: None,
         price: Some(4.74),
         unit_mappings: vec![],
         food: Some(WFoodInput {
@@ -422,15 +424,19 @@ fn canonical_nutrition_selects_sr_legacy_over_branded_regardless_of_product_orde
             WNutrientsResult::Ok(ok) => &ok.entries,
             other => panic!("expected nutrients ok, got {other:?}"),
         };
-        let kcal = entries.iter().find(|e| e.code == "208").unwrap().value;
-        let fat = entries.iter().find(|e| e.code == "204").unwrap().value;
-        let fiber = entries.iter().find(|e| e.code == "291").unwrap().value;
-        assert!(
-            (kcal - 730.0).abs() < 1e-4,
-            "SR Legacy must win regardless of product order; got {kcal} kcal"
-        );
-        assert!((fat - 1.32).abs() < 1e-4, "got {fat} g fat");
-        assert!((fiber - 2.6).abs() < 1e-4, "got {fiber} g fiber");
+        let bounds = |code: &str| {
+            let entry = entries.iter().find(|e| e.code == code).unwrap();
+            (entry.value, entry.upper_value)
+        };
+        // Both foods report calories, so both count.
+        assert_eq!(bounds("208"), (712.0, Some(730.0)));
+        // Only SR Legacy measured fat and fiber. Branded's 0 is a gap (#4959).
+        assert_eq!(bounds("204"), (1.32, None));
+        assert_eq!(bounds("291"), (2.6, None));
+        let fat = serde_json::to_value(&res.recipes[0].estimates.nutrition[1].estimate).unwrap();
+        assert_eq!(fat["status"], "complete");
+        assert_eq!(fat["coverage"]["alternativesCovered"], 1);
+        assert_eq!(fat["coverage"]["alternativesTotal"], 2);
     }
 }
 
@@ -705,6 +711,7 @@ fn no_silent_underbuy_invariant_holds_for_package_rounding_and_checkout_cost() {
                 id: "prd-tom-28".to_string(),
                 name: Some("Whole Peeled Tomatoes Can 28 oz".to_string()),
                 package_form: Some("can".to_string()),
+                formulation_id: None,
                 price: Some(2.19),
                 unit_mappings: vec![WUnitMapping {
                     a: recipebridge::WAmount {

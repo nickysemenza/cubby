@@ -42,6 +42,7 @@ import { displayImageSummary, displayImagesField } from "./display-images";
 import { expenseLineKindSchema } from "./expense-line-kind";
 import { storedDateRangeSchema } from "./date-range";
 import { z } from "zod";
+import { shipmentEstimateBounds } from "./shipment-evidence";
 import { cents, dollars } from "@cubby/shared";
 import { epochDayOf } from "@cubby/shared/calendar-layout/days";
 import { MAX_CALENDAR_RANGE_DAYS } from "@cubby/shared/calendar-layout/period";
@@ -368,6 +369,7 @@ export const calendarShipmentItem = z.object({
   productNames: z.array(z.string()),
   statusLabel: z.string().nullable(),
   etaWindow: z.string().nullable(),
+  etaBounds: shipmentEstimateBounds.nullable().optional(),
   ...calendarItemBase,
   interaction: z.literal("read-only"),
 });

@@ -64,3 +64,37 @@ test("connected household supports wardrobe screenshots and garden exploration",
   ).toBeVisible();
   await showDetailSection(page, "garden-entries");
 });
+
+test("ingredient comparisons distinguish packages, formulations and missing evidence", async ({
+  page,
+}, testInfo) => {
+  const db = getDb(getFixtureDb());
+  for (const name of ["Rolled oats", "Crunchy granola"]) {
+    const [ingredient] = await db
+      .select({ shortcode: schema.ingredient.shortcode })
+      .from(schema.ingredient)
+      .where(eq(schema.ingredient.name, name));
+    if (!ingredient) throw new Error(`Missing breakfast ingredient: ${name}`);
+    await gotoAuthenticatedPage(page, `/ingredients/${ingredient.shortcode}`);
+    const calories = page.getByRole("button", { name: /^Calories ·/ });
+    await calories.click();
+    if (name === "Rolled oats") {
+      await expect(calories).toContainText("360–380 kcal");
+      await expect(
+        page.getByText("3 of 3 formulations report this nutrient."),
+      ).toBeVisible();
+      await page.getByRole("button", { name: /Compare products/ }).click();
+      await expect(page.getByText("In stock", { exact: true })).toHaveCount(2);
+      await expect(
+        page.getByRole("button", { name: /Label and sources/ }),
+      ).toHaveCount(4);
+    } else {
+      await expect(calories).toContainText("proxy 1/4");
+      await expect(page.getByText(/A serving size alone/)).toBeVisible();
+    }
+    await testInfo.attach(name, {
+      body: await page.screenshot({ fullPage: true, animations: "disabled" }),
+      contentType: "image/png",
+    });
+  }
+});

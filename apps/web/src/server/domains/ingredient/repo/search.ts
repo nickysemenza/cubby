@@ -37,7 +37,9 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { ingredientRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.ingredient.gen";
+import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { normalizeSearchText } from "~/lib/search-normalization";
+import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
@@ -57,6 +59,8 @@ import { ingredientSearch } from "~/server/domains/ingredient/repo/search-read-i
 import { currentProductConversionCoverageCondition } from "~/server/domains/product/repo/conversion-coverage";
 import { productScaffold } from "~/server/domains/product/repo/crud";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
+import { buildNutritionDisplay } from "~/server/domains/product/repo/nutrition-display";
+import { onHandUnitsSql } from "~/server/domains/product/repo/quantity-ledger";
 import {
   appearsInRecipesRefsForIngredientSql,
   computeRecipeUsages,
@@ -609,6 +613,39 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
           ]),
         );
       });
+      const comparison = bind.ids(async (page) => {
+        const linked = await foods.load(page);
+        const codes = [...linked.values()].flatMap((rows) =>
+          rows.map((p) => p.id),
+        );
+        const stocked = codes.length
+          ? await unwrapDb(page.db)
+              .select({ code: product.shortcode })
+              .from(product)
+              .where(
+                and(
+                  inArray(product.shortcode, codes),
+                  sql`${sql.raw(onHandUnitsSql('"Product"'))} > 0`,
+                ),
+              )
+          : [];
+        const exclusions = await unwrapDb(page.db)
+          .select({ id: ingredient.id, naKinds: ingredient.naKinds })
+          .from(ingredient)
+          .where(
+            inArray(
+              ingredient.id,
+              page.ids.map((id) => parseEntityId("ingredient", id)),
+            ),
+          );
+        return {
+          linked,
+          stocked: new Set(stocked.map((row) => row.code)),
+          exclusions: new Map<string, unknown>(
+            exclusions.map((row) => [row.id, row.naKinds]),
+          ),
+        };
+      });
       const usages = bind.ids(({ db, ids }) =>
         loadIngredientRecipeUsages(db, ids),
       );
@@ -639,6 +676,46 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
               loaded.get(row.id) ?? [],
             ),
           }),
+          { scope: "detail" },
+        ),
+        comparison.fields(
+          rawIngredientDetail.pick({ nutritionComparison: true }),
+          (row, { linked, stocked, exclusions }) => {
+            const products = linked.get(row.id) ?? [];
+            const sources = products.filter((p) => p.labelNutrition || p.food);
+            const unit: "g" | "ml" =
+              sources.length > 0 &&
+              sources.every(
+                (p) => !p.labelNutrition && servingBasisUnit(p.food) === "ml",
+              )
+                ? "ml"
+                : "g";
+            const per100 = calculateFoodAmount(
+              { value: 100, unit },
+              {
+                kind: "ingredient",
+                ingredient: {
+                  naKinds: rawIngredientOutput.shape.naKinds.parse(
+                    exclusions.get(row.id) ?? [],
+                  ),
+                  product: products,
+                },
+              },
+            ).totals.nutrition;
+            return {
+              nutritionComparison: {
+                unit,
+                per100,
+                products: products.map((p) => ({
+                  productId: p.id,
+                  name: p.name,
+                  brandName: p.brandName,
+                  stocked: stocked.has(p.id),
+                  display: buildNutritionDisplay(p),
+                })),
+              },
+            };
+          },
           { scope: "detail" },
         ),
         usages.fields(

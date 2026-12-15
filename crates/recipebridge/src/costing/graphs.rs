@@ -1,7 +1,7 @@
-//! Ingredient-level conversion without conflating products' package counts.
+//! Conversion graphs over one product, or over the products shopping may buy for
+//! one need, without conflating their package counts.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
 
 use ingredient::DensityQualifier;
 use ingredient::unit::{
@@ -101,113 +101,55 @@ struct PackageGraph {
 #[derive(Debug)]
 pub(crate) struct AmbiguousPackage;
 
-/// Density, food, and nutrient edges are shared. A route may use the package
-/// edges of one product at a time. When a need has no product identity, all
-/// reachable package interpretations must agree before it is a known quantity.
+/// Physical and money edges are shared. A route may use the package edges of one
+/// product at a time. When a need has no product identity, all reachable package
+/// interpretations must agree before it is a known quantity.
+///
+/// Costing never merges siblings: it holds one [`ProductGraphs::single`] per
+/// product (see `ProductAlternatives`).
 pub(crate) struct ProductGraphs {
     shared_pairs: Vec<(Measure, Measure)>,
     shared_graph: OnceCell<MeasureGraph>,
     products: Vec<PackageGraph>,
-    pub(super) inferred_units: HashSet<String>,
 }
 
-fn nutrient_units(pair: &(Measure, Measure)) -> impl Iterator<Item = String> + '_ {
-    [&pair.0, &pair.1]
-        .into_iter()
-        .filter(|measure| {
-            matches!(
-                measure.kind(),
-                MeasureKind::Nutrient(_) | MeasureKind::Calories
-            )
-        })
-        .map(|measure| measure.unit().to_str().into_owned())
+impl PackageGraph {
+    fn new(pairs: Vec<(Measure, Measure)>) -> Self {
+        Self {
+            pairs,
+            graph: OnceCell::new(),
+        }
+    }
 }
 
 impl ProductGraphs {
+    /// Merge products for planning a physical need. Nutrition is left out: no
+    /// merged figure would describe a real product.
     pub fn new<'a>(products: impl IntoIterator<Item = &'a WProductInput>) -> Self {
         let mut shared_pairs = Vec::new();
-        // Select ONE canonical nutrition source across sibling products using a
-        // deterministic richness ladder (`label > SR Legacy > Foundation > Survey
-        // > Branded`, tie-breaking by measured count, non-zero count, and product
-        // id ascending). Never last-write-wins blend sparse Branded zeros over
-        // complete SR Legacy macros.
-        struct NutritionCandidate<'a> {
-            tier: u8,
-            measured_count: usize,
-            nonzero_count: usize,
-            id: &'a str,
-            nutrition: Vec<(Measure, Measure)>,
-            inferred: Vec<(Measure, Measure)>,
-        }
-        let mut best_nutrition: Option<NutritionCandidate<'a>> = None;
-
         let products = products
             .into_iter()
             .map(|product| {
                 let ProductPairs {
-                    package,
-                    shared,
-                    nutrition,
-                    inferred,
-                    nutrition_tier,
+                    package, shared, ..
                 } = product_non_price_mapping_pairs(product);
                 shared_pairs.extend(shared);
-                if !nutrition.is_empty() || !inferred.is_empty() {
-                    let measured_count = nutrition.len();
-                    let nonzero_count = nutrition
-                        .iter()
-                        .filter(|(_, target)| target.value() > 0.0)
-                        .count();
-                    let cand = NutritionCandidate {
-                        tier: nutrition_tier,
-                        measured_count,
-                        nonzero_count,
-                        id: product.id.as_str(),
-                        nutrition,
-                        inferred,
-                    };
-                    let replaces = match &best_nutrition {
-                        None => true,
-                        Some(curr) => {
-                            (cand.tier, cand.measured_count, cand.nonzero_count)
-                                > (curr.tier, curr.measured_count, curr.nonzero_count)
-                                || ((cand.tier, cand.measured_count, cand.nonzero_count)
-                                    == (curr.tier, curr.measured_count, curr.nonzero_count)
-                                    && cand.id < curr.id)
-                        }
-                    };
-                    if replaces {
-                        best_nutrition = Some(cand);
-                    }
-                }
-                PackageGraph {
-                    pairs: package,
-                    graph: OnceCell::new(),
-                }
+                PackageGraph::new(package)
             })
             .collect();
-
-        let mut inferred_units = HashSet::new();
-        if let Some(chosen) = best_nutrition {
-            let mut chosen_inferred = chosen.inferred;
-            let measured_units: HashSet<String> = chosen
-                .nutrition
-                .iter()
-                .chain(shared_pairs.iter())
-                .flat_map(nutrient_units)
-                .collect();
-            chosen_inferred
-                .retain(|pair| !nutrient_units(pair).any(|unit| measured_units.contains(&unit)));
-            inferred_units = chosen_inferred.iter().flat_map(nutrient_units).collect();
-            shared_pairs.extend(chosen.nutrition);
-            shared_pairs.splice(0..0, chosen_inferred);
-        }
-
         Self {
             shared_pairs,
             shared_graph: OnceCell::new(),
             products,
-            inferred_units,
+        }
+    }
+
+    /// One product's own edges, or no product at all when both are empty.
+    pub(super) fn single(edges: Vec<(Measure, Measure)>, package: Vec<(Measure, Measure)>) -> Self {
+        Self {
+            shared_pairs: edges,
+            shared_graph: OnceCell::new(),
+            products: vec![PackageGraph::new(package)],
         }
     }
 
@@ -430,6 +372,7 @@ impl ProductGraphs {
         index: usize,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
+        bridge_container: bool,
     ) -> Option<ResolvedConversion> {
         let target = MeasureKind::Other("each".to_string());
         let direct = resolve_on_graph(amounts, qualifier, self.product_graph(index)?, target);
@@ -437,8 +380,8 @@ impl ProductGraphs {
             return direct;
         }
         // Implicitly bridge an unmapped retail container (e.g. `1 box` -> `1 each`)
-        // only when sibling products do not disagree on package size.
-        if !self.container_package_is_unambiguous() {
+        // only when the caller found no disagreement on package size.
+        if !bridge_container {
             return None;
         }
         resolve_with_fallback(amounts, |amount| {
@@ -460,13 +403,30 @@ impl ProductGraphs {
     /// Resolve `amounts` to money through both per-product scalar prices (via
     /// `priced_each`, which combines each product's package graph with shared
     /// density/food edges) AND stored money edges in the graph, picking the
-    /// cheapest finite route. Shared by recipe costing and shopping shortfall
-    /// estimation so both surfaces agree.
+    /// cheapest finite route. A scalar price never masks a cheaper, more precise
+    /// stored edge (a real per-ml price beside a whole-bottle one).
     pub(crate) fn cheapest_money(
         &self,
         prices: &[Option<f64>],
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
+    ) -> Option<ResolvedConversion> {
+        self.cheapest_money_bridging(
+            prices,
+            amounts,
+            qualifier,
+            self.container_package_is_unambiguous(),
+        )
+    }
+
+    /// [`Self::cheapest_money`] with the package-size agreement decided by a
+    /// caller that can see more products than this graph holds.
+    pub(super) fn cheapest_money_bridging(
+        &self,
+        prices: &[Option<f64>],
+        amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
+        bridge_container: bool,
     ) -> Option<ResolvedConversion> {
         let scalar = prices
             .iter()
@@ -476,7 +436,7 @@ impl ProductGraphs {
                 if !price.is_finite() {
                     return None;
                 }
-                let each = self.priced_each(index, amounts, qualifier)?;
+                let each = self.priced_each(index, amounts, qualifier, bridge_container)?;
                 let value = each.measure.value() * price;
                 value.is_finite().then(|| {
                     let upper = each.measure.upper_value().map(|bound| bound * price);
@@ -533,6 +493,7 @@ mod tests {
         WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: id.to_string(),
             price,
             unit_mappings: mappings,
@@ -555,7 +516,12 @@ mod tests {
         assert_eq!(weight.unit().to_str(), "g");
 
         let priced = graphs
-            .priced_each(0, &[box_measure], None)
+            .priced_each(
+                0,
+                &[box_measure],
+                None,
+                graphs.container_package_is_unambiguous(),
+            )
             .expect("priced each");
         assert_eq!(priced.measure.value(), 1.0);
         assert_eq!(priced.steps.len(), 1);
@@ -580,7 +546,16 @@ mod tests {
 
         let one_can = Measure::new("can", 1.0);
         assert!(graphs.weight(&one_can, None).is_err());
-        assert!(graphs.priced_each(0, &[one_can], None).is_none());
+        assert!(
+            graphs
+                .priced_each(
+                    0,
+                    &[one_can],
+                    None,
+                    graphs.container_package_is_unambiguous()
+                )
+                .is_none()
+        );
     }
 
     #[test]
@@ -597,7 +572,12 @@ mod tests {
 
         let one_can = Measure::new("can", 1.0);
         let priced = graphs
-            .priced_each(0, &[one_can], None)
+            .priced_each(
+                0,
+                &[one_can],
+                None,
+                graphs.container_package_is_unambiguous(),
+            )
             .expect("explicit multipack price");
         assert!((priced.measure.value() - (1.0 / 6.0)).abs() < 1e-6);
     }
@@ -609,7 +589,16 @@ mod tests {
         let graphs = ProductGraphs::new([&first, &second]);
 
         let one_can = Measure::new("can", 1.0);
-        assert!(graphs.priced_each(0, &[one_can], None).is_none());
+        assert!(
+            graphs
+                .priced_each(
+                    0,
+                    &[one_can],
+                    None,
+                    graphs.container_package_is_unambiguous()
+                )
+                .is_none()
+        );
     }
 
     #[test]
@@ -630,17 +619,36 @@ mod tests {
         let sized_and_price_only = ProductGraphs::new([&sized, &price_only]);
         assert!(
             sized_and_price_only
-                .priced_each(1, std::slice::from_ref(&one_can), None)
+                .priced_each(
+                    1,
+                    std::slice::from_ref(&one_can),
+                    None,
+                    sized_and_price_only.container_package_is_unambiguous()
+                )
                 .is_none()
         );
 
         let weight_and_volume = ProductGraphs::new([&sized, &volume_only]);
         assert!(
             weight_and_volume
-                .priced_each(0, std::slice::from_ref(&one_can), None)
+                .priced_each(
+                    0,
+                    std::slice::from_ref(&one_can),
+                    None,
+                    weight_and_volume.container_package_is_unambiguous()
+                )
                 .is_none()
         );
-        assert!(weight_and_volume.priced_each(1, &[one_can], None).is_none());
+        assert!(
+            weight_and_volume
+                .priced_each(
+                    1,
+                    &[one_can],
+                    None,
+                    weight_and_volume.container_package_is_unambiguous()
+                )
+                .is_none()
+        );
     }
 
     #[test]

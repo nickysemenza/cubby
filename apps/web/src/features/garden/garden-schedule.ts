@@ -144,14 +144,18 @@ const plantingSegments = (planting: PlantingOut): ScheduleSegment[] => {
       variant: "milestone",
     });
   }
-  if (effectivePlantingExpectedHarvestStart) {
+  const harvestEnd = planting.expectedHarvestEnd;
+  const harvestDay = effectivePlantingExpectedHarvestStart ?? harvestEnd;
+  if (harvestDay) {
     segments.push({
       id: `${planting.id}:harvest`,
-      label: effectivePlantingExpectedHarvest ?? "Expected harvest",
-      startDate: effectivePlantingExpectedHarvestStart,
-      endDate:
-        planting.expectedHarvestEnd ?? effectivePlantingExpectedHarvestStart,
-      variant: "range",
+      label: effectivePlantingExpectedHarvest
+        ? `Expected harvest · ${effectivePlantingExpectedHarvest}`
+        : "Expected harvest",
+      startDate: harvestDay,
+      ...(effectivePlantingExpectedHarvestStart && harvestEnd
+        ? { endDate: harvestEnd, variant: "reference" }
+        : { variant: "milestone" }),
     });
   }
   if (planting.season?.end) {

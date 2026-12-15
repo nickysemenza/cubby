@@ -2,6 +2,7 @@ import {
   buildNutrition,
   type MeasureEstimate,
   type NutritionTotals,
+  toStoredTotals,
   withMacros,
 } from "@cubby/schemas/nutrition";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
@@ -13,6 +14,7 @@ import {
   scaleEstimate,
   scaleNutrition,
   scaleTotals,
+  totalsForRead,
 } from "~/lib/nutrition-estimates";
 
 const complete = (
@@ -30,6 +32,23 @@ const totals = (value: number): NutritionTotals =>
     cost: complete(value),
     nutrition: buildNutrition(() => complete(value)),
   });
+
+describe("stored nutrition totals", () => {
+  it("serves a published legacy payload while the new version backfills", () => {
+    const freshAt = new Date("2026-01-01T00:00:00Z");
+    const value = totals(4);
+    const legacy = { cost: value.cost, nutrition: value.nutrition };
+    const stored = toStoredTotals(value);
+    const stale = { status: "pending", reason: "totals_stale" };
+    expect(totalsForRead(legacy, freshAt)).toEqual(value);
+    expect(totalsForRead(stored, null).cost).toEqual(stale);
+    expect(totalsForRead(stored, freshAt)).toEqual(value);
+    expect(totalsForRead(null, freshAt).cost).toEqual({
+      status: "pending",
+      reason: "totals_missing",
+    });
+  });
+});
 
 describe("nutrition estimate arithmetic", () => {
   it("scales point and ranged estimates through WASM", () => {

@@ -13,6 +13,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
@@ -49,6 +50,8 @@ import {
   retainedCarrierClaim,
   assessCarrierPacket,
 } from "./carrier-evidence";
+import { loadCalendarShipmentDates } from "./delivery-state";
+import { datedDeliveryEstimate } from "./estimate";
 import {
   recordShipmentEvidence,
   associateShipment,
@@ -1322,6 +1325,68 @@ describe("Shipment retained evidence", () => {
       purchaseId: null,
       purchaseAssociationReviewed: true,
     });
+  });
+
+  it("enriches a legacy estimate under the same occurrence and replays without duplication", async () => {
+    const base = packet();
+    const today = householdLocalDate();
+    const start = shiftPlainDate(today, 2);
+    const end = shiftPlainDate(today, 4);
+    const capturedAt = new Date().toISOString();
+    const forecast = datedDeliveryEstimate(start, end)!;
+    const { estimateBounds, ...legacyForecast } = forecast;
+    const scan = {
+      ...base.observations[0]!,
+      time: { kind: "instant", value: capturedAt },
+    } as const;
+    const legacyEvent = {
+      ...scan,
+      ...legacyForecast,
+      rawStatus: "Estimated delivery",
+    };
+    const old = capture(
+      "estimate-bounds",
+      [{ ...base, observations: [scan, legacyEvent] }],
+      capturedAt,
+    );
+    const first = await recordShipmentEvidence(ctx.db, old, ctx.actor);
+    expect(first).toMatchObject({
+      shipmentIds: [expect.any(String)],
+      insertedObservations: 2,
+    });
+    const fresh = capture(
+      "estimate-bounds",
+      [{ ...base, observations: [scan, { ...legacyEvent, estimateBounds }] }],
+      capturedAt,
+    );
+    await recordShipmentEvidence(ctx.db, fresh, ctx.actor);
+    const replay = await recordShipmentEvidence(ctx.db, fresh, ctx.actor);
+    expect(replay).toMatchObject({
+      insertedObservations: 0,
+      repeatedObservations: 2,
+    });
+    const oldReplay = await recordShipmentEvidence(ctx.db, old, ctx.actor);
+    expect(oldReplay.insertedObservations).toBe(0);
+    const timeline = await readShipmentTimeline(ctx.db, first.shipmentIds[0]!);
+    expect(timeline.observations).toHaveLength(3);
+    expect(timeline.timeline).toHaveLength(2);
+    expect(
+      timeline.timeline.find(({ event }) => event.timeBasis === "estimate")
+        ?.event,
+    ).toMatchObject({
+      sourceEventKey: `estimate:${end}`,
+      estimateBounds: { from: start, until: end },
+    });
+    expect(timeline.milestones.deliveredAt).toBeNull();
+    const middle = shiftPlainDate(start, 1);
+    expect(await loadCalendarShipmentDates(ctx.db, middle, middle)).toEqual([
+      expect.objectContaining({
+        shortcode: first.shipmentIds[0],
+        stage: "eta",
+        date: start,
+        endDate: end,
+      }),
+    ]);
   });
 
   it("retains A to B to A revisions without resurrecting old replays", async () => {

@@ -51,7 +51,7 @@ const TREND_COLOR = "var(--chart-1)";
 const SCALE_COLOR = "var(--chart-4)";
 const INTAKE_COLOR = "var(--chart-3)";
 const MUTED_LINE_COLOR = "var(--muted-foreground)";
-const GOAL_PACE_SERIES_ID = "Goal pace (projected)";
+const GOAL_PACE_SERIES_ID = "Configured goal pace";
 const BENCHMARK_COLOR = "var(--chart-5)";
 
 export const WEIGHT_TREND_SERIES_ID = "Trend weight";
@@ -1314,7 +1314,7 @@ export function ExpenditureIntakeChart({
             day.expenditureUncertaintyKcal != null
           ) {
             parts.push(
-              `±${formatKcal(day.expenditureUncertaintyKcal)}`,
+              `Heuristic uncertainty ±${formatKcal(day.expenditureUncertaintyKcal)}`,
               CONFIDENCE_LABELS[day.confidence],
             );
           }
@@ -1421,7 +1421,7 @@ export function ExpenditureIntakeChart({
         <span className="text-xs text-muted-foreground tabular-nums">
           {expenditureStatus === "active" &&
           latestState.expenditureUncertaintyKcal != null
-            ? `±${formatKcal(latestState.expenditureUncertaintyKcal)} · `
+            ? `Heuristic uncertainty ±${formatKcal(latestState.expenditureUncertaintyKcal)} · `
             : ""}
           {formatCount(validIntakeDays)} complete or fasting in this view
         </span>
@@ -1449,7 +1449,7 @@ export function ExpenditureIntakeChart({
               <span className="inline-flex items-center gap-1.5">
                 <LineSwatch color={TREND_COLOR} />
                 {hasUncertaintyBand
-                  ? "Adaptive expenditure (± band)"
+                  ? "Adaptive expenditure (heuristic uncertainty band)"
                   : EXPENDITURE_STATUS_LABELS.active}
               </span>
             )}
@@ -1648,7 +1648,7 @@ export function ExpenditureIntakeChart({
                           {" "}
                           · {CONFIDENCE_LABELS[day.confidence]}
                           {day.expenditureUncertaintyKcal != null &&
-                            ` · ±${formatKcal(day.expenditureUncertaintyKcal)}`}
+                            ` · Heuristic uncertainty ±${formatKcal(day.expenditureUncertaintyKcal)}`}
                         </>
                       )}
                       {day.expenditureStatus === "held" &&

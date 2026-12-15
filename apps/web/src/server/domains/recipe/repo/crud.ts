@@ -15,6 +15,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
+import { completeEstimateStatus } from "@cubby/schemas/nutrition";
 import {
   recipeLineOptionAsInput,
   type RecipeLineOptionOut,
@@ -849,9 +850,18 @@ export const findLexicalRecipeCandidatesBatch = async (
 
 /** A nullable tag array is empty when null or zero-length. */
 
-/** A computed total, absent until the recipe's totals are computed. */
-const recipeTotalSql = (path: string) =>
-  sql`CASE WHEN ${recipe.totalsPublishedAt} IS NOT NULL THEN (${recipe.totals} #>> ${sql.raw(`'${path}'`)})::numeric END`;
+/** Match totalsPreview exactly so hidden scalar previews never drive sorting.
+ * Published legacy values stay readable while the catch-up job replaces them. */
+const recipeTotalSql = (path: string, digits: number) => {
+  const estimate = sql`(${recipe.totals} #> ${sql.raw(`'${path}'`)})`;
+  return sql`CASE WHEN ${recipe.totalsPublishedAt} IS NOT NULL
+    AND ${estimate} ->> 'status' = ${completeEstimateStatus.value}
+    AND (${estimate} ->> 'upper' IS NULL OR
+      (${estimate} ->> 'upper')::numeric = (${estimate} ->> 'lower')::numeric)
+    AND (${estimate} #>> '{coverage,alternativesCovered}') IS NOT DISTINCT FROM
+      (${estimate} #>> '{coverage,alternativesTotal}')
+    THEN round((${estimate} ->> 'lower')::numeric, ${digits}) END`;
+};
 
 const qb = new QueryBuilder();
 
@@ -971,8 +981,8 @@ const loadRecipeVariants = async (
 export const recipeScaffold = listScaffold("recipe", recipe, {
   readSchema: recipeRepositoryReadSchema,
   derived: {
-    costTotal: recipeTotalSql("{cost,lower}"),
-    caloriesTotal: recipeTotalSql("{nutrition,kcal,lower}"),
+    costTotal: recipeTotalSql("{cost}", 2),
+    caloriesTotal: recipeTotalSql("{nutrition,kcal}", 0),
     source: [
       sql`${recipe.sourceType}`,
       sql`${recipe.sourceUrl}`,

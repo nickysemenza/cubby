@@ -1,6 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
-import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import {
+  recipeServingBoundsForRead,
+  type RecipeDecisions,
+} from "@cubby/schemas/recipe-shared";
 import { cn } from "cn";
 import { useEffect, useMemo, useState } from "react";
 
@@ -8,8 +11,9 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { useWakeLock } from "~/lib/hooks/use-wake-lock";
-import { formatCount, formatCurrency } from "~/lib/number-format";
-import { scaleNutrition } from "~/lib/nutrition-estimates";
+import { formatCount } from "~/lib/number-format";
+import { scaleEstimate, scaleNutrition } from "~/lib/nutrition-estimates";
+import { compactCostText } from "~/lib/nutrition-format";
 import {
   buildWeightPresentation,
   resolveQuantityDisplay,
@@ -39,12 +43,11 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
-  getEffectiveServings,
   getRecipeNutritionBasis,
   recipeTimeEntries,
 } from "../../entity/presentation/recipe-utils";
+import { formatRecipeBounds } from "../../entity/presentation/recipe-yield";
 import { NutritionLabel } from "../nutrition/nutrition-label";
-import { FloorGlyph } from "./floor-glyph";
 import { lookupIngredientRef } from "./recipe-instructions";
 import type { RecipeSummaryModel, SummaryLine } from "./recipe-summary-model";
 import { summaryLineFor } from "./recipe-summary-model";
@@ -598,8 +601,8 @@ function ServingsStepper({
   factor: number;
   onFactorChange: (factor: number) => void;
 }) {
-  const baseServings = getEffectiveServings(recipe);
-  if (baseServings == null || baseServings <= 0) {
+  const bounds = recipeServingBoundsForRead(recipe);
+  if (!bounds || bounds.upper != null) {
     return (
       <Row align="center" gap="xs">
         <Button
@@ -613,7 +616,9 @@ function ServingsStepper({
           <DecrementIcon />
         </Button>
         <span className="min-w-12 text-center font-mono text-sm tabular-nums">
-          {formatCount(factor, 2)}×
+          {bounds?.upper != null
+            ? `${formatRecipeBounds(bounds.lower * factor, bounds.upper * factor)} servings`
+            : `${formatCount(factor, 2)}×`}
         </span>
         <Button
           type="button"
@@ -627,6 +632,7 @@ function ServingsStepper({
       </Row>
     );
   }
+  const baseServings = bounds.lower;
   const servings = roundTo(baseServings * factor, 2);
   const step = (delta: number) => {
     const next = Math.max(1, Math.round(servings) + delta);
@@ -676,22 +682,13 @@ function Economics({
   if (!totals) return null;
   const cost = totals.estimates.cost;
   const basis = getRecipeNutritionBasis(recipe, "serving", factor);
-  const servings = getEffectiveServings(model.scaledRecipe);
-  const costLower =
-    cost.status === "complete" || cost.status === "partial" ? cost.lower : null;
+  const costKnown = cost.status === "complete" || cost.status === "partial";
   return (
     <Disclosure
       summary="Economics & nutrition"
       keepFolded
       className="border-t border-foreground pt-2"
-      meta={
-        costLower != null ? (
-          <>
-            {formatCurrency(costLower)} to cook
-            {cost.status === "partial" ? <FloorGlyph /> : null}
-          </>
-        ) : undefined
-      }
+      meta={costKnown ? <>{compactCostText(cost)} to cook</> : undefined}
     >
       <div className="flex flex-wrap items-start gap-6 pt-2">
         <dl className="grid min-w-40 gap-2 text-sm">
@@ -699,18 +696,17 @@ function Economics({
             <dt className="text-2xs tracking-wide text-muted-foreground uppercase">
               Cost to cook
             </dt>
-            <dd className="font-mono tabular-nums">
-              {costLower != null ? formatCurrency(costLower) : "—"}
-              {cost.status === "partial" ? <FloorGlyph /> : null}
-            </dd>
+            <dd className="font-mono tabular-nums">{compactCostText(cost)}</dd>
           </div>
-          {servings != null && servings > 0 && costLower != null ? (
+          {basis.hasServing && costKnown ? (
             <div>
               <dt className="text-2xs tracking-wide text-muted-foreground uppercase">
                 Per serving
               </dt>
               <dd className="font-mono tabular-nums">
-                {formatCurrency(costLower / servings, 2)}
+                {compactCostText(
+                  scaleEstimate(cost, basis.factor, basis.upperFactor),
+                )}
               </dd>
             </div>
           ) : null}
@@ -724,13 +720,16 @@ function Economics({
           </div>
           {cost.status === "partial" ? (
             <Description size="xs" className="max-w-56">
-              Figures marked ◐ are floors: some ingredients have no price or
-              nutrition yet.
+              A plus marks the known subtotal when some prices are missing.
             </Description>
           ) : null}
         </dl>
         <NutritionLabel
-          estimates={scaleNutrition(totals.estimates.nutrition, basis.factor)}
+          estimates={scaleNutrition(
+            totals.estimates.nutrition,
+            basis.factor,
+            basis.upperFactor,
+          )}
           servingLabel={basis.label}
         />
       </div>

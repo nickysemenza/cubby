@@ -14,9 +14,8 @@ struct RecipeQuickLogSheet: View {
     private struct Preparation {
         let id: String
         let caption: String
-        let yieldGrams: Double?
+        let nutrition: BatchNutrition
         let warnings: [String]
-        let caloriesKnown: Bool
     }
 
     let recipe: Recipe
@@ -36,9 +35,9 @@ struct RecipeQuickLogSheet: View {
     @State private var logForBoth = false
     @State private var useNewBatch: Bool?
     @State private var preparation: Preparation?
-    @State private var recipeYieldGrams: Double?
+    /// A new batch at 1×; nil until the recipe loads.
+    @State private var recipeNutrition: BatchNutrition?
     @State private var recipeWarnings: [String] = []
-    @State private var recipeCaloriesKnown: Bool?
     @State private var portions: [String: Portion] = [:]
     @State private var loadedUsualRequest: UsualRequest?
     @State private var editedPortions: Set<String> = []
@@ -99,6 +98,8 @@ struct RecipeQuickLogSheet: View {
 
     static func defaultsToNewBatch(preparationID: String?) -> Bool { preparationID == nil }
 
+    private var batchNutrition: BatchNutrition? { newBatch ? recipeNutrition : preparation?.nutrition }
+
     private var newBatch: Bool { useNewBatch ?? Self.defaultsToNewBatch(preparationID: preparation?.id) }
 
     var body: some View {
@@ -146,8 +147,7 @@ struct RecipeQuickLogSheet: View {
                 ForEach(newBatch ? recipeWarnings : preparation?.warnings ?? [], id: \.self) {
                     NutritionWarningLine(message: $0)
                 }
-                let caloriesKnown = newBatch ? recipeCaloriesKnown : preparation?.caloriesKnown
-                if !isLoading, caloriesKnown == false {
+                if !isLoading, let batchNutrition, batchNutrition.totals.calories.bounds == nil {
                     NutritionWarningLine(
                         message: "This recipe has no calorie total yet. You can still log the portions.")
                 }
@@ -233,14 +233,36 @@ struct RecipeQuickLogSheet: View {
                     Text($0).tag($0)
                 }
             }
-            if ["g", "oz"].contains(portion.unit.lowercased()), !isLoading,
-                (newBatch ? recipeYieldGrams : preparation?.yieldGrams) == nil
-            {
-                NutritionWarningLine(
-                    message: "Calories need a cooked yield for this weight. You can still log the amount.")
-                Button("Review recipe yield") { editingYield = true }
+            if !isLoading, let value = portion.amount?.value, let batchNutrition {
+                if let preview = batchNutrition.portion(value, unit: portion.unit) {
+                    portionPreview(preview)
+                } else if ["g", "oz"].contains(portion.unit.lowercased()) {
+                    NutritionWarningLine(
+                        message: "Calories need a cooked yield for this weight. You can still log the amount."
+                    )
+                    Button("Review recipe yield") { editingYield = true }
+                } else if portion.unit == "serving" {
+                    NutritionWarningLine(
+                        message:
+                            "Calories need a serving count for this recipe. You can still log the amount."
+                    )
+                }
             }
         }
+    }
+
+    private func portionPreview(_ preview: MacroRollup) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(preview.label(.calories))
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(CubbyTokens.foreground)
+            Text(preview.macroLabel)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("This portion: \(preview.spokenSummary())")
     }
 
     private var input: DiaryLogRecipeInput? {
@@ -334,11 +356,14 @@ struct RecipeQuickLogSheet: View {
             guard !Task.isCancelled else { return }
             preparation = next
             if useNewBatch == false, next == nil { useNewBatch = nil }
-            recipeYieldGrams = RecipeSummaryModel.yieldGrams(in: row?.raw) ?? recipe.suggestion?.yieldGrams
-            recipeWarnings = RecipeSummaryModel.warningMessages(in: row?.raw)
-            recipeCaloriesKnown = row.map {
-                SummaryEstimate($0.raw["totals"]?["macros"]?["calories"]) != nil
+            recipeNutrition = row.map { row in
+                BatchNutrition(
+                    totals: MacroRollup(json: row.raw["totals"]),
+                    yieldGrams: RecipeSummaryModel.yieldGrams(in: row.raw)
+                        ?? recipe.suggestion?.yieldGrams.map { MeasuredBounds($0) },
+                    servings: RecipeSummaryModel.servings(in: row.raw))
             }
+            recipeWarnings = RecipeSummaryModel.warningMessages(in: row?.raw)
         } catch  where !Task.isCancelled {
             preparationError = error.userMessage
         } catch { return }
@@ -349,38 +374,36 @@ struct RecipeQuickLogSheet: View {
     ) -> Preparation? {
         let summary = batch.sourceSummary
         let grams = summary?.unassignedGrams ?? suggested?.remainingGrams
-        let servings: Double?
+        let servings: MeasuredBounds?
         if let known = suggested?.remainingServings {
-            servings = known
-        } else if let summary, summary.sharedGrams == 0,
-            case .complete(let share) = summary.assignedShare,
-            share.upper == nil || share.upper == share.lower
-        {
-            servings = batch.recipeServings.map { max(0, 1 - share.lower) * $0 * batch.scale }
+            servings = MeasuredBounds(known)
+        } else if let summary, summary.sharedGrams == 0, case .complete(let share) = summary.assignedShare {
+            // The most that is left follows from the least that was assigned.
+            servings = batch.recipeServings.map { count in
+                MeasuredBounds(
+                    lower: max(0, 1 - (share.upper ?? share.lower)), upper: max(0, 1 - share.lower)
+                ).scaled(by: count * batch.scale)
+            }
         } else {
             servings = nil
         }
-        if grams.map({ $0 <= 0 }) == true || servings.map({ $0 <= 0 }) == true { return nil }
+        if grams.map({ $0 <= 0 }) == true || servings.map({ $0.upper <= 0 }) == true { return nil }
         guard grams != nil || servings != nil || suggested != nil else { return nil }
-        let yield: Double? =
+        let yield: MeasuredBounds? =
             switch batch.yieldBasis {
-            case .value1(let basis) where basis.upperGrams == nil: basis.lowerGrams
-            case .value1, .value2, .unrecognized: suggested?.totalYieldGrams
+            case .value1(let basis): MeasuredBounds(lower: basis.lowerGrams, upper: basis.upperGrams)
+            case .value2, .unrecognized: suggested?.totalYieldGrams.map { MeasuredBounds($0) }
             }
+        var totals = MacroRollup()
+        totals.add(totals: batch.totals)
         return Preparation(
             id: batch.mealRecipeId,
             caption: FoodIdentityPresentation.leftovers(
                 cookedOn: batch.sourceMeal.date.rawValue, grams: grams, servings: servings),
-            yieldGrams: yield,
-            warnings: batch.warnings?.map(\.message) ?? [],
-            caloriesKnown: caloriesKnown(batch.totals.macros.calories))
-    }
-
-    private static func caloriesKnown(_ estimate: MeasureEstimate) -> Bool {
-        switch estimate {
-        case .complete, .partial: true
-        case .unavailable, .pending, .unrecognized: false
-        }
+            nutrition: BatchNutrition(
+                totals: totals, yieldGrams: yield,
+                servings: batch.recipeServings.map { MeasuredBounds($0 * batch.scale) }),
+            warnings: batch.warnings?.map(\.message) ?? [])
     }
 
     private func candidateMeals(using client: CubbyClient, suggested: DiaryRecentPreparation?) async throws

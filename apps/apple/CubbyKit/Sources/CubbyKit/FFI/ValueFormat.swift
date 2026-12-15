@@ -175,10 +175,24 @@ public enum ValueFormat {
     /// `count` for an integer count of records or items.
     public static func count(_ value: Int) -> String { count(Double(value)) }
 
+    private static func evidenceSuffix(_ estimate: MeasureEstimate) -> String {
+        let counts: (Int?, Int?)
+        switch estimate {
+        case .complete(let value):
+            counts = (value.coverage.alternativesCovered, value.coverage.alternativesTotal)
+        case .partial(let value):
+            counts = (value.coverage.alternativesCovered, value.coverage.alternativesTotal)
+        default: return ""
+        }
+        guard let known = counts.0, let total = counts.1, known < total else { return "" }
+        let label = known == 1 ? "proxy" : "coverage"
+        return " · \(label) \(known)/\(total)"
+    }
+
     /// The one-line cell for a server estimate; an unrecognized variant is unsupported.
     public static func compactEstimate(_ estimate: MeasureEstimate, unit: CompactUnit) -> String {
         guard let figure = Estimate(estimate) else { return "Unsupported estimate" }
-        return compactEstimate(figure, unit: unit)
+        return compactEstimate(figure, unit: unit) + evidenceSuffix(estimate)
     }
 
     /// The long form for a server estimate (`420 kcal known · partial`, `Pending`, `N/A`).
@@ -186,7 +200,7 @@ public enum ValueFormat {
         -> String
     {
         guard let figure = Estimate(estimate) else { return "Unsupported estimate" }
-        return self.estimate(figure, measure: measure, unit: unit)
+        return self.estimate(figure, measure: measure, unit: unit) + evidenceSuffix(estimate)
     }
 }
 

@@ -20,40 +20,51 @@ struct BothBudgetsImpactCard: View {
                             Text(item.personName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(CubbyTokens.foreground)
-                            Text(
-                                "+\(NutritionFormat.kcal(item.deltaCalories)) kcal · +\(NutritionFormat.grams(item.deltaProtein))g P"
-                            )
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            Text("\(item.isReplacing ? "Portion" : "Adds") \(portionText(item))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
                         Spacer(minLength: CubbyTokens.Space.sm)
                         VStack(alignment: .trailing, spacing: 2) {
-                            if let remaining = item.remainingCaloriesAfter {
-                                Text(NutritionFormat.signedDelta(remaining, unit: "kcal", calories: true))
-                                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(
-                                        remaining < -0.5 ? CubbyTokens.urgency : CubbyTokens.positive)
-                            } else {
-                                Text("\(NutritionFormat.kcal(item.resultingCalories)) kcal total")
-                                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.foreground)
-                            }
-                            if let proteinLeft = item.remainingProteinAfter {
-                                Text("Protein: \(NutritionFormat.signedDelta(proteinLeft, unit: "g"))")
+                            let calories = item.goalProgress(.calories)
+                            Text(
+                                calories?.label(style: .calories)
+                                    ?? "\(item.resulting.label(.calories)) total"
+                            )
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(
+                                calories?.isOver == true ? CubbyTokens.urgency : CubbyTokens.foreground)
+                            if let protein = item.goalProgress(.protein) {
+                                Text("Protein: \(protein.label(style: .grams))")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                         }
+                        .multilineTextAlignment(.trailing)
                     }
                     .padding(CubbyTokens.Space.sm)
                     .background(
                         RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                             .fill(CubbyTokens.well)
                     )
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken(item))
                 }
             }
         }
+    }
+
+    private func portionText(_ item: BudgetImpactPreview) -> String {
+        "\(item.portion.label(.calories)) · P \(item.portion.label(.protein))"
+    }
+
+    private func spoken(_ item: BudgetImpactPreview) -> String {
+        let after =
+            item.goalProgress(.calories).map { "calories \($0.spoken(style: .calories))" }
+            ?? "\(item.resulting.spoken(.calories)) in total"
+        let protein = item.goalProgress(.protein).map { ", protein \($0.spoken(style: .grams))" } ?? ""
+        return
+            "\(item.personName), \(item.isReplacing ? "portion" : "adds") \(item.portion.spokenSummary([.calories, .protein])). After saving, \(after)\(protein)"
     }
 }
 
@@ -163,9 +174,16 @@ struct QuickLogFoodSheet: View {
     }
 
     private var unitOptions: [String] {
+        if let selectedUsdaUnit { return [selectedUsdaUnit] }
         let activeUnit = usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit
         return Self.commonUnits.contains(activeUnit) || activeUnit.isEmpty
             ? Self.commonUnits : [activeUnit] + Self.commonUnits
+    }
+
+    private var selectedUsdaUnit: String? {
+        if case .usdaFood(_, let unit, _, _, _, _) = selectedHit?.kind { return unit }
+        if selectedRecent?.fdcID != nil { return selectedRecent?.lastAmount?.unit }
+        return nil
     }
 
     init(
@@ -193,7 +211,9 @@ struct QuickLogFoodSheet: View {
 
         let startMode: Mode
         if let editing {
-            if case .manual = editing.food {
+            if case .manual(let food) = editing.food,
+                (food.nutritionProvenance.valueIfPresent ?? nil)?.source != .usda
+            {
                 startMode = .quickMacros
             } else {
                 startMode = .search
@@ -225,6 +245,22 @@ struct QuickLogFoodSheet: View {
                     kind: .ingredient(id: i.ingredientId))
                 _selectedHit = State(initialValue: hit)  // state-init-ok
             case .manual(let m):
+                if let usda = (m.nutritionProvenance.valueIfPresent ?? nil)?.usda,
+                    let amount = m.amount, amount.value > 0
+                {
+                    let fdcID = usda.fdcId
+                    let per100 = 100 / amount.value
+                    _selectedHit = State(
+                        initialValue: .init(  // state-init-ok
+                            id: "usda:\(fdcID)", title: m.name, subtitle: usda.dataTypeLabel,
+                            kind: .usdaFood(
+                                fdcID: fdcID, basisUnit: amount.unit,
+                                kcalPer100: m.nutrients["kcal"].map { $0 * per100 },
+                                proteinPer100: m.nutrients["protein"].map { $0 * per100 },
+                                carbsPer100: m.nutrients["carbs"].map { $0 * per100 },
+                                fatPer100: m.nutrients["fat"].map { $0 * per100 })))
+                    break
+                }
                 let kcal = m.nutrients["kcal"].map { ValueFormat.number($0) } ?? ""
                 let protein = m.nutrients["protein"].map { ValueFormat.number($0) } ?? ""
                 let carbs = m.nutrients["carbs"].map { ValueFormat.number($0) } ?? ""
@@ -285,36 +321,34 @@ struct QuickLogFoodSheet: View {
     }
 
     private var previewImpacts: [BudgetImpactPreview] {
-        let baseMacros: (kcal: Double, protein: Double, carbs: Double, fat: Double)?
+        let portion: MacroRollup?
         if mode == .quickMacros {
-            let n = quickMacrosNutrients
-            guard n["kcal"] != nil else { return [] }
-            baseMacros = (n["kcal"] ?? 0, n["protein"] ?? 0, n["carbs"] ?? 0, n["fat"] ?? 0)
-        } else if case .usdaFood(_, let k, let p, let c, let f) = selectedHit?.kind,
-            let amount = parsedAmount, amount.unit.lowercased() == "g"
+            let nutrients = quickMacrosNutrients
+            portion = nutrients.isEmpty ? nil : MacroRollup(manual: nutrients)
+        } else if case .usdaFood(_, let unit, let kcal, let protein, let carbs, let fat) = selectedHit?.kind,
+            let amount = parsedAmount, amount.unit == unit
         {
-            guard let k else { return [] }
-            let factor = amount.value / 100.0
-            baseMacros = (k * factor, (p ?? 0) * factor, (c ?? 0) * factor, (f ?? 0) * factor)
-        } else if case .manual(let nutrients) = selectedRecent?.source, nutrients["kcal"] != nil {
-            baseMacros = (
-                nutrients["kcal"] ?? 0, nutrients["protein"] ?? 0, nutrients["carbs"] ?? 0,
-                nutrients["fat"] ?? 0
-            )
+            let per100 = ["kcal": kcal, "protein": protein, "carbs": carbs, "fat": fat]
+            portion = MacroRollup(manual: per100.compactMapValues { $0 }).scaled(by: amount.value / 100)
+        } else if case .manual(let nutrients) = selectedRecent?.source, !nutrients.isEmpty {
+            let base = MacroRollup(manual: nutrients, isEstimate: selectedRecent?.isEstimate ?? false)
+            if selectedRecent?.fdcID != nil, let original = selectedRecent?.lastAmount,
+                let amount = parsedAmount, original.unit == amount.unit, original.value > 0
+            {
+                portion = base.scaled(by: amount.value / original.value)
+            } else {
+                portion = base
+            }
         } else {
-            baseMacros = nil
+            portion = nil
         }
-        guard let base = baseMacros, !selectedPersonID.isEmpty else { return [] }
-        var deltas: [String: (calories: Double, protein: Double, carbs: Double, fat: Double)] = [
-            selectedPersonID: (base.kcal, base.protein, base.carbs, base.fat)
-        ]
+        guard let portion, !selectedPersonID.isEmpty else { return [] }
+        var portions = [selectedPersonID: portion]
         if logForBoth, let other = otherPerson {
-            deltas[other.id] = (
-                base.kcal * secondPersonScale, base.protein * secondPersonScale,
-                base.carbs * secondPersonScale, base.fat * secondPersonScale
-            )
+            portions[other.id] = portion.scaled(by: secondPersonScale)
         }
-        return model.budgetImpacts(deltasByPerson: deltas)
+        let editedID = editing?.food.id
+        return model.budgetImpacts(portionsByPerson: portions) { $0.id == editedID }
     }
 
     var body: some View {
@@ -670,9 +704,13 @@ struct QuickLogFoodSheet: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    ForEach(["50", "100", "150", "200", "1", "2"], id: \.self) { preset in
+                    ForEach(
+                        selectedUsdaUnit == nil
+                            ? ["50", "100", "150", "200", "1", "2"] : ["50", "100", "150", "200"], id: \.self
+                    ) { preset in
                         CubbyButton(preset, role: .quiet) {
-                            let unit = (preset == "1" || preset == "2") ? "serving" : "g"
+                            let unit =
+                                selectedUsdaUnit ?? ((preset == "1" || preset == "2") ? "serving" : "g")
                             if usesMemberDrafts {
                                 setMemberDraft(
                                     personID: selectedPersonID, valueText: preset, unit: unit, edited: true)
@@ -699,6 +737,7 @@ struct QuickLogFoodSheet: View {
 
     private var selectedSourceLabel: String? {
         if case .usdaFood = selectedHit?.kind { return "USDA" }
+        if selectedRecent?.fdcID != nil { return "USDA" }
         if case .manual = selectedRecent?.source { return "Manual" }
         return nil
     }
@@ -721,7 +760,7 @@ struct QuickLogFoodSheet: View {
                 NutritionWarningLine(message: "This serving may need a weight mapping to calculate calories.")
                 Button("Review serving mapping") { showingNutritionEditor = true }
             }
-        } else if case .usdaFood(_, nil, _, _, _) = selectedHit?.kind {
+        } else if case .usdaFood(_, _, nil, _, _, _) = selectedHit?.kind {
             NutritionWarningLine(
                 message: "USDA has no calorie value for this food. You can still log the amount.")
         }
@@ -796,7 +835,7 @@ struct QuickLogFoodSheet: View {
                 if let prep = recipe.recentPreparation {
                     let caption = FoodIdentityPresentation.leftovers(
                         cookedOn: prep.cookedOn.rawValue, grams: prep.remainingGrams,
-                        servings: prep.remainingServings)
+                        servings: prep.remainingServings.map { MeasuredBounds($0) })
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         Image(.history).accessibilityHidden(true)
                         Text("Leftovers · \(caption)")
@@ -908,7 +947,7 @@ struct QuickLogFoodSheet: View {
             }
         let amount = item.usualAmount ?? item.draft.amount
         return RecentFrequentFood(
-            id: item.key, name: item.name, source: source,
+            id: item.key, name: item.name, source: source, fdcID: item.draft.fdcID,
             lastAmount: amount.map { ($0.value, $0.unit) }, lastEaterID: item.draft.personID,
             count: item.timesLogged, lastDate: item.lastLoggedOn, isEstimate: item.draft.isEstimate)
     }
@@ -968,7 +1007,9 @@ struct QuickLogFoodSheet: View {
             return !quickMacrosNutrients.isEmpty
         }
         if selectedHit != nil || selectedRecent != nil {
-            if case .usdaFood(_, nil, nil, nil, nil) = selectedHit?.kind { return false }
+            if let selectedUsdaUnit {
+                return parsedAmount?.unit == selectedUsdaUnit
+            }
             if logForBoth, catalogSubject != nil, otherPerson != nil, secondAmount == nil { return false }
             if case .manual = selectedRecent?.source { return true }
             return parsedAmount != nil
@@ -1011,7 +1052,7 @@ struct QuickLogFoodSheet: View {
         selectedHit = hit
         selectedRecent = nil
         amountValueText = "100"
-        amountUnit = "g"
+        amountUnit = selectedUsdaUnit ?? "g"
         memberDrafts = [:]
     }
 
@@ -1051,6 +1092,12 @@ struct QuickLogFoodSheet: View {
                     sourceKind: "ingredient",
                     ingredientID: id, assignments: assignments, isEstimate: item.isEstimate)
             case .manual(let nutrients):
+                if let fdcID = item.fdcID {
+                    try await model.saveUsdaFoodEntries(
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        editingID: nil, fdcID: fdcID, assignments: assignments, isEstimate: item.isEstimate)
+                    break
+                }
                 try await model.saveFoodEntries(
                     slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
                     sourceKind: "manual",
@@ -1191,23 +1238,18 @@ struct QuickLogFoodSheet: View {
                         sourceKind: "ingredient", ingredientID: id,
                         assignments: buildAssignments(baseAmount: parsedAmount),
                         isEstimate: isEstimate)
-                case .usdaFood(_, let k, let p, let c, let f):
-                    guard let amount = parsedAmount, amount.unit.lowercased() == "g", amount.value.isFinite
+                case .usdaFood(let fdcID, let unit, _, _, _, _):
+                    guard let amount = parsedAmount, amount.unit == unit, amount.value.isFinite
                     else {
-                        errorMessage = "Enter the USDA food weight in grams."
+                        errorMessage = "Enter the USDA food amount in \(unit)."
                         return
                     }
-                    let factor = amount.value / 100.0
-                    var nutrients: [String: Double] = [:]
-                    if let k { nutrients["kcal"] = k * factor }
-                    if let p { nutrients["protein"] = p * factor }
-                    if let c { nutrients["carbs"] = c * factor }
-                    if let f { nutrients["fat"] = f * factor }
-                    try await model.saveFoodEntries(
+                    let assignments = buildAssignments(baseAmount: amount)
+                    try await model.saveUsdaFoodEntries(
                         slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
                         editingID: editingEntryID,
-                        sourceKind: "manual", manualName: hit.title, manualNutrients: nutrients,
-                        assignments: buildAssignments(baseAmount: parsedAmount),
+                        fdcID: fdcID,
+                        assignments: assignments,
                         isEstimate: isEstimate)
                 case .recipe:
                     break
@@ -1231,6 +1273,13 @@ struct QuickLogFoodSheet: View {
                         sourceKind: "ingredient",
                         ingredientID: id, assignments: assignments, isEstimate: isEstimate)
                 case .manual(let nutrients):
+                    if let fdcID = recent.fdcID {
+                        try await model.saveUsdaFoodEntries(
+                            slot: selectedSlot,
+                            existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                            editingID: nil, fdcID: fdcID, assignments: assignments, isEstimate: isEstimate)
+                        break
+                    }
                     try await model.saveFoodEntries(
                         slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
                         sourceKind: "manual",

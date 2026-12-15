@@ -12,6 +12,13 @@ import { getDb } from "~/server/db/helpers/core";
 import { email } from "~/server/db/schema";
 import { readShipmentTimeline } from "~/server/domains/shipment/repo/timeline";
 
+import { formatDeliveryEstimateBounds } from "./estimate";
+
+const forecastDetail = (event: ShipmentObservationInput) =>
+  event.timeBasis === "estimate"
+    ? formatDeliveryEstimateBounds(event.estimateBounds)
+    : null;
+
 const eventLabels = {
   label_created: "Label created",
   vendor_shipped: "Seller reported shipped",
@@ -128,7 +135,7 @@ export async function shipmentTrackingReport(
           id: null,
           key: row.observationIds.join(":"),
           title: row.event.rawStatus,
-          trailing: null,
+          trailing: forecastDetail(row.event),
           time: eventTime(row.event, reportedAt),
           state: {
             kind:
@@ -164,7 +171,7 @@ export async function shipmentTrackingReport(
         id: null,
         key: row.observationId,
         title: row.rawStatus,
-        trailing: null,
+        trailing: forecastDetail(row),
         time: eventTime(row, reportingTime(row)),
         badges: [
           {

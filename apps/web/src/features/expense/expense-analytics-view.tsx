@@ -4,6 +4,7 @@ import {
   expenseFiltersSchema,
   type Trade,
 } from "@cubby/schemas/project";
+import { countLabel } from "@cubby/shared/pluralize";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
@@ -295,6 +296,13 @@ function ExpenseAnalytics({
           }
           summary={summary}
         />
+        {summary.unpricedCount > 0 && (
+          <p className="my-0 text-sm text-muted-foreground">
+            {countLabel(summary.unpricedCount, "expense")} without a recorded
+            amount. Dollar totals reflect priced entries, including recorded
+            credits.
+          </p>
+        )}
         <AllocationShareNote
           filters={filters}
           net={summary.net}

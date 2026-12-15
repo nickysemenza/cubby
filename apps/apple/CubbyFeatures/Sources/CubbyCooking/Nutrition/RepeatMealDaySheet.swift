@@ -199,7 +199,8 @@ struct RepeatMealDaySheet: View {
                     .map { draft in
                         DiaryLogDraft(
                             id: "\(draft.id)|\(person.id)", name: draft.name, source: draft.source,
-                            personID: person.id, amount: draft.amount, isEstimate: draft.isEstimate)
+                            personID: person.id, amount: draft.amount, isEstimate: draft.isEstimate,
+                            fdcID: draft.fdcID)
                     }
             }
     }

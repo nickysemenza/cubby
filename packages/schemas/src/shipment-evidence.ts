@@ -66,6 +66,18 @@ export const shipmentTimeBasis = z.enum([
   "notification_received",
   "estimate",
 ]);
+export const shipmentEstimateBounds = z
+  .strictObject({
+    from: z.iso.date().nullable(),
+    until: z.iso.date().nullable(),
+  })
+  .refine(
+    ({ from, until }) =>
+      from === null ? until !== null : until === null || from <= until,
+    "Supply at least one estimate bound in chronological order.",
+  );
+export type ShipmentEstimateBounds = z.infer<typeof shipmentEstimateBounds>;
+
 export const shipmentObservationInput = z.strictObject({
   sourceEventKey: text.max(500).nullable(),
   kind: shipmentEventKind,
@@ -74,6 +86,12 @@ export const shipmentObservationInput = z.strictObject({
   ),
   // Absence is historical uncertainty; parsing retained evidence must not add fields or change hashes.
   timeBasis: shipmentTimeBasis.optional(),
+  estimateBounds: shipmentEstimateBounds
+    .nullable()
+    .optional()
+    .describe(
+      "Printed estimate dates. Use null for an unstated bound, and equal dates for a single stated arrival day.",
+    ),
   rawStatus: text.max(4000),
   location: text.max(500).nullable(),
   carrierId: shortcodeSchema("vendor").nullable(),
@@ -81,6 +99,16 @@ export const shipmentObservationInput = z.strictObject({
   trackingNumber: text.max(300).nullable(),
 });
 export type ShipmentObservationInput = z.infer<typeof shipmentObservationInput>;
+export const consistentShipmentEstimateBounds = (
+  event: ShipmentObservationInput,
+): boolean =>
+  !event.estimateBounds ||
+  (event.timeBasis === "estimate" &&
+    event.kind === "delivered" &&
+    event.time.kind === "date" &&
+    event.time.value ===
+      (event.estimateBounds.until ?? event.estimateBounds.from));
+
 const newShipmentObservationInput = shipmentObservationInput
   .extend({
     timeBasis: shipmentTimeBasis.describe(
@@ -91,7 +119,12 @@ const newShipmentObservationInput = shipmentObservationInput
     (observation) =>
       observation.timeBasis !== "estimate" || observation.kind === "delivered",
     "Estimate observations forecast delivery and must use kind 'delivered'.",
-  );
+  )
+  .refine(consistentShipmentEstimateBounds, {
+    path: ["estimateBounds"],
+    message:
+      "Estimate bounds require a delivery estimate dated at the last supplied bound.",
+  });
 
 // Optional on historical extractions: never default or rewrite fingerprinted JSON.
 const shipmentCarrierClaim = z
@@ -578,13 +611,13 @@ export const trackingPageExtraction = z.strictObject({
           .string()
           .nullable()
           .describe(
-            "The first day of a printed delivery estimate as YYYY-MM-DD, or null.",
+            "The printed earliest delivery day as YYYY-MM-DD. For a single stated arrival day use the same date for both bounds. Null when the text only states a deadline.",
           ),
         expectedUntil: z
           .string()
           .nullable()
           .describe(
-            "The last day of a printed delivery estimate as YYYY-MM-DD, or null.",
+            "The printed latest delivery day or deadline as YYYY-MM-DD. Null when the text only states an earliest day.",
           ),
       }),
     )

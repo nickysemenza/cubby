@@ -39,6 +39,7 @@ import {
 } from "~/server/domains/diary/service/diary.service";
 import { requireHealthAccess } from "~/server/domains/health/repo/archive";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import { resolveUsdaSources } from "~/server/domains/meal/repo/food";
 import {
   currentFoodKcal,
   getNutritionRange,
@@ -337,12 +338,14 @@ export async function diaryFoodEditImpact(
     input.proposedKcalPer100g != null
       ? {
           kcal: input.proposedKcalPer100g,
+          kcalUpper: undefined,
           amount: { value: 100, unit: "g" },
           unitLabel: "100 g" as const,
         }
       : input.proposedKcalPerServing != null
         ? {
             kcal: input.proposedKcalPerServing,
+            kcalUpper: input.proposedKcalPerServingUpper,
             amount: { value: 1, unit: "serving" },
             unitLabel: "serving" as const,
           }
@@ -355,6 +358,14 @@ export async function diaryFoodEditImpact(
         proposal.amount,
       )
     : null;
+  const deltaLower =
+    proposal && currentKcal
+      ? proposal.kcal - (currentKcal.upper ?? currentKcal.lower)
+      : null;
+  const deltaUpper =
+    proposal && currentKcal
+      ? (proposal.kcalUpper ?? proposal.kcal) - currentKcal.lower
+      : null;
   // A recipe that uses the food outright outranks one that only offers it.
   const byRecipe = new Map<string, (typeof usages)[number]>();
   for (const usage of usages)
@@ -368,10 +379,18 @@ export async function diaryFoodEditImpact(
       .map(({ recipeId, name, role }) => ({ recipeId, name, role })),
     usedInRecipeCount: byRecipe.size,
     estimatedKcalDelta: proposal && {
-      currentKcalPerUnit: currentKcal,
+      currentKcalPerUnit: currentKcal?.lower ?? null,
+      ...(currentKcal?.upper != null
+        ? { currentKcalPerUnitUpper: currentKcal.upper }
+        : {}),
       proposedKcalPerUnit: proposal.kcal,
-      deltaKcalPerUnit:
-        currentKcal == null ? null : proposal.kcal - currentKcal,
+      ...(proposal.kcalUpper != null
+        ? { proposedKcalPerUnitUpper: proposal.kcalUpper }
+        : {}),
+      deltaKcalPerUnit: deltaLower,
+      ...(deltaUpper != null && deltaUpper !== deltaLower
+        ? { deltaKcalPerUnitUpper: deltaUpper }
+        : {}),
       unitLabel: proposal.unitLabel,
     },
     coachingTargetsPreserved: true as const,
@@ -414,12 +433,20 @@ export async function diaryFoodHistory(
 
 export const diaryHandlers = implementOperationDomain(diaryContract, {
   week: (context, input) => diaryWeek(context, input),
-  log: (context, input) =>
-    withTransaction(context.db, async (tx) => {
-      const result = await logDiaryFoodsTx(tx, input, context.actorContext);
+  log: async (context, input) => {
+    const sources = await resolveUsdaSources(input.entries, context.usdaClient);
+    return withTransaction(context.db, async (tx) => {
+      const result = await logDiaryFoodsTx(
+        tx,
+        input,
+        context.actorContext,
+        context.usdaClient,
+        sources,
+      );
       await recordChange(tx, { kind: "source", categories: ["meal"] });
       return result;
-    }),
+    });
+  },
   savePreparation: (context, input) =>
     withTransaction(context.db, async (tx) => {
       const result = await saveDiaryPreparationTx(

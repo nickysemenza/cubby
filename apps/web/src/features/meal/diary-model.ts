@@ -21,10 +21,22 @@ import {
   type MeasureEstimate,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
-import type { NutrientKey } from "@cubby/usda";
 
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
-import { aggregateTotals } from "~/lib/nutrition-estimates";
+import {
+  aggregateEstimates,
+  aggregateTotals,
+  scaleEstimate,
+} from "~/lib/nutrition-estimates";
+
+import {
+  alternativeCoverage,
+  assessMealGoal,
+  EMPTY_INTAKE,
+  hasMissingAlternatives,
+  supportedNutritionPoint,
+  type GoalAssessment,
+} from "./meal-measurement";
 
 export type DiaryFoodStatus = "logged" | "assumed" | "planned" | "skipped";
 
@@ -80,17 +92,11 @@ export type DiaryMacroBudgetRow = {
   unit: string;
   actual: MeasureEstimate;
   projected: MeasureEstimate;
-  actualValue: number | null;
-  projectedValue: number | null;
   target: number | null;
-  /** Remaining vs actual (`target - actualValue`). Negative means over target. */
-  remaining: number | null;
-  /** Remaining vs projected (`target - projectedValue`). Negative means projected over target. */
-  projectedRemaining: number | null;
-  /** True when at least one counted food lacked data for this macro. */
-  isPartial: boolean;
-  /** True when foods exist, none had data for this macro (never treated as 0). */
-  isMissing: boolean;
+  actualGoal: GoalAssessment | null;
+  projectedGoal: GoalAssessment | null;
+  actualEvidence: IntakeEvidence;
+  projectedEvidence: IntakeEvidence;
 };
 
 type DiaryDayCompleteness =
@@ -102,29 +108,53 @@ type DiaryDayCompleteness =
 
 export type DiaryPersonBudget = {
   eater: MealNutritionPerson["eater"];
-  actualTotals: NutritionTotals;
-  projectedTotals: NutritionTotals;
+  actualFoods: readonly MealNutritionFood[];
+  projectedFoods: readonly MealNutritionFood[];
+  targets: DiaryTargets | undefined;
   macros: Record<DiaryMacroKey, DiaryMacroBudgetRow>;
   counts: Record<DiaryFoodStatus, number>;
   hasEstimates: boolean;
-  missingNutrientFoods: number;
   completeness: DiaryDayCompleteness;
   targetSource: "program" | null;
 };
 
-export function estimateValue(estimate: MeasureEstimate): number | null {
-  if (!hasKnownEstimate(estimate)) return null;
-  return estimate.lower;
-}
+type IntakeEvidence = {
+  fullySupported: boolean;
+  supportedLower: number | null;
+  incompleteAlternatives: boolean;
+  rough: boolean;
+};
 
-function emptyTotals(): NutritionTotals {
-  return aggregateTotals([]);
+function intakeEvidence(
+  entries: readonly { estimate: MeasureEstimate; rough: boolean }[],
+): IntakeEvidence {
+  let supportedLower: number | null = entries.length === 0 ? 0 : null;
+  let incompleteAlternatives = false;
+  let rough = false;
+  let fullySupported = true;
+  for (const entry of entries) {
+    const { estimate } = entry;
+    const incomplete = hasMissingAlternatives(estimate);
+    incompleteAlternatives ||= incomplete;
+    rough ||= entry.rough;
+    if (hasKnownEstimate(estimate) && !entry.rough && !incomplete) {
+      supportedLower = (supportedLower ?? 0) + estimate.lower;
+    }
+    fullySupported &&=
+      !entry.rough &&
+      !incomplete &&
+      (estimate.status === "complete" ||
+        (estimate.status === "unavailable" &&
+          estimate.reason === "not_applicable"));
+  }
+  return { fullySupported, supportedLower, incompleteAlternatives, rough };
 }
 
 export function computeDiaryPersonBudget(
-  person: MealNutritionPerson | null,
+  person: { foods: readonly MealNutritionFood[] } | null,
   eater: MealNutritionPerson["eater"],
   targets: DiaryTargets | undefined,
+  exclude?: (food: MealNutritionFood) => boolean,
 ): DiaryPersonBudget {
   const counts: Record<DiaryFoodStatus, number> = {
     logged: 0,
@@ -132,12 +162,13 @@ export function computeDiaryPersonBudget(
     planned: 0,
     skipped: 0,
   };
-  const actualEntries: NutritionTotals[] = [];
-  const projectedEntries: NutritionTotals[] = [];
+  const actualFoods: MealNutritionFood[] = [];
+  const projectedFoods: MealNutritionFood[] = [];
   let hasEstimates = false;
   let missingNutrientFoods = 0;
 
   for (const food of person?.foods ?? []) {
+    if (exclude?.(food)) continue;
     const status = resolveFoodStatus(food);
     counts[status] += 1;
     if (status === "skipped") continue;
@@ -147,50 +178,50 @@ export function computeDiaryPersonBudget(
       missingNutrientFoods += 1;
     }
     if (statusCountsAsActual(status)) {
-      actualEntries.push(food.totals);
+      actualFoods.push(food);
     }
     if (statusCountsAsProjected(status)) {
-      projectedEntries.push(food.totals);
+      projectedFoods.push(food);
     }
   }
 
-  const actualTotals =
-    actualEntries.length > 0 ? aggregateTotals(actualEntries) : emptyTotals();
-  const projectedTotals =
-    projectedEntries.length > 0
-      ? aggregateTotals(projectedEntries)
-      : emptyTotals();
-
-  const actualCount = counts.logged + counts.assumed;
-  const projectedCount = actualCount + counts.planned;
+  const actualTotals = aggregateTotals(actualFoods.map((food) => food.totals));
+  const projectedTotals = aggregateTotals(
+    projectedFoods.map((food) => food.totals),
+  );
+  const actualCount = actualFoods.length;
+  const projectedCount = projectedFoods.length;
 
   const macros = {} as Record<DiaryMacroKey, DiaryMacroBudgetRow>;
   for (const meta of DIARY_MACRO_META) {
-    const actualEst = actualTotals.nutrition[meta.key as NutrientKey];
-    const projectedEst = projectedTotals.nutrition[meta.key as NutrientKey];
-    // Never turn missing nutrition on logged foods into 0. When zero foods are
-    // logged, 0 is an honest empty tally (not missing data).
-    const actualVal = actualCount === 0 ? 0 : estimateValue(actualEst);
-    const projectedVal = projectedCount === 0 ? 0 : estimateValue(projectedEst);
-    const target = targets?.[meta.key] ?? null;
-    const isMissing = actualCount > 0 && actualVal == null;
-    const isPartial =
-      (actualCount > 0 && actualEst.status === "partial") ||
-      (projectedCount > 0 && projectedEst.status === "partial") ||
-      isMissing;
-    macros[meta.key] = {
+    const key = meta.key;
+    const actual =
+      actualCount === 0 ? EMPTY_INTAKE : actualTotals.nutrition[key];
+    const projected =
+      projectedCount === 0 ? EMPTY_INTAKE : projectedTotals.nutrition[key];
+    const evidenceFor = (foods: readonly MealNutritionFood[]) =>
+      intakeEvidence(
+        foods.map((food) => ({
+          estimate: food.totals.nutrition[key],
+          rough: food.isEstimate,
+        })),
+      );
+    const actualEvidence = evidenceFor(actualFoods);
+    const projectedEvidence = evidenceFor(projectedFoods);
+    const target = targets?.[key] ?? null;
+    macros[key] = {
       ...meta,
-      actual: actualEst,
-      projected: projectedEst,
-      actualValue: actualVal,
-      projectedValue: projectedVal,
+      actual,
+      projected,
       target,
-      remaining:
-        target != null && actualVal != null ? target - actualVal : null,
-      projectedRemaining:
-        target != null && projectedVal != null ? target - projectedVal : null,
-      isPartial,
-      isMissing,
+      actualGoal:
+        target == null ? null : assessMealGoal(actual, target, actualEvidence),
+      projectedGoal:
+        target == null
+          ? null
+          : assessMealGoal(projected, target, projectedEvidence),
+      actualEvidence,
+      projectedEvidence,
     };
   }
 
@@ -217,12 +248,12 @@ export function computeDiaryPersonBudget(
 
   return {
     eater,
-    actualTotals,
-    projectedTotals,
+    actualFoods,
+    projectedFoods,
+    targets,
     macros,
     counts,
     hasEstimates,
-    missingNutrientFoods,
     completeness,
     targetSource: hasAnyTarget ? (targets?.source ?? null) : null,
   };
@@ -298,6 +329,7 @@ export type RecentFoodItem =
   | {
       key: string;
       sourceKind: "manual";
+      fdcId?: number;
       name: string;
       amount: MealFoodAmount | null;
       nutrients: MealFoodNutrients;
@@ -368,10 +400,11 @@ export function extractRecentAndFrequentFoods(
       } else if (entry.sourceKind === "manual" && entry.nutrients) {
         const normalized = entry.name.trim().toLowerCase();
         if (!normalized) continue;
-        key = `manual:${normalized}`;
+        key = entry.usda ? `usda:${entry.usda.fdcId}` : `manual:${normalized}`;
         candidate = {
           key,
           sourceKind: "manual",
+          ...(entry.usda ? { fdcId: entry.usda.fdcId } : {}),
           name: entry.name.trim(),
           amount: entry.amount,
           nutrients: entry.nutrients,
@@ -663,117 +696,121 @@ export function parseVoiceOrTextFoodEstimate(
 // ── Both-budgets portion impact & balancing ──────────────────────────────────
 
 export type BudgetDelta = {
-  kcal: number | null;
-  protein: number | null;
-  carbs: number | null;
-  fat: number | null;
+  kcal: MeasureEstimate;
+  protein: MeasureEstimate;
+  rough?: boolean;
 };
 
-export type MemberBudgetImpact = {
-  eaterId: LedgerPartyShortcode;
-  eaterName: string;
-  before: DiaryPersonBudget;
-  added: BudgetDelta;
-  afterProjectedKcal: number | null;
-  afterRemainingKcal: number | null;
-  afterProjectedProtein: number | null;
-  afterRemainingProtein: number | null;
-  targetKcal: number | null;
-  targetProtein: number | null;
-};
+export function pointDelta(
+  kcal: number | null,
+  protein: number | null,
+  rough?: boolean,
+): BudgetDelta {
+  const estimate = (value: number | null): MeasureEstimate =>
+    value == null
+      ? { status: "unavailable", reason: "no_data" }
+      : {
+          status: "complete",
+          lower: value,
+          upper: null,
+          coverage: { covered: 1, total: 1 },
+        };
+  return { kcal: estimate(kcal), protein: estimate(protein), rough };
+}
 
-export function deltaFromTotals(totals: NutritionTotals | null): BudgetDelta {
-  if (!totals) {
-    return { kcal: null, protein: null, carbs: null, fat: null };
-  }
+export function deltaFromTotals(
+  totals: NutritionTotals,
+  rough?: boolean,
+): BudgetDelta {
   return {
-    kcal: estimateValue(totals.nutrition.kcal),
-    protein: estimateValue(totals.nutrition.protein),
-    carbs: estimateValue(totals.nutrition.carbs),
-    fat: estimateValue(totals.nutrition.fat),
+    kcal: totals.nutrition.kcal,
+    protein: totals.nutrition.protein,
+    rough,
   };
 }
 
 export function computeBudgetImpact(
   before: DiaryPersonBudget,
-  added: BudgetDelta,
-): MemberBudgetImpact {
-  const baseKcal = before.macros.kcal.projectedValue;
-  const baseProtein = before.macros.protein.projectedValue;
-  const afterProjectedKcal =
-    baseKcal != null && added.kcal != null
-      ? baseKcal + added.kcal
-      : (baseKcal ?? added.kcal);
-  const afterProjectedProtein =
-    baseProtein != null && added.protein != null
-      ? baseProtein + added.protein
-      : (baseProtein ?? added.protein);
-  const targetKcal = before.macros.kcal.target;
-  const targetProtein = before.macros.protein.target;
-
-  return {
-    eaterId: before.eater.id,
-    eaterName: before.eater.name,
-    before,
-    added,
-    afterProjectedKcal,
-    afterRemainingKcal:
-      targetKcal != null && afterProjectedKcal != null
-        ? targetKcal - afterProjectedKcal
-        : null,
-    afterProjectedProtein,
-    afterRemainingProtein:
-      targetProtein != null && afterProjectedProtein != null
-        ? targetProtein - afterProjectedProtein
-        : null,
-    targetKcal,
-    targetProtein,
+  added: BudgetDelta | null,
+  scale = 1,
+) {
+  const after = (key: "kcal" | "protein") => {
+    const row = before.macros[key];
+    if (!added || scale === 0) {
+      return {
+        estimate: row.projected,
+        evidence: row.projectedEvidence,
+        goal: row.projectedGoal,
+      };
+    }
+    const entries = before.projectedFoods.map((food) => ({
+      estimate: food.totals.nutrition[key],
+      rough: food.isEstimate,
+    }));
+    const source = added[key];
+    const scaled = scale === 1 ? source : scaleEstimate(source, scale);
+    const originalCoverage = alternativeCoverage(source);
+    const estimate =
+      scale !== 1 && hasKnownEstimate(scaled) && originalCoverage
+        ? {
+            ...scaled,
+            coverage: {
+              ...originalCoverage,
+              mean:
+                originalCoverage.mean == null
+                  ? undefined
+                  : originalCoverage.mean * scale,
+            },
+          }
+        : scaled;
+    entries.push({ estimate, rough: added.rough ?? false });
+    const projected = aggregateEstimates(
+      entries.map((entry) => entry.estimate),
+    );
+    const evidence = intakeEvidence(entries);
+    return {
+      estimate: projected,
+      evidence,
+      goal:
+        row.target == null
+          ? null
+          : assessMealGoal(projected, row.target, evidence),
+    };
   };
+  return { kcal: after("kcal"), protein: after("protein") };
 }
 
-/**
- * Given a batch's total grams available to divide and two members' budgets
- * (excluding any existing portion of this same dish), suggest grams per person
- * proportional to each member's remaining calorie budget. Falls back to an
- * even split when neither has a positive remaining calorie budget.
- */
+/** Divide available grams in proportion to supported calorie headroom. */
 export function suggestBalancedPortionGrams(
   totalGrams: number,
   budgets: readonly DiaryPersonBudget[],
 ): ReadonlyMap<LedgerPartyShortcode, number> {
   const result = new Map<LedgerPartyShortcode, number>();
-  if (totalGrams <= 0 || budgets.length === 0) return result;
+  const grams = Math.round(totalGrams);
+  if (grams <= 0 || budgets.length === 0) return result;
 
-  const weights = budgets.map((budget) => {
-    const rem = budget.macros.kcal.projectedRemaining;
-    if (rem != null && rem > 0) return rem;
-    const target = budget.macros.kcal.target;
-    if (target != null && target > 0) return target * 0.25;
-    return 0;
+  const weights = budgets.map(({ macros: { kcal } }) => {
+    const intake = supportedNutritionPoint(kcal.projected);
+    return kcal.target != null &&
+      intake != null &&
+      kcal.projectedEvidence.fullySupported
+      ? Math.max(0, kcal.target - intake)
+      : null;
   });
+  if (weights.some((weight) => weight == null)) return result;
+  const weightSum = weights.reduce<number>(
+    (sum, weight) => sum + (weight ?? 0),
+    0,
+  );
+  if (weightSum <= 0) return result;
 
-  const weightSum = weights.reduce((acc, w) => acc + w, 0);
-  if (weightSum <= 0) {
-    const even = Math.round(totalGrams / budgets.length);
-    budgets.forEach((b, i) => {
-      result.set(
-        b.eater.id,
-        i === budgets.length - 1
-          ? Math.max(0, Math.round(totalGrams) - even * (budgets.length - 1))
-          : even,
-      );
-    });
-    return result;
-  }
-
+  let cumulative = 0;
   let allocated = 0;
   budgets.forEach((budget, index) => {
-    const share =
-      index === budgets.length - 1
-        ? Math.max(0, Math.round(totalGrams) - allocated)
-        : Math.max(0, Math.round((totalGrams * weights[index]!) / weightSum));
-    allocated += share;
-    result.set(budget.eater.id, share);
+    cumulative += weights[index] ?? 0;
+    const next = Math.round((grams * cumulative) / weightSum);
+    result.set(budget.eater.id, next - allocated);
+    allocated = next;
   });
   return result;
 }

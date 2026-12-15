@@ -25,10 +25,10 @@ export function ExpenseSummaryStrip({
   const money = (value: number | undefined) =>
     value === undefined ? "Unavailable" : formatCurrency(value);
   const metrics = [
-    [label("Actual"), money(summary?.actual), true],
+    [label("Recorded charges"), money(summary?.actual), true],
     [label("Committed"), money(summary?.committed), true],
-    [label("Credits"), money(summary?.credits), true],
-    [label("Net"), money(summary?.net), true],
+    [label("Credits"), money(summary ? -summary.credits : undefined), true],
+    [label("Net with commitments"), money(summary?.net), true],
     ["Count", summary?.count ?? "Unavailable", false],
   ] as const;
 

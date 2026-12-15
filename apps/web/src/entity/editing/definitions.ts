@@ -958,6 +958,15 @@ const productUnitMappingsInitial: FieldOptions<"product">["initial"] = ({
  * directly instead of through a zod-resolver preprocess.
  */
 const productLabelNutritionDraft = z.object({
+  formulation: z
+    .object({
+      manufacturerReference: z.string().nullish(),
+      variant: z.string().nullish(),
+      ingredients: z.string().nullish(),
+      verifiedFdcId: z.number().nullish(),
+      evidence: z.string().nullish(),
+    })
+    .nullish(),
   servingGrams: z.number().nullable().optional(),
   source: z.string().nullable().optional(),
   nutrients: z.record(z.string(), z.number().nullable().optional()).optional(),
@@ -986,6 +995,27 @@ const productLabelNutritionFromDraft = (value: unknown): EntityEditValue => {
     source: parsed.data.source ?? null,
     inferenceEvidence: parsed.data.inferenceEvidence ?? null,
   };
+  const proof = parsed.data.formulation;
+  if (
+    proof &&
+    Object.values(proof).some((v) =>
+      typeof v === "string" ? v.trim().length > 0 : v != null,
+    )
+  ) {
+    result.formulation = {
+      evidence: proof.evidence?.trim() ?? "",
+      ...(proof.variant?.trim() ? { variant: proof.variant.trim() } : {}),
+      ...(proof.ingredients?.trim()
+        ? { ingredients: proof.ingredients.trim() }
+        : {}),
+      ...(proof.manufacturerReference?.trim()
+        ? { manufacturerReference: proof.manufacturerReference.trim() }
+        : {}),
+      ...(proof.verifiedFdcId != null
+        ? { verifiedFdcId: proof.verifiedFdcId }
+        : {}),
+    };
+  }
   if (parsed.data.inferredZeroNutrients)
     result.inferredZeroNutrients = parsed.data.inferredZeroNutrients
       .filter(isNutrientKey)
@@ -1008,9 +1038,8 @@ const productLabelNutritionValidate: NonNullable<
     parsed.data.servingGrams == null
   )
     return noIssues();
-  const stored = productLabelNutrition.safeParse(
-    productLabelNutritionFromDraft(parsed.data),
-  );
+  const normalized = productLabelNutritionFromDraft(parsed.data);
+  const stored = productLabelNutrition.safeParse(normalized);
   return stored.success
     ? noIssues()
     : stored.error.issues.map((issue) => ({

@@ -1,8 +1,13 @@
-import { buildNutrition, type MeasureEstimate } from "@cubby/schemas/nutrition";
+import {
+  NUTRITION_TOTALS_CALCULATION_VERSION,
+  buildNutrition,
+  type MeasureEstimate,
+} from "@cubby/schemas/nutrition";
 import type {
   RecipeDecisions,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -19,6 +24,7 @@ const complete = (lower: number): MeasureEstimate => ({
 });
 
 const stored = (kcal: number): StoredRecipeTotals => ({
+  calculationVersion: NUTRITION_TOTALS_CALCULATION_VERSION,
   cost: complete(kcal / 100),
   nutrition: buildNutrition((key) =>
     key === "kcal"
@@ -45,6 +51,25 @@ const occurrence = (
 });
 
 describe("effective planned recipe totals", () => {
+  it("keeps published legacy decision totals visible while requesting live refresh", () => {
+    const { calculationVersion: _, ...legacy } = adjustedTotals;
+    const entry = occurrence({ decisionTotals: legacy });
+    expect(effectiveMealRecipeTotals(entry).totals).toBe(legacy);
+    expect(needsLiveDecisionTotals(entry)).toBe(true);
+    const totals = rollupMealTotals([
+      {
+        ...entry,
+        deletedAt: null,
+        scale: 1,
+        recipe: { ...entry.recipe, deletedAt: null },
+      },
+    ]);
+    expect(totals.nutrition.kcal).toMatchObject({
+      status: "complete",
+      lower: 600,
+    });
+  });
+
   it("prefers stored decision totals while decisions affect totals", () => {
     expect(effectiveMealRecipeTotals(occurrence())).toEqual({
       totals: adjustedTotals,
@@ -71,6 +96,21 @@ describe("effective planned recipe totals", () => {
       decisionTotalsComputedAt: null,
     });
     expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
+    expect(needsLiveDecisionTotals(entry)).toBe(true);
+  });
+
+  it("keeps batch totals pending until a product choice can be applied", () => {
+    const entry = occurrence({
+      decisions: {
+        "line-a": { productId: testShortcode("product", "batch-choice") },
+      },
+      decisionTotals: null,
+      decisionTotalsComputedAt: null,
+    });
+    expect(effectiveMealRecipeTotals(entry)).toEqual({
+      totals: null,
+      computedAt: null,
+    });
     expect(needsLiveDecisionTotals(entry)).toBe(true);
   });
 

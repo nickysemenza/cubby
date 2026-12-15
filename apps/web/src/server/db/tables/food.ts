@@ -10,10 +10,10 @@ import type {
   RecipeId,
 } from "@cubby/schemas/identifiers";
 import type {
-  MealFoodNutrients,
   MealIntakeIntent,
   MealRecipeYieldDetails,
 } from "@cubby/schemas/meal";
+import type { StoredMealFoodNutrients } from "@cubby/schemas/meal-fields";
 import type {
   DensityQualifier,
   IngredientUsage,
@@ -477,7 +477,7 @@ export const mealFoodEntry = pgTable(
     amountValue: doublePrecision("amountValue"),
     amountUnit: text("amountUnit"),
     name: text("name"),
-    nutrients: jsonb("nutrients").$type<MealFoodNutrients>(),
+    nutrients: jsonb("nutrients").$type<StoredMealFoodNutrients>(),
     isEstimate: boolean("isEstimate").notNull().default(false),
     intakeIntent: text("intakeIntent").$type<MealIntakeIntent>(),
     intakeUpdatedAt: timestamp("intakeUpdatedAt", { mode: "date" }),

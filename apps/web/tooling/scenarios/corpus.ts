@@ -26,6 +26,11 @@ import { getDb } from "~/server/db/helpers/core";
 import { createSystemUserFixture } from "~/server/testing/repo.fixtures";
 import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";
+import { oatPackages, restock } from "./breakfast";
+import {
+  getMealPreparations,
+  saveMealRecipePreparation,
+} from "~/server/domains/meal/repo/portions";
 import { saveMealFood } from "~/server/domains/meal/repo/food";
 import {
   householdDateTime,
@@ -364,7 +369,7 @@ async function seedConnectedHousehold(
     parentId: wardrobe.id,
   });
 
-  const spending = [];
+  const spending: CreatedEntity[] = [];
   for (const [name, emoji] of [
     ["Cedar Groceries", "🥕"],
     ["Cedar Garden", "🌱"],
@@ -377,7 +382,7 @@ async function seedConnectedHousehold(
     emoji: "🌱",
     parentId: taxonomyShortcode("supplies"),
   });
-  const projects = [];
+  const projects: CreatedEntity[] = [];
   for (const [index, name] of [
     "Cedar Pantry Restock",
     "Cedar Autumn Garden",
@@ -402,8 +407,8 @@ async function seedConnectedHousehold(
       }),
     );
 
-  const vendors = [];
-  const vendorAccounts = [];
+  const vendors: CreatedEntity[] = [];
+  const vendorAccounts: CreatedEntity[] = [];
   for (const [index, [name, website]] of (
     [
       ["Cedar Market", "https://cedar-market.example"],
@@ -427,7 +432,7 @@ async function seedConnectedHousehold(
   }
   // The visiting member's own orders, paid from their own cash: settlement
   // from another member's account conflicts with the order (settlement-conflicts).
-  const visitorVendorAccounts = [];
+  const visitorVendorAccounts: CreatedEntity[] = [];
   for (const vendor of vendors)
     visitorVendorAccounts.push(
       await create("vendorAccount", {
@@ -436,7 +441,6 @@ async function seedConnectedHousehold(
       }),
     );
 
-  const ingredients: CreatedEntity[] = [];
   // Brand and seller roles share the same Vendor identity.
   const [, seedBrand, toolBrand, clothingBrand] = vendors;
   assert(seedBrand, "Exploration nursery fixture is missing");
@@ -444,42 +448,117 @@ async function seedConnectedHousehold(
   assert(clothingBrand, "Exploration clothing supplier fixture is missing");
   const foodBrand = await create("vendor", { name: "Cedar Example Foods" });
   const deviceBrand = await create("vendor", { name: "Example Devices" });
-  const foodProducts = [];
-  for (const [index, name] of [
-    "Rolled oats",
-    "Carrots",
-    "Red lentils",
-    "Brown rice",
-    "Lettuce",
-    "Basil",
-    "Chickpeas",
-    "Tomatoes",
-  ].entries()) {
-    const ingredient = await create("ingredient", {
-      name: `Cedar ${name}`,
-      usuallyOnHand: index % 2 === 0,
+  async function seedPantry() {
+    const ingredients: CreatedEntity[] = [];
+    const oats = await create("ingredient", {
+      name: "Rolled oats",
+      usuallyOnHand: true,
     });
-    ingredients.push(ingredient);
-    const product = await create("product", {
-      name: `Cedar ${name} package`,
-      brandId: foodBrand.id,
-      ingredientId: ingredient.id,
-      categoryId: taxonomyShortcode("food"),
-      price: 3 + index,
-      stockTracked: true,
-      labelNutrition: {
-        servingGrams: 100,
-        nutrients: { kcal: 120 + index * 10, protein: 4, carbs: 20, fat: 2 },
-        source: "Invented package label",
-      },
+    const oatProducts = [];
+    const brandIds = new Map<string, string>();
+    for (const [i, item] of oatPackages.entries()) {
+      const brandId =
+        brandIds.get(item.brand) ??
+        (await create("vendor", { name: item.brand })).id;
+      brandIds.set(item.brand, brandId);
+      const product = await create("product", {
+        name: item.name,
+        brandId,
+        ingredientId: oats.id,
+        categoryId: taxonomyShortcode("food"),
+        price: item.price,
+        stockTracked: true,
+        unitMappings: [
+          {
+            a: { value: 1, unit: "each" },
+            b: { value: item.ounces, unit: "oz" },
+            source: "Package net weight",
+          },
+        ],
+        labelNutrition: {
+          servingGrams: item.servingGrams,
+          nutrients: item.nutrients,
+          source: item.source,
+          formulation: "formulation" in item ? item.formulation : undefined,
+        },
+      });
+      oatProducts.push(product);
+      if (restock[i])
+        await create("inventory", {
+          productId: product.id,
+          locationId: pantry.id,
+          amount: { value: restock[i].quantity, unit: "each" },
+        });
+    }
+    const granola = await create("ingredient", {
+      name: "Crunchy granola",
     });
-    foodProducts.push(product);
-    await create("inventory", {
-      productId: product.id,
-      locationId: pantry.id,
-      amount: { value: 500 + index * 100, unit: "g" },
-    });
+    for (const flavor of ["Maple", "Cinnamon", "Almond", "Vanilla"]) {
+      await create("product", {
+        name: `Cedar Crunch ${flavor}`,
+        brandId: foodBrand.id,
+        ingredientId: granola.id,
+        categoryId: taxonomyShortcode("food"),
+        price: 6,
+        // A serving is known, but no package mass is available to price a gram.
+        ...(flavor === "Maple"
+          ? {
+              labelNutrition: {
+                servingGrams: 45,
+                nutrients: {
+                  kcal: 210,
+                  protein: 6,
+                  carbs: 30,
+                  fat: 7,
+                  fiber: 3,
+                },
+                source: "Invented maple granola label",
+              },
+            }
+          : {}),
+      });
+    }
+    ingredients.push(oats);
+    const foodProducts = [oatProducts[0]!];
+    for (const name of [
+      "Carrots",
+      "Red lentils",
+      "Brown rice",
+      "Lettuce",
+      "Basil",
+      "Chickpeas",
+      "Tomatoes",
+    ]) {
+      const index = ingredients.length;
+      const ingredient = await create("ingredient", {
+        name,
+        usuallyOnHand: index % 2 === 0,
+      });
+      ingredients.push(ingredient);
+      const product = await create("product", {
+        name: `Cedar ${name} package`,
+        brandId: foodBrand.id,
+        ingredientId: ingredient.id,
+        categoryId: taxonomyShortcode("food"),
+        price: 3 + index,
+        stockTracked: true,
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 120 + index * 10, protein: 4, carbs: 20, fat: 2 },
+          source: "Invented package label",
+        },
+      });
+      foodProducts.push(product);
+      await create("inventory", {
+        productId: product.id,
+        locationId: pantry.id,
+        amount: { value: 500 + index * 100, unit: "g" },
+      });
+    }
+    return { ingredients, foodProducts, oats, oatProducts, granola };
   }
+  const { ingredients, foodProducts, oats, oatProducts, granola } =
+    await seedPantry();
   const tool = await create("product", {
     name: "Cedar Cordless Drill",
     brandId: toolBrand.id,
@@ -524,7 +603,7 @@ async function seedConnectedHousehold(
     locationId: locations[2]!.id,
     amount: { value: 1, unit: "each" },
   });
-  const clothing = [];
+  const clothing: CreatedEntity[] = [];
   for (const name of [
     "Cedar Cotton Field Shirt",
     "Cedar Garden Boots",
@@ -572,7 +651,7 @@ async function seedConnectedHousehold(
     status: "not_started",
   });
 
-  const seedProducts = [];
+  const seedProducts: CreatedEntity[] = [];
   for (const [index, name] of ["Lettuce", "Basil", "Carrots"].entries()) {
     const plant = await create("plant", {
       name: `Cedar ${name} cultivar`,
@@ -678,12 +757,13 @@ async function seedConnectedHousehold(
       { sourceType: "Book", sourceData: null, cookbookId: book.entityId },
     ),
   ];
+  const savoryIngredients = ingredients.slice(1);
   for (let index = 0; index < 11; index += 1) {
     recipes.push(
       await create("recipe", {
         name:
           [
-            "Cedar Breakfast Oats",
+            "Breakfast oats",
             "Cedar Carrot and Lentil Pot",
             "Cedar Garden Rice Bowl",
           ][index] ?? `Cedar Weeknight Bowl ${index + 1}`,
@@ -691,15 +771,32 @@ async function seedConnectedHousehold(
         notes: "Invented recipe with pantry ingredients.",
         sections: [
           {
-            ingredients: [0, 1].map((offset) => ({
-              type: "ingredient" as const,
-              ingredientId:
-                ingredients[(index + offset) % ingredients.length]!.id,
-              recipeId: null,
-              amounts: [{ value: 100, unit: "g" }],
-            })),
+            ingredients:
+              index === 0
+                ? [
+                    {
+                      type: "ingredient" as const,
+                      ingredientId: oats.id,
+                      recipeId: null,
+                      amounts: [{ value: 96, unit: "g" }],
+                    },
+                  ]
+                : [0, 1].map((offset) => ({
+                    type: "ingredient" as const,
+                    ingredientId:
+                      savoryIngredients[
+                        (index - 1 + offset) % savoryIngredients.length
+                      ]!.id,
+                    recipeId: null,
+                    amounts: [{ value: 100, unit: "g" }],
+                  })),
             instructions: [
-              { instruction: "Combine the ingredients and cook until tender." },
+              {
+                instruction:
+                  index === 0
+                    ? "Simmer the oats in water until creamy. Reserve half for tomorrow."
+                    : "Combine the ingredients and cook until tender.",
+              },
             ],
           },
         ],
@@ -731,6 +828,49 @@ async function seedConnectedHousehold(
       );
   }
 
+  const breakfast = await create("meal", {
+    name: "Oatmeal for two mornings",
+    date: day(-1),
+    mealType: "breakfast",
+    recipes: [{ recipeId: recipes[1]!.id, scale: 1 }],
+  });
+  const nextDay = await create("meal", {
+    name: "Leftover oatmeal with granola",
+    date: day(0),
+    mealType: "breakfast",
+    mealKind: "leftovers",
+  });
+  const [batch] = (
+    await getMealPreparations(db, {
+      mealId: parseShortcodeFor("meal", breakfast.id),
+    })
+  ).preparations;
+  assert(batch, "Missing oatmeal batch");
+  await saveMealRecipePreparation(
+    db,
+    {
+      mealRecipeId: batch.mealRecipeId,
+      actualYieldGrams: 440,
+      changes: [breakfast, nextDay].map(({ id }) => ({
+        action: "set" as const,
+        mealId: parseShortcodeFor("meal", id),
+        ledgerPartyId: memberCode,
+        amount: { value: 220, unit: "g" },
+      })),
+    },
+    context.actorContext,
+  );
+  await saveMealFood(
+    db,
+    saveMealFoodInput.parse({
+      mealId: nextDay.id,
+      ledgerPartyId: memberCode,
+      sourceKind: "ingredient",
+      ingredientId: granola.id,
+      amount: { value: 15, unit: "g" },
+    }),
+    context.actorContext,
+  );
   const products = [...foodProducts, tool, phone, ...clothing, ...seedProducts];
   for (let index = 0; index < 32; index += 1) {
     const category = (["household", "tools", "apparel", "supplies"] as const)[
@@ -751,67 +891,73 @@ async function seedConnectedHousehold(
       amount: { value: faker.number.int({ min: 1, max: 8 }), unit: "each" },
     });
   }
-  const purchases = [];
-  for (let index = 0; index < 20; index += 1) {
-    const vendorIndex = index % vendors.length;
-    const project = projects[vendorIndex]!;
-    const purchaseDate = day(index - 20);
-    const purchase = await create("purchase", {
-      vendorId: vendors[vendorIndex]!.id,
-      vendorAccountId: (index % 2 ? visitorVendorAccounts : vendorAccounts)[
-        vendorIndex
-      ]!.id,
-      defaultProjectId: project.id,
-      spendingCategoryId: spending[vendorIndex]!.id,
-      orderId: `CEDAR-DEMO-${String(index + 1).padStart(3, "0")}`,
-      date: purchaseDate,
-      statedTotal: 24,
-      defaultTrade: "other",
-    });
-    purchases.push(purchase);
-    for (let line = 0; line < 2; line += 1) {
-      const domainProducts = [foodProducts, seedProducts, [tool], clothing][
-        vendorIndex
-      ]!;
-      const product =
-        domainProducts[
-          (Math.floor(index / vendors.length) * 2 + line) %
-            domainProducts.length
-        ]!;
-      await create("expense", {
-        name: `Cedar supply line ${index + 1}.${line + 1}`,
-        purchaseId: purchase.id,
-        projectId: project.id,
-        productId: product.id,
-        productQuantity: 1,
-        cost: 12,
+  async function seedPurchases() {
+    const purchases = [];
+    for (let index = 0; index < 20; index += 1) {
+      const vendorIndex = index % vendors.length;
+      const project = projects[vendorIndex]!;
+      const purchaseDate = day(index - 20);
+      const purchase = await create("purchase", {
+        vendorId: vendors[vendorIndex]!.id,
+        vendorAccountId: (index % 2 ? visitorVendorAccounts : vendorAccounts)[
+          vendorIndex
+        ]!.id,
+        defaultProjectId: project.id,
+        spendingCategoryId: spending[vendorIndex]!.id,
+        orderId: `CEDAR-DEMO-${String(index + 1).padStart(3, "0")}`,
         date: purchaseDate,
-        trade: "other",
-        beneficiaries: [
-          { partyId: memberCode, weight: 1 },
-          { partyId: guest.id, weight: 1 },
-        ],
-        funders: [
-          { partyId: index % 2 ? otherMemberCode : memberCode, weight: 1 },
-        ],
+        statedTotal: 24,
+        defaultTrade: "other",
+      });
+      purchases.push(purchase);
+      for (let line = 0; line < 2; line += 1) {
+        const domainProducts = [foodProducts, seedProducts, [tool], clothing][
+          vendorIndex
+        ]!;
+        const item = index === 0 ? restock[line] : undefined;
+        const product = item
+          ? oatProducts[line]!
+          : domainProducts[
+              (Math.floor(index / vendors.length) * 2 + line) %
+                domainProducts.length
+            ]!;
+        await create("expense", {
+          name: item?.title ?? `Cedar supply line ${index + 1}.${line + 1}`,
+          purchaseId: purchase.id,
+          projectId: project.id,
+          productId: product.id,
+          productQuantity: item?.quantity ?? 1,
+          cost: item?.cost ?? 12,
+          date: purchaseDate,
+          trade: "other",
+          beneficiaries: [
+            { partyId: memberCode, weight: 1 },
+            { partyId: item ? otherMemberCode : guest.id, weight: 1 },
+          ],
+          funders: [
+            { partyId: index % 2 ? otherMemberCode : memberCode, weight: 1 },
+          ],
+        });
+      }
+      await create("financialTransaction", {
+        accountId: index % 2 ? cash.id : account.id,
+        purchaseId: purchase.id,
+        kind: "purchase",
+        status: index % 3 ? "posted" : "expected",
+        postedDate: index % 3 ? shiftPlainDate(purchaseDate, 1) : null,
+        transactionDate: purchaseDate,
+        amount: 24,
+        merchant: [
+          "Cedar Market",
+          "Sprout Example Nursery",
+          "Bench Example Tools",
+          "Thread Example Outfitters",
+        ][vendorIndex],
       });
     }
-    await create("financialTransaction", {
-      accountId: index % 2 ? cash.id : account.id,
-      purchaseId: purchase.id,
-      kind: "purchase",
-      status: index % 3 ? "posted" : "expected",
-      postedDate: index % 3 ? shiftPlainDate(purchaseDate, 1) : null,
-      transactionDate: purchaseDate,
-      amount: 24,
-      merchant: [
-        "Cedar Market",
-        "Sprout Example Nursery",
-        "Bench Example Tools",
-        "Thread Example Outfitters",
-      ][vendorIndex],
-    });
+    return purchases;
   }
+  const purchases = await seedPurchases();
   const carrier = await create("vendor", { name: "Cedar Example Parcel" });
   const carrierCode = parseShortcodeFor("vendor", carrier.id);
   await recordShipmentEvidence(
@@ -886,7 +1032,7 @@ async function seedConnectedHousehold(
       [vendors[0]!.id],
     )
   ).rows[0]!.id;
-  const bodyText = `Cedar Market. Order CEDAR-DEMO-001. Ordered ${day(-20)}. Total 24 USD. Invented receipt for development.`;
+  const bodyText = `Cedar Market. Order CEDAR-DEMO-001. Ordered ${day(-20)}. Total 24 USD. Pantry restock. ${restock.map((item) => `${item.quantity} x ${item.title} at USD ${item.price}`).join(". ")}. Invented receipt for development.`;
   const checksum = createHash("sha256").update(bodyText).digest("hex");
   const mailId = crypto.randomUUID();
   const contentObjectKey = orderMailContentKey(mailId, crypto.randomUUID());
@@ -970,13 +1116,11 @@ async function seedConnectedHousehold(
       domain: "cedar-market.example",
     },
     totals: [{ type: "total", amount: 2400 }],
-    line_items: [
-      {
-        item: { title: "Cedar Rolled oats package", price: 1200 },
-        quantity: { total: 2 },
-        totals: [{ type: "total", amount: 2400 }],
-      },
-    ],
+    line_items: restock.map(({ title, price, quantity, cost }) => ({
+      item: { title, price: price * 100 },
+      quantity: { total: quantity },
+      totals: [{ type: "total", amount: cost * 100 }],
+    })),
   });
   await insertWithShortcode(db, "shopOrder", {
     ...mappedShopOrder.row,
