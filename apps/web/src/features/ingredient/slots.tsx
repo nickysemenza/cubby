@@ -80,7 +80,9 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
   const prices = ratios.flatMap((r) =>
     r.costPerGramProtein == null ? [] : [r.costPerGramProtein],
   );
-  const mappingCount = ratios.filter((r) => r.needsWeightMapping).length;
+  const missingWeights = products.filter(
+    (_, index) => ratios[index]?.needsWeightMapping,
+  );
   const basis =
     rows.some((r) => r.evidence.basis === "ml") &&
     !rows.some(
@@ -129,7 +131,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         </Description>
       );
     const { lower, upper, coverage } = estimate;
-    const source = (id?: string) => products.find((p) => p.id === id)?.name;
+    const source = (id?: string) => products.find((p) => p.id === id);
     const low = source(coverage.lowerProductId);
     const high = source(coverage.upperProductId);
     return (
@@ -150,13 +152,23 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         }
       >
         <Description>
-          {lower} {suffix}
-          {low && ` · ${low}`}
+          {Number(lower.toPrecision(6))} {suffix}
+          {low && (
+            <>
+              {" "}
+              · <EntityRefLink entity="product" data={low} />
+            </>
+          )}
         </Description>
         {upper != null && upper !== lower && (
           <Description>
-            {upper} {suffix}
-            {high && ` · ${high}`}
+            {Number(upper.toPrecision(6))} {suffix}
+            {high && (
+              <>
+                {" "}
+                · <EntityRefLink entity="product" data={high} />
+              </>
+            )}
           </Description>
         )}
         {coverage.alternativesTotal != null && (
@@ -215,11 +227,16 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
               {ratioText(prices, products.length, formatCurrency)} / g protein
             </Description>
           )}
-          {mappingCount > 0 && (
+          {missingWeights.length > 0 && (
             <Description>
-              {products.length === 1
-                ? "Add the package size to calculate cost per gram of protein."
-                : `Package size needed for ${mappingCount} of ${products.length} products to calculate cost per gram of protein.`}
+              Add the net weight of{" "}
+              {missingWeights.length === 1 ? (
+                <EntityRefLink entity="product" data={missingWeights[0]!} />
+              ) : (
+                `${missingWeights.length} packages`
+              )}{" "}
+              to calculate cost per gram of protein. A serving size alone
+              doesn’t tell us how much is in a package.
             </Description>
           )}
           <Disclosure keepFolded summary="Other nutrients">

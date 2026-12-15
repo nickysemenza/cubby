@@ -107,7 +107,7 @@ export const curatedConnectionViews = {
       key: "locations",
       title: "Stocked locations",
       target: "location",
-      routes: [["products", "locations"]],
+      routes: [["products", "inventory", "location"]],
     },
   ],
   cookbook: [
@@ -637,7 +637,7 @@ export const curatedConnectionViews = {
       key: "locations",
       title: "Stocked locations",
       target: "location",
-      routes: [["products", "locations"]],
+      routes: [["products", "inventory", "location"]],
     },
     {
       key: "vendors",
