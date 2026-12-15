@@ -86,7 +86,7 @@ export async function saveRecipeAsVariant(
     );
   const url = input.recipe.meta?.url;
   const provenance =
-    input.cloneSourceImage && (!url || url === source.meta?.url)
+    !url || url === source.meta?.url
       ? await duplicateProvenance(db, source)
       : undefined;
   const cover = input.cloneSourceImage

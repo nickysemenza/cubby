@@ -469,12 +469,10 @@ function FastLogSheetContent({
           recentPreparation={recipePick.suggestion?.recentPreparation}
           fallbackAmount={recipePick.suggestion?.usualAmount}
           date={date}
-          mealType={suggestionSlot ?? newSlotType}
-          targetMealId={
-            selectedMealId !== "new" && suggestionSlot
-              ? selectedMealId
-              : undefined
+          mealType={
+            selectedMealId === "new" ? newSlotType : (suggestionSlot ?? null)
           }
+          targetMealId={selectedMealId !== "new" ? selectedMealId : undefined}
           eaters={targetBudgets.map(({ eater }) => eater)}
           onSaved={(mealId) => {
             setSelectedMealId(mealId);
@@ -638,6 +636,8 @@ function FastLogSheetContent({
             recentMeals={recentWindowQuery.data}
             isLoading={recentWindowQuery.isLoading}
             preferredEaterId={primaryEaterId}
+            eaters={targetBudgets.map(({ eater }) => eater)}
+            mealType={suggestionSlot ?? undefined}
             isSubmitting={isSubmitting}
             suggestedRecipes={suggestedRecipes}
             foodCues={foodCues}
@@ -750,35 +750,31 @@ function FastLogSheetContent({
                 };
               }, item.name);
             }}
-            onPickProduct={(productId, productName, amount) =>
-              saveForSelectedEaters(
-                (eaterId, scale) => ({
+            onPickProduct={(productId, productName, amountsByEater) =>
+              saveForSelectedEaters((eaterId) => {
+                const amount = amountsByEater.get(eaterId);
+                if (!amount) return [];
+                return {
                   ledgerPartyId: eaterId,
                   sourceKind: "product",
                   productId,
-                  amount: {
-                    value: Math.round(amount.value * scale * 100) / 100,
-                    unit: amount.unit,
-                  },
+                  amount,
                   isEstimate: false,
-                }),
-                productName,
-              )
+                };
+              }, productName)
             }
-            onPickIngredient={(ingredientId, ingredientName, amount) =>
-              saveForSelectedEaters(
-                (eaterId, scale) => ({
+            onPickIngredient={(ingredientId, ingredientName, amountsByEater) =>
+              saveForSelectedEaters((eaterId) => {
+                const amount = amountsByEater.get(eaterId);
+                if (!amount) return [];
+                return {
                   ledgerPartyId: eaterId,
                   sourceKind: "ingredient",
                   ingredientId,
-                  amount: {
-                    value: Math.round(amount.value * scale * 100) / 100,
-                    unit: amount.unit,
-                  },
+                  amount,
                   isEstimate: false,
-                }),
-                ingredientName,
-              )
+                };
+              }, ingredientName)
             }
             onPickRecipe={openRecipe}
           />
@@ -1029,17 +1025,60 @@ function LiveBudgetImpactStrip({
 
 // ── 1. Recent, Frequent & Catalog Search ─────────────────────────────────────
 
-function CatalogFoodAmount({
+function CatalogFoodAmounts({
   food,
-  amount,
-  onChange,
+  eaters,
+  mealType,
+  isSubmitting,
+  submitLabel,
+  onSubmit,
 }: {
   food:
     | { kind: "product"; id: ProductShortcode }
     | { kind: "ingredient"; id: IngredientShortcode };
-  amount: MealFoodAmount | null;
-  onChange: (amount: MealFoodAmount | null) => void;
+  eaters: readonly { id: LedgerPartyShortcode; name: string }[];
+  mealType?: MealType;
+  isSubmitting: boolean;
+  submitLabel: string;
+  onSubmit: (
+    amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
+  ) => void;
 }) {
+  const defaultAmount: MealFoodAmount =
+    food.kind === "ingredient"
+      ? { value: 100, unit: "g" }
+      : { value: 1, unit: "serving" };
+  const usualAmounts = useQuery({
+    ...diary.usualAmounts.queryOptions({
+      subjects: [
+        food.kind === "product"
+          ? { kind: "product", productId: food.id }
+          : { kind: "ingredient", ingredientId: food.id },
+      ],
+      ledgerPartyIds: eaters.map(({ id }) => id),
+      mealType,
+    }),
+    enabled: eaters.length > 0,
+  });
+  const [edited, setEdited] = useState<
+    Record<string, MealFoodAmount | null | undefined>
+  >({});
+
+  const resolvedAmounts = new Map<
+    LedgerPartyShortcode,
+    MealFoodAmount | null
+  >();
+  for (const { id } of eaters) {
+    if (Object.hasOwn(edited, id)) {
+      resolvedAmounts.set(id, edited[id] ?? null);
+    } else {
+      const usual = usualAmounts.data?.amounts.find(
+        (row) => row.ledgerPartyId === id,
+      )?.usualAmount;
+      resolvedAmounts.set(id, usual ?? defaultAmount);
+    }
+  }
+
   const product = useQuery(
     entityDetailFor("product").queryOptions(
       food.kind === "product" ? food.id : "",
@@ -1072,7 +1111,6 @@ function CatalogFoodAmount({
           },
         }
       : null;
-  const estimate = source ? calculateFoodAmount(amount, source) : null;
   const display =
     product?.nutritionDisplay ?? ingredient?.nutritionProduct?.display;
   const brand = product ? fieldValueOf(product.fields.brandName) : null;
@@ -1084,30 +1122,66 @@ function CatalogFoodAmount({
   ]
     .filter(Boolean)
     .join(" · ");
+  const nutritionFix =
+    food.kind === "product"
+      ? ({ kind: "product", productId: food.id } as const)
+      : ingredient?.nutritionProduct
+        ? ({
+            kind: "product",
+            productId: ingredient.nutritionProduct.productId,
+          } as const)
+        : ({ kind: "ingredient", ingredientId: food.id } as const);
+  const allValid =
+    eaters.length > 0 && eaters.every(({ id }) => resolvedAmounts.get(id));
+
   return (
-    <Stack gap="xs">
+    <Stack gap="sm">
       {cue && <Description size="xs">{cue}</Description>}
-      <FoodAmountEditor
-        amount={amount}
-        onChange={onChange}
-        sourceKind={food.kind}
-        estimate={estimate}
-        nutritionProvenance={nutritionDisplaySource(display)}
-        nutritionUnavailable={
-          !!source &&
-          (!estimate || !hasKnownEstimate(estimate.totals.nutrition.kcal))
-        }
-        nutritionFix={
-          food.kind === "product"
-            ? { kind: "product", productId: food.id }
-            : ingredient?.nutritionProduct
-              ? {
-                  kind: "product",
-                  productId: ingredient.nutritionProduct.productId,
-                }
-              : { kind: "ingredient", ingredientId: food.id }
-        }
-      />
+      {eaters.map(({ id, name }) => {
+        const amount = resolvedAmounts.get(id) ?? null;
+        const estimate = source ? calculateFoodAmount(amount, source) : null;
+        return (
+          <Stack key={id} gap="xs">
+            {eaters.length > 1 && (
+              <span className="text-xs font-medium text-foreground-strong">
+                {name}’s portion
+              </span>
+            )}
+            <FoodAmountEditor
+              amount={amount}
+              onChange={(next) =>
+                setEdited((prev) => ({ ...prev, [id]: next }))
+              }
+              sourceKind={food.kind}
+              estimate={estimate}
+              nutritionProvenance={nutritionDisplaySource(display)}
+              nutritionUnavailable={
+                !!source &&
+                (!estimate || !hasKnownEstimate(estimate.totals.nutrition.kcal))
+              }
+              nutritionFix={nutritionFix}
+            />
+          </Stack>
+        );
+      })}
+      <Row justify="end">
+        <Button
+          type="button"
+          disabled={isSubmitting || !allValid}
+          onClick={() => {
+            const out = new Map<LedgerPartyShortcode, MealFoodAmount>();
+            for (const { id } of eaters) {
+              const value = resolvedAmounts.get(id);
+              if (!value) return;
+              out.set(id, value);
+            }
+            onSubmit(out);
+          }}
+        >
+          <AddIcon className="size-3.5" />
+          {eaters.length > 1 ? `${submitLabel} for both` : submitLabel}
+        </Button>
+      </Row>
     </Stack>
   );
 }
@@ -1116,6 +1190,8 @@ function RecentAndSearchPanel({
   recentMeals,
   isLoading,
   preferredEaterId,
+  eaters,
+  mealType,
   isSubmitting,
   suggestions,
   suggestedRecipes,
@@ -1128,6 +1204,8 @@ function RecentAndSearchPanel({
   recentMeals: ListRowOf<"meal">[] | undefined;
   isLoading: boolean;
   preferredEaterId: LedgerPartyShortcode | null;
+  eaters: readonly { id: LedgerPartyShortcode; name: string }[];
+  mealType?: MealType;
   isSubmitting: boolean;
   suggestions: React.ReactNode;
   suggestedRecipes: ReadonlyMap<RecipeShortcode, DiaryRecipeSuggestion>;
@@ -1136,7 +1214,7 @@ function RecentAndSearchPanel({
   onPickProduct: (
     productId: ProductShortcode,
     name: string,
-    amount: MealFoodAmount,
+    amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
   ) => Promise<boolean>;
   onPickIngredient: (
     ingredientId: Parameters<typeof saveMealFoodInput.parse>[0] extends never
@@ -1146,7 +1224,7 @@ function RecentAndSearchPanel({
           { sourceKind: "ingredient" }
         >["ingredientId"],
     name: string,
-    amount: MealFoodAmount,
+    amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
   ) => Promise<boolean>;
   onPickRecipe: (recipeId: RecipeShortcode, name: string) => void;
 }) {
@@ -1166,10 +1244,6 @@ function RecentAndSearchPanel({
     >["ingredientId"];
     name: string;
   } | null>(null);
-  const [catalogAmount, setCatalogAmount] = useState<MealFoodAmount | null>({
-    value: 1,
-    unit: "serving",
-  });
 
   const { recent, frequent } = useMemo(
     () => extractRecentAndFrequentFoods(recentMeals ?? [], preferredEaterId),
@@ -1212,11 +1286,6 @@ function RecentAndSearchPanel({
                     setCatalogKind(kind);
                     setSelectedProduct(null);
                     setSelectedIngredient(null);
-                    setCatalogAmount(
-                      kind === "ingredient"
-                        ? { value: 100, unit: "g" }
-                        : { value: 1, unit: "serving" },
-                    );
                   }}
                 >
                   {kind === "product"
@@ -1240,32 +1309,23 @@ function RecentAndSearchPanel({
                 placeholder="Search products & USDA-linked foods…"
               />
               {selectedProduct ? (
-                <Row gap="sm" align="end" wrap>
-                  <div className="min-w-0 flex-1">
-                    <CatalogFoodAmount
-                      food={{ kind: "product", id: selectedProduct.id }}
-                      amount={catalogAmount}
-                      onChange={setCatalogAmount}
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    disabled={isSubmitting || !catalogAmount}
-                    onClick={() => {
-                      if (!catalogAmount) return;
-                      void onPickProduct(
-                        selectedProduct.id,
-                        selectedProduct.name,
-                        catalogAmount,
-                      ).then((saved) => {
-                        if (saved) setSelectedProduct(null);
-                      });
-                    }}
-                  >
-                    <AddIcon className="size-3.5" />
-                    Log product
-                  </Button>
-                </Row>
+                <CatalogFoodAmounts
+                  key={`product:${selectedProduct.id}`}
+                  food={{ kind: "product", id: selectedProduct.id }}
+                  eaters={eaters}
+                  mealType={mealType}
+                  isSubmitting={isSubmitting}
+                  submitLabel="Log product"
+                  onSubmit={(amounts) => {
+                    void onPickProduct(
+                      selectedProduct.id,
+                      selectedProduct.name,
+                      amounts,
+                    ).then((saved) => {
+                      if (saved) setSelectedProduct(null);
+                    });
+                  }}
+                />
               ) : null}
             </>
           ) : catalogKind === "ingredient" ? (
@@ -1287,32 +1347,23 @@ function RecentAndSearchPanel({
                 placeholder="Search household ingredients…"
               />
               {selectedIngredient ? (
-                <Row gap="sm" align="end" wrap>
-                  <div className="min-w-0 flex-1">
-                    <CatalogFoodAmount
-                      food={{ kind: "ingredient", id: selectedIngredient.id }}
-                      amount={catalogAmount}
-                      onChange={setCatalogAmount}
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    disabled={isSubmitting || !catalogAmount}
-                    onClick={() => {
-                      if (!catalogAmount) return;
-                      void onPickIngredient(
-                        selectedIngredient.id,
-                        selectedIngredient.name,
-                        catalogAmount,
-                      ).then((saved) => {
-                        if (saved) setSelectedIngredient(null);
-                      });
-                    }}
-                  >
-                    <AddIcon className="size-3.5" />
-                    Log ingredient
-                  </Button>
-                </Row>
+                <CatalogFoodAmounts
+                  key={`ingredient:${selectedIngredient.id}`}
+                  food={{ kind: "ingredient", id: selectedIngredient.id }}
+                  eaters={eaters}
+                  mealType={mealType}
+                  isSubmitting={isSubmitting}
+                  submitLabel="Log ingredient"
+                  onSubmit={(amounts) => {
+                    void onPickIngredient(
+                      selectedIngredient.id,
+                      selectedIngredient.name,
+                      amounts,
+                    ).then((saved) => {
+                      if (saved) setSelectedIngredient(null);
+                    });
+                  }}
+                />
               ) : null}
             </>
           ) : (

@@ -61,7 +61,7 @@ type RecipeLogEditorProps = {
   recipeId: RecipeShortcode;
   name: string;
   date: string;
-  mealType: MealType;
+  mealType: MealType | null;
   targetMealId?: MealShortcode;
   eaters: readonly { id: LedgerPartyShortcode; name: string }[];
   recentPreparation?: DiaryRecentPreparation | null;
@@ -71,6 +71,14 @@ type RecipeLogEditorProps = {
   onPendingChange?: (pending: boolean) => void;
 };
 
+function hasRemainingPortion(batch: MealRecipePreparationOut): boolean {
+  const summary = batch.sourceSummary;
+  if (!summary) return false;
+  if (summary.unassignedGrams != null) return summary.unassignedGrams >= 1;
+  const assigned = summary.assignedShare;
+  return assigned.status !== "complete" || assigned.lower < 1;
+}
+
 export function RecipeLogEditor(props: RecipeLogEditorProps) {
   const { recipeId, date, mealType, eaters, recentPreparation } = props;
   const recipe = useQuery(entityDetailFor("recipe").queryOptions(recipeId));
@@ -78,7 +86,7 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
     diary.usualAmounts.queryOptions({
       subjects: [{ kind: "recipe", recipeId }],
       ledgerPartyIds: eaters.map(({ id }) => id),
-      mealType,
+      mealType: mealType ?? undefined,
     }),
   );
   // A catalog pick may have no suggested row, even when another person cooked it.
@@ -111,18 +119,14 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
         batch.closedAt == null,
     ),
   );
-  const available = matching.find((batch) => {
-    const summary = batch.sourceSummary;
-    if (!summary) return false;
-    if (summary.unassignedGrams != null) return summary.unassignedGrams >= 1;
-    const assigned = summary.assignedShare;
-    return assigned.status !== "complete" || assigned.lower < 1;
-  });
+  const available = matching.find(hasRemainingPortion);
   const batch =
     recentPreparation === undefined
       ? available
       : matching.find(
-          (entry) => entry.mealRecipeId === recentPreparation?.mealRecipeId,
+          (entry) =>
+            entry.mealRecipeId === recentPreparation?.mealRecipeId &&
+            hasRemainingPortion(entry),
         );
   const servings = recipe.data ? recipeServingsForRead(recipe.data) : null;
   const batchServings = batch?.recipeServings
@@ -136,24 +140,20 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
           ? Math.max(0, remainingGrams) / batch.yieldBasis.lowerGrams
           : Math.max(0, 1 - assigned.lower)) * batchServings
       : null;
-  const leftover =
-    recentPreparation ??
-    (recentPreparation === undefined && batch
-      ? {
-          mealRecipeId: batch.mealRecipeId,
-          mealId: batch.sourceMeal.id,
-          cookedOn: batch.sourceMeal.date,
-          remainingGrams:
-            remainingGrams != null && remainingGrams > 0
-              ? remainingGrams
-              : null,
-          remainingServings:
-            remainingServings != null && remainingServings > 0
-              ? remainingServings
-              : null,
-          totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
-        }
-      : null);
+  const leftover = batch
+    ? {
+        mealRecipeId: batch.mealRecipeId,
+        mealId: batch.sourceMeal.id,
+        cookedOn: batch.sourceMeal.date,
+        remainingGrams:
+          remainingGrams != null && remainingGrams > 0 ? remainingGrams : null,
+        remainingServings:
+          remainingServings != null && remainingServings > 0
+            ? remainingServings
+            : null,
+        totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
+      }
+    : null;
 
   if (
     recipe.isPending ||

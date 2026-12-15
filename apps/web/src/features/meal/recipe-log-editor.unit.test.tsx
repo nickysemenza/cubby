@@ -13,6 +13,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { manualFoodTotals } from "~/lib/meal-food-nutrition";
 
 import { RecipeLogEditor } from "./recipe-log-editor";
 
@@ -36,7 +37,7 @@ const batch: DiaryRecentPreparation = {
 };
 const subject = { kind: "recipe", recipeId } as const;
 
-function setup() {
+function setup(options?: { closedAt?: Date | null }) {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, enabled: false } },
   });
@@ -48,7 +49,26 @@ function setup() {
     } as unknown as DetailRecordOf<"recipe">,
   );
   client.setQueryData(meal.getPreparations.queryOptions({ mealId }).queryKey, {
-    preparations: [],
+    preparations: [
+      {
+        mealRecipeId: batch.mealRecipeId,
+        preparedHere: true,
+        sourceMeal: { id: mealId, date: batch.cookedOn, name: null },
+        recipe: { id: recipeId, name: "Lentil stew" },
+        scale: 1,
+        closedAt: options?.closedAt ?? null,
+        recipeServings: 4,
+        recipeYield: { value: 800, unit: "g" },
+        yieldBasis: { kind: "recipe", lowerGrams: 800, upperGrams: 800 },
+        totals: manualFoodTotals({}),
+        sourceSummary: {
+          unassignedGrams: 400,
+          assignedShare: { status: "complete", lower: 0.5, upper: 0.5 },
+        },
+        warnings: [],
+        portions: [],
+      },
+    ],
   });
   client.setQueryData(
     diary.usualAmounts.queryOptions({
@@ -154,4 +174,12 @@ describe("Recipe logging", () => {
       );
     },
   );
+
+  it("falls back to new batch when a suggested preparation is already finished", () => {
+    setup({ closedAt: new Date("2026-12-14T12:00:00Z") });
+    expect(screen.queryByRole("button", { name: "Leftovers" })).toBeNull();
+    expect(
+      screen.getByLabelText("Actual cooked yield (g, optional)"),
+    ).toBeInTheDocument();
+  });
 });

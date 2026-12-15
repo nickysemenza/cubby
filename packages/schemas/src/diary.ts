@@ -349,7 +349,12 @@ export type DiarySavePreparationInput = z.infer<
 
 const diaryLogRecipeCommon = {
   date: plainDate.describe("Day the portions are eaten"),
-  mealType: mealTypeSchema.describe("Meal slot the portions are eaten in"),
+  mealType: mealTypeSchema
+    .nullable()
+    .optional()
+    .describe(
+      "Meal slot the portions are eaten in; may be null or omitted when naming an existing unslotted targetMealId",
+    ),
   targetMealId: diaryMoveInput.shape.targetMealId,
   portions: diaryRecipePortions
     .min(1)

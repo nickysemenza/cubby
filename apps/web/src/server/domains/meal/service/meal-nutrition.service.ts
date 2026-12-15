@@ -19,9 +19,10 @@ import {
 } from "@cubby/schemas/meal";
 import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
-import type {
-  RecipeDecisions,
-  RecipeTotals,
+import {
+  resolveRecipeServingValue,
+  type RecipeDecisions,
+  type RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 
 import { shiftPlainDate } from "~/lib/household-date";
@@ -391,7 +392,10 @@ export function assembleMealNutrition(
         p.scale,
       ),
       recipeYield: p.recipeYield,
-      servings: p.recipeServings,
+      servings: resolveRecipeServingValue({
+        servings: p.recipeServings,
+        yield: p.recipeYield,
+      }),
       scale: p.scale,
     });
     append(

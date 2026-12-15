@@ -57,10 +57,16 @@ const unavailable = () =>
  * The single meal in `date`/`mealType`, the named one, or a new one. The slot
  * lock serializes concurrent moves into an empty slot so they share one meal.
  */
+type TargetMealInput = {
+  date: string;
+  mealType?: MealType | null;
+  targetMealId?: DiaryMoveInput["targetMealId"];
+};
+
 async function resolveTargetMeal(
   tx: DrizzleTransaction,
   actor: ActorContext,
-  input: Omit<DiaryMoveInput, "entry">,
+  input: TargetMealInput,
   options?: { mealKind: "cooked" | "leftovers"; lockTarget: boolean },
 ): Promise<TargetMeal> {
   if (input.targetMealId) {
@@ -78,13 +84,21 @@ async function resolveTargetMeal(
       ? named
       : named.for("key share"));
     if (!row) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
-    if (row.date !== input.date || row.mealType !== input.mealType)
+    if (
+      row.date !== input.date ||
+      (input.mealType !== undefined && row.mealType !== input.mealType)
+    )
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Meal ${input.targetMealId} is not ${input.mealType} on ${input.date}.`,
+        `Meal ${input.targetMealId} is not ${input.mealType ?? "unslotted"} on ${input.date}.`,
       );
     return { ...row, created: false };
   }
+  if (!input.mealType)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose an existing meal or a meal slot.",
+    );
 
   const candidates = tx
     .select({
@@ -494,10 +508,13 @@ export async function logDiaryRecipeTx(
 }
 
 // Take the same lock as other Diary writes before any source row locks.
-async function lockSlot(
-  tx: DrizzleTransaction,
-  input: Omit<DiaryMoveInput, "entry">,
-) {
-  if (!input.targetMealId)
+async function lockSlot(tx: DrizzleTransaction, input: TargetMealInput) {
+  if (!input.targetMealId) {
+    if (!input.mealType)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Choose an existing meal or a meal slot.",
+      );
     await advisoryXactLock(tx, "meal-slot", `${input.date}:${input.mealType}`);
+  }
 }

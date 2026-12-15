@@ -101,10 +101,13 @@ struct QuickLogFoodSheet: View {
     @State private var catalogNutrition: CatalogFoodNutrition?
     @State private var showingNutritionEditor = false
     @State private var catalogRevision = 0
-    @State private var secondPersonAmount = ""
-    @State private var secondPersonUnit = "g"
-    @State private var editedPrimaryAmount = false
-    @State private var editedSecondAmount = false
+    private struct MemberAmountDraft: Equatable {
+        var valueText: String
+        var unit: String
+        var edited: Bool
+    }
+
+    @State private var memberDrafts: [String: MemberAmountDraft] = [:]
     @State private var amountValueText = "100"
     @State private var amountUnit = "g"
 
@@ -123,9 +126,49 @@ struct QuickLogFoodSheet: View {
     private static let commonUnits = ["g", "oz", "serving", "each", "cup", "tbsp", "ml", "slice"]
 
     /// Common units plus a usual portion's own unit (a patty, a packet) so it stays selectable.
+    private var usesMemberDrafts: Bool {
+        editing == nil && mode == .search && catalogSubject != nil && !selectedPersonID.isEmpty
+    }
+
+    private func draftValueText(for personID: String) -> String {
+        memberDrafts[personID]?.valueText ?? amountValueText
+    }
+
+    private func draftUnit(for personID: String) -> String {
+        memberDrafts[personID]?.unit ?? amountUnit
+    }
+
+    private func setMemberDraft(personID: String, valueText: String? = nil, unit: String? = nil, edited: Bool)
+    {
+        let current =
+            memberDrafts[personID]
+            ?? MemberAmountDraft(
+                valueText: amountValueText, unit: amountUnit, edited: false
+            )
+        let next = MemberAmountDraft(
+            valueText: valueText ?? current.valueText,
+            unit: unit ?? current.unit,
+            edited: edited || current.edited
+        )
+        memberDrafts[personID] = next
+        if personID == selectedPersonID {
+            amountValueText = next.valueText
+            amountUnit = next.unit
+        }
+    }
+
+    private func parsedDraftAmount(for personID: String) -> (value: Double, unit: String)? {
+        let text = draftValueText(for: personID).trimmingCharacters(in: .whitespaces)
+        guard let value = Double(text), value.isFinite, value > 0 else { return nil }
+        let unit = draftUnit(for: personID).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !unit.isEmpty else { return nil }
+        return (value, unit)
+    }
+
     private var unitOptions: [String] {
-        Self.commonUnits.contains(amountUnit) || amountUnit.isEmpty
-            ? Self.commonUnits : [amountUnit] + Self.commonUnits
+        let activeUnit = usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit
+        return Self.commonUnits.contains(activeUnit) || activeUnit.isEmpty
+            ? Self.commonUnits : [activeUnit] + Self.commonUnits
     }
 
     init(
@@ -221,6 +264,9 @@ struct QuickLogFoodSheet: View {
     }
 
     private var parsedAmount: (value: Double, unit: String)? {
+        if usesMemberDrafts {
+            return parsedDraftAmount(for: selectedPersonID)
+        }
         guard let value = Double(amountValueText.trimmingCharacters(in: .whitespaces)), value.isFinite,
             value > 0
         else {
@@ -414,29 +460,24 @@ struct QuickLogFoodSheet: View {
                     TextField(
                         "\(other.name)'s amount",
                         text: Binding(
-                            get: { secondPersonAmount },
-                            set: {
-                                editedSecondAmount = true
-                                secondPersonAmount = $0
-                            }
+                            get: { memberDrafts[other.id]?.valueText ?? "" },
+                            set: { setMemberDraft(personID: other.id, valueText: $0, edited: true) }
                         )
                     )
                     #if os(iOS)
                         .keyboardType(.decimalPad)
                     #endif
+                    let otherUnit = memberDrafts[other.id]?.unit ?? "g"
                     Picker(
                         "\(other.name)'s unit",
                         selection: Binding(
-                            get: { secondPersonUnit },
-                            set: {
-                                editedSecondAmount = true
-                                secondPersonUnit = $0
-                            }
+                            get: { otherUnit },
+                            set: { setMemberDraft(personID: other.id, unit: $0, edited: true) }
                         )
                     ) {
                         let units = Self.commonUnits
                         ForEach(
-                            units.contains(secondPersonUnit) ? units : [secondPersonUnit] + units, id: \.self
+                            units.contains(otherUnit) ? units : [otherUnit] + units, id: \.self
                         ) {
                             Text($0).tag($0)
                         }
@@ -597,10 +638,13 @@ struct QuickLogFoodSheet: View {
                 TextField(
                     "Amount",
                     text: Binding(
-                        get: { amountValueText },
+                        get: { usesMemberDrafts ? draftValueText(for: selectedPersonID) : amountValueText },
                         set: {
-                            editedPrimaryAmount = true
-                            amountValueText = $0
+                            if usesMemberDrafts {
+                                setMemberDraft(personID: selectedPersonID, valueText: $0, edited: true)
+                            } else {
+                                amountValueText = $0
+                            }
                         }
                     )
                 )
@@ -610,10 +654,13 @@ struct QuickLogFoodSheet: View {
                 Picker(
                     "Unit",
                     selection: Binding(
-                        get: { amountUnit },
+                        get: { usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit },
                         set: {
-                            editedPrimaryAmount = true
-                            amountUnit = $0
+                            if usesMemberDrafts {
+                                setMemberDraft(personID: selectedPersonID, unit: $0, edited: true)
+                            } else {
+                                amountUnit = $0
+                            }
                         }
                     )
                 ) {
@@ -628,9 +675,14 @@ struct QuickLogFoodSheet: View {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     ForEach(["50", "100", "150", "200", "1", "2"], id: \.self) { preset in
                         CubbyButton(preset, role: .quiet) {
-                            editedPrimaryAmount = true
-                            amountValueText = preset
-                            amountUnit = (preset == "1" || preset == "2") ? "serving" : "g"
+                            let unit = (preset == "1" || preset == "2") ? "serving" : "g"
+                            if usesMemberDrafts {
+                                setMemberDraft(
+                                    personID: selectedPersonID, valueText: preset, unit: unit, edited: true)
+                            } else {
+                                amountValueText = preset
+                                amountUnit = unit
+                            }
                         }
                     }
                 }
@@ -962,10 +1014,7 @@ struct QuickLogFoodSheet: View {
         selectedRecent = nil
         amountValueText = "100"
         amountUnit = "g"
-        secondPersonAmount = ""
-        editedPrimaryAmount = false
-        editedSecondAmount = false
-        secondPersonUnit = "g"
+        memberDrafts = [:]
     }
 
     private func pickRecentFood(_ item: RecentFrequentFood) {
@@ -980,10 +1029,7 @@ struct QuickLogFoodSheet: View {
             amountValueText = "1"
             amountUnit = "serving"
         }
-        secondPersonAmount = ""
-        editedPrimaryAmount = false
-        editedSecondAmount = false
-        secondPersonUnit = amountUnit
+        memberDrafts = [:]
         isEstimate = item.isEstimate
     }
 
@@ -1049,8 +1095,13 @@ struct QuickLogFoodSheet: View {
     }
 
     private var secondAmount: (value: Double, unit: String)? {
-        guard let value = Double(secondPersonAmount), value.isFinite, value > 0 else { return nil }
-        return (value, secondPersonUnit)
+        guard let other = otherPerson, let draft = memberDrafts[other.id] else { return nil }
+        guard let value = Double(draft.valueText.trimmingCharacters(in: .whitespaces)), value.isFinite,
+            value > 0
+        else { return nil }
+        let unit = draft.unit.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !unit.isEmpty else { return nil }
+        return (value, unit)
     }
 
     private func applyUsualAmounts() async {
@@ -1062,15 +1113,22 @@ struct QuickLogFoodSheet: View {
                 ledgerPartyIds: [request.personID, request.otherID].compactMap { $0 },
                 mealType: request.slot.wireMealType.map { MealType(rawValue: $0) }))
         guard !Task.isCancelled, request == usualAmountRequest else { return }
-        let amount = response?.amounts.first { $0.ledgerPartyId == request.personID }?.usualAmount
-        if !editedPrimaryAmount {
-            amountValueText = Self.quantityText(amount?.value ?? fallback?.value ?? 100)
-            amountUnit = amount?.unit ?? fallback?.unit ?? "g"
+        if memberDrafts[request.personID]?.edited != true {
+            let amount = response?.amounts.first { $0.ledgerPartyId == request.personID }?.usualAmount
+            setMemberDraft(
+                personID: request.personID,
+                valueText: Self.quantityText(amount?.value ?? fallback?.value ?? 100),
+                unit: amount?.unit ?? fallback?.unit ?? "g",
+                edited: false)
         }
-        if let id = request.otherID, !editedSecondAmount {
+        if let id = request.otherID, memberDrafts[id]?.edited != true {
             let serving = response?.amounts.first { $0.ledgerPartyId == id }?.usualAmount
-            secondPersonAmount = Self.quantityText(serving?.value ?? parsedAmount?.value ?? 100)
-            secondPersonUnit = serving?.unit ?? parsedAmount?.unit ?? "g"
+            let primaryAmount = parsedDraftAmount(for: request.personID)
+            setMemberDraft(
+                personID: id,
+                valueText: Self.quantityText(serving?.value ?? primaryAmount?.value ?? 100),
+                unit: serving?.unit ?? primaryAmount?.unit ?? "g",
+                edited: false)
         }
     }
 

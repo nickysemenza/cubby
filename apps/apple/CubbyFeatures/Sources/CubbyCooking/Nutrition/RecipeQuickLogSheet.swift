@@ -257,12 +257,13 @@ struct RecipeQuickLogSheet: View {
         if !newBatch, let preparation {
             return .existingPreparation(
                 .init(
-                    date: date, mealType: mealType, targetMealId: mealID, portions: entries,
+                    date: date, mealType: .value(mealType), targetMealId: mealID, portions: entries,
                     mealRecipeId: preparation.id))
         }
         return .newBatch(
             .init(
-                date: date, mealType: mealType, targetMealId: mealID, portions: entries, recipeId: recipe.id))
+                date: date, mealType: .value(mealType), targetMealId: mealID, portions: entries,
+                recipeId: recipe.id))
     }
 
     private struct UsualRequest: Equatable {

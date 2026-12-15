@@ -198,12 +198,16 @@ function remainingOf(batch: {
     if (totalYieldGrams == null) return unknown;
     taken += batch.sharedGrams / totalYieldGrams;
   }
+  const servings = resolveRecipeServingValue({
+    servings: batch.servings,
+    yield: batch.recipeYield,
+  });
   const source = {
     kind: "recipe" as const,
     batch: batchTotalsFor(batch.totals, batch.totalsComputedAt, batch.scale),
     yieldBasis,
     recipeYield: batch.recipeYield,
-    servings: batch.servings,
+    servings,
     scale: batch.scale,
   };
   for (const amount of batch.portions) {
@@ -217,10 +221,6 @@ function remainingOf(batch: {
   }
   const share = 1 - taken;
   if (share <= 1e-6) return null;
-  const servings = resolveRecipeServingValue({
-    servings: batch.servings,
-    yield: batch.recipeYield,
-  });
   const remainingGrams =
     totalYieldGrams == null ? null : Math.floor(totalYieldGrams * share + 1e-6);
   const remainingServings =

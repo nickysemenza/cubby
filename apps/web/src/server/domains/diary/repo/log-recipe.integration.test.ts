@@ -277,4 +277,94 @@ describe("logging a recipe in a diary slot", () => {
     });
     expect(await slotMeals()).toHaveLength(2);
   });
+
+  it("enforces over-allocation on mixed-unit second helpings and yield-derived servings", async () => {
+    const { first } = await setup();
+    const yielded = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Yield-only stew",
+      yield: { value: 400, unit: "g", servings: { min: 4 } },
+    });
+    const recipeId = parseShortcodeFor("recipe", yielded.shortcode);
+    // 5 servings on a 4-serving yield-only recipe must be refused.
+    await expect(
+      log({
+        ...SLOT,
+        mode: "newBatch",
+        recipeId,
+        portions: [
+          {
+            ledgerPartyId: first,
+            amount: { value: 5, unit: "serving" },
+            intakeIntent: "logged",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/exceed/);
+
+    // Log 4 servings (100% of batch, actualYieldGrams == null), then add 100 g:
+    // mixed-unit accumulation must still enforce the over-allocation guard.
+    const full = await log({
+      ...SLOT,
+      mode: "newBatch",
+      recipeId,
+      portions: [
+        {
+          ledgerPartyId: first,
+          amount: { value: 4, unit: "serving" },
+          intakeIntent: "logged",
+        },
+      ],
+    });
+    await expect(
+      log({
+        ...SLOT,
+        mode: "existingPreparation",
+        mealRecipeId: full.mealRecipeId,
+        portions: [
+          {
+            ledgerPartyId: first,
+            amount: grams(100),
+            intakeIntent: "logged",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/exceed/);
+  });
+
+  it("refuses serving more leftovers from a finished batch and allows unslotted target meals", async () => {
+    const { first, batch } = await setup();
+    const unslotted = await insertFieldsFixture(ctx.db, "meal", {
+      date: SLOT.date,
+      mealType: null,
+      name: "Unslotted supper",
+    });
+    const saved = await log({
+      date: SLOT.date,
+      mealType: null,
+      targetMealId: parseShortcodeFor("meal", unslotted.shortcode),
+      mode: "existingPreparation",
+      mealRecipeId: batch.id,
+      portions: [
+        { ledgerPartyId: first, amount: grams(60), intakeIntent: "logged" },
+      ],
+    });
+    expect(saved.mealId).toBe(unslotted.shortcode);
+    expect(saved.createdMeal).toBe(false);
+
+    await getDb(ctx.db)
+      .update(mealRecipe)
+      .set({ closedAt: new Date("2026-08-14T18:00:00Z") })
+      .where(eq(mealRecipe.id, batch.id));
+
+    await expect(
+      log({
+        ...SLOT,
+        mode: "existingPreparation",
+        mealRecipeId: batch.id,
+        portions: [
+          { ledgerPartyId: first, amount: grams(40), intakeIntent: "logged" },
+        ],
+      }),
+    ).rejects.toThrow(/finished/);
+  });
 });
