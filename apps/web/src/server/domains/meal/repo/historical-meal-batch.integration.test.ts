@@ -420,8 +420,9 @@ describe("historical Meal batches", () => {
     expect(
       await db.select({ id: mealFoodEntry.id }).from(mealFoodEntry),
     ).toHaveLength(history.outcome === "applied" ? 2 : 1);
-    if (history.outcome === "blocked")
-      expect(history.slots[0]?.rows[0]?.status).toBe("overlap");
+    expect(history.slots[0]?.rows[0]?.status).toBe(
+      history.outcome === "blocked" ? "overlap" : "applied",
+    );
   });
 
   it("requires review for overlap and rejects a stale preview without touching plans or other eaters", async () => {
