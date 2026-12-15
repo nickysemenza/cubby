@@ -23,12 +23,12 @@ test("connected household supports wardrobe screenshots and garden exploration",
   const [shirt] = await db
     .select()
     .from(schema.product)
-    .where(eq(schema.product.name, "Cedar Cotton Field Shirt"))
+    .where(eq(schema.product.name, "Cotton field shirt"))
     .limit(1);
   const [garden] = await db
     .select()
     .from(schema.location)
-    .where(eq(schema.location.name, "Cedar Raised Beds"))
+    .where(eq(schema.location.name, "Raised beds"))
     .limit(1);
   if (!shirt || !garden)
     throw new Error("Shared exploration household is missing curated records");
@@ -40,7 +40,7 @@ test("connected household supports wardrobe screenshots and garden exploration",
   await expect(
     page
       .getByRole("link", {
-        name: `${shirt.name} · Cedar Wardrobe`,
+        name: `${shirt.name} · Wardrobe`,
         exact: true,
       })
       .first(),
@@ -57,7 +57,7 @@ test("connected household supports wardrobe screenshots and garden exploration",
     page
       .locator("#plantings")
       .getByRole("link", {
-        name: "Cedar Lettuce cultivar · Lettuce",
+        name: "Buttercrunch · Lettuce",
         exact: true,
       })
       .first(),
@@ -65,18 +65,21 @@ test("connected household supports wardrobe screenshots and garden exploration",
   await showDetailSection(page, "garden-entries");
 });
 
-test("ingredient comparisons distinguish packages, formulations and missing evidence", async ({
-  page,
-}, testInfo) => {
-  const db = getDb(getFixtureDb());
-  for (const name of ["Rolled oats", "Crunchy granola"]) {
+for (const name of ["Rolled oats", "Crunchy granola"]) {
+  test(`${name} shows Nutrition Facts and source coverage on Overview`, async ({
+    page,
+  }, testInfo) => {
+    const db = getDb(getFixtureDb());
     const [ingredient] = await db
       .select({ shortcode: schema.ingredient.shortcode })
       .from(schema.ingredient)
       .where(eq(schema.ingredient.name, name));
     if (!ingredient) throw new Error(`Missing breakfast ingredient: ${name}`);
     await gotoAuthenticatedPage(page, `/ingredients/${ingredient.shortcode}`);
-    const calories = page.getByRole("button", { name: /^Calories ·/ });
+    await expect(
+      page.getByRole("heading", { name: "Nutrition Facts" }),
+    ).toBeVisible();
+    const calories = page.getByRole("button", { name: /^Calories/ });
     await calories.click();
     if (name === "Rolled oats") {
       await expect(calories).toContainText("360–380 kcal");
@@ -96,5 +99,5 @@ test("ingredient comparisons distinguish packages, formulations and missing evid
       body: await page.screenshot({ fullPage: true, animations: "disabled" }),
       contentType: "image/png",
     });
-  }
-});
+  });
+}

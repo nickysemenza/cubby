@@ -6,11 +6,11 @@ appId: com.nickysemenza.cubby
     stopApp: false
 - tapOn: "Find"
 - tapOn: "Search Cubby"
-- inputText: "Cedar Cotton Field Shirt"
+- inputText: "Cotton field shirt"
 - extendedWaitUntil:
-    visible: "Cedar Cotton Field Shirt, Home › Cedar Wardrobe"
+    visible: "Cotton field shirt, Home › Wardrobe"
     timeout: 30000
-- tapOn: "Cedar Cotton Field Shirt, Home › Cedar Wardrobe"
+- tapOn: "Cotton field shirt, Home › Wardrobe"
 - extendedWaitUntil:
     visible:
       id: "detail.inventory.edit"
