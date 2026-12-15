@@ -416,19 +416,19 @@ interface GlanceStat {
   context?: ReactNode;
 }
 
-/** A glance figure's value: a jump to its section when it has one. */
-function GlanceValue({ item }: { item: GlanceStat }) {
+/** The value can contain its own controls, so the label owns the section jump. */
+function GlanceLabel({ item }: { item: GlanceStat }) {
   return item.onSelect ? (
     <button
       type="button"
       onClick={item.onSelect}
       aria-label={item.labelText}
-      className="min-w-0 rounded-sm text-left text-inherit outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+      className="min-w-0 rounded-sm text-left text-inherit underline decoration-dotted underline-offset-2 outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {item.value}
+      {item.label}
     </button>
   ) : (
-    <span className="min-w-0">{item.value}</span>
+    <span className="min-w-0">{item.label}</span>
   );
 }
 
@@ -445,14 +445,16 @@ function GlanceFigure({ item, hero }: { item: GlanceStat; hero: boolean }) {
         !hero && "border-s border-border ps-5",
       )}
     >
-      <dt className="text-xs text-muted-foreground">{item.label}</dt>
+      <dt className="text-xs text-muted-foreground">
+        <GlanceLabel item={item} />
+      </dt>
       <dd
         className={cn(
           "flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono font-normal [overflow-wrap:anywhere] text-foreground-strong tabular-nums",
           hero ? "text-hero tracking-[-0.02em]" : "text-lg tracking-[-0.01em]",
         )}
       >
-        <GlanceValue item={item} />
+        <span className="min-w-0">{item.value}</span>
         {item.spark ? (
           <span aria-hidden="true" className="shrink-0 self-center">
             {item.spark}
@@ -476,10 +478,10 @@ function GlanceRow({ item }: { item: GlanceStat }) {
       className="flex min-w-0 items-baseline gap-3 border-t border-hairline-soft py-1.5 first:border-t-0"
     >
       <dt className="w-33 shrink-0 text-sm text-muted-foreground">
-        {item.label}
+        <GlanceLabel item={item} />
       </dt>
       <dd className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 font-mono text-base font-normal text-foreground tabular-nums">
-        <GlanceValue item={item} />
+        <span className="min-w-0">{item.value}</span>
         {item.spark ? (
           <span aria-hidden="true" className="shrink-0 self-center">
             {item.spark}

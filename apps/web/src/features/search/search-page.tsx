@@ -259,10 +259,7 @@ function useDirectPhotoResults({
   const hasQuery = draft.trim().length > 0;
   const waiting = draft !== debouncedDraft;
   const photoLexicalEnabled =
-    hasQuery &&
-    !waiting &&
-    type !== "image" &&
-    (type === "all" || mode === "photos");
+    hasQuery && !waiting && type !== "image" && mode === "photos";
   const photoLexical = useQuery({
     ...search.grouped.queryOptions({
       query: currentLexicalInput(draft, debouncedDraft),
@@ -272,8 +269,10 @@ function useDirectPhotoResults({
     enabled: photoLexicalEnabled,
     staleTime: 60_000,
   });
-  const photoQuery = type === "image" ? primary : photoLexical;
-  const active = type === "image" || photoLexicalEnabled;
+  // Use the direct result counts until the user opens Photos. Its rows need
+  // their own scope because other entities can fill the mixed result page.
+  const photoQuery = photoLexicalEnabled ? photoLexical : primary;
+  const active = type === "image" || type === "all" || photoLexicalEnabled;
   const photoGroups =
     hasQuery && !waiting && active && !photoQuery.isPlaceholderData
       ? (photoQuery.data?.groups ?? [])
@@ -302,7 +301,7 @@ function useDirectPhotoResults({
   return {
     directPhotos,
     similarPhotos: uniqueSuggestions(directPhotos),
-    photoCount: scopedPhotos.length + suggestions.length,
+    photoCount: Math.max(scopedPhotos.length, totalDirect) + suggestions.length,
     photoCountNote,
     photoLoading:
       hasQuery &&
