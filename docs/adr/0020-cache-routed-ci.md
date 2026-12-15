@@ -26,9 +26,9 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
   the PR base or the push's `before` commit. Manual runs start every lane.
 - PRs and pushes to main generate Apple files, check the generated directories
   and lint Swift on Linux. Only PRs that touch `apps/apple/**` and manual
-  dispatches also run the Mac job.
-- Host tests and simulator compilation share one Mac and one compiler
-  cache. TestFlight runs independently.
+  dispatches run the macOS package tests.
+- Manual CI also compiles the iOS app, extensions and test targets on the
+  same Mac. TestFlight runs independently.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside
   the merge gate.
 - One required check, `CI passed`, accepts a skip only for an unselected lane.
@@ -46,5 +46,6 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 
 - A docs-only PR starts every Linux lane; each replays from the cache after
   about a minute of setup.
-- Changes outside `apps/apple/**` can affect generated Swift or Rust bindings.
-  Run CI manually to check their native compatibility. CI has no nightly run.
+- Host tests can pass while the iPhone app fails to compile. Run CI manually
+  for iOS build coverage, including changes to generated Swift or Rust bindings
+  outside `apps/apple/**`. CI has no nightly run.

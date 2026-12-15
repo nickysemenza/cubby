@@ -2,8 +2,8 @@
 # Backs the `apple` Nx targets (apps/apple/project.json) that `pnpm apple
 # check` and CI run. Run from the workspace root.
 #
-#   host  CubbyKit's package tests on the macOS host
-#   app   generic-simulator build of Cubby-iOS and its test targets (none run)
+#   host  CubbyKit, CLI and design system tests on macOS (Apple PRs and manual CI)
+#   app   generic-simulator build of Cubby-iOS and its test targets (manual CI only, no tests run)
 #   lint  native formatting
 #
 set -euo pipefail

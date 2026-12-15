@@ -341,11 +341,10 @@ jobs:
       # One crate at a time: they share the workspace target directory.
       - run: pnpm exec nx run-many -t rust --parallel=1 --outputStyle=stream
 
-  # Host tests and the simulator build share one macOS runner: checkout, Xcode
-  # selection, package clones, and the content-addressed compilation cache are
-  # restored once. Pushes to main never start this job.
+  # PRs run package tests on macOS. Manual CI also compiles the iOS app,
+  # extensions and test targets on the same runner.
   apple:
-    name: Apple (host tests and simulator build)
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Apple (host tests and simulator build)' || 'Apple (host tests)' }}
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' }}
     permissions:
@@ -370,18 +369,17 @@ jobs:
         id: apple
         with:
           node: "false"
-          ffi-targets: sim,mac
+          # Reuse the macOS TestFlight framework cache on host-only PRs.
+          ffi-targets: ${{ github.event_name == 'workflow_dispatch' && 'sim,mac' || 'mac' }}
+          ffi-profile: ${{ github.event_name == 'workflow_dispatch' && 'release' || 'dist' }}
           build-cache: "true"
       - name: Run CubbyKit and CubbyDesignSystem host tests
-        id: host
         run: bash apps/apple/tooling/build-timing.sh "Host tests" bash apps/apple/tooling/apple-check.sh host
       - name: Run iOS simulator build
-        id: simulator
+        if: github.event_name == 'workflow_dispatch'
         run: bash apps/apple/tooling/build-timing.sh "Simulator" bash apps/apple/tooling/apple-check.sh app
-      # A failed or canceled compile must not permanently populate an exact
-      # cache key; caches save only after both checks succeed.
+      # Save only after all selected checks succeed.
       - name: Save Apple compilation cache
-        if: ${{ !cancelled() && steps.host.outcome == 'success' && steps.simulator.outcome == 'success' }}
         uses: ./.github/actions/save-cache-main-only
         with:
           path: ${{ steps.apple.outputs.cache-paths }}
@@ -390,7 +388,6 @@ jobs:
           matched-key: ${{ steps.apple.outputs.save-matched-key }}
           prune-prefix: ${{ steps.apple.outputs.cache-prune-prefix }}
       - name: Save SPM clone cache
-        if: ${{ !cancelled() && steps.host.outcome == 'success' && steps.simulator.outcome == 'success' }}
         uses: ./.github/actions/save-cache-main-only
         with:
           path: apps/apple/SourcePackages
