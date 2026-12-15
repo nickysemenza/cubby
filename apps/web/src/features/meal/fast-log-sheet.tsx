@@ -1,3 +1,4 @@
+import type { DiaryFoodDraft } from "@cubby/schemas/diary";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   parseShortcodeFor,
@@ -22,7 +23,7 @@ import {
 import type { productLookupUpcOut } from "@cubby/schemas/product";
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
   useCallback,
@@ -40,6 +41,7 @@ import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
+import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { product as productOps } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { barcodeForLookup } from "~/lib/barcode";
@@ -91,6 +93,7 @@ import {
   type ParsedFoodDraft,
   type RecentFoodItem,
 } from "./diary-model";
+import { DiarySuggestions } from "./diary-suggestions";
 import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -106,7 +109,7 @@ const FAST_LOG_TABS: readonly {
   id: FastLogMode;
   label: string;
 }[] = [
-  { id: "recent", label: "Recent & Search" },
+  { id: "recent", label: "Search" },
   { id: "quick", label: "Quick macros" },
   { id: "barcode", label: "Barcode" },
   { id: "photo", label: "Photo" },
@@ -231,14 +234,11 @@ function FastLogSheetContent({
   const [selectedMealId, setSelectedMealId] = useState<MealShortcode | "new">(
     () => {
       if (initialMealId) return initialMealId;
-      if (initialMealType) {
-        const match = sortedDayMeals.find(
-          (m) => fieldValueOf(m.fields.mealType) === initialMealType,
-        );
-        if (match) return match.id;
-        return "new";
-      }
-      return sortedDayMeals[0]?.id ?? "new";
+      const slot = initialMealType ?? defaultSlotForHour(householdHour());
+      return (
+        sortedDayMeals.find((m) => fieldValueOf(m.fields.mealType) === slot)
+          ?.id ?? "new"
+      );
     },
   );
   const [newSlotType, setNewSlotType] = useState<MealType>(
@@ -256,18 +256,21 @@ function FastLogSheetContent({
   });
   const [partnerScale, setPartnerScale] = useState<number>(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const pendingSave = useRef(false);
 
-  const recentWindowQuery = useQuery(
-    meal.getByDateRange.queryOptions({
+  const recentWindowQuery = useQuery({
+    ...meal.getByDateRange.queryOptions({
       from: shiftPlainDate(date, -21),
       to: date,
     }),
-  );
+    enabled: mode === "recent" || mode === "leftovers",
+  });
 
   const createMeal = useMutation(
     entityMutationOptionsFactory("meal", "create")(),
   );
   const saveFood = useMutation(meal.saveFoods.mutationOptions());
+  const logSlot = useMutation(diary.log.mutationOptions());
 
   const targetBudgets = useMemo(() => {
     if (who === "both") return budgets;
@@ -276,6 +279,32 @@ function FastLogSheetContent({
   }, [who, budgets]);
 
   const primaryEaterId = who === "both" ? (budgets[0]?.eater.id ?? null) : who;
+
+  const selectedMeal = sortedDayMeals.find(
+    (entry) => entry.id === selectedMealId,
+  );
+  const suggestionSlot =
+    selectedMealId === "new"
+      ? newSlotType
+      : selectedMeal
+        ? fieldValueOf(selectedMeal.fields.mealType)
+        : newSlotType;
+  const suggestions = useQueries({
+    queries: targetBudgets.flatMap(({ eater }) =>
+      suggestionSlot
+        ? [
+            {
+              ...diary.suggestions.queryOptions({
+                ledgerPartyId: eater.id,
+                mealType: suggestionSlot,
+                date,
+              }),
+              enabled: mode === "recent",
+            },
+          ]
+        : [],
+    ),
+  });
 
   /** Resolve or lazily create the target meal for `date` right on save. */
   const ensureMealId = useCallback(async (): Promise<MealShortcode> => {
@@ -295,44 +324,84 @@ function FastLogSheetContent({
   const saveForSelectedEaters = useCallback(
     async (
       buildInput: (
-        mealId: MealShortcode,
         eaterId: LedgerPartyShortcode,
         scale: number,
-      ) => SaveMealFoodInput | SaveMealFoodInput[],
+      ) => DiaryFoodDraft | DiaryFoodDraft[],
       successLabel: string,
+      onlyFor?: LedgerPartyShortcode,
     ) => {
-      if (targetBudgets.length === 0) {
+      if (pendingSave.current) return false;
+      const saveBudgets = onlyFor
+        ? targetBudgets.filter(({ eater }) => eater.id === onlyFor)
+        : targetBudgets;
+      if (saveBudgets.length === 0) {
         toast.error("No household member is available to log for.");
-        return;
+        return false;
       }
+      pendingSave.current = true;
       setIsSubmitting(true);
       try {
-        const mealId = await ensureMealId();
-        const entries = targetBudgets.flatMap(({ eater }, i) => {
-          const payload = buildInput(
-            mealId,
-            eater.id,
-            i === 0 ? 1 : partnerScale,
-          );
-          return (Array.isArray(payload) ? payload : [payload]).map((entry) =>
-            saveMealFoodInput.parse(entry),
-          );
+        const entries = saveBudgets.flatMap(({ eater }, i) => {
+          const payload = buildInput(eater.id, i === 0 ? 1 : partnerScale);
+          return Array.isArray(payload) ? payload : [payload];
         });
-        await saveFood.mutateAsync({ entries });
+        if (selectedMealId === "new") {
+          const result = await logSlot.mutateAsync({
+            date,
+            mealType: newSlotType,
+            entries,
+          });
+          setSelectedMealId(result.mealId);
+        } else {
+          await saveFood.mutateAsync({
+            entries: entries.map((entry) => ({
+              ...entry,
+              mealId: selectedMealId,
+            })),
+          });
+        }
         invalidate();
         toast.success(
-          targetBudgets.length > 1
-            ? `${successLabel} logged for ${targetBudgets.map((b) => b.eater.name).join(" & ")}`
+          saveBudgets.length > 1 || onlyFor
+            ? `${successLabel} logged for ${saveBudgets.map((b) => b.eater.name).join(" & ")}`
             : `${successLabel} logged`,
         );
+        return true;
       } catch (error) {
         toast.error(getErrorMessage(error) || "Could not save food entry");
+        return false;
       } finally {
+        pendingSave.current = false;
         setIsSubmitting(false);
       }
     },
-    [targetBudgets, ensureMealId, partnerScale, saveFood, invalidate],
+    [
+      targetBudgets,
+      selectedMealId,
+      newSlotType,
+      date,
+      logSlot,
+      partnerScale,
+      saveFood,
+      invalidate,
+    ],
   );
+
+  async function openRecipe(recipeId: RecipeShortcode) {
+    if (pendingSave.current) return;
+    pendingSave.current = true;
+    setIsSubmitting(true);
+    try {
+      const mealId = await ensureMealId();
+      onClose();
+      onSelectRecipe(mealId, recipeId);
+    } catch (error) {
+      toast.error(getErrorMessage(error) || "Could not open recipe portions");
+    } finally {
+      pendingSave.current = false;
+      setIsSubmitting(false);
+    }
+  }
 
   const selectedMealLabel = useMemo(() => {
     if (selectedMealId === "new") {
@@ -355,7 +424,10 @@ function FastLogSheetContent({
     >
       <Stack gap="md">
         {/* Target meal + member context bar */}
-        <Well className="flex flex-col gap-3 border border-hairline-soft p-3">
+        <fieldset
+          disabled={isSubmitting}
+          className="flex min-w-0 flex-col gap-2 border-b border-border pb-3"
+        >
           <div className="flex flex-col gap-1.5">
             <span className="text-2xs font-medium text-muted-foreground">
               Meal slot
@@ -455,13 +527,12 @@ function FastLogSheetContent({
               </Row>
             ) : null}
           </div>
-        </Well>
+        </fieldset>
 
         {/* Fast-log mode switcher */}
-        <div
-          role="tablist"
+        <fieldset
           aria-label="Logging method"
-          className="flex flex-wrap gap-1 rounded-control border border-border bg-well p-1"
+          className="flex min-w-0 flex-wrap gap-1 rounded-control border border-border bg-well p-1"
         >
           {FAST_LOG_TABS.map((tab) => {
             const active = mode === tab.id;
@@ -469,8 +540,8 @@ function FastLogSheetContent({
               <button
                 key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
+                aria-pressed={active}
+                disabled={isSubmitting}
                 onClick={() => setMode(tab.id)}
                 className={cn(
                   "min-h-8 flex-1 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
@@ -483,28 +554,72 @@ function FastLogSheetContent({
               </button>
             );
           })}
-        </div>
+        </fieldset>
 
         {/* Mode panel body */}
-        {mode === "recent" ? (
+        <div hidden={mode !== "recent"}>
           <RecentAndSearchPanel
             recentMeals={recentWindowQuery.data}
             isLoading={recentWindowQuery.isLoading}
             preferredEaterId={primaryEaterId}
             isSubmitting={isSubmitting}
+            suggestions={suggestions.map((query, index) => {
+              const member = targetBudgets[index]?.eater;
+              if (!member) return null;
+              return (
+                <DiarySuggestions
+                  key={`${member.id}:${suggestionSlot}`}
+                  data={query.data}
+                  isLoading={query.isLoading}
+                  isSubmitting={isSubmitting}
+                  memberName={member.name}
+                  maxEntries={64}
+                  onSave={(items) =>
+                    saveForSelectedEaters(
+                      (eaterId) => {
+                        return items.map(
+                          ({ draft, amount }): DiaryFoodDraft => {
+                            if (draft.sourceKind === "manual") {
+                              const scale =
+                                amount &&
+                                draft.amount &&
+                                amount.unit === draft.amount.unit
+                                  ? amount.value / draft.amount.value
+                                  : 1;
+                              return {
+                                ...draft,
+                                amount,
+                                ledgerPartyId: eaterId,
+                                nutrients: scaleManualNutrients(
+                                  draft.nutrients,
+                                  scale,
+                                ),
+                              };
+                            }
+                            return {
+                              ...draft,
+                              ledgerPartyId: eaterId,
+                              amount: amount ?? draft.amount,
+                            };
+                          },
+                        );
+                      },
+                      "Foods",
+                      member.id,
+                    )
+                  }
+                />
+              );
+            })}
             onQuickLogItem={(item) => {
               if (item.sourceKind === "recipe") {
-                void ensureMealId().then((mealId) => {
-                  onClose();
-                  onSelectRecipe(mealId, item.recipeId);
-                });
+                void openRecipe(item.recipeId);
                 return;
               }
-              void saveForSelectedEaters((mealId, eaterId, scale) => {
+              void saveForSelectedEaters((eaterId, scale) => {
                 if (item.sourceKind === "product") {
                   const base = item.amount ?? { value: 1, unit: "serving" };
                   return {
-                    mealId,
                     ledgerPartyId: eaterId,
                     sourceKind: "product",
                     productId: item.productId,
@@ -518,7 +633,6 @@ function FastLogSheetContent({
                 if (item.sourceKind === "ingredient") {
                   const base = item.amount ?? { value: 100, unit: "g" };
                   return {
-                    mealId,
                     ledgerPartyId: eaterId,
                     sourceKind: "ingredient",
                     ingredientId: item.ingredientId,
@@ -534,7 +648,6 @@ function FastLogSheetContent({
                   scale,
                 );
                 return {
-                  mealId,
                   ledgerPartyId: eaterId,
                   sourceKind: "manual",
                   name: item.name,
@@ -550,10 +663,9 @@ function FastLogSheetContent({
                 };
               }, item.name);
             }}
-            onPickProduct={(productId, productName, amount) => {
-              void saveForSelectedEaters(
-                (mealId, eaterId, scale) => ({
-                  mealId,
+            onPickProduct={(productId, productName, amount) =>
+              saveForSelectedEaters(
+                (eaterId, scale) => ({
                   ledgerPartyId: eaterId,
                   sourceKind: "product",
                   productId,
@@ -564,12 +676,11 @@ function FastLogSheetContent({
                   isEstimate: false,
                 }),
                 productName,
-              );
-            }}
-            onPickIngredient={(ingredientId, ingredientName, amount) => {
-              void saveForSelectedEaters(
-                (mealId, eaterId, scale) => ({
-                  mealId,
+              )
+            }
+            onPickIngredient={(ingredientId, ingredientName, amount) =>
+              saveForSelectedEaters(
+                (eaterId, scale) => ({
                   ledgerPartyId: eaterId,
                   sourceKind: "ingredient",
                   ingredientId,
@@ -580,16 +691,13 @@ function FastLogSheetContent({
                   isEstimate: false,
                 }),
                 ingredientName,
-              );
-            }}
+              )
+            }
             onPickRecipe={(recipeId) => {
-              void ensureMealId().then((mealId) => {
-                onClose();
-                onSelectRecipe(mealId, recipeId);
-              });
+              void openRecipe(recipeId);
             }}
           />
-        ) : null}
+        </div>
 
         {mode === "quick" ? (
           <QuickMacrosPanel
@@ -599,8 +707,7 @@ function FastLogSheetContent({
             isSubmitting={isSubmitting}
             onSave={(draft) => {
               void saveForSelectedEaters(
-                (mealId, eaterId, scale) => ({
-                  mealId,
+                (eaterId, scale) => ({
                   ledgerPartyId: eaterId,
                   sourceKind: "manual",
                   name: draft.name,
@@ -609,7 +716,9 @@ function FastLogSheetContent({
                   isEstimate: draft.isEstimate,
                 }),
                 draft.name,
-              ).then(() => onClose());
+              ).then((saved) => {
+                if (saved) onClose();
+              });
             }}
           />
         ) : null}
@@ -621,8 +730,7 @@ function FastLogSheetContent({
             isSubmitting={isSubmitting}
             onLogProduct={(productId, productName, amount) => {
               void saveForSelectedEaters(
-                (mealId, eaterId, scale) => ({
-                  mealId,
+                (eaterId, scale) => ({
                   ledgerPartyId: eaterId,
                   sourceKind: "product",
                   productId,
@@ -633,7 +741,9 @@ function FastLogSheetContent({
                   isEstimate: false,
                 }),
                 productName,
-              ).then(() => onClose());
+              ).then((saved) => {
+                if (saved) onClose();
+              });
             }}
           />
         ) : null}
@@ -644,8 +754,8 @@ function FastLogSheetContent({
             partnerScale={partnerScale}
             isSubmitting={isSubmitting}
             onSaveItems={async (items) => {
-              await saveMultipleDrafts(items, saveForSelectedEaters);
-              onClose();
+              if (await saveMultipleDrafts(items, saveForSelectedEaters))
+                onClose();
             }}
           />
         ) : null}
@@ -656,8 +766,8 @@ function FastLogSheetContent({
             partnerScale={partnerScale}
             isSubmitting={isSubmitting}
             onSaveItems={async (items) => {
-              await saveMultipleDrafts(items, saveForSelectedEaters);
-              onClose();
+              if (await saveMultipleDrafts(items, saveForSelectedEaters))
+                onClose();
             }}
           />
         ) : null}
@@ -667,16 +777,30 @@ function FastLogSheetContent({
             date={date}
             recentMeals={recentWindowQuery.data}
             isLoading={recentWindowQuery.isLoading}
-            ensureMealId={ensureMealId}
+            isSubmitting={isSubmitting}
             onOpenBalancer={(choice) => {
-              void ensureMealId().then((targetMealId) => {
-                onClose();
-                onOpenBalancer({
-                  targetMealId,
-                  sourceMealId: choice.sourceMealId,
-                  mealRecipeId: choice.mealRecipeId,
+              if (pendingSave.current) return;
+              pendingSave.current = true;
+              setIsSubmitting(true);
+              void ensureMealId()
+                .then((targetMealId) => {
+                  onClose();
+                  onOpenBalancer({
+                    targetMealId,
+                    sourceMealId: choice.sourceMealId,
+                    mealRecipeId: choice.mealRecipeId,
+                  });
+                })
+                .catch((error) => {
+                  toast.error(
+                    getErrorMessage(error) ||
+                      "Could not open leftover portions",
+                  );
+                })
+                .finally(() => {
+                  pendingSave.current = false;
+                  setIsSubmitting(false);
                 });
-              });
             }}
           />
         ) : null}
@@ -724,17 +848,15 @@ async function saveMultipleDrafts(
   items: readonly ParsedFoodDraft[],
   saveForSelectedEaters: (
     buildInput: (
-      mealId: MealShortcode,
       eaterId: LedgerPartyShortcode,
       scale: number,
-    ) => SaveMealFoodInput | SaveMealFoodInput[],
+    ) => DiaryFoodDraft | DiaryFoodDraft[],
     successLabel: string,
-  ) => Promise<void>,
+  ) => Promise<boolean>,
 ) {
-  await saveForSelectedEaters(
-    (mealId, eaterId, scale) =>
-      items.map((item): SaveMealFoodInput => ({
-        mealId,
+  return saveForSelectedEaters(
+    (eaterId, scale) =>
+      items.map((item): DiaryFoodDraft => ({
         ledgerPartyId: eaterId,
         sourceKind: "manual",
         name: item.name.trim() || "Estimated food",
@@ -842,6 +964,7 @@ function RecentAndSearchPanel({
   isLoading,
   preferredEaterId,
   isSubmitting,
+  suggestions,
   onQuickLogItem,
   onPickProduct,
   onPickIngredient,
@@ -851,12 +974,13 @@ function RecentAndSearchPanel({
   isLoading: boolean;
   preferredEaterId: LedgerPartyShortcode | null;
   isSubmitting: boolean;
+  suggestions: React.ReactNode;
   onQuickLogItem: (item: RecentFoodItem) => void;
   onPickProduct: (
     productId: ProductShortcode,
     name: string,
     amount: MealFoodAmount,
-  ) => void;
+  ) => Promise<boolean>;
   onPickIngredient: (
     ingredientId: Parameters<typeof saveMealFoodInput.parse>[0] extends never
       ? never
@@ -866,7 +990,7 @@ function RecentAndSearchPanel({
         >["ingredientId"],
     name: string,
     amount: MealFoodAmount,
-  ) => void;
+  ) => Promise<boolean>;
   onPickRecipe: (recipeId: RecipeShortcode) => void;
 }) {
   const [filterText, setFilterText] = useState("");
@@ -907,7 +1031,7 @@ function RecentAndSearchPanel({
   return (
     <Stack gap="md">
       {/* Direct Cubby catalog search (Product / Ingredient / Recipe) */}
-      <Panel tone="default" className="p-3">
+      <div>
         <Stack gap="sm">
           <Row align="center" justify="between" gap="xs" wrap>
             <span className="text-xs font-semibold text-foreground-strong">
@@ -966,12 +1090,13 @@ function RecentAndSearchPanel({
                     disabled={isSubmitting || !catalogAmount}
                     onClick={() => {
                       if (!catalogAmount) return;
-                      onPickProduct(
+                      void onPickProduct(
                         selectedProduct.id,
                         selectedProduct.name,
                         catalogAmount,
-                      );
-                      setSelectedProduct(null);
+                      ).then((saved) => {
+                        if (saved) setSelectedProduct(null);
+                      });
                     }}
                   >
                     <AddIcon className="size-3.5" />
@@ -1005,12 +1130,13 @@ function RecentAndSearchPanel({
                     disabled={isSubmitting || !catalogAmount}
                     onClick={() => {
                       if (!catalogAmount) return;
-                      onPickIngredient(
+                      void onPickIngredient(
                         selectedIngredient.id,
                         selectedIngredient.name,
                         catalogAmount,
-                      );
-                      setSelectedIngredient(null);
+                      ).then((saved) => {
+                        if (saved) setSelectedIngredient(null);
+                      });
                     }}
                   >
                     <AddIcon className="size-3.5" />
@@ -1031,7 +1157,9 @@ function RecentAndSearchPanel({
             />
           )}
         </Stack>
-      </Panel>
+      </div>
+
+      {suggestions}
 
       {/* Frequent / Recent 1-tap list */}
       <Stack gap="sm">
@@ -1039,7 +1167,7 @@ function RecentAndSearchPanel({
           <Row align="center" gap="xs">
             <HistoryIcon className="size-3.5 text-muted-foreground" />
             <span className="text-xs font-semibold text-foreground-strong">
-              1-tap from the last 21 days
+              From the last 21 days
             </span>
           </Row>
           <Row gap="xs">
@@ -2319,12 +2447,13 @@ function LeftoversQuickPanel({
   date,
   recentMeals,
   isLoading,
+  isSubmitting,
   onOpenBalancer,
 }: {
   date: string;
   recentMeals: ListRowOf<"meal">[] | undefined;
   isLoading: boolean;
-  ensureMealId: () => Promise<MealShortcode>;
+  isSubmitting: boolean;
   onOpenBalancer: (choice: {
     sourceMealId: MealShortcode;
     mealRecipeId: MealRecipeId;
@@ -2338,7 +2467,6 @@ function LeftoversQuickPanel({
       m.recipes
         .filter((mr) => mr.closedAt == null)
         .map((mr) => {
-          const madeGrams = mr.actualYieldGrams ?? mr.estimatedYieldGrams;
           const containers = formatYieldContainersLabel(mr.yieldDetails);
           return {
             key: `${m.id}:${mr.id}`,
@@ -2348,7 +2476,6 @@ function LeftoversQuickPanel({
             cookedDate: m.date,
             sourceMealName: m.name,
             scale: mr.scale,
-            madeGrams,
             containers,
             kcal: compactEstimateText(mr.scaledTotals.nutrition.kcal, "kcal"),
             protein: compactEstimateText(
@@ -2360,6 +2487,19 @@ function LeftoversQuickPanel({
     );
   }, [recentMeals, date]);
 
+  const [visibleCount, setVisibleCount] = useState(6);
+  const visibleBatches = openBatches.slice(0, visibleCount);
+  const sourceMealIds = [
+    ...new Set(visibleBatches.map((batch) => batch.sourceMealId)),
+  ];
+  const preparations = useQueries({
+    queries: sourceMealIds.map((mealId) =>
+      meal.getPreparations.queryOptions({ mealId }),
+    ),
+  });
+  const preparationsByMeal = new Map(
+    sourceMealIds.map((mealId, index) => [mealId, preparations[index]]),
+  );
   if (isLoading) return <LoadingLine label="Finding open prepared batches…" />;
 
   if (openBatches.length === 0) {
@@ -2380,54 +2520,90 @@ function LeftoversQuickPanel({
         leftovers against both daily budgets.
       </Description>
       <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-sheet border border-border bg-sheet p-0">
-        {openBatches.map((batch) => (
-          <li
-            key={batch.key}
-            className="flex items-center justify-between gap-3 px-3 py-2.5"
-          >
-            <div className="min-w-0 flex-1">
-              <Row align="center" gap="xs" wrap>
-                <CookIcon className="size-3.5 text-muted-foreground" />
-                <span className="truncate text-sm font-medium text-foreground-strong">
-                  {batch.recipeName}
-                </span>
-                {batch.scale !== 1 ? (
-                  <Badge variant="secondary" size="xs" className="font-mono">
-                    {formatCount(batch.scale, 2)}×
-                  </Badge>
-                ) : null}
-              </Row>
-              <div className="mt-0.5 flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
-                <span>
-                  Cooked {formatCalendarDay(batch.cookedDate, "monthDay")}
-                </span>
-                {batch.madeGrams != null ? (
-                  <span className="font-mono tabular-nums">
-                    {formatCount(Math.round(batch.madeGrams), 0)} g batch
-                  </span>
-                ) : null}
-                {batch.containers ? <span>{batch.containers}</span> : null}
-                <span className="font-mono tabular-nums">
-                  {batch.kcal} kcal · P {batch.protein}g total
-                </span>
-              </div>
-            </div>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() =>
-                onOpenBalancer({
-                  sourceMealId: batch.sourceMealId,
-                  mealRecipeId: batch.mealRecipeId,
-                })
-              }
+        {visibleBatches.map((batch) => {
+          const query = preparationsByMeal.get(batch.sourceMealId);
+          const preparation = query?.data?.preparations.find(
+            (entry) => entry.mealRecipeId === batch.mealRecipeId,
+          );
+          const summary = preparation?.sourceSummary;
+          const physical = summary?.physicalRemainingGrams;
+          const unassigned = summary?.unassignedGrams;
+          return (
+            <li
+              key={batch.key}
+              className="flex items-center justify-between gap-3 px-3 py-2.5"
             >
-              Portion
-            </Button>
-          </li>
-        ))}
+              <div className="min-w-0 flex-1">
+                <Row align="center" gap="xs" wrap>
+                  <CookIcon className="size-3.5 text-muted-foreground" />
+                  <span className="truncate text-sm font-medium text-foreground-strong">
+                    {batch.recipeName}
+                  </span>
+                  {batch.scale !== 1 ? (
+                    <Badge variant="secondary" size="xs" className="font-mono">
+                      {formatCount(batch.scale, 2)}×
+                    </Badge>
+                  ) : null}
+                </Row>
+                <div className="mt-0.5 flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
+                  <span>
+                    {batch.sourceMealName ? `${batch.sourceMealName} · ` : ""}
+                    {formatCalendarDay(batch.cookedDate, "monthDay")}
+                  </span>
+                  {physical != null ? (
+                    <span className="font-medium tabular-nums">
+                      {preparation?.yieldBasis.kind === "actual"
+                        ? ""
+                        : "About "}
+                      {formatCount(Math.max(0, physical), 0)} g left
+                    </span>
+                  ) : query?.isPending ? (
+                    <span>Checking remaining amount…</span>
+                  ) : (
+                    <span>Remaining amount unavailable</span>
+                  )}
+                  {unassigned != null && unassigned !== physical ? (
+                    <span className="tabular-nums">
+                      {unassigned < 0
+                        ? `${formatCount(-unassigned, 0)} g over batch`
+                        : `${formatCount(unassigned, 0)} g unassigned`}
+                    </span>
+                  ) : null}
+                  {batch.containers ? <span>{batch.containers}</span> : null}
+                  <span className="font-mono tabular-nums">
+                    {batch.kcal} kcal · P {batch.protein}g total
+                  </span>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isSubmitting}
+                onClick={() =>
+                  onOpenBalancer({
+                    sourceMealId: batch.sourceMealId,
+                    mealRecipeId: batch.mealRecipeId,
+                  })
+                }
+              >
+                Portion
+              </Button>
+            </li>
+          );
+        })}
       </ul>
+      {visibleCount < openBatches.length ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          className="self-start"
+          onClick={() => setVisibleCount((count) => count + 6)}
+        >
+          Show more batches
+        </Button>
+      ) : null}
     </Stack>
   );
 }

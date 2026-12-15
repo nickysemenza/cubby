@@ -16,7 +16,8 @@ type AdvisoryLockNamespace =
   | "run-vendor-account"
   | "suggestion-review"
   | "vendor-name"
-  | "inventory-receive";
+  | "inventory-receive"
+  | "meal-slot";
 
 /**
  * The text a transaction lock hashes. Suggestion slots that guard the same

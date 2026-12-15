@@ -198,10 +198,11 @@ struct DiaryBudgetHeaderView: View {
         progress: NutritionDayProgress,
         target: NutritionBudgetTarget
     ) -> some View {
+        // Logged so far, the day as planned (logged + planned), and the budget both measure against.
         let items: [(label: String, value: String)] = [
-            ("Consumed", progress.consumed.calorieLabel),
+            ("Logged", progress.consumed.calorieLabel),
             progress.hasPlannedItems
-                ? ("Planned", progress.plannedOnly.calorieLabel) : nil,
+                ? ("Projected", progress.projected.calorieLabel) : nil,
             ("Budget", "\(NutritionFormat.kcal(target.calories)) kcal"),
         ].compactMap { $0 }
 
@@ -234,7 +235,9 @@ struct DiaryBudgetHeaderView: View {
                 partial: (showProjected ? progress.projected : progress.consumed).partialCalories,
                 fillColor: CubbyTokens.interaction)
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if target.protein == 0 && target.carbs == 0 && target.fat == 0 {
+                noTargetSummary(progress: progress)
+            } else if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     macroDetailBars(progress: progress, target: target)
                 }
@@ -394,14 +397,16 @@ struct DiaryBudgetHeaderView: View {
                     if let target = item.target {
                         let fraction = target.calories > 0 ? item.projected.calories / target.calories : 0
                         ProgressMeter(fraction: fraction, variant: .block)
-                        let proteinLeft = target.protein - item.projected.protein
-                        Text(
-                            item.projected.hasKnownProtein
-                                ? "Protein: \(NutritionFormat.signedDelta(proteinLeft, unit: "g"))"
-                                : "Protein —"
-                        )
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        if target.protein > 0 {
+                            let proteinLeft = target.protein - item.projected.protein
+                            Text(
+                                item.projected.hasKnownProtein
+                                    ? "Protein: \(NutritionFormat.signedDelta(proteinLeft, unit: "g"))"
+                                    : "Protein —"
+                            )
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
                     } else {
                         Text(item.projected.macroLabel)
                             .font(.caption2.monospacedDigit())

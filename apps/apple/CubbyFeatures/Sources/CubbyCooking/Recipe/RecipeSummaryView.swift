@@ -58,6 +58,7 @@ package struct RecipeSummaryView: View {
                 ChoiceStrip("Recipe view", selection: $mode, options: Mode.allCases.map { ($0, $0.title) })
                     .accessibilityIdentifier("recipe.summary.mode")
                 scaleStrip(plan)
+                FoodHistoryButton(subject: .recipe(.init(recipeId: row.id)))
                 if let latest = previousCooks.first {
                     lastTimeCard(latest)
                 }
