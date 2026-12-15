@@ -15,6 +15,7 @@ final class HealthSyncCoordinator {
     private var lastReport: Date = .distantPast
     private var lastPhase: HealthSyncRunPhase?
     private var progressReport: Task<Void, Never>?
+    private var pendingProgress: (token: UUID, progress: HealthProgress, client: CubbyClient)?
 
     // Health delivery can launch the app without presenting a SwiftUI scene.
     func prepareBackgroundLaunch(_ model: AppModel) {
@@ -155,12 +156,7 @@ final class HealthSyncCoordinator {
                     }
                     let progress = HealthProgress(
                         generation: scope.generation, checks: checks, run: .value(HealthRun(snapshot.run)))
-                    // One report in flight at a time, so a slow older report cannot land last.
-                    let previous = self.progressReport
-                    self.progressReport = Task {
-                        await previous?.value
-                        _ = try? await client.reportHealthProgress(progress)
-                    }
+                    self.queueProgress(progress, token: token, client: client)
                 }
             }), runInitialSync: false)
         guard token == active else { return }
@@ -185,9 +181,25 @@ final class HealthSyncCoordinator {
             }, deleted: batch.deleted, complete: batch.complete)
     }
 
+    /// One report in flight and only the newest waiting, so a slow older report cannot land last
+    /// and a stalled network cannot build a backlog. Reports for a stopped scope are dropped.
+    private func queueProgress(_ progress: HealthProgress, token: UUID, client: CubbyClient) {
+        pendingProgress = (token, progress, client)
+        guard progressReport == nil else { return }
+        progressReport = Task {
+            while let next = pendingProgress {
+                pendingProgress = nil
+                guard next.token == active else { continue }
+                _ = try? await next.client.reportHealthProgress(next.progress)
+            }
+            progressReport = nil
+        }
+    }
+
     func stop() async {
         attempt = UUID()
         active = UUID()
+        pendingProgress = nil
         UserDefaults.standard.removeObject(forKey: key)
         await engine.stop(disableBackgroundDelivery: true)
         await engine.clearAllLocalState()

@@ -360,9 +360,9 @@ public actor HealthSyncEngine {
                         cp.setAnchor(nil)
                         cp.backfillComplete = false
                         cp.recentPassComplete = false
-                        checkpointRevisions[identifier, default: 0] += 1
                     }
                     cp.earliestAuthorizedDate = newDate
+                    checkpointRevisions[identifier, default: 0] += 1
                     saveCheckpoint(cp, scope: scope, identifier: identifier)
                 }
             }
@@ -1370,6 +1370,7 @@ public actor HealthSyncEngine {
             checkpoint.backfillComplete = false
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
+        let revision = checkpointRevisions[identifier, default: 0]
 
         try Task.checkCancellation()
         try verifyActiveScope(scope)
@@ -1390,6 +1391,7 @@ public actor HealthSyncEngine {
                 )
                 checkpoint.backfillComplete = true
             }
+            if checkpointReplaced(identifier, since: revision) { return }
             checkpoint.recentPassComplete = true
             checkpoint.lastSuccessAt = Date()
             checkpoint.lastUploadedSampleCount = 0
@@ -1414,6 +1416,7 @@ public actor HealthSyncEngine {
             uploader: uploader
         )
 
+        if checkpointReplaced(identifier, since: revision) { return }
         checkpoint.setAnchor(newAnchor)
         checkpoint.backfillComplete = true
         checkpoint.recentPassComplete = true
@@ -1472,6 +1475,7 @@ public actor HealthSyncEngine {
             checkpoint.backfillComplete = false
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
+        let revision = checkpointRevisions[identifier, default: 0]
 
         let samples: [HealthSyncSample]
         do {
@@ -1516,6 +1520,7 @@ public actor HealthSyncEngine {
                     complete: isLast || checkpoint.backfillComplete
                 )
                 try await emitBatch(batch, scope: scope, uploader: uploader)
+                if checkpointReplaced(identifier, since: revision) { return }
 
                 // Commit each durably uploaded chunk's digests immediately so partial failures resume cleanly.
                 for (sample, digest) in slice {
@@ -1541,6 +1546,7 @@ public actor HealthSyncEngine {
             }
         }
 
+        if checkpointReplaced(identifier, since: revision) { return }
         checkpoint.backfillComplete = true
         checkpoint.recentPassComplete = true
         checkpoint.lastSuccessAt = Date()
