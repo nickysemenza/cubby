@@ -238,10 +238,6 @@ package struct DailyNutritionView: View {
                 onOpenVoice: {
                     activeSheet = .photoVoice(mode: .voice, slot: slot, mealID: mealID)
                 },
-                onOpenRecipePortions: { recipeSlot, resolvedMealID, mealRecipeID in
-                    activeSheet = .sharedPortions(
-                        slot: recipeSlot, mealID: resolvedMealID, mealRecipeID: mealRecipeID)
-                },
                 onOpenCombination: { combination, comboSlot in
                     activeSheet = .moveCopy(
                         mode: .repeatFoods(title: "Repeat combination"), entries: [],

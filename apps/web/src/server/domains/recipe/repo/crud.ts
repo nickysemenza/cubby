@@ -937,6 +937,31 @@ const loadRecipeDetail = async (
   );
 };
 
+/** Live recipes forked from each recipe, by name. */
+const loadRecipeVariants = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+) => {
+  const rows = await unwrapDb(db)
+    .select({
+      sourceId: recipe.forkedFromRecipeId,
+      shortcode: recipe.shortcode,
+      name: recipe.name,
+    })
+    .from(recipe)
+    .where(
+      and(
+        inArray(
+          recipe.forkedFromRecipeId,
+          ids.map((id) => parseEntityId("recipe", id)),
+        ),
+        notDeleted(recipe),
+      ),
+    )
+    .orderBy(asc(recipe.name), asc(recipe.shortcode));
+  return groupBy(rows, (row) => row.sourceId ?? "");
+};
+
 /**
  * The Recipe read, stated once: list pages, selected projections and the
  * single-record read all select through it. Pages read flat rows and scalar
@@ -991,6 +1016,7 @@ export const recipeScaffold = listScaffold("recipe", recipe, {
     },
     bindings: (bind) => {
       const detail = bind.ids(({ db, ids }) => loadRecipeDetail(db, ids));
+      const variants = bind.ids(({ db, ids }) => loadRecipeVariants(db, ids));
       const loaded = (
         row: { id: string },
         rows: Awaited<ReturnType<typeof loadRecipeDetail>>,
@@ -1066,6 +1092,16 @@ export const recipeScaffold = listScaffold("recipe", recipe, {
           (row, rows) => ({ images: mapImages(loaded(row, rows).images) }),
           { scope: "detail" },
         ),
+        variants.fields(
+          rawRecipeOutput.pick({ variants: true }),
+          (row, rows) => ({
+            variants: (rows[row.id] ?? []).map((variant) => ({
+              id: parseShortcodeFor("recipe", variant.shortcode),
+              name: variant.name,
+            })),
+          }),
+          { scope: "detail" },
+        ),
       ];
     },
   },
@@ -1088,7 +1124,7 @@ export type CookbookRef = {
 };
 
 /** Graph, images, callback, and audit all run in one transaction. */
-const createRecipeReturningId = async (
+export const createRecipeReturningId = async (
   db: Database,
   recipeInput: RecipeCreateInput,
   actor: ActorContext,
@@ -1211,7 +1247,7 @@ export const createRecipe = defineMutationWriter({
  * (unique on `cookbookId, name`) or `Recipe_name_key`
  * (unique on `name` alone, for Website/Other).
  */
-const duplicateProvenance = async (
+export const duplicateProvenance = async (
   db: Database,
   source: RecipeOut,
 ): Promise<RecipeProvenance> => {

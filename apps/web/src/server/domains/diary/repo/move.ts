@@ -1,29 +1,39 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   type DiaryLogInput,
+  type DiaryLogRecipeInput,
+  type DiaryLogRecipeOut,
   type DiaryMoveInput,
   type DiarySavePreparationInput,
   diaryMoveOut,
 } from "@cubby/schemas/diary";
-import { type MealId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  type MealId,
+  type MealRecipeId,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import type { MealType } from "@cubby/schemas/meal-classification";
-import type { MealIntakeIntent } from "@cubby/schemas/meal-shared";
+import { type MealIntakeIntent, mealScale } from "@cubby/schemas/meal-shared";
+import { resolveRecipeServingValue } from "@cubby/schemas/recipe-shared";
 import { and, asc, eq } from "drizzle-orm";
 
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
-import { databaseForTransaction } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   ledgerParty,
   meal,
   mealFoodEntry,
+  mealRecipe,
   mealRecipePortion,
+  recipe,
 } from "~/server/db/schema";
+import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import { saveMealFoodsTx } from "~/server/domains/meal/repo/food";
-import { saveMealRecipePreparation } from "~/server/domains/meal/repo/portions";
+import { saveMealRecipePreparationTx } from "~/server/domains/meal/repo/portions";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -47,15 +57,21 @@ const unavailable = () =>
  * The single meal in `date`/`mealType`, the named one, or a new one. The slot
  * lock serializes concurrent moves into an empty slot so they share one meal.
  */
+type TargetMealInput = {
+  date: string;
+  mealType?: MealType | null;
+  targetMealId?: DiaryMoveInput["targetMealId"];
+};
+
 async function resolveTargetMeal(
   tx: DrizzleTransaction,
   actor: ActorContext,
-  input: Omit<DiaryMoveInput, "entry">,
+  input: TargetMealInput,
   options?: { mealKind: "cooked" | "leftovers"; lockTarget: boolean },
 ): Promise<TargetMeal> {
   if (input.targetMealId) {
     const id = await resolveOrThrow(tx, "meal", input.targetMealId);
-    const [row] = await tx
+    const named = tx
       .select({
         id: meal.id,
         shortcode: meal.shortcode,
@@ -63,16 +79,26 @@ async function resolveTargetMeal(
         mealType: meal.mealType,
       })
       .from(meal)
-      .where(and(eq(meal.id, id), notDeleted(meal)))
-      .for("key share");
+      .where(and(eq(meal.id, id), notDeleted(meal)));
+    const [row] = await (options?.lockTarget === false
+      ? named
+      : named.for("key share"));
     if (!row) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
-    if (row.date !== input.date || row.mealType !== input.mealType)
+    if (
+      row.date !== input.date ||
+      (input.mealType !== undefined && row.mealType !== input.mealType)
+    )
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Meal ${input.targetMealId} is not ${input.mealType} on ${input.date}.`,
+        `Meal ${input.targetMealId} is not ${input.mealType ?? "unslotted"} on ${input.date}.`,
       );
     return { ...row, created: false };
   }
+  if (!input.mealType)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose an existing meal or a meal slot.",
+    );
 
   const candidates = tx
     .select({
@@ -365,19 +391,130 @@ export async function saveDiaryPreparationTx(
       changes.push({ ...portion, action: "set" as const, mealId });
     }
   }
-  return saveMealRecipePreparation(
-    databaseForTransaction(tx),
+  const saved = await saveMealRecipePreparationTx(
+    tx,
     { ...preparation, changes },
     actor,
-    { insertOnly: true },
+    "reject",
   );
+  return saved.preparation;
+}
+
+/**
+ * Batch scale for a number of cooked servings. `MealRecipe.scale` is a 4-byte
+ * float, so the ratio is rounded up to the six digits that survive storage;
+ * rounding down would leave a fully eaten batch looking over-allocated.
+ */
+function scaleForServings(servings: number, recipeServings: number): number {
+  const exact = servings / recipeServings;
+  const rounded = Number(exact.toPrecision(6));
+  if (rounded >= exact) return rounded;
+  const step = 10 ** (Math.floor(Math.log10(exact)) - 5);
+  return Number((rounded + step).toPrecision(6));
+}
+
+/** Write the batch a `newBatch` log cooks, at the meal it is eaten at. */
+async function createBatch(
+  tx: DrizzleTransaction,
+  mealId: MealId,
+  input: Extract<DiaryLogRecipeInput, { mode: "newBatch" }>,
+): Promise<MealRecipeId> {
+  const recipeId = await resolveOrThrow(tx, "recipe", input.recipeId);
+  const [source] = await tx
+    .select({ servings: recipe.servings, yield: recipe.yield })
+    .from(recipe)
+    .where(and(eq(recipe.id, recipeId), notDeleted(recipe)))
+    .for("key share");
+  if (!source) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
+  let scale = 1;
+  if (input.servings !== undefined) {
+    const recipeServings = resolveRecipeServingValue(source);
+    if (!recipeServings)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This recipe has no serving count to scale from. Add servings to the recipe, or log the batch without a serving count.",
+      );
+    const scaled = mealScale.safeParse(
+      scaleForServings(input.servings, recipeServings),
+    );
+    if (!scaled.success)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `${input.servings} servings is out of range for a recipe that makes ${recipeServings}.`,
+      );
+    scale = scaled.data;
+  }
+  const batch = await insertAndReturn(tx, mealRecipe, {
+    mealId,
+    recipeId,
+    scale,
+  });
+  return batch.id;
+}
+
+/**
+ * Eat a recipe in one diary slot, from an open batch or a new one. Meal,
+ * batch, yield, and portions commit together or not at all. A person who
+ * already ate from the batch at this meal gets the amount added on.
+ */
+export async function logDiaryRecipeTx(
+  tx: DrizzleTransaction,
+  input: DiaryLogRecipeInput,
+  actor: ActorContext,
+): Promise<DiaryLogRecipeOut> {
+  await lockSlot(tx, input);
+  // Same order as the preparation writer: people, then meals, then the batch.
+  await lockLedgerPartiesForReference(
+    tx,
+    input.portions.map((portion) => portion.ledgerPartyId),
+  );
+  const createdBatch = input.mode === "newBatch";
+  const target = await resolveTargetMeal(tx, actor, input, {
+    mealKind: createdBatch ? "cooked" : "leftovers",
+    lockTarget: false,
+  });
+  const mealId = parseShortcodeFor("meal", target.shortcode);
+  const mealRecipeId =
+    input.mode === "newBatch"
+      ? await createBatch(tx, target.id, input)
+      : input.mealRecipeId;
+  const { preparation, portions } = await saveMealRecipePreparationTx(
+    tx,
+    {
+      mealRecipeId,
+      ...(input.mode === "newBatch"
+        ? { actualYieldGrams: input.actualYieldGrams, cookNote: input.cookNote }
+        : {}),
+      changes: input.portions.map((portion) => ({
+        ...portion,
+        action: "set" as const,
+        mealId,
+      })),
+    },
+    actor,
+    "serveMore",
+  );
+  return {
+    mealId,
+    mealRecipeId,
+    createdMeal: target.created,
+    createdBatch,
+    savedPortions: input.portions.map((portion, index) => ({
+      ledgerPartyId: portion.ledgerPartyId,
+      ...portions[index]!,
+    })),
+    preparation,
+  };
 }
 
 // Take the same lock as other Diary writes before any source row locks.
-async function lockSlot(
-  tx: DrizzleTransaction,
-  input: Omit<DiaryMoveInput, "entry">,
-) {
-  if (!input.targetMealId)
+async function lockSlot(tx: DrizzleTransaction, input: TargetMealInput) {
+  if (!input.targetMealId) {
+    if (!input.mealType)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Choose an existing meal or a meal slot.",
+      );
     await advisoryXactLock(tx, "meal-slot", `${input.date}:${input.mealType}`);
+  }
 }

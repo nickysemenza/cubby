@@ -7,6 +7,54 @@ import Foundation
 /// is the same at every scale. Nothing here estimates a mass a line does not state; a line
 /// without one is a data gap (◐) and makes the total a floor.
 struct RecipeSummaryModel {
+    struct RelatedRecipe: Identifiable {
+        let id: String
+        let name: String?
+    }
+
+    static func forkSource(in raw: JSONValue) -> RelatedRecipe? {
+        guard let id = raw.recordValue("forkedFromRecipeId")?.stringValue else { return nil }
+        return .init(id: id, name: raw.recordValue("forkedFromRecipeName")?.stringValue)
+    }
+
+    static func variants(in raw: JSONValue, adding saved: RelatedRecipe?) -> [RelatedRecipe] {
+        let variants = (raw["variants"]?.arrayValue ?? []).compactMap { value -> RelatedRecipe? in
+            guard let id = value["id"]?.stringValue else { return nil }
+            return .init(id: id, name: value["name"]?.stringValue)
+        }
+        if let saved, !variants.contains(where: { $0.id == saved.id }) { return variants + [saved] }
+        return variants
+    }
+
+    static func yieldGrams(in raw: JSONValue?) -> Double? {
+        guard let yield = raw?["yield"], yield != .null else { return nil }
+        for amount in [yield] + (yield["equivalents"]?.arrayValue ?? []) {
+            guard let value = amount["value"]?.doubleValue,
+                let unit = amount["unit"]?.stringValue,
+                let factor = massUnits[unit.lowercased()]
+            else { continue }
+            return amount["upperValue"]?.doubleValue == nil ? value * factor : nil
+        }
+        return nil
+    }
+
+    static func warningMessages(in raw: JSONValue?) -> [String] {
+        if let warnings = raw?["warnings"]?.arrayValue {
+            return warnings.compactMap { $0["message"]?.stringValue }
+        }
+        // Native recipe detail does not expose the nutrition capability. Use the authored
+        // serving and yield when both are known; preparation detail supplies server warnings.
+        guard
+            let servings = raw?.recordValue("servings")?.doubleValue
+                ?? raw?["yield"]?["servings"]?["min"]?.doubleValue,
+            servings > 0, let grams = yieldGrams(in: raw)
+        else { return [] }
+        let perServing = grams / servings
+        guard perServing < 10 || perServing > 2000 else { return [] }
+        let amount = ValueFormat.amount(unit: "g", value: perServing)
+        return ["One serving works out to \(amount). Check the servings and yield."]
+    }
+
     struct Line: Identifiable, Hashable {
         let id: Int
         let sectionID: Int

@@ -40,7 +40,10 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FoodAmountEditor, formatFoodAmount } from "../food-amount-editor";
-import { MealNutritionEstimates } from "../meal-nutrition";
+import {
+  MealNutritionEstimates,
+  ServingYieldWarnings,
+} from "../meal-nutrition";
 import {
   formatLineDecisionLabel,
   removeLineDecision,
@@ -394,6 +397,7 @@ export function PortionSheet({
       }}
     >
       <Stack gap="lg">
+        <ServingYieldWarnings warnings={source.warnings} />
         <YieldFields
           source={source}
           expectedYield={expectedYield}
@@ -1213,6 +1217,7 @@ function PortionDraftRow({
           amount={row.amount}
           onChange={(amount) => onUpdate({ amount })}
           sourceKind="recipe"
+          nutritionProvenance={{ source: "recipe", detail: null, usda: null }}
           suggestedUnits={suggestedUnits}
           estimate={
             row.amount

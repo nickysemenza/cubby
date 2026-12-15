@@ -1,11 +1,14 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { RecipeShortcode } from "@cubby/schemas/identifiers";
+import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { type FC, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
@@ -15,6 +18,7 @@ import { PendingImageUpload } from "~/entity/entity-media/pending-image-upload";
 import { useImageState } from "~/entity/entity-media/use-image-state";
 import { PickerField } from "~/entity/forms/picker-field";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
+import { FoodEditImpactBanner } from "~/features/nutrition/food-edit-impact-banner";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import {
@@ -24,6 +28,7 @@ import {
 } from "~/ui/forms/form-utils";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Row } from "~/ui/surfaces/row";
@@ -133,6 +138,22 @@ const RecipeDefaultSubstituteField: FC<{
 export const RecipeForm: FC<RecipeFormProps> = (props) => {
   const { mode, isPending, error, onCancel } = props;
   const tagsId = useId();
+  const navigate = useNavigate();
+  const saveVariant = useMutation({
+    ...recipeOperations.saveAsVariant.mutationOptions(),
+    onSuccess: async (variant) => {
+      toast.success("Recipe variant saved.");
+      await navigate({
+        to: "/recipes/$shortcode",
+        params: { shortcode: variant.id },
+        search: { edit: undefined },
+      });
+    },
+  });
+  const submitting = isPending || saveVariant.isPending;
+  const saveError = saveVariant.error
+    ? getErrorMessage(saveVariant.error)
+    : error;
   const {
     handlePendingImagesChange,
     handleRemovedImagesChange,
@@ -224,6 +245,14 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     resolver: zodResolver(formSchema),
     defaultValues: recipeToFormValues(recipe, initialName, initialUrl),
   });
+
+  const cookbookChanged = form.formState.dirtyFields.cookbookId;
+  const draftServings = useWatch({ control: form.control, name: "servings" });
+  const canEstimateServingChange =
+    !form.formState.dirtyFields.sections &&
+    draftServings != null &&
+    draftServings > 0 &&
+    draftServings !== form.formState.defaultValues?.servings;
 
   const {
     fields: sectionFields,
@@ -585,6 +614,8 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   };
 
   const handleSubmit = (values: RecipeFormValues) => {
+    if (submitting) return;
+    saveVariant.reset();
     setSaving(true);
     if (mode === "create") {
       props.onCreate(recipeFormValuesToCreateInput(values, getImageData(true)));
@@ -611,18 +642,80 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     <FormWrapper
       form={form}
       onSubmit={handleSubmit}
-      error={error}
-      isPending={isPending}
+      error={saveError}
+      isPending={submitting}
       onCancel={onCancel}
       submitButtonText={buttonText}
       stickyFooter
-      footerStart={<EditorTally control={form.control} />}
+      footerStart={
+        mode === "edit" && recipe ? (
+          <Row gap="sm" align="center" wrap>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={submitting || cookbookChanged}
+              onClick={() =>
+                void form.handleSubmit((values) => {
+                  if (submitting || cookbookChanged) return;
+                  const draft = recipeFormValuesToCreateInput(
+                    values,
+                    getImageData(true),
+                  );
+                  const originalCover = fieldValueOf(
+                    recipe.fields.images,
+                  )?.find((image) => image.contentType !== PDF_CONTENT_TYPE);
+                  setSaving(true);
+                  saveVariant.mutate({
+                    sourceRecipeId: recipe.id,
+                    cloneSourceImage:
+                      !originalCover ||
+                      !getImageData().removeImageIds?.includes(
+                        originalCover.id,
+                      ),
+                    recipe: {
+                      ...draft,
+                      sections: draft.sections?.map((section) => ({
+                        ...section,
+                        ingredients: section.ingredients?.map((ingredient) => ({
+                          ...ingredient,
+                          id: undefined,
+                        })),
+                        instructions: section.instructions?.map(
+                          (instruction) => ({ ...instruction, id: undefined }),
+                        ),
+                      })),
+                    },
+                  });
+                })()
+              }
+            >
+              {saveVariant.isPending ? "Saving variant…" : "Save as variant"}
+            </Button>
+            {cookbookChanged ? (
+              <Description size="xs">
+                Save or undo the cookbook change before creating a variant.
+              </Description>
+            ) : (
+              <EditorTally control={form.control} />
+            )}
+          </Row>
+        ) : (
+          <EditorTally control={form.control} />
+        )
+      }
     >
       <UnsavedEditsGuard
         control={form.control}
         imagesChanged={hasImageChanges()}
-        released={saving && !error}
+        released={saving && !saveError}
       />
+      {recipe && (
+        <RecipeEditImpact
+          recipeId={recipe.id}
+          draftServings={draftServings}
+          canEstimateServingChange={canEstimateServingChange}
+        />
+      )}
       <div className="gap-6 xl:grid xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start">
         <Stack>
           <ImportToolsPanel
@@ -827,3 +920,32 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     </FormWrapper>
   );
 };
+
+function RecipeEditImpact({
+  recipeId,
+  draftServings,
+  canEstimateServingChange,
+}: {
+  recipeId: RecipeShortcode;
+  draftServings: number | null | undefined;
+  canEstimateServingChange: boolean;
+}) {
+  const costing = useQuery({
+    ...recipeOperations.explainCosting.queryOptions({ id: recipeId }),
+    enabled: canEstimateServingChange,
+  });
+  const kcal = costing.data?.computed.totals.nutrition.kcal;
+  const proposedKcalPerServing =
+    canEstimateServingChange &&
+    draftServings &&
+    kcal?.status === "complete" &&
+    (kcal.upper == null || kcal.upper === kcal.lower)
+      ? kcal.lower / draftServings
+      : undefined;
+  return (
+    <FoodEditImpactBanner
+      subject={{ kind: "recipe", recipeId }}
+      proposedKcalPerServing={proposedKcalPerServing}
+    />
+  );
+}

@@ -21,7 +21,10 @@ import {
   recipeShortcode,
 } from "./identifiers";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
-import { saveMealRecipePreparationInput } from "./meal";
+import {
+  saveMealRecipePreparationInput,
+  saveMealRecipePreparationOut,
+} from "./meal";
 import { mealTypeSchema } from "./meal-classification";
 import { mealFoodNutrients } from "./meal-fields";
 import {
@@ -29,6 +32,7 @@ import {
   mealIntakeIntent,
   mealIntakeSource,
   mealIntakeState,
+  mealYieldGrams,
 } from "./meal-shared";
 import { nutrientKey } from "./nutrition";
 
@@ -223,6 +227,23 @@ export const diaryMoveOut = z
   .meta({ id: "DiaryMoveOut" });
 
 // ---------------------------------------------------------------------------
+// Shared subject
+// ---------------------------------------------------------------------------
+
+/** A catalog food or recipe whose eating history is read. */
+const diaryHistorySubject = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("product"), productId: productShortcode }),
+    z.object({
+      kind: z.literal("ingredient"),
+      ingredientId: ingredientShortcode,
+    }),
+    z.object({ kind: z.literal("recipe"), recipeId: recipeShortcode }),
+  ])
+  .meta({ id: "DiaryHistorySubject" });
+export type DiaryHistorySubject = z.infer<typeof diaryHistorySubject>;
+
+// ---------------------------------------------------------------------------
 // diary.suggestions
 // ---------------------------------------------------------------------------
 
@@ -292,31 +313,111 @@ export const diaryLogOut = z
   .object({ mealId: mealShortcode, saved: z.number().int() })
   .meta({ id: "DiaryLogOut" });
 
+const diaryRecipePortions = z
+  .array(
+    z
+      .object({
+        ledgerPartyId: ledgerPartyShortcode,
+        amount: mealFoodAmount,
+        intakeIntent: mealIntakeIntent.optional(),
+        confirmed: z.boolean().optional(),
+      })
+      .meta({ id: "DiaryRecipePortion" }),
+  )
+  .refine(
+    ...uniqueBy<{ ledgerPartyId: string }>(
+      (portion) => portion.ledgerPartyId,
+      "portions must not repeat a ledger party",
+    ),
+  );
+
 export const diarySavePreparationInput = saveMealRecipePreparationInput
   .omit({ changes: true })
   .extend({
     date: plainDate,
     mealType: mealTypeSchema,
-    portions: z
-      .array(
-        z.object({
-          ledgerPartyId: ledgerPartyShortcode,
-          amount: mealFoodAmount,
-          intakeIntent: mealIntakeIntent.optional(),
-          confirmed: z.boolean().optional(),
-        }),
-      )
-      .refine(
-        ...uniqueBy<{ ledgerPartyId: string }>(
-          (portion) => portion.ledgerPartyId,
-          "portions must not repeat a ledger party",
-        ),
-      ),
+    portions: diaryRecipePortions,
   })
   .meta({ id: "DiarySavePreparationInput" });
 export type DiarySavePreparationInput = z.infer<
   typeof diarySavePreparationInput
 >;
+
+// ---------------------------------------------------------------------------
+// diary.logRecipe
+// ---------------------------------------------------------------------------
+
+const diaryLogRecipeCommon = {
+  date: plainDate.describe("Day the portions are eaten"),
+  mealType: mealTypeSchema
+    .nullable()
+    .optional()
+    .describe(
+      "Meal slot the portions are eaten in; may be null or omitted when naming an existing unslotted targetMealId",
+    ),
+  targetMealId: diaryMoveInput.shape.targetMealId,
+  portions: diaryRecipePortions
+    .min(1)
+    .max(16)
+    .describe("One independent amount per person"),
+};
+
+/**
+ * Eat a recipe from a batch that already exists, or cook a new one. A new
+ * batch is written only here, with its portions, so opening a picker never
+ * leaves an empty preparation behind.
+ */
+export const diaryLogRecipeInput = z
+  .discriminatedUnion("mode", [
+    z.object({
+      ...diaryLogRecipeCommon,
+      mode: z.literal("existingPreparation"),
+      mealRecipeId: mealRecipeId.describe("Batch the portions come from"),
+    }),
+    z.object({
+      ...diaryLogRecipeCommon,
+      mode: z.literal("newBatch"),
+      recipeId: recipeShortcode,
+      actualYieldGrams: mealYieldGrams
+        .nullable()
+        .optional()
+        .describe("Weighed cooked yield of the whole batch"),
+      servings: z
+        .number()
+        .positive()
+        .optional()
+        .describe(
+          "Servings cooked; scales the batch against the recipe's servings. Omit for one unscaled batch.",
+        ),
+      cookNote: z.string().trim().max(2000).nullable().optional(),
+    }),
+  ])
+  .meta({ id: "DiaryLogRecipeInput" });
+export type DiaryLogRecipeInput = z.infer<typeof diaryLogRecipeInput>;
+
+export const diaryLogRecipeOut = z
+  .object({
+    mealId: mealShortcode.describe("Meal the portions were served at"),
+    mealRecipeId: mealRecipeId.describe("Batch the portions came from"),
+    createdMeal: z.boolean(),
+    createdBatch: z.boolean(),
+    savedPortions: z.array(
+      z
+        .object({
+          ledgerPartyId: ledgerPartyShortcode,
+          amount: mealFoodAmount.describe(
+            "Stored total, including any amount this person already had from the same batch at this meal",
+          ),
+          accumulated: z
+            .boolean()
+            .describe("True when the amount was added to an eaten portion"),
+        })
+        .meta({ id: "DiarySavedRecipePortion" }),
+    ),
+    preparation: saveMealRecipePreparationOut,
+  })
+  .meta({ id: "DiaryLogRecipeOut" });
+export type DiaryLogRecipeOut = z.infer<typeof diaryLogRecipeOut>;
 
 /** Product stock signal; ingredients count stock of their linked products. */
 const diaryInventorySignal = z
@@ -349,7 +450,9 @@ const diaryFoodSuggestion = z
     reason: diarySuggestionReason,
     usualAmount: mealFoodAmount
       .nullable()
-      .describe("Most common amount this person logs"),
+      .describe(
+        "Amount this person most often eats, this slot first; null before any eaten entry",
+      ),
     timesLogged: z.number().int().nonnegative(),
     timesInMealType: z.number().int().nonnegative(),
     lastLoggedOn: plainDate,
@@ -381,6 +484,52 @@ export type DiaryCombinationSuggestion = z.infer<
   typeof diaryCombinationSuggestion
 >;
 
+const diaryRecentPreparation = z
+  .object({
+    mealRecipeId,
+    mealId: mealShortcode.describe("Meal the batch was cooked for"),
+    cookedOn: plainDate,
+    remainingGrams: z
+      .number()
+      .positive()
+      .nullable()
+      .describe(
+        "Unassigned grams after eaten, planned, and shared food; null when the yield is unknown",
+      ),
+    remainingServings: z.number().positive().nullable(),
+    totalYieldGrams: z.number().positive().nullable(),
+  })
+  .meta({ id: "DiaryRecentPreparation" });
+export type DiaryRecentPreparation = z.infer<typeof diaryRecentPreparation>;
+
+/** Recipes stay apart from `foods` so older clients keep decoding that union. */
+const diaryRecipeSuggestion = z
+  .object({
+    recipeId: recipeShortcode,
+    name: z.string(),
+    reason: diarySuggestionReason,
+    usualAmount: mealFoodAmount
+      .nullable()
+      .describe(
+        "Amount this person most often eats, this slot first; null before any eaten portion",
+      ),
+    timesLogged: z.number().int().nonnegative(),
+    timesInMealType: z.number().int().nonnegative(),
+    lastLoggedOn: plainDate,
+    servings: z.number().positive().nullable().describe("Servings per batch"),
+    yieldGrams: z.number().positive().nullable().describe("Grams per batch"),
+    kcalPerServing: z
+      .number()
+      .nonnegative()
+      .nullable()
+      .describe("Null unless every ingredient's calories are known"),
+    recentPreparation: diaryRecentPreparation
+      .nullable()
+      .describe("Newest open batch with food left; log from it before cooking"),
+  })
+  .meta({ id: "DiaryRecipeSuggestion" });
+export type DiaryRecipeSuggestion = z.infer<typeof diaryRecipeSuggestion>;
+
 export const diarySuggestionsOut = z
   .object({
     ledgerPartyId: ledgerPartyShortcode,
@@ -390,25 +539,49 @@ export const diarySuggestionsOut = z
     windowTo: plainDate,
     foods: z.array(diaryFoodSuggestion),
     combinations: z.array(diaryCombinationSuggestion),
+    recipeSuggestions: z.array(diaryRecipeSuggestion),
   })
   .meta({ id: "DiarySuggestionsOut" });
 export type DiarySuggestionsOut = z.infer<typeof diarySuggestionsOut>;
 
 // ---------------------------------------------------------------------------
-// diary.foodHistory
+// diary.usualAmounts
 // ---------------------------------------------------------------------------
 
-const diaryHistorySubject = z
-  .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("product"), productId: productShortcode }),
-    z.object({
-      kind: z.literal("ingredient"),
-      ingredientId: ingredientShortcode,
-    }),
-    z.object({ kind: z.literal("recipe"), recipeId: recipeShortcode }),
-  ])
-  .meta({ id: "DiaryHistorySubject" });
-export type DiaryHistorySubject = z.infer<typeof diaryHistorySubject>;
+export const diaryUsualAmountsInput = z
+  .object({
+    subjects: z.array(diaryHistorySubject).min(1).max(50),
+    ledgerPartyIds: z.array(ledgerPartyShortcode).min(1).max(10),
+    mealType: mealTypeSchema
+      .optional()
+      .describe("Prefer amounts eaten in this slot"),
+  })
+  .meta({ id: "DiaryUsualAmountsInput" });
+
+const diaryUsualAmount = z
+  .object({
+    subject: diaryHistorySubject,
+    ledgerPartyId: ledgerPartyShortcode,
+    usualAmount: mealFoodAmount
+      .nullable()
+      .describe("Null when this person has not eaten it"),
+    timesEaten: z.number().int().nonnegative(),
+    lastEatenOn: plainDate.nullable(),
+  })
+  .meta({ id: "DiaryUsualAmount" });
+export type DiaryUsualAmount = z.infer<typeof diaryUsualAmount>;
+
+export const diaryUsualAmountsOut = z
+  .object({
+    amounts: z
+      .array(diaryUsualAmount)
+      .describe("One row per requested subject and person"),
+  })
+  .meta({ id: "DiaryUsualAmountsOut" });
+
+// ---------------------------------------------------------------------------
+// diary.foodHistory
+// ---------------------------------------------------------------------------
 
 export const diaryFoodHistoryInput = z.object({
   subject: diaryHistorySubject,
@@ -451,9 +624,7 @@ const diaryPersonHistory = z
     lastEatenOn: plainDate.nullable(),
     typicalAmount: mealFoodAmount
       .nullable()
-      .describe(
-        "Most common eaten amount (median value within the commonest unit)",
-      ),
+      .describe("Amount this person most often eats; ties go to the latest"),
     perWeek: z
       .number()
       .nonnegative()
@@ -465,6 +636,31 @@ const diaryPersonHistory = z
   .meta({ id: "DiaryPersonHistory" });
 export type DiaryPersonHistory = z.infer<typeof diaryPersonHistory>;
 
+const diaryRecipeUsageRole = z
+  .enum(["primary", "option"])
+  .meta({ id: "DiaryRecipeUsageRole" });
+
+/** A staple can appear in thousands of imported recipes; reads list the first of them. */
+export const diaryRecipeUsageLimit = 100;
+const diaryRecipeUsageCount = z
+  .number()
+  .int()
+  .nonnegative()
+  .describe("All live recipes that use it, even when the list is cut short");
+
+const diaryRecipeUsage = z
+  .object({
+    recipeId: recipeShortcode,
+    name: z.string(),
+    sectionName: z.string().nullable(),
+    role: diaryRecipeUsageRole.describe(
+      "`option` when the recipe only lists it as an alternative",
+    ),
+    quantityText: z.string().nullable(),
+  })
+  .meta({ id: "DiaryRecipeUsage" });
+export type DiaryRecipeUsage = z.infer<typeof diaryRecipeUsage>;
+
 export const diaryFoodHistoryOut = z
   .object({
     subject: diaryHistorySubject,
@@ -472,5 +668,83 @@ export const diaryFoodHistoryOut = z
     windowFrom: plainDate,
     windowTo: plainDate,
     people: z.array(diaryPersonHistory),
+    usedInRecipes: z
+      .array(diaryRecipeUsage)
+      .max(diaryRecipeUsageLimit)
+      .describe(
+        "Live recipe lines that use this food, by recipe name; a product counts through its linked ingredient",
+      ),
+    usedInRecipeCount: diaryRecipeUsageCount,
   })
   .meta({ id: "DiaryFoodHistoryOut" });
+
+// ---------------------------------------------------------------------------
+// diary.foodEditImpact
+// ---------------------------------------------------------------------------
+
+export const diaryFoodEditImpactInput = z
+  .object({
+    subject: diaryHistorySubject,
+    proposedKcalPer100g: z.number().nonnegative().nullable().optional(),
+    proposedKcalPerServing: z.number().nonnegative().nullable().optional(),
+  })
+  .meta({ id: "DiaryFoodEditImpactInput" });
+
+const diaryEditImpactMember = z
+  .object({
+    eater: ledgerPartyRefOut,
+    servings: z
+      .number()
+      .int()
+      .positive()
+      .describe("Eaten entries logged directly"),
+    firstDate: plainDate,
+    lastDate: plainDate,
+  })
+  .meta({ id: "DiaryEditImpactMember" });
+
+const diaryKcalDelta = z
+  .object({
+    currentKcalPerUnit: z
+      .number()
+      .nonnegative()
+      .nullable()
+      .describe("Null when current calories are unknown or incomplete"),
+    proposedKcalPerUnit: z.number().nonnegative(),
+    deltaKcalPerUnit: z.number().nullable(),
+    unitLabel: z.enum(["100 g", "serving"]),
+  })
+  .meta({ id: "DiaryKcalDelta" });
+
+/**
+ * What changing a food's nutrition would restate. Past diary days recompute
+ * from current nutrition, while accepted coaching targets stay as accepted.
+ */
+export const diaryFoodEditImpactOut = z
+  .object({
+    subject: diaryHistorySubject,
+    totalDirectServings: z
+      .number()
+      .int()
+      .nonnegative()
+      .describe("Eaten entries logged directly, for everyone in the household"),
+    affectedMembers: z
+      .array(diaryEditImpactMember)
+      .describe("Only people whose diary the caller may read"),
+    dateSpan: z
+      .object({ firstDate: plainDate, lastDate: plainDate })
+      .nullable(),
+    usedInRecipes: z
+      .array(
+        diaryRecipeUsage
+          .pick({ recipeId: true, name: true, role: true })
+          .meta({ id: "DiaryEditImpactRecipe" }),
+      )
+      .max(diaryRecipeUsageLimit),
+    usedInRecipeCount: diaryRecipeUsageCount,
+    estimatedKcalDelta: diaryKcalDelta
+      .nullable()
+      .describe("Null when no calories were proposed"),
+    coachingTargetsPreserved: z.literal(true),
+  })
+  .meta({ id: "DiaryFoodEditImpactOut" });

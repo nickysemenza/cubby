@@ -1,0 +1,158 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+enum FoodIdentityPresentation {
+    static func usdaFacts(_ raw: JSONValue, kcalPer100g: Double?) -> [String] {
+        let brand = raw["brandedFoodInfo"]
+        let info = raw["foodInfo"]
+        let serving = brand?["serving"]
+        let dataType = info?["data_type"]?.stringValue ?? raw["dataType"]?.stringValue
+        let dataTypeLabel: String? =
+            switch dataType {
+            case "branded_food": "Branded"
+            case "sr_legacy_food": "SR Legacy"
+            case "foundation_food": "Foundation"
+            case "survey_fndds_food": "Survey"
+            default: dataType?.replacingOccurrences(of: "_", with: " ").capitalized
+            }
+        let brandName = brand?["brand_name"]?.stringValue ?? raw["brandName"]?.stringValue
+        let brandOwner = brand?["brand_owner"]?.stringValue ?? raw["brandOwner"]?.stringValue
+        let servingSize = serving?["serving_size"]?.doubleValue
+        let servingUnit = serving?["serving_size_unit"]?.stringValue
+        let servingLabel: String?
+        if let servingSize, let servingUnit, servingSize > 0, !servingUnit.isEmpty {
+            servingLabel = "Serving: \(ValueFormat.amount(unit: servingUnit, value: servingSize))"
+        } else {
+            servingLabel = serving?["household_serving_fulltext"]?.stringValue
+        }
+        return [
+            brandName.flatMap { $0.isEmpty ? nil : $0 } ?? brandOwner,
+            dataTypeLabel,
+            kcalPer100g.map { "\(NutritionFormat.kcal($0)) kcal / 100 g" },
+            servingLabel,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
+    static func catalogNutrition(_ raw: JSONValue, reference: RecordSelection) -> CatalogFoodNutrition {
+        let ingredientProduct = raw["nutritionProduct"]
+        let display = raw["nutritionDisplay"] ?? ingredientProduct?["display"]
+        let source: String? =
+            switch display?["source"]?.stringValue {
+            case "label": "Label"
+            case "usda": "USDA"
+            default: nil
+            }
+        let basis = display?["basis"]?.stringValue
+        let kcal = display?["rows"]?.arrayValue?.first {
+            ["kcal", "energy"].contains($0["key"]?.stringValue ?? "")
+        }?["amount"]?.doubleValue
+        let brand = raw.recordValue("brandName")?.stringValue ?? ingredientProduct?["brandName"]?.stringValue
+        let usda = display?["usda"]
+        let facts = [
+            brand, usda?["description"]?.stringValue, usda?["dataTypeLabel"]?.stringValue,
+            kcal.map { value in
+                ["\(NutritionFormat.kcal(value)) kcal", basis].compactMap { $0 }.joined(separator: " · ")
+            },
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return .init(
+            source: source, basis: basis, facts: facts, hasCalories: kcal != nil,
+            servingWeight: raw.recordValue("labelNutrition")?["servingGrams"]?.doubleValue,
+            reference: reference)
+    }
+
+    static func day(_ value: String) -> String {
+        DatePresentation.format(day: value, as: .dateShort) ?? value
+    }
+
+    static func dateSpan(first: String, last: String) -> String {
+        first == last ? day(first) : "\(day(first)) – \(day(last))"
+    }
+
+    static func leftovers(cookedOn: String, grams: Double?, servings: Double?) -> String {
+        let amount =
+            grams.map { ValueFormat.amount(unit: "g", value: $0) }
+            ?? servings.map { ValueFormat.amount(unit: "serving", value: $0) }
+        return ["Cooked \(day(cookedOn))", amount.map { "\($0) left" }]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension DiaryHistorySubject {
+    var input: DiaryHistorySubjectInput? {
+        switch self {
+        case .product(let value): .product(.init(productId: value.productId))
+        case .ingredient(let value): .ingredient(.init(ingredientId: value.ingredientId))
+        case .recipe(let value): .recipe(.init(recipeId: value.recipeId))
+        case .unrecognized: nil
+        }
+    }
+}
+
+extension MealNutritionFood {
+    var sourceLabel: String? {
+        let provenance: NutritionProvenance?
+        let fallback: String?
+        switch self {
+        case .product(let food):
+            provenance = food.nutritionProvenance.valueIfPresent ?? nil
+            fallback = nil
+        case .ingredient(let food):
+            provenance = food.nutritionProvenance.valueIfPresent ?? nil
+            fallback = nil
+        case .recipe(let food):
+            provenance = food.nutritionProvenance.valueIfPresent ?? nil
+            fallback = "Recipe"
+        case .manual(let food):
+            provenance = food.nutritionProvenance.valueIfPresent ?? nil
+            fallback = "Manual"
+        case .unrecognized:
+            return nil
+        }
+        switch provenance?.source {
+        case .label: return "Label"
+        case .usda: return "USDA"
+        case .recipe: return "Recipe"
+        case .manual: return "Manual"
+        case .unrecognized, nil: return fallback
+        }
+    }
+}
+
+struct NutritionWarningLine: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            Image(.warning).foregroundStyle(CubbyTokens.warning)
+                .accessibilityHidden(true)
+            Text(message).foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+    }
+}
+
+struct CatalogFoodNutrition {
+    let source: String?
+    let basis: String?
+    let facts: [String]
+    let hasCalories: Bool
+    let servingWeight: Double?
+    let reference: RecordSelection?
+}
+
+extension NutritionDiaryModel {
+    func catalogNutrition(for subject: DiaryHistorySubjectInput) async -> CatalogFoodNutrition? {
+        let reference: RecordSelection
+        switch subject {
+        case .product(let food): reference = .init(key: .product, id: food.productId.rawValue)
+        case .ingredient(let food): reference = .init(key: .ingredient, id: food.ingredientId)
+        case .recipe, .unrecognized: return nil
+        }
+        guard let row = try? await client.row(EntityCatalog[reference.key], id: reference.id) else {
+            return nil
+        }
+        return FoodIdentityPresentation.catalogNutrition(row.raw, reference: reference)
+    }
+}

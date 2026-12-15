@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  type MealId,
   type MealRecipeId,
   parseShortcodeFor,
   type RecipeId,
@@ -21,15 +22,19 @@ import {
 } from "@cubby/schemas/meal";
 import type { MealKind, MealType } from "@cubby/schemas/meal-classification";
 import { type NutritionTotals } from "@cubby/schemas/nutrition";
-import type {
-  RecipeDecisions,
-  RecipeYield,
-  StoredRecipeTotals,
+import {
+  type RecipeDecisions,
+  type RecipeYield,
+  resolveRecipeServingValue,
+  type StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { and, eq, inArray, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
+import {
+  calculateFoodAmount,
+  type FoodAmountSource,
+} from "~/lib/meal-food-nutrition";
 import {
   createIntakeClock,
   earliestTransition,
@@ -44,9 +49,12 @@ import {
 } from "~/lib/nutrition-estimates";
 import {
   computePhysicalRemainingGrams,
+  recipeYieldGramRange,
+  recipeYieldGrams,
   totalNetGramsForYieldDetails,
 } from "~/lib/preparation-yield";
 import { safeConvertAmount } from "~/lib/recipe-costing";
+import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -87,37 +95,6 @@ type PortionRow = {
   intakeUpdatedAt: Date | null;
 };
 
-const gramsForRecipeYield = (
-  yieldAmount: RecipeYield | null,
-): {
-  lower: number;
-  upper: number | null;
-} | null => {
-  if (!yieldAmount) return null;
-  const candidates: Array<{
-    value: number;
-    unit: string;
-    upperValue?: number;
-  }> = [yieldAmount, ...(yieldAmount.equivalents ?? [])];
-  for (const candidate of candidates) {
-    const lowerResult = safeConvertAmount(candidate, [], "weight");
-    if (lowerResult.isErr()) continue;
-    if (candidate.upperValue == null)
-      return { lower: lowerResult.value.value, upper: null };
-    const upperResult = safeConvertAmount(
-      { value: candidate.upperValue, unit: candidate.unit },
-      [],
-      "weight",
-    );
-    if (upperResult.isErr()) continue;
-    return {
-      lower: lowerResult.value.value,
-      upper: upperResult.value.value,
-    };
-  }
-  return null;
-};
-
 export const yieldBasisFor = (
   actualYieldGrams: number | null,
   estimatedYieldGrams: number | null,
@@ -132,7 +109,7 @@ export const yieldBasisFor = (
       lowerGrams: estimatedYieldGrams,
       upperGrams: null,
     };
-  const recipeGrams = gramsForRecipeYield(recipeYield);
+  const recipeGrams = recipeYieldGramRange(recipeYield);
   if (!recipeGrams)
     return { kind: "missing", lowerGrams: null, upperGrams: null };
   return {
@@ -151,6 +128,34 @@ export const batchTotalsFor = (
   if (!totals) return pendingTotals("totals_missing");
   if (!totalsComputedAt) return pendingTotals("totals_stale");
   return scaleTotals(totals, scale);
+};
+
+/** One unscaled batch of a live recipe as an amount source. */
+export const recipeAmountSource = async (
+  db: Database,
+  id: RecipeId,
+): Promise<FoodAmountSource> => {
+  const [row] = await getDb(db)
+    .select({
+      servings: recipe.servings,
+      yield: recipe.yield,
+      totals: recipe.totals,
+      totalsComputedAt: recipe.totalsComputedAt,
+    })
+    .from(recipe)
+    .where(and(eq(recipe.id, id), notDeleted(recipe)));
+  if (!row) return { kind: "unavailable" };
+  return {
+    kind: "recipe",
+    batch: batchTotalsFor(row.totals, row.totalsComputedAt, 1),
+    yieldBasis: yieldBasisFor(null, null, row.yield, 1),
+    recipeYield: row.yield,
+    servings: resolveRecipeServingValue({
+      servings: row.servings,
+      yield: row.yield,
+    }),
+    scale: 1,
+  };
 };
 
 /**
@@ -195,14 +200,15 @@ export const portionTotalsFor = (
     },
   ).totals;
 
-/**
- * Resolve the yield basis for a preparation's changes and confirm the
- * definite shares they assign do not exceed the actual cooked yield (or the
- * whole batch, when yield is only estimated or missing). Estimated cooked
- * weight is advisory, not evidence of over-allocation, so weight-only amounts
- * are excluded from the check while yield is unknown.
- */
-const resolveYieldBasisAndValidateShares = async (
+type PreparationYield = {
+  source: Extract<FoodAmountSource, { kind: "recipe" }>;
+  nextActualYield: number | null;
+  nextYieldDetails: MealRecipeYieldDetails | null;
+  nextSharedGrams: number;
+};
+
+/** The batch a preparation save leaves behind: its yield facts and amount source. */
+const resolvePreparationYield = async (
   tx: DrizzleTransaction,
   occurrence: {
     recipeId: RecipeId;
@@ -213,13 +219,7 @@ const resolveYieldBasisAndValidateShares = async (
     sharedGrams: number;
   },
   input: SaveMealRecipePreparationInput,
-  finalAmounts: Map<string, MealFoodAmount | null>,
-): Promise<{
-  basis: MealPreparationYieldBasis;
-  nextActualYield: number | null;
-  nextYieldDetails: MealRecipeYieldDetails | null;
-  nextSharedGrams: number;
-}> => {
+): Promise<PreparationYield> => {
   let nextActualYield = occurrence.actualYieldGrams;
   let nextYieldDetails = occurrence.yieldDetails;
   if (input.yieldDetails !== undefined) {
@@ -245,10 +245,6 @@ const resolveYieldBasisAndValidateShares = async (
       nextYieldDetails = null;
     }
   }
-  const nextSharedGrams =
-    input.sharedGrams === undefined
-      ? occurrence.sharedGrams
-      : input.sharedGrams;
   const [sourceRecipe] = await tx
     .select({
       servings: recipe.servings,
@@ -260,34 +256,56 @@ const resolveYieldBasisAndValidateShares = async (
     .where(and(eq(recipe.id, occurrence.recipeId), notDeleted(recipe)));
   if (!sourceRecipe)
     throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
-  const basis = yieldBasisFor(
-    nextActualYield,
-    input.estimatedYieldGrams === undefined
-      ? occurrence.estimatedYieldGrams
-      : input.estimatedYieldGrams,
-    sourceRecipe.yield,
-    occurrence.scale,
-  );
-  const definiteShares = [...finalAmounts.values()].map((amount) => {
-    // Estimated cooked weight is advisory, not evidence of over-allocation.
-    if (
-      !amount ||
-      (nextActualYield == null &&
-        safeConvertAmount(amount, [], "weight").isOk())
-    )
-      return 0;
-    const share = calculateFoodAmount(amount, {
+  return {
+    source: {
       kind: "recipe",
       batch: batchTotalsFor(
         sourceRecipe.totals,
         sourceRecipe.totalsComputedAt,
         occurrence.scale,
       ),
-      yieldBasis: basis,
+      yieldBasis: yieldBasisFor(
+        nextActualYield,
+        input.estimatedYieldGrams === undefined
+          ? occurrence.estimatedYieldGrams
+          : input.estimatedYieldGrams,
+        sourceRecipe.yield,
+        occurrence.scale,
+      ),
       recipeYield: sourceRecipe.yield,
-      servings: sourceRecipe.servings,
+      servings: resolveRecipeServingValue({
+        servings: sourceRecipe.servings,
+        yield: sourceRecipe.yield,
+      }),
       scale: occurrence.scale,
-    }).batchShare;
+    },
+    nextActualYield,
+    nextYieldDetails,
+    nextSharedGrams:
+      input.sharedGrams === undefined
+        ? occurrence.sharedGrams
+        : input.sharedGrams,
+  };
+};
+
+/**
+ * Confirm the definite shares a preparation assigns do not exceed the actual
+ * cooked yield (or the whole batch, when yield is only estimated or missing).
+ * Estimated cooked weight is advisory, not evidence of over-allocation, so
+ * weight-only amounts are excluded from the check while yield is unknown.
+ */
+const assertSharesFit = (
+  { source, nextActualYield, nextSharedGrams }: PreparationYield,
+  finalAmounts: ReadonlyMap<string, MealFoodAmount | null>,
+) => {
+  const definiteShares = [...finalAmounts.values()].map((amount) => {
+    if (
+      !amount ||
+      (nextActualYield == null &&
+        safeConvertAmount(amount, [], "weight").isOk())
+    )
+      return 0;
+    const share = calculateFoodAmount(amount, source).batchShare;
     return share.status === "complete" || share.status === "partial"
       ? share.lower
       : 0;
@@ -304,7 +322,42 @@ const resolveYieldBasisAndValidateShares = async (
       "CONSTRAINT_VIOLATION",
       "Assigned and shared portions exceed the actual cooked yield or the whole batch.",
     );
-  return { basis, nextActualYield, nextYieldDetails, nextSharedGrams };
+};
+
+/** A second helping added to what the person already had from this batch. */
+const addServing = (
+  prior: MealFoodAmount,
+  serving: MealFoodAmount,
+  source: FoodAmountSource,
+  actualYieldKnown: boolean,
+): MealFoodAmount => {
+  const round = (value: number) => Number(value.toPrecision(12));
+  const total = (a: number, b: number) => round(a + b);
+  if (prior.unit.trim().toLowerCase() === serving.unit.trim().toLowerCase())
+    return { value: total(prior.value, serving.value), unit: prior.unit };
+  const priorGrams = calculateFoodAmount(prior, source).grams;
+  const servingGrams = calculateFoodAmount(serving, source).grams;
+  if (priorGrams == null || servingGrams == null)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `This person already has ${prior.value} ${prior.unit} from this batch, which cannot be added to ${serving.unit}. Log it in ${prior.unit}, or edit that portion.`,
+    );
+  const combinedGrams = total(priorGrams, servingGrams);
+  if (!actualYieldKnown) {
+    const nonWeight = safeConvertAmount(prior, [], "weight").isErr()
+      ? { amount: prior, grams: priorGrams }
+      : safeConvertAmount(serving, [], "weight").isErr()
+        ? { amount: serving, grams: servingGrams }
+        : null;
+    if (nonWeight && nonWeight.grams > 0 && nonWeight.amount.value > 0) {
+      const gramsPerUnit = nonWeight.grams / nonWeight.amount.value;
+      return {
+        value: round(combinedGrams / gramsPerUnit),
+        unit: nonWeight.amount.unit,
+      };
+    }
+  }
+  return { value: combinedGrams, unit: "g" };
 };
 
 const updatePreparationMetadata = async (
@@ -317,269 +370,329 @@ const updatePreparationMetadata = async (
 };
 
 /**
+ * What a `set` change does to a portion the same person already has from this
+ * batch at that meal: overwrite it, refuse, or count it as another helping.
+ */
+type ExistingPortionPolicy = "replace" | "reject" | "serveMore";
+
+type SavedPreparation = {
+  preparation: SaveMealRecipePreparationOut;
+  /** Stored result of each `set` change, in input order. */
+  portions: { amount: MealFoodAmount; accumulated: boolean }[];
+};
+
+/**
  * Save the preparation facts for one MealRecipe occurrence. Portions are keyed
  * by target meal and eater; all writes and every affected meal audit happen in
  * one transaction so a reassignment cannot leave either meal with a half view.
  */
-export const saveMealRecipePreparation = async (
+export const saveMealRecipePreparation = (
   db: Database,
   input: SaveMealRecipePreparationInput,
   actor: ActorContext,
-  options?: { insertOnly: boolean },
 ): Promise<SaveMealRecipePreparationOut> =>
-  withTransaction(db, async (tx) => {
-    const [candidateOccurrence] = await tx
-      .select({
-        id: mealRecipe.id,
-        mealId: mealRecipe.mealId,
-        recipeId: mealRecipe.recipeId,
-        scale: mealRecipe.scale,
-        estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
-        actualYieldGrams: mealRecipe.actualYieldGrams,
-      })
-      .from(mealRecipe)
-      .where(
-        and(eq(mealRecipe.id, input.mealRecipeId), notDeleted(mealRecipe)),
-      );
-    if (!candidateOccurrence)
-      throw createAppError("MEAL_RECIPE_NOT_FOUND", "Meal recipe not found");
+  withTransaction(
+    db,
+    async (tx) =>
+      (await saveMealRecipePreparationTx(tx, input, actor, "replace"))
+        .preparation,
+  );
 
-    // Reference locks come first across preparation writes and Ledger Party
-    // lifecycle mutations. Meal rows come next, then the owned occurrence.
-    // Keeping that order prevents a save from racing a target/source Meal
-    // deletion or deadlocking a party merge that folds portions.
-    const parties = await lockLedgerPartiesForReference(
-      tx,
-      input.changes.map((change) => change.ledgerPartyId),
+export const saveMealRecipePreparationTx = async (
+  tx: DrizzleTransaction,
+  input: SaveMealRecipePreparationInput,
+  actor: ActorContext,
+  onExisting: ExistingPortionPolicy,
+): Promise<SavedPreparation> => {
+  const [candidateOccurrence] = await tx
+    .select({
+      id: mealRecipe.id,
+      mealId: mealRecipe.mealId,
+      recipeId: mealRecipe.recipeId,
+      scale: mealRecipe.scale,
+      estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
+      actualYieldGrams: mealRecipe.actualYieldGrams,
+    })
+    .from(mealRecipe)
+    .where(and(eq(mealRecipe.id, input.mealRecipeId), notDeleted(mealRecipe)));
+  if (!candidateOccurrence)
+    throw createAppError("MEAL_RECIPE_NOT_FOUND", "Meal recipe not found");
+
+  // Reference locks come first across preparation writes and Ledger Party
+  // lifecycle mutations. Meal rows come next, then the owned occurrence.
+  // Keeping that order prevents a save from racing a target/source Meal
+  // deletion or deadlocking a party merge that folds portions.
+  const parties = await lockLedgerPartiesForReference(
+    tx,
+    input.changes.map((change) => change.ledgerPartyId),
+  );
+  if (parties.some((party) => party.kind === "household"))
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The household ledger party cannot be a meal eater.",
     );
-    if (parties.some((party) => party.kind === "household"))
+  const targetIds = await resolveAllOrThrow(
+    tx,
+    "meal",
+    input.changes.map((change) => change.mealId),
+  );
+  const mealIds = [
+    ...new Set([candidateOccurrence.mealId, ...targetIds]),
+  ].sort();
+  const lockedMeals = await tx
+    .select({ id: meal.id, date: meal.date, mealType: meal.mealType })
+    .from(meal)
+    .where(and(inArray(meal.id, mealIds), notDeleted(meal)))
+    .orderBy(meal.id)
+    .for("key share");
+  if (lockedMeals.length !== mealIds.length)
+    throw createAppError(
+      "MEAL_NOT_FOUND",
+      "A source or target meal is no longer live.",
+    );
+  const mealById = new Map(lockedMeals.map((row) => [row.id, row]));
+
+  const [occurrence] = await tx
+    .select({
+      id: mealRecipe.id,
+      mealId: mealRecipe.mealId,
+      recipeId: mealRecipe.recipeId,
+      scale: mealRecipe.scale,
+      estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
+      actualYieldGrams: mealRecipe.actualYieldGrams,
+      yieldDetails: mealRecipe.yieldDetails,
+      cookNote: mealRecipe.cookNote,
+      sharedGrams: mealRecipe.sharedGrams,
+      closedAt: mealRecipe.closedAt,
+    })
+    .from(mealRecipe)
+    .where(and(eq(mealRecipe.id, input.mealRecipeId), notDeleted(mealRecipe)))
+    .for("update");
+  if (!occurrence || occurrence.mealId !== candidateOccurrence.mealId)
+    throw createAppError("MEAL_RECIPE_NOT_FOUND", "Meal recipe not found");
+  if (onExisting === "serveMore" && occurrence.closedAt != null)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This batch is already marked finished. Reopen it or log a new batch.",
+    );
+
+  const existing = await tx
+    .select({
+      id: mealRecipePortion.id,
+      mealId: mealRecipePortion.mealId,
+      ledgerPartyId: mealRecipePortion.ledgerPartyId,
+      amount: amountJsonSql(
+        mealRecipePortion.amountValue,
+        mealRecipePortion.amountUnit,
+      ),
+      confirmedAt: mealRecipePortion.confirmedAt,
+      intakeIntent: mealRecipePortion.intakeIntent,
+      intakeUpdatedAt: mealRecipePortion.intakeUpdatedAt,
+    })
+    .from(mealRecipePortion)
+    .where(
+      and(
+        eq(mealRecipePortion.mealRecipeId, occurrence.id),
+        notDeleted(mealRecipePortion),
+      ),
+    )
+    .orderBy(mealRecipePortion.id)
+    .for("update");
+  const existingByTargetEater = new Map(
+    existing.map((portion) => [
+      `${portion.mealId}:${portion.ledgerPartyId}`,
+      portion,
+    ]),
+  );
+  const clock = createIntakeClock();
+  const nextYield = await resolvePreparationYield(tx, occurrence, input);
+  const { nextActualYield, nextYieldDetails, nextSharedGrams } = nextYield;
+  /** Recorded as eaten. An elapsed plan is only assumed eaten, so it is not. */
+  const recordedEaten = (
+    targetId: MealId,
+    portion: {
+      intakeIntent: MealIntakeIntent | null;
+      confirmedAt?: Date | null;
+    },
+  ) => {
+    if (portion.intakeIntent === "planned") return false;
+    const target = mealById.get(targetId)!;
+    return resolveMealIntake({
+      mealDate: target.date,
+      mealType: target.mealType,
+      intakeIntent: portion.intakeIntent,
+      confirmedAt: portion.confirmedAt,
+      asOf: clock.asOf,
+      today: clock.today,
+    }).countsAsActual;
+  };
+  const writes = input.changes.map((change, index) => {
+    if (change.action === "remove") return null;
+    const targetId = targetIds[index]!;
+    const party = parties[index]!;
+    const prior = existingByTargetEater.get(`${targetId}:${party.id}`);
+    if (prior && onExisting === "reject")
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        "The household ledger party cannot be a meal eater.",
+        "This serving already exists. Open the meal to edit it.",
       );
-    const targetIds = await resolveAllOrThrow(
-      tx,
-      "meal",
-      input.changes.map((change) => change.mealId),
-    );
-    const mealIds = [
-      ...new Set([candidateOccurrence.mealId, ...targetIds]),
-    ].sort();
-    const lockedMeals = await tx
-      .select({ id: meal.id, date: meal.date })
-      .from(meal)
-      .where(and(inArray(meal.id, mealIds), notDeleted(meal)))
-      .orderBy(meal.id)
-      .for("key share");
-    if (lockedMeals.length !== mealIds.length)
-      throw createAppError(
-        "MEAL_NOT_FOUND",
-        "A source or target meal is no longer live.",
-      );
-    const mealDateById = new Map(lockedMeals.map((row) => [row.id, row.date]));
-
-    const [occurrence] = await tx
-      .select({
-        id: mealRecipe.id,
-        mealId: mealRecipe.mealId,
-        recipeId: mealRecipe.recipeId,
-        scale: mealRecipe.scale,
-        estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
-        actualYieldGrams: mealRecipe.actualYieldGrams,
-        yieldDetails: mealRecipe.yieldDetails,
-        cookNote: mealRecipe.cookNote,
-        sharedGrams: mealRecipe.sharedGrams,
-        closedAt: mealRecipe.closedAt,
-      })
-      .from(mealRecipe)
-      .where(and(eq(mealRecipe.id, input.mealRecipeId), notDeleted(mealRecipe)))
-      .for("update");
-    if (!occurrence || occurrence.mealId !== candidateOccurrence.mealId)
-      throw createAppError("MEAL_RECIPE_NOT_FOUND", "Meal recipe not found");
-
-    const existing = await tx
-      .select({
-        id: mealRecipePortion.id,
-        mealId: mealRecipePortion.mealId,
-        ledgerPartyId: mealRecipePortion.ledgerPartyId,
-        amount: amountJsonSql(
-          mealRecipePortion.amountValue,
-          mealRecipePortion.amountUnit,
-        ),
-        confirmedAt: mealRecipePortion.confirmedAt,
-        intakeIntent: mealRecipePortion.intakeIntent,
-        intakeUpdatedAt: mealRecipePortion.intakeUpdatedAt,
-      })
-      .from(mealRecipePortion)
-      .where(
-        and(
-          eq(mealRecipePortion.mealRecipeId, occurrence.id),
-          notDeleted(mealRecipePortion),
-        ),
-      )
-      .orderBy(mealRecipePortion.id)
-      .for("update");
-    const existingByTargetEater = new Map(
-      existing.map((portion) => [
-        `${portion.mealId}:${portion.ledgerPartyId}`,
-        portion,
-      ]),
-    );
-    const clock = createIntakeClock();
-    const resolvedChangeIntents = input.changes.map((change, index) => {
-      if (change.action === "remove") return null;
-      const targetId = targetIds[index]!;
-      const party = parties[index]!;
-      const prior = existingByTargetEater.get(`${targetId}:${party.id}`);
-      if (prior && options?.insertOnly)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "This serving already exists. Open the meal to edit it.",
-        );
-      const mealDate = mealDateById.get(targetId)!;
-      return resolvePortionWriteIntent({
-        explicitIntent: change.intakeIntent,
-        legacyConfirmed: change.confirmed,
-        priorIntent: prior?.intakeIntent,
-        mealDate,
-        asOf: clock.asOf,
-        today: clock.today,
-      });
+    const intent = resolvePortionWriteIntent({
+      explicitIntent: change.intakeIntent,
+      legacyConfirmed: change.confirmed,
+      // Another helping has its own intent; only an edit keeps the old one.
+      priorIntent: onExisting === "serveMore" ? undefined : prior?.intakeIntent,
+      mealDate: mealById.get(targetId)!.date,
+      asOf: clock.asOf,
+      today: clock.today,
     });
-    const finalAmounts = new Map<string, MealFoodAmount | null>(
-      existing.flatMap((portion) =>
-        portion.intakeIntent === "skipped"
-          ? []
-          : [[`${portion.mealId}:${portion.ledgerPartyId}`, portion.amount]],
-      ),
-    );
-    for (const [index, change] of input.changes.entries()) {
-      const targetId = targetIds[index]!;
-      const party = parties[index]!;
-      const key = `${targetId}:${party.id}`;
-      if (
-        change.action === "remove" ||
-        resolvedChangeIntents[index] === "skipped"
-      )
-        finalAmounts.delete(key);
-      else finalAmounts.set(key, change.amount);
-    }
-    const { nextActualYield, nextYieldDetails, nextSharedGrams } =
-      await resolveYieldBasisAndValidateShares(
-        tx,
-        occurrence,
-        input,
-        finalAmounts,
+    // Logging supersedes a plan, even an elapsed one, or a skipped serving.
+    if (
+      onExisting !== "serveMore" ||
+      !prior?.amount ||
+      !recordedEaten(targetId, prior)
+    )
+      return { intent, amount: change.amount, accumulated: false };
+    if (!recordedEaten(targetId, { intakeIntent: intent }))
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This person already ate from this batch at that meal. Plan the next serving for another meal.",
       );
+    return {
+      intent:
+        prior.intakeIntent === "logged" || intent === "logged"
+          ? ("logged" as const)
+          : intent,
+      amount: addServing(
+        prior.amount,
+        change.amount,
+        nextYield.source,
+        nextYield.nextActualYield != null,
+      ),
+      accumulated: true,
+    };
+  });
+  const finalAmounts = new Map<string, MealFoodAmount | null>(
+    existing.flatMap((portion) =>
+      portion.intakeIntent === "skipped"
+        ? []
+        : [[`${portion.mealId}:${portion.ledgerPartyId}`, portion.amount]],
+    ),
+  );
+  for (const [index, write] of writes.entries()) {
+    const key = `${targetIds[index]!}:${parties[index]!.id}`;
+    if (!write || write.intent === "skipped") finalAmounts.delete(key);
+    else finalAmounts.set(key, write.amount);
+  }
+  assertSharesFit(nextYield, finalAmounts);
 
-    const now = clock.asOf;
-    for (const [index, change] of input.changes.entries()) {
-      const targetId = targetIds[index]!;
-      const party = parties[index]!;
-      const key = `${targetId}:${party.id}`;
-      const prior = existingByTargetEater.get(key);
-      if (change.action === "remove") {
-        if (prior)
-          await tx
-            .update(mealRecipePortion)
-            .set({ deletedAt: now })
-            .where(eq(mealRecipePortion.id, prior.id));
-        continue;
-      }
-      const nextIntent = resolvedChangeIntents[index] ?? null;
-      // Confirmation is the consumed-at fact, not the last time this form was
-      // saved. A later amount correction must not rewrite when it was consumed.
-      const confirmedAt =
-        nextIntent === "logged"
-          ? (prior?.confirmedAt ?? now)
-          : nextIntent === "planned" || nextIntent === "skipped"
-            ? null
-            : (prior?.confirmedAt ?? null);
-      const intentChanged = !prior || nextIntent !== prior.intakeIntent;
-      const intakeUpdatedAt = intentChanged
-        ? now
-        : (prior?.intakeUpdatedAt ?? null);
+  const now = clock.asOf;
+  for (const [index, write] of writes.entries()) {
+    const targetId = targetIds[index]!;
+    const party = parties[index]!;
+    const prior = existingByTargetEater.get(`${targetId}:${party.id}`);
+    if (!write) {
       if (prior)
         await tx
           .update(mealRecipePortion)
-          .set({
-            ...amountToColumns(change.amount),
-            confirmedAt,
-            intakeIntent: nextIntent,
-            intakeUpdatedAt,
-            deletedAt: null,
-          })
+          .set({ deletedAt: now })
           .where(eq(mealRecipePortion.id, prior.id));
-      else
-        await tx.insert(mealRecipePortion).values({
-          mealRecipeId: occurrence.id,
-          mealId: targetId,
-          ledgerPartyId: party.id,
-          ...amountToColumns(change.amount),
+      continue;
+    }
+    const { intent: nextIntent } = write;
+    // Confirmation is the consumed-at fact, not the last time this form was
+    // saved. A later amount correction must not rewrite when it was consumed.
+    const confirmedAt =
+      nextIntent === "logged"
+        ? (prior?.confirmedAt ?? now)
+        : nextIntent === "planned" || nextIntent === "skipped"
+          ? null
+          : (prior?.confirmedAt ?? null);
+    const intentChanged = !prior || nextIntent !== prior.intakeIntent;
+    const intakeUpdatedAt = intentChanged
+      ? now
+      : (prior?.intakeUpdatedAt ?? null);
+    if (prior)
+      await tx
+        .update(mealRecipePortion)
+        .set({
+          ...amountToColumns(write.amount),
           confirmedAt,
           intakeIntent: nextIntent,
-          intakeUpdatedAt: now,
-        });
-    }
-    const nextCookNote =
-      input.cookNote === undefined
-        ? occurrence.cookNote
-        : input.cookNote === null || input.cookNote.length === 0
-          ? null
-          : input.cookNote;
-    const nextClosedAt =
-      input.closed === undefined
-        ? occurrence.closedAt
-        : input.closed
-          ? (occurrence.closedAt ?? now)
-          : null;
-    const metadataPatch: Partial<typeof mealRecipe.$inferInsert> = {};
-    if (input.estimatedYieldGrams !== undefined) {
-      metadataPatch.estimatedYieldGrams = input.estimatedYieldGrams;
-    }
-    if (
-      input.actualYieldGrams !== undefined ||
-      input.yieldDetails !== undefined
-    ) {
-      metadataPatch.actualYieldGrams = nextActualYield;
-      metadataPatch.yieldDetails = nextYieldDetails;
-    }
-    if (input.cookNote !== undefined) {
-      metadataPatch.cookNote = nextCookNote;
-    }
-    if (input.sharedGrams !== undefined) {
-      metadataPatch.sharedGrams = nextSharedGrams;
-    }
-    if (input.closed !== undefined) {
-      metadataPatch.closedAt = nextClosedAt;
-    }
-    await updatePreparationMetadata(tx, occurrence.id, metadataPatch);
-
-    const affectedIds = new Set([
-      occurrence.mealId,
-      ...existing.map((p) => p.mealId),
-      ...targetIds,
-    ]);
-    for (const mealId of affectedIds)
-      await logAuditEntry(tx, actor, {
-        entityKind: "meal",
-        entityId: mealId,
-        action: "update",
+          intakeUpdatedAt,
+          deletedAt: null,
+        })
+        .where(eq(mealRecipePortion.id, prior.id));
+    else
+      await tx.insert(mealRecipePortion).values({
+        mealRecipeId: occurrence.id,
+        mealId: targetId,
+        ledgerPartyId: party.id,
+        ...amountToColumns(write.amount),
+        confirmedAt,
+        intakeIntent: nextIntent,
+        intakeUpdatedAt: now,
       });
-    const affectedRows = await tx
-      .select({ id: meal.id, shortcode: meal.shortcode })
-      .from(meal)
-      .where(inArray(meal.id, [...affectedIds]));
-    const shortcodeById = new Map(
-      affectedRows.map((row) => [row.id, row.shortcode]),
-    );
-    const affectedMealIds = [...affectedIds].map((id) => {
-      const shortcode = shortcodeById.get(id);
-      if (!shortcode)
-        throw new Error("Affected meal disappeared while saving preparation");
-      return parseShortcodeFor("meal", shortcode);
+  }
+  const nextCookNote =
+    input.cookNote === undefined
+      ? occurrence.cookNote
+      : input.cookNote === null || input.cookNote.length === 0
+        ? null
+        : input.cookNote;
+  const nextClosedAt =
+    input.closed === undefined
+      ? occurrence.closedAt
+      : input.closed
+        ? (occurrence.closedAt ?? now)
+        : null;
+  const metadataPatch: Partial<typeof mealRecipe.$inferInsert> = {};
+  if (input.estimatedYieldGrams !== undefined) {
+    metadataPatch.estimatedYieldGrams = input.estimatedYieldGrams;
+  }
+  if (
+    input.actualYieldGrams !== undefined ||
+    input.yieldDetails !== undefined
+  ) {
+    metadataPatch.actualYieldGrams = nextActualYield;
+    metadataPatch.yieldDetails = nextYieldDetails;
+  }
+  if (input.cookNote !== undefined) {
+    metadataPatch.cookNote = nextCookNote;
+  }
+  if (input.sharedGrams !== undefined) {
+    metadataPatch.sharedGrams = nextSharedGrams;
+  }
+  if (input.closed !== undefined) {
+    metadataPatch.closedAt = nextClosedAt;
+  }
+  await updatePreparationMetadata(tx, occurrence.id, metadataPatch);
+
+  const affectedIds = new Set([
+    occurrence.mealId,
+    ...existing.map((p) => p.mealId),
+    ...targetIds,
+  ]);
+  for (const mealId of affectedIds)
+    await logAuditEntry(tx, actor, {
+      entityKind: "meal",
+      entityId: mealId,
+      action: "update",
     });
-    return saveMealRecipePreparationOut.parse({
+  const affectedRows = await tx
+    .select({ id: meal.id, shortcode: meal.shortcode })
+    .from(meal)
+    .where(inArray(meal.id, [...affectedIds]));
+  const shortcodeById = new Map(
+    affectedRows.map((row) => [row.id, row.shortcode]),
+  );
+  const affectedMealIds = [...affectedIds].map((id) => {
+    const shortcode = shortcodeById.get(id);
+    if (!shortcode)
+      throw new Error("Affected meal disappeared while saving preparation");
+    return parseShortcodeFor("meal", shortcode);
+  });
+  return {
+    preparation: saveMealRecipePreparationOut.parse({
       mealRecipeId: occurrence.id,
       estimatedYieldGrams:
         input.estimatedYieldGrams === undefined
@@ -591,8 +704,12 @@ export const saveMealRecipePreparation = async (
       sharedGrams: nextSharedGrams,
       closedAt: nextClosedAt,
       affectedMealIds,
-    });
-  });
+    }),
+    portions: writes.flatMap((write) =>
+      write ? [{ amount: write.amount, accumulated: write.accumulated }] : [],
+    ),
+  };
+};
 
 /**
  * Override the intake intent (`logged` | `planned` | `skipped`) of one live
@@ -706,10 +823,11 @@ export const setMealRecipePortionIntakeIntent = async (
           );
         }
       }
-      await resolveYieldBasisAndValidateShares(
-        tx,
-        occurrence,
-        { mealRecipeId: occurrence.id, changes: [] },
+      assertSharesFit(
+        await resolvePreparationYield(tx, occurrence, {
+          mealRecipeId: occurrence.id,
+          changes: [],
+        }),
         finalAmounts,
       );
     }
@@ -756,6 +874,33 @@ export const setMealRecipePortionIntakeIntent = async (
       nextTransitionAt: resolved.nextTransitionAt,
     });
   });
+
+const preparationWarnings = (preparation: {
+  scale: number;
+  estimatedYieldGrams: number | null;
+  actualYieldGrams: number | null;
+  yieldBasis: MealPreparationYieldBasis;
+  recipeYield: RecipeYield | null;
+  recipeServings: number | null;
+  portions: readonly Pick<PortionRow, "amount">[];
+}) => {
+  const servings = resolveRecipeServingValue({
+    servings: preparation.recipeServings,
+    yield: preparation.recipeYield,
+  });
+  const recipeGrams = recipeYieldGrams(preparation.recipeYield);
+  return servingYieldWarnings({
+    servings: servings && servings * preparation.scale,
+    yieldGrams: preparation.yieldBasis.lowerGrams,
+    actualYieldGrams: preparation.actualYieldGrams,
+    expectedYieldGrams:
+      preparation.estimatedYieldGrams ??
+      (recipeGrams == null ? null : recipeGrams * preparation.scale),
+    portionedByWeight: preparation.portions.some(({ amount }) =>
+      safeConvertAmount(amount, [], "weight").isOk(),
+    ),
+  });
+};
 
 /**
  * One directional read: a meal is relevant if it prepared an occurrence OR
@@ -905,7 +1050,10 @@ const getMealPreparationsRaw = async (
         liveDecisionTotals: needsLiveDecisionTotals(row),
         yieldBasis,
         recipeYield: row.recipeYield,
-        recipeServings: row.recipeServings,
+        recipeServings: resolveRecipeServingValue({
+          servings: row.recipeServings,
+          yield: row.recipeYield,
+        }),
         totals: effectiveBatchTotalsFor(row),
         portions: [],
       };
@@ -1075,6 +1223,7 @@ const getMealPreparationsRaw = async (
       yieldBasis: preparation.yieldBasis,
       recipeYield: preparation.recipeYield,
       recipeServings: preparation.recipeServings,
+      warnings: preparationWarnings(preparation),
       totals: preparation.totals,
       sourceSummary: preparedHere
         ? {

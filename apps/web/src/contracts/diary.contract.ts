@@ -42,10 +42,25 @@ export const diaryContract = defineContract(
       invalidates: ["meal"],
     }),
     savePreparation: mutation({
+      native: {
+        method: "saveDiaryPreparation",
+        doc: "Serve new portions of an existing batch and edit its yield, note, or shared grams together. Use logDiaryRecipe to log eating.",
+      },
       note: "Serve leftover portions in a diary slot and create the meal only if a serving needs it.",
       command: { label: "Save leftover portions", confirmation: null },
       input: schemas.diarySavePreparationInput,
       output: saveMealRecipePreparationOut,
+      invalidates: ["meal"],
+    }),
+    logRecipe: mutation({
+      native: {
+        method: "logDiaryRecipe",
+        doc: "Log one or more people eating a recipe in a meal slot, from an open batch or a new one. The meal, batch, and portions save together; a second helping adds to the first.",
+      },
+      note: "Interactive recipe logging from the diary. Agents add the recipe to a meal and save its portions through the meal tools.",
+      command: { label: "Log recipe", confirmation: null },
+      input: schemas.diaryLogRecipeInput,
+      output: schemas.diaryLogRecipeOut,
       invalidates: ["meal"],
     }),
     move: mutation({
@@ -62,7 +77,7 @@ export const diaryContract = defineContract(
     suggestions: query({
       native: {
         method: "diarySuggestions",
-        doc: "Personalized foods and repeatable food combinations for one person's meal slot, with usual portions and stock signals; each carries saveFoods drafts.",
+        doc: "Personalized foods, recipes, and repeatable food combinations for one person's meal slot, with usual portions, stock, and open leftovers. Foods carry saveFoods drafts; recipes log through logDiaryRecipe.",
       },
       note: "Diary quick-add picker; agents search entities directly",
       input: schemas.diarySuggestionsInput,
@@ -71,15 +86,35 @@ export const diaryContract = defineContract(
         tags: [["diary", "suggestions"], ...DIARY_TAGS, ["inventory"]],
       },
     }),
+    usualAmounts: query({
+      native: {
+        method: "diaryUsualAmounts",
+        doc: "The amount each person usually eats of each food or recipe, for prefilling a portion per person in one call.",
+      },
+      note: "Prefills portions in the food picker; agents read foodHistory evidence through daily_intake",
+      input: schemas.diaryUsualAmountsInput,
+      output: schemas.diaryUsualAmountsOut,
+      cache: { tags: [["diary", "usualAmounts"], ...DIARY_TAGS] },
+    }),
     foodHistory: query({
       native: {
         method: "diaryFoodHistory",
-        doc: "Per-person history for a product, ingredient, or recipe: dates, amounts, typical portion, and frequency.",
+        doc: "Per-person history for a product, ingredient, or recipe: dates, amounts, typical portion, and frequency, plus the recipes that use it.",
       },
       note: "Food detail history panel; agents read entity timelines and daily_intake",
       input: schemas.diaryFoodHistoryInput,
       output: schemas.diaryFoodHistoryOut,
       cache: { tags: [["diary", "foodHistory"], ...DIARY_TAGS] },
+    }),
+    foodEditImpact: query({
+      native: {
+        method: "diaryFoodEditImpact",
+        doc: "Who already ate a food, when, and which recipes use it, so a nutrition edit can show what it restates. Accepted coaching targets never change.",
+      },
+      note: "Shown beside a nutrition edit before saving; agents read daily_intake",
+      input: schemas.diaryFoodEditImpactInput,
+      output: schemas.diaryFoodEditImpactOut,
+      cache: { tags: [["diary", "foodEditImpact"], ...DIARY_TAGS] },
     }),
   },
   { exposure: "view" },

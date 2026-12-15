@@ -602,6 +602,9 @@ private struct DiaryFoodRowView: View {
             if let totals = food.totals {
                 compactMacroLine(totals: totals)
             }
+            if let source = food.sourceLabel {
+                Text(source).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
             HStack(spacing: 4) {
                 Text(amount)
                 if let weightText {

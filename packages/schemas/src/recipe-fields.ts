@@ -246,7 +246,11 @@ export function recipeReadSchemas<
     storedProjectionVersions: z.ZodType;
   },
 >(base: z.ZodObject<S>) {
-  const output = base.extend({ sections: recipeSectionsOut });
+  const output = base.extend({
+    sections: recipeSectionsOut,
+    /** Live recipes saved as variants of this one; the other end of `forkedFromRecipeId`. */
+    variants: z.array(recipeRefOut).optional(),
+  });
   const field = <K extends keyof S>(key: K): S[K] => base.shape[key];
   const list = z.object({
     ...rawRecipeTopLevelFields,

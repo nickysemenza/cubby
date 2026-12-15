@@ -1,8 +1,11 @@
 import { optionalAmountFromColumns } from "@cubby/schemas/codec";
+import type { DiaryHistorySubject } from "@cubby/schemas/diary";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
+  type IngredientId,
   type LedgerPartyId,
   type MealId,
+  type ProductShortcode,
   type RecipeId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
@@ -14,14 +17,19 @@ import {
   type MealNutritionOut,
   type MealNutritionPerson,
 } from "@cubby/schemas/meal";
+import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
-import type {
-  RecipeDecisions,
-  RecipeTotals,
+import {
+  resolveRecipeServingValue,
+  type RecipeDecisions,
+  type RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 
 import { shiftPlainDate } from "~/lib/household-date";
-import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
+import {
+  calculateFoodAmount,
+  type FoodAmountSource,
+} from "~/lib/meal-food-nutrition";
 import {
   countsAsActualIntake,
   countsAsProjectedIntake,
@@ -31,12 +39,15 @@ import {
   resolveMealIntake,
 } from "~/lib/meal-intake";
 import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
+import { productNutritionProvenance } from "~/lib/nutrition-provenance";
 import type { Database } from "~/server/db";
 import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
+import { selectNutritionProduct } from "~/server/domains/ingredient/repo/nutrition-product";
 import { getMealNutritionRows } from "~/server/domains/meal/repo/food";
 import { needsLiveDecisionTotals } from "~/server/domains/meal/repo/helpers";
 import {
   effectiveBatchTotalsFor,
+  recipeAmountSource,
   yieldBasisFor,
 } from "~/server/domains/meal/repo/portions";
 import { productScaffold } from "~/server/domains/product/repo/crud";
@@ -47,10 +58,14 @@ import {
   type UsdaFoodBatchPort,
 } from "~/server/domains/usda-food/repo/usda-helpers";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
-import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveAllPresent,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const nutritionProduct = rawProductDetail.pick({
   id: true,
+  brandName: true,
   price: true,
   // Costing prefers the retained effective price over the manual assignment.
   pricing: true,
@@ -62,6 +77,140 @@ const nutritionProduct = rawProductDetail.pick({
 
 type MealNutritionRows = Awaited<ReturnType<typeof getMealNutritionRows>>;
 type NutritionMealOut = typeof nutritionMeal._output;
+
+/** Products and Ingredients (with derivation parents) ready for amount math. */
+async function loadFoodSources(
+  db: Database,
+  usdaClient: UsdaFoodBatchPort,
+  wanted: {
+    productCodes: readonly ProductShortcode[];
+    ingredientIds: readonly IngredientId[];
+  },
+) {
+  const productCodes = [...new Set(wanted.productCodes)];
+  const products = productCodes.length
+    ? await batchEnrichWithFood(
+        (
+          await productScaffold.get(
+            db,
+            productCodes.map((code) => code.toUpperCase()),
+            Object.keys(nutritionProduct.shape),
+          )
+        ).data.map((row) => nutritionProduct.parse(row)),
+        foodLookupParamFromProduct,
+        usdaClient,
+      )
+    : [];
+
+  const ingredientIds = [...new Set(wanted.ingredientIds)];
+  const initialIngredients = ingredientIds.length
+    ? await getCostingIngredientsByIDs(db, usdaClient, ingredientIds)
+    : [];
+  const loadedIngCodes = new Set(initialIngredients.map((i) => i.id));
+  const derivedSourceCodes = [
+    ...new Set(
+      initialIngredients.flatMap((i) =>
+        i.derivedFromIngredientId &&
+        !loadedIngCodes.has(i.derivedFromIngredientId)
+          ? [i.derivedFromIngredientId]
+          : [],
+      ),
+    ),
+  ];
+  const derivedSources =
+    derivedSourceCodes.length > 0
+      ? await getCostingIngredientsByIDs(
+          db,
+          usdaClient,
+          await resolveAllPresent(db, "ingredient", derivedSourceCodes),
+        )
+      : [];
+  return {
+    productById: new Map(products.map((p) => [p.id, p])),
+    ingredientById: new Map(
+      [...initialIngredients, ...derivedSources].map((i) => [i.id, i]),
+    ),
+  };
+}
+
+type FoodSources = Awaited<ReturnType<typeof loadFoodSources>>;
+
+/** An Ingredient's amount source, reading through its derivation parent. */
+const ingredientAmountSource = (
+  source: ReturnType<FoodSources["ingredientById"]["get"]>,
+  ingredientById: FoodSources["ingredientById"],
+): FoodAmountSource => {
+  if (!source) return { kind: "unavailable" };
+  const parent =
+    source.derivedFromIngredientId &&
+    source.yieldFactor != null &&
+    source.nutritionMode
+      ? ingredientById.get(source.derivedFromIngredientId)
+      : undefined;
+  return {
+    kind: "ingredient",
+    ingredient: source,
+    ...(parent && source.yieldFactor != null && source.nutritionMode
+      ? {
+          derivedSource: {
+            ingredient: parent,
+            yieldFactor: source.yieldFactor,
+            nutritionMode: source.nutritionMode,
+          },
+        }
+      : {}),
+  };
+};
+
+/** The product an Ingredient's calories come from, its parent's when conserved. */
+const ingredientNutritionProduct = (
+  source: ReturnType<FoodSources["ingredientById"]["get"]>,
+  ingredientById: FoodSources["ingredientById"],
+) => {
+  if (!source) return undefined;
+  const parent =
+    source.nutritionMode === "conserved" && source.derivedFromIngredientId
+      ? ingredientById.get(source.derivedFromIngredientId)
+      : undefined;
+  return selectNutritionProduct((parent ?? source).product);
+};
+
+/** Current calories in one amount of a catalog food; null unless fully known. */
+export async function currentFoodKcal(
+  db: Database,
+  usdaClient: UsdaFoodBatchPort,
+  subject: DiaryHistorySubject,
+  amount: MealFoodAmount,
+): Promise<number | null> {
+  const source = await (async (): Promise<FoodAmountSource> => {
+    if (subject.kind === "product") {
+      const { productById } = await loadFoodSources(db, usdaClient, {
+        productCodes: [subject.productId],
+        ingredientIds: [],
+      });
+      const product = productById.get(subject.productId);
+      return product ? { kind: "product", product } : { kind: "unavailable" };
+    }
+    if (subject.kind === "ingredient") {
+      const { ingredientById } = await loadFoodSources(db, usdaClient, {
+        productCodes: [],
+        ingredientIds: [
+          await resolveOrThrow(db, "ingredient", subject.ingredientId),
+        ],
+      });
+      return ingredientAmountSource(
+        ingredientById.get(subject.ingredientId),
+        ingredientById,
+      );
+    }
+    return recipeAmountSource(
+      db,
+      await resolveOrThrow(db, "recipe", subject.recipeId),
+    );
+  })();
+  const { kcal } = calculateFoodAmount(amount, source).totals.nutrition;
+  return kcal.status === "complete" ? kcal.lower : null;
+}
 
 async function hydrateMealNutritionRows(
   db: Database,
@@ -88,61 +237,21 @@ async function hydrateMealNutritionRows(
     }),
   );
 
-  const productCodes = [
-    ...new Set(
-      rows.foods.flatMap((row) =>
-        row.productId && row.productDeletedAt == null ? [row.productId] : [],
+  const { productById, ingredientById } = await loadFoodSources(
+    db,
+    usdaClient,
+    {
+      productCodes: rows.foods.flatMap((row) =>
+        row.productId && row.productDeletedAt == null
+          ? [parseShortcodeFor("product", row.productId)]
+          : [],
       ),
-    ),
-  ];
-  const products = productCodes.length
-    ? await batchEnrichWithFood(
-        (
-          await productScaffold.get(
-            db,
-            productCodes.map((code) => code.toUpperCase()),
-            Object.keys(nutritionProduct.shape),
-          )
-        ).data.map((row) => nutritionProduct.parse(row)),
-        foodLookupParamFromProduct,
-        usdaClient,
-      )
-    : [];
-  const productById = new Map(products.map((p) => [p.id, p]));
-
-  const ingredientIds = [
-    ...new Set(
-      rows.foods.flatMap((row) =>
+      ingredientIds: rows.foods.flatMap((row) =>
         row.entry.ingredientId && row.ingredientDeletedAt == null
           ? [row.entry.ingredientId]
           : [],
       ),
-    ),
-  ];
-  const initialIngredients = ingredientIds.length
-    ? await getCostingIngredientsByIDs(db, usdaClient, ingredientIds)
-    : [];
-  const loadedIngCodes = new Set(initialIngredients.map((i) => i.id));
-  const derivedSourceCodes = [
-    ...new Set(
-      initialIngredients.flatMap((i) =>
-        i.derivedFromIngredientId &&
-        !loadedIngCodes.has(i.derivedFromIngredientId)
-          ? [i.derivedFromIngredientId]
-          : [],
-      ),
-    ),
-  ];
-  const derivedSources =
-    derivedSourceCodes.length > 0
-      ? await getCostingIngredientsByIDs(
-          db,
-          usdaClient,
-          await resolveAllPresent(db, "ingredient", derivedSourceCodes),
-        )
-      : [];
-  const ingredientById = new Map(
-    [...initialIngredients, ...derivedSources].map((i) => [i.id, i]),
+    },
   );
 
   const decisionEntries: Array<{
@@ -283,7 +392,10 @@ export function assembleMealNutrition(
         p.scale,
       ),
       recipeYield: p.recipeYield,
-      servings: p.recipeServings,
+      servings: resolveRecipeServingValue({
+        servings: p.recipeServings,
+        yield: p.recipeYield,
+      }),
       scale: p.scale,
     });
     append(
@@ -297,6 +409,7 @@ export function assembleMealNutrition(
         mealRecipeId: p.mealRecipeId,
         recipeId: p.recipeId,
         sourceMealId: p.sourceMealId,
+        nutritionProvenance: { source: "recipe", detail: null, usda: null },
         isEstimate: false,
         intakeState: intake.state,
         intakeIntent: intake.intent,
@@ -343,6 +456,7 @@ export function assembleMealNutrition(
           sourceKind: "product",
           productId: row.productId,
           name: row.productName,
+          nutritionProvenance: productNutritionProvenance(source),
           ...calculateFoodAmount(
             amount,
             source
@@ -362,12 +476,6 @@ export function assembleMealNutrition(
               parseShortcodeFor("ingredient", row.ingredientId),
             )
           : undefined;
-      const derivedParent =
-        source?.derivedFromIngredientId &&
-        source.yieldFactor != null &&
-        source.nutritionMode
-          ? ingredientById.get(source.derivedFromIngredientId)
-          : undefined;
       append(
         row.eaterId,
         row.eaterName,
@@ -376,25 +484,12 @@ export function assembleMealNutrition(
           sourceKind: "ingredient",
           ingredientId: row.ingredientId,
           name: row.ingredientName,
+          nutritionProvenance: productNutritionProvenance(
+            ingredientNutritionProduct(source, ingredientById),
+          ),
           ...calculateFoodAmount(
             amount,
-            source
-              ? {
-                  kind: "ingredient",
-                  ingredient: source,
-                  ...(derivedParent &&
-                  source.yieldFactor != null &&
-                  source.nutritionMode
-                    ? {
-                        derivedSource: {
-                          ingredient: derivedParent,
-                          yieldFactor: source.yieldFactor,
-                          nutritionMode: source.nutritionMode,
-                        },
-                      }
-                    : {}),
-                }
-              : { kind: "unavailable" },
+            ingredientAmountSource(source, ingredientById),
           ),
         }),
       );
@@ -407,6 +502,7 @@ export function assembleMealNutrition(
           sourceKind: "manual",
           name: e.name,
           nutrients: e.nutrients,
+          nutritionProvenance: { source: "manual", detail: null, usda: null },
           ...calculateFoodAmount(amount, {
             kind: "manual",
             nutrients: e.nutrients,

@@ -14,6 +14,10 @@ import {
   product as searchTableproduct,
 } from "~/server/db/schema";
 import { product } from "~/server/db/schema";
+import {
+  loadStoredNutritionProducts,
+  productNutritionFact,
+} from "~/server/domains/product/repo/nutrition-facts";
 import { loadProductPlacementFacts } from "~/server/domains/product/repo/quantity-ledger";
 import { buildProductEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -79,11 +83,14 @@ export const productSearch = {
     )`,
   },
   facts: async (db, refs) => {
-    const stock = await loadProductPlacementFacts(
-      db,
-      refs.map(({ entityId }) => parseEntityId("product", entityId)),
+    const productIds = refs.map(({ entityId }) =>
+      parseEntityId("product", entityId),
     );
-    return new Map(
+    const [stock, products] = await Promise.all([
+      loadProductPlacementFacts(db, productIds),
+      loadStoredNutritionProducts(db, { productIds }),
+    ]);
+    const facts = new Map<string, string[]>(
       Array.from(stock, ([id, placement]) => [
         id,
         [
@@ -96,6 +103,12 @@ export const productSearch = {
         ],
       ]),
     );
+    for (const row of products) {
+      const nutrition = productNutritionFact(row);
+      if (nutrition)
+        facts.set(row.rowId, [...(facts.get(row.rowId) ?? []), nutrition]);
+    }
+    return facts;
   },
   normalizeKeywords: productCodeKeywords,
   document: ({ types, requested, bounded }) => sql`

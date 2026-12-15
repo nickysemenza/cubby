@@ -58,7 +58,7 @@ package struct RecipeSummaryView: View {
                 ChoiceStrip("Recipe view", selection: $mode, options: Mode.allCases.map { ($0, $0.title) })
                     .accessibilityIdentifier("recipe.summary.mode")
                 scaleStrip(plan)
-                FoodHistoryButton(subject: .recipe(.init(recipeId: row.id)))
+                RecipeIdentitySection(row: row)
                 if let latest = previousCooks.first {
                     lastTimeCard(latest)
                 }
@@ -78,9 +78,12 @@ package struct RecipeSummaryView: View {
                 await loadPreviousCooks()
             }
         } else {
-            Text("This recipe has no ingredients or method yet.")
-                .font(.cubbyEditorialBody)
-                .foregroundStyle(CubbyTokens.foregroundSecondary)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                RecipeIdentitySection(row: row)
+                Text("This recipe has no ingredients or method yet.")
+                    .font(.cubbyEditorialBody)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+            }
         }
     }
 

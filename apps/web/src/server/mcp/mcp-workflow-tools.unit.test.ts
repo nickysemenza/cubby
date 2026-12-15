@@ -70,6 +70,7 @@ describe("MCP workflow tools", () => {
       recipe: { id: "RCP-4K7M", name: "Test recipe" },
       recipeServings: 4,
       requestedServings: 2,
+      yieldGrams: 800,
       explain,
     });
 

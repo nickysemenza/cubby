@@ -465,6 +465,26 @@ export type RecipeServingBasis = Pick<RecipeRead, "yield"> & {
   fields: Pick<RecipeRead["fields"], "servings">;
 };
 
+/**
+ * A serving count and a weight that cannot both be right. Advisory: it asks
+ * for a second look and never blocks saving an amount.
+ */
+export const servingYieldWarning = z
+  .object({
+    code: z
+      .enum([
+        "serving_weight_low",
+        "serving_weight_high",
+        "yield_missing",
+        "actual_yield_low",
+        "actual_yield_high",
+      ])
+      .meta({ id: "ServingYieldWarningCode" }),
+    message: z.string().describe("Sentence a client can show as is"),
+  })
+  .meta({ id: "ServingYieldWarning" });
+export type ServingYieldWarning = z.infer<typeof servingYieldWarning>;
+
 /** The stored rule is shared with legacy read shapes that predate resolutions. */
 export const resolveRecipeServingValue = (
   recipe: Pick<RawRecipeTopLevel, "servings" | "yield">,

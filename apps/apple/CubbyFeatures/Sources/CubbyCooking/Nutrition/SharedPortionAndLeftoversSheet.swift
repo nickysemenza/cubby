@@ -149,6 +149,16 @@ struct SharedPortionAndLeftoversSheet: View {
                     if let prep = selectedPrep {
                         if let details, details.mealRecipeId == prep.id {
                             provenanceSection(details)
+                            if let warnings = details.warnings, !warnings.isEmpty {
+                                Section("Nutrition") {
+                                    ForEach(warnings, id: \.self) {
+                                        NutritionWarningLine(message: $0.message)
+                                    }
+                                }
+                            }
+                            Section {
+                                FoodEditImpactDisclosure(subject: .recipe(.init(recipeId: prep.recipeID)))
+                            }
                         }
                         batchDetailsSection(prep: prep)
                         portionsEditorSection(prep: prep)
@@ -470,6 +480,10 @@ struct SharedPortionAndLeftoversSheet: View {
                         )
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    } else if let val = Double(binding.wrappedValue), val > 0 {
+                        NutritionWarningLine(
+                            message:
+                                "Calories are unavailable for this portion. You can still save the amount.")
                     }
                 }
                 .padding(.vertical, 2)
@@ -573,7 +587,7 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     private func savePortions() async {
-        guard let prep = selectedPrep else { return }
+        guard !isSaving, let prep = selectedPrep else { return }
         errorMessage = nil
         isSaving = true
         defer { isSaving = false }

@@ -387,9 +387,10 @@ export async function reloadAuthenticatedPage(page: Page, ready?: Locator) {
 export async function waitForFormHydration(page: Page) {
   await waitForAppHydration(page);
   await expect(
-    // Row reorder buttons ("Move section 1 up") are not submit controls.
+    // Row reorder buttons ("Move section 1 up") and secondary "Save as variant"
+    // actions are not primary form submit controls.
     page.getByRole("button", {
-      name: /^(Create|Save|Move)(?!.*\s(up|down)$)(\s|$)/,
+      name: /^(Create|Save|Move)(?!.*\s(up|down|as variant)$)(\s|$)/,
     }),
   ).toBeVisible({ timeout: 15000 });
 }

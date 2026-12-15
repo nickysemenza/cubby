@@ -2,6 +2,49 @@ import type {
   MealRecipeYieldContainer,
   MealRecipeYieldDetails,
 } from "@cubby/schemas/meal";
+import type { RecipeYield } from "@cubby/schemas/recipe-shared";
+
+import { safeConvertAmount } from "~/lib/recipe-costing";
+
+/** An authored yield as grams, directly or through a stated equivalent. */
+export const recipeYieldGramRange = (
+  yieldAmount: RecipeYield | null,
+): {
+  lower: number;
+  upper: number | null;
+} | null => {
+  if (!yieldAmount) return null;
+  const candidates: Array<{
+    value: number;
+    unit: string;
+    upperValue?: number;
+  }> = [yieldAmount, ...(yieldAmount.equivalents ?? [])];
+  for (const candidate of candidates) {
+    const lowerResult = safeConvertAmount(candidate, [], "weight");
+    if (lowerResult.isErr()) continue;
+    if (candidate.upperValue == null)
+      return { lower: lowerResult.value.value, upper: null };
+    const upperResult = safeConvertAmount(
+      { value: candidate.upperValue, unit: candidate.unit },
+      [],
+      "weight",
+    );
+    if (upperResult.isErr()) continue;
+    return {
+      lower: lowerResult.value.value,
+      upper: upperResult.value.value,
+    };
+  }
+  return null;
+};
+
+/** One unscaled batch in grams; null when unstated or only a range. */
+export const recipeYieldGrams = (
+  yieldAmount: RecipeYield | null,
+): number | null => {
+  const range = recipeYieldGramRange(yieldAmount);
+  return range && range.upper == null ? range.lower : null;
+};
 
 /** Net food grams for one weighed container row (`grossGrams - tareGrams`). */
 const containerNetGrams = (

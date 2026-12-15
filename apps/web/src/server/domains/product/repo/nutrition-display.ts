@@ -4,10 +4,12 @@ import {
   isNutrientKey,
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
+  type FoodSummary,
   type NutrientKey,
   type NutritionInfo,
 } from "@cubby/usda";
 
+import { usdaFoodSourceOf } from "~/lib/nutrition-provenance";
 import { roundTo } from "~/lib/round-to";
 
 const EMPTY_MESSAGE =
@@ -27,9 +29,14 @@ const nutrientRowLabel = (key: NutrientKey) =>
  */
 export function buildNutritionDisplay(input: {
   labelNutrition: ProductLabelNutrition | null;
-  food: { nutritionInfo: NutritionInfo } | null;
+  food:
+    | (Pick<FoodSummary, "fdc_id" | "foodInfo"> & {
+        nutritionInfo: NutritionInfo;
+      })
+    | null;
 }): ProductNutritionDisplay {
   const { labelNutrition: label, food } = input;
+  const usda = usdaFoodSourceOf(food);
   if (label) {
     const measured = Object.entries(label.nutrients).flatMap(([key, value]) =>
       isNutrientKey(key) && value != null ? [{ key, value }] : [],
@@ -59,6 +66,7 @@ export function buildNutritionDisplay(input: {
           inferred: true,
         })),
       ],
+      usda,
     };
   }
   // The tier-1 per-100 g figures, not `nutrientSummary` (the ~115-row USDA
@@ -85,6 +93,7 @@ export function buildNutritionDisplay(input: {
       sourceNote: null,
       inferenceEvidence: null,
       rows,
+      usda,
     };
   }
   return {
@@ -94,5 +103,6 @@ export function buildNutritionDisplay(input: {
     sourceNote: null,
     inferenceEvidence: null,
     rows: [],
+    usda,
   };
 }

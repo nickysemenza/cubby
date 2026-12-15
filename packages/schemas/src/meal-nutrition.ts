@@ -25,7 +25,11 @@ import {
   type MealIntakeIntent,
 } from "./meal-shared";
 import { generatedMealFieldSchemas } from "./generated/entity-field-schemas.meal.gen";
-import { nutritionTotals, measureEstimate } from "./nutrition";
+import {
+  measureEstimate,
+  nutritionProvenance,
+  nutritionTotals,
+} from "./nutrition";
 
 export {
   mealIntakeIntent,
@@ -140,6 +144,10 @@ const foodCommon = {
   intakeIntent: mealIntakeIntent.nullable().default(null),
   intakeSource: mealIntakeSource.default("explicit"),
   nextTransitionAt: dateTime.nullable().default(null),
+  nutritionProvenance: nutritionProvenance
+    .nullable()
+    .optional()
+    .describe("Where this food's calories come from; null when none are known"),
 };
 export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
   z.object({

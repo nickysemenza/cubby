@@ -59,6 +59,7 @@ import {
   recipePreviousCooksInput,
   recipePreviousCooksOut,
   recipeRecomputeAllOut,
+  recipeSaveAsVariantInput,
   recipeTagsOut,
   recipeWithSideEffectsOut,
 } from "@cubby/schemas/recipe";
@@ -70,6 +71,7 @@ import {
 import {
   recipeCostingExplain,
   recipeDecisions,
+  servingYieldWarning,
 } from "@cubby/schemas/recipe-shared";
 import {
   makeableRecipesInput,
@@ -94,6 +96,7 @@ export const recipeNutritionOut = z.object({
   recipeServings: z.number().positive(),
   requestedServings: z.number().positive(),
   nutrition: nutritionEstimate,
+  warnings: z.array(servingYieldWarning).optional(),
   coverage: z.object({
     totalLines: z.number().int().nonnegative(),
     mappedLines: z.number().int().nonnegative(),
@@ -278,6 +281,18 @@ export const recipeContract = defineContract(
       input: recipeIdInput,
       output: recipeDuplicateRead,
       invalidates: ["recipeList"],
+    }),
+    saveAsVariant: mutation({
+      native: {
+        method: "saveRecipeAsVariant",
+        doc: "Save edited recipe content as a new recipe linked to the one it started from. The source recipe is not changed.",
+      },
+      note: "Editor save that keeps the original; agents use entity.create with forkedFromRecipeId",
+      command: { label: "Save as variant", confirmation: null },
+      input: recipeSaveAsVariantInput,
+      output: recipeDuplicateRead,
+      // The source recipe's own page lists its variants.
+      invalidates: ["recipe"],
     }),
     getIngredientCooccurrence: query({
       input: recipeCooccurrenceInput,

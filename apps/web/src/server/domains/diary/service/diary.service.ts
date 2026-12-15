@@ -7,14 +7,18 @@ import {
   type DiaryFoodSuggestion,
   type DiaryMacros,
   diaryMacroKeys,
+  type DiaryHistorySubject,
   type DiaryPersonHistory,
+  type DiaryRecipeSuggestion,
   type DiaryTargets,
+  type DiaryUsualAmount,
   type DiaryWeekDay,
 } from "@cubby/schemas/diary";
 import type {
   IngredientShortcode,
   LedgerPartyShortcode,
   ProductShortcode,
+  RecipeId,
 } from "@cubby/schemas/identifiers";
 import type { MealNutritionOut } from "@cubby/schemas/meal";
 import type { MealType } from "@cubby/schemas/meal-classification";
@@ -23,13 +27,21 @@ import type {
   MeasureEstimate,
   NutritionTotals,
 } from "@cubby/schemas/nutrition";
+import { groupBy } from "es-toolkit";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
 import { countsAsActualIntake } from "~/lib/meal-intake";
-import type {
-  DiaryFoodRow,
-  DiaryHistoryRow,
+import {
+  learnUsualServing,
+  type ServingObservation,
+} from "~/lib/usual-serving";
+import {
+  type DiaryFoodRow,
+  type DiaryHistoryRow,
+  historySubjectKey,
+  type UsualServingRow,
 } from "~/server/domains/diary/repo/reads";
+import type { DiaryRecipeRow } from "~/server/domains/diary/repo/recipe-reads";
 
 /** One estimate as a number when exact, `pending`, null when unavailable, else bounds. */
 export function compactEstimateValue(
@@ -195,37 +207,67 @@ function draftOf(
       };
 }
 
-/** The amount logged most often; ties go to the most recent (rows are newest first). */
-function usualAmount(
-  amounts: readonly (MealFoodAmount | null)[],
-): MealFoodAmount | null {
-  const tally = new Map<string, { amount: MealFoodAmount; count: number }>();
-  for (const amount of amounts) {
-    if (!amount) continue;
-    const key = `${amount.unit}|${amount.value}`;
-    const seen = tally.get(key);
-    if (seen) seen.count += 1;
-    else tally.set(key, { amount, count: 1 });
-  }
-  let best: { amount: MealFoodAmount; count: number } | null = null;
-  for (const candidate of tally.values())
-    if (!best || candidate.count > best.count) best = candidate;
-  return best?.amount ?? null;
-}
-
 /** Days over which a past entry's weight halves. */
 const RECENCY_HALF_LIFE_DAYS = 21;
 /** Weight of an entry logged in another meal slot relative to this slot. */
 const OTHER_SLOT_WEIGHT = 0.3;
 const FREQUENT_MIN_ENTRIES = 3;
 
-const counted = (row: DiaryFoodRow) => row.intakeState !== "skipped";
+const counted = (row: ServingObservation) => row.intakeState !== "skipped";
 
 /**
- * Rank a person's direct foods for one slot: each non-skipped entry adds a
- * recency-decayed weight, full in this slot and reduced in others. Sources
- * already on the target day's slot are excluded. Rows arrive newest first.
+ * Group a person's past entries by what was eaten and order the groups for one
+ * slot: each non-skipped entry adds a recency-decayed weight, full in this
+ * slot and reduced in others. Anything already in the target day's slot is
+ * excluded. Rows arrive, and stay within each group, newest first.
  */
+function rankRepeats<Row extends ServingObservation>(params: {
+  rows: readonly Row[];
+  keyOf: (row: Row) => string;
+  mealType: MealType;
+  date: string;
+}): { key: string; rows: Row[]; inSlot: Row[] }[] {
+  const already = new Set(
+    params.rows
+      .filter(
+        (row) => row.date === params.date && row.mealType === params.mealType,
+      )
+      .map(params.keyOf),
+  );
+  const groups = new Map<string, Row[]>();
+  for (const row of params.rows) {
+    if (!counted(row) || row.date > params.date) continue;
+    const key = params.keyOf(row);
+    if (already.has(key)) continue;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return [...groups]
+    .map(([key, rows]) => {
+      let score = 0;
+      for (const row of rows) {
+        const age = Math.max(0, plainDateDaysBetween(row.date, params.date));
+        score +=
+          (row.mealType === params.mealType ? 1 : OTHER_SLOT_WEIGHT) *
+          0.5 ** (age / RECENCY_HALF_LIFE_DAYS);
+      }
+      return {
+        key,
+        rows,
+        inSlot: rows.filter((row) => row.mealType === params.mealType),
+        score,
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+}
+
+const repeatReason = (rows: readonly unknown[]) =>
+  rows.length >= FREQUENT_MIN_ENTRIES
+    ? ("frequent" as const)
+    : ("recent" as const);
+
+/** A person's direct foods for one slot, best first. Rows arrive newest first. */
 export function rankFoodSuggestions(params: {
   rows: readonly DiaryFoodRow[];
   ledgerPartyId: LedgerPartyShortcode;
@@ -236,42 +278,16 @@ export function rankFoodSuggestions(params: {
     row: DiaryFoodRow,
   ) => { onHand: boolean; stockEntries: number } | null;
 }): DiaryFoodSuggestion[] {
-  const already = new Set(
-    params.rows
-      .filter(
-        (row) => row.date === params.date && row.mealType === params.mealType,
-      )
-      .map(foodSourceKey),
-  );
-  const groups = new Map<string, DiaryFoodRow[]>();
-  for (const row of params.rows) {
-    if (!counted(row) || row.date > params.date) continue;
-    const key = foodSourceKey(row);
-    if (already.has(key)) continue;
-    const group = groups.get(key);
-    if (group) group.push(row);
-    else groups.set(key, [row]);
-  }
-  const scored = [...groups].map(([key, rows]) => {
-    let score = 0;
-    for (const row of rows) {
-      const age = Math.max(0, plainDateDaysBetween(row.date, params.date));
-      score +=
-        (row.mealType === params.mealType ? 1 : OTHER_SLOT_WEIGHT) *
-        0.5 ** (age / RECENCY_HALF_LIFE_DAYS);
-    }
-    return { key, rows, score };
-  });
-  scored.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
-  return scored
-    .flatMap(({ key, rows }): DiaryFoodSuggestion[] => {
+  return rankRepeats({ ...params, keyOf: foodSourceKey })
+    .flatMap(({ key, rows, inSlot }): DiaryFoodSuggestion[] => {
       const latest = rows[0]!;
-      const inSlot = rows.filter((row) => row.mealType === params.mealType);
+      const learned = learnUsualServing(rows, params.mealType);
       // Manual nutrients describe one exact serving. Only catalog quantities can be substituted.
       const amount =
         latest.sourceKind === "manual"
           ? latest.amount
-          : usualAmount((inSlot.length ? inSlot : rows).map((r) => r.amount));
+          : // A food only ever planned has no habit yet; draft what was planned.
+            (learned ?? rows.find((row) => row.amount)?.amount ?? null);
       const draft = draftOf(latest, params.ledgerPartyId, amount);
       if (!draft) return [];
       return [
@@ -279,8 +295,8 @@ export function rankFoodSuggestions(params: {
           key,
           name: latest.name,
           source: sourceOf(latest),
-          reason: rows.length >= FREQUENT_MIN_ENTRIES ? "frequent" : "recent",
-          usualAmount: amount,
+          reason: repeatReason(rows),
+          usualAmount: learned && amount,
           timesLogged: rows.length,
           timesInMealType: inSlot.length,
           lastLoggedOn: latest.date,
@@ -290,6 +306,34 @@ export function rankFoodSuggestions(params: {
       ];
     })
     .slice(0, params.limit);
+}
+
+/** A person's recipes for one slot, best first. Rows arrive newest first. */
+export function rankRecipeSuggestions(params: {
+  rows: readonly DiaryRecipeRow[];
+  mealType: MealType;
+  date: string;
+  limit: number;
+}): {
+  recipeRowId: RecipeId;
+  suggestion: Omit<DiaryRecipeSuggestion, "recentPreparation">;
+}[] {
+  return rankRepeats({ ...params, keyOf: (row) => row.recipe.recipeId })
+    .slice(0, params.limit)
+    .map(({ rows, inSlot }) => {
+      const latest = rows[0]!;
+      return {
+        recipeRowId: latest.recipeRowId,
+        suggestion: {
+          ...latest.recipe,
+          reason: repeatReason(rows),
+          usualAmount: learnUsualServing(rows, params.mealType),
+          timesLogged: rows.length,
+          timesInMealType: inSlot.length,
+          lastLoggedOn: latest.date,
+        },
+      };
+    });
 }
 
 const MAX_COMBINATION_FOODS = 8;
@@ -371,30 +415,6 @@ export function findCombinations(params: {
 // Food history
 // ---------------------------------------------------------------------------
 
-/** Median value within the most common unit. */
-function typicalAmount(
-  amounts: readonly (MealFoodAmount | null)[],
-): MealFoodAmount | null {
-  const byUnit = new Map<string, number[]>();
-  for (const amount of amounts) {
-    if (!amount) continue;
-    const values = byUnit.get(amount.unit);
-    if (values) values.push(amount.value);
-    else byUnit.set(amount.unit, [amount.value]);
-  }
-  let unit: string | null = null;
-  for (const [candidate, values] of byUnit)
-    if (!unit || values.length > byUnit.get(unit)!.length) unit = candidate;
-  if (!unit) return null;
-  const values = byUnit.get(unit)!.toSorted((a, b) => a - b);
-  const middle = Math.floor(values.length / 2);
-  const value =
-    values.length % 2
-      ? values[middle]!
-      : (values[middle - 1]! + values[middle]!) / 2;
-  return { value, unit };
-}
-
 /** Group history rows (newest first) by eater. */
 export function summarizeHistory(params: {
   rows: readonly DiaryHistoryRow[];
@@ -421,7 +441,7 @@ export function summarizeHistory(params: {
       timesPlanned: rows.filter((row) => row.intakeState === "planned").length,
       firstEatenOn: eaten.at(-1)?.date ?? null,
       lastEatenOn: eaten[0]?.date ?? null,
-      typicalAmount: typicalAmount(eaten.map((row) => row.amount)),
+      typicalAmount: learnUsualServing(rows),
       perWeek: Math.round((eaten.length / (params.windowDays / 7)) * 100) / 100,
       mealTypes: [...slots]
         .map(([mealType, entries]) => ({ mealType, entries }))
@@ -443,4 +463,83 @@ export function summarizeHistory(params: {
     (a, b) =>
       b.timesEaten - a.timesEaten || a.eater.name.localeCompare(b.eater.name),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Usual amounts
+// ---------------------------------------------------------------------------
+
+/** Habits drift, so this many recent days decide before older ones are read. */
+const USUAL_AMOUNT_RECENT_DAYS = 90;
+
+/** One answer per requested subject and person, null where there is no habit. */
+export function usualAmounts(params: {
+  rows: readonly UsualServingRow[];
+  subjects: readonly DiaryHistorySubject[];
+  ledgerPartyIds: readonly LedgerPartyShortcode[];
+  mealType?: MealType;
+  today: string;
+}): DiaryUsualAmount[] {
+  const pairKey = (subject: string, party: string) => `${subject}|${party}`;
+  const byPair = groupBy(params.rows, (row) =>
+    pairKey(row.subjectKey, row.ledgerPartyId),
+  );
+  const subjects = new Map(
+    params.subjects.map((subject) => [historySubjectKey(subject), subject]),
+  );
+  return [...subjects].flatMap(([key, subject]) =>
+    [...new Set(params.ledgerPartyIds)].map((ledgerPartyId) => {
+      const eaten = (byPair[pairKey(key, ledgerPartyId)] ?? []).filter((row) =>
+        countsAsActualIntake(row.intakeState),
+      );
+      const recent = eaten.filter(
+        (row) =>
+          plainDateDaysBetween(row.date, params.today) <=
+          USUAL_AMOUNT_RECENT_DAYS,
+      );
+      return {
+        subject,
+        ledgerPartyId,
+        usualAmount:
+          learnUsualServing(recent, params.mealType) ??
+          learnUsualServing(eaten, params.mealType),
+        timesEaten: eaten.length,
+        lastEatenOn: eaten.reduce<string | null>(
+          (latest, row) => (latest && latest > row.date ? latest : row.date),
+          null,
+        ),
+      };
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Edit impact
+// ---------------------------------------------------------------------------
+
+/** Who ate a food directly, and when, for the people the caller may read. */
+export function editImpactPeople(
+  rows: readonly DiaryHistoryRow[],
+  mayRead: ReadonlySet<string>,
+) {
+  const eaten = rows.filter((row) => countsAsActualIntake(row.intakeState));
+  const spanOf = (group: readonly DiaryHistoryRow[]) => {
+    const dates = group.map((row) => row.date).sort();
+    return { firstDate: dates[0]!, lastDate: dates.at(-1)! };
+  };
+  return {
+    totalDirectServings: eaten.length,
+    affectedMembers: Object.values(groupBy(eaten, (row) => row.eaterId))
+      .filter((group) => mayRead.has(group[0]!.eaterId))
+      .map((group) => ({
+        eater: { id: group[0]!.eaterId, name: group[0]!.eaterName },
+        servings: group.length,
+        ...spanOf(group),
+      }))
+      .sort(
+        (a, b) =>
+          b.servings - a.servings || a.eater.name.localeCompare(b.eater.name),
+      ),
+    dateSpan: eaten.length ? spanOf(eaten) : null,
+  };
 }

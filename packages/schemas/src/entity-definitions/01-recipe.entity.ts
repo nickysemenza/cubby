@@ -1989,7 +1989,7 @@ export default defineEntity(
       r.declare(
         r.field("forkedFromRecipeId").named("forkedFrom", "Forked from", {
           inverseOmit:
-            "The recipe page is custom; a recipe's forks are reached from each fork's Forked from field.",
+            "The recipe page is custom; its detail read lists a recipe's forks as `variants`.",
         }),
         "recipe.recipe.forkedFrom",
       ),

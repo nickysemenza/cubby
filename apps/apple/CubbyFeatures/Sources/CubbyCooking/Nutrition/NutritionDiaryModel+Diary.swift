@@ -143,15 +143,20 @@ extension NutritionDiaryModel {
             guard !Task.isCancelled else { return }
             let foods = out.foods.compactMap(Self.suggestion(from:))
             let combinations = out.combinations.compactMap(Self.combination(from:))
-            applySuggestions(key: key, foods: foods, combinations: combinations, error: nil)
-            await loadFoodMarks(
-                extra: foods.compactMap(\.draft.markKey)
-                    + combinations.flatMap { $0.drafts.compactMap(\.markKey) })
+            applySuggestions(
+                key: key, foods: foods, combinations: combinations, recipes: out.recipeSuggestions,
+                error: nil)
+            let markKeys =
+                foods.compactMap(\.draft.markKey)
+                + combinations.flatMap { $0.drafts.compactMap(\.markKey) }
+            async let marks: Void = loadFoodMarks(extra: markKeys)
+            await loadSuggestionNutritionFacts(foods, key: key)
+            await marks
         } catch is CancellationError {
             // Superseded.
-        } catch {
+        } catch  where !Task.isCancelled {
             applySuggestions(key: key, foods: [], combinations: [], error: error.userMessage)
-        }
+        } catch { return }
     }
 
     private static func suggestion(from item: DiaryFoodSuggestion) -> DiaryFoodSuggestionItem? {

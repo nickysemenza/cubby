@@ -20,6 +20,7 @@ import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { describe, expect, it } from "vite-plus/test";
 
 import { enumeratePlainDates } from "~/lib/coaching-algorithm";
+import { aggregateTotals } from "~/lib/nutrition-estimates";
 import type {
   CoachingCheckInRow,
   CoachingDailyStateRow,
@@ -1148,6 +1149,8 @@ describe("coaching incremental replay", () => {
     const versions = new Map<string, number>();
     const kcalByDate = new Map<string, number>();
     const weights = new Map<string, number>();
+    /** Days with one more eaten food whose amount has no calorie conversion. */
+    const unmeasured = new Set<string>();
     const hydrations: Array<{ from: string; to: string }> = [];
     const dates = enumeratePlainDates(options.from, options.to);
     dates.forEach((date, i) => {
@@ -1167,14 +1170,25 @@ describe("coaching incremental replay", () => {
         for (const date of enumeratePlainDates(from, to)) {
           const kcal = kcalByDate.get(date);
           if (kcal == null) continue;
-          out.set(
-            date,
-            makeNutritionDay(MEMBER_A_CODE, "Alex", date, kcal, [
-              { name: "Oats", state: "logged" },
-              { name: "Soup", state: "logged" },
-              { name: "Rice bowl", state: "logged" },
-            ]),
-          );
+          const day = makeNutritionDay(MEMBER_A_CODE, "Alex", date, kcal, [
+            { name: "Oats", state: "logged" },
+            { name: "Soup", state: "logged" },
+            { name: "Rice bowl", state: "logged" },
+          ]);
+          if (unmeasured.has(date)) {
+            const [person] = day.people;
+            const unknown = withMacros({
+              cost: { status: "unavailable", reason: "no_data" },
+              nutrition: buildNutrition(() => ({
+                status: "unavailable",
+                reason: "no_data",
+              })),
+            });
+            person!.foods.push({ ...person!.foods[0]!, totals: unknown });
+            // The same roll-up the nutrition read uses.
+            person!.totals = aggregateTotals([person!.totals, unknown]);
+          }
+          out.set(date, day);
         }
         return out;
       },
@@ -1202,6 +1216,7 @@ describe("coaching incremental replay", () => {
       versions,
       kcalByDate,
       weights,
+      unmeasured,
       hydrations,
       hydratedDays,
     };
@@ -1469,6 +1484,23 @@ describe("coaching incremental replay", () => {
     expect(
       fx.store.dailyStateWrites.every((date) => date >= "2026-05-10"),
     ).toBe(true);
+  });
+
+  it("never counts a day complete when an eaten food has no calories", async () => {
+    const fx = makeReplayFixture({ from: "2026-05-01", to: "2026-05-31" });
+    fx.unmeasured.add("2026-05-20");
+    const overview = await fx.service.getOverview(fx.owner, {
+      asOfDate: "2026-05-31",
+      rangeDays: 30,
+    });
+    const state = (date: string) =>
+      overview.series.find((day) => day.date === date);
+    expect(state("2026-05-19")).toMatchObject({ dayCompleteness: "complete" });
+    // The known foods still show, but as a floor instead of the day's intake.
+    expect(state("2026-05-20")).toMatchObject({
+      dayCompleteness: "partial",
+      intakeKcal: fx.kcalByDate.get("2026-05-20"),
+    });
   });
 
   it("rejects a pathological replay span before hydrating Diary evidence", async () => {

@@ -8,6 +8,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ingredient as searchTableingredient } from "~/server/db/schema";
 import { ingredient } from "~/server/db/schema";
+import { loadIngredientFacts } from "~/server/domains/ingredient/repo/search-facts";
 import { buildIngredientEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
   EmbeddingLoadOptions,
@@ -48,6 +49,7 @@ async function loadEmbeddingText(
   }));
 }
 export const ingredientSearch = {
+  facts: loadIngredientFacts,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.ingredient}, i."id"::text, i."shortcode", i."name", NULL, NULL, i."aliases", ARRAY[]::text[]
       FROM "Ingredient" i WHERE ${notDeleted(alias(searchTableingredient, "i"))} AND ${entitySchema.enum.ingredient} IN (${types}) AND ${requested?.match({ entity: "ingredient", id: sql`i."id"` }) ?? sql`TRUE`} AND ${bounded(sql`i."createdAt"`)}`,

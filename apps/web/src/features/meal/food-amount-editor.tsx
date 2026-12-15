@@ -1,10 +1,20 @@
+import type {
+  IngredientShortcode,
+  MealShortcode,
+  ProductShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
 import type { MealFoodAmount } from "@cubby/schemas/meal";
 import {
   hasKnownEstimate,
   type MeasureEstimate,
+  type NutritionProvenance,
 } from "@cubby/schemas/nutrition";
+import type { ProductNutritionDisplay } from "@cubby/schemas/product-read-fields";
+import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useState } from "react";
 
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCount } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
 import {
@@ -115,6 +125,88 @@ export function FoodAmountReadout({
   );
 }
 
+export type FoodNutritionFix =
+  | { kind: "batch"; mealId: MealShortcode }
+  | { kind: "recipe"; recipeId: RecipeShortcode }
+  | { kind: "product"; productId: ProductShortcode }
+  | { kind: "ingredient"; ingredientId: IngredientShortcode };
+
+export function nutritionDisplaySource(
+  display: ProductNutritionDisplay | null | undefined,
+): NutritionProvenance | null {
+  if (!display || display.source === "none") return null;
+  return {
+    source: display.source,
+    detail:
+      display.source === "label"
+        ? display.sourceNote
+        : (display.usda?.dataTypeLabel ?? null),
+    usda: display.source === "usda" ? (display.usda ?? null) : null,
+  };
+}
+
+export function foodNutritionSource(provenance: NutritionProvenance) {
+  switch (provenance.source) {
+    case "label":
+      return provenance.detail ? `Label · ${provenance.detail}` : "Label";
+    case "usda":
+      return ["USDA", provenance.usda?.dataTypeLabel ?? provenance.detail]
+        .filter(Boolean)
+        .join(" ");
+    case "recipe":
+      return "Recipe";
+    case "manual":
+      return "Manual";
+  }
+}
+
+export function FoodNutritionFixLink({ fix }: { fix: FoodNutritionFix }) {
+  const className = "text-link underline";
+  switch (fix.kind) {
+    case "batch":
+      return (
+        <Link
+          className={className}
+          to="/meals/$shortcode"
+          params={{ shortcode: fix.mealId }}
+        >
+          Set batch yield
+        </Link>
+      );
+    case "recipe":
+      return (
+        <Link
+          className={className}
+          to="/recipes/$shortcode"
+          params={{ shortcode: fix.recipeId }}
+          search={{ edit: true }}
+        >
+          Review recipe yield and servings
+        </Link>
+      );
+    case "product":
+      return (
+        <Link
+          className={className}
+          to="/products/$shortcode"
+          params={{ shortcode: fix.productId }}
+        >
+          Review serving mappings
+        </Link>
+      );
+    case "ingredient":
+      return (
+        <Link
+          className={className}
+          to="/ingredients/$shortcode"
+          params={{ shortcode: fix.ingredientId }}
+        >
+          Review ingredient nutrition
+        </Link>
+      );
+  }
+}
+
 export function FoodAmountEditor({
   amount,
   onChange,
@@ -122,6 +214,9 @@ export function FoodAmountEditor({
   suggestedUnits = NO_SUGGESTED_UNITS,
   estimate = null,
   onValidityChange,
+  nutritionProvenance,
+  nutritionUnavailable,
+  nutritionFix,
   label = "Amount",
   required = true,
   id,
@@ -132,6 +227,9 @@ export function FoodAmountEditor({
   suggestedUnits?: readonly string[];
   estimate?: FoodAmountEstimate | null;
   onValidityChange?: (valid: boolean) => void;
+  nutritionProvenance?: NutritionProvenance | null;
+  nutritionUnavailable?: boolean;
+  nutritionFix?: FoodNutritionFix;
   label?: string;
   required?: boolean;
   id?: string;
@@ -246,7 +344,27 @@ export function FoodAmountEditor({
       <Description size="xs">
         Suggested: {units.join(", ")}. Other units are kept as entered.
       </Description>
-      <FoodAmountEstimateText amount={amount} estimate={estimate} />
+      {nutritionProvenance && (
+        <Description size="xs">
+          Nutrition source ·{" "}
+          <ShortcodeProse>
+            {foodNutritionSource(nutritionProvenance)}
+          </ShortcodeProse>
+        </Description>
+      )}
+      {amount && nutritionUnavailable ? (
+        <Description size="xs" aria-live="polite">
+          Calories unavailable for this amount. You can still log it.
+          {nutritionFix && (
+            <>
+              {" "}
+              <FoodNutritionFixLink fix={nutritionFix} />
+            </>
+          )}
+        </Description>
+      ) : (
+        <FoodAmountEstimateText amount={amount} estimate={estimate} />
+      )}
     </Stack>
   );
 }

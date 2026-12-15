@@ -25,9 +25,11 @@ import {
   inArray,
   isNotNull,
   lte,
+  or,
 } from "drizzle-orm";
 
 import { type IntakeClock, resolveMealIntake } from "~/lib/meal-intake";
+import type { ServingObservation } from "~/lib/usual-serving";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -244,7 +246,8 @@ export async function readFoodHistoryRows(
   params: {
     subject: DiaryHistorySubject;
     ledgerPartyId?: LedgerPartyId;
-    from: string;
+    /** Omit for every entry on record. */
+    from?: string;
     to: string;
     clock: IntakeClock;
   },
@@ -252,7 +255,7 @@ export async function readFoodHistoryRows(
   const { subject, clock } = params;
   const mealWindow = and(
     notDeleted(meal),
-    gte(meal.date, params.from),
+    params.from ? gte(meal.date, params.from) : undefined,
     lte(meal.date, params.to),
   );
 
@@ -402,4 +405,152 @@ export async function readFoodHistoryRows(
       createdAt: row.entry.createdAt,
     })),
   };
+}
+
+/** Stable identity of a history subject across rows and requests. */
+export const historySubjectKey = (subject: DiaryHistorySubject): string =>
+  subject.kind === "product"
+    ? `product:${subject.productId}`
+    : subject.kind === "ingredient"
+      ? `ingredient:${subject.ingredientId}`
+      : `recipe:${subject.recipeId}`;
+
+/** One entry of one requested subject by one requested person. */
+export interface UsualServingRow extends ServingObservation {
+  subjectKey: string;
+  ledgerPartyId: LedgerPartyShortcode;
+}
+
+/**
+ * Entries for several subjects and people in one pass. The window, subject,
+ * and person counts bound it; deleted or unknown codes simply match nothing.
+ */
+export async function readUsualServingRows(
+  db: Database,
+  params: {
+    subjects: readonly DiaryHistorySubject[];
+    ledgerPartyIds: readonly LedgerPartyShortcode[];
+    from: string;
+    to: string;
+    clock: IntakeClock;
+  },
+): Promise<UsualServingRow[]> {
+  const productIds = params.subjects.flatMap((subject) =>
+    subject.kind === "product" ? [subject.productId] : [],
+  );
+  const ingredientIds = params.subjects.flatMap((subject) =>
+    subject.kind === "ingredient" ? [subject.ingredientId] : [],
+  );
+  const recipeIds = params.subjects.flatMap((subject) =>
+    subject.kind === "recipe" ? [subject.recipeId] : [],
+  );
+  const mealWindow = and(
+    notDeleted(meal),
+    gte(meal.date, params.from),
+    lte(meal.date, params.to),
+  );
+  const people = and(
+    inArray(ledgerParty.shortcode, [...params.ledgerPartyIds]),
+    notDeleted(ledgerParty),
+  );
+  const [foods, portions] = await Promise.all([
+    productIds.length || ingredientIds.length
+      ? getDb(db)
+          .select({
+            entry: mealFoodEntry,
+            productShortcode: product.shortcode,
+            ingredientShortcode: ingredient.shortcode,
+            ledgerPartyId: ledgerParty.shortcode,
+            date: meal.date,
+            mealType: meal.mealType,
+          })
+          .from(mealFoodEntry)
+          .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), mealWindow))
+          .innerJoin(
+            ledgerParty,
+            and(eq(ledgerParty.id, mealFoodEntry.ledgerPartyId), people),
+          )
+          .leftJoin(product, eq(product.id, mealFoodEntry.productId))
+          .leftJoin(ingredient, eq(ingredient.id, mealFoodEntry.ingredientId))
+          .where(
+            and(
+              notDeleted(mealFoodEntry),
+              or(
+                inArray(product.shortcode, productIds),
+                inArray(ingredient.shortcode, ingredientIds),
+              ),
+            ),
+          )
+      : [],
+    recipeIds.length
+      ? getDb(db)
+          .select({
+            portion: mealRecipePortion,
+            recipeShortcode: recipe.shortcode,
+            ledgerPartyId: ledgerParty.shortcode,
+            date: meal.date,
+            mealType: meal.mealType,
+          })
+          .from(mealRecipePortion)
+          .innerJoin(
+            mealRecipe,
+            and(
+              eq(mealRecipe.id, mealRecipePortion.mealRecipeId),
+              notDeleted(mealRecipe),
+            ),
+          )
+          .innerJoin(
+            recipe,
+            and(
+              eq(recipe.id, mealRecipe.recipeId),
+              inArray(recipe.shortcode, recipeIds),
+            ),
+          )
+          .innerJoin(
+            meal,
+            and(eq(meal.id, mealRecipePortion.mealId), mealWindow),
+          )
+          .innerJoin(
+            ledgerParty,
+            and(eq(ledgerParty.id, mealRecipePortion.ledgerPartyId), people),
+          )
+          .where(notDeleted(mealRecipePortion))
+      : [],
+  ]);
+  const { asOf, today } = params.clock;
+  return [
+    ...foods.map((row) => ({
+      subjectKey: row.productShortcode
+        ? `product:${row.productShortcode}`
+        : `ingredient:${row.ingredientShortcode}`,
+      ledgerPartyId: parseShortcodeFor("ledgerParty", row.ledgerPartyId),
+      amount: optionalAmountFromColumns(row.entry),
+      date: row.date,
+      mealType: row.mealType,
+      createdAt: row.entry.createdAt,
+      intakeState: resolveMealIntake({
+        mealDate: row.date,
+        mealType: row.mealType,
+        intakeIntent: row.entry.intakeIntent,
+        asOf,
+        today,
+      }).state,
+    })),
+    ...portions.map((row) => ({
+      subjectKey: `recipe:${row.recipeShortcode}`,
+      ledgerPartyId: parseShortcodeFor("ledgerParty", row.ledgerPartyId),
+      amount: optionalAmountFromColumns(row.portion),
+      date: row.date,
+      mealType: row.mealType,
+      createdAt: row.portion.createdAt,
+      intakeState: resolveMealIntake({
+        mealDate: row.date,
+        mealType: row.mealType,
+        intakeIntent: row.portion.intakeIntent,
+        confirmedAt: row.portion.confirmedAt,
+        asOf,
+        today,
+      }).state,
+    })),
+  ];
 }

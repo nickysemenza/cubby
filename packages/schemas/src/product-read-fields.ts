@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { usdaFoodSource } from "./nutrition";
 import { foodSummary } from "@cubby/usda";
 import { inventoryPlacementValues } from "@cubby/shared";
 import { resolvedListSchema } from "./field-resolution";
@@ -210,6 +211,8 @@ export const productNutritionDisplay = z.object({
       inferred: z.boolean(),
     }),
   ),
+  /** The linked USDA food, kept when a package label supersedes its figures. */
+  usda: usdaFoodSource.nullable().optional(),
 });
 export type ProductNutritionDisplay = z.infer<typeof productNutritionDisplay>;
 

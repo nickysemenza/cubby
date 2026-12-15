@@ -1,10 +1,12 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { resolveRecipeServingValue } from "@cubby/schemas/recipe-shared";
 import { sql, and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { recipeYieldGrams } from "~/lib/preparation-yield";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { recipe as searchTablerecipe } from "~/server/db/schema";
 import {
@@ -13,12 +15,15 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
+import { kcalFact } from "~/server/domains/product/repo/nutrition-facts";
 import { buildRecipeEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
   EmbeddingLoadOptions,
   SearchableEntityText,
+  SearchFactLoader,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { wasmServerFormat } from "~/server/wasm";
 
 const subRecipe = alias(recipe, "subRecipe");
 
@@ -70,7 +75,60 @@ async function loadEmbeddingText(
     embeddingText: buildRecipeEmbeddingText(row),
   }));
 }
+
+/**
+ * Batch weight and calories per serving; the serving count is a field fact.
+ * Reads the last stored totals even while they recompute: a refreshed
+ * timestamp alone never rewrites a search document, so leaving stale totals
+ * out would drop the fact for good.
+ */
+const loadRecipeFacts: SearchFactLoader = async (db, refs) => {
+  const rows = await getDb(db)
+    .select({
+      id: recipe.id,
+      servings: recipe.servings,
+      yield: recipe.yield,
+      totals: recipe.totals,
+    })
+    .from(recipe)
+    .where(
+      and(
+        notDeleted(recipe),
+        inArray(
+          recipe.id,
+          refs.map(({ entityId }) => parseEntityId("recipe", entityId)),
+        ),
+      ),
+    );
+  return new Map(
+    rows.map((row) => {
+      const grams = recipeYieldGrams(row.yield);
+      const servings = resolveRecipeServingValue(row);
+      const kcal = row.totals?.nutrition.kcal;
+      const known = kcal?.status === "complete" || kcal?.status === "partial";
+      return [
+        row.id,
+        [
+          ...(grams == null
+            ? []
+            : [`${wasmServerFormat.format_number(Math.round(grams))} g batch`]),
+          // A partial sum is a floor, never the dish's calories.
+          ...(known
+            ? [
+                `${kcal.status === "partial" ? "at least " : ""}${kcalFact(
+                  kcal.lower / (servings ?? 1),
+                  servings ? "serving" : "batch",
+                )}`,
+              ]
+            : []),
+        ],
+      ];
+    }),
+  );
+};
+
 export const recipeSearch = {
+  facts: loadRecipeFacts,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.recipe}, r."id"::text, r."shortcode", r."name", NULL, NULL, ARRAY[]::text[], ARRAY[]::text[]
       FROM "Recipe" r WHERE ${notDeleted(alias(searchTablerecipe, "r"))} AND ${entitySchema.enum.recipe} IN (${types}) AND ${requested?.match({ entity: "recipe", id: sql`r."id"` }) ?? sql`TRUE`} AND ${bounded(sql`r."createdAt"`)}`,

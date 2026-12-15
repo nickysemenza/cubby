@@ -1,4 +1,5 @@
 import {
+  recipeCreateInput,
   recipeOut,
   recipeFilterFields as recipeBaseFilterFields,
 } from "@cubby/schemas/entities/recipe";
@@ -220,6 +221,22 @@ const recipePreviousCookOut = z.object({
   sharedGrams: z.number().int().nonnegative(),
   closedAt: dateTime.nullable(),
 });
+
+/**
+ * The edited recipe is sent whole: the server never merges it with the stored
+ * one, so what the editor shows is what the variant holds.
+ */
+export const recipeSaveAsVariantInput = z
+  .object({
+    sourceRecipeId: recipeShortcode.describe("Recipe the edits started from"),
+    recipe: recipeCreateInput.omit({ forkedFromRecipeId: true }),
+    cloneSourceImage: z
+      .boolean()
+      .default(true)
+      .describe("Also carry over the source's cover image and provenance"),
+  })
+  .meta({ id: "RecipeSaveAsVariantInput" });
+export type RecipeSaveAsVariantInput = z.infer<typeof recipeSaveAsVariantInput>;
 
 export const recipePreviousCooksInput = z.object({
   id: recipeShortcode,

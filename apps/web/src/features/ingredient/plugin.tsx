@@ -1,3 +1,5 @@
+import { lazy } from "react";
+
 import { defineEntityAction } from "~/entity/actions/entity-action-definition";
 import type { EntityActionHandles } from "~/entity/actions/entity-actions";
 import { useStagedMerge } from "~/entity/actions/merge-entity-actions";
@@ -19,6 +21,9 @@ function useMergeIngredientsEntityAction(): EntityActionHandles {
 }
 
 export const plugin = defineEntityWebPlugin("ingredient")({
+  detailEditOverride: lazy(() =>
+    named(import("./ingredient-edit-dialog"), "IngredientEditDialog"),
+  ),
   detailSlots: {
     "nutrition-product": detailSlot(() =>
       named(import("./slots"), "IngredientNutritionProduct"),

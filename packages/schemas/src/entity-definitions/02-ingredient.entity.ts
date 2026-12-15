@@ -781,7 +781,37 @@ export const { definition, readSchemas } = defineEntityModel(
 
     search: {
       mode: "semantic",
-      inputs: [...imageDescriptionInputs("ingredient")],
+      inputs: [
+        ...imageDescriptionInputs("ingredient"),
+        // Search facts show the calories its products give it, or its source's.
+        {
+          table: "Product",
+          match: { ingredientId: "id" },
+          columns: ["labelNutrition", "fdc_id", "price", "deletedAt"],
+        },
+        {
+          table: "EntityExternalId",
+          match: { entityId: "id" },
+          where: { entityKind: "product" },
+          path: [{ table: "Product", from: "id", to: "ingredientId" }],
+        },
+        {
+          table: "Ingredient",
+          match: { id: "id" },
+          columns: ["name", "naKinds", "deletedAt"],
+          path: [
+            { table: "Ingredient", from: "derivedFromIngredientId", to: "id" },
+          ],
+        },
+        {
+          table: "Product",
+          match: { ingredientId: "id" },
+          columns: ["labelNutrition", "fdc_id", "price", "deletedAt"],
+          path: [
+            { table: "Ingredient", from: "derivedFromIngredientId", to: "id" },
+          ],
+        },
+      ],
     },
     capabilities: {
       images: {

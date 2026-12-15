@@ -3,7 +3,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   LedgerPartyShortcode,
   MealShortcode,
-  RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
   MealNutritionFood,
@@ -13,6 +12,7 @@ import {
   MEAL_TYPE_LABELS,
   type MealType,
 } from "@cubby/schemas/meal-classification";
+import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { getErrorMessage } from "@cubby/shared";
 import {
   onlineManager,
@@ -29,6 +29,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useMemberToneLookup } from "~/entity/components/member-full-name";
 import { entityDetailLink } from "~/entity/entities";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { NutritionTrend } from "~/features/coaching/nutrition-trend";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
@@ -80,11 +81,14 @@ import {
 import { DiaryTransferDialog } from "./diary-transfer-dialog";
 import { DiaryWeekStrip } from "./diary-week-strip";
 import { FastLogSheet, type FastLogMode } from "./fast-log-sheet";
-import { FoodAmountReadout } from "./food-amount-editor";
+import {
+  foodNutritionSource,
+  FoodNutritionFixLink,
+  FoodAmountReadout,
+} from "./food-amount-editor";
 import { MealNutritionEstimates } from "./meal-nutrition";
 import { NutritionSummary } from "./meal-nutrition-summary";
 import { mealTypeIcon } from "./meal-options";
-import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { RepeatDiaryDialog } from "./repeat-diary-dialog";
 import {
   SharedPortionBalancer,
@@ -335,10 +339,6 @@ function Diary({
   } | null>(null);
   const [editingFood, setEditingFood] =
     useState<Parameters<typeof AddFoodDialog>[0]["editing"]>();
-  const [recipeFoodTarget, setRecipeFoodTarget] = useState<{
-    mealId: MealShortcode;
-    recipeId: RecipeShortcode;
-  } | null>(null);
   const [balancerTarget, setBalancerTarget] =
     useState<DiaryPreparationTarget | null>(null);
 
@@ -722,9 +722,6 @@ function Diary({
         dayMeals={dayMeals}
         budgets={budgets}
         onClose={() => setFastLog(null)}
-        onSelectRecipe={(mealId, recipeId) =>
-          setRecipeFoodTarget({ mealId, recipeId })
-        }
         onOpenBalancer={(target) => setBalancerTarget(target)}
       />
 
@@ -756,15 +753,6 @@ function Diary({
             if (!open) setEditingFood(undefined);
           }}
           editing={editingFood}
-        />
-      ) : null}
-
-      {recipeFoodTarget ? (
-        <RecipeFoodDialog
-          mealId={recipeFoodTarget.mealId}
-          date={selectedDate}
-          recipeId={recipeFoodTarget.recipeId}
-          onClose={() => setRecipeFoodTarget(null)}
         />
       ) : null}
     </Stack>
@@ -1018,7 +1006,9 @@ function MemberDiaryTimeline({
                               >
                                 <span className="font-medium text-foreground">
                                   {prefix}
-                                  {kcal} kcal
+                                  {hasKnownEstimate(food.totals.nutrition.kcal)
+                                    ? `${kcal} kcal`
+                                    : "Calories unavailable"}
                                 </span>
                                 {" · "}P {grams(p)} · C {grams(c)} · F{" "}
                                 {grams(f)}
@@ -1050,6 +1040,15 @@ function MemberDiaryTimeline({
                           >
                             <div className="mt-2 flex flex-col gap-2.5 border-t border-border pt-2.5">
                               <Description size="xs">
+                                {food.nutritionProvenance && (
+                                  <span className="block font-medium">
+                                    <ShortcodeProse>
+                                      {foodNutritionSource(
+                                        food.nutritionProvenance,
+                                      )}
+                                    </ShortcodeProse>
+                                  </span>
+                                )}
                                 {sourceEstimateCopy(food)}
                                 {food.intakeSource === "planned_elapsed"
                                   ? " Counted as eaten after the meal’s usual time. Change the status below if needed."
@@ -1100,6 +1099,36 @@ function MemberDiaryTimeline({
                                   </Button>
                                 ))}
                               </Row>
+                              {food.amount &&
+                                !hasKnownEstimate(food.totals.nutrition.kcal) &&
+                                food.sourceKind !== "manual" && (
+                                  <Description size="xs">
+                                    Calories unavailable for this amount.{" "}
+                                    <FoodNutritionFixLink
+                                      fix={
+                                        food.sourceKind === "recipe"
+                                          ? food.grams == null
+                                            ? {
+                                                kind: "batch",
+                                                mealId: food.sourceMealId,
+                                              }
+                                            : {
+                                                kind: "recipe",
+                                                recipeId: food.recipeId,
+                                              }
+                                          : food.sourceKind === "product"
+                                            ? {
+                                                kind: "product",
+                                                productId: food.productId,
+                                              }
+                                            : {
+                                                kind: "ingredient",
+                                                ingredientId: food.ingredientId,
+                                              }
+                                      }
+                                    />
+                                  </Description>
+                                )}
                               <MealNutritionEstimates totals={food.totals} />
                               <Row gap="xs" wrap>
                                 <Button

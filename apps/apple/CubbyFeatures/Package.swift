@@ -218,6 +218,14 @@ let package = Package(
             ],
             swiftSettings: appSettings
         ),
+        .testTarget(
+            name: "CubbyCookingTests",
+            dependencies: [
+                "CubbyCooking",
+                .product(name: "CubbyKit", package: "CubbyKit"),
+            ],
+            swiftSettings: appSettings
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
