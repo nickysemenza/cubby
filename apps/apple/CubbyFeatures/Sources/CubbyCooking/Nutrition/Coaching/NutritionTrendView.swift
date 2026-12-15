@@ -18,8 +18,14 @@ package struct NutritionTrendView: View {
 
     @State private var model: NutritionTrendModel?
     @State private var showingProgramSheet = false
-    @State private var showingCheckInSheet = false
-    @State private var selectedCheckInDate: PlainDate?
+    @State private var checkInSelection: CheckInSelection?
+
+    private struct CheckInSelection: Identifiable {
+        let date: PlainDate?
+        var recorded: CoachingCheckInOut? = nil
+
+        var id: String { date?.rawValue ?? "current" }
+    }
 
     package init() {
         self.initialMemberId = nil
@@ -77,19 +83,21 @@ package struct NutritionTrendView: View {
                     latestWeightKg: overview.latestState?.trendWeightKg
                         ?? overview.latestState?.scaleWeightKg,
                     weightUnit: weightUnit,
-                    hasHistoricalData: CoachingFormat.hasImportedHistoryContext(for: overview)
+                    hasHistoricalData: CoachingFormat.hasImportedHistoryContext(for: overview),
+                    hasAdaptiveExpenditureHistory: overview.lastExpenditureUpdateDate != nil
                 ) {
                     await model.refresh()
                 }
             }
         }
-        .sheet(isPresented: $showingCheckInSheet) {
+        .sheet(item: $checkInSelection) { selection in
             if let model, let overview = model.loadedOverview {
                 CoachingCheckInSheet(
                     memberId: overview.member.id,
                     memberName: overview.member.name,
                     isOwner: overview.member.isOwner,
-                    checkInDate: selectedCheckInDate,
+                    checkInDate: selection.date,
+                    recordedCheckIn: selection.recorded,
                     calorieFloorKcal: overview.program?.calorieFloorKcal
                         ?? CoachingFormat.minCalorieFloorKcal,
                     weightUnit: weightUnit
@@ -133,6 +141,11 @@ package struct NutritionTrendView: View {
                     overview.pendingCheckIn != nil || !overview.uncertainDays.isEmpty
                 {
                     actionableReviewSection(overview: overview)
+                }
+                if overview.expenditureStatus == .held || overview.expenditureStatus == .initialBaseline {
+                    if !overview.member.isOwner || overview.pendingCheckIn?.isHeld != true {
+                        expenditureStatusSection(overview)
+                    }
                 }
                 trendAndExpenditureSection(
                     overview: overview, hasHistoricalData: showMigrationTools)
@@ -239,18 +252,16 @@ package struct NutritionTrendView: View {
         let pending = overview.pendingCheckIn
         return Section {
             Button {
-                selectedCheckInDate = pending?.checkInDate
-                showingCheckInSheet = true
+                checkInSelection = CheckInSelection(date: pending?.checkInDate)
             } label: {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                         Label(
                             pending != nil ? "Weekly check-in ready" : "Confirm uncertain days",
                             icon: pending != nil ? .scheduled : .warning
                         )
                         .font(.cubbyTitle)
                         .foregroundStyle(CubbyTokens.foreground)
-                        Spacer()
                         if uncertainCount > 0 {
                             StatusPill(
                                 text: "\(uncertainCount) uncertain",
@@ -288,6 +299,12 @@ package struct NutritionTrendView: View {
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if pending?.isHeld == true,
+                        overview.expenditureStatus == .held || overview.expenditureStatus == .initialBaseline
+                    {
+                        expenditureStatusDetails(overview)
                     }
 
                     if !overview.uncertainDays.isEmpty {
@@ -328,6 +345,84 @@ package struct NutritionTrendView: View {
 
     // MARK: - Weight Trend & Energy Expenditure
 
+    private func expenditureStatusSection(_ overview: CoachingOverviewOut) -> some View {
+        Section {
+            WellInset {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    StatusPill(
+                        text: overview.expenditureStatus == .held ? "Expenditure paused" : "Initial baseline",
+                        tone: .neutral
+                    )
+                    Text(
+                        overview.expenditureStatus == .held
+                            ? "Your expenditure estimate is carrying forward while more evidence comes in."
+                            : "This starting estimate carries forward until adaptive updates begin."
+                    )
+                    expenditureStatusDetails(overview)
+                }
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .sunroomRowOnPhone()
+        }
+    }
+
+    private func expenditureStatusDetails(_ overview: CoachingOverviewOut) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let updated = CoachingFormat.lastUpdated(overview.lastExpenditureUpdateDate) {
+                Text(updated)
+                    .fontWeight(.medium)
+            }
+            ForEach(overview.resumeCriteria.filter { !$0.satisfied }, id: \.code) { criterion in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(criterion.label) · \(CoachingFormat.resumeCriterionCounts(criterion))")
+                        .fontWeight(.semibold)
+                    Text(criterion.actionHint)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(CubbyTokens.foregroundSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func expenditureUpdateDisclosure(
+        _ update: CoachingUpdateBreakdown, overview: CoachingOverviewOut
+    ) -> some View {
+        DisclosureGroup("Why did this change?") {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                if overview.expenditureStatus == .held {
+                    let date = overview.lastExpenditureUpdateDate ?? update.date
+                    Text("Last actual update on \(CoachingFormat.fullDate(date))")
+                        .fontWeight(.semibold)
+                }
+                Text(CoachingFormat.updateExplanation(update, unit: weightUnit))
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                LabeledContent("Mean complete intake", value: CoachingFormat.kcal(update.meanValidIntakeKcal))
+                LabeledContent(
+                    "Trend weight change",
+                    value: CoachingFormat.signedWeightDelta(update.trendWeightDeltaKg, unit: weightUnit)
+                )
+                LabeledContent(
+                    "Implied daily storage", value: CoachingFormat.signedKcal(update.impliedDailyStorageKcal))
+                LabeledContent("Observed energy balance", value: CoachingFormat.kcal(update.observedTdeeKcal))
+                LabeledContent("Smoothed change", value: CoachingFormat.signedKcal(update.appliedDeltaKcal))
+                if update.innovationClipped {
+                    Text(
+                        "The observed estimate was far from the previous one, so this update limited its influence."
+                    )
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                }
+            }
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, CubbyTokens.Space.sm)
+        }
+        .sunroomRowOnPhone()
+    }
+
     private func trendAndExpenditureSection(
         overview: CoachingOverviewOut,
         hasHistoricalData: Bool
@@ -338,31 +433,17 @@ package struct NutritionTrendView: View {
             if let velocity = latest?.weightVelocityKgPerWeek {
                 parts.append(CoachingFormat.velocity(velocity, unit: weightUnit))
             }
-            if let scale = latest?.scaleWeightKg {
-                parts.append("scale \(CoachingFormat.weight(scale, unit: weightUnit))")
+            if let scale = overview.series.reversed().lazy.compactMap(\.scaleWeightKg).first
+                ?? latest?.scaleWeightKg
+            {
+                parts.append("Latest scale \(CoachingFormat.weight(scale, unit: weightUnit))")
             }
             return parts.isEmpty ? "No recent weigh-ins" : parts.joined(separator: " · ")
         }()
 
-        let expenditureContext: String? = {
-            guard let latest, latest.expenditureKcal != nil else { return "Awaiting intake and weigh-ins" }
-            let uncPart = latest.expenditureUncertaintyKcal.map { "± \(CoachingFormat.kcal($0))" }
-            if latest.isHeld {
-                let badge = CoachingFormat.holdBadgeLabel(latest.holdReason)
-                return [badge, uncPart].compactMap { $0 }.joined(separator: " · ")
-            }
-            return [uncPart, CoachingFormat.confidenceLabel(latest.confidence)]
-                .compactMap { $0 }
-                .joined(separator: " · ")
-        }()
-
-        let expenditureTone: SummaryTone? = {
-            guard let latest, latest.expenditureKcal != nil else { return .neutral }
-            if latest.isHeld || latest.confidence == .low || latest.confidence == .none {
-                return .warning
-            }
-            return nil
-        }()
+        let expenditureContext = CoachingFormat.expenditureCaption(
+            status: overview.expenditureStatus, updatedOn: overview.lastExpenditureUpdateDate, state: latest
+        )
 
         let targetFigure = SummaryFigure(
             "Today’s target",
@@ -375,25 +456,53 @@ package struct NutritionTrendView: View {
         let expenditureFigure = SummaryFigure(
             "Expenditure",
             value: CoachingFormat.kcal(latest?.expenditureKcal),
-            context: expenditureContext,
-            tone: expenditureTone,
-            isFloor: latest?.expenditureKcal != nil && latest?.isHeld == true
+            tone: overview.expenditureStatus == .active ? nil : .neutral
         )
 
+        let coverage = overview.coverageSummary
         return Section("Trend & expenditure") {
-            HeroFigureStripView(
-                hero: SummaryFigure(
-                    "Trend weight",
-                    value: CoachingFormat.weight(latest?.trendWeightKg, unit: weightUnit),
-                    context: trendContext
-                ),
-                secondary: [expenditureFigure, targetFigure]
-            )
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                HeroFigureStripView(
+                    hero: SummaryFigure(
+                        "Trend weight",
+                        value: CoachingFormat.weight(latest?.trendWeightKg, unit: weightUnit),
+                        context: trendContext
+                    ),
+                    secondary: [expenditureFigure, targetFigure]
+                )
+                Text(expenditureContext)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Expenditure, \(expenditureContext)")
+                Divider()
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text("\(coverage.windowDays)-day coverage").cubbyEyebrow()
+                    Text("\(coverage.validIntakeDays)/\(coverage.windowDays) days complete or fasting")
+                        .font(.cubbyData)
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                        Text("\(coverage.weighInDays) weigh-ins")
+                        Text("\(coverage.partialOrUncertainDays) partial or uncertain")
+                        Text("\(coverage.fastingDays) fasting")
+                        if let closedDate = coverage.asOfClosedDate {
+                            Text("Through \(CoachingFormat.shortDay(closedDate))")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
             .padding(.vertical, CubbyTokens.Space.xs)
             .sunroomRowOnPhone()
 
+            if let update = overview.latestUpdateBreakdown {
+                expenditureUpdateDisclosure(update, overview: overview)
+            }
+
             WeightTrendChartView(
                 series: overview.series,
+                projectedWeightPoints: overview.projectedWeightPoints,
                 targetWeightKg: overview.program?.targetWeightKg,
                 weightUnit: weightUnit,
                 hasHistoricalData: hasHistoricalData
@@ -404,6 +513,8 @@ package struct NutritionTrendView: View {
             ExpenditureIntakeChartView(
                 series: overview.series,
                 latestState: latest,
+                expenditureStatus: overview.expenditureStatus,
+                lastExpenditureUpdateDate: overview.lastExpenditureUpdateDate,
                 activeTargetKcal: overview.program?.activeTargetKcal
             )
             .padding(.vertical, CubbyTokens.Space.xs)
@@ -604,8 +715,7 @@ package struct NutritionTrendView: View {
         Section("Weekly check-ins") {
             if overview.program != nil {
                 Button {
-                    selectedCheckInDate = overview.pendingCheckIn?.checkInDate
-                    showingCheckInSheet = true
+                    checkInSelection = CheckInSelection(date: overview.pendingCheckIn?.checkInDate)
                 } label: {
                     Label(
                         overview.member.isOwner
@@ -625,8 +735,7 @@ package struct NutritionTrendView: View {
             } else {
                 ForEach(overview.recentCheckIns.prefix(6), id: \.checkInDate.rawValue) { checkIn in
                     Button {
-                        selectedCheckInDate = checkIn.checkInDate
-                        showingCheckInSheet = true
+                        checkInSelection = CheckInSelection(date: checkIn.checkInDate, recorded: checkIn)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -753,8 +862,7 @@ package struct NutritionTrendView: View {
                         overview.member.isOwner ? "Check-in" : "Inspect check-in",
                         systemImage: CubbyIcon.scheduled.systemName
                     ) {
-                        selectedCheckInDate = overview.pendingCheckIn?.checkInDate
-                        showingCheckInSheet = true
+                        checkInSelection = CheckInSelection(date: overview.pendingCheckIn?.checkInDate)
                     }
                 }
                 if overview.member.isOwner {
