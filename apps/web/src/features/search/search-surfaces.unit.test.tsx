@@ -115,48 +115,56 @@ it("filters inspected results in inventory and toggles search timings", async ()
   }
 });
 
-it("starts optional lanes even when Command-K has four lexical results", () => {
-  const client = new QueryClient();
-  client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
-    groups: ["PRD-2222", "PRD-3333", "PRD-4444", "PRD-5555"].map((code) => ({
-      kind: "entity",
-      key: code,
-      primary: { ...hit, id: testShortcode("product", code) },
-      linkedProduct: null,
-    })),
-    diagnostics: { ...diagnostics, returnedCount: 4 },
-    countsByKind: { product: 4 },
-  });
-  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
-    status: "ready",
-    groups: [],
-  });
-  for (const operation of [search.photos, search.documents]) {
-    client.setQueryData(operation.queryKey({ query, limit: 5 }), {
-      status: "ready",
-      results: [],
+it.each([
+  [3, "ready"],
+  [4, "skipped"],
+] as const)(
+  "with %i direct Command-K results optional lanes are %s",
+  (count, state) => {
+    const client = new QueryClient();
+    client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
+      groups: ["PRD-2222", "PRD-3333", "PRD-4444", "PRD-5555"]
+        .slice(0, count)
+        .map((code) => ({
+          kind: "entity",
+          key: code,
+          primary: { ...hit, id: testShortcode("product", code) },
+          linkedProduct: null,
+        })),
+      diagnostics: { ...diagnostics, returnedCount: count },
+      countsByKind: { product: count },
     });
-  }
-  const hook = renderHook(() => useGlobalSearch(query), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
-  try {
-    expect(
-      hook.result.current.laneMetrics.map((lane) => [lane.id, lane.state]),
-    ).toEqual([
-      ["lexical", "ready"],
-      ["semantic", "ready"],
-      ["photos", "ready"],
-      ["documents", "ready"],
-    ]);
-    expect(client.isFetching()).toBe(0);
-  } finally {
-    hook.unmount();
-    client.clear();
-  }
-});
+    client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
+      status: "ready",
+      groups: [],
+    });
+    for (const operation of [search.photos, search.documents]) {
+      client.setQueryData(operation.queryKey({ query, limit: 5 }), {
+        status: "ready",
+        results: [],
+      });
+    }
+    const hook = renderHook(() => useGlobalSearch(query), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      expect(
+        hook.result.current.laneMetrics.map((lane) => [lane.id, lane.state]),
+      ).toEqual([
+        ["lexical", "ready"],
+        ["semantic", state],
+        ["photos", state],
+        ["documents", state],
+      ]);
+      expect(client.isFetching()).toBe(0);
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  },
+);
 
 it("shows the capture receipt before a Purchase exists without requesting unrelated photos", async () => {
   const orderId = "111-0000000-0000001";
