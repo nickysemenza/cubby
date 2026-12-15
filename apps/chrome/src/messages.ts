@@ -113,7 +113,12 @@ export type WorkerRequest =
   | { type: "quick-action"; action: QuickActionRequest }
   | { type: "open-url-tab"; url: string }
   | { type: "dismiss-active-run" }
-  | { type: "sync-config" };
+  | { type: "sync-config" }
+  | { type: "updater-status" }
+  | { type: "updater-check" }
+  | { type: "updater-activate" }
+  | { type: "updater-hold"; hold: boolean }
+  | { type: "updater-reset-release" };
 
 export function sendToWorker<T>(request: WorkerRequest): Promise<T> {
   return chrome.runtime.sendMessage(request) as Promise<T>;

@@ -100,11 +100,14 @@ struct BrowserCompanionSettingsSection: View {
                     Self.copy(issued.connectionCode)
                 }
                 .accessibilityIdentifier("settings.browser.copyCode")
+                Button("Copy setup command", systemImage: CubbyIcon.copy.systemName) {
+                    Self.copy(Self.installCommand)
+                }
                 Text(
                     """
-                    1. Install Cubby Capture from the Chrome Web Store (trusted testers) or load it unpacked.
-                    2. Open the extension and choose Connect.
-                    3. Paste this code. It works once.
+                    1. Run the setup command in Terminal (one time on macOS).
+                    2. Load the revealed Extension folder in chrome://extensions (Developer mode → Load unpacked).
+                    3. Open Cubby Capture and click Connect to Cubby (or paste this code).
                     """
                 )
                 .font(.cubbyLabel)
@@ -197,6 +200,9 @@ struct BrowserCompanionSettingsSection: View {
     }
 
     // MARK: Formatting
+
+    private static let installCommand =
+        "curl -fsSL https://raw.githubusercontent.com/nickysemenza/cubby/main/apps/chrome/updater/install.sh | bash"
 
     static var defaultDeviceLabel: String {
         "\(AppModel.suggestedDeviceName) Chrome"

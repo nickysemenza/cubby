@@ -320,6 +320,8 @@ type ActiveRun = {
   runUrl: string;
   targetLabel: string;
   startedAt: number;
+  /** True once Cubby reports completed, failed, or cancelled (no longer blocks updates). */
+  terminal?: boolean;
 };
 
 export type SessionState = {

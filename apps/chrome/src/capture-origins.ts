@@ -7,3 +7,7 @@
 export const CAPTURE_ORIGINS: readonly string[] = [];
 /** Whether `localhost` / `127.0.0.1` servers are accepted (false in store release builds). */
 export const ALLOW_LOCAL_ORIGINS = true;
+/** Whether the native macOS auto-updater host is enabled (true only in release and `sync` builds). */
+export const UPDATER_ENABLED = false;
+/** Unique build identifier embedded into this worker bundle. */
+export const BUILD_ID = "dev";

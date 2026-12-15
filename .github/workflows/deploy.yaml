@@ -85,3 +85,351 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         # Uses the same deploy:prebuilt script as a local `pnpm deploy:prod`.
         run: pnpm --filter @cubby/web run deploy:prebuilt
+
+  deploy-chrome-updater:
+    name: Build macOS Chrome updater binary
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: deploy-chrome-extension
+      cancel-in-progress: false
+    environment:
+      name: cloudflare
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Check if updater binary needs publishing
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+        run: |
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$DEVELOPER_ID_P12_BASE64" ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DEVELOPER_ID_P12_BASE64 not configured; skipping CI signing of cubby-capture-updater."
+            exit 0
+          fi
+
+          http_code="$(curl -sS -o /tmp/release-meta.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/chrome-latest")"
+          prev_updater_commit=""
+          if [[ "$http_code" == "200" ]]; then
+            has_bin="$(jq '[.assets[] | select(.name == "cubby-capture-updater")] | length' /tmp/release-meta.json)"
+            if [[ "$has_bin" != "0" ]]; then
+              has_commit="$(jq '[.assets[] | select(.name == "updater-commit.txt")] | length' /tmp/release-meta.json)"
+              if [[ "$has_commit" != "0" ]]; then
+                gh release download chrome-latest --pattern updater-commit.txt --output /tmp/updater-commit.txt
+                prev_updater_commit="$(tr -d '[:space:]' < /tmp/updater-commit.txt)"
+              fi
+            fi
+          elif [[ "$http_code" != "404" ]]; then
+            echo "::error::Failed to query chrome-latest release (HTTP ${http_code})"
+            exit 1
+          fi
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || -z "$prev_updater_commit" ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git cat-file -e "${prev_updater_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_updater_commit" "$GITHUB_SHA" -- apps/chrome/updater/CubbyCaptureUpdater.swift apps/chrome/updater/build.sh; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compile and Developer-ID sign universal updater binary
+        if: steps.check.outputs.build == 'true'
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/cubby-updater-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          P12_PATH="$RUNNER_TEMP/developer-id.p12"
+          trap 'rm -f "$P12_PATH"; security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true' EXIT
+
+          printf '%s' "$DEVELOPER_ID_P12_BASE64" | base64 --decode > "$P12_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$P12_PATH" -P "$DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          SIGN_ID="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+          [[ -n "$SIGN_ID" ]] || { echo "::error::No Developer ID Application identity in keychain"; exit 1; }
+          SIGN_IDENTITY="$SIGN_ID" bash apps/chrome/updater/build.sh
+          printf '%s\n' "$GITHUB_SHA" > apps/chrome/out/updater-commit.txt
+
+      - name: Re-check current main and publish updater binary
+        if: steps.check.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping stale updater publish for $GITHUB_SHA; main is $current"
+            exit 0
+          fi
+          http_code="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/chrome-latest")"
+          if [[ "$http_code" == "404" ]]; then
+            gh release create chrome-latest --title "Cubby Capture (latest)" \
+              --notes "Signed Cubby Capture Chrome extension releases." --latest=false
+          elif [[ "$http_code" != "200" ]]; then
+            echo "::error::Failed to verify chrome-latest release (HTTP ${http_code})"
+            exit 1
+          fi
+          gh release upload chrome-latest \
+            apps/chrome/out/cubby-capture-updater \
+            apps/chrome/out/updater-commit.txt \
+            --clobber
+
+  # Untrusted build job: compiles WASM & packages extension zip WITHOUT access to signing secrets.
+  build-chrome:
+    name: Build Chrome extension package
+    needs: [deploy-chrome-updater]
+    if: always() && (needs.deploy-chrome-updater.result == 'success' || needs.deploy-chrome-updater.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      asset_name: ${{ steps.pkg.outputs.asset_name }}
+      sha256: ${{ steps.pkg.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Check current main, updater readiness, and Chrome input changes
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping stale Chrome release for $GITHUB_SHA; main is $current"
+            exit 0
+          fi
+
+          http_code="$(curl -sS -o /tmp/release-meta.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/chrome-latest")"
+          if [[ "$http_code" == "404" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::chrome-latest release does not have a signed cubby-capture-updater binary yet; skipping extension publish."
+            exit 0
+          elif [[ "$http_code" != "200" ]]; then
+            echo "::error::Failed to query chrome-latest release (HTTP ${http_code})"
+            exit 1
+          fi
+
+          has_bin="$(jq '[.assets[] | select(.name == "cubby-capture-updater")] | length' /tmp/release-meta.json)"
+          if [[ "$has_bin" == "0" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No signed cubby-capture-updater binary on chrome-latest yet; skipping extension publish."
+            exit 0
+          fi
+
+          prev_commit=""
+          prev_build=0
+          has_latest="$(jq '[.assets[] | select(.name == "latest.json")] | length' /tmp/release-meta.json)"
+          if [[ "$has_latest" != "0" ]]; then
+            # Fail closed if latest.json exists but cannot be downloaded or verified.
+            gh release download chrome-latest --pattern latest.json --output /tmp/prev-latest.json
+            node apps/chrome/scripts/sign-release.ts --verify /tmp/prev-latest.json
+            prev_commit="$(jq -r '.payload | fromjson | .commit' /tmp/prev-latest.json)"
+            prev_ver="$(jq -r '.payload | fromjson | .version' /tmp/prev-latest.json)"
+            if [[ ! "$prev_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.([0-9]+)$ ]]; then
+              echo "::error::Invalid previous release version: $prev_ver"
+              exit 1
+            fi
+            prev_build="${BASH_REMATCH[1]}"
+          fi
+
+          changed="true"
+          if [[ "${{ github.event_name }}" != "workflow_dispatch" && -n "$prev_commit" ]] && git cat-file -e "${prev_commit}^{commit}" 2>/dev/null; then
+            if git diff --quiet "$prev_commit" "$GITHUB_SHA" -- \
+              apps/chrome/manifest.json \
+              apps/chrome/package.json \
+              apps/chrome/scripts/ \
+              apps/chrome/src/ \
+              crates/cubby-capture/ \
+              packages/shared/src/browser-domains.ts \
+              packages/shared/src/browser-capture.ts \
+              packages/shared/src/sha256.ts \
+              packages/shared/src/apple-client-version.ts \
+              packages/design-tokens/brand.css; then
+              changed="false"
+            fi
+          fi
+
+          if [[ "$changed" != "true" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Chrome extension inputs changed since ${prev_commit}; skipping."
+            exit 0
+          fi
+
+          base_ver="$(node -e '
+            const fs = require("node:fs");
+            const src = fs.readFileSync("packages/shared/src/apple-client-version.ts", "utf8");
+            const m = /APPLE_MARKETING_VERSION\s*=\s*"([^"]+)"/.exec(src);
+            if (!m) process.exit(1);
+            process.stdout.write(m[1]);
+          ')"
+          max_tag_build="$(git tag -l "chrome/${base_ver}-*" | sed -E "s|^chrome/${base_ver}-||" | grep -E '^[0-9]+$' | sort -n | tail -n 1 || echo 0)"
+          max_tag_build="${max_tag_build:-0}"
+          floor_build=$(( prev_build > max_tag_build ? prev_build : max_tag_build ))
+          next_build=$((floor_build + 1))
+          next_ver="${base_ver}.${next_build}"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "version=${next_ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=chrome/${base_ver}-${next_build}" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-node-with-deps
+        if: steps.plan.outputs.publish == 'true'
+        with:
+          wasm: "toolchain"
+          generate: "false"
+          workspace-filter: "@cubby/chrome..."
+
+      - name: Build and package Chrome extension
+        if: steps.plan.outputs.publish == 'true'
+        id: pkg
+        env:
+          CUBBY_CAPTURE_ORIGINS: https://cubby.nickysemenza.com
+          CUBBY_CAPTURE_VERSION: ${{ steps.plan.outputs.version }}
+          CUBBY_CAPTURE_UPDATER: "1"
+        run: |
+          node scripts/ensure.ts wasm --build
+          pkg_json="$(node apps/chrome/scripts/package.ts --release --json)"
+          zip_path="$(echo "$pkg_json" | jq -r '.zip')"
+          asset_name="$(echo "$pkg_json" | jq -r '.assetName')"
+          sha256="$(echo "$pkg_json" | jq -r '.sha256')"
+          echo "zip_path=${zip_path}" >> "$GITHUB_OUTPUT"
+          echo "asset_name=${asset_name}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.publish == 'true'
+        with:
+          name: chrome-extension-package
+          path: ${{ steps.pkg.outputs.zip_path }}
+          retention-days: 1
+
+  # Isolated signing & publish job: fresh VM + fresh checkout, zero build/npm/Cargo execution.
+  publish-chrome:
+    name: Sign and publish Chrome extension release
+    needs: [build-chrome]
+    if: needs.build-chrome.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: deploy-chrome-extension
+      cancel-in-progress: false
+    environment:
+      name: cloudflare
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chrome-extension-package
+          path: /tmp/chrome-pkg
+
+      - name: Sign release manifest and publish to chrome-latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHROME_RELEASE_SIGNING_KEY: ${{ secrets.CHROME_RELEASE_SIGNING_KEY }}
+          BUILD_ASSET_NAME: ${{ needs.build-chrome.outputs.asset_name }}
+          BUILD_EXPECTED_SHA: ${{ needs.build-chrome.outputs.sha256 }}
+          BUILD_VERSION: ${{ needs.build-chrome.outputs.version }}
+          BUILD_TAG: ${{ needs.build-chrome.outputs.tag }}
+        run: |
+          if [[ -z "$CHROME_RELEASE_SIGNING_KEY" ]]; then
+            echo "::notice::CHROME_RELEASE_SIGNING_KEY not configured; skipping Chrome release publish."
+            exit 0
+          fi
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping stale Chrome release publish for $GITHUB_SHA; main is $current"
+            exit 0
+          fi
+
+          # Strictly validate all outputs received from the untrusted build job before use.
+          if [[ ! "$BUILD_EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid build SHA-256 format"
+            exit 1
+          fi
+          if [[ "$BUILD_ASSET_NAME" != "cubby-capture-${BUILD_EXPECTED_SHA}.zip" ]]; then
+            echo "::error::Invalid build asset name"
+            exit 1
+          fi
+          if [[ ! "$BUILD_VERSION" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]]; then
+            echo "::error::Invalid build version format"
+            exit 1
+          fi
+          if [[ ! "$BUILD_TAG" =~ ^chrome/[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}-[0-9]{1,5}$ ]]; then
+            echo "::error::Invalid build tag format"
+            exit 1
+          fi
+
+          zip_path="/tmp/chrome-pkg/${BUILD_ASSET_NAME}"
+          actual_sha="$(sha256sum "$zip_path" | awk '{print $1}')"
+          if [[ "$actual_sha" != "$BUILD_EXPECTED_SHA" ]]; then
+            echo "::error::Artifact SHA-256 mismatch (${actual_sha} != ${BUILD_EXPECTED_SHA})"
+            exit 1
+          fi
+
+          node apps/chrome/scripts/sign-release.ts --sign \
+            --version "$BUILD_VERSION" \
+            --commit "$GITHUB_SHA" \
+            --zip "$zip_path" \
+            --out /tmp/latest.json
+          node apps/chrome/scripts/sign-release.ts --verify /tmp/latest.json
+
+          # Push immutable release tag first so any version collision fails before mutating chrome-latest.
+          git tag "$BUILD_TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/${BUILD_TAG}"
+
+          # Upload digest-addressed zip FIRST so latest.json never points to a missing asset.
+          gh release upload chrome-latest "$zip_path" --clobber
+          gh release upload chrome-latest /tmp/latest.json --clobber
+
+          # Prune old zip archives, keeping the 3 most recent for in-flight downloads.
+          old_assets="$(gh release view chrome-latest --json assets -q \
+            '.assets | map(select(.name | startswith("cubby-capture-") and endswith(".zip"))) | sort_by(.updatedAt) | reverse | .[3:] | .[].name')"
+          for name in $old_assets; do
+            gh release delete-asset chrome-latest "$name" --yes || true
+          done

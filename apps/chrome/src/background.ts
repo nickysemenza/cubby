@@ -71,6 +71,14 @@ import {
   type Connection,
   type ExtensionState,
 } from "./state.ts";
+import {
+  checkAndMaybeActivateUpdate,
+  getUpdaterStatus,
+  isUpdateActivating,
+  restoreDedupeAfterReload,
+  setUpdaterHold,
+  tryActivateStagedUpdate,
+} from "./updater.ts";
 
 const CONFIG_ALARM = "cubby-config";
 const TASKS_ALARM = "cubby-tasks";
@@ -133,6 +141,7 @@ function setupContextMenus() {
 
 async function startup() {
   await prepareStorage();
+  await restoreDedupeAfterReload();
   setupContextMenus();
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
     await chrome.alarms.create(CONFIG_ALARM, { periodInMinutes: 15 });
@@ -141,6 +150,9 @@ async function startup() {
   const state = await readState();
   if (!isQuietHoursNow(state.config?.config.quietHours)) await refreshConfig();
   connectNativeHost();
+  void checkAndMaybeActivateUpdate(isUpdaterBusy, {
+    isRunStillRunning: isInvestigationStillRunning,
+  }).catch(() => {});
 }
 
 async function refreshConfig(): Promise<boolean> {
@@ -160,6 +172,7 @@ chrome.runtime.onStartup.addListener(() => {
 });
 // Every worker start, not only install and browser start.
 void prepareStorage()
+  .then(restoreDedupeAfterReload)
   .then(recoverInterruptedWork)
   .then(() => {
     connectNativeHost();
@@ -172,7 +185,12 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     // Honor Cubby's server-defined quiet hours on background alarm ticks so
     // overnight polling never wakes Neon. Manual actions always run anytime.
     if (isQuietHoursNow(state.config?.config.quietHours)) return;
-    if (alarm.name === CONFIG_ALARM) await refreshConfig();
+    if (alarm.name === CONFIG_ALARM) {
+      await refreshConfig();
+      await checkAndMaybeActivateUpdate(isUpdaterBusy, {
+        isRunStillRunning: isInvestigationStillRunning,
+      });
+    }
     if (alarm.name === TASKS_ALARM) {
       await runAgentCommands();
     }
@@ -181,29 +199,35 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
-  if (tabId === undefined) return;
+  if (tabId === undefined || isUpdateActivating()) return;
   void (async () => {
-    if (info.menuItemId === MENU_SAVE_PAGE) {
-      const outcome = await clipTab({
-        tabId,
-        destination: "auto",
-        trigger: "manual",
-      });
-      await setBadge(tabId, outcome.ok);
-    } else if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
-      const outcome = await clipDirectMedia({
-        tabId,
-        mediaUrl: info.srcUrl,
-        mediaKind: "image",
-      });
-      await setBadge(tabId, outcome.ok);
-    } else if (info.menuItemId === MENU_SAVE_PDF && info.linkUrl) {
-      const outcome = await clipDirectMedia({
-        tabId,
-        mediaUrl: info.linkUrl,
-        mediaKind: "pdf",
-      });
-      await setBadge(tabId, outcome.ok);
+    if (isUpdateActivating()) return;
+    activeManualClips++;
+    try {
+      if (info.menuItemId === MENU_SAVE_PAGE) {
+        const outcome = await clipTab({
+          tabId,
+          destination: "auto",
+          trigger: "manual",
+        });
+        await setBadge(tabId, outcome.ok);
+      } else if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
+        const outcome = await clipDirectMedia({
+          tabId,
+          mediaUrl: info.srcUrl,
+          mediaKind: "image",
+        });
+        await setBadge(tabId, outcome.ok);
+      } else if (info.menuItemId === MENU_SAVE_PDF && info.linkUrl) {
+        const outcome = await clipDirectMedia({
+          tabId,
+          mediaUrl: info.linkUrl,
+          mediaKind: "pdf",
+        });
+        await setBadge(tabId, outcome.ok);
+      }
+    } finally {
+      activeManualClips = Math.max(0, activeManualClips - 1);
     }
   })().catch(() => {});
 });
@@ -274,12 +298,31 @@ async function applyTabBadge(
 
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
 const passiveInFlight = new Set<string>();
+let activeManualClips = 0;
+const isUpdaterBusy = () => activeManualClips > 0 || passiveInFlight.size > 0;
+
+/** Queries Cubby to determine whether an un-dismissed Run is still actively running. */
+async function isInvestigationStillRunning(
+  runShortcode: string,
+): Promise<boolean> {
+  const { connection } = await readState();
+  if (!connection || connection.refusedAt) return false;
+  const res = await cubby<RunStatusResponse>(
+    connection,
+    `runs/${encodeURIComponent(runShortcode)}`,
+  ).catch(() => null);
+  if (!res) return true;
+  if (res.status === 404 || res.revoked) return false;
+  if (!res.ok) return true;
+  return res.body.status === "running";
+}
 
 /** Whether passive capture sent this receipt recently; records it if not. */
 async function claimFingerprint(fingerprint: string) {
-  if (passiveInFlight.has(fingerprint)) return false;
+  if (isUpdateActivating() || passiveInFlight.has(fingerprint)) return false;
   const now = Date.now();
   const sent = (await readSession()).passiveSent ?? {};
+  if (isUpdateActivating() || passiveInFlight.has(fingerprint)) return false;
   const at = sent[fingerprint];
   if (at !== undefined && now - at < PASSIVE_DEDUPE_MS) return false;
   passiveInFlight.add(fingerprint);
@@ -1082,6 +1125,14 @@ async function readPopupRunStatus(
   if (!res?.ok) return null;
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
+  } else if (res.body.status !== "running") {
+    const session = await readSession();
+    if (
+      session.activeRun?.runShortcode === runShortcode &&
+      !session.activeRun.terminal
+    ) {
+      await writeSession("activeRun", { ...session.activeRun, terminal: true });
+    }
   }
   return res.body;
 }
@@ -1184,30 +1235,42 @@ async function runPopupQuickAction(
 async function handle(request: WorkerRequest): Promise<unknown> {
   switch (request.type) {
     case "clip":
-      return clipTab({
-        tabId: request.tabId,
-        destination: request.destination,
-        trigger: "manual",
-        ...(request.intent ? { intent: request.intent } : {}),
-        ...(request.targets ? { targets: request.targets } : {}),
-        ...(request.expectedPageUrl
-          ? { expectedPageUrl: request.expectedPageUrl }
-          : {}),
-        ...(request.expectedTabUrl
-          ? {
-              stillValid: async () => {
-                const live = await chrome.tabs
-                  .get(request.tabId)
-                  .catch(() => null);
-                return live &&
-                  live.url === request.expectedTabUrl &&
-                  !live.pendingUrl
-                  ? null
-                  : "The page changed before saving.";
-              },
-            }
-          : {}),
-      });
+      if (isUpdateActivating()) {
+        return {
+          ok: false,
+          message:
+            "Cubby Capture is reloading for an update; try again in a moment.",
+        };
+      }
+      activeManualClips++;
+      try {
+        return await clipTab({
+          tabId: request.tabId,
+          destination: request.destination,
+          trigger: "manual",
+          ...(request.intent ? { intent: request.intent } : {}),
+          ...(request.targets ? { targets: request.targets } : {}),
+          ...(request.expectedPageUrl
+            ? { expectedPageUrl: request.expectedPageUrl }
+            : {}),
+          ...(request.expectedTabUrl
+            ? {
+                stillValid: async () => {
+                  const live = await chrome.tabs
+                    .get(request.tabId)
+                    .catch(() => null);
+                  return live &&
+                    live.url === request.expectedTabUrl &&
+                    !live.pendingUrl
+                    ? null
+                    : "The page changed before saving.";
+                },
+              }
+            : {}),
+        });
+      } finally {
+        activeManualClips = Math.max(0, activeManualClips - 1);
+      }
     case "detect":
       return detect(request.tabId);
     case "inspect-debug":
@@ -1251,6 +1314,25 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return true;
     case "sync-config":
       return refreshConfig();
+    case "updater-status":
+      return getUpdaterStatus();
+    case "updater-check":
+      return checkAndMaybeActivateUpdate(isUpdaterBusy, {
+        autoActivate: false,
+      });
+    case "updater-activate":
+      return tryActivateStagedUpdate(isUpdaterBusy, {
+        allowOpenPopup: true,
+        isRunStillRunning: isInvestigationStillRunning,
+      });
+    case "updater-hold":
+      return setUpdaterHold(request.hold);
+    case "updater-reset-release":
+      return tryActivateStagedUpdate(isUpdaterBusy, {
+        allowOpenPopup: true,
+        resetToRelease: true,
+        isRunStillRunning: isInvestigationStillRunning,
+      });
   }
 }
 
