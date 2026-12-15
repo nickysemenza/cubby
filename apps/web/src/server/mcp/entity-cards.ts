@@ -224,7 +224,7 @@ function projectCardFields(
       (typeof value.data === "number"
         ? isCurrency
           ? formatCurrency(value.data)
-          : formatCount(value.data)
+          : formatCount(value.data, 4)
         : typeof value.data === "boolean"
           ? value.data
             ? "Yes"

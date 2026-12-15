@@ -770,9 +770,15 @@ function main() {
   assertContrastFloors(colors);
   assertColorGroupsCoverAll(colors);
   const check = process.argv.includes("--check");
+  const brandCss = renderBrandCss(colors, values, heat);
+  sync(join(root, "packages/design-tokens/brand.css"), brandCss, check);
+  const orchardCss = readFileSync(
+    join(root, "packages/design-tokens/orchard.css"),
+    "utf8",
+  );
   sync(
-    join(root, "packages/design-tokens/brand.css"),
-    renderBrandCss(colors, values, heat),
+    join(root, "packages/design-tokens/inline-css.json"),
+    `${JSON.stringify({ brandCss, orchardCss }, null, 2)}\n`,
     check,
   );
   sync(

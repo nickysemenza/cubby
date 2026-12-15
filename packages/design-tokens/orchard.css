@@ -1,0 +1,144 @@
+/* Shared Orchard surface, density, domain, and badge primitives.
+   Built strictly on --brand-* tokens from brand.css so apps/web, apps/chrome,
+   and MCP Apps (entity-preview) stay visually identical without duplicating
+   palette hex values. */
+
+:root {
+  --orchard-text-body: 0.8125rem; /* 13px */
+  --orchard-text-meta: 0.75rem; /* 12px */
+  --orchard-text-floor: 0.6875rem; /* 11px */
+  /* Product photos and vendor marks are shot on white; keep the photo well
+     white in both themes so transparent PNGs with dark ink stay legible. */
+  --orchard-image-well: #ffffff;
+}
+
+[data-orchard-domain="plan"] {
+  --orchard-domain: var(--brand-domain-plan);
+  --orchard-domain-surface: var(--brand-domain-plan-surface);
+}
+[data-orchard-domain="cook"] {
+  --orchard-domain: var(--brand-domain-cook);
+  --orchard-domain-surface: var(--brand-domain-cook-surface);
+}
+[data-orchard-domain="pantry"] {
+  --orchard-domain: var(--brand-domain-pantry);
+  --orchard-domain-surface: var(--brand-domain-pantry-surface);
+}
+[data-orchard-domain="garden"] {
+  --orchard-domain: var(--brand-domain-garden);
+  --orchard-domain-surface: var(--brand-domain-garden-surface);
+}
+[data-orchard-domain="house"] {
+  --orchard-domain: var(--brand-domain-house);
+  --orchard-domain-surface: var(--brand-domain-house-surface);
+}
+[data-orchard-domain="purchases"] {
+  --orchard-domain: var(--brand-domain-purchases);
+  --orchard-domain-surface: var(--brand-domain-purchases-surface);
+}
+[data-orchard-domain="finance"] {
+  --orchard-domain: var(--brand-domain-finance);
+  --orchard-domain-surface: var(--brand-domain-finance-surface);
+}
+
+.orchard-card {
+  background: var(--brand-surface);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius-sheet);
+  overflow: hidden;
+}
+
+.orchard-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--brand-space-1);
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--brand-radius-chip);
+  font-size: var(--orchard-text-floor);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--brand-inset);
+  color: var(--brand-graphite-secondary);
+}
+
+.orchard-pill[data-tone="link"] {
+  background: var(--brand-link-surface);
+  color: var(--brand-link);
+}
+
+.orchard-pill[data-tone="positive"] {
+  background: var(--brand-positive-surface);
+  color: var(--brand-positive);
+}
+
+.orchard-pill[data-tone="warning"] {
+  background: var(--brand-warning-surface);
+  color: var(--brand-warning-ink);
+}
+
+.orchard-pill[data-tone="destructive"] {
+  background: var(--brand-destructive-surface);
+  color: var(--brand-destructive);
+}
+
+.orchard-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--brand-space-1);
+  font-family: var(--brand-font-mono);
+  font-size: var(--orchard-text-floor);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  padding: 2px 6px;
+  border-radius: var(--brand-radius-chip);
+  background: var(--brand-inset);
+  color: var(--brand-foreground-secondary);
+  border: 1px solid var(--brand-hairline);
+  white-space: nowrap;
+}
+
+.orchard-media-well {
+  border-radius: var(--brand-radius-well);
+  border: 1px solid var(--brand-hairline);
+  background: var(--orchard-domain-surface, var(--brand-inset));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.orchard-media-well[data-has-image="true"] {
+  background: var(--orchard-image-well);
+}
+
+.orchard-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--brand-radius-control);
+  background: var(--brand-interaction);
+  color: var(--brand-on-accent);
+  font-size: var(--orchard-text-meta);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  border: 0;
+  cursor: pointer;
+  transition:
+    background var(--brand-motion-fast) var(--brand-ease-cozy),
+    transform var(--brand-motion-fast) var(--brand-ease-cozy);
+}
+
+.orchard-btn-primary:hover {
+  background: var(--brand-interaction-hover);
+}
+
+.orchard-btn-primary:active {
+  transform: scale(0.97);
+}

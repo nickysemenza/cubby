@@ -78,44 +78,42 @@ const emit = vi.fn(async () => undefined);
 function httpClient(
   versionNegotiation: NonNullable<ClientOptions["versionNegotiation"]>,
   responseTypes: Array<string | null> = [],
+  url = "https://cubby.test/api/mcp",
 ) {
   const client = new Client(
     { name: "test", version: "1.0.0" },
     { versionNegotiation, jsonSchemaValidator: createMcpClientValidator() },
   );
-  const transport = new StreamableHTTPClientTransport(
-    new URL("https://cubby.test/api/mcp"),
-    {
-      fetch: async (input, init) => {
-        const response = await handleMcpRequest(
-          new Request(input, init),
-          undefined,
-          {
-            token: "",
-            clientId: "test",
-            scopes: [],
-            extra: {
-              principal: mcpTestPrincipal({}),
-              telemetry: {
-                identity: {
-                  userId: "user_1",
-                  clientId: "test",
-                  surface: "external_mcp",
-                },
-                emit,
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    fetch: async (input, init) => {
+      const response = await handleMcpRequest(
+        new Request(input, init),
+        undefined,
+        {
+          token: "",
+          clientId: "test",
+          scopes: [],
+          extra: {
+            principal: mcpTestPrincipal({}),
+            telemetry: {
+              identity: {
+                userId: "user_1",
+                clientId: "test",
+                surface: "external_mcp",
               },
+              emit,
             },
           },
-        );
-        // Dispatch must finish before the private Worker binding closes its
-        // database client, so no response may stream.
-        if (response.status === 200) {
-          responseTypes.push(response.headers.get("content-type"));
-        }
-        return response;
-      },
+        },
+      );
+      // Dispatch must finish before the private Worker binding closes its
+      // database client, so no response may stream.
+      if (response.status === 200) {
+        responseTypes.push(response.headers.get("content-type"));
+      }
+      return response;
     },
-  );
+  });
   return { client, connect: () => client.connect(transport) };
 }
 
@@ -280,10 +278,13 @@ describe("MCP protocol smoke", () => {
       const { contents } = await client.readResource({
         uri: ENTITY_PREVIEW_RESOURCE,
       });
-      expect(contents[0]).toMatchObject({
+      const previewResource = z
+        .looseObject({ text: z.string() })
+        .parse(contents[0]);
+      expect(previewResource).toMatchObject({
         uri: ENTITY_PREVIEW_RESOURCE,
         mimeType: "text/html;profile=mcp-app",
-        text: expect.stringContaining("ui/notifications/tool-result"),
+        text: expect.stringContaining("--brand-foreground"),
         _meta: {
           ui: {
             prefersBorder: false,
@@ -292,10 +293,44 @@ describe("MCP protocol smoke", () => {
               resourceDomains: [expect.stringMatching(/^https?:\/\//u)],
             },
           },
+          "openai/ui": {
+            availableDisplayModes: ["inline"],
+          },
+          "openai/widgetDescription": expect.stringMatching(/Orchard/u),
         },
       });
+      expect(previewResource.text).toContain("--orchard-image-well");
+      expect(previewResource.text).toContain("ui/notifications/tool-result");
+      expect(previewResource.text).toContain("availableDisplayModes");
     } finally {
       await client.close();
+    }
+
+    const appsClient = httpClient(
+      { mode: { pin: "2026-07-28" } },
+      [],
+      "https://cubby.test/api/mcp?surface=apps",
+    );
+    try {
+      await appsClient.connect();
+      const [appsTools, appsResources] = await Promise.all([
+        appsClient.client.listTools(),
+        appsClient.client.listResources(),
+      ]);
+      expect(appsTools.tools.map((tool) => tool.name)).toEqual([
+        "entity_preview",
+      ]);
+      expect(appsTools.tools[0]).toMatchObject({
+        _meta: {
+          ui: { resourceUri: ENTITY_PREVIEW_RESOURCE },
+          "openai/outputTemplate": ENTITY_PREVIEW_RESOURCE,
+        },
+      });
+      expect(appsResources.resources.map((resource) => resource.uri)).toEqual([
+        ENTITY_PREVIEW_RESOURCE,
+      ]);
+    } finally {
+      await appsClient.client.close();
     }
 
     expect(
@@ -359,6 +394,7 @@ describe("MCP protocol smoke", () => {
             }),
             categoryId: envelope("CAT-4K7MN"),
             price: envelope(42),
+            onHandUnits: envelope(1.5),
             stockStatus: envelope("In stock"),
           },
         },
@@ -369,10 +405,11 @@ describe("MCP protocol smoke", () => {
       shortcode: "PRD-4K7MN",
       name: "Synthetic Cast Iron Skillet",
       imageUrl: "https://example.invalid/preferred.webp",
-      heroValue: "$42",
+      heroValue: "1.5",
       badge: { label: "Complete · 98", tone: "positive" },
       links: [{ shortcode: "CAT-4K7MN", label: "Cookware" }],
       facts: expect.arrayContaining([
+        { label: "On hand units", value: "1.5", mono: true },
         { label: "Category", value: "Cookware", mono: false },
         { label: "Valuation price", value: "$42", mono: true },
       ]),
