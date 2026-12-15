@@ -6,11 +6,21 @@ import { describe, expect, it } from "vite-plus/test";
 import { getDb } from "~/server/db/helpers/core";
 import {
   qualitySnapshot,
+  recipe,
+  recipeSection,
+  recipeSectionIngredient,
+  recipeSectionIngredientOption,
   shipment,
   shipmentObservation,
   shipmentReadSnapshot,
 } from "~/server/db/schema";
+import { createIngredient } from "~/server/domains/ingredient/repo/crud";
+import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import {
+  isDerivedSink,
+  type DerivedComputes,
+} from "~/server/generic/derived/repo/compute";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import { refreshDerivedForWrite } from "./refresh";
@@ -161,5 +171,145 @@ describe("targeted derived refresh", () => {
       lastEventDate: "2026-06-04",
     });
     expect((await qualityIds(ids)).sort()).toEqual([...ids].sort());
+  });
+
+  it("closes alternating option and primary sub-recipe self-dependencies to a fixed point", async () => {
+    const baseIng = await createIngredient(
+      ctx.db,
+      { name: "Synthetic Salt" },
+      ctx.actor,
+    );
+    const childA = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic Sauce A",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              {
+                type: "ingredient",
+                ingredientId: baseIng.id,
+                recipeId: null,
+                amounts: [{ value: 10, unit: "g" }],
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const midB = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic Filling B",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              {
+                type: "ingredient",
+                ingredientId: baseIng.id,
+                recipeId: null,
+                amounts: [{ value: 20, unit: "g" }],
+                options: [
+                  {
+                    type: "recipe",
+                    recipeId: childA.id,
+                    amounts: [{ value: 1, unit: "batch" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const parentC = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic Dish C",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              {
+                type: "recipe",
+                ingredientId: null,
+                recipeId: midB.id,
+                amounts: [{ value: 1, unit: "batch" }],
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+
+    const [aRow, bRow, cRow] = await Promise.all([
+      getDb(ctx.db)
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(eq(recipe.shortcode, childA.id)),
+      getDb(ctx.db)
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(eq(recipe.shortcode, midB.id)),
+      getDb(ctx.db)
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(eq(recipe.shortcode, parentC.id)),
+    ]);
+    const aId = aRow[0]!.id;
+    const bId = bRow[0]!.id;
+    const cId = cRow[0]!.id;
+
+    // Sanity check graph structure: A is option in B, B is primary in C.
+    const [bSec] = await getDb(ctx.db)
+      .select({ id: recipeSection.id })
+      .from(recipeSection)
+      .where(eq(recipeSection.recipeId, bId));
+    const [bLine] = await getDb(ctx.db)
+      .select({ id: recipeSectionIngredient.id })
+      .from(recipeSectionIngredient)
+      .where(eq(recipeSectionIngredient.recipeSectionId, bSec!.id));
+    const [bOpt] = await getDb(ctx.db)
+      .select({ subRecipeId: recipeSectionIngredientOption.subRecipeId })
+      .from(recipeSectionIngredientOption)
+      .where(
+        eq(recipeSectionIngredientOption.recipeSectionIngredientId, bLine!.id),
+      );
+    expect(bOpt?.subRecipeId).toBe(aId);
+
+    const refreshedTotals: string[] = [];
+    const baseTotals = derivedComputes["recipe.totals"]!;
+    const trackingComputes: DerivedComputes = {
+      ...derivedComputes,
+      "recipe.totals": isDerivedSink(baseTotals)
+        ? {
+            ...baseTotals,
+            prepare: async (db, ids) => {
+              refreshedTotals.push(...ids);
+              return baseTotals.prepare(db, ids);
+            },
+          }
+        : async (db, ids) => {
+            refreshedTotals.push(...ids);
+            return baseTotals(db, ids);
+          },
+    };
+
+    await refreshDerivedForWrite(ctx.db, trackingComputes, [
+      {
+        table: "Recipe",
+        columns: ["yield"],
+        ids: [aId],
+        previous: {},
+        created: false,
+      },
+    ]);
+
+    expect(new Set(refreshedTotals)).toEqual(new Set([aId, bId, cId]));
   });
 });

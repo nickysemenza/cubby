@@ -591,6 +591,10 @@ async function updateSectionIngredients(
     lineId: string;
     options: ProcessedOption[];
   }> = [];
+  const omittedOptionLineTargets: Array<{
+    lineId: string;
+    targetKey: string;
+  }> = [];
 
   for (let i = 0; i < ingredientUpdates.length; i++) {
     const ingredientUpdate = ingredientUpdates[i];
@@ -650,6 +654,47 @@ async function updateSectionIngredients(
           lineId: ingredientUpdate.id,
           options: processedIngredient.options,
         });
+      } else {
+        omittedOptionLineTargets.push({
+          lineId: ingredientUpdate.id,
+          targetKey: lineTargetKey(processedIngredient.target),
+        });
+      }
+    }
+  }
+
+  if (omittedOptionLineTargets.length > 0) {
+    const existingOptions = await tx
+      .select({
+        lineId: recipeSectionIngredientOption.recipeSectionIngredientId,
+        ingredientId: recipeSectionIngredientOption.ingredientId,
+        subRecipeId: recipeSectionIngredientOption.subRecipeId,
+      })
+      .from(recipeSectionIngredientOption)
+      .where(
+        and(
+          inArray(
+            recipeSectionIngredientOption.recipeSectionIngredientId,
+            omittedOptionLineTargets.map((item) => item.lineId),
+          ),
+          notDeleted(recipeSectionIngredientOption),
+        ),
+      );
+    const targetByLineId = new Map(
+      omittedOptionLineTargets.map((item) => [item.lineId, item.targetKey]),
+    );
+    for (const opt of existingOptions) {
+      const optKey =
+        opt.subRecipeId !== null
+          ? `r:${opt.subRecipeId}`
+          : opt.ingredientId !== null
+            ? `i:${opt.ingredientId}`
+            : null;
+      if (optKey && optKey === targetByLineId.get(opt.lineId)) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Cannot set a recipe line's primary target to one of its existing options; update its options explicitly.",
+        );
       }
     }
   }
