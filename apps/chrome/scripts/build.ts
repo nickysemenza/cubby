@@ -146,6 +146,18 @@ const manifestObj: Record<string, unknown> = {
   ...rawManifest,
   version,
 };
+if (allowLocalOrigins) {
+  const existingHostPerms = Array.isArray(manifestObj["host_permissions"])
+    ? (manifestObj["host_permissions"] as string[])
+    : [];
+  manifestObj["host_permissions"] = [
+    ...new Set([
+      ...existingHostPerms,
+      "http://localhost/*",
+      "http://127.0.0.1/*",
+    ]),
+  ];
+}
 const cubbyMatches = [
   ...captureOrigins.map((origin) => `${origin}/*`),
   ...(allowLocalOrigins ? ["http://localhost/*", "http://127.0.0.1/*"] : []),

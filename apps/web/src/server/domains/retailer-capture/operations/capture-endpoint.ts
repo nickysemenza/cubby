@@ -57,7 +57,7 @@ import {
   type BrowserAgentCommandResultInput,
   type BrowserAgentCommandResultOut,
 } from "@cubby/schemas/browser-repair";
-import { runShortcode } from "@cubby/schemas/identifiers";
+import { runShortcode, type UserId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
@@ -69,22 +69,24 @@ import { reportServerError } from "~/server/errors/report-error";
 
 import { configEtag, etagMatches } from "../policy/browser-policy";
 import {
-  captureTokenHash,
-  presentedCaptureToken,
-} from "../policy/capture-token";
-import {
   GrantFenceError,
   type CaptureMember,
   type GrantLookup,
 } from "../repo/grants";
 import { ClipRefusal } from "./clip-handler";
 
+/** Pinned Chrome extension ID (`apps/chrome/manifest.json` `key`). */
+export const PINNED_CHROME_EXTENSION_ORIGIN =
+  "chrome-extension://cpeohldannbiblflkbicnleahmbofmbk";
+export const BROWSER_INSTANCE_HEADER = "x-cubby-browser-instance";
+export const BROWSER_LABEL_HEADER = "x-cubby-browser-label";
+
 /** A JSON request other than a clip; anything larger is refused unread. */
 const MAX_CAPTURE_BODY_BYTES = 128 * 1024;
 /** A clip carries a compact page bundle and, for recipes, preserved markup. */
 export const MAX_CLIP_BODY_BYTES = 768 * 1024;
 
-/** The member a live Browser Companion key speaks for. */
+/** The member a live Browser Companion installation speaks for. */
 export type ActiveGrant = {
   grantId: string;
   deviceLabel: string;
@@ -92,9 +94,26 @@ export type ActiveGrant = {
   memberName: string;
 };
 
+export type CaptureSessionAuth = {
+  userId: UserId;
+  setCookies?: string[];
+};
+
 export type CaptureEndpointDeps = {
-  lookupGrant(tokenHash: string): Promise<GrantLookup>;
-  revokeGrantByToken(tokenHash: string): Promise<boolean>;
+  /**
+   * Verify Better Auth's session cookie on this capture request. `fresh: true`
+   * bypasses cookie-cache staleness for registration, claims, and mutations.
+   */
+  authenticateSession(
+    request: Request,
+    options: { fresh: boolean },
+  ): Promise<CaptureSessionAuth | null>;
+  resolveInstance(
+    userId: UserId,
+    installationId: string,
+    options: { autoRegister: boolean; deviceLabel?: string },
+  ): Promise<GrantLookup>;
+  revokeInstance(userId: UserId, installationId: string): Promise<boolean>;
 
   config(grant: ActiveGrant): Promise<BrowserCompanionConfig>;
   heartbeat(
@@ -172,26 +191,48 @@ const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
   payload_too_large: 413,
 };
 
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]"
+  );
+}
+
 /**
- * The extension calls from `chrome-extension://<id>` with no cookies; the
- * capture token is the only authority, so any extension origin may read the
- * answer. A web page from another origin gets no CORS grant and no answer.
+ * Only the pinned Cubby Capture Chrome extension (or Cubby itself) may send
+ * credentialed capture requests. Loopback dev/test servers additionally allow
+ * unpacked extension IDs so local Playwright suites work without changing the
+ * pinned production allowlist.
  */
+function isAllowedCorsOrigin(request: Request, origin: string | null): boolean {
+  if (!origin) return false;
+  if (origin === PINNED_CHROME_EXTENSION_ORIGIN) return true;
+  const requestUrl = new URL(request.url);
+  if (origin === requestUrl.origin) return true;
+  if (
+    isLoopbackHost(requestUrl.hostname) &&
+    /^chrome-extension:\/\/[a-p]{32}$/u.test(origin)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function corsHeaders(request: Request): Headers {
   const headers = new Headers({
     "Cache-Control": "no-store",
     Vary: "Origin",
   });
   const origin = request.headers.get("origin");
-  if (origin?.startsWith("chrome-extension://")) {
+  if (origin && isAllowedCorsOrigin(request, origin)) {
     headers.set("Access-Control-Allow-Origin", origin);
+    headers.set("Access-Control-Allow-Credentials", "true");
     headers.set(
       "Access-Control-Allow-Methods",
       "GET, POST, PUT, DELETE, OPTIONS",
     );
     headers.set(
       "Access-Control-Allow-Headers",
-      "authorization, content-type, if-none-match",
+      `content-type, if-none-match, ${BROWSER_INSTANCE_HEADER}, ${BROWSER_LABEL_HEADER}`,
     );
     headers.set("Access-Control-Expose-Headers", "ETag");
     headers.set("Access-Control-Max-Age", "600");
@@ -199,14 +240,30 @@ function corsHeaders(request: Request): Headers {
   return headers;
 }
 
-/** No Origin, the extension, or Cubby itself. */
+/**
+ * Strict CSRF boundary for cookie-authenticated capture routes:
+ * - Every mutating request must present an explicitly allowed `Origin`.
+ * - Read requests (`GET`/`HEAD`) must present an explicitly allowed `Origin`
+ *   or `Sec-Fetch-Site: same-origin` (or absent Origin only in server-side
+ *   unit tests on non-browser fetch).
+ */
 function originAllowed(request: Request): boolean {
   const origin = request.headers.get("origin");
-  return (
-    origin === null ||
-    origin.startsWith("chrome-extension://") ||
-    origin === new URL(request.url).origin
-  );
+  if (origin !== null) return isAllowedCorsOrigin(request, origin);
+  const secFetchSite = request.headers.get("sec-fetch-site");
+  if (secFetchSite !== null) return secFetchSite === "same-origin";
+  return request.method === "GET" || request.method === "HEAD";
+}
+
+function presentedInstanceId(headers: Headers): string | null {
+  const raw = headers.get(BROWSER_INSTANCE_HEADER)?.trim() ?? "";
+  return z.uuid().safeParse(raw).success ? raw : null;
+}
+
+function presentedBrowserLabel(headers: Headers): string | undefined {
+  const raw = headers.get(BROWSER_LABEL_HEADER)?.trim();
+  if (!raw) return undefined;
+  return raw.replace(/[\r\n\t]+/gu, " ").slice(0, 80);
 }
 
 const json = (body: unknown, status: number, headers: Headers) => {
@@ -333,56 +390,90 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   const preflight = ({ request }: { request: Request }) =>
     new Response(null, { status: 204, headers: corsHeaders(request) });
 
-  async function tokenLookup(request: Request, headers: Headers) {
-    const token = presentedCaptureToken(request.headers);
-    if (!token)
+  async function sessionInstanceLookup(
+    request: Request,
+    headers: Headers,
+    options: { fresh: boolean; autoRegister: boolean },
+  ) {
+    if (!originAllowed(request)) {
+      return {
+        ok: false as const,
+        refusal: refuse(
+          "origin_forbidden",
+          "Requests must come from the Cubby extension or app.",
+          headers,
+        ),
+      };
+    }
+    const installationId = presentedInstanceId(request.headers);
+    if (!installationId) {
+      return {
+        ok: false as const,
+        refusal: refuse(
+          "invalid_payload",
+          "Missing or invalid browser instance header.",
+          headers,
+        ),
+      };
+    }
+    const session = await deps.authenticateSession(request, {
+      fresh: options.fresh,
+    });
+    if (!session) {
       return {
         ok: false as const,
         refusal: refuse(
           "unauthorized",
-          "Connect the extension with a connection code.",
+          "Sign in to Cubby in this Chrome profile to sync.",
           headers,
         ),
       };
-    const tokenHash = await captureTokenHash(token);
+    }
+    for (const cookie of session.setCookies ?? []) {
+      headers.append("Set-Cookie", cookie);
+    }
+    const lookup = await deps.resolveInstance(session.userId, installationId, {
+      autoRegister: options.autoRegister,
+      deviceLabel: presentedBrowserLabel(request.headers),
+    });
     return {
       ok: true as const,
-      tokenHash,
-      lookup: await deps.lookupGrant(tokenHash),
+      userId: session.userId,
+      installationId,
+      lookup,
     };
   }
 
-  /** A live key, or the refusal to send. */
+  /** A live signed-in browser installation, or the refusal to send. */
   async function activeGrant(
     request: Request,
     headers: Headers,
+    options: { fresh?: boolean } = {},
   ): Promise<
     { ok: true; grant: ActiveGrant } | { ok: false; refusal: Response }
   > {
-    if (!originAllowed(request))
-      return {
-        ok: false,
-        refusal: refuse(
-          "origin_forbidden",
-          "Requests come from the Cubby extension or app.",
-          headers,
-        ),
-      };
-    const found = await tokenLookup(request, headers);
+    const found = await sessionInstanceLookup(request, headers, {
+      fresh: options.fresh ?? true,
+      autoRegister: true,
+    });
     if (!found.ok) return found;
     const { lookup } = found;
     switch (lookup.kind) {
       case "missing":
         return {
           ok: false,
-          refusal: refuse("unauthorized", "Unknown browser key.", headers),
+          refusal: refuse(
+            "unauthorized",
+            "Could not register this browser instance.",
+            headers,
+          ),
         };
       case "revoked":
         return {
           ok: false,
           refusal: refuse(
             "grant_revoked",
-            "This browser key was revoked.",
+            "This browser was disabled in Cubby.",
             headers,
           ),
         };
@@ -391,7 +482,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           ok: false,
           refusal: refuse(
             "binding_invalid",
-            "The member this key was issued to no longer holds this login.",
+            "This Cubby login is not bound to a household member.",
             headers,
           ),
         };
@@ -408,7 +499,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     }
   }
 
-  /** One token-authenticated JSON POST. */
+  /** One session-authenticated JSON POST. */
   function tokenPost<T, Out>(
     schema: z.ZodType<T>,
     out: z.ZodType<Out>,
@@ -418,13 +509,15 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       request: Request,
       headers: Headers,
     ) => Promise<Out | Response>,
-    options: { limit?: number; status?: number } = {},
+    options: { limit?: number; status?: number; fresh?: boolean } = {},
   ): HttpRouteHandlers<Record<never, never>, "POST" | "OPTIONS"> {
     return {
       OPTIONS: preflight,
       POST: async ({ request }) => {
         const headers = corsHeaders(request);
-        const grant = await activeGrant(request, headers);
+        const grant = await activeGrant(request, headers, {
+          fresh: options.fresh ?? true,
+        });
         if (!grant.ok) return grant.refusal;
         const body = await parseBody(request, schema, headers, options.limit);
         if (!body.ok) return body.response;
@@ -438,7 +531,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
   }
 
-  /** `GET|DELETE /api/capture/grant`: the extension's own key. */
+  /** `GET|DELETE /api/capture/grant`: this Chrome installation's status or disablement. */
   const grant: HttpRouteHandlers<
     Record<never, never>,
     "GET" | "DELETE" | "OPTIONS"
@@ -446,15 +539,18 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     OPTIONS: preflight,
     GET: async ({ request }) => {
       const headers = corsHeaders(request);
-      const found = await tokenLookup(request, headers);
+      const found = await sessionInstanceLookup(request, headers, {
+        fresh: false,
+        autoRegister: true,
+      });
       if (!found.ok) return found.refusal;
       const { lookup } = found;
       if (lookup.kind === "missing")
-        return refuse("unauthorized", "Unknown browser key.", headers);
+        return refuse("unauthorized", "Browser instance not found.", headers);
       if (lookup.kind === "binding_invalid")
         return refuse(
           "binding_invalid",
-          "The member this key was issued to no longer holds this login.",
+          "This Cubby login is not bound to a household member.",
           headers,
         );
       const body: BrowserCompanionGrantStatus = {
@@ -468,13 +564,14 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
     DELETE: async ({ request }) => {
       const headers = corsHeaders(request);
-      if (!originAllowed(request))
-        return refuse("origin_forbidden", "Not allowed.", headers);
-      const found = await tokenLookup(request, headers);
+      const found = await sessionInstanceLookup(request, headers, {
+        fresh: true,
+        autoRegister: false,
+      });
       if (!found.ok) return found.refusal;
       if (found.lookup.kind === "missing")
-        return refuse("unauthorized", "Unknown browser key.", headers);
-      await deps.revokeGrantByToken(found.tokenHash);
+        return new Response(null, { status: 204, headers });
+      await deps.revokeInstance(found.userId, found.installationId);
       return new Response(null, { status: 204, headers });
     },
   };
@@ -485,7 +582,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     GET: async ({ request }) => {
       const headers = corsHeaders(request);
       headers.set("Cache-Control", "private, no-cache");
-      const grant = await activeGrant(request, headers);
+      const grant = await activeGrant(request, headers, { fresh: false });
       if (!grant.ok) return grant.refusal;
       return guarded(headers, async () => {
         const body = browserCompanionConfig.parse(
@@ -540,6 +637,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     browserContextInput,
     browserContextOut,
     (grant, input) => deps.context(grant, input),
+    { fresh: false },
   );
 
   const investigate = tokenPost(
@@ -562,7 +660,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       OPTIONS: preflight,
       GET: async ({ request, params }) => {
         const headers = corsHeaders(request);
-        const grant = await activeGrant(request, headers);
+        const grant = await activeGrant(request, headers, { fresh: false });
         if (!grant.ok) return grant.refusal;
         const parsed = runShortcode.safeParse(params.shortcode);
         if (!parsed.success)
@@ -700,6 +798,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       }
       return deps.search(grant, input);
     },
+    { fresh: false },
   );
 
   const quickAction = tokenPost(

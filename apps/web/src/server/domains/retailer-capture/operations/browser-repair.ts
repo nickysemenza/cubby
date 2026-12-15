@@ -93,6 +93,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  or,
   sql,
 } from "drizzle-orm";
 import type { z } from "zod";
@@ -625,6 +626,7 @@ async function hasConnectedBrowserGrant(
         eq(browserCompanionGrant.userId, member.userId),
         eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
         isNull(browserCompanionGrant.revokedAt),
+        isNotNull(browserCompanionGrant.lastSeenAt),
       ),
     )
     .limit(1);
@@ -669,7 +671,10 @@ export async function startPurchaseRepairRun(
   },
   party: CurrentParty,
   rawInput: StartPurchaseRepairInput,
-  options?: { beforeWrite?: (tx: Database) => Promise<void> },
+  options?: {
+    beforeWrite?: (tx: Database) => Promise<void>;
+    targetGrantId?: string;
+  },
 ): Promise<StartPurchaseRepairOut> {
   const input = startPurchaseRepairInput.parse(rawInput);
   const member: CaptureMember = {
@@ -915,6 +920,9 @@ export async function startPurchaseRepairRun(
     }
     const id = runEntityId.parse(crypto.randomUUID());
     const eventId = crypto.randomUUID();
+    const persistedRunInput: PurchaseRepairRunInput = options?.targetGrantId
+      ? { ...runInput, targetGrantId: options.targetGrantId }
+      : runInput;
     const row = await insertWithShortcode(tx, "run", {
       id,
       ledgerPartyId: party.id,
@@ -934,7 +942,7 @@ export async function startPurchaseRepairRun(
       dispatchEventId: eventId,
       agentSessionId: importRunAgentIdentity(id, "purchase_repair"),
       notes: runNotes,
-      input: runInput,
+      input: persistedRunInput,
     });
     await scheduleCoordinatorExecution(databaseForTransaction(tx), {
       runId: row.id,
@@ -2320,6 +2328,7 @@ export async function enqueueBrowserCommand(
       expectedHost: parsedUrl.hostname.toLowerCase(),
       sectionHint: input.sectionHint ?? null,
       status: "pending",
+      targetGrantId: loaded.input.targetGrantId ?? null,
       expiresAt,
       createdAt: now,
       updatedAt: now,
@@ -2500,6 +2509,10 @@ export async function claimNextBrowserCommand(
           eq(browserAgentCommand.userId, grant.member.userId),
           eq(browserAgentCommand.status, "pending"),
           gt(browserAgentCommand.expiresAt, now),
+          or(
+            isNull(browserAgentCommand.targetGrantId),
+            eq(browserAgentCommand.targetGrantId, grant.grantId),
+          ),
           isNull(runTable.deletedAt),
           isNull(runTable.retiredAt),
         ),
@@ -7418,7 +7431,10 @@ export async function startBrowserInvestigateFromGrant(
     },
     party,
     startInput,
-    { beforeWrite: (tx) => fenceGrant(tx, grant) },
+    {
+      beforeWrite: (tx) => fenceGrant(tx, grant),
+      targetGrantId: grant.grantId,
+    },
   );
   return {
     runId: started.runId,

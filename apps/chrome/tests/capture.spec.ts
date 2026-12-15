@@ -247,7 +247,7 @@ test("revocation in Cubby stops collection", async () => {
     harness.mock.revoke();
     await visit(harness, orderUrlFor(SECOND_ORDER));
     await expect(options.locator("#connection-status")).toContainText(
-      "Stopped: This capture key was revoked.",
+      "Disabled: This capture key was revoked.",
     );
     expect(harness.mock.clips).toHaveLength(1);
     // Stopped for good: later visits send nothing until a new code.
@@ -305,15 +305,15 @@ test("denying a store, the local pause, or disconnecting stops collection", asyn
 
     await options.locator("#settings summary").click();
     await options
-      .getByRole("button", { name: "Disconnect and revoke key" })
+      .getByRole("button", { name: "Disable this browser" })
       .click();
     await expect(options.locator("#connection-status")).toHaveText(
-      "Not connected.",
+      /Disabled:/u,
     );
     expect(harness.mock.revokedBy).toBe("extension");
     expect(
       await harness.worker.evaluate(() =>
-        chrome.storage.local.get(["connection", "config", "activity"]),
+        chrome.storage.local.get(["config", "activity"]),
       ),
     ).toEqual({});
     await visit(harness, orderUrlFor(SECOND_ORDER));
@@ -379,19 +379,15 @@ test("knownIndex lights up a green checkmark badge offline with zero network cal
   }
 });
 
-test("a connection code for a Cubby this build was not configured for is refused", async () => {
+test("an origin for a Cubby this build was not configured for is refused", async () => {
   const harness = await launch("consented");
   try {
     const options = await openOptions(harness);
-    const elsewhere = Buffer.from("https://cubby.example").toString(
-      "base64url",
-    );
-    await options
-      .getByLabel("Connection code from Cubby")
-      .fill(`cubbycap1.${elsewhere}.${harness.mock.token}`);
-    await options.getByRole("button", { name: "Connect" }).click();
+    await options.locator("#settings > summary").click();
+    await options.locator("#dev-origin-input").fill("https://cubby.example");
+    await options.getByRole("button", { name: "Use server" }).click();
     await expect(options.locator("#connect-error")).toHaveText(
-      "That is not a Cubby connection code.",
+      "That Cubby origin is not allowed by this build.",
     );
     expect(
       await harness.worker.evaluate(() =>
@@ -415,19 +411,19 @@ test("a saved connection for an excluded origin never sends requests", async () 
         body: JSON.stringify({ status: "active" }),
       });
     });
-    await harness.worker.evaluate(async (token) => {
+    await harness.worker.evaluate(async () => {
       await chrome.storage.local.set({
         connection: {
           origin: "https://cubby.example",
-          token,
+          installationId: "00000000-0000-4000-8000-000000000099",
           refusedAt: null,
           refusal: null,
         },
       });
-    }, harness.mock.token);
+    });
     const options = await openOptions(harness);
     await expect(options.locator("#connection-status")).toHaveText(
-      "Not connected.",
+      "Select a Cubby server",
     );
     await visit(harness, ORDER_URL);
     await quiet();

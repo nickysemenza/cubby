@@ -121,4 +121,21 @@
 
   hostWindow[CLEANUP_KEY] = detach;
   window.addEventListener("message", onMessage);
+
+  // Nudge the service worker whenever a Cubby tab loads so signing into Cubby
+  // in Chrome brings the extension online automatically without any clicks.
+  try {
+    if (chrome.runtime?.id) {
+      void chrome.runtime
+        .sendMessage({
+          type: "bridge",
+          command: "nudgeSync",
+          payload: {},
+          origin: window.location.origin,
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // Ignore if context is already shutting down.
+  }
 })();

@@ -10,6 +10,7 @@ import {
   parseEntityId,
   parseEntityRef,
   parseShortcodeFor,
+  userId as userIdSchema,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
 import {
@@ -74,6 +75,8 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { setEntityCoverPreference } from "~/server/generic/entity-links/repo/entity-media";
 import { findSearchHits } from "~/server/generic/search/service/search.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { getAuth } from "~/server/http/auth";
+import { authenticateHttpSession } from "~/server/http/http-session-cache";
 import {
   buildCrudServices,
   createRequestContext,
@@ -85,12 +88,12 @@ import { effectiveDeniedDomains } from "../policy/browser-policy";
 import {
   fenceGrant,
   lockCapture,
-  lookupGrant,
   memberAccounts,
   orderAccountConflict,
   recordGrantCapture,
   recordHeartbeat,
-  revokeGrantByToken,
+  resolveBrowserInstance,
+  revokeBrowserInstance,
   touchGrant,
   toBinding,
   withGrantFence,
@@ -1015,13 +1018,50 @@ type ClipReaders = Partial<
   >
 >;
 
+const sessionDataCookieName =
+  /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
+
 export function captureDepsForDatabase(
   db: Database,
   readers: ClipReaders = {},
+  options: {
+    authenticateSession?: CaptureDeps["authenticateSession"];
+  } = {},
 ): CaptureDeps {
   return {
-    lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
-    revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
+    authenticateSession:
+      options.authenticateSession ??
+      (async (request, { fresh }) => {
+        // Capture routes authenticate exclusively via Better Auth's session
+        // cookie — strip any foreign Authorization header so bearer tokens
+        // cannot bypass cookie-session semantics here.
+        const headers = new Headers(request.headers);
+        headers.delete("authorization");
+        const auth = getAuth();
+        const result = await authenticateHttpSession({
+          headers,
+          getSession: (opts) => auth.api.getSession(opts),
+          fresh,
+        });
+        const session = result.response;
+        if (!session) return null;
+        const setCookies = result.headers
+          .getSetCookie()
+          .filter((cookie) => {
+            const sep = cookie.indexOf("=");
+            return (
+              sep > 0 && sessionDataCookieName.test(cookie.slice(0, sep).trim())
+            );
+          });
+        return {
+          userId: userIdSchema.parse(session.user.id),
+          ...(setCookies.length > 0 ? { setCookies } : {}),
+        };
+      }),
+    resolveInstance: (uid, installationId, opts) =>
+      resolveBrowserInstance(db, uid, installationId, opts),
+    revokeInstance: (uid, installationId) =>
+      revokeBrowserInstance(db, uid, installationId),
 
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
@@ -1291,8 +1331,11 @@ export function captureDepsForDatabase(
   };
 }
 
-export function captureForDatabase(db: Database) {
-  return createCaptureHandlers(captureDepsForDatabase(db));
+export function captureForDatabase(
+  db: Database,
+  options?: { authenticateSession?: CaptureDeps["authenticateSession"] },
+) {
+  return createCaptureHandlers(captureDepsForDatabase(db, {}, options));
 }
 
 export const captureHandlers = captureForDatabase(productionDb);

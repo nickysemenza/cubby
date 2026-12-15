@@ -9,6 +9,7 @@ export type ChromeBridgeStatus = {
   version: string | null;
   connected: boolean;
   origin: string | null;
+  grantId?: string | null;
   deviceLabel: string | null;
   memberName: string | null;
   paused: boolean;
@@ -117,15 +118,6 @@ function pingChromeBridge(): Promise<ChromeBridgeStatus | null> {
   return sendChromeBridgeCommand<ChromeBridgeStatus>("ping", {}, 2_500).then(
     (res) => (res.ok ? res.data : null),
   );
-}
-
-export function connectChromeBridge(connectionCode: string) {
-  return sendChromeBridgeCommand<{
-    connected: boolean;
-    version: string;
-    deviceLabel: string | null;
-    memberName: string | null;
-  }>("connect", { connectionCode }, 15_000);
 }
 
 export function captureUrlWithChrome(options: {

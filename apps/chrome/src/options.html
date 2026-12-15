@@ -37,28 +37,22 @@
       <section id="connection" class="connection-meta" aria-label="Connection">
         <p id="account" hidden></p>
         <div id="connect-panel" hidden>
-          <a
-            id="connect-one-click"
-            class="primary-link"
-            target="_blank"
-            rel="noreferrer"
-            hidden
-            >Connect to Cubby →</a
-          >
-          <details id="manual-connect">
-            <summary>Use a connection code</summary>
-            <form id="connect-form">
-              <label for="connection-code">Connection code from Cubby</label>
-              <input
-                type="password"
-                id="connection-code"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="cubbycap1.…"
-              />
-              <button type="submit">Connect</button>
-            </form>
-          </details>
+          <div class="actions">
+            <a
+              id="signin-link"
+              class="primary-link"
+              target="_blank"
+              rel="noreferrer"
+              hidden
+              >Sign in to Cubby →</a
+            >
+            <button id="retry-sync" class="secondary" type="button" hidden>
+              Retry sync
+            </button>
+            <button id="reenable-browser" type="button" hidden>
+              Re-enable this browser
+            </button>
+          </div>
         </div>
       </section>
       <p id="connect-error" role="alert" hidden></p>
@@ -205,9 +199,20 @@
               Reset to release
             </button>
           </li>
+          <li id="dev-origin-row" class="updater-row" hidden>
+            <form id="dev-origin-form" class="updater-check-controls">
+              <input
+                id="dev-origin-input"
+                type="url"
+                placeholder="http://localhost:3000"
+                aria-label="Local Cubby origin"
+              />
+              <button type="submit" class="secondary">Use server</button>
+            </form>
+          </li>
           <li>
             <button id="disconnect" class="secondary" type="button">
-              Disconnect and revoke key
+              Disable this browser
             </button>
           </li>
         </ul>

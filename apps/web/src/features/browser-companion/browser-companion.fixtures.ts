@@ -43,7 +43,6 @@ interface CaptureCall {
 let restoreDispatch: (() => void) | null = null;
 
 const WRITES = [
-  browserCompanion.createGrant,
   browserCompanion.revokeGrant,
   browserCompanion.updateSettings,
 ];
@@ -71,17 +70,6 @@ export function stubCaptureServer(
     switch (operation) {
       case "browserCompanion.overview":
         return structuredClone(state);
-      case "browserCompanion.createGrant": {
-        const created = grant({
-          id: "00000000-0000-4000-8000-000000000099",
-          deviceLabel: (input as { deviceLabel: string }).deviceLabel,
-          grantedOrigins: [],
-          lastSeenAt: null,
-          createdAt: "2026-12-13T10:00:00.000Z",
-        });
-        state.grants.push(created);
-        return { grant: created, connectionCode: "cubby-test-connection-code" };
-      }
       case "browserCompanion.revokeGrant": {
         const { grantId } = input as { grantId: string };
         const target = state.grants.find((entry) => entry.id === grantId);

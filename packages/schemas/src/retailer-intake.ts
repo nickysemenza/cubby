@@ -156,10 +156,3 @@ const retailerIntakeOrder = z
       });
   });
 export type RetailerIntakeOrder = z.infer<typeof retailerIntakeOrder>;
-
-/**
- * `cubbycap1.<base64url origin>.<token>`: everything the extension needs to
- * reach one Cubby, so the public extension source carries no private origin.
- */
-export const CAPTURE_CONNECTION_PREFIX = "cubbycap1";
-export const CAPTURE_TOKEN_PATTERN = /^cct_[A-Za-z0-9_-]{43}$/u;

@@ -44,6 +44,7 @@ export function isConfigFresh(
 
 export type SyncResult =
   | { status: "ok"; config: CachedConfig }
+  | { status: "signed_out" }
   | { status: "revoked" }
   | { status: "unavailable"; config: CachedConfig | null };
 
@@ -54,13 +55,14 @@ export function syncConfig(
   connection: Connection,
   options: { force?: boolean } = {},
 ): Promise<SyncResult> {
-  const key = `${connection.origin}\0${connection.token}\0${options.force ? "force" : "cached"}`;
+  const key = `${connection.origin}\0${connection.installationId}\0${options.force ? "force" : "cached"}`;
   const existing = inflight.get(key);
   if (existing) return existing;
   const task = (async (): Promise<SyncResult> => {
     const { config: cached } = await readState();
     if (
       !options.force &&
+      !connection.signedOut &&
       cached &&
       Date.now() - Date.parse(cached.syncedAt) < FRESH_MS
     )
@@ -73,6 +75,9 @@ export function syncConfig(
       if (result.revoked) {
         await recordConfigSyncRevoked(connection, seq);
         return { status: "revoked" };
+      }
+      if (result.signedOut) {
+        return { status: "signed_out" };
       }
       if (result.status === 304 && cached) {
         const next = { ...cached, syncedAt: new Date().toISOString() };

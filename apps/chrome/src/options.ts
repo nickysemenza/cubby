@@ -28,7 +28,11 @@ import type {
 } from "./api.ts";
 import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
-import { CAPTURE_ORIGINS, UPDATER_ENABLED } from "./capture-origins.ts";
+import {
+  ALLOW_LOCAL_ORIGINS,
+  CAPTURE_ORIGINS,
+  UPDATER_ENABLED,
+} from "./capture-origins.ts";
 import {
   BROAD_ORIGINS,
   hasBroadAccess,
@@ -41,7 +45,8 @@ import { displayDomain } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type DebugSnapshot, type Detected } from "./messages.ts";
 import {
-  parseConnectionCode,
+  ensureDefaultConnection,
+  isAllowedCaptureOrigin,
   readSession,
   readState,
   setPaused,
@@ -58,10 +63,12 @@ const byId = <T extends HTMLElement>(id: string) =>
 const connectionStatus = byId("connection-status");
 const connectionDot = byId("connection-dot");
 const connectPanel = byId("connect-panel");
-const connectOneClick = byId<HTMLAnchorElement>("connect-one-click");
-const manualConnect = byId<HTMLDetailsElement>("manual-connect");
-const connectForm = byId<HTMLFormElement>("connect-form");
-const codeInput = byId<HTMLInputElement>("connection-code");
+const signinLink = byId<HTMLAnchorElement>("signin-link");
+const retrySyncBtn = byId<HTMLButtonElement>("retry-sync");
+const reenableBrowserBtn = byId<HTMLButtonElement>("reenable-browser");
+const devOriginRow = byId("dev-origin-row");
+const devOriginForm = byId<HTMLFormElement>("dev-origin-form");
+const devOriginInput = byId<HTMLInputElement>("dev-origin-input");
 const connectError = byId<HTMLParagraphElement>("connect-error");
 const account = byId("account");
 const manage = byId<HTMLAnchorElement>("manage");
@@ -488,28 +495,38 @@ async function render() {
   const session = await readSession();
   const { connection } = state;
   if (version !== revision) return;
-  const usable = Boolean(connection && !connection.refusedAt);
+  const usable = Boolean(
+    connection && !connection.refusedAt && !connection.signedOut,
+  );
   const config = state.config?.config ?? null;
-  connectPanel.hidden = usable;
-  const primaryOrigin = CAPTURE_ORIGINS[0] ?? null;
+  const primaryOrigin = connection?.origin ?? CAPTURE_ORIGINS[0] ?? null;
+  const needsSignIn = Boolean(
+    !connection || connection.signedOut || (!connection.refusedAt && !config),
+  );
+  const isDisabled = Boolean(connection?.refusedAt);
+  connectPanel.hidden = usable && !!config;
+  signinLink.hidden = !primaryOrigin || isDisabled;
   if (primaryOrigin) {
-    connectOneClick.hidden = false;
-    connectOneClick.href = new URL(
-      "/settings/connections?connectChrome=1#browser-companion",
-      primaryOrigin,
-    ).href;
-  } else {
-    connectOneClick.hidden = true;
-    manualConnect.open = true;
+    signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
   }
-  byId("settings").hidden = !connection;
-  manage.hidden = !connection;
-  if (connection)
+  retrySyncBtn.hidden = !connection || isDisabled || (usable && !!config);
+  reenableBrowserBtn.hidden = !isDisabled;
+  devOriginRow.hidden = !ALLOW_LOCAL_ORIGINS;
+  if (
+    ALLOW_LOCAL_ORIGINS &&
+    document.activeElement !== devOriginInput &&
+    connection?.origin
+  ) {
+    devOriginInput.value = connection.origin;
+  }
+  byId("settings").hidden = !connection && !ALLOW_LOCAL_ORIGINS;
+  manage.hidden = !primaryOrigin;
+  if (primaryOrigin)
     manage.href = new URL(
       "/settings/connections#browser-companion",
-      connection.origin,
+      primaryOrigin,
     ).href;
-  pauseRow.hidden = !usable;
+  pauseRow.hidden = !usable || !config;
   pause.checked = state.paused;
   const liveReady = usable && !state.paused && !!config;
   connectionStatus.classList.toggle("on", liveReady);
@@ -524,14 +541,20 @@ async function render() {
   }
   searchSection.hidden = !usable || !config;
   connectionStatus.textContent = !connection
-    ? "Not connected."
-    : connection.refusedAt
-      ? "Stopped: " + connection.refusal
-      : !config
-        ? "Connection unavailable"
-        : state.paused
-          ? "Connected · Paused"
-          : "Connected";
+    ? ALLOW_LOCAL_ORIGINS
+      ? "Select a Cubby server"
+      : "Not configured"
+    : isDisabled
+      ? "Disabled: " + (connection.refusal ?? "Disabled in Cubby")
+      : connection.signedOut
+        ? "Sign in to Cubby"
+        : !config
+          ? needsSignIn
+            ? "Sign in to Cubby"
+            : "Connection unavailable"
+          : state.paused
+            ? "Connected · Paused"
+            : "Connected";
   account.hidden = !usable || !config;
   account.textContent = config
     ? [connection?.deviceLabel ?? config.grant.deviceLabel, config.member.name]
@@ -2912,8 +2935,8 @@ let activeSearchConnection: ExtensionState["connection"] = null;
 function connectionKeyOf(
   connection: ExtensionState["connection"],
 ): string | null {
-  if (!connection || connection.refusedAt) return null;
-  return `${connection.origin}|${connection.token}`;
+  if (!connection || connection.refusedAt || connection.signedOut) return null;
+  return `${connection.origin}|${connection.installationId}`;
 }
 
 function clearSearch() {
@@ -2959,7 +2982,7 @@ searchInput.addEventListener("input", () => {
         query,
         limit: 8,
         expectedOrigin: initiatingConn.origin,
-        expectedToken: initiatingConn.token,
+        expectedInstallationId: initiatingConn.installationId,
       }).catch(() => null);
       if (seq !== searchSeq) return;
       const freshState = await readState();
@@ -3031,21 +3054,55 @@ pause.addEventListener("change", () => {
   void setPaused(pause.checked);
 });
 
-connectForm.addEventListener("submit", (event) => {
+retrySyncBtn.addEventListener("click", () => {
+  retrySyncBtn.disabled = true;
+  showError(null);
+  void ensureDefaultConnection()
+    .then(() => sendToWorker<boolean>({ type: "sync-config" }))
+    .catch(() => false)
+    .then(async (ok) => {
+      retrySyncBtn.disabled = false;
+      if (!ok) {
+        const latest = await readState();
+        if (!latest.connection?.signedOut && !latest.connection?.refusedAt) {
+          showError("Could not reach Cubby. Check that you are signed in.");
+        }
+      }
+      await start();
+    });
+});
+
+reenableBrowserBtn.addEventListener("click", () => {
+  reenableBrowserBtn.disabled = true;
+  showError(null);
+  void sendToWorker<boolean>({ type: "re-enable-browser" })
+    .catch(() => false)
+    .then(async () => {
+      reenableBrowserBtn.disabled = false;
+      await start();
+    });
+});
+
+devOriginForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  void (async () => {
-    const parsed = parseConnectionCode(codeInput.value);
-    if (!parsed) {
-      showError("That is not a Cubby connection code.");
-      return;
-    }
-    showError(null);
-    activeSearchConnection = null;
-    clearSearch();
-    await writeConnection({ ...parsed, refusedAt: null, refusal: null });
-    codeInput.value = "";
-    await start();
-  })();
+  const raw = devOriginInput.value.trim();
+  let origin = "";
+  try {
+    origin = new URL(raw).origin;
+  } catch {
+    showError("Enter a valid http:// or https:// Cubby origin.");
+    return;
+  }
+  if (!isAllowedCaptureOrigin(origin)) {
+    showError("That Cubby origin is not allowed by this build.");
+    return;
+  }
+  showError(null);
+  activeSearchConnection = null;
+  clearSearch();
+  void sendToWorker<boolean>({ type: "set-dev-origin", origin })
+    .catch(() => false)
+    .then(() => start());
 });
 
 function triggerStagedUpdateReload() {
@@ -3112,14 +3169,20 @@ byId("disconnect").addEventListener("click", () => {
   clearSearch();
   void (async () => {
     const { connection } = await readState();
-    await writeConnection(null);
     page = null;
     liveRunStatus = null;
-    if (connection)
+    if (connection) {
       await cubby(connection, "grant", {
         method: "DELETE",
         timeout: 8_000,
       }).catch(() => null);
+      await writeConnection({
+        ...connection,
+        signedOut: false,
+        refusedAt: new Date().toISOString(),
+        refusal: "Disabled on this browser.",
+      });
+    }
     await render();
   })();
 });
@@ -3213,6 +3276,7 @@ if (isSidePanel) {
 
 /** Syncs config first so newly denied sites are never read, then loads page & active Pi Run. */
 async function start() {
+  await ensureDefaultConnection();
   await refreshSidePanelOpen();
   await render();
   void refreshUpdaterStatus();

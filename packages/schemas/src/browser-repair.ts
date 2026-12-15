@@ -451,6 +451,7 @@ export const purchaseRepairRunInput = z.union([
     purchaseShortcode: purchaseShortcode,
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    targetGrantId: z.uuid().optional(),
   }),
   z.object({
     kind: z.literal("purchase_repair"),
@@ -462,6 +463,7 @@ export const purchaseRepairRunInput = z.union([
     vendorName: z.string().trim().min(1).max(240),
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    targetGrantId: z.uuid().optional(),
   }),
   z.object({
     kind: z.literal("purchase_repair"),
@@ -473,6 +475,7 @@ export const purchaseRepairRunInput = z.union([
     vendorId: z.uuid().nullable(),
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    targetGrantId: z.uuid().optional(),
   }),
 ]);
 export type PurchaseRepairRunInput = z.infer<typeof purchaseRepairRunInput>;

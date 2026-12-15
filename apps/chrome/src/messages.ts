@@ -120,12 +120,14 @@ export type WorkerRequest =
       query: string;
       limit?: number;
       expectedOrigin: string;
-      expectedToken: string;
+      expectedInstallationId: string;
     }
   | { type: "quick-action"; action: QuickActionRequest }
   | { type: "open-url-tab"; url: string }
   | { type: "dismiss-active-run" }
   | { type: "sync-config" }
+  | { type: "re-enable-browser"; origin?: string }
+  | { type: "set-dev-origin"; origin: string }
   | { type: "updater-status" }
   | { type: "updater-check" }
   | { type: "updater-activate" }

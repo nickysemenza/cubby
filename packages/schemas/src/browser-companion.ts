@@ -101,11 +101,7 @@ export type BrowserCompanionGrantSummary = z.infer<
   typeof browserCompanionGrantSummary
 >;
 
-export const createBrowserCompanionGrantInput = z.strictObject({
-  deviceLabel: z.string().trim().min(1).max(80),
-});
-
-/** `browserCompanion.revokeGrant`: one of the member's own keys. */
+/** `browserCompanion.revokeGrant`: disable one of the member's Chrome instances. */
 export const revokeBrowserCompanionGrantInput = z.strictObject({
   grantId: z.uuid(),
 });
@@ -114,13 +110,7 @@ export const revokeBrowserCompanionGrantOut = z.object({
   revoked: z.boolean(),
 });
 
-export const createBrowserCompanionGrantOut = z.object({
-  grant: browserCompanionGrantSummary,
-  /** Shown once; the server keeps only the token's hash. */
-  connectionCode: z.string(),
-});
-
-/** `GET /api/capture/grant`: what the extension may learn about its own key. */
+/** `GET /api/capture/grant`: what the extension may learn about its own browser instance. */
 export const browserCompanionGrantStatus = z.object({
   status: z.enum(["active", "revoked"]),
   deviceLabel: z.string(),

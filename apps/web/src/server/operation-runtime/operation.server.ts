@@ -814,12 +814,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             async () => (await selected.currentParty())?.id ?? null,
             () => options.run(selected, input, signal),
           );
-        // Operations that return one-time plaintext credentials (such as a
-        // Browser Companion connection code) must never persist their output
-        // in the replay ledger, preserving the hash-only storage guarantee.
-        const NO_REPLAY_OPERATIONS = new Set<string>([
-          "browserCompanion.createGrant",
-        ]);
         const isSessionWrite =
           state.mutationStarted &&
           // Health batches are idempotent by sample identity. Every retry must
@@ -827,7 +821,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           !definition.id.startsWith("health.") &&
           !definition.id.startsWith("coaching.") &&
           supplied !== null &&
-          !NO_REPLAY_OPERATIONS.has(definition.id) &&
           !context.actorContext.receiptRunId &&
           !principal.delegation;
         const outputSchema = isOutputSchemaResolver(options.outputSchema)

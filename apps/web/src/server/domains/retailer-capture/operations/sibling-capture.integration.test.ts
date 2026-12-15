@@ -19,13 +19,16 @@ import {
 } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 
-import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
-import { insertMemberGrant } from "../repo/grants";
+import { resolveBrowserInstance } from "../repo/grants";
 import {
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
-import { createCaptureHandlers } from "./capture-endpoint";
+import {
+  BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+} from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 
 type Line = {
@@ -73,13 +76,11 @@ describe("Sibling retailer captures and observed Products", () => {
       vendorId: grocery.id,
     });
     const member = { userId: actor.userId, ledgerPartyId: party.id };
-    const token = mintCaptureToken();
-    await insertMemberGrant(
-      db,
-      member,
-      "Synthetic browser",
-      await captureTokenHash(token),
-    );
+    const installationId = crypto.randomUUID();
+    await resolveBrowserInstance(db, actor.userId, installationId, {
+      autoRegister: true,
+      deviceLabel: "Synthetic browser",
+    });
     const card = await insert(db, "financialAccount", {
       name: "Synthetic card",
       identity: { kind: "cash" },
@@ -89,7 +90,16 @@ describe("Sibling retailer captures and observed Products", () => {
     // path from here without a model call.
     let read: BrowserExtractedOrder | null = null;
     const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(db, { extractOrder: async () => read }),
+      captureDepsForDatabase(
+        db,
+        { extractOrder: async () => read },
+        {
+          authenticateSession: async (req) =>
+            req.headers.get("cookie") === `session=${actor.userId}`
+              ? { userId: actor.userId }
+              : null,
+        },
+      ),
     );
     let day = 0;
     /** Clip one order page at `host`; a posted card charge corroborates it. */
@@ -155,8 +165,9 @@ describe("Sibling retailer captures and observed Products", () => {
         request: new Request("https://cubby.example.test/api/capture/clip", {
           method: "POST",
           headers: {
-            Authorization: "CubbyCapture " + token,
-            origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            cookie: `session=${actor.userId}`,
+            [BROWSER_INSTANCE_HEADER]: installationId,
+            origin: PINNED_CHROME_EXTENSION_ORIGIN,
             "content-type": "application/json",
           },
           body: JSON.stringify({
@@ -222,8 +233,9 @@ describe("Sibling retailer captures and observed Products", () => {
         request: new Request("https://cubby.example.test/api/capture/clip", {
           method: "POST",
           headers: {
-            Authorization: "CubbyCapture " + token,
-            origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            cookie: `session=${actor.userId}`,
+            [BROWSER_INSTANCE_HEADER]: installationId,
+            origin: PINNED_CHROME_EXTENSION_ORIGIN,
             "content-type": "application/json",
           },
           body: JSON.stringify(body),

@@ -22,7 +22,7 @@ import type {
   VendorAccountId,
   VendorId,
 } from "@cubby/schemas/identifiers";
-import { getTableName, sql } from "drizzle-orm";
+import { getTableName, isNotNull, sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   check,
@@ -55,10 +55,10 @@ const fk = (table: string, column: string, target: string) =>
   [table, column, target, "id", "fk"].join("_").slice(0, 63);
 
 /**
- * One revocable Browser Companion key per member Chrome installation. Only
- * the token's SHA-256 is stored. The member party is re-read on every call, so
- * a login that no longer holds the party stops the grant without a separate
- * revocation; the VendorAccount is resolved per capture from the page.
+ * One revocable Browser Companion registration per member Chrome installation.
+ * Authenticated via Better Auth's session cookie; `installationId` is a
+ * non-secret per-profile UUID that identifies the Chrome profile for Pi
+ * command routing, media reservations, and explicit per-browser disablement.
  */
 export const browserCompanionGrant = pgTable(
   "BrowserCompanionGrant",
@@ -66,9 +66,9 @@ export const browserCompanionGrant = pgTable(
     id: pkUuid(),
     userId: text("userId").notNull().$type<UserId>(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    installationId: uuid("installationId"),
     deviceLabel: text("deviceLabel").notNull(),
     extensionVersion: text("extensionVersion"),
-    tokenHash: text("tokenHash").notNull(),
     /** Host permission patterns Chrome reported on its last heartbeat. */
     grantedOrigins: jsonb("grantedOrigins")
       .$type<string[]>()
@@ -95,13 +95,11 @@ export const browserCompanionGrant = pgTable(
       columns: [table.ledgerPartyId],
       foreignColumns: [ledgerParty.id],
     }),
-    uniqueIndex("BrowserCompanionGrant_tokenHash_key").on(table.tokenHash),
+    uniqueIndex("BrowserCompanionGrant_member_installation_key")
+      .on(table.userId, table.ledgerPartyId, table.installationId)
+      .where(isNotNull(table.installationId)),
     index("BrowserCompanionGrant_userId_idx").on(table.userId),
     index("BrowserCompanionGrant_ledgerPartyId_idx").on(table.ledgerPartyId),
-    check(
-      "BrowserCompanionGrant_tokenHash_check",
-      sql`${table.tokenHash} ~ '^[a-f0-9]{64}$'`,
-    ),
     check(
       "BrowserCompanionGrant_grantedOrigins_check",
       sql`jsonb_typeof(${table.grantedOrigins}) = 'array'`,
@@ -385,6 +383,8 @@ export const browserAgentCommand = pgTable(
       .notNull()
       .default("pending")
       .$type<BrowserCommandStatus>(),
+    /** Preferred browser instance that started this Run, if any. */
+    targetGrantId: uuid("targetGrantId"),
     claimedByGrantId: uuid("claimedByGrantId"),
     /** Unique nonce generated on each claim so late results from prior leases cannot settle a reclaimed command. */
     claimToken: uuid("claimToken"),
@@ -420,6 +420,15 @@ export const browserAgentCommand = pgTable(
     foreignKey({
       name: fk(
         "BrowserAgentCommand",
+        "targetGrantId",
+        "BrowserCompanionGrant",
+      ),
+      columns: [table.targetGrantId],
+      foreignColumns: [browserCompanionGrant.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: fk(
+        "BrowserAgentCommand",
         "claimedByGrantId",
         "BrowserCompanionGrant",
       ),
@@ -432,6 +441,7 @@ export const browserAgentCommand = pgTable(
       table.expiresAt,
     ),
     index("BrowserAgentCommand_runId_idx").on(table.runId),
+    index("BrowserAgentCommand_targetGrantId_idx").on(table.targetGrantId),
     index("BrowserAgentCommand_claimedByGrantId_idx").on(
       table.claimedByGrantId,
     ),

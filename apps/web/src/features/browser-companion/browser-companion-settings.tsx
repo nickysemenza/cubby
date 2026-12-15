@@ -8,7 +8,7 @@ import {
   liveGrants,
   useBrowserCompanionOverview,
 } from "./browser-companion-data";
-import { ConnectBrowserForm, ConnectedBrowserList } from "./connected-browsers";
+import { BrowserInstallHint, ConnectedBrowserList } from "./connected-browsers";
 import { MemberDefaults } from "./member-defaults";
 
 /**
@@ -30,11 +30,11 @@ export function BrowserCompanionSettings() {
   return (
     <Stack gap="lg">
       <Description size="xs" className="max-w-prose">
-        The Cubby Capture extension works automatically across HTTPS sites: it
-        shows what Cubby already knows, records order pages you open, saves
-        products and recipes in one click, and lets Cubby investigate orders and
-        accounts directly in Chrome. Each browser gets its own key, and you can
-        revoke any of them here.
+        The Cubby Capture extension works automatically whenever you are signed
+        in to Cubby in Chrome: it shows what Cubby already knows, records order
+        pages you open, saves products and recipes in one click, and lets Cubby
+        investigate orders and accounts directly in Chrome. You can disable any
+        browser installation below.
       </Description>
       <Section
         headingAs="h3"
@@ -44,7 +44,7 @@ export function BrowserCompanionSettings() {
       >
         <Stack gap="md">
           <ConnectedBrowserList grants={grants} />
-          <ConnectBrowserForm />
+          <BrowserInstallHint />
         </Stack>
       </Section>
       <MemberDefaults settings={settings} />

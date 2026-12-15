@@ -821,25 +821,9 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
       data: { installed: true, version: "2.72.0", connected: false },
     });
 
-    // A syntactically valid connection code minted for another allowed origin
-    // is rejected by the bridge's same-origin guard.
-    const wrongOriginCode = `cubbycap1.${Buffer.from("http://127.0.0.1:9").toString("base64url")}.cct_${"Z".repeat(43)}`;
-    const rejected = await bridgeCall("connect", {
-      connectionCode: wrongOriginCode,
-    });
-    expect(rejected).toMatchObject({
-      ok: false,
-      error: "Connection code origin does not match this Cubby page.",
-    });
-
-    // A same-origin code pairs immediately with zero manual copy/paste.
-    const connected = await bridgeCall("connect", {
-      connectionCode: harness.mock.connectionCode,
-    });
-    expect(connected).toMatchObject({
-      ok: true,
-      data: { connected: true, version: "2.72.0" },
-    });
+    // Signing into Cubby and pointing the dev build at this server connects
+    // automatically via session cookies with zero connection codes.
+    await connect(harness);
 
     const after = await bridgeCall("ping");
     expect(after).toMatchObject({

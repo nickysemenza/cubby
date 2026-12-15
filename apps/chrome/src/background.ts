@@ -63,11 +63,12 @@ import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  ensureDefaultConnection,
   isAllowedCaptureOrigin,
-  parseConnectionCode,
   prepareStorage,
   readSession,
   readState,
+  rotateBrowserInstallation,
   sameConnection,
   writeConnection,
   writeSession,
@@ -176,7 +177,8 @@ async function startup() {
 }
 
 async function refreshConfig(): Promise<boolean> {
-  const { connection } = await readState();
+  const connection =
+    (await readState()).connection ?? (await ensureDefaultConnection());
   if (!connection || connection.refusedAt) return false;
   const sync = await syncConfig(connection, { force: true });
   if (sync.status !== "ok") return false;
@@ -772,71 +774,6 @@ type BridgeResponse =
   | { ok: true; data: unknown }
   | { ok: false; error: string; needsHuman?: boolean };
 
-async function bridgeConnect(
-  data: Record<string, unknown>,
-  senderOrigin: string | null,
-  manifestVersion: string,
-): Promise<BridgeResponse> {
-  const code =
-    typeof data["connectionCode"] === "string" ? data["connectionCode"] : "";
-  const parsed = parseConnectionCode(code);
-  if (!parsed) return { ok: false, error: "Not a valid connection code." };
-  if (senderOrigin && parsed.origin !== senderOrigin)
-    return {
-      ok: false,
-      error: "Connection code origin does not match this Cubby page.",
-    };
-  if (senderOrigin) {
-    const existing = (await readState()).connection;
-    if (existing && !existing.refusedAt && existing.origin !== senderOrigin)
-      return {
-        ok: false,
-        error:
-          "Cubby Capture is already connected to another Cubby deployment. Disconnect it in the extension first.",
-      };
-  }
-  const candidate: Connection = {
-    ...parsed,
-    refusedAt: null,
-    refusal: null,
-  };
-  const probe = await cubby<{
-    grant?: { deviceLabel?: string | null };
-    member?: { name?: string | null };
-  }>(candidate, "config").catch(() => null);
-  if (!probe)
-    return { ok: false, error: "Couldn’t reach Cubby to verify the code." };
-  if (probe.revoked)
-    return { ok: false, error: "That connection code was already revoked." };
-  if (!probe.ok)
-    return { ok: false, error: "Couldn’t verify that connection code." };
-  const bound: Connection = {
-    ...candidate,
-    deviceLabel: probe.body?.grant?.deviceLabel ?? null,
-  };
-  const wrote = await writeConnection(
-    bound,
-    senderOrigin ? { onlyForOrigin: senderOrigin } : {},
-  );
-  if (!wrote)
-    return {
-      ok: false,
-      error:
-        "Cubby Capture is already connected to another Cubby deployment. Disconnect it in the extension first.",
-    };
-  const sync = await syncConfig(bound, { force: true });
-  if (sync.status === "ok") await sendHeartbeat(bound);
-  return {
-    ok: true,
-    data: {
-      connected: true,
-      version: manifestVersion,
-      deviceLabel: bound.deviceLabel,
-      memberName: probe.body?.member?.name ?? null,
-    },
-  };
-}
-
 async function bridgeCaptureUrl(
   data: Record<string, unknown>,
 ): Promise<BridgeResponse> {
@@ -916,10 +853,37 @@ async function handleBridgeCommand(
   const manifestVersion = chrome.runtime.getManifest().version;
 
   switch (command) {
-    case "ping": {
+    case "nudgeSync": {
       const state = await readState();
+      if (
+        state.connection &&
+        !state.connection.refusedAt &&
+        (!senderOrigin || state.connection.origin === senderOrigin) &&
+        (state.connection.signedOut || !state.config)
+      ) {
+        await refreshConfig().catch(() => false);
+      }
+      return { ok: true, data: { synced: true } };
+    }
+
+    case "ping": {
+      let state = await readState();
+      if (
+        state.connection &&
+        !state.connection.refusedAt &&
+        (!senderOrigin || state.connection.origin === senderOrigin) &&
+        (state.connection.signedOut || !state.config)
+      ) {
+        await refreshConfig().catch(() => false);
+        state = await readState();
+      }
       const config = state.config?.config ?? null;
-      const active = Boolean(state.connection && !state.connection.refusedAt);
+      const active = Boolean(
+        state.connection &&
+          !state.connection.refusedAt &&
+          !state.connection.signedOut &&
+          config,
+      );
       const originMatches =
         senderOrigin === null ||
         !state.connection ||
@@ -932,6 +896,7 @@ async function handleBridgeCommand(
             version: manifestVersion,
             connected: false,
             origin: null,
+            grantId: null,
             deviceLabel: null,
             memberName: null,
             paused: false,
@@ -946,6 +911,7 @@ async function handleBridgeCommand(
           version: manifestVersion,
           connected: active,
           origin: state.connection?.origin ?? null,
+          grantId: config?.grant.id ?? null,
           deviceLabel:
             state.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
           memberName: config?.member.name ?? null,
@@ -954,9 +920,6 @@ async function handleBridgeCommand(
         },
       };
     }
-
-    case "connect":
-      return bridgeConnect(data, senderOrigin, manifestVersion);
 
     case "wakeAgentCommands": {
       const denied = await originMismatchError(senderOrigin);
@@ -1285,7 +1248,7 @@ async function attachPopupRunScreenshot(
     postTab.url !== tab.url ||
     postTab.pendingUrl ||
     postState.connection?.origin !== connection.origin ||
-    postState.connection?.token !== connection.token ||
+    postState.connection?.installationId !== connection.installationId ||
     postState.connection?.refusedAt ||
     isDenied(postTab.url, postState)
   ) {
@@ -1320,15 +1283,16 @@ async function attachPopupRunScreenshot(
 async function searchCubbyFromPopup(
   query: string,
   expectedOrigin: string,
-  expectedToken: string,
+  expectedInstallationId: string,
   limit = 8,
 ): Promise<SearchResponse | null> {
   const { connection } = await readState();
   if (
     !connection ||
     connection.refusedAt ||
+    connection.signedOut ||
     connection.origin !== expectedOrigin ||
-    connection.token !== expectedToken
+    connection.installationId !== expectedInstallationId
   )
     return null;
   const trimmed = query.trim();
@@ -1434,7 +1398,7 @@ async function handle(
       return searchCubbyFromPopup(
         request.query,
         request.expectedOrigin,
-        request.expectedToken,
+        request.expectedInstallationId,
         request.limit,
       );
     case "quick-action":
@@ -1455,6 +1419,27 @@ async function handle(
       return true;
     case "sync-config":
       return refreshConfig();
+    case "re-enable-browser": {
+      const rotated = await rotateBrowserInstallation(request.origin);
+      if (!rotated) return false;
+      return refreshConfig();
+    }
+    case "set-dev-origin": {
+      if (!isAllowedCaptureOrigin(request.origin)) return false;
+      const current =
+        (await readState()).connection ?? (await ensureDefaultConnection());
+      const installationId = current?.installationId ?? crypto.randomUUID();
+      await writeConnection({
+        origin: request.origin,
+        installationId,
+        deviceLabel: null,
+        memberName: null,
+        signedOut: false,
+        refusedAt: null,
+        refusal: null,
+      });
+      return refreshConfig();
+    }
     case "updater-status":
       return getUpdaterStatus();
     case "updater-check":
