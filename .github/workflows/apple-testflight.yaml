@@ -35,7 +35,7 @@ jobs:
   plan:
     name: Plan release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 50
     outputs:
       publish: ${{ steps.gate.outputs.publish }}
       sha: ${{ steps.plan.outputs.sha }}
@@ -164,6 +164,32 @@ jobs:
             echo "::notice::$ACTION: $REASON (full=$FULL native=$NATIVE codegen=$CODEGEN)"
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
+      # Native checks now run after merge. A version push can start both
+      # workflows at once. Wait on Linux before allocating either release Mac.
+      - name: Require main CI for the planned commit
+        if: steps.gate.outputs.publish == 'true'
+        timeout-minutes: 40
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.plan.outputs.sha }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs"
+          while true; do
+            run="$(gh api "$runs?branch=main&event=push&head_sha=$SHA&per_page=1" --jq '.workflow_runs[0] // empty')"
+            if [[ -n "$run" ]]; then
+              id="$(jq -r .id <<< "$run")"
+              gate="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '.jobs[] | select(.name == "CI passed") | .conclusion // empty')"
+              if [[ "$gate" == success ]]; then
+                echo "Main CI passed for $SHA ($id)"
+                break
+              fi
+              if [[ -n "$gate" || "$(jq -r .status <<< "$run")" == completed ]]; then
+                echo "::error::Main CI did not pass for $SHA. See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+                exit 1
+              fi
+            fi
+            sleep 20
+          done
       - name: Upload Apple generated inputs
         if: steps.gate.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

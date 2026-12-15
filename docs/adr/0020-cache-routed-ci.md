@@ -22,20 +22,17 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 
 - Validation and four shards each of Vitest and Playwright start alongside
   `Select checks`. The Nx remote cache replays unchanged tasks.
-- `Select checks` filters Rust and Apple jobs with inline
-  `dorny/paths-filter` groups against the PR base or the push's `before`
-  commit. Nightly and manual runs start both. Native changes always run Apple.
-  For every other PR, Linux compares the generated Apple files against the
-  exact base commit. This covers new generator inputs without a second path
-  filter. Validation on main caches the hash after successful generation.
-  On a miss, Linux regenerates the base in a temporary directory using its
-  own lockfile and the shared Nx cache. Changed or unverifiable inputs run
-  Apple. When only the contents of the bundled operation catalog, entity
-  manifest or native coverage JSON change, the host tests check the resources
-  and CI skips simulator compilation. A new, missing or renamed file still
-  triggers both checks. Missing generated directories fail the PR before upload.
+- `Select checks` filters Rust and Chrome with `dorny/paths-filter` against
+  the PR base or the push's `before` commit. Nightly and manual runs start
+  every lane.
+- PRs generate Apple files and lint Swift on Linux. They skip macOS even
+  when Swift changes. On main, Linux hashes the native source tree, build
+  inputs and generated files. Only a successful Apple job on main records
+  that fingerprint. A missing or mismatched record runs both checks. This
+  covers generator changes and merges whose pending CI runs were superseded.
 - Host tests and simulator compilation share one Mac and one compiler
-  cache per run, leaving capacity for concurrent PRs and releases.
+  cache. TestFlight waits for `CI passed` on the planned main commit before
+  starting either archive.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside
   the merge gate.
 - One required check, `CI passed`, accepts a skip only for an unselected lane.
@@ -53,9 +50,7 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 
 - A docs-only PR starts every Linux lane; each replays from the cache after
   about a minute of setup.
-- Diffing against the PR base can skip the Rust or Apple lane on a PR whose
-  base never passed them; the nightly run and the next lane-touching change
-  catch that.
-- Concurrent merges can cost an extra Linux generation pass while the base
-  hash is pending. The PR never waits for main CI to finish.
-- Selected Apple checks run against the runner's current toolchain.
+- Native compile and host test failures can reach main. The main run reports
+  them and blocks TestFlight for that commit. Web deployment remains independent.
+- A cache eviction costs an extra Mac build. Nightly and manual checks always
+  run against the runner's current toolchain.

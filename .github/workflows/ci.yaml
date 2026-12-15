@@ -51,8 +51,8 @@ env:
   NX_CACHE_URL: https://cubby-nx-cache.nicky.workers.dev
   NX_CACHE_TOKEN: ${{ secrets.NX_CACHE_TOKEN }}
 
-# Every Linux lane starts on every run and replays unchanged tasks from the Nx
-# cache. Only the Rust runner and the Apple lanes are path-filtered.
+# Linux validation and web shards run every time and replay unchanged tasks
+# from Nx. Apple host and simulator checks run on main and in full diagnostics.
 # `CI passed` is the one required check (docs/adr/0020-cache-routed-ci.md).
 jobs:
   plan:
@@ -64,21 +64,19 @@ jobs:
       rust: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
       chrome: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
       apple: ${{ steps.gate.outputs.apple }}
-      host_only: ${{ steps.gate.outputs.host_only }}
+      apple_cache_key: ${{ steps.fingerprint.outputs.key }}
       purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
     steps:
       # A push diffs against its `before` commit with git; a pull request
       # lists its files through the API.
-      - if: github.event_name == 'push'
+      - if: github.event_name != 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: filter
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
-          # Native inputs always run Apple. Other PRs compare generated files
-          # directly so a new generator input cannot silently bypass Apple.
           filters: |
-            rust: &rust
+            rust:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
               - 'crates/cubby-html/**'
@@ -93,18 +91,6 @@ jobs:
               - '.github/workflows/ci.yaml'
               # Nx configuration and ignore files change every task's key.
               - '{nx.json,.gitignore,.nxignore}'
-            apple:
-              - *rust
-              - 'apps/apple/**'
-              - '.xcode-version'
-              - '.github/actions/setup-apple/**'
-              - '.github/actions/save-cache-main-only/**'
-              - 'scripts/{ensure,rust-fingerprint,apple-ffi,design-tokens}.ts'
-              - 'scripts/lib/**'
-              - 'packages/design-tokens/**'
-              # File inputs of appleCommon in apps/apple/project.json.
-              - 'apps/web/tooling/native/{simulator-inventory-schema,mac-fixture-identity}.ts'
-              - 'packages/shared/src/apple-{client-version,app-identity}.ts'
             chrome:
               - 'apps/chrome/**'
               - 'crates/cubby-capture/**'
@@ -125,98 +111,63 @@ jobs:
               - 'apps/web/src/server/mcp/purchase-agent-protocol.ts'
               - '.agents/skills/purchase-import/**'
               - 'packages/schemas/src/purchase*'
-      - name: Select Apple checks
-        id: preflight
-        env:
-          DIRECT: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.apple == 'true' }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          mode=skip
-          if [[ "$DIRECT" == true ]]; then
-            mode=run
-          elif [[ "$EVENT" == pull_request ]]; then
-            mode=compare
-          fi
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
-      - if: steps.preflight.outputs.mode != 'skip' && github.event_name != 'push'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - if: steps.preflight.outputs.mode != 'skip'
+      - if: github.event_name != 'pull_request'
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/schemas..."
           postinstall-generate: "false"
       - name: Generate Apple inputs
-        id: generated
-        if: steps.preflight.outputs.mode != 'skip'
+        if: github.event_name != 'pull_request'
+        run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
+      - name: Fingerprint Apple build inputs
+        id: fingerprint
+        if: github.event_name == 'push'
+        shell: bash
         run: |
-          pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
-          hash="$(node apps/apple/tooling/apple-release.ts ci-hashes)"
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
-      # Checkout cleans the workspace. Restore the hash only after checkout.
-      - name: Restore base Apple generated hash
+          # Hash the complete current inputs. A push's immediate base may
+          # never have run CI, or its Apple job may have failed.
+          # The generator's outputs matter here even when its sources live
+          # outside these paths. Workflow changes invalidate prior passes.
+          native="$(git ls-tree -r -z HEAD -- apps/apple crates Cargo.toml Cargo.lock \
+            rust-toolchain.toml .cargo .xcode-version .nvmrc package.json \
+            .github/workflows/ci.yaml .github/actions/setup-apple \
+            .github/actions/setup-node-with-deps .github/actions/save-cache-main-only \
+            scripts/apple-ffi.ts scripts/ensure.ts scripts/rust-fingerprint.ts scripts/lib \
+            packages/shared/golden-vectors packages/design-tokens scripts/design-tokens.ts \
+            apps/web/tooling/native/{simulator-inventory-schema,mac-fixture-identity}.ts \
+            packages/shared/src/apple-{client-version,app-identity}.ts | sha256sum | cut -d' ' -f1)"
+          generated="$(node apps/apple/tooling/apple-release.ts hash-generated)"
+          [[ "$generated" =~ ^[a-f0-9]{64}$ ]]
+          echo "key=apple-verified-v1-$native-$generated" >> "$GITHUB_OUTPUT"
+      - name: Restore proof of Apple verification
+        id: verified
+        if: github.event_name == 'push'
         continue-on-error: true
-        if: steps.preflight.outputs.mode == 'compare'
-        id: base
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .apple-gen-hash
-          key: apple-gen-hash-v2-${{ github.event.pull_request.base.sha }}
-      # A newer push can supersede the base run before it saves the hash.
-      # Reuse Nx in an isolated tree with the base lockfile. Never substitute
-      # the latest main commit or overwrite the PR inputs uploaded below.
-      - name: Read or regenerate the exact base hash
-        id: baseline
-        if: steps.preflight.outputs.mode == 'compare'
-        continue-on-error: true
-        timeout-minutes: 2
+          path: ${{ runner.temp }}/apple-verified
+          key: ${{ steps.fingerprint.outputs.key }}
+      - name: Select Apple checks
+        id: gate
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BASE_HIT: ${{ steps.base.outputs.cache-hit }}
-          CUBBY_SKIP_POSTINSTALL_GENERATE: "1"
-        run: |
-          hash=""
-          if [[ "$BASE_HIT" == true && -f .apple-gen-hash ]]; then
-            hash="$(<.apple-gen-hash)"
-          fi
-          if [[ ! "$hash" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ ]]; then
-            echo "Regenerating Apple inputs for $BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
-            base="$(mktemp -d "$RUNNER_TEMP/apple-base.XXXXXXXX")"
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            git archive "$BASE_SHA" | tar -x -C "$base"
-            pnpm --dir "$base" install --frozen-lockfile --prefer-offline --filter cubby --filter '@cubby/schemas...'
-            pnpm --dir "$base" exec nx run cubby-checks:gen-apple --outputStyle=stream
-            hash="$(node apps/apple/tooling/apple-release.ts ci-hashes "$base")"
-          fi
-          [[ "$hash" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ ]]
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
-      - name: Resolve Apple checks
-        id: gate
-        env:
-          MODE: ${{ steps.preflight.outputs.mode }}
-          BASE_HASH: ${{ steps.baseline.outputs.hash }}
-          HEAD_HASH: ${{ steps.generated.outputs.hash }}
+          EVENT: ${{ github.event_name }}
+          CACHE_HIT: ${{ steps.verified.outcome == 'success' && steps.verified.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.fingerprint.outputs.key }}
         run: |
           apple=true
-          host_only=false
-          reason="native or explicitly requested"
-          if [[ "$MODE" == skip ]]; then
+          reason="full Apple verification requested"
+          if [[ "$EVENT" == pull_request ]]; then
             apple=false
-            reason="no native inputs changed"
-          elif [[ "$MODE" == compare ]]; then
-            if [[ ! "$BASE_HASH" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ || ! "$HEAD_HASH" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ ]]; then
-              reason="base hash unavailable"
-            elif [[ "$HEAD_HASH" == "$BASE_HASH" ]]; then
+            reason="macOS verification deferred to main; Linux generation and Swift lint still run"
+          elif [[ "$EVENT" == push ]]; then
+            reason="no recorded Apple verification for these inputs"
+            marker="$RUNNER_TEMP/apple-verified"
+            if [[ "$CACHE_HIT" == true && -n "$CACHE_KEY" && -f "$marker" && "$(<"$marker")" == "$CACHE_KEY" ]]; then
               apple=false
-              reason="generated inputs unchanged"
-            elif [[ "${HEAD_HASH#*:}" == "${BASE_HASH#*:}" ]]; then
-              host_only=true
-              reason="only bundled JSON changed, running host tests"
-            else
-              reason="generated inputs changed"
+              reason="these exact inputs already passed Apple verification on main"
             fi
           fi
-          echo "host_only=$host_only" >> "$GITHUB_OUTPUT"
           echo "apple=$apple" >> "$GITHUB_OUTPUT"
           echo "Run Apple checks: $apple ($reason)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload Apple generated inputs
@@ -224,6 +175,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apple-generated
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
           # Their common root, apps/apple, is where the Apple job restores them.
@@ -254,16 +206,9 @@ jobs:
       - name: Generated Apple Swift
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
-      - name: Record main Apple generated hash
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: node apps/apple/tooling/apple-release.ts ci-hashes > .apple-gen-hash
-      - name: Save main Apple generated hash
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: .apple-gen-hash
-          key: apple-gen-hash-v2-${{ github.sha }}
+      - name: Check generated Apple directories
+        if: github.event_name == 'pull_request'
+        run: node apps/apple/tooling/apple-release.ts hash-generated
       - name: Design tokens
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec nx run cubby-checks:design-tokens --outputStyle=stream
@@ -452,7 +397,7 @@ jobs:
 
   # Host tests and the simulator build share one macOS runner: checkout, Xcode
   # selection, package clones, and the content-addressed compilation cache are
-  # restored once. Each PR uses one Mac, leaving capacity for other PRs and TestFlight.
+  # restored once. PRs run the Linux validation and defer macOS checks to main.
   apple:
     name: Apple (host tests and simulator build)
     needs: plan
@@ -473,9 +418,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       # Xcode's content-addressed compiler cache replays unchanged inputs
-      # with ordinary checkout mtimes and filesystem identities. Nothing here
-      # builds for a device, so PR CI skips that cross-compile (TestFlight
-      # still archives from its own `device` build).
+      # with ordinary checkout mtimes and filesystem identities. TestFlight
+      # archives separately from its own `device` build.
       - uses: ./.github/actions/setup-apple
         id: apple
         with:
@@ -487,7 +431,6 @@ jobs:
         run: bash apps/apple/tooling/build-timing.sh "Host tests" bash apps/apple/tooling/apple-check.sh host
       - name: Run iOS simulator build
         id: simulator
-        if: needs.plan.outputs.host_only != 'true'
         run: bash apps/apple/tooling/build-timing.sh "Simulator" bash apps/apple/tooling/apple-check.sh app
       # A failed or canceled compile must not permanently populate an exact
       # cache key; caches save only after both checks succeed.
@@ -516,16 +459,31 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI diagnostics' || 'CI passed' }}
     needs: [plan, validation, lanes, rust, apple, chrome]
     if: always()
-    runs-on: ubuntu-slim
+    # Use the same cache tools as plan when publishing verification on main.
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-latest' || 'ubuntu-slim' }}
     timeout-minutes: 5
     steps:
+      # Cache only full Apple passes. Other lanes report their own result below.
+      - name: Record successful Apple verification
+        id: apple-verified
+        if: ${{ !cancelled() && github.event_name == 'push' && needs.apple.result == 'success' }}
+        env:
+          CACHE_KEY: ${{ needs.plan.outputs.apple_cache_key }}
+        run: printf '%s\n' "$CACHE_KEY" > "$RUNNER_TEMP/apple-verified"
+      - name: Save proof of Apple verification
+        if: steps.apple-verified.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/apple-verified
+          key: ${{ needs.plan.outputs.apple_cache_key }}
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: >-
             ${{ needs.plan.outputs.chrome != 'true' && 'chrome,' || '' }}
             ${{ needs.plan.outputs.rust != 'true' && 'rust,' || '' }}
-            ${{ needs.plan.outputs.apple != 'true' && 'apple,' || '' }}
+            ${{ needs.plan.outputs.apple == 'false' && 'apple,' || '' }}
 
   # Informative: merges every Vitest and Playwright shard into one published
   # report. Outside `CI passed`, so merging never delays or fails the gate.
