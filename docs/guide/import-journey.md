@@ -136,7 +136,12 @@ Through MCP, call `entity_read.get` with `entity` set to `image`, the image
 existing image preserves its original history. Older imports can have no
 snapshot. Opening the record never reruns recognition.
 
-Assign shows up to five records across all types. The device looks up image
+On Apple, choose **Assign** to run recognition and ranking again on the original
+image. **Resume assignment** does the same for a pending upload whose bytes
+arrived. Cancel to leave the image alone, or choose a destination to save the
+attachment. The original import snapshot stays separate from this fresh ranking.
+
+Assign shows five suggestions first. Expand **More suggestions** for the rest. The device looks up image
 owners, records near the capture date, barcode and recognized text matches,
 and assignments in the current batch. For meals it looks on the capture day.
 A photo taken between 11 AM and 3 PM local time favors lunch or brunch over

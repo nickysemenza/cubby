@@ -31,6 +31,21 @@ struct PhotoImportFlowTests {
         #expect(preparation.pendingData == nil)
     }
 
+    @Test(arguments: [false, true])
+    func imageDetailResumesTheSamePendingOrUploadedImage(uploaded: Bool) async throws {
+        let image = ImageCode("IMG-2345")
+        var photo = try selection(filename: "resume.jpg")
+        photo.existingImageID = image
+        let manifest = makeManifest(items: [photo])
+        let client = try routeClient(gardenEntries: [])
+        await manifest.resumeImage(image, uploaded: uploaded, client: client)
+        let staged = await manifest.stagedImages()
+        #expect(manifest.isResumingImage)
+        #expect(staged[photo.id]?.imageID == image)
+        #expect(staged[photo.id]?.reusedExisting == uploaded)
+        #expect(manifest.needsDestination == [photo.id])
+    }
+
     @Test func destinationUndoUsesTheSystemManagerWithoutRemovingOtherActions() throws {
         let photo = try selection(filename: "undo-destination.jpg")
         let manifest = makeManifest(items: [photo])

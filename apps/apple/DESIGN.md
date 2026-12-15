@@ -135,14 +135,15 @@ Choose from Files.
 
 - **Toolbar.** A title menu picks the source (Recents, favorites, albums). A
   status ring opens a popover with the library stages, diagnostics and the
-  automatic-work question. Camera is on iOS; Files is on Mac, which also takes
+  automatic-work question. Photos has one camera button on iOS; Files is on Mac, which also takes
   dropped files. ⋯ holds Dim photos in Cubby, Grid size 3/5/7 and Category.
 - **Grid.** A flat grid with month headers and 1.5-point gutters. Tiles badge
   their state: a quiet dot while unchecked, a `positive` check (with the count
   above one) for photos already in Cubby, dimmed when Dim is on, a
   `proposalBorder` outline for suggestions, a ring while uploading, and an
   `interaction` mark when the photo is already on the target. A selected tile
-  shows its order number. Long-press opens a preview with Select, View and Open
+  shows its order number. The first recognized category appears at top left,
+  and VoiceOver reads all recognized categories. Long-press opens a preview with Select, View and Open
   for each owner by name. View opens a swipeable full-screen preview.
 - **Dock.** One floating glass bar. With nothing selected it filters New ·
   Suggested · In Cubby · All, led by a chip for a photo run in progress. With a
@@ -150,12 +151,15 @@ Choose from Files.
   action. A tap past the limit pulses it.
 
 Assign is one sheet. It shows a strip of the selected photos, then up to five
-Suggested records ranked across types (one tap each), then More: Browse by type,
+Suggested records ranked across types (one tap each), with the rest under
+More suggestions. More offers Browse by type,
 Let Cubby sort (the bulk photo run) and Upload without attaching. Search covers
 every record and offers a quick create. Choosing a related record, a route or a
 create form pushes inside the same sheet. A replacement asks first, and a record
 that holds one photo says so inline. Staging starts as soon as the sheet opens.
 Each assignment commits its group and the sheet continues with what remains.
+Image detail reopens Assign on the original bytes and reruns matching. It reuses
+the image ID and skips staging. Import-time rankings remain in image detail.
 
 Commits go through `PendingPhotoCommitQueue`. A global toast at the app root
 shows upload progress, then Undo for the newest commit inside its window, then

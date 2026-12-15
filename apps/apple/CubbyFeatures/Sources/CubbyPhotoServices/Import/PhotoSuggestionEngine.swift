@@ -26,6 +26,12 @@ package struct RankedPhotoSuggestion: Sendable, Identifiable {
 /// signals; this ranks them per photo (noisy-OR across evidence families), aggregates per batch,
 /// and turns each photo's ranking into a deterministic winner plus an ambiguous allowlist.
 package enum PhotoSuggestionEngine {
+    package static let initialCount = 5
+
+    static func isSuggestion(_ score: PhotoEvidenceScorer.Score) -> Bool {
+        score.isIdentityTier || score.combined > 0.05
+    }
+
     /// Everything known about one photo besides its candidates.
     package struct PhotoEvidence: Sendable {
         package var analysis: PhotoLocalAnalysis
@@ -86,7 +92,7 @@ package enum PhotoSuggestionEngine {
             let id = candidate.routing.id
             let photoScores = scores.compactMapValues { $0[id] }
             let aggregate = PhotoEvidenceScorer.aggregate(Array(photoScores.values))
-            guard aggregate.isIdentityTier || aggregate.combined > 0.05 else { return nil }
+            guard isSuggestion(aggregate) else { return nil }
             return RankedPhotoSuggestion(candidate: candidate, score: aggregate, photoScores: photoScores)
         }
         .sorted { precedes($0.score, $0.candidate, $1.score, $1.candidate) }
