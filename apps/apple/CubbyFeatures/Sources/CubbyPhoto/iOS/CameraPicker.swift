@@ -3,8 +3,8 @@
     import UIKit
 
     /// Wraps `UIImagePickerController`'s camera source. Only presented when
-    /// `isSourceTypeAvailable(.camera)` is true (never on the simulator), so `PhotosPicker` is the
-    /// path that always works during development. Shared by Identify and Add photo.
+    /// `isSourceTypeAvailable(.camera)` is true (never on the simulator), so the library picker is
+    /// the path that always works during development. Presented from `CubbyPhotoPicker`'s toolbar.
     struct CameraPicker: UIViewControllerRepresentable {
         let onCapture: (Data) -> Void
         @Environment(\.dismiss) private var dismiss

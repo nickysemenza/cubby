@@ -24,6 +24,45 @@ package struct PhotoMatchInspectorSnapshot: Sendable {
     package let matchError: String?
 }
 
+/// One record a library photo is linked to (strong) or may belong to (possible).
+package struct PhotoMatchOwner: Hashable, Sendable {
+    package let shortcode: String
+    /// The record's own name from synced metadata (`PhotoMatchStore.setOwnerDisplayNames`).
+    package let displayName: String?
+    /// The record's kind ("Meal", "Task"), always available from the shortcode prefix.
+    package let kindName: String
+
+    package init(shortcode: String, displayName: String?) {
+        self.shortcode = shortcode
+        self.displayName = displayName?.isEmpty == false ? displayName : nil
+        self.kindName = PhotoGridBadge.ownerName(for: shortcode)
+    }
+
+    /// What to show a person: the record's name, else its kind. Never the raw shortcode.
+    package var label: String { displayName ?? kindName }
+}
+
+/// A photo's direct (strong) and possible owners, distinct and sorted by shortcode.
+package struct PhotoMatchOwners: Hashable, Sendable {
+    package let direct: [PhotoMatchOwner]
+    package let possible: [PhotoMatchOwner]
+
+    /// "Pantry shelf" or "Pantry shelf +2"; `nil` when there are none.
+    package static func summary(_ owners: [PhotoMatchOwner]) -> String? {
+        guard let first = owners.first else { return nil }
+        return owners.count == 1 ? first.label : "\(first.label) +\(owners.count - 1)"
+    }
+}
+
+/// What a library session may do on the server. A read-only session (a select-only picker:
+/// Identify, a meal photo estimate) reads the hash index and matches; it never repairs missing
+/// server hashes or writes anything else. Server writes run only while a read-write session is
+/// active.
+nonisolated package enum PhotoLibrarySessionAccess: Sendable, Hashable {
+    case readWrite
+    case readOnly
+}
+
 @Observable
 package final class PhotoMatchStore {
     /// The master "Automatic work on this device" switch, set by `AppModel`. `false` stops the
@@ -75,7 +114,11 @@ package final class PhotoMatchStore {
     @ObservationIgnored private var pendingQueries: [String: HashQuery] = [:]
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var accountGeneration = UUID()
-    @ObservationIgnored private var observers: Set<UUID> = []
+    @ObservationIgnored private var observers: [UUID: PhotoLibrarySessionAccess] = [:]
+    /// The latest refresh's repair rows, held while no read-write session is active; the next
+    /// read-write `acquire` starts them.
+    @ObservationIgnored private var deferredRepair:
+        (rows: [(id: ImageCode, url: URL)], client: CubbyClient, token: UUID)?
     /// Mirrors `PhotoLibraryStore.checked` for the ids this store has been asked about, so
     /// `PhotoGridCellState.derive` can tell "no match, confirmed" from "not looked at yet" without
     /// this store reading the library's set directly (which would reintroduce a whole-collection
@@ -89,6 +132,8 @@ package final class PhotoMatchStore {
     /// it finishes each photo (the badge tint; developer overlays' timing/label). Absent
     /// means "not looked at yet by either path".
     @ObservationIgnored private var analysisByID: [String: PhotoAssetSnapshot] = [:]
+    /// Record names by shortcode, from synced metadata. Optional: owners fall back to their kind.
+    @ObservationIgnored private var ownerDisplayNames: [String: String] = [:]
     @ObservationIgnored private var uncoalescedClassifiedCount = 0
     @ObservationIgnored private var lastClassifiedRevisionBump = Date.distantPast
 
@@ -132,6 +177,33 @@ package final class PhotoMatchStore {
 
     package func directOwnerShortcodes(for imageID: ImageCode) -> [String] {
         directOwnersByImageID[imageID.rawValue] ?? []
+    }
+
+    /// Installs record names (shortcode → name) for owner labels and suggestion hints, and
+    /// republishes the cells already on screen. Names never change match state.
+    package func setOwnerDisplayNames(_ names: [String: String]) {
+        guard names != ownerDisplayNames else { return }
+        ownerDisplayNames = names
+        publishCellStates(for: cellStateBoxes.keys)
+    }
+
+    package func owner(for shortcode: String) -> PhotoMatchOwner {
+        PhotoMatchOwner(shortcode: shortcode, displayName: ownerDisplayNames[shortcode])
+    }
+
+    /// The photo's strong and possible owners with human-readable labels.
+    package func owners(for localIdentifier: String) -> PhotoMatchOwners {
+        PhotoMatchOwners(
+            direct: PhotoGridBadge.owners(for: strongDirectOwnerShortcodes(for: localIdentifier)).map(owner),
+            possible: PhotoGridBadge.owners(for: possibleDirectOwnerShortcodes(for: localIdentifier)).map(
+                owner))
+    }
+
+    /// A value copy of the match results for off-main grid filtering. O(1): both dictionaries
+    /// are copy-on-write. Reading it inside a view body observes every match change, so take it
+    /// from `.onChange` or a model (`PhotoGridSnapshotModel.update`) instead.
+    package var membershipSnapshot: PhotoMatchMembership {
+        PhotoMatchMembership(candidates: candidates, directOwnersByImageID: directOwnersByImageID)
     }
 
     /// The per-id, `@Observable` box a grid cell reads instead of this store's dictionaries
@@ -228,10 +300,11 @@ package final class PhotoMatchStore {
         let stored = storedCandidates(for: id)
         let hasPositiveMatch = !stored.isEmpty
         let matchError = matchErrorsByID[id] ?? error
+        let possibleOwners = possibleDirectOwnerShortcodes(for: id)
         return PhotoGridCellState.derive(
             storedCandidates: stored,
             strongDirectOwnerShortcodes: strongDirectOwnerShortcodes(for: id),
-            possibleDirectOwnerShortcodes: possibleDirectOwnerShortcodes(for: id),
+            possibleDirectOwnerShortcodes: possibleOwners,
             hasKnownResult: hasKnownResult(for: id) && (matchError == nil || hasPositiveMatch),
             isPending: !cancelledCheckIDs.contains(id)
                 && (checkingIDs.contains(id) || queries[id] != nil || isLoading),
@@ -239,7 +312,9 @@ package final class PhotoMatchStore {
             serverError: matchError,
             analysis: snapshot?.status ?? .pending,
             classifyMs: snapshot?.classifyMs,
-            topLabel: snapshot?.topLabels.max(by: { $0.confidence < $1.confidence })?.identifier)
+            topLabel: snapshot?.topLabels.max(by: { $0.confidence < $1.confidence })?.identifier,
+            possibleOwnerHint: PhotoMatchOwners.summary(PhotoGridBadge.owners(for: possibleOwners).map(owner))
+        )
     }
 
     private func publishCellState(for id: String) {
@@ -251,17 +326,37 @@ package final class PhotoMatchStore {
         for id in ids { publishCellState(for: id) }
     }
 
-    package func acquire(_ id: UUID) {
-        observers.insert(id)
+    /// Whether any active session may write to the server (hash repair).
+    private var allowsServerWrites: Bool { observers.values.contains(.readWrite) }
+
+    /// Repair rows a refresh skipped because no read-write session was active.
+    package var hasDeferredRepair: Bool { deferredRepair != nil }
+
+    package func acquire(_ id: UUID, access: PhotoLibrarySessionAccess) {
+        observers[id] = access
+        if access == .readWrite { startDeferredRepair() }
         schedulePendingRegistrations()
     }
 
     package func release(_ id: UUID) {
-        observers.remove(id)
+        observers.removeValue(forKey: id)
         if observers.isEmpty {
             repairTask?.cancel()
             registrationTask?.cancel()
             registrationTask = nil
+        } else if !allowsServerWrites {
+            // Only read-only sessions remain: no server writes, so stop an in-flight repair.
+            repairTask?.cancel()
+        }
+    }
+
+    private func startDeferredRepair() {
+        guard let deferred = deferredRepair, allowsRepair, allowsServerWrites else { return }
+        deferredRepair = nil
+        guard deferred.token == generation, loadingTask == nil else { return }
+        repairTask?.cancel()
+        repairTask = Task { [weak self] in
+            await self?.repair(deferred.rows, client: deferred.client, token: deferred.token)
         }
     }
 
@@ -270,6 +365,7 @@ package final class PhotoMatchStore {
         generation = UUID()
         repairTask?.cancel(); loadingTask?.cancel(); registrationTask?.cancel()
         repairTask = nil; loadingTask = nil; registrationTask = nil
+        deferredRepair = nil
         entries = [:]; queries = [:]
         pendingQueries = [:]
         serverCandidates = [:]; batchCandidates = [:]; candidates = [:]
@@ -277,11 +373,12 @@ package final class PhotoMatchStore {
         checkedIDs = []; checkingIDs = []; cancelledCheckIDs = []; matchErrorsByID = [:]
         cellStateBoxes = [:]
         analysisByID = [:]
+        ownerDisplayNames = [:]
         uncoalescedClassifiedCount = 0; lastClassifiedRevisionBump = .distantPast
         entriesRevision += 1
         hasIndex = false; isLoading = false; isRepairing = false; repairStartedAt = nil
         totalCount = 0; remainingCount = 0; repairFailures = 0; error = nil
-        observers = []
+        observers = [:]
         revision += 1
         classifiedRevision += 1
     }
@@ -292,6 +389,7 @@ package final class PhotoMatchStore {
         isRepairing = false
         repairStartedAt = nil
         registrationTask = nil
+        deferredRepair = nil
         let token = UUID()
         generation = token
         let task = Task { [weak self] in
@@ -342,12 +440,17 @@ package final class PhotoMatchStore {
                     }
                 }
                 revision += 1
-                if allowsRepair, !observers.isEmpty {
+                if allowsRepair {
                     let repairs = document.repair.compactMap { row in
-                        URL(string: row.originalUrl).map { (row.id, $0) }
+                        URL(string: row.originalUrl).map { (id: row.id, url: $0) }
                     }
-                    repairTask = Task {
-                        await self.repair(repairs, client: client, token: token)
+                    if allowsServerWrites {
+                        repairTask = Task {
+                            await self.repair(repairs, client: client, token: token)
+                        }
+                    } else if !repairs.isEmpty {
+                        // Read-only (or no) sessions: hold the rows for the next read-write one.
+                        deferredRepair = (repairs, client, token)
                     }
                 }
             } catch is CancellationError {} catch {

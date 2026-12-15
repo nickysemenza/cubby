@@ -38,7 +38,7 @@ A declared option's pill follows its manifest role: a status option is a tinted 
 
 ## iPhone shell and Today
 
-iPhone has four Liquid Glass tabs, **Today · Library · Work · Search**, each with its own navigation stack. **Capture** uses a camera symbol in the toolbar on tab roots, lists and compact record details. Search carries `role: .search`; Work shows the live Needs You count badge (`AppModel.needsYouCount`). Capture is not a tab: it opens Camera full screen over the current tab and closing it returns there. Re-tapping the active tab pops it to root. iPad adapts the tabs to a sidebar, with Settings as a sidebar-only destination; Settings is reached from Today's toolbar on iPhone.
+iPhone has five Liquid Glass tabs, **Today · Library · Photos · Work · Search**, each with its own navigation stack. Photos is the library picker (`CubbyPhotoPicker` in library mode) at its root; the Photos home-screen quick action and the Camera control's Photos destination select it. **Capture** uses a camera symbol in the toolbar on tab roots, lists and compact record details. Search carries `role: .search`; Work shows the live Needs You count badge (`AppModel.needsYouCount`). Capture is not a tab: it opens Camera full screen over the current tab and closing it returns there. Re-tapping the active tab pops it to root. iPad adapts the tabs to a sidebar, with Settings as a sidebar-only destination; Settings is reached from Today's toolbar on iPhone.
 
 Today opens with the week. Alerts precede Next up. Optional missing facts follow the tasks on quiet days. Today groups household sections on the warm canvas (no decorative mesh banner or duplicate KPI capsule strip): Needs you (flat sheet cards with quiet 1pt proposal borders), Next up, Today’s schedule, Meals, Nutrition today, Recent changes, Your views and Work, each a titled group of sheet rows on the canvas without Tray-around-Sheet double-wrapping.
 
@@ -52,7 +52,7 @@ Entity tables use dense **34pt rows**: a 24pt `MonogramTile` (or thumbnail or em
 
 Mac has one main window and a separate Settings window. The sidebar is a native `List(.sidebar)` at small sidebar row size in a narrow column (180–260 points, ideal 200). Shared `SidebarManifest` sections, destination order and Today/Work labels match web; the Go menu uses those same labels, with native-only Scan & count (Camera without a camera), Photos and Search appended to the unheaded top block. Mac has no Browse catalog, because the sidebar already lists every root. Graph lives in Records. Sections are collapsible, with preferences keyed by section id across launches and windows; Dev starts collapsed. Web-only rows show a trailing ↗ and open the route on the configured server in the default browser without changing native selection. Working background activities remain available. Entity lists and Search use a grouped sidebar, a selectable record list and the adjacent complete detail. There is no record inspector; the detail header and summary already carry its facts. Other workspaces use the content column with detail collapsed, keeping the sidebar inset at narrow window widths. Keep menus, keyboard access, window restoration, selection, and related-record history.
 
-iPhone keeps the Today, Library, Search and Work tabs with independent navigation stacks and toolbar Capture (see iPhone shell); iPad adapts to a sidebar. A pushed detail remains a complete route. Settings has four grouped native form sections in this order: Server (server choice, host, credential, Sign out), Notifications, Advanced (this device's automatic work, the image-job concurrency picker and Developer tools, followed by a Photo analysis group once its on-device cache is open) and About (version and build, the TestFlight update while writes are refused, Open Cubby on the web). Section headers are plain system headers; Mac Settings panes omit headers that repeat their pane title. Only iOS raises row height for touch. iPhone pushes Settings from Today without a fifth primary tab; iPad shows it as a sidebar pane. On Mac, the app menu's Settings… and ⌘, open a SwiftUI `Settings` window with one toolbar pane per section, so checking a setting never replaces the main window; it also holds server setup before sign-in. The automatic-work question is asked once, inline above the Photos grid the first time Photos opens with full access, never as a sheet at sign-in; until answered, automatic work stays off. Preserve current search, filter, deep-link, and scroll behavior when switching presentation.
+iPhone keeps the Today, Library, Photos, Work and Search tabs with independent navigation stacks and toolbar Capture (see iPhone shell); iPad adapts to a sidebar. A pushed detail remains a complete route. Settings has four grouped native form sections in this order: Server (server choice, host, credential, Sign out), Notifications, Advanced (this device's automatic work, the image-job concurrency picker and Developer tools, followed by a Photo analysis group once its on-device cache is open) and About (version and build, the TestFlight update while writes are refused, Open Cubby on the web). Section headers are plain system headers; Mac Settings panes omit headers that repeat their pane title. Only iOS raises row height for touch. iPhone pushes Settings from Today rather than giving it a tab; iPad shows it as a sidebar pane. On Mac, the app menu's Settings… and ⌘, open a SwiftUI `Settings` window with one toolbar pane per section, so checking a setting never replaces the main window; it also holds server setup before sign-in. The automatic-work question is asked once, in the Photos status popover (its toolbar ring shows until it is answered) the first time Photos opens with full access, never as a sheet at sign-in; until answered, automatic work stays off. Preserve current search, filter, deep-link, and scroll behavior when switching presentation.
 
 `EntityCatalog` and the entity manifest own names, icons, domain, image, fields, sections, relationships, list views, and available actions. A generic renderer uses those declarations for every entity. Specialist import, photo, fieldwork, and editor screens remain in declared slots or their owned flows. `NativePresentationCoverage` prevents web-only renderers and actions from appearing operational.
 
@@ -84,7 +84,7 @@ panel and switcher are Liquid Glass and keep the dark appearance in either theme
 because they sit on a live picture. On the simulator and on Mac (where the row
 reads Scan & count) the same pill, switcher and panels fill a plain screen and
 run on typed codes and chosen photos. The scanner runs only while Camera is the
-visible screen with no photo source or review sheet above it. Camera reopens in
+visible screen with no photo picker or Assign sheet above it. Camera reopens in
 the mode last used, Code the first time; the Lock Screen control opens it the
 same way.
 
@@ -103,10 +103,13 @@ clear it if the location was deleted.
   stocked bins under the location, stages decisions per bin and applies them
   together when the bin is finished; opening it resumes a saved walk. The two
   never share a commit, and each keeps its own Found elsewhere sheet.
-- **Photo** takes stills with the shutter and hands them to the batch review
-  below; nothing is added until that review's Add. It also offers a photo of the
-  pill's location, the location photo pass and the library sources, which stop
-  the live camera while they are open.
+- **Photo** takes stills with the shutter into the Capture Tray. Each still
+  keeps the Location and tag it was taken under. Review opens the Assign sheet
+  on the tray; shots leave the tray only once they are assigned, so Cancel keeps
+  them all and Undo puts them back. A bottom-left thumbnail of the newest library
+  photo (the Photos glyph without access) opens the library picker and stops the
+  live camera while it is open. It also offers a photo of the pill's location,
+  which attaches at once with Undo, and the location photo pass.
 - **Identify** ranks one still against the household's product covers and never
   writes. Rebuild index sits in its panel.
 
@@ -115,24 +118,58 @@ share one field style; the typed field is always present.
 
 ## Photo capture and handoff
 
-Camera's Photo mode, its library sources and All photos
-open the same batch review immediately after selection, without an assign/import
-dialog. Photo rows retain the same layout for one photo or many: a 112-point,
-tappable preview, capture date, independent selection control, and a directly
-tappable destination below. Compact row insets replace the separate hero,
-filmstrip and repeated selection status. Batch destination changes act on exactly
-the selected photos; a row destination change scopes itself to that photo.
+Every photo choice in the app goes through one picker, `CubbyPhotoPicker`;
+the system photo picker is never used. It has three modes:
 
-Confident record matches propose safe destinations before the final Add action;
+- **Library** (the Photos tab, Camera's thumbnail): multi-select, then Assign.
+- **Attach** (a record's toolbar camera button, its empty hero tile, More › Add
+  photo, the location photo pass): adds to that record. With a limit of one, a
+  tap commits at once; otherwise the dock's Add commits the selection. Photos
+  already on the record cannot be chosen.
+- **Select only** (Identify, meal photo estimates, editor image blocks): hands
+  the photos back and writes nothing.
+
+The picker reads Photos only with full access. Without it, the grid is replaced
+by an empty state that offers Grant access or Open Settings, Take Photo and
+Choose from Files.
+
+- **Toolbar.** A title menu picks the source (Recents, favorites, albums). A
+  status ring opens a popover with the library stages, diagnostics and the
+  automatic-work question. Camera is on iOS; Files is on Mac, which also takes
+  dropped files. ⋯ holds Dim photos in Cubby, Grid size 3/5/7 and Category.
+- **Grid.** A flat grid with month headers and 1.5-point gutters. Tiles badge
+  their state: a quiet dot while unchecked, a `positive` check (with the count
+  above one) for photos already in Cubby, dimmed when Dim is on, a
+  `proposalBorder` outline for suggestions, a ring while uploading, and an
+  `interaction` mark when the photo is already on the target. A selected tile
+  shows its order number. Long-press opens a preview with Select, View and Open
+  for each owner by name. View opens a swipeable full-screen preview.
+- **Dock.** One floating glass bar. With nothing selected it filters New ·
+  Suggested · In Cubby · All, led by a chip for a photo run in progress. With a
+  selection it shows clear, the count, any wait or reason, and the mode's one
+  action. A tap past the limit pulses it.
+
+Assign is one sheet. It shows a strip of the selected photos, then up to five
+Suggested records ranked across types (one tap each), then More: Browse by type,
+Let Cubby sort (the bulk photo run) and Upload without attaching. Search covers
+every record and offers a quick create. Choosing a related record, a route or a
+create form pushes inside the same sheet. A replacement asks first, and a record
+that holds one photo says so inline. Staging starts as soon as the sheet opens.
+Each assignment commits its group and the sheet continues with what remains.
+
+Commits go through `PendingPhotoCommitQueue`. A global toast at the app root
+shows upload progress, then Undo for the newest commit inside its window, then
+Retry, Discard or Check status for a commit that needs attention. A confirmed
+Location attach offers Find items.
+
+Confident record matches propose safe destinations before the member taps;
 analysis never blocks manual choices or overwrites them. Type-only and uncertain
 matches stay unassigned with direct choose-existing/create-new affordances.
 Undated photos require a member-supplied date where the destination requires one;
 staging preserves that date instead of inventing a capture timestamp.
 Mixed-date related matches resolve separately per capture day; explicitly chosen
-destinations may still combine photos. Add explains remaining destination or
-duplicate decisions beside its control. After commit, show destination summaries
-and links to confirmed records. Refused writes retain the same draft and staged
-uploads; unknown outcomes offer Check status instead of another write.
+destinations may still combine photos. Refused writes retain the same draft and
+staged uploads; unknown outcomes offer Check status instead of another write.
 
 Import selected belongings is secondary inside review and carries the selected
 photos into the existing durable import setup. Ownership, location, processor and
@@ -143,7 +180,7 @@ System Settings. The new-import action remains in a fixed bottom
 bar while defaults and existing runs scroll. Camera and Photos permission
 denials explain the blocked action and offer Open Settings (System Settings on Mac).
 
-Camera preparation retains the captured bytes until it succeeds so Retry prepares the same photo. Scanner startup failures show the raw diagnostic with Retry and the existing manual code entry. Photo destination changes register their undo with the sheet's system UndoManager; the toolbar has no custom Command–Z binding, preserving text editing undo.
+Camera preparation retains the captured bytes until it succeeds so Retry prepares the same photo. Scanner startup failures show the raw diagnostic with Retry and the existing manual code entry. Assignment Undo lives in the global toast, so the toolbar has no custom Command–Z binding, preserving text editing undo.
 
 New belongings imports default to owned items and the signed-in member. A storage
 location is optional during capture and required before adding stock during review.
@@ -260,7 +297,7 @@ Today uses its real Needs you, task, meal, activity, and nutrition sources, with
 
 Structured API failures show their code and message beside recovery; other long or multiline failures show the original message's first line (up to three wrapped lines). An expandable Technical details region retains the complete selectable diagnostic and Copy diagnostic action, bounded so it cannot push Retry or the preserved input off the screen. Short plain-text messages stay inline without extra disclosure.
 
-Shortcut tiles use a compact horizontal icon and label on Mac, retaining the larger stacked touch layout on iOS. Mac photo sources explicitly distinguish Choose from Photos from Choose files; the file action uses the folder symbol.
+Shortcut tiles use a compact horizontal icon and label on Mac, retaining the larger stacked touch layout on iOS. On Mac the photo picker keeps Files as its own toolbar action, using the folder symbol, beside the Photos grid.
 
 Record identity has a content-size-scaled minimum share of each row. Phone titles may use two lines; Mac list rows keep one title line and Mac table rows are 2-line figures. When the rail would squeeze identity below that share, the same rail moves below the identity instead of compressing fixed comparison columns. Accessibility sizes retain their labelled stacked facts. Chip groups wrap as groups before squeezing individual status words.
 
@@ -273,7 +310,7 @@ server diagnostic. Retry is offered only when the caller retained the same actio
 its original control remains the retry path. Session and server changes discard retained retries.
 API diagnostics retain the server's complete diagnostic body, including nested causes.
 
-Library opens the declared browse roots directly, grouped and ordered by `SidebarManifest`. Native list rows use `EntityCatalog.browsable`; `nativeBrowse: false` roots and roots without a native list are browser handoff rows under More on web, never native list destinations. Counts use the plain, muted, tabular trailing style above. Work, Changes, All photos and Graph remain compact Explore rows after the catalog; the search prompt is Filter lists, and catalog glyphs and section chips use their domain hue; Library has no recent-photo thumbnail strip or PhotoKit fetch.
+Library opens the declared browse roots directly, grouped and ordered by `SidebarManifest`. Native list rows use `EntityCatalog.browsable`; `nativeBrowse: false` roots and roots without a native list are browser handoff rows under More on web, never native list destinations. Counts use the plain, muted, tabular trailing style above. Work, Changes and Graph remain compact Explore rows after the catalog (Photos is its own tab); the search prompt is Filter lists, and catalog glyphs and section chips use their domain hue; Library has no recent-photo thumbnail strip or PhotoKit fetch.
 
 iOS launch uses a static Cubby title on the system grouped background, matching the first runtime frame. Session restoration adds a labelled “Checking sign-in” indicator as soon as SwiftUI renders. Never add a timer or hold launch for branding; the system launch screen cannot animate while the process is starting or paused by a debugger.
 

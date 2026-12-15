@@ -1,7 +1,16 @@
 import CubbyAppServices
 import CubbyKit
 import SwiftUI
+import Synchronization
 import UserNotifications
+
+/// The upload policy for the run being uploaded, shared with the uploader's condition and PUT
+/// closures (created before the batch size is known).
+private nonisolated final class PhotoImportRunPolicy: Sendable {
+    private let value = Mutex(PhotoImportConditions.Policy.background)
+    var current: PhotoImportConditions.Policy { value.withLock { $0 } }
+    func set(_ policy: PhotoImportConditions.Policy) { value.withLock { $0 = policy } }
+}
 
 /// The state behind the bulk "Add to import run" flow: pick or start a `photo_inventory` run,
 /// materialize the selection, then hand it to `PhotoImportRunSession`. There is no per-photo
@@ -46,9 +55,21 @@ package final class PhotoImportRunFlow {
     private var selectedItems: [PhotoSelectionItem] = []
     private var selectedRunID: RunShortcode?
     private var selectedCreateRun: PhotoImportCreateRunInput?
-    private let waitForPreparationConditions: PhotoImportConditions.Wait
+    /// Injected for tests; otherwise the shared conditions under this run's policy.
+    private let injectedPreparationWait: PhotoImportConditions.Wait?
+    private var waitForPreparationConditions: PhotoImportConditions.Wait {
+        if let injectedPreparationWait { return injectedPreparationWait }
+        let policy = policy
+        return { changed in
+            try await PhotoImportConditions.shared.wait(policy: policy.current, report: changed)
+        }
+    }
     private let materializePhoto: @MainActor (PhotoSelectionItem) async throws -> PhotoFile
     private let activityID = "photo-run-upload-\(UUID().uuidString)"
+    private let policy = PhotoImportRunPolicy()
+    /// Files and analyses another flow already prepared (a manifest handing its selection over).
+    private var seededPhotos: [String: (file: PhotoFile, analysis: PhotoLocalAnalysis)] = [:]
+    private var seededStaging: [String: PhotoStagedImage] = [:]
     private var startedAt: Date?
     private let checkpointURL: URL?
     private var selectionCheckpointURL: URL? {
@@ -58,29 +79,38 @@ package final class PhotoImportRunFlow {
     package init(
         client: CubbyClient, activityCenter: BackgroundActivityCenter? = nil, checkpointURL: URL? = nil,
         notificationPreferences: NotificationPreferences = .shared,
-        waitForPreparationConditions: @escaping PhotoImportConditions.Wait = { changed in
-            try await PhotoImportConditions.shared.wait(report: changed)
-        },
+        waitForPreparationConditions: PhotoImportConditions.Wait? = nil,
         materializePhoto: @escaping @MainActor (PhotoSelectionItem) async throws -> PhotoFile = {
             try await $0.materialize()
         }
     ) {
         self.checkpointURL = checkpointURL
-        self.waitForPreparationConditions = waitForPreparationConditions
+        self.injectedPreparationWait = waitForPreparationConditions
         self.materializePhoto = materializePhoto
+        // A small run (≤ `Policy.maximumInteractiveItems`) is something the member is watching:
+        // it uploads in the foreground session, cellular allowed. Larger runs keep waiting for
+        // unmetered, non-low-power conditions and use the background session.
+        let policy = policy
         session = PhotoImportRunSession(
             uploader: PhotoImportRunUploader(
                 client: client, checkpointURL: checkpointURL,
                 selectionCheckpointURL: checkpointURL?.deletingPathExtension().appendingPathExtension(
                     "selection"),
-                waitForConditions: { changed in try await PhotoImportConditions.shared.wait(report: changed)
+                waitForConditions: { changed in
+                    try await PhotoImportConditions.shared.wait(policy: policy.current, report: changed)
                 },
-                waitingReason: { PhotoImportConditions.shared.waitingReason },
-                systemConditionsFavorable: { PhotoImportConditions.shared.waitingReason == nil },
+                waitingReason: { PhotoImportConditions.shared.waitingReason(for: policy.current) },
+                systemConditionsFavorable: {
+                    PhotoImportConditions.shared.waitingReason(for: policy.current) == nil
+                },
                 cancelUploads: { await PhotoImportBackgroundUpload.shared.cancel(files: $0) },
                 put: { file, url, contentType in
-                    try await PhotoImportBackgroundUpload.shared.put(
-                        file: file, to: url, contentType: contentType)
+                    if policy.current.allowsCellular {
+                        try await PresignedUpload.putFile(file, to: url, contentType: contentType)
+                    } else {
+                        try await PhotoImportBackgroundUpload.shared.put(
+                            file: file, to: url, contentType: contentType)
+                    }
                 }), reportDiagnostic: { error in Diagnostics.report(error, context: "photos.import.upload") })
         activityCenter?.register(self)
         notifyWhenReady = notificationPreferences.importNotificationsEnabled
@@ -118,6 +148,7 @@ package final class PhotoImportRunFlow {
     package func recover(_ state: PhotoImportRunCheckpoint, from checkpointURL: URL) throws {
         notifyWhenReady = state.notificationsRequested
         preparedPhotos = try state.materializedPhotos(at: checkpointURL)
+        policy.set(.forBatch(count: preparedPhotos.count))
         step = .running
         startedAt = .now
         session.start(
@@ -164,8 +195,30 @@ package final class PhotoImportRunFlow {
     }
     package var canContinuePreparation: Bool { !preparedPhotos.isEmpty }
 
+    /// Hands over photos another flow already materialized, analyzed or staged (the review
+    /// manifest's `preparedPhotos` and `stagedImages()`), so the run neither re-reads nor
+    /// re-uploads them. Call before `startNewRun`/`useExistingRun`.
+    package func seed(
+        prepared: [String: (file: PhotoFile, analysis: PhotoLocalAnalysis)],
+        staged: [String: PhotoStagedImage] = [:]
+    ) {
+        seededPhotos.merge(prepared) { _, new in new }
+        seededStaging.merge(staged) { _, new in new }
+    }
+
     private func materialize(_ item: PhotoSelectionItem) async throws -> PhotoImportRunPhoto {
-        preparingWaitingReason = PhotoImportConditions.shared.waitingReason
+        if let seeded = seededPhotos[item.id] {
+            return PhotoImportRunPhoto(
+                id: item.id, file: seeded.file,
+                provenance: PhotoAnalysisProvenance(
+                    source: item.provenanceSource,
+                    localIdentifier: item.localIdentifier, filename: seeded.file.filename),
+                library: item.importLibraryFields(file: seeded.file), analysis: seeded.analysis,
+                staged: seededStaging[item.id].map {
+                    PhotoImportRunPhoto.Staged(imageID: $0.imageID, sha256: seeded.analysis.sha256)
+                })
+        }
+        preparingWaitingReason = PhotoImportConditions.shared.waitingReason(for: policy.current)
         try await waitForPreparationConditions { reason in
             await MainActor.run { self.preparingWaitingReason = reason }
         }
@@ -366,6 +419,7 @@ package final class PhotoImportRunFlow {
         selectedItems = items
         selectedRunID = runID
         selectedCreateRun = createRun
+        policy.set(.forBatch(count: items.count))
         startedAt = .now
         step = .preparing(completed: 0, total: items.count)
         prepareError = nil

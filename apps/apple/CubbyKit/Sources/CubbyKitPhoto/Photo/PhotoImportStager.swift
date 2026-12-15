@@ -122,400 +122,906 @@ public enum PhotoImportTransactionProgress: Sendable, Equatable {
     case committing
 }
 
-/// Runs the import's presign/upload phase and its single atomic commit. Successful staging is
-/// retained so an explicit retry after a recoverable staging failure can continue without
-/// uploading those bytes again. A commit response is not replayed automatically: if transport
-/// fails after the request is sent, the caller must reconcile the staged IDs before deciding
-/// whether to retry, especially when reused active images are involved.
-public actor PhotoImportTransaction {
-    public enum Failure: Error, LocalizedError, Sendable, Equatable {
-        case unsupportedContentType(String)
-        case stagingFailed([String])
-        case invalidStageResponse(String)
-        case commitNotApplied([ImageCode])
-        case commitOutcomeUncertain([ImageCode])
-        case commitInvariant([ImageCode])
-        case stagedImagesExpired([ImageCode])
+/// Every way a photo-import stage or commit can stop. A commit response is never replayed
+/// automatically: an ambiguous outcome must be reconciled before anything is resent.
+public enum PhotoImportCommitFailure: Error, LocalizedError, Sendable, Equatable {
+    case unsupportedContentType(String)
+    case stagingFailed([String])
+    case invalidStageResponse(String)
+    case commitNotApplied([ImageCode])
+    case commitOutcomeUncertain([ImageCode])
+    case commitInvariant([ImageCode])
+    case stagedImagesExpired([ImageCode])
+    /// The group cannot be split into server-sized chunks safely (a create draft spans chunks
+    /// with no route to attach the later chunks to the created record). Nothing was sent.
+    case invalidCommitPlan(String)
+    /// The commit journal could not be written before sending, so nothing was sent.
+    case journalNotPersisted(String)
 
-        public var errorDescription: String? {
-            switch self {
-            case .unsupportedContentType:
-                "One or more photos use an unsupported file type."
-            case .stagingFailed:
-                "Some photos could not be staged. Your successful staged uploads were preserved."
-            case .invalidStageResponse:
-                "Cubby returned an invalid photo staging response."
-            case .commitNotApplied:
-                "Nothing was added. The staged photos are intact, so you can explicitly try again."
-            case .commitOutcomeUncertain:
-                "Cubby could not confirm whether every photo was added. Review the batch before trying again."
-            case .commitInvariant:
-                "Cubby found a mixed photo-import state and stopped to avoid creating duplicates."
-            case .stagedImagesExpired:
-                "The staged photos expired before they were added. Try again to stage fresh copies."
-            }
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedContentType:
+            "One or more photos use an unsupported file type."
+        case .stagingFailed:
+            "Some photos could not be staged. Your successful staged uploads were preserved."
+        case .invalidStageResponse:
+            "Cubby returned an invalid photo staging response."
+        case .commitNotApplied:
+            "Nothing was added. The staged photos are intact, so you can explicitly try again."
+        case .commitOutcomeUncertain:
+            "Cubby could not confirm whether every photo was added. Review the batch before trying again."
+        case .commitInvariant:
+            "Cubby found a mixed photo-import state and stopped to avoid creating duplicates."
+        case .stagedImagesExpired:
+            "The staged photos expired before they were added. Try again to stage fresh copies."
+        case .invalidCommitPlan:
+            "These photos can't be added together in one go. Nothing was added; split them into smaller groups."
+        case .journalNotPersisted:
+            "Cubby couldn't save its progress on this device, so nothing was sent. Try again."
         }
     }
 
-    private struct Staged: Sendable {
-        let imageID: ImageCode
-        let reusedExisting: Bool
+    /// Whether a later `reconcile()` can still settle this failure (versus a definite outcome).
+    public var needsReconciliation: Bool {
+        switch self {
+        case .commitOutcomeUncertain, .commitInvariant: true
+        default: false
+        }
     }
+}
 
-    /// `CubbyAPIError.reason` values that mean "the staged image row no longer exists" rather
-    /// than a definite rejection of this request's content (the wire `code` for both is the
-    /// generic `BAD_REQUEST`/`PRECONDITION_FAILED`, so only `reason` distinguishes them).
-    private static let staleStagedImageReasons: Set<String> = [
-        "REFERENCED_RECORD_MISSING", "IMAGE_PRECONDITION_FAILED",
-    ]
+/// The server's per-request photo-import cap: `stage` items, `commit` images/creates and
+/// `reconcile` image ids all accept at most 100 entries (`photo-import.contract.ts`).
+public enum PhotoImportLimits {
+    public static let maximumItemsPerRequest = 100
+}
+
+// MARK: - Staging
+
+/// One staged image: either a fresh upload whose bytes are verified in R2, or an exact-SHA reuse
+/// of an image Cubby already has (`reusedExisting`).
+public struct PhotoStagedImage: Codable, Sendable, Hashable {
+    public let imageID: ImageCode
+    public let reusedExisting: Bool
+
+    public init(imageID: ImageCode, reusedExisting: Bool) {
+        self.imageID = imageID
+        self.reusedExisting = reusedExisting
+    }
+}
+
+/// A reusable staging cache shared by eager background staging (started while the member is
+/// still choosing a destination) and every later per-group commit. Staging a client id twice
+/// joins the first attempt instead of uploading the same bytes again, and a successful stage is
+/// kept until a commit consumes it or the server reports it expired.
+///
+/// Exact-SHA reuse keeps its `.automatic` semantics: the server may answer `existing` only for an
+/// exact hash match (perceptual matches are never conflated), and switching an item to
+/// `.keepBoth` drops a reused entry so the next stage uploads a fresh copy.
+public actor PhotoStagingSession {
+    public struct Item: Sendable {
+        public let clientID: String
+        public let file: PhotoFile
+        public let analysis: PhotoLocalAnalysis
+        public let duplicateChoice: PhotoImportDuplicateChoice
+
+        public init(
+            clientID: String, file: PhotoFile, analysis: PhotoLocalAnalysis,
+            duplicateChoice: PhotoImportDuplicateChoice = .automatic
+        ) {
+            self.clientID = clientID
+            self.file = file
+            self.analysis = analysis
+            self.duplicateChoice = duplicateChoice
+        }
+    }
 
     private let client: CubbyClient
     private let put: PresignedUpload.FilePut
     private let maximumConcurrentUploads: Int
-    /// This install's id (`AppInstallationID.current`, lowercased), passed by the caller since
-    /// CubbyKit itself has no notion of "this app's installation" — the server resolves it to a
-    /// `Device` row and records no sighting when it is `nil` or unresolvable.
-    private let deviceID: String?
-    private var stagedByClientID: [String: Staged] = [:]
-    private var committedClientIDs: [String]?
-    public private(set) var createdDestinations: [String: String] = [:]
-    public private(set) var committedImageIDs: [String: ImageCode] = [:]
+    private var staged: [String: PhotoStagedImage] = [:]
+    private var inFlight: [String: Task<Void, Never>] = [:]
+    private var lastFailure: [String: PhotoImportCommitFailure] = [:]
 
     public init(
         client: CubbyClient,
         maximumConcurrentUploads: Int = 4,
-        deviceID: String? = nil,
         put: @escaping PresignedUpload.FilePut = {
             try await PresignedUpload.putFile($0, to: $1, contentType: $2)
         }
     ) {
         self.client = client
         self.maximumConcurrentUploads = max(1, maximumConcurrentUploads)
-        self.deviceID = deviceID
         self.put = put
     }
 
-    public func commit(
-        _ items: [PhotoImportBatchItem],
-        progress: (@Sendable (PhotoImportTransactionProgress) -> Void)? = nil
-    ) async throws -> [String] {
-        if let committedClientIDs { return committedClientIDs }
+    public func stagedImage(for clientID: String) -> PhotoStagedImage? { staged[clientID] }
+    public var stagedImages: [String: PhotoStagedImage] { staged }
+    public func isStaging(_ clientID: String) -> Bool { inFlight[clientID] != nil }
+
+    /// Records an already staged image (a manifest handing its uploads to a bulk run, a journal
+    /// recovered from disk).
+    public func seed(_ image: PhotoStagedImage, for clientID: String) {
+        staged[clientID] = image
+    }
+
+    /// Drops staged entries the server no longer has, so the next stage uploads fresh copies.
+    public func forget(imageIDs: some Sequence<ImageCode>) {
+        let dead = Set(imageIDs)
+        staged = staged.filter { !dead.contains($0.value.imageID) }
+    }
+
+    public func forget(clientIDs: some Sequence<String>) {
+        for id in clientIDs { staged.removeValue(forKey: id) }
+    }
+
+    /// Stages every item not already staged (or in flight), chunked at the server's 100-item cap,
+    /// and returns the staged image for each requested client id. Throws `.stagingFailed` naming
+    /// the ids that still have no staged image; everything that did stage stays cached.
+    @discardableResult
+    public func stageIfNeeded(
+        _ items: [Item], progress: (@Sendable (PhotoImportTransactionProgress) -> Void)? = nil
+    ) async throws -> [String: PhotoStagedImage] {
         try Task.checkCancellation()
-        // A `.reuse` staged entry names an already-UPLOADED image; if the user then switches that
-        // item to "keep both", resending the same id with `duplicateDecision: keepBoth` is a
-        // guaranteed 412 forever. Drop it so `unstaged` below re-stages a fresh upload instead.
-        // One direction only: `.keepBoth → .reuse(id)` is handled by the seed loop overwriting the
-        // entry, and a `reusedExisting == false` (freshly uploaded) entry is never dropped here —
-        // that would orphan a good staged upload.
-        for item in items where item.duplicateChoice == .keepBoth {
-            if stagedByClientID[item.clientID]?.reusedExisting == true {
-                stagedByClientID.removeValue(forKey: item.clientID)
-            }
-        }
-        for item in items {
-            if case .reuse(let imageID) = item.duplicateChoice {
-                stagedByClientID[item.clientID] = Staged(
-                    imageID: imageID, reusedExisting: true)
-            }
-        }
-        let unstaged = items.filter { stagedByClientID[$0.clientID] == nil }
+        applyDuplicateChoices(items)
+        // Join eager staging already running for these ids before deciding what is missing.
+        let joined = Set(items.compactMap { inFlight[$0.clientID] })
+        for task in joined { await task.value }
+        try Task.checkCancellation()
+        applyDuplicateChoices(items)
+
+        let unstaged = items.filter { staged[$0.clientID] == nil && inFlight[$0.clientID] == nil }
         if !unstaged.isEmpty {
             progress?(.staging)
-            try await stage(unstaged, progress: progress)
-        }
-        try Task.checkCancellation()
-        progress?(.committing)
-        let images = try items.map { item -> PhotoImportCommitInputImagesItem in
-            guard let staged = stagedByClientID[item.clientID] else {
-                throw Failure.invalidStageResponse(item.clientID)
+            for id in unstaged.map(\.clientID) { lastFailure.removeValue(forKey: id) }
+            let chunks = stride(from: 0, to: unstaged.count, by: PhotoImportLimits.maximumItemsPerRequest).map
+            {
+                Array(unstaged[$0..<min($0 + PhotoImportLimits.maximumItemsPerRequest, unstaged.count)])
             }
-            let source: PhotoImportCommitInputImagesItemSource?
-            if let sourceEntity = item.sourceEntity, let sourceID = item.sourceID {
-                guard
-                    let payloadEntity = PhotoImportCommitInputImagesItemSourceEntity.allCases.first(where: {
-                        $0.rawValue == sourceEntity.rawValue
-                    })
-                else {
-                    throw Failure.invalidStageResponse("unsupported source:\(sourceEntity.rawValue)")
-                }
-                source = PhotoImportCommitInputImagesItemSource(entity: payloadEntity, id: sourceID)
-            } else {
-                // `createSelf`: no source record exists to name.
-                source = nil
-            }
-            let destination: PhotoImportCommitInputImagesItemDestination
-            if item.isUnattached {
-                destination = PhotoImportCommitInputImagesItemDestination.unattached(
-                    PhotoImportCommitInputImagesItemDestinationVariant3())
-            } else if let candidateID = item.candidateID {
-                destination = PhotoImportCommitInputImagesItemDestination.existing(
-                    PhotoImportCommitInputImagesItemDestinationVariant1(candidateId: candidateID))
-            } else if let draftID = item.createDraftID {
-                destination = PhotoImportCommitInputImagesItemDestination.create(
-                    PhotoImportCommitInputImagesItemDestinationVariant2(draftId: draftID))
-            } else {
-                throw Failure.invalidStageResponse("missing destination:\(item.clientID)")
-            }
-            let duplicateDecision: PhotoImportCommitInputImagesItemDuplicateDecision =
-                switch item.duplicateChoice {
-                case .reuse: .reuse
-                case .keepBoth: .keepBoth
-                case .automatic: staged.reusedExisting ? .reuse : .keepBoth
-                }
-            return PhotoImportCommitInputImagesItem(
-                clientId: item.clientID,
-                imageId: staged.imageID,
-                routeId: item.routeID,
-                source: source,
-                destination: destination,
-                duplicateDecision: duplicateDecision,
-                replaceConfirmed: item.replaceConfirmed,
-                analysis: payload(item.analysis),
-                library: item.library.map {
-                    LibrarySightingBuilder.reportFields(
-                        for: $0, installationID: deviceID ?? "unknown")
-                })
-        }
-        var drafts: [PhotoImportCommitInputCreatesItem] = []
-        var seenDrafts = Set<String>()
-        for item in items {
-            guard let draftID = item.createDraftID, seenDrafts.insert(draftID).inserted else { continue }
-            guard let routeID = item.createRouteID, let body = item.createBody else {
-                throw Failure.invalidStageResponse("missing draft:\(draftID)")
-            }
-            drafts.append(
-                PhotoImportCommitInputCreatesItem(
-                    draftId: draftID,
-                    routeId: routeID,
-                    capturedAt: item.createCapturedAt,
-                    body: body))
-        }
-        // The result is deliberately derived from the submitted batch rather than from a persisted
-        // receipt; the server commit is a one-shot operation and callers must not auto-retry an
-        // ambiguous transport response.
-        do {
-            let result = try await client.commitPhotoImport(
-                PhotoImportCommitInput(deviceId: deviceID, images: images, creates: drafts))
-            createdDestinations = Dictionary(
-                result.createdDestinations.map { ($0.draftId, $0.id) },
-                uniquingKeysWith: { first, _ in first })
-            committedImageIDs = Dictionary(
-                items.compactMap { item in
-                    stagedByClientID[item.clientID].map { (item.clientID, $0.imageID) }
-                },
-                uniquingKeysWith: { first, _ in first })
-        } catch let apiError as CubbyAPIError {
-            // A rejected 4xx request has a definite outcome: never route it through the full
-            // ambiguous-commit reconciliation below, and never return committed ids for it — for
-            // an all-reused batch, or a reused image already attached to the same record,
-            // `reconcileAfterAmbiguousCommit` would read that as "committed" for a request the
-            // server rejected outright.
-            if (400..<500).contains(apiError.status) {
-                // `REFERENCED_RECORD_MISSING` (400) / `IMAGE_PRECONDITION_FAILED` (412) fire when
-                // the staged image row was deleted server-side (culled, or the sheet sat open
-                // >24h) — the client would otherwise resend that dead id forever. Any other 4xx
-                // (e.g. `CONSTRAINT_VIOLATION`, also `BAD_REQUEST`) is a definite rejection with no
-                // dead staged state to clear.
-                if let reason = apiError.reason, Self.staleStagedImageReasons.contains(reason) {
-                    do {
-                        _ = try await reconcileStagedIDs(items)
-                    } catch let failure as Failure {
-                        // `.stagedImagesExpired` — the ids reconciliation reported missing.
-                        throw failure
-                    } catch {
-                        // Reconciliation itself failed (still offline, decode error, …): keep the
-                        // definite 4xx (`apiError`, not this reconcile failure) rather than
-                        // replacing it with an ambiguous one.
-                        throw apiError
+            let total = unstaged.count
+            let completed = Mutex(0)
+            let task = Task {
+                for chunk in chunks {
+                    guard !Task.isCancelled else { break }
+                    await self.stageChunk(chunk) { _ in
+                        let done = completed.withLock { value -> Int in
+                            value += 1
+                            return value
+                        }
+                        progress?(.uploading(completed: done, total: total))
                     }
                 }
-                throw apiError
             }
-            do {
-                let reconciled = try await reconcileAfterAmbiguousCommit(items)
-                committedClientIDs = reconciled
-                return reconciled
-            } catch let failure as Failure {
-                if case .commitNotApplied = failure { throw apiError }
-                throw failure
+            for item in unstaged { inFlight[item.clientID] = task }
+            await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            for item in unstaged where inFlight[item.clientID] == task {
+                inFlight.removeValue(forKey: item.clientID)
+            }
+        }
+        try Task.checkCancellation()
+        let missing = items.filter { staged[$0.clientID] == nil }.map(\.clientID)
+        if let unsupported = missing.compactMap({ lastFailure[$0] }).first(where: {
+            if case .unsupportedContentType = $0 { return true }
+            return false
+        }) {
+            throw unsupported
+        }
+        guard missing.isEmpty else { throw PhotoImportCommitFailure.stagingFailed(missing.sorted()) }
+        return Dictionary(
+            items.compactMap { item in staged[item.clientID].map { (item.clientID, $0) } },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    /// `.reuse(id)` seeds the reused image; `.keepBoth` drops a reused entry (resending a reused,
+    /// already-UPLOADED id with `keepBoth` is a guaranteed 412). A freshly uploaded entry is never
+    /// dropped here — that would orphan a good staged upload.
+    private func applyDuplicateChoices(_ items: [Item]) {
+        for item in items {
+            switch item.duplicateChoice {
+            case .keepBoth:
+                if staged[item.clientID]?.reusedExisting == true { staged.removeValue(forKey: item.clientID) }
+            case .reuse(let imageID):
+                staged[item.clientID] = PhotoStagedImage(imageID: imageID, reusedExisting: true)
+            case .automatic:
+                break
+            }
+        }
+    }
+
+    private func stageChunk(_ items: [Item], onUpload: @escaping @Sendable (String) -> Void) async {
+        let stageItems: [PhotoImportStageInputItemsItem] = items.compactMap { item in
+            guard let contentType = PhotoImportStaging.contentType(for: item.file.contentType) else {
+                lastFailure[item.clientID] = .unsupportedContentType(item.file.contentType)
+                return nil
+            }
+            return PhotoImportStageInputItemsItem(
+                clientId: item.clientID,
+                filename: item.file.filename,
+                contentType: contentType,
+                size: item.file.size,
+                width: item.file.width,
+                height: item.file.height,
+                sha256: item.analysis.sha256,
+                perceptualHash: item.analysis.perceptualHash?.hex,
+                sourceFingerprint: item.analysis.sourceFingerprint.map {
+                    .init(hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
+                },
+                allowExactReuse: item.duplicateChoice != .keepBoth)
+        }
+        guard !stageItems.isEmpty else { return }
+        do {
+            let response = try await client.stagePhotoImport(PhotoImportStageInput(items: stageItems))
+            let files = Dictionary(
+                items.map { ($0.clientID, $0.file) }, uniquingKeysWith: { first, _ in first })
+            let partitioned = try PhotoImportStaging.partition(
+                response, filesByID: files, invalidItemError: PhotoImportCommitFailure.invalidStageResponse)
+            for existing in partitioned.existing {
+                staged[existing.id] = PhotoStagedImage(imageID: existing.imageID, reusedExisting: true)
+            }
+            let results = await PresignedUpload.putFiles(
+                partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put
+            ) { result in onUpload(result.id) }
+            for result in results {
+                if case .success = result.outcome {
+                    staged[result.id] = PhotoStagedImage(imageID: result.imageID, reusedExisting: false)
+                }
             }
         } catch {
-            let originalError = error
-            do {
-                let reconciled = try await reconcileAfterAmbiguousCommit(items)
-                committedClientIDs = reconciled
-                return reconciled
-            } catch let failure as Failure {
-                if case .commitNotApplied = failure { throw originalError }
-                throw failure
-            }
+            // Each missing id surfaces as `.stagingFailed` from `stageIfNeeded`; a later call retries.
+            return
         }
-        let committed = items.map(\.clientID)
-        committedClientIDs = committed
-        return committed
+    }
+}
+
+// MARK: - Frozen commit payload
+
+/// One photo's frozen commit instruction: everything the commit and its reconciliation need,
+/// captured when the member confirmed the group, so later edits to the review sheet can never
+/// change what an in-flight or queued commit sends. `Codable` so a queued or ambiguous commit
+/// survives relaunch on disk.
+public struct PhotoImportCommitItem: Codable, Sendable, Hashable {
+    public enum Destination: Codable, Sendable, Hashable {
+        case existing(candidateID: String)
+        case create(draftID: String)
+        case unattached
     }
 
-    /// Re-checks an ambiguous or offline commit without resending the write, for a caller that
-    /// already holds a `.commitOutcomeUncertain`/`.commitInvariant` failure from `commit(_:)` (an
-    /// offline "Check status" retry). A successful reconciliation is remembered the same way a
-    /// successful `commit(_:)` is, so a later `commit(_:)` call short-circuits instead of
-    /// re-POSTing the write.
-    public func reconcile(_ items: [PhotoImportBatchItem]) async throws -> [String] {
-        if let committedClientIDs { return committedClientIDs }
-        let reconciled = try await reconcileAfterAmbiguousCommit(items)
-        committedClientIDs = reconciled
-        return reconciled
-    }
+    public let clientID: String
+    public let staged: PhotoStagedImage
+    public let routeID: String?
+    public let sourceEntity: EntityKey?
+    public let sourceID: String?
+    public let destination: Destination
+    /// Resolved at freeze time: `.automatic` becomes `.reuse` for an exact-SHA reuse, else
+    /// `.keepBoth`.
+    public let reuseExisting: Bool
+    public let replaceConfirmed: Bool
+    public let analysis: PhotoLocalAnalysis
 
-    /// Collects the currently staged image ids for `items`, fetches their server-side
-    /// reconciliation, and — when any are reported missing — removes those entries from
-    /// `stagedByClientID` (so a later `commit(_:)` re-stages a fresh upload instead of retrying a
-    /// dead id forever) and throws `.stagedImagesExpired`. Does not itself catch a failure from
-    /// `client.reconcilePhotoImport`: callers disagree on what an unreachable reconcile means (a
-    /// 4xx keeps its original error; an ambiguous commit becomes `.commitOutcomeUncertain`).
-    private func reconcileStagedIDs(
-        _ items: [PhotoImportBatchItem]
-    ) async throws -> (
-        unique: [String: Staged], imageIDs: [ImageCode], reconciliation: PhotoImportReconcileOutput
+    public init(
+        clientID: String, staged: PhotoStagedImage, routeID: String?, sourceEntity: EntityKey?,
+        sourceID: String?, destination: Destination, reuseExisting: Bool, replaceConfirmed: Bool,
+        analysis: PhotoLocalAnalysis
     ) {
-        let (unique, imageIDs) = stagedImageIDs(for: items)
-        let reconciliation = try await client.reconcilePhotoImport(.init(imageIds: imageIDs))
-        if !reconciliation.missing.isEmpty {
-            let missing = Set(reconciliation.missing)
-            for (clientID, staged) in unique where missing.contains(staged.imageID) {
-                stagedByClientID.removeValue(forKey: clientID)
+        self.clientID = clientID
+        self.staged = staged
+        self.routeID = routeID
+        self.sourceEntity = sourceEntity
+        self.sourceID = sourceID
+        self.destination = destination
+        self.reuseExisting = reuseExisting
+        self.replaceConfirmed = replaceConfirmed
+        self.analysis = analysis
+    }
+
+    /// The same instruction against a freshly staged copy of the photo (the previous staged
+    /// image expired). `reuseExisting` follows the new stage unless the member chose keep-both.
+    public func restaged(_ image: PhotoStagedImage) -> Self {
+        Self(
+            clientID: clientID, staged: image, routeID: routeID, sourceEntity: sourceEntity,
+            sourceID: sourceID, destination: destination,
+            reuseExisting: reuseExisting && image.reusedExisting, replaceConfirmed: replaceConfirmed,
+            analysis: analysis)
+    }
+
+    public var isUnattached: Bool { destination == .unattached }
+    public var createDraftID: String? {
+        if case .create(let id) = destination { return id }
+        return nil
+    }
+    public var candidateID: String? {
+        if case .existing(let id) = destination { return id }
+        return nil
+    }
+}
+
+public struct PhotoImportCommitDraft: Codable, Sendable, Hashable {
+    public let draftID: String
+    public let routeID: String
+    public let capturedAt: Date?
+    public let body: [String: JSONValue]
+
+    public init(draftID: String, routeID: String, capturedAt: Date?, body: [String: JSONValue]) {
+        self.draftID = draftID
+        self.routeID = routeID
+        self.capturedAt = capturedAt
+        self.body = body
+    }
+}
+
+/// One confirmed group's whole commit: its frozen items and create drafts.
+public struct PhotoImportCommitPayload: Codable, Sendable, Hashable, Identifiable {
+    public let id: String
+    public let deviceID: String?
+    public let items: [PhotoImportCommitItem]
+    public let drafts: [PhotoImportCommitDraft]
+
+    public init(
+        id: String = UUID().uuidString, deviceID: String?, items: [PhotoImportCommitItem],
+        drafts: [PhotoImportCommitDraft]
+    ) {
+        self.id = id
+        self.deviceID = deviceID
+        self.items = items
+        self.drafts = drafts
+    }
+
+    /// Freezes `batch` against its staged images. Throws `.invalidStageResponse` for an item that
+    /// is not staged yet or names no destination.
+    public static func freeze(
+        _ batch: [PhotoImportBatchItem], staged: [String: PhotoStagedImage], deviceID: String?,
+        id: String = UUID().uuidString
+    ) throws -> Self {
+        var drafts: [PhotoImportCommitDraft] = []
+        var seenDrafts = Set<String>()
+        let items = try batch.map { item -> PhotoImportCommitItem in
+            guard let image = staged[item.clientID] else {
+                throw PhotoImportCommitFailure.invalidStageResponse(item.clientID)
             }
-            throw Failure.stagedImagesExpired(reconciliation.missing)
+            let destination: PhotoImportCommitItem.Destination
+            if item.isUnattached {
+                destination = .unattached
+            } else if let candidateID = item.candidateID {
+                destination = .existing(candidateID: candidateID)
+            } else if let draftID = item.createDraftID {
+                destination = .create(draftID: draftID)
+                if seenDrafts.insert(draftID).inserted {
+                    guard let routeID = item.createRouteID, let body = item.createBody else {
+                        throw PhotoImportCommitFailure.invalidStageResponse("missing draft:\(draftID)")
+                    }
+                    drafts.append(
+                        PhotoImportCommitDraft(
+                            draftID: draftID, routeID: routeID, capturedAt: item.createCapturedAt, body: body)
+                    )
+                }
+            } else {
+                throw PhotoImportCommitFailure.invalidStageResponse("missing destination:\(item.clientID)")
+            }
+            let reuse: Bool =
+                switch item.duplicateChoice {
+                case .reuse: true
+                case .keepBoth: false
+                case .automatic: image.reusedExisting
+                }
+            return PhotoImportCommitItem(
+                clientID: item.clientID, staged: image, routeID: item.routeID,
+                sourceEntity: item.sourceEntity, sourceID: item.sourceID, destination: destination,
+                reuseExisting: reuse, replaceConfirmed: item.replaceConfirmed, analysis: item.analysis)
         }
-        return (unique, imageIDs, reconciliation)
+        return Self(id: id, deviceID: deviceID, items: items, drafts: drafts)
     }
 
-    /// The staged image id for every item that has one, deduplicated. Pure (no network, no
-    /// mutation) so it can be recomputed after a failed reconcile without re-deriving state.
-    private func stagedImageIDs(
-        for items: [PhotoImportBatchItem]
-    ) -> (unique: [String: Staged], imageIDs: [ImageCode]) {
-        let unique = Dictionary(
-            items.map { item in
-                (item.clientID, stagedByClientID[item.clientID])
-            }.compactMap { clientID, staged in staged.map { (clientID, $0) } },
-            uniquingKeysWith: { first, _ in first })
-        let imageIDs = Array(Set(unique.values.map(\.imageID))).sorted {
-            $0.rawValue < $1.rawValue
+    public var imageIDs: [ImageCode] {
+        Array(Set(items.map(\.staged.imageID))).sorted { $0.rawValue < $1.rawValue }
+    }
+}
+
+public struct PhotoImportCommitResult: Codable, Sendable, Hashable {
+    public var committedClientIDs: [String]
+    public var createdDestinations: [String: String]
+    public var committedImageIDs: [String: ImageCode]
+
+    public init(
+        committedClientIDs: [String] = [], createdDestinations: [String: String] = [:],
+        committedImageIDs: [String: ImageCode] = [:]
+    ) {
+        self.committedClientIDs = committedClientIDs
+        self.createdDestinations = createdDestinations
+        self.committedImageIDs = committedImageIDs
+    }
+}
+
+// MARK: - Commit transaction
+
+/// One immutable per-group commit. The payload never changes after construction; the journal
+/// only records which chunks the server confirmed, which drafts it created, and whether a chunk's
+/// outcome is ambiguous. A group larger than 100 photos commits in chunks: the chunk that first
+/// carries a create draft creates it once, and every later chunk attaches through the existing
+/// counterpart route to the confirmed destination id — so a split group never silently creates
+/// several records.
+///
+/// An ambiguous chunk (transport loss, 5xx) is reconciled read-only before anything else is sent;
+/// if reconciliation cannot settle it, `commit()` refuses to POST again until `reconcile()` does.
+public actor PhotoImportCommitTransaction {
+    public struct Journal: Codable, Sendable, Hashable {
+        public let payload: PhotoImportCommitPayload
+        public var committedClientIDs: Set<String> = []
+        public var createdDestinations: [String: String] = [:]
+        /// Client ids of a chunk whose commit was sent but whose outcome is unknown.
+        public var ambiguousClientIDs: [String]?
+
+        public init(payload: PhotoImportCommitPayload) {
+            self.payload = payload
         }
-        return (unique, imageIDs)
+
+        public init(
+            payload: PhotoImportCommitPayload, committedClientIDs: Set<String>,
+            createdDestinations: [String: String], ambiguousClientIDs: [String]?
+        ) {
+            self.payload = payload
+            self.committedClientIDs = committedClientIDs
+            self.createdDestinations = createdDestinations
+            self.ambiguousClientIDs = ambiguousClientIDs
+        }
+
+        public var isComplete: Bool {
+            committedClientIDs.count == Set(payload.items.map(\.clientID)).count
+        }
+
+        /// Client ids the server has not confirmed yet.
+        public var unconfirmedClientIDs: [String] {
+            payload.items.map(\.clientID).filter { !committedClientIDs.contains($0) }
+        }
+
+        /// The same journal with expired staged images replaced by fresh ones. Confirmed items
+        /// and created destinations are kept, so a retry only sends what never landed.
+        public func replacingStaged(_ restaged: [String: PhotoStagedImage]) -> Self {
+            let items = payload.items.map { item in
+                guard !committedClientIDs.contains(item.clientID), let image = restaged[item.clientID] else {
+                    return item
+                }
+                return item.restaged(image)
+            }
+            return Self(
+                payload: PhotoImportCommitPayload(
+                    id: payload.id, deviceID: payload.deviceID, items: items, drafts: payload.drafts),
+                committedClientIDs: committedClientIDs, createdDestinations: createdDestinations,
+                ambiguousClientIDs: ambiguousClientIDs)
+        }
+
+        public var result: PhotoImportCommitResult {
+            PhotoImportCommitResult(
+                committedClientIDs: payload.items.map(\.clientID).filter(committedClientIDs.contains),
+                createdDestinations: createdDestinations,
+                committedImageIDs: Dictionary(
+                    payload.items.filter { committedClientIDs.contains($0.clientID) }.map {
+                        ($0.clientID, $0.staged.imageID)
+                    }, uniquingKeysWith: { first, _ in first }))
+        }
     }
 
-    /// A transport error after the commit request is ambiguous: the server may have committed
-    /// before the response was lost. Reconciliation is read-only and never repeats the write.
-    private func reconcileAfterAmbiguousCommit(
-        _ items: [PhotoImportBatchItem]
-    ) async throws -> [String] {
-        let unique: [String: Staged]
-        let imageIDs: [ImageCode]
+    /// `CubbyAPIError.reason` values that mean "the staged image row no longer exists" rather
+    /// than a definite rejection of this request's content.
+    static let staleStagedImageReasons: Set<String> = [
+        "REFERENCED_RECORD_MISSING", "IMAGE_PRECONDITION_FAILED",
+    ]
+
+    public nonisolated let payload: PhotoImportCommitPayload
+    public private(set) var journal: Journal
+    private let client: CubbyClient
+    private let chunkSize: Int
+    /// Writes the journal durably. Throwing before a chunk is sent stops the commit before
+    /// anything reaches the server.
+    private let onJournal: (@Sendable (Journal) throws -> Void)?
+
+    public init(
+        payload: PhotoImportCommitPayload, client: CubbyClient,
+        chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest,
+        onJournal: (@Sendable (Journal) throws -> Void)? = nil
+    ) {
+        self.payload = payload
+        self.journal = Journal(payload: payload)
+        self.client = client
+        self.chunkSize = max(1, min(chunkSize, PhotoImportLimits.maximumItemsPerRequest))
+        self.onJournal = onJournal
+    }
+
+    /// Resumes a journal recovered from disk; an ambiguous chunk stays ambiguous until reconciled.
+    public init(
+        journal: Journal, client: CubbyClient, chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest,
+        onJournal: (@Sendable (Journal) throws -> Void)? = nil
+    ) {
+        self.payload = journal.payload
+        self.journal = journal
+        self.client = client
+        self.chunkSize = max(1, min(chunkSize, PhotoImportLimits.maximumItemsPerRequest))
+        self.onJournal = onJournal
+    }
+
+    /// The items in commit order: each create draft's photos stay contiguous so a draft is created
+    /// in exactly one chunk, then the payload order otherwise.
+    static func orderedItems(_ payload: PhotoImportCommitPayload) -> [PhotoImportCommitItem] {
+        var order: [String] = []
+        var groups: [String: [PhotoImportCommitItem]] = [:]
+        for item in payload.items {
+            let key = item.createDraftID.map { "draft:\($0)" } ?? "item:\(item.clientID)"
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(item)
+        }
+        return order.flatMap { groups[$0] ?? [] }
+    }
+
+    /// Commits every chunk the journal has not confirmed yet. Returns the whole group's result.
+    @discardableResult
+    public func commit(
+        progress: (@Sendable (PhotoImportTransactionProgress) -> Void)? = nil
+    ) async throws -> PhotoImportCommitResult {
+        if let ambiguous = journal.ambiguousClientIDs {
+            throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs(for: ambiguous))
+        }
+        let pending = Self.orderedItems(payload).filter { !journal.committedClientIDs.contains($0.clientID) }
+        // Plan and validate every chunk boundary before anything is sent.
+        let chunks = Self.planChunks(pending, chunkSize: chunkSize)
+        try Self.validate(chunks: chunks, payload: payload, createdDestinations: journal.createdDestinations)
+        for chunk in chunks {
+            try Task.checkCancellation()
+            progress?(.committing)
+            try await commitChunk(chunk)
+        }
+        return journal.result
+    }
+
+    /// Re-checks an ambiguous chunk without resending it. A confirmed chunk is recorded as
+    /// committed (and a later `commit()` continues with the remaining chunks); `.commitNotApplied`
+    /// clears the ambiguity so `commit()` may explicitly send it again.
+    @discardableResult
+    public func reconcile() async throws -> PhotoImportCommitResult {
+        guard let ambiguous = journal.ambiguousClientIDs else {
+            if journal.isComplete { return journal.result }
+            // Nothing was sent ambiguously: reconcile the remaining items read-only, one
+            // server-sized chunk at a time, so a caller that lost its journal can still learn
+            // whether they landed.
+            let remaining = Self.orderedItems(payload).filter {
+                !journal.committedClientIDs.contains($0.clientID)
+            }
+            for chunk in Self.planChunks(remaining, chunkSize: chunkSize) {
+                try await reconcileChunk(attachable(chunk))
+            }
+            return journal.result
+        }
+        let items = Self.orderedItems(payload).filter { ambiguous.contains($0.clientID) }
+        do {
+            try await reconcileChunk(attachable(items))
+        } catch PhotoImportCommitFailure.commitNotApplied(let ids) {
+            journal.ambiguousClientIDs = nil
+            persistAfterSend()
+            throw PhotoImportCommitFailure.commitNotApplied(ids)
+        }
+        return journal.result
+    }
+
+    // MARK: Chunks
+
+    /// Splits `items` (in `orderedItems` order) into server-sized chunks, keeping each create
+    /// draft's photos together in one chunk whenever they fit. A draft larger than one chunk
+    /// starts a fresh chunk and spills into the next ones.
+    public static func planChunks(
+        _ items: [PhotoImportCommitItem], chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest
+    ) -> [[PhotoImportCommitItem]] {
+        let size = max(1, min(chunkSize, PhotoImportLimits.maximumItemsPerRequest))
+        var groups: [[PhotoImportCommitItem]] = []
+        for item in items {
+            if let draftID = item.createDraftID, let last = groups.last?.last, last.createDraftID == draftID {
+                groups[groups.count - 1].append(item)
+            } else {
+                groups.append([item])
+            }
+        }
+        var chunks: [[PhotoImportCommitItem]] = []
+        var current: [PhotoImportCommitItem] = []
+        for group in groups {
+            if current.count + group.count <= size {
+                current += group
+                continue
+            }
+            if !current.isEmpty { chunks.append(current) }
+            current = []
+            var rest = group[...]
+            while rest.count > size {
+                chunks.append(Array(rest.prefix(size)))
+                rest = rest.dropFirst(size)
+            }
+            current = Array(rest)
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+
+    /// Validates a whole group before it is queued or sent: every create draft that will span
+    /// chunks needs a route that attaches the later chunks to the created record.
+    public static func validate(
+        _ payload: PhotoImportCommitPayload, chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest
+    ) throws {
+        try validate(
+            chunks: planChunks(orderedItems(payload), chunkSize: chunkSize), payload: payload,
+            createdDestinations: [:])
+    }
+
+    /// A draft that spans chunks, or whose record an earlier chunk (or another job) already
+    /// created, attaches its remaining photos through the continuation route. Refuse before
+    /// sending anything when that route is missing.
+    static func validate(
+        chunks: [[PhotoImportCommitItem]], payload: PhotoImportCommitPayload,
+        createdDestinations: [String: String]
+    ) throws {
+        var chunkCount: [String: Int] = [:]
+        for chunk in chunks {
+            for draftID in Set(chunk.compactMap(\.createDraftID)) { chunkCount[draftID, default: 0] += 1 }
+        }
+        let routes = Dictionary(
+            payload.drafts.map { ($0.draftID, $0.routeID) }, uniquingKeysWith: { first, _ in first })
+        for (draftID, count) in chunkCount where count > 1 || createdDestinations[draftID] != nil {
+            guard let routeID = routes[draftID] else {
+                throw PhotoImportCommitFailure.invalidCommitPlan("missing draft:\(draftID)")
+            }
+            guard existingCounterpart(forCreateRoute: routeID) != nil else {
+                throw PhotoImportCommitFailure.invalidCommitPlan("no continuation route:\(routeID)")
+            }
+        }
+    }
+
+    /// The route that attaches more photos to a record a create route made: the matching
+    /// `existingRelated` route from the same source, else the created type's own `self` route
+    /// (e.g. a Location's new Garden entry continues through the Garden entry itself).
+    static func existingCounterpart(forCreateRoute routeID: String) -> PhotoIngressRoute? {
+        guard let create = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == routeID }) else {
+            return nil
+        }
+        let selfRoute = PhotoImportCatalog.ingressRoutes.first {
+            $0.kind == .`self` && $0.source == create.target && $0.target == create.target && $0.enabled
+        }
+        switch create.kind {
+        case .createSelf:
+            return selfRoute
+        case .createRelated:
+            return PhotoImportCatalog.ingressRoutes.first {
+                $0.kind == .existingRelated && $0.source == create.source && $0.target == create.target
+                    && $0.relationPath == create.relationPath && $0.enabled
+            } ?? selfRoute
+        case .`self`, .existingRelated:
+            return nil
+        }
+    }
+
+    /// One chunk as it will be sent: a create item whose draft an earlier chunk already created
+    /// becomes an existing attachment to the created record.
+    private struct Attachable: Sendable {
+        let item: PhotoImportCommitItem
+        let routeID: String?
+        let sourceEntity: EntityKey?
+        let sourceID: String?
+        let destination: PhotoImportCommitItem.Destination
+    }
+
+    private func attachable(_ items: [PhotoImportCommitItem]) throws -> [Attachable] {
+        let draftsByID = Dictionary(
+            payload.drafts.map { ($0.draftID, $0) }, uniquingKeysWith: { first, _ in first })
+        return try items.map { item in
+            guard let draftID = item.createDraftID, let createdID = journal.createdDestinations[draftID]
+            else {
+                return Attachable(
+                    item: item, routeID: item.routeID, sourceEntity: item.sourceEntity,
+                    sourceID: item.sourceID,
+                    destination: item.destination)
+            }
+            guard let draft = draftsByID[draftID],
+                let counterpart = Self.existingCounterpart(forCreateRoute: draft.routeID)
+            else { throw PhotoImportCommitFailure.invalidCommitPlan("no continuation route:\(draftID)") }
+            if counterpart.kind == .`self` {
+                return Attachable(
+                    item: item, routeID: counterpart.id, sourceEntity: counterpart.source,
+                    sourceID: createdID,
+                    destination: .existing(candidateID: createdID))
+            }
+            return Attachable(
+                item: item, routeID: counterpart.id, sourceEntity: item.sourceEntity, sourceID: item.sourceID,
+                destination: .existing(candidateID: createdID))
+        }
+    }
+
+    private func commitChunk(_ items: [PhotoImportCommitItem]) async throws {
+        let chunk = try attachable(items)
+        let draftIDs = Set(
+            chunk.compactMap { entry -> String? in
+                if case .create(let id) = entry.destination { return id }
+                return nil
+            })
+        let creates = payload.drafts.filter { draftIDs.contains($0.draftID) }.map {
+            PhotoImportCommitInputCreatesItem(
+                draftId: $0.draftID, routeId: $0.routeID, capturedAt: $0.capturedAt, body: $0.body)
+        }
+        let images = try chunk.map(wireItem)
+        let clientIDs = items.map(\.clientID)
+        journal.ambiguousClientIDs = clientIDs
+        do {
+            // Fail closed: the chunk is sent only once the journal marking it in flight is durable.
+            try onJournal?(journal)
+        } catch {
+            journal.ambiguousClientIDs = nil
+            throw PhotoImportCommitFailure.journalNotPersisted(String(describing: error))
+        }
+        do {
+            let output = try await client.commitPhotoImport(
+                PhotoImportCommitInput(deviceId: payload.deviceID, images: images, creates: creates))
+            for created in output.createdDestinations
+            where journal.createdDestinations[created.draftId] == nil {
+                journal.createdDestinations[created.draftId] = created.id
+            }
+            journal.committedClientIDs.formUnion(clientIDs)
+            journal.ambiguousClientIDs = nil
+            persistAfterSend()
+        } catch let apiError as CubbyAPIError where (400..<500).contains(apiError.status) {
+            // A rejected 4xx has a definite outcome: never route it through ambiguous
+            // reconciliation, and never report committed ids for it.
+            journal.ambiguousClientIDs = nil
+            persistAfterSend()
+            if let reason = apiError.reason, Self.staleStagedImageReasons.contains(reason) {
+                let missing: [ImageCode]
+                do {
+                    missing = try await client.reconcilePhotoImport(
+                        .init(
+                            imageIds: Array(Set(items.map(\.staged.imageID))).sorted {
+                                $0.rawValue < $1.rawValue
+                            })
+                    ).missing
+                } catch {
+                    throw apiError
+                }
+                if !missing.isEmpty { throw PhotoImportCommitFailure.stagedImagesExpired(missing) }
+            }
+            throw apiError
+        } catch is CancellationError where journal.ambiguousClientIDs != nil {
+            // Cancelled mid-request: the server may still have committed. Keep it ambiguous.
+            throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs(for: clientIDs))
+        } catch {
+            let original = error
+            do {
+                try await reconcileChunk(chunk)
+            } catch PhotoImportCommitFailure.commitNotApplied {
+                journal.ambiguousClientIDs = nil
+                persistAfterSend()
+                throw original
+            }
+        }
+    }
+
+    /// Read-only: proves whether a sent chunk landed. Success records it committed (recovering a
+    /// created draft's id from the new image's association); otherwise throws and leaves it
+    /// ambiguous, except `.commitNotApplied` (every new image still pending).
+    private func reconcileChunk(_ chunk: [Attachable]) async throws {
+        guard !chunk.isEmpty else { return }
+        let imageIDs = Array(Set(chunk.map(\.item.staged.imageID))).sorted { $0.rawValue < $1.rawValue }
         let reconciliation: PhotoImportReconcileOutput
         do {
-            (unique, imageIDs, reconciliation) = try await reconcileStagedIDs(items)
-        } catch let failure as Failure {
-            throw failure
+            reconciliation = try await client.reconcilePhotoImport(.init(imageIds: imageIDs))
         } catch {
-            throw Failure.commitOutcomeUncertain(stagedImageIDs(for: items).imageIDs)
+            throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs)
+        }
+        if !reconciliation.missing.isEmpty {
+            throw PhotoImportCommitFailure.stagedImagesExpired(reconciliation.missing)
         }
         let details = Dictionary(
-            reconciliation.items.map { ($0.imageId, $0) },
-            uniquingKeysWith: { first, _ in first })
-
-        let newlyStaged = Set(unique.values.filter { !$0.reusedExisting }.map(\.imageID))
-        let newStatuses = newlyStaged.compactMap { details[$0]?.status }
-        if !newStatuses.isEmpty, newStatuses.allSatisfy({ $0 == .pending }) {
-            throw Failure.commitNotApplied(Array(newlyStaged).sorted { $0.rawValue < $1.rawValue })
+            reconciliation.items.map { ($0.imageId, $0) }, uniquingKeysWith: { first, _ in first })
+        let fresh = Set(chunk.filter { !$0.item.staged.reusedExisting }.map(\.item.staged.imageID))
+        let freshStatuses = fresh.compactMap { details[$0]?.status }
+        if !freshStatuses.isEmpty, freshStatuses.allSatisfy({ $0 == .pending }) {
+            throw PhotoImportCommitFailure.commitNotApplied(Array(fresh).sorted { $0.rawValue < $1.rawValue })
         }
-        if newStatuses.contains(.pending) || newStatuses.contains(.failed) {
-            throw Failure.commitInvariant(imageIDs)
+        if freshStatuses.contains(.pending) || freshStatuses.contains(.failed) {
+            throw PhotoImportCommitFailure.commitInvariant(imageIDs)
         }
-
-        for item in items {
-            guard let staged = unique[item.clientID], let detail = details[staged.imageID] else {
-                throw Failure.commitInvariant(imageIDs)
+        var recovered: [String: String] = [:]
+        for entry in chunk {
+            guard let detail = details[entry.item.staged.imageID] else {
+                throw PhotoImportCommitFailure.commitInvariant(imageIDs)
             }
-            if item.isUnattached {
+            if entry.destination == .unattached {
                 guard detail.status == .uploaded else {
-                    throw Failure.commitInvariant(imageIDs)
+                    throw PhotoImportCommitFailure.commitInvariant(imageIDs)
                 }
                 continue
             }
-            guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == item.routeID })
-            else { throw Failure.commitInvariant(imageIDs) }
-            if item.createDraftID != nil, staged.reusedExisting {
-                // An already-active image may have an older association of the same entity type;
-                // without a receipt or a known created ID, that cannot prove this commit won.
-                throw Failure.commitOutcomeUncertain(imageIDs)
+            guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == entry.routeID }) else {
+                throw PhotoImportCommitFailure.commitInvariant(imageIDs)
             }
-            let associationMatches = detail.associations.contains { association in
-                guard association.entityKind.rawValue == route.target.rawValue else { return false }
-                return item.candidateID.map { association.entityId == $0 } ?? true
-            }
-            guard detail.status == .uploaded, associationMatches else {
-                throw Failure.commitInvariant(imageIDs)
+            let associations = detail.associations.filter { $0.entityKind.rawValue == route.target.rawValue }
+            switch entry.destination {
+            case .create(let draftID):
+                // An already-active image may carry an older association of the same type; without
+                // a known created id that cannot prove this commit won.
+                if entry.item.staged.reusedExisting {
+                    throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs)
+                }
+                guard detail.status == .uploaded, let created = associations.first?.entityId else {
+                    throw PhotoImportCommitFailure.commitInvariant(imageIDs)
+                }
+                if let known = recovered[draftID], known != created {
+                    throw PhotoImportCommitFailure.commitInvariant(imageIDs)
+                }
+                recovered[draftID] = created
+            case .existing(let candidateID):
+                guard detail.status == .uploaded, associations.contains(where: { $0.entityId == candidateID })
+                else { throw PhotoImportCommitFailure.commitInvariant(imageIDs) }
+            case .unattached:
+                break
             }
         }
-        return items.map(\.clientID)
+        for (draftID, created) in recovered where journal.createdDestinations[draftID] == nil {
+            journal.createdDestinations[draftID] = created
+        }
+        journal.committedClientIDs.formUnion(chunk.map(\.item.clientID))
+        journal.ambiguousClientIDs = nil
+        persistAfterSend()
     }
 
-    private func stage(
-        _ items: [PhotoImportBatchItem],
-        progress: (@Sendable (PhotoImportTransactionProgress) -> Void)?
-    ) async throws {
-        let input = try PhotoImportStageInput(
-            items: items.map { item in
-                guard let contentType = PhotoImportStaging.contentType(for: item.file.contentType)
-                else { throw Failure.unsupportedContentType(item.file.contentType) }
-                return PhotoImportStageInputItemsItem(
-                    clientId: item.clientID,
-                    filename: item.file.filename,
-                    contentType: contentType,
-                    size: item.file.size,
-                    width: item.file.width,
-                    height: item.file.height,
-                    sha256: item.analysis.sha256,
-                    perceptualHash: item.analysis.perceptualHash?.hex,
-                    sourceFingerprint: item.analysis.sourceFingerprint.map {
-                        .init(
-                            hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
-                    },
-                    allowExactReuse: item.duplicateChoice != .keepBoth)
+    private func wireItem(_ entry: Attachable) throws -> PhotoImportCommitInputImagesItem {
+        let source: PhotoImportCommitInputImagesItemSource?
+        if let sourceEntity = entry.sourceEntity, let sourceID = entry.sourceID {
+            guard
+                let payloadEntity = PhotoImportCommitInputImagesItemSourceEntity.allCases.first(where: {
+                    $0.rawValue == sourceEntity.rawValue
+                })
+            else {
+                throw PhotoImportCommitFailure.invalidStageResponse(
+                    "unsupported source:\(sourceEntity.rawValue)")
+            }
+            source = PhotoImportCommitInputImagesItemSource(entity: payloadEntity, id: sourceID)
+        } else {
+            source = nil
+        }
+        let destination: PhotoImportCommitInputImagesItemDestination =
+            switch entry.destination {
+            case .unattached: .unattached(PhotoImportCommitInputImagesItemDestinationVariant3())
+            case .existing(let candidateID):
+                .existing(PhotoImportCommitInputImagesItemDestinationVariant1(candidateId: candidateID))
+            case .create(let draftID):
+                .create(PhotoImportCommitInputImagesItemDestinationVariant2(draftId: draftID))
+            }
+        let item = entry.item
+        return PhotoImportCommitInputImagesItem(
+            clientId: item.clientID,
+            imageId: item.staged.imageID,
+            routeId: entry.destination == .unattached ? nil : entry.routeID,
+            source: entry.destination == .unattached ? nil : source,
+            destination: destination,
+            duplicateDecision: item.reuseExisting ? .reuse : .keepBoth,
+            replaceConfirmed: item.isUnattached ? false : item.replaceConfirmed,
+            analysis: PhotoImportCommitPayloadEncoding.analysis(item.analysis),
+            library: item.analysis.library.map {
+                LibrarySightingBuilder.reportFields(for: $0, installationID: payload.deviceID ?? "unknown")
             })
-        let response = try await client.stagePhotoImport(input)
-        let files = Dictionary(uniqueKeysWithValues: items.map { ($0.clientID, $0.file) })
-        let partitioned = try PhotoImportStaging.partition(
-            response, filesByID: files, invalidItemError: Failure.invalidStageResponse)
-        for existing in partitioned.existing {
-            stagedByClientID[existing.id] = Staged(imageID: existing.imageID, reusedExisting: true)
-        }
-        var failed = partitioned.failed
-        let totalUploads = partitioned.uploads.count
-        let completed = Mutex(0)
-        let uploadResults = await PresignedUpload.putFiles(
-            partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put
-        ) { _ in
-            let done = completed.withLock { value -> Int in
-                value += 1
-                return value
-            }
-            progress?(.uploading(completed: done, total: totalUploads))
-        }
-        for result in uploadResults {
-            switch result.outcome {
-            case .success:
-                stagedByClientID[result.id] = Staged(imageID: result.imageID, reusedExisting: false)
-            case .failure:
-                failed.append(result.id)
-            }
-        }
-        guard failed.isEmpty else { throw Failure.stagingFailed(failed.sorted()) }
     }
 
-    private func payload(_ analysis: PhotoLocalAnalysis) -> PhotoImportCommitInputImagesItemAnalysis {
+    private func imageIDs(for clientIDs: [String]) -> [ImageCode] {
+        let ids = Set(clientIDs)
+        return Array(Set(payload.items.filter { ids.contains($0.clientID) }.map(\.staged.imageID)))
+            .sorted { $0.rawValue < $1.rawValue }
+    }
+
+    /// Records progress after a request settled. A failed write here is safe: the durable copy
+    /// still marks the chunk in flight, so a relaunch reconciles it read-only instead of resending.
+    /// The sink reports its own write failures.
+    private func persistAfterSend() {
+        do { try onJournal?(journal) } catch {}
+    }
+}
+
+enum PhotoImportCommitPayloadEncoding {
+    static func analysis(_ analysis: PhotoLocalAnalysis) -> PhotoImportCommitInputImagesItemAnalysis {
         PhotoImportCommitInputImagesItemAnalysis(
             analysisVersion: analysis.analysisVersion,
             analyzedAt: analysis.analyzedAt,
@@ -542,8 +1048,126 @@ public actor PhotoImportTransaction {
     }
 }
 
+// MARK: - Compatibility wrapper
+
+/// Compatibility shape over `PhotoStagingSession` + `PhotoImportCommitTransaction` for callers
+/// that still commit a whole batch at once. Each `commit(_:)` call freezes its own items into a
+/// fresh per-group transaction, so a later call never returns an earlier call's result for a
+/// different batch: already-committed client ids are skipped (and reported), the rest commit.
+/// Wave 2 removes this once the review sheet commits per group.
+public actor PhotoImportTransaction {
+    public typealias Failure = PhotoImportCommitFailure
+
+    public let staging: PhotoStagingSession
+    private let client: CubbyClient
+    private let deviceID: String?
+    private var committed: [String: ImageCode] = [:]
+    private var unresolved: PhotoImportCommitTransaction?
+    public private(set) var createdDestinations: [String: String] = [:]
+    public var committedImageIDs: [String: ImageCode] { committed }
+
+    public init(
+        client: CubbyClient,
+        maximumConcurrentUploads: Int = 4,
+        deviceID: String? = nil,
+        staging: PhotoStagingSession? = nil,
+        put: @escaping PresignedUpload.FilePut = {
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+        }
+    ) {
+        self.client = client
+        self.deviceID = deviceID
+        self.staging =
+            staging
+            ?? PhotoStagingSession(
+                client: client, maximumConcurrentUploads: maximumConcurrentUploads, put: put)
+    }
+
+    public func commit(
+        _ items: [PhotoImportBatchItem],
+        progress: (@Sendable (PhotoImportTransactionProgress) -> Void)? = nil
+    ) async throws -> [String] {
+        try Task.checkCancellation()
+        let remaining = items.filter { committed[$0.clientID] == nil }
+        guard !remaining.isEmpty else { return items.map(\.clientID) }
+        if let unresolved {
+            let pending = Set(await unresolved.journal.ambiguousClientIDs ?? [])
+            if !pending.isDisjoint(with: remaining.map(\.clientID)) {
+                throw Failure.commitOutcomeUncertain(unresolved.payload.imageIDs)
+            }
+        }
+        let staged = try await staging.stageIfNeeded(
+            remaining.map {
+                PhotoStagingSession.Item(
+                    clientID: $0.clientID, file: $0.file, analysis: $0.analysis,
+                    duplicateChoice: $0.duplicateChoice)
+            }, progress: progress)
+        try Task.checkCancellation()
+        let payload = try PhotoImportCommitPayload.freeze(remaining, staged: staged, deviceID: deviceID)
+        let transaction = PhotoImportCommitTransaction(payload: payload, client: client)
+        do {
+            record(try await transaction.commit(progress: progress))
+            unresolved = nil
+        } catch let failure as Failure {
+            record(await transaction.journal.result)
+            switch failure {
+            case .stagedImagesExpired(let missing):
+                await staging.forget(imageIDs: missing)
+            case .commitOutcomeUncertain, .commitInvariant:
+                unresolved = transaction
+            default:
+                break
+            }
+            throw failure
+        } catch {
+            record(await transaction.journal.result)
+            throw error
+        }
+        return items.map(\.clientID)
+    }
+
+    /// Re-checks an ambiguous or offline commit without resending the write. A successful
+    /// reconciliation is remembered, so a later `commit(_:)` of the same items does not re-POST.
+    public func reconcile(_ items: [PhotoImportBatchItem]) async throws -> [String] {
+        let remaining = items.filter { committed[$0.clientID] == nil }
+        guard !remaining.isEmpty else { return items.map(\.clientID) }
+        let transaction: PhotoImportCommitTransaction
+        if let unresolved {
+            transaction = unresolved
+        } else {
+            var staged: [String: PhotoStagedImage] = [:]
+            for item in remaining {
+                staged[item.clientID] = await staging.stagedImage(for: item.clientID)
+            }
+            transaction = PhotoImportCommitTransaction(
+                payload: try PhotoImportCommitPayload.freeze(remaining, staged: staged, deviceID: deviceID),
+                client: client)
+        }
+        do {
+            record(try await transaction.reconcile())
+        } catch let failure as Failure {
+            if case .stagedImagesExpired(let missing) = failure {
+                await staging.forget(imageIDs: missing)
+                unresolved = nil
+            }
+            if case .commitNotApplied = failure { unresolved = nil }
+            throw failure
+        }
+        guard remaining.allSatisfy({ committed[$0.clientID] != nil }) else {
+            throw Failure.commitInvariant(transaction.payload.imageIDs)
+        }
+        unresolved = nil
+        return items.map(\.clientID)
+    }
+
+    private func record(_ result: PhotoImportCommitResult) {
+        for (clientID, imageID) in result.committedImageIDs { committed[clientID] = imageID }
+        createdDestinations.merge(result.createdDestinations) { first, _ in first }
+    }
+}
+
 /// Shared staging wire helpers used by both bulk run uploads (`PhotoImportRunUploader`) and
-/// manifest-backed review commits (`PhotoImportTransaction`).
+/// manifest-backed review staging (`PhotoStagingSession`).
 enum PhotoImportStaging {
     struct Partition: Sendable {
         var existing: [(id: String, imageID: ImageCode)] = []

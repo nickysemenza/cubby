@@ -5,14 +5,15 @@ import CubbyPhotoServices
 import SwiftUI
 
 /// The editor's photo section: the record's existing images in `model.imageOrder` (drag to
-/// reorder, swipe to remove), the photos picked this session, and the shared camera/library
-/// buttons. Picked photos upload on save (`PendingImageUploader`), so create mode carries them
+/// reorder, swipe to remove), the photos picked this session, and Add photos (Cubby's picker in
+/// select-only mode). Picked photos upload on save (`PendingImageUploader`), so create mode carries them
 /// too. Selection keeps capture dates, which the host reads for its `observedOn` suggestion.
 struct EntityImageBlock: View {
     @Bindable var model: GenericEntityEditModel
     @Binding var selections: [PhotoSelectionItem]
     let uploadStatus: String?
     let disabled: Bool
+    @State private var picking: PhotoPickerRequest?
 
     private static let maxPhotos = 20
 
@@ -95,10 +96,17 @@ struct EntityImageBlock: View {
                 .frame(minHeight: CubbyTokens.touchTarget)
             }
             if remainingCapacity > 0 {
-                AppHooks.photoSourceButtons(remainingCapacity) { items in
-                    selections.append(contentsOf: items)
+                Button {
+                    let selections = $selections
+                    picking = PhotoPickerRequest(
+                        mode: .selectOnly(title: "Add photos", limit: remainingCapacity) { items in
+                            selections.wrappedValue.append(contentsOf: items)
+                        })
+                } label: {
+                    Label("Add photos", icon: .addPhoto)
                 }
                 .disabled(disabled)
+                .accessibilityIdentifier("editor.photos.add")
             }
             if let uploadStatus { Text(uploadStatus).font(.cubbyLabel) }
         } header: {
@@ -110,6 +118,7 @@ struct EntityImageBlock: View {
                 #endif
             }
         }
+        .sheet(item: $picking) { request in AppHooks.photoPicker(request.mode) }
     }
 
     private var remainingCapacity: Int {

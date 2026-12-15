@@ -37,13 +37,49 @@ public final class PhotoImportConditions: @unchecked Sendable {
         }
     }
 
-    public var waitingReason: String? {
-        if !state.withLock({ $0.wifi }) { return "Waiting for unmetered Wi-Fi or Ethernet" }
-        if ProcessInfo.processInfo.isLowPowerModeEnabled { return "Waiting for Low Power Mode to turn off" }
-        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
-            return "Waiting for this device to cool down"
+    /// How much of the device policy a transfer must respect. A member waiting on a handful of
+    /// photos (the review sheet, a small batch) may use cellular; a large background run waits for
+    /// unmetered Wi-Fi, power and a cool device.
+    public enum Policy: Sendable, Hashable {
+        case interactive
+        case background
+
+        /// Interactive staging covers at most this many photos; larger runs are background work.
+        public static let maximumInteractiveItems = 25
+
+        public static func forBatch(count: Int) -> Self {
+            count <= maximumInteractiveItems ? .interactive : .background
         }
-        return nil
+
+        public var allowsCellular: Bool { self == .interactive }
+    }
+
+    public var waitingReason: String? { waitingReason(for: .background) }
+
+    public func waitingReason(for policy: Policy) -> String? {
+        Self.waitingReason(
+            policy: policy, unmetered: state.withLock { $0.wifi },
+            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            thermal: ProcessInfo.processInfo.thermalState)
+    }
+
+    /// Pure policy, testable without a network monitor. Interactive work only waits out a
+    /// critically hot device; background work also waits for unmetered networking and power.
+    static func waitingReason(
+        policy: Policy, unmetered: Bool, lowPower: Bool, thermal: ProcessInfo.ThermalState
+    ) -> String? {
+        switch policy {
+        case .interactive:
+            if thermal == .critical { return "Waiting for this device to cool down" }
+            return nil
+        case .background:
+            if !unmetered { return "Waiting for unmetered Wi-Fi or Ethernet" }
+            if lowPower { return "Waiting for Low Power Mode to turn off" }
+            if thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+                return "Waiting for this device to cool down"
+            }
+            return nil
+        }
     }
 
     private func changed() {
@@ -52,7 +88,9 @@ public final class PhotoImportConditions: @unchecked Sendable {
 
     public typealias Wait = @Sendable (@escaping @Sendable (String?) async -> Void) async throws -> Void
 
-    public func wait(report: (@Sendable (String?) async -> Void)? = nil) async throws {
+    public func wait(
+        policy: Policy = .background, report: (@Sendable (String?) async -> Void)? = nil
+    ) async throws {
         let id = UUID()
         let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         state.withLock { $0.subscribers[id] = continuation }
@@ -63,7 +101,7 @@ public final class PhotoImportConditions: @unchecked Sendable {
         continuation.yield(())
         for await _ in events {
             try Task.checkCancellation()
-            let reason = waitingReason
+            let reason = waitingReason(for: policy)
             await report?(reason)
             if reason == nil { return }
         }

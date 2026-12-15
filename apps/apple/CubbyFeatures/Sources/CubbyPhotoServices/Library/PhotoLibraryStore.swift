@@ -10,11 +10,14 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     package struct Month: Identifiable {
         package let id: Date
         package let assets: [PHAsset]
+        /// Value-type tile descriptors for `assets`, read off the main actor at enumeration. New
+        /// grid code renders from these; `assets` stays for PhotoKit requests and older callers.
+        package let items: [PhotoGridAssetItem]
     }
     package private(set) var authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     /// The master "Automatic work on this device" switch, set by `AppModel`. `false` keeps the
     /// grid enumerating the local library but skips the remote matches refresh and the background
-    /// hash-scan; per-cell hashing (`thumbnail(_:matches:degraded:)`) returns the image only.
+    /// hash-scan; `prioritizeMatchCheck` skips hashing while it is off.
     package private(set) var isParticipating = true
     package private(set) var months: [Month] = []
     /// Bumped every time `months` is replaced (a fresh load, an authorization change, or a
@@ -41,20 +44,45 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     package private(set) var selectionProgress: Double = 0
     package var selectedIDs: [String] = []
     package var scrollID: String?
+    /// What the grid draws from. A filter over the whole-library index: switching it never
+    /// re-enumerates PhotoKit and never prunes analysis rows (see `setSource`).
+    package private(set) var source: PhotoLibrarySource = .allPhotos
+    /// Image ids in `source`, or `nil` for `.allPhotos`.
+    package private(set) var sourceMemberIDs: Set<String>?
+    /// Bumped whenever `source` or `sourceMemberIDs` changes.
+    package private(set) var sourceRevision = 0
+    /// Non-empty user and smart albums, filled by `loadAlbums()`.
+    package private(set) var availableAlbums: [PhotoAlbumSummary] = []
 
     @ObservationIgnored private var analysisStore: PhotoAnalysisStore?
-    @ObservationIgnored private let thumbnails = NSCache<NSString, ImageBox>()
+    /// Revision- and size-aware grid thumbnails (`PhotoThumbnailKey`), shared by every grid.
+    @ObservationIgnored private let thumbnailCache = PhotoThumbnailCache()
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var currentScanID: UUID?
     @ObservationIgnored private var libraryChangeTask: Task<Void, Never>?
-    @ObservationIgnored private var visibleWork: [String: Task<CGImage, any Error>] = [:]
-    @ObservationIgnored private var index = PhotoMonthIndex<PHAsset>()
+    @ObservationIgnored private var visibleWork: [PhotoThumbnailKey: Task<CGImage, any Error>] = [:]
+    /// The scroll-idle match check for the latest viewport; a newer viewport replaces it.
+    @ObservationIgnored private var priorityTask: Task<Void, Never>?
+    /// Serializes preheat-window updates so the IO actor sees them in order.
+    @ObservationIgnored private var preheatTask: Task<Void, Never>?
+    @ObservationIgnored private var sourceTask: Task<Void, Never>?
+    /// Always the whole unfiltered library (`indexedSource`): matching, the scan and
+    /// `pruneMissing` all depend on it. Sources filter it; they never replace it.
+    @ObservationIgnored private var index = PhotoMonthIndex<PhotoLibraryAsset>()
+    /// What `index` was enumerated from. Fixed: an album fetch must never land in `index`.
+    private let indexedSource: PhotoLibrarySource = .allPhotos
     /// The PhotoKit fetch result from the last full or incremental load — kept so a library-change
     /// notification can ask PhotoKit for a diff (`changeDetails(for:)`) instead of falling back to
     /// a full `refresh()`. Only ever written on the main actor (inside `refresh`/
     /// `applyLibraryChange`); `photoLibraryDidChange` is a `nonisolated` delegate callback but only
     /// reads it after hopping back to the main actor, so no concurrent access ever occurs.
     @ObservationIgnored private var fetchResult: PHFetchResult<PHAsset>?
+    /// Set only when a PhotoKit enumeration of the whole library runs to its end, cleared when a
+    /// new one starts. `fetchResult` arrives with the first batch, so an enumeration interrupted
+    /// mid-way (the tab left, a newer refresh) leaves a partial `index` behind a non-nil
+    /// `fetchResult`: pruning analysis rows against it, or resuming and applying deltas onto it,
+    /// would treat every photo not reached yet as deleted or never there. In memory, like `index`.
+    @ObservationIgnored private var hasCompletedFullEnumeration = false
     @ObservationIgnored private var clients: [UUID: (PhotoMatchStore, CubbyClient)] = [:]
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var analysisBadgeMonths: Set<Date> = []
@@ -94,9 +122,9 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         scannedCount = 0
     }
 
-    /// The full step/elapsed/batch/analysis picture. `PhotoLibraryHeader` shows only a one-line
-    /// load-step caption, but a frozen support case needs every one of these fields, so the
-    /// "Copy diagnostics" payload (`PhotosRootView`'s `CopyDiagnosticsButton`) carries them.
+    /// The full step/elapsed/batch/analysis picture. The picker's status ring shows only a
+    /// one-line load-step caption, but a frozen support case needs every one of these fields, so
+    /// the status popover's "Copy diagnostics" payload carries them.
     package struct LoadDiagnostics: Encodable {
         package let step: String
         package let elapsedSeconds: Double
@@ -116,8 +144,8 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             analysisIndexAttached: analysisStore != nil)
     }
 
-    /// Photos this device has enumerated but not yet checked against Cubby — the "Not in Cubby"
-    /// filter's footnote count (`PhotoLibraryHeader`). Never negative: `checked` only ever grows to
+    /// Photos this device has enumerated but not yet checked against Cubby — the status
+    /// popover's unchecked count (`PhotoLibraryStatusPanel`). Never negative: `checked` only ever grows to
     /// intersect the index's current keys (see `refresh`), but a defensive `max` keeps this safe
     /// even if that invariant is ever violated mid-refresh.
     package var uncheckedCount: Int { max(0, count - checked.count) }
@@ -130,11 +158,6 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     package init(analysisStore: PhotoAnalysisStore? = nil) {
         self.analysisStore = analysisStore
         super.init()
-        #if os(macOS)
-            thumbnails.totalCostLimit = 64 * 1024 * 1024
-        #else
-            thumbnails.totalCostLimit = 24 * 1024 * 1024
-        #endif
     }
 
     /// Attaches Cubby's persisted matching/classification index only after it is usable. Local
@@ -146,22 +169,28 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         // A load already in flight reads `self.analysisStore` again once PhotoKit enumeration
         // finishes (`reconcileAnalysis`, called from the tail of `refresh`), so it picks this
         // store up on its own — restarting here via a full `refresh()` would cancel that
-        // in-flight enumeration (`stopWork()`) and start over from zero for no reason.
-        guard !isLoadingLibrary else { return }
+        // in-flight enumeration (`stopWork()`) and start over from zero for no reason. An
+        // interrupted enumeration has nothing whole to reconcile: the next `activate` refreshes.
+        guard !isLoadingLibrary, hasCompletedFullEnumeration else { return }
         let token = generation
         Task { [weak self] in
             await self?.reconcileAnalysis(token: token, matches: matches, client: client, matchRefresh: nil)
         }
     }
 
-    package func activate(_ id: UUID, matches: PhotoMatchStore, client: CubbyClient) async {
+    /// Registers a session for library work. `access` flows to `PhotoMatchStore.acquire`: a
+    /// `.readOnly` session (a select-only picker) reads and matches but never triggers hash repair
+    /// or any other server write; writes run only while some `.readWrite` session is active.
+    package func activate(
+        _ id: UUID, matches: PhotoMatchStore, client: CubbyClient, access: PhotoLibrarySessionAccess
+    ) async {
         guard !Task.isCancelled else { return }
         let wasEmpty = clients.isEmpty
         clients[id] = (matches, client)
-        matches.acquire(id)
+        matches.acquire(id, access: access)
         guard wasEmpty else {
             if !isScanning && !isLoadingLibrary {
-                if fetchResult == nil {
+                if !hasCompletedFullEnumeration {
                     await refresh(matches: matches, client: client)
                 } else if hasPendingMatching {
                     await resume(matches: matches, client: client)
@@ -197,7 +226,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     /// A completed load for the same Photos access, kept current by the change observer while
     /// the tab was away.
     private var canResume: Bool {
-        fetchResult != nil && observing && hasFullAccess
+        hasCompletedFullEnumeration && fetchResult != nil && observing && hasFullAccess
             && PHPhotoLibrary.authorizationStatus(for: .readWrite) == authorization
     }
 
@@ -224,9 +253,12 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
         clients = [:]; checked = []; deferredCloudIDs = []
         selectedIDs = []; scrollID = nil; months = []; index = PhotoMonthIndex()
-        fetchResult = nil
+        fetchResult = nil; hasCompletedFullEnumeration = false
         monthsRevision += 1
-        thumbnails.removeAllObjects()
+        thumbnailCache.removeAll()
+        sourceTask?.cancel(); sourceTask = nil
+        source = .allPhotos; sourceMemberIDs = nil; sourceRevision += 1; availableAlbums = []
+        stopPreheating()
         count = 0; totalAssetCount = nil; isScanning = false
         loadingStartedAt = nil; loadingStep = "Idle"
         completedLoadingSteps = []
@@ -270,8 +302,8 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             index = PhotoMonthIndex()
             months = []; monthsRevision += 1
             count = 0; totalAssetCount = nil; checked = []; deferredCloudIDs = []; selectedIDs = []
-            fetchResult = nil
-            thumbnails.removeAllObjects()
+            fetchResult = nil; hasCompletedFullEnumeration = false
+            thumbnailCache.removeAll()
             if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
             return
         }
@@ -280,16 +312,17 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         loadingStep = "Reading local photos"
         // The previous load's assets, so the producer can flag edited photos (the loop can't
         // consult `index` for that — it is reset to empty for this load's fresh build-up).
-        let previous = PhotoAssetsByID(assets: index.assetsByID)
+        let previous = PhotoAssetsByID(assets: index.assetsByID.mapValues(\.item))
         index = PhotoMonthIndex()
+        hasCompletedFullEnumeration = false
         var clock = ContinuousClock.now
         var publishedFirstBatch = false
         for await batch in Self.assetBatches(previous: previous) {
             guard generation == token, !Task.isCancelled else { return }
             if let result = batch.fetchResult { fetchResult = result }
             if let total = batch.totalCount { totalAssetCount = total }
+            // Edited photos' cached thumbnails miss on their own: the key carries the revision.
             for id in batch.modifiedIDs {
-                thumbnails.removeObject(forKey: id as NSString)
                 checked.remove(id)
                 deferredCloudIDs.remove(id)
             }
@@ -307,6 +340,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             await Task.yield()
         }
         guard generation == token, !Task.isCancelled else { return }
+        hasCompletedFullEnumeration = true
         publishMonths()
         completedLoadingSteps.append("PhotoKit enumeration complete")
         guard isParticipating, analysisStore != nil else {
@@ -321,7 +355,9 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     private func publishMonths() {
-        months = index.months.map { Month(id: $0.id, assets: $0.assets) }
+        months = index.months.map { month in
+            Month(id: month.id, assets: month.assets.map(\.asset), items: month.assets.map(\.item))
+        }
         monthsRevision += 1
     }
 
@@ -336,11 +372,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     ) async {
         guard let analysisStore else { return }
         loadingStep = "Reconciling on-device analysis"
-        do {
-            try await analysisStore.pruneMissing(Set(index.assetsByID.keys))
-        } catch {
-            Diagnostics.report(error, context: "photos.analysisStore.prune")
-        }
+        await pruneMissingAnalysis(analysisStore)
         guard generation == token, !Task.isCancelled else { return }
         checked.formIntersection(index.assetsByID.keys)
         selectedIDs.removeAll { index.asset(for: $0) == nil }
@@ -438,7 +470,9 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 // Only rows the delta changed, with the snapshot they now reflect, atomically. On a
                 // first run this writes just the snapshot, before the scan saves any rows.
                 let changedRows = updated.compactMap { id, candidates -> StoredPhotoMatch? in
-                    guard candidates != stored[id], let asset = index.asset(for: id) else { return nil }
+                    guard candidates != stored[id], let asset = index.asset(for: id)?.asset else {
+                        return nil
+                    }
                     return Self.storedMatch(for: asset, candidates: candidates)
                 }
                 try await analysisStore.applyMatchDelta(
@@ -468,7 +502,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     private func saveMatches(_ published: [String: [DedupCandidate]]) async {
         guard let host = matchHost, let analysisStore, !published.isEmpty else { return }
         let rows = published.compactMap { id, candidates in
-            index.asset(for: id).map { Self.storedMatch(for: $0, candidates: candidates) }
+            index.asset(for: id).map { Self.storedMatch(for: $0.asset, candidates: candidates) }
         }
         do {
             try await analysisStore.saveMatches(host: host, rows)
@@ -589,66 +623,56 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     /// The sweep looks up a `PHAsset` by the identifier its scheduler ordered, without owning a
     /// second copy of the index.
-    package func asset(for localIdentifier: String) -> PHAsset? { index.asset(for: localIdentifier) }
+    package func asset(for localIdentifier: String) -> PHAsset? { index.asset(for: localIdentifier)?.asset }
 
-    /// `degraded` fires (possibly more than once) with a fast, low-resolution frame before the
-    /// final image resolves, so a cell can show it immediately instead of a blank tile.
-    package func thumbnail(
-        _ asset: PHAsset, matches: PhotoMatchStore, degraded: ((CGImage) -> Void)? = nil
-    ) async throws -> CGImage {
-        let token = generation
-        let id = asset.localIdentifier
-        guard isParticipating else {
-            let image = try await loadImage(asset, degraded: degraded)
-            if generation == token {
-                thumbnails.setObject(
-                    ImageBox(image), forKey: id as NSString, cost: image.bytesPerRow * image.height)
-            }
-            return image
-        }
-        if !matches.hasKnownResult(for: id) { matches.markChecking(for: id) }
-        do {
-            let image = try await loadImage(asset, degraded: degraded)
-            guard generation == token else { throw CancellationError() }
-            thumbnails.setObject(
-                ImageBox(image), forKey: id as NSString, cost: image.bytesPerRow * image.height)
-            guard analysisStore != nil else {
-                // Subsystem initialization may still be warming up (for example when opening a
-                // picker before the Photos tab). Clear the checking state without flagging a false
-                // error badge; the cell will re-check once the cache is ready.
-                matches.markCheckCancelled(for: id)
-                return image
-            }
-            let hashed = try await query(asset)
-            guard generation == token else { throw CancellationError() }
-            // A persistent cached hash is not evidence that this in-memory index has checked it.
-            // register deduplicates identical queries; neither this nor inspection repairs hashes.
-            matches.markChecked([id])
-            await matches.register(id: id, query: hashed)
-            guard generation == token else { throw CancellationError() }
-            checked.insert(id)
-            return image
-        } catch is CancellationError {
-            if generation == token { matches.markCheckCancelled(for: id) }
-            throw CancellationError()
-        } catch {
-            if generation == token {
-                matches.markUnavailable(for: id, message: error.localizedDescription)
-                if !PhotoLibraryFailure.isCloudUnavailable(error) {
-                    Diagnostics.report(error, context: "photos.match.prepare")
-                }
-            }
-            throw error
-        }
+    // MARK: - Grid thumbnails
+
+    /// A cached grid frame for a tile, read synchronously so a cell can draw it on its first
+    /// body pass. `nil` when this revision at this size has not been decoded yet.
+    package func cachedGridThumbnail(
+        localIdentifier: String, modificationStamp: TimeInterval, pixelSize: Int
+    ) -> CGImage? {
+        thumbnailCache.image(
+            for: PhotoThumbnailKey(
+                localIdentifier: localIdentifier, modificationStamp: modificationStamp, pixelSize: pixelSize))
     }
 
-    private func loadImage(_ asset: PHAsset, degraded: ((CGImage) -> Void)?) async throws -> CGImage {
-        let id = asset.localIdentifier
-        if let box = thumbnails.object(forKey: id as NSString) { return box.image }
-        if let task = visibleWork[id] { return try await task.value }
+    /// A display-only grid tile at `pixelSize` (square, `.aspectFill`). Never hashes and never
+    /// touches `PhotoMatchStore`; call `prioritizeMatchCheck` on scroll idle for that.
+    /// `degraded` may fire with a fast low-resolution frame before the final one.
+    package func gridThumbnail(
+        for item: PhotoGridAssetItem, pixelSize: Int, network: Bool = false,
+        degraded: ((CGImage) -> Void)? = nil
+    ) async throws -> CGImage {
+        let key = PhotoThumbnailKey(
+            localIdentifier: item.id, modificationStamp: item.modificationStamp, pixelSize: pixelSize)
+        if let cached = thumbnailCache.image(for: key) { return cached }
+        guard let asset = index.asset(for: item.id)?.asset else { throw PhotoLibraryFailure.assetUnavailable }
+        return try await loadGridImage(asset, key: key, network: network, degraded: degraded)
+    }
+
+    /// `gridThumbnail(for:pixelSize:)` for callers that hold a `PHAsset` (a picker over an asset
+    /// that is not in the library index). Reads `modificationDate` for the cache key.
+    package func gridThumbnail(
+        for asset: PHAsset, pixelSize: Int, network: Bool = false, degraded: ((CGImage) -> Void)? = nil
+    ) async throws -> CGImage {
+        let key = PhotoThumbnailKey(
+            localIdentifier: asset.localIdentifier,
+            modificationStamp: PhotoGridAssetItem.stamp(for: asset.modificationDate), pixelSize: pixelSize)
+        if let cached = thumbnailCache.image(for: key) { return cached }
+        return try await loadGridImage(asset, key: key, network: network, degraded: degraded)
+    }
+
+    /// Shares one in-flight PhotoKit request per key; cancelling the requesting task cancels it.
+    private func loadGridImage(
+        _ asset: PHAsset, key: PhotoThumbnailKey, network: Bool, degraded: ((CGImage) -> Void)?
+    ) async throws -> CGImage {
+        if let task = visibleWork[key] { return try await task.value }
         let token = generation
+        let pixelSize = key.pixelBucket
         let task = Task {
-            let stream = await PhotoLibraryIO.shared.thumbnails(for: asset)
+            let stream = await PhotoLibraryIO.shared.gridThumbnail(
+                for: asset, pixelSize: pixelSize, network: network)
             var last: CGImage?
             for try await frame in stream {
                 last = frame
@@ -657,9 +681,170 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             guard let last else { throw PhotoLibraryFailure.cloudUnavailable }
             return last
         }
-        visibleWork[id] = task
-        defer { if generation == token { visibleWork[id] = nil } }
-        return try await task.value
+        visibleWork[key] = task
+        defer { if generation == token, visibleWork[key] == task { visibleWork[key] = nil } }
+        let image = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if generation == token { thumbnailCache.insert(image, for: key) }
+        return image
+    }
+
+    /// Preheats the grid's visible tiles plus lookahead (by id, in display order). Call as the
+    /// visible range changes; only the difference from the previous window is started/stopped.
+    package func updatePreheatWindow(ids: [String], pixelSize: Int) {
+        let assets = PhotoAssets(assets: ids.compactMap { index.asset(for: $0)?.asset })
+        let previous = preheatTask
+        preheatTask = Task {
+            await previous?.value
+            await PhotoLibraryIO.shared.updatePreheatWindow(assets: assets.assets, pixelSize: pixelSize)
+        }
+    }
+
+    package func stopPreheating() {
+        let previous = preheatTask
+        preheatTask = Task {
+            await previous?.value
+            await PhotoLibraryIO.shared.stopPreheating()
+        }
+    }
+
+    // MARK: - Scroll-idle matching
+
+    /// Most photos a single viewport check hashes; the background scan covers the rest.
+    private static let priorityCheckLimit = 96
+
+    /// Hashes and matches the given (visible) photos ahead of the background scan. Call on
+    /// scroll idle (~150ms debounce) with the visible ids instead of hashing in every cell's
+    /// `.task`. A newer call replaces an unfinished one; photos already checked, deferred to
+    /// iCloud, or with a known result are skipped.
+    package func prioritizeMatchCheck(for assetIDs: [String], matches: PhotoMatchStore) {
+        priorityTask?.cancel()
+        priorityTask = nil
+        guard isParticipating, hasFullAccess, analysisStore != nil else { return }
+        var seen: Set<String> = []
+        let wanted = assetIDs.filter { id in
+            seen.insert(id).inserted && !checked.contains(id) && !deferredCloudIDs.contains(id)
+                && !matches.hasKnownResult(for: id)
+        }.prefix(Self.priorityCheckLimit)
+        guard !wanted.isEmpty else { return }
+        let token = generation
+        priorityTask = Task { [weak self] in
+            guard let self else { return }
+            var queries: [String: HashQuery] = [:]
+            for id in wanted {
+                guard !Task.isCancelled, generation == token else { break }
+                guard !checked.contains(id), let asset = index.asset(for: id)?.asset else { continue }
+                matches.markChecking(for: id)
+                do {
+                    queries[id] = try await query(asset)
+                } catch is CancellationError {
+                    if generation == token { matches.markCheckCancelled(for: id) }
+                    break
+                } catch {
+                    guard generation == token else { return }
+                    matches.markUnavailable(for: id, message: error.localizedDescription)
+                    if PhotoLibraryFailure.isCloudUnavailable(error) {
+                        deferredCloudIDs.insert(id)
+                        try? await analysisStore?.deferCloudHash(
+                            localIdentifier: id, modificationDate: asset.modificationDate)
+                    } else {
+                        Diagnostics.report(error, context: "photos.match.prepare")
+                    }
+                }
+            }
+            guard !queries.isEmpty, generation == token else { return }
+            matches.markChecked(queries.keys)
+            if Task.isCancelled {
+                // Superseded mid-viewport: keep the finished hashes by queueing them on the
+                // store's own registration task instead of matching under a cancelled task.
+                for (id, query) in queries { await matches.register(id: id, query: query) }
+            } else {
+                await saveMatches(await matches.registerBatch(queries))
+            }
+            guard generation == token else { return }
+            checked.formUnion(queries.keys)
+        }
+    }
+
+    // MARK: - Sources
+
+    /// Switches the grid source. `.allPhotos` clears the filter; any other source resolves its
+    /// member ids off the main actor and filters the existing whole-library index. Never
+    /// re-enumerates the library and never prunes: see `PhotoLibrarySource.allowsPruneMissing`.
+    package func setSource(_ source: PhotoLibrarySource) async {
+        sourceTask?.cancel()
+        sourceTask = nil
+        self.source = source
+        guard source != .allPhotos else {
+            sourceMemberIDs = nil
+            sourceRevision += 1
+            return
+        }
+        let task = Task { [weak self] in
+            let members = await PhotoLibrarySourceResolver.memberIDs(for: source)
+            guard let self, !Task.isCancelled, self.source == source else { return }
+            sourceMemberIDs = members
+            sourceRevision += 1
+        }
+        sourceTask = task
+        await task.value
+    }
+
+    /// Loads non-empty user albums and smart albums for the source picker.
+    package func loadAlbums() async {
+        guard hasFullAccess else {
+            availableAlbums = []
+            return
+        }
+        let albums = await PhotoLibrarySourceResolver.albums()
+        guard !Task.isCancelled else { return }
+        availableAlbums = albums
+        // A selected album that was deleted or emptied falls back to the whole library.
+        if case .album(let id, _) = source, !albums.contains(where: { $0.id == id }) {
+            await setSource(.allPhotos)
+        }
+    }
+
+    /// Re-resolves a filtered source after a library change (an album edit, a new favorite).
+    private func refreshSourceMembership() {
+        guard source != .allPhotos else { return }
+        let source = source
+        sourceTask?.cancel()
+        sourceTask = Task { [weak self] in
+            let members = await PhotoLibrarySourceResolver.memberIDs(for: source)
+            guard let self, !Task.isCancelled, self.source == source, members != sourceMemberIDs else {
+                return
+            }
+            sourceMemberIDs = members
+            sourceRevision += 1
+        }
+    }
+
+    /// The ids `pruneMissing` may treat as the complete library, or `nil` when the index was not
+    /// enumerated from the whole unfiltered library, or that enumeration never finished, and
+    /// pruning must not run.
+    nonisolated static func pruneLiveIDs(
+        indexedSource: PhotoLibrarySource, indexedIDs: some Collection<String>,
+        hasCompletedFullEnumeration: Bool
+    ) -> Set<String>? {
+        guard indexedSource.allowsPruneMissing, hasCompletedFullEnumeration else { return nil }
+        return Set(indexedIDs)
+    }
+
+    private func pruneMissingAnalysis(_ analysisStore: PhotoAnalysisStore) async {
+        guard
+            let live = Self.pruneLiveIDs(
+                indexedSource: indexedSource, indexedIDs: index.assetsByID.keys,
+                hasCompletedFullEnumeration: hasCompletedFullEnumeration)
+        else { return }
+        do {
+            try await analysisStore.pruneMissing(live)
+        } catch {
+            Diagnostics.report(error, context: "photos.analysisStore.prune")
+        }
     }
 
     package func selection(_ ids: [String]) async throws -> [PhotoSelectionItem] {
@@ -667,7 +852,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         selectionProgress = 0
         for (offset, id) in ids.enumerated() {
             try Task.checkCancellation()
-            guard let asset = index.asset(for: id) else { continue }
+            guard let asset = index.asset(for: id)?.asset else { continue }
             // Explicit selection may retrieve iCloud data; the grid and scan never do.
             let image = try await PhotoLibraryIO.shared.thumbnail(for: asset, network: true) {
                 [weak self] fraction in
@@ -690,6 +875,8 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             // active Photos tab the queue simply waits for `resume`.
             libraryChangeTask = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                // A filtered source follows album edits and new favorites even with no tab active.
+                self?.refreshSourceMembership()
                 guard let self, !Task.isCancelled, let (matches, client) = clients.values.first else {
                     return
                 }
@@ -707,8 +894,10 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         let changes = pendingLibraryChanges
         pendingLibraryChanges = []
         // Mid-load, `index` is still being filled from the load's own snapshot: a delta applied
-        // now would be overwritten (removed assets re-appended by later batches), so restart.
-        guard !isLoadingLibrary, var current = fetchResult, changes.count <= 200 else {
+        // now would be overwritten (removed assets re-appended by later batches), so restart. An
+        // interrupted load's partial `index` takes no deltas either.
+        guard !isLoadingLibrary, hasCompletedFullEnumeration, var current = fetchResult, changes.count <= 200
+        else {
             await refresh(matches: matches, client: client)
             return
         }
@@ -722,16 +911,17 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 return
             }
             for asset in details.changedObjects + details.removedObjects {
-                thumbnails.removeObject(forKey: asset.localIdentifier as NSString)
                 checked.remove(asset.localIdentifier)
                 deferredCloudIDs.remove(asset.localIdentifier)
                 invalidatedIDs.append(asset.localIdentifier)
             }
             let removedIDs = Set(details.removedObjects.map(\.localIdentifier))
             selectedIDs.removeAll { removedIDs.contains($0) }
+            // Deltas are small, so reading their dates here (on the main actor) is bounded.
             index.apply(
-                removed: details.removedObjects, inserted: details.insertedObjects,
-                changed: details.changedObjects)
+                removed: details.removedObjects.map(PhotoLibraryAsset.init),
+                inserted: details.insertedObjects.map(PhotoLibraryAsset.init),
+                changed: details.changedObjects.map(PhotoLibraryAsset.init))
             current = details.fetchResultAfterChanges
             applied = true
         }
@@ -743,11 +933,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         totalAssetCount = index.count
         publishMonths()
         guard isParticipating, let analysisStore else { return }
-        do {
-            try await analysisStore.pruneMissing(Set(index.assetsByID.keys))
-        } catch {
-            Diagnostics.report(error, context: "photos.analysisStore.prune")
-        }
+        await pruneMissingAnalysis(analysisStore)
         guard generation == token, !Task.isCancelled else { return }
         // Re-arm the scan for whatever is still unchecked (the newly inserted/changed assets,
         // plus anything a prior scan hadn't reached yet) rather than only the delta itself — a
@@ -781,7 +967,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         } else {
             // Fingerprints use an independent final-quality, full-frame request. Grid cache
             // entries must never become canonical hashes if display sizing/cropping changes.
-            let source = try await PhotoLibraryIO.shared.thumbnail(for: asset, network: false)
+            let source = try await PhotoLibraryIO.shared.hashImage(for: asset)
             hash = try await Task.detached(priority: .utility) { try PerceptualHash64.compute(source) }.value
             try? await analysisStore.upsertHash(
                 localIdentifier: id, modificationDate: asset.modificationDate, perceptualHash: hash)
@@ -859,6 +1045,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         analysisBadgeMonths = []
         loadingAnalysisBadgeMonths = []
         scanTask?.cancel(); scanTask = nil
+        priorityTask?.cancel(); priorityTask = nil
         for task in visibleWork.values { task.cancel() }
         visibleWork = [:]
         isScanning = false
@@ -875,7 +1062,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         // `Sendable` in this SDK, but Apple documents both as safe to use from any thread — this
         // batch is produced once on a detached task and handed to a single `AsyncStream`
         // consumer, never mutated or read concurrently.
-        let assets: [PHAsset]
+        let assets: [PhotoLibraryAsset]
         let totalCount: Int?
         let fetchResult: PHFetchResult<PHAsset>?
         /// Assets the previous load held with a different `modificationDate`: edited photos.
@@ -887,32 +1074,33 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         let assets: [PHAsset]
     }
 
-    private struct PhotoAssetsByID: @unchecked Sendable {
-        let assets: [String: PHAsset]
+    private struct PhotoAssetsByID: Sendable {
+        let assets: [String: PhotoGridAssetItem]
     }
 
-    /// `previous` is compared here, off the main actor: reading each `modificationDate` on the
-    /// main actor faulted every asset in from PhotoKit's store.
+    /// Every asset's dates are read here, off the main actor, into its `PhotoGridAssetItem`:
+    /// reading `creationDate`/`modificationDate` on the main actor faulted every asset in from
+    /// PhotoKit's store. `previous` is compared against those items, never against `PHAsset`s.
     private static func assetBatches(previous: PhotoAssetsByID) -> AsyncStream<AssetBatch> {
         AsyncStream { continuation in
             let producer = Task.detached(priority: .userInitiated) {
-                func modifiedIDs(_ batch: [PHAsset]) -> [String] {
+                func modifiedIDs(_ batch: [PhotoLibraryAsset]) -> [String] {
                     batch.compactMap { asset in
-                        guard let old = previous.assets[asset.localIdentifier],
-                            old.modificationDate != asset.modificationDate
+                        guard let old = previous.assets[asset.item.id],
+                            old.modificationStamp != asset.item.modificationStamp
                         else { return nil }
-                        return asset.localIdentifier
+                        return asset.item.id
                     }
                 }
                 let options = PHFetchOptions()
                 options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
                 let fetched = PHAsset.fetchAssets(with: .image, options: options)
                 let totalCount = fetched.count
-                var batch: [PHAsset] = []
+                var batch: [PhotoLibraryAsset] = []
                 var isFirstBatch = true
                 fetched.enumerateObjects { asset, _, stop in
                     guard !Task.isCancelled else { stop.pointee = true; return }
-                    batch.append(asset)
+                    batch.append(PhotoLibraryAsset(asset))
                     if batch.count == 200 {
                         continuation.yield(
                             AssetBatch(
@@ -935,9 +1123,20 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 }
 
-extension PHAsset: PhotoMonthAsset {}
+/// One indexed library asset with its value-type tile descriptor, read once when it is indexed.
+/// `PhotoMonthIndex` groups by the descriptor, so indexing never re-reads the `PHAsset`.
+nonisolated struct PhotoLibraryAsset: PhotoMonthAsset, @unchecked Sendable {
+    // `@unchecked Sendable`: see `PhotoLibraryStore.AssetBatch`; built once, then only read.
+    let asset: PHAsset
+    let item: PhotoGridAssetItem
 
-private final class ImageBox {
-    let image: CGImage
-    init(_ image: CGImage) { self.image = image }
+    nonisolated init(_ asset: PHAsset) {
+        self.asset = asset
+        self.item = PhotoGridAssetItem(
+            id: asset.localIdentifier, modificationDate: asset.modificationDate,
+            creationDate: asset.creationDate)
+    }
+
+    var localIdentifier: String { item.id }
+    var creationDate: Date? { item.creationDate }
 }

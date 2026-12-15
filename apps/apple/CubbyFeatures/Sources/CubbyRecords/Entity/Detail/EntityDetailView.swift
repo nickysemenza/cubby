@@ -22,7 +22,7 @@ package struct EntityDetailView: View {
     @State private var relationSections: [RelationSectionModel] = []
     @State private var connectedRecords: ConnectedRecordsPreviewModel?
     @State private var quality: DetailQualityModel?
-    @State private var photoCapture: PhotoCaptureModel?
+    @State private var attachingPhotos: PhotoPickerRequest?
     private struct EditorRequest: Identifiable {
         let id = UUID()
         var field: String? = nil
@@ -149,11 +149,8 @@ package struct EntityDetailView: View {
     /// Extracted so `body` stays under the project's 200ms type-check budget: the sheets.
     private func sheets<V: View>(on view: V) -> some View {
         view
-            .sheet(item: $photoCapture) { capture in
-                AppHooks.addPhotoSheet(capture) { _ in
-                    appModel.recordEntityMutation(keys: [key, .image])
-                    Task { await model?.refresh(id: model?.row?.id ?? id) }
-                }
+            .sheet(item: $attachingPhotos) { request in
+                AppHooks.photoPicker(request.mode)
             }
             .sheet(item: $editing) { request in
                 EntityEditorSheet(
@@ -242,9 +239,9 @@ package struct EntityDetailView: View {
                 if lensBelowToolbar {
                     ToolbarItem {
                         Button {
-                            appModel.navigator.openCamera(mode: nil)
+                            addPhoto(row)
                         } label: {
-                            Label("Camera", icon: .camera)
+                            Label("Add photo", icon: .camera)
                         }
                         .accessibilityIdentifier("detail.\(key.rawValue).camera")
                     }
@@ -430,7 +427,8 @@ package struct EntityDetailView: View {
                         onAction: perform,
                         actionsBusy: actions?.isBusy ?? false,
                         initialSectionID: fullRecordTarget,
-                        checklist: showsChecklist
+                        checklist: showsChecklist,
+                        onAddPhoto: { addPhoto(row) }
                     )
                 }
             }
@@ -543,13 +541,17 @@ package struct EntityDetailView: View {
         case .openOnWeb, .share:
             RecordActionPresenter.open(appModel.webHandoff.url(.record(key: key, id: row.id)))
         case .addPhoto:
-            photoCapture = PhotoCaptureModel(
-                client: appModel.client, entity: key, entityID: row.id, entityTitle: row.title,
-                featurePrints: appModel.featurePrints)
+            addPhoto(row)
         case .select, .bulkEdit, .merge, .more:
             // List and selection actions; detail never places them.
             break
         }
+    }
+
+    /// Cubby's picker in attach mode. The upload continues in the background with Undo, and the
+    /// photos show on this record right away while they upload.
+    private func addPhoto(_ row: EntityRow) {
+        attachingPhotos = PhotoPickerRequest(mode: .attach(descriptor: descriptor, row: row))
     }
 
     /// A deleted record leaves its screen; anything else re-reads it.
@@ -598,6 +600,8 @@ struct EntityDetailContent: View {
     var initialSectionID: String? = nil
     /// The compact task checklist leads in place of the hero, action bar, glance and Properties.
     var checklist = false
+    /// Opens the attach picker; the empty hero tile offers it.
+    var onAddPhoto: (() -> Void)? = nil
 
     /// The narrowest detail that seats Properties beside the record.
     nonisolated static let inspectorMinimumWidth: CGFloat = 700
@@ -742,7 +746,8 @@ struct EntityDetailContent: View {
     @ViewBuilder private var heroSections: some View {
         Section {
             EntityHeroView(
-                descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID
+                descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID,
+                onAddPhoto: onAddPhoto
             ) { EmptyView() }
             .detailCanvasRow()
             if !actionsFollowGlance { actionBar }

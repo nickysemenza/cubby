@@ -2,12 +2,29 @@ import CubbyKit
 import Foundation
 import Observation
 
-/// The small ownership label shown in the Photos grid.
+/// The quiet corner state a Photos grid tile draws, plus the ownership label helpers wider
+/// surfaces use.
 ///
-/// Selection order is rendered by the cell before this label. Ownership is
-/// deliberately a display-only concern: it never changes the selected photo
-/// or the importer destination.
-package enum PhotoGridBadge {
+/// Every case is visually distinct so the grid never has to guess:
+/// - `.none`: checked, no Cubby match. Draw nothing.
+/// - `.unchecked`: not checked yet (or the check could not finish). A small neutral dot.
+/// - `.imported(ownerCount:)`: strong match. Dim the tile and draw a checkmark; show the count
+///   only when it is greater than one.
+/// - `.suggested(hint:)`: possible match. A hairline proposal border and a `?` badge; never the
+///   same mark as `.unchecked`. `hint` is a human-readable owner summary when one is known.
+/// - `.uploading(progress:)`: this photo is being staged or uploaded right now.
+/// - `.alreadyOnTarget`: attach mode only; the photo is already linked to the target record.
+///
+/// Selection order is rendered by the cell on top of this. Ownership is display-only: it never
+/// changes the selected photo or the importer destination.
+package enum PhotoGridBadge: Equatable, Sendable {
+    case none
+    case unchecked
+    case imported(ownerCount: Int)
+    case suggested(hint: String?)
+    case uploading(progress: Double?)
+    case alreadyOnTarget
+
     package static func owners(for directOwnerShortcodes: [String]) -> [String] {
         Set(directOwnerShortcodes.filter { !$0.isEmpty }).sorted()
     }
@@ -63,6 +80,30 @@ package enum PhotoGridBadge {
     package static func possibleText(for directOwnerShortcodes: [String]) -> String? {
         text(for: directOwnerShortcodes).map { "\($0)?" }
     }
+
+    /// The corner state for one tile. Upload/staging wins (it is the user's live action), then
+    /// "already on this record" in attach mode, then the match result. A failed or in-flight check
+    /// reads as `.unchecked`, never as `.none`: only a completed no-match draws nothing.
+    package static func resolve(
+        matchState: PhotoGridMatchState,
+        strongOwnerShortcodes: [String],
+        suggestionHint: String?,
+        targetShortcode: String? = nil,
+        isUploading: Bool = false,
+        uploadProgress: Double? = nil
+    ) -> PhotoGridBadge {
+        if isUploading { return .uploading(progress: uploadProgress) }
+        let strongOwners = owners(for: strongOwnerShortcodes)
+        if let targetShortcode, matchState == .strong, strongOwners.contains(targetShortcode) {
+            return .alreadyOnTarget
+        }
+        switch matchState {
+        case .unchecked, .checking, .unavailable: return .unchecked
+        case .unmatched: return .none
+        case .strong: return .imported(ownerCount: strongOwners.count)
+        case .possible: return .suggested(hint: suggestionHint)
+        }
+    }
 }
 
 /// The match result for one grid photo. Ownership is intentionally separate: a match can exist
@@ -98,6 +139,11 @@ package struct PhotoGridCellState: Equatable, Sendable {
     /// published per-id from the same store box as `analysis`, never a new whole-store read.
     package var classifyMs: Double?
     package var topLabel: String?
+    /// Distinct direct owners of a strong match, so attach mode can tell "already on this
+    /// record" from "in Cubby elsewhere" without another store read.
+    package var strongOwnerShortcodes: [String] = []
+    /// Human-readable owner summary for a possible match ("Meal", "Task +1"), or `nil`.
+    package var suggestionHint: String?
 
     package init(
         matchState: PhotoGridMatchState,
@@ -107,8 +153,12 @@ package struct PhotoGridCellState: Equatable, Sendable {
         serverError: String? = nil,
         analysis: PhotoAnalysisStatus = .pending,
         classifyMs: Double? = nil,
-        topLabel: String? = nil
+        topLabel: String? = nil,
+        strongOwnerShortcodes: [String] = [],
+        suggestionHint: String? = nil
     ) {
+        self.strongOwnerShortcodes = strongOwnerShortcodes
+        self.suggestionHint = suggestionHint
         self.matchState = matchState
         self.ownerBadgeText = ownerBadgeText
         self.accessibilityStatus = accessibilityStatus
@@ -125,6 +175,20 @@ package struct PhotoGridCellState: Equatable, Sendable {
     package var possibleMatch: Bool { matchState == .possible }
     package var known: Bool { [.strong, .possible, .unmatched].contains(matchState) }
 
+    /// The tile's corner state outside attach mode and with no upload in flight.
+    package var badge: PhotoGridBadge { badge() }
+
+    /// The tile's corner state in context: `targetShortcode` is the attach-mode record, and
+    /// `isUploading`/`uploadProgress` come from the picker's staging state.
+    package func badge(
+        targetShortcode: String? = nil, isUploading: Bool = false, uploadProgress: Double? = nil
+    ) -> PhotoGridBadge {
+        PhotoGridBadge.resolve(
+            matchState: matchState, strongOwnerShortcodes: strongOwnerShortcodes,
+            suggestionHint: suggestionHint, targetShortcode: targetShortcode,
+            isUploading: isUploading, uploadProgress: uploadProgress)
+    }
+
     /// Pending registration distinguishes "still checking" from a completed empty result. A
     /// server failure preserves cached positive evidence but makes a stale negative unavailable.
     package static func derive(
@@ -137,7 +201,8 @@ package struct PhotoGridCellState: Equatable, Sendable {
         serverError: String?,
         analysis: PhotoAnalysisStatus = .pending,
         classifyMs: Double? = nil,
-        topLabel: String? = nil
+        topLabel: String? = nil,
+        possibleOwnerHint: String? = nil
     ) -> PhotoGridCellState {
         let matchState: PhotoGridMatchState
         if storedCandidates.contains(where: { $0.confidence == .strong }) {
@@ -181,7 +246,12 @@ package struct PhotoGridCellState: Equatable, Sendable {
         return PhotoGridCellState(
             matchState: matchState, ownerBadgeText: ownerBadgeText, accessibilityStatus: status,
             indexIsComplete: indexIsComplete, serverError: serverError, analysis: analysis,
-            classifyMs: classifyMs, topLabel: topLabel)
+            classifyMs: classifyMs, topLabel: topLabel,
+            strongOwnerShortcodes: matchState == .strong
+                ? PhotoGridBadge.owners(for: strongDirectOwnerShortcodes) : [],
+            suggestionHint: matchState == .possible
+                ? (possibleOwnerHint ?? PhotoGridBadge.ownerSummary(for: possibleDirectOwnerShortcodes))
+                : nil)
     }
 }
 

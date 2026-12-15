@@ -35,7 +35,6 @@ final class CameraModel {
             mode.remember()
             // The camera only feeds a sweep the member started in Count.
             if mode != .count { sweeping = false }
-            usingLibrary = false
         }
     }
     var countWrite: CountWrite = .sweep {
@@ -44,8 +43,10 @@ final class CameraModel {
     /// Camera reads are submitted to the sweep only while this is on. It starts off on every
     /// launch, so a saved location is never written to before the member starts.
     var sweeping = false
-    /// Photo and Identify show the library sources instead of the live camera.
-    var usingLibrary = false
+    /// The library picker is up over Photo mode, so the live camera stops until it closes.
+    var showsLibrary = false
+    /// Identify's one-photo picker, up instead of the live camera.
+    var identifyPicker: PhotoPickerRequest?
 
     let capture: CaptureModel
     private(set) var recount: RecountSession
@@ -66,6 +67,16 @@ final class CameraModel {
     private(set) var shots: [PhotoSelectionItem] = []
     /// The Capture Tray tag each still was taken under, by shot id.
     private(set) var shotTags: [String: CaptureTag] = [:]
+    /// Where and why each still was taken, snapshotted at the shutter so changing the Location
+    /// or tag afterwards never rewrites an earlier shot's context.
+    private(set) var shotContexts: [String: PhotoCaptureContext] = [:]
+    /// Shots handed to a commit and not yet confirmed, by shot id. Each belongs to exactly one
+    /// queued job; it stays here — across later reviews and even a cleared tray — until that job
+    /// confirms (`confirmAssigned`) or gives it back (`restoreAssigned`).
+    private var assignedShots: [String: PhotoSelectionItem] = [:]
+    /// Capture order by shot id, so restored shots return to their place in the tray.
+    private var shotOrder: [String: Int] = [:]
+    private var nextShotOrder = 0
     /// The tag the next still is taken under.
     var captureTag: CaptureTag = .receipt
     private(set) var takingPhoto = false
@@ -229,6 +240,11 @@ final class CameraModel {
     func addShot() async {
         guard let shot = await takeStill() else { return }
         shotTags[shot.id] = captureTag
+        shotContexts[shot.id] = PhotoCaptureContext(
+            locationID: capture.location?.id.rawValue,
+            captureHint: PhotoCaptureContext.Hint(rawValue: captureTag.rawValue))
+        shotOrder[shot.id] = nextShotOrder
+        nextShotOrder += 1
         shots.append(shot)
     }
 
@@ -237,12 +253,65 @@ final class CameraModel {
         shots.map { CaptureTrayShot(id: $0.id, preview: $0.preview, tag: shotTags[$0.id] ?? captureTag) }
     }
 
-    func takeShots() -> [PhotoSelectionItem] {
-        defer {
-            shots = []
-            shotTags = [:]
+    /// The capture context the review uses: each field only when every shot agrees on it.
+    var reviewContext: PhotoCaptureContext {
+        let contexts = shots.map { shotContexts[$0.id] ?? PhotoCaptureContext() }
+        let locations = Set(contexts.map(\.locationID))
+        let hints = Set(contexts.map(\.captureHint))
+        return PhotoCaptureContext(
+            locationID: locations.count == 1 ? locations.first ?? nil : nil,
+            captureHint: hints.count == 1 ? hints.first ?? nil : nil)
+    }
+
+    /// Opens a review of the tray. Shots stay in the tray until they are assigned, so closing
+    /// the review keeps every one of them. Shots still committing from an earlier review are kept
+    /// apart, so a new review never loses them.
+    func beginReview() -> [PhotoSelectionItem] {
+        shots
+    }
+
+    /// Assigned shots leave the tray but are held until their job confirms.
+    func markAssigned(_ ids: Set<String>) {
+        for shot in shots where ids.contains(shot.id) { assignedShots[shot.id] = shot }
+        shots.removeAll { ids.contains($0.id) }
+    }
+
+    /// Holds a standalone still (such as a direct Location photo taken outside the tray) so Undo,
+    /// Discard, staging failure or cancellation can return it to the tray instead of losing it.
+    func holdDirectShot(_ shot: PhotoSelectionItem, locationID: String?) {
+        shotTags[shot.id] = captureTag
+        shotContexts[shot.id] = PhotoCaptureContext(locationID: locationID)
+        shotOrder[shot.id] = nextShotOrder
+        nextShotOrder += 1
+        assignedShots[shot.id] = shot
+    }
+
+    /// The server confirmed these shots; nothing can give them back any more.
+    func confirmAssigned(_ ids: Set<String>) {
+        for id in ids {
+            assignedShots.removeValue(forKey: id)
+            shotTags.removeValue(forKey: id)
+            shotContexts.removeValue(forKey: id)
         }
-        return shots
+    }
+
+    /// Undo, Discard or a failed upload returns the shots to the tray, in capture order.
+    func restoreAssigned(_ ids: Set<String>) {
+        let restored = ids.compactMap { assignedShots.removeValue(forKey: $0) }
+        guard !restored.isEmpty else { return }
+        let present = Set(shots.map(\.id))
+        shots.append(contentsOf: restored.filter { !present.contains($0.id) })
+        shots.sort { (shotOrder[$0.id] ?? 0) < (shotOrder[$1.id] ?? 0) }
+    }
+
+    /// Clears the tray without assigning anything. Shots still committing are kept so their
+    /// job can still give them back.
+    func discardShots() {
+        let held = Set(assignedShots.keys)
+        shots = []
+        shotTags = shotTags.filter { held.contains($0.key) }
+        shotContexts = shotContexts.filter { held.contains($0.key) }
+        shotOrder = shotOrder.filter { held.contains($0.key) }
     }
 
     func identifyStill() async {

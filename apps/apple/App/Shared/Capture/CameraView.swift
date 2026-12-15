@@ -29,6 +29,8 @@ struct CameraView: View {
             }
         }
         .cubbyScreen()
+        // Camera runs in a full-screen cover on iPhone: Undo for its photos shows here.
+        .photoCommitToast()
         .navigationTitle(AppSection.capture.title)
         .task(id: "\(model.host).\(credentialKey)") {
             loaded = false
@@ -76,14 +78,11 @@ private struct CameraSurface: View {
     @State private var pickingLocation = false
     @State private var expanded = false
     @State private var visible = false
+    /// The tray's shots in the Assign sheet. Shots leave the tray only once assigned.
     @State private var photoBatch: PhotoSelectionBatch?
-    /// A burst in the Stacked Photo Review Deck.
-    @State private var deckBatch: PhotoDeckBatch?
-    /// What the deck decided, applied once its sheet has gone so the import review can present.
-    @State private var deckOutcome: PhotoDeckOutcome?
-    /// Flagged and edited photos, routed one batch after the clean import review closes.
-    @State private var individualQueue: [PhotoSelectionItem] = []
-    @State private var locationPhoto: PhotoCaptureModel?
+    /// The attach picker for the Location, where no live camera can take the still.
+    @State private var locationPicker: PhotoPickerRequest?
+    @State private var locationAttachTask: Task<Void, Never>?
     @State private var shutterCount = 0
 
     /// The glass panel's corner radius; trays inside draw concentric corners against it.
@@ -99,6 +98,8 @@ private struct CameraSurface: View {
             }
             .onDisappear {
                 visible = false
+                locationAttachTask?.cancel()
+                locationAttachTask = nil
                 #if os(iOS)
                     CountLiveActivity.shared.end()
                 #endif
@@ -111,23 +112,18 @@ private struct CameraSurface: View {
                 }
             #endif
             .sheet(isPresented: $pickingLocation) { LocationPickerSheet(capture: camera.capture) }
-            .sheet(item: $deckBatch, onDismiss: applyDeckOutcome) { batch in
-                PhotoReviewDeckScreen(batch: batch) { deckOutcome = $0 }
+            .sheet(item: $photoBatch) { batch in
+                PhotoAssignSheet(
+                    manifest: batch.manifest,
+                    onAssigned: { camera.markAssigned($0) },
+                    onReturned: { camera.restoreAssigned($0) },
+                    onConfirmed: { camera.confirmAssigned($0) })
             }
-            .sheet(
-                item: $photoBatch,
-                onDismiss: {
-                    // Flagged and edited photos follow the clean batch, one review at a time.
-                    guard !individualQueue.isEmpty else { return }
-                    let next = individualQueue
-                    individualQueue = []
-                    photoBatch = PhotoSelectionBatch(items: next, appModel: appModel)
-                }
-            ) { batch in
-                PhotoDestinationSheet(manifest: batch.manifest) { _ in photoBatch = nil }
+            .sheet(isPresented: $camera.showsLibrary) {
+                CubbyPhotoPickerSheet(mode: .library(limit: SharedConstants.photoRunImageLimit))
             }
-            .sheet(item: $locationPhoto) { capture in
-                AddPhotoSheet(capture: capture) { _ in }
+            .sheet(item: $locationPicker) { request in
+                CubbyPhotoPickerSheet(mode: request.mode)
             }
             // Newest chip first; its status settling is what changes `chips`, so that is the trigger.
             .scanFeedback(
@@ -136,14 +132,51 @@ private struct CameraSurface: View {
             )
     }
 
-    /// The clean batch goes to the shared import review first; flagged and edited photos queue
-    /// behind it. With no clean photos the individual batch opens straight away.
-    private func applyDeckOutcome() {
-        guard let outcome = deckOutcome else { return }
-        deckOutcome = nil
-        let first = outcome.clean.isEmpty ? outcome.individual : outcome.clean
-        individualQueue = outcome.clean.isEmpty ? [] : outcome.individual
-        if !first.isEmpty { photoBatch = PhotoSelectionBatch(items: first, appModel: appModel) }
+    private func reviewShots() {
+        let shots = camera.beginReview()
+        guard !shots.isEmpty else { return }
+        photoBatch = PhotoSelectionBatch(
+            items: shots, appModel: appModel, captureContext: camera.reviewContext)
+    }
+
+    /// A still of the Location attaches straight away, with Undo; without a live camera the
+    /// attach picker opens on the Location instead.
+    private func attachLocationPhoto(_ location: CaptureModel.LocationOption, shot: PhotoSelectionItem?) {
+        let target = EntityRef(entity: .location, id: location.id.rawValue)
+        guard let shot else {
+            locationPicker = PhotoPickerRequest(
+                mode: .attach(
+                    to: target, title: location.name, referenceDate: nil, limit: 20, onAttach: { _ in }))
+            return
+        }
+        camera.holdDirectShot(shot, locationID: location.id.rawValue)
+        let batch = PhotoSelectionBatch(
+            items: [shot], appModel: appModel,
+            captureContext: PhotoCaptureContext(locationID: location.id.rawValue))
+        locationAttachTask?.cancel()
+        locationAttachTask = Task {
+            let outcome = await batch.manifest.resolveAttach(
+                to: target, title: location.name, client: appModel.client)
+            guard !Task.isCancelled else {
+                camera.restoreAssigned([shot.id])
+                return
+            }
+            switch outcome {
+            case .ready:
+                appModel.photoCommits.attach(
+                    manifest: batch.manifest, target: target, title: location.name, makeCover: false,
+                    onReturned: { camera.restoreAssigned($0) },
+                    onConfirmed: { camera.confirmAssigned($0.photoIDs) })
+            case .unavailable(let message):
+                camera.restoreAssigned([shot.id])
+                camera.photoError = message
+            case .cancelled:
+                camera.restoreAssigned([shot.id])
+            case .needsDecision, .singleImageOnly:
+                camera.restoreAssigned([shot.id])
+                photoBatch = batch
+            }
+        }
     }
 
     @ViewBuilder
@@ -158,7 +191,8 @@ private struct CameraSurface: View {
     /// The scanner runs only while Camera is the visible screen and no other photo source or
     /// review sheet is up, so it never holds the camera behind another tab or a second capture.
     private var cameraLive: Bool {
-        visible && !camera.usingLibrary && photoBatch == nil && deckBatch == nil && locationPhoto == nil
+        visible && !camera.showsLibrary && camera.identifyPicker == nil && photoBatch == nil
+            && locationPicker == nil
     }
 
     private var showsShutter: Bool {
@@ -179,7 +213,7 @@ private struct CameraSurface: View {
                     : "Start the sweep to scan into \(place)"
             case .recount: return "Scan what you find. Nothing is saved until you finish a bin"
             }
-        case .photo: return "Each photo is reviewed before anything is added"
+        case .photo: return "Shots wait in the tray until you choose where they go"
         case .identify: return "Hold steady on one item"
         }
     }
@@ -304,15 +338,7 @@ private struct CameraSurface: View {
             case .count:
                 CountModePanel(camera: camera) { pickingLocation = true }
             case .photo:
-                PhotoModePanel(camera: camera) { items, tags in
-                    deckBatch = PhotoDeckBatch(items: items, tags: tags)
-                } onLocationPhoto: { location, shot in
-                    let capture = PhotoCaptureModel(
-                        client: appModel.client, entity: .location, entityID: location.id.rawValue,
-                        entityTitle: location.name, featurePrints: appModel.featurePrints)
-                    if let shot { capture.receive(shot) }
-                    locationPhoto = capture
-                }
+                PhotoModePanel(camera: camera, onReview: reviewShots, onLocationPhoto: attachLocationPhoto)
             case .identify:
                 IdentifyModePanel(camera: camera)
             }

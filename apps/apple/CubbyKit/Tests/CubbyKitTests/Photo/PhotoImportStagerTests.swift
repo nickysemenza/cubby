@@ -422,4 +422,263 @@ struct PhotoImportStagerTests {
         #expect(sent["source"] == nil)
         #expect(sent["destination"]?["kind"]?.stringValue == "unattached")
     }
+    // MARK: - Per-group commits
+
+    /// Two groups committed one after the other through the same transaction: the second call
+    /// stages and commits only its own photos and never returns or resends the first group's.
+    @Test func perGroupCommitsAreIncrementalAndNeverReplayAnEarlierBatch() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        script.push(status: 200, json: stageUploadResponse(clientID: "a", imageID: "IMG-A"))
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-A"))
+        let first = try await transaction.commit([try item(clientID: "a")])
+        #expect(first == ["a"])
+
+        script.push(status: 200, json: stageUploadResponse(clientID: "b", imageID: "IMG-B"))
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-B"))
+        let second = try await transaction.commit([try item(clientID: "b")])
+        #expect(second == ["b"])
+
+        let requests = script.seen.withLock { $0 }
+        #expect(requests.count == 4)
+        let secondCommit = try #require(requests[3].fields["images"]?.arrayValue)
+        #expect(secondCommit.map { $0["clientId"]?.stringValue } == ["b"])
+        #expect(await transaction.committedImageIDs == ["a": ImageCode("IMG-A"), "b": ImageCode("IMG-B")])
+    }
+
+    /// Eager staging before the member picks a destination is joined by the later commit: the
+    /// bytes are staged exactly once.
+    @Test func eagerStagingIsReusedByTheLaterCommit() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+
+        let staging = PhotoStagingSession(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), staging: staging)
+        let photo = try item()
+        script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
+        try await staging.stageIfNeeded([
+            PhotoStagingSession.Item(clientID: "c1", file: photo.file, analysis: photo.analysis)
+        ])
+
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
+        #expect(try await transaction.commit([photo]) == ["c1"])
+        let paths = script.seen.withLock { $0 }.map(\.path)
+        #expect(paths == ["/api/operations/photoImport.stage", "/api/operations/photoImport.commit"])
+    }
+
+    /// 101 photos for one new record: the first chunk creates it once, the second attaches its
+    /// remaining photo to the confirmed id through the existing counterpart route — never a
+    /// second create.
+    @Test func aCreateDraftLargerThanOneChunkIsCreatedOnceThenAttached() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+
+        let draftID = "product-new:new:synthetic"
+        let analysis = try item().analysis
+        let items = (0..<101).map { index in
+            PhotoImportCommitItem(
+                clientID: "c\(index)",
+                staged: PhotoStagedImage(imageID: ImageCode("IMG-\(index)"), reusedExisting: false),
+                routeID: "product-new", sourceEntity: nil, sourceID: nil,
+                destination: .create(draftID: draftID),
+                reuseExisting: false, replaceConfirmed: false, analysis: analysis)
+        }
+        let payload = PhotoImportCommitPayload(
+            deviceID: nil, items: items,
+            drafts: [
+                PhotoImportCommitDraft(draftID: draftID, routeID: "product-new", capturedAt: nil, body: [:])
+            ])
+        script.push(
+            status: 200,
+            json: """
+                {"committedPhotoIds": [], "createdDestinations": [{"draftId": "\(draftID)", \
+                "routeId": "product-new", "id": "PRD-NEW1"}], "committedAt": "2026-01-01T00:00:00.000Z"}
+                """)
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-100"))
+
+        let result = try await PhotoImportCommitTransaction(payload: payload, client: try makeClient())
+            .commit()
+
+        #expect(result.committedClientIDs.count == 101)
+        #expect(result.createdDestinations == [draftID: "PRD-NEW1"])
+        let commits = script.seen.withLock { $0 }
+        #expect(commits.count == 2)
+        #expect(commits[0].fields["images"]?.arrayValue?.count == 100)
+        #expect(commits[0].fields["creates"]?.arrayValue?.count == 1)
+        #expect(commits[1].fields["creates"]?.arrayValue?.isEmpty == true)
+        let attached = try #require(commits[1].fields["images"]?.arrayValue?.first)
+        #expect(attached["routeId"]?.stringValue == "product-self")
+        #expect(attached["destination"]?["kind"]?.stringValue == "existing")
+        #expect(attached["destination"]?["candidateId"]?.stringValue == "PRD-NEW1")
+        #expect(attached["source"]?["id"]?.stringValue == "PRD-NEW1")
+    }
+
+    /// An ambiguous chunk is never resent: `commit()` refuses until `reconcile()` settles it.
+    @Test func anAmbiguousChunkBlocksAnotherCommitUntilReconciled() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+
+        let photo = try item()
+        let payload = try PhotoImportCommitPayload.freeze(
+            [photo], staged: ["c1": PhotoStagedImage(imageID: ImageCode("IMG-1"), reusedExisting: false)],
+            deviceID: nil)
+        let journals = JournalLog()
+        let transaction = PhotoImportCommitTransaction(
+            payload: payload, client: try makeClient(), onJournal: { journal in journals.append(journal) })
+        script.pushFailure(.networkConnectionLost)
+        script.pushFailure(.notConnectedToInternet)
+        await #expect(throws: PhotoImportCommitFailure.commitOutcomeUncertain([ImageCode("IMG-1")])) {
+            try await transaction.commit()
+        }
+        #expect(journals.last?.ambiguousClientIDs == ["c1"])
+
+        let sent = script.seen.withLock { $0 }.count
+        await #expect(throws: PhotoImportCommitFailure.self) { try await transaction.commit() }
+        #expect(script.seen.withLock { $0 }.count == sent)
+
+        script.push(status: 200, json: reconcileResponse(imageID: "IMG-1", status: "UPLOADED"))
+        let result = try await transaction.reconcile()
+        #expect(result.committedClientIDs == ["c1"])
+        #expect(journals.last?.ambiguousClientIDs == nil)
+    }
+
+    // MARK: Regressions
+
+    private func gardenItems(_ count: Int, draftID: String) throws -> [PhotoImportCommitItem] {
+        let analysis = try item().analysis
+        return (0..<count).map { index in
+            PhotoImportCommitItem(
+                clientID: "g\(index)",
+                staged: PhotoStagedImage(imageID: ImageCode("IMG-G\(index)"), reusedExisting: false),
+                routeID: "location-new-garden-entry", sourceEntity: .location, sourceID: "LOC-0001",
+                destination: .create(draftID: draftID), reuseExisting: false, replaceConfirmed: false,
+                analysis: analysis)
+        }
+    }
+
+    /// The journal marking a chunk in flight must be on disk before the POST; a write failure
+    /// stops the commit with nothing sent and nothing marked ambiguous.
+    @Test func aFailedPreSendJournalWriteSendsNothing() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        let photo = try item()
+        let payload = try PhotoImportCommitPayload.freeze(
+            [photo], staged: ["c1": PhotoStagedImage(imageID: ImageCode("IMG-1"), reusedExisting: false)],
+            deviceID: nil)
+        struct DiskFull: Error {}
+        let transaction = PhotoImportCommitTransaction(
+            payload: payload, client: try makeClient(), onJournal: { _ in throw DiskFull() })
+
+        await #expect {
+            try await transaction.commit()
+        } throws: { error in
+            if case .journalNotPersisted = error as? PhotoImportCommitFailure { return true }
+            return false
+        }
+        #expect(script.seen.withLock { $0 }.isEmpty)
+        #expect(await transaction.journal.ambiguousClientIDs == nil)
+    }
+
+    /// Chunk boundaries keep a draft's photos together when they fit, instead of splitting it
+    /// at a fixed stride and demanding a continuation route it doesn't need.
+    @Test func chunkPlanningKeepsAFittingDraftInOneChunk() throws {
+        let analysis = try item().analysis
+        let singles = (0..<70).map { index in
+            PhotoImportCommitItem(
+                clientID: "u\(index)",
+                staged: PhotoStagedImage(imageID: ImageCode("IMG-U\(index)"), reusedExisting: false),
+                routeID: nil, sourceEntity: nil, sourceID: nil, destination: .unattached,
+                reuseExisting: false, replaceConfirmed: false, analysis: analysis)
+        }
+        let draft = try gardenItems(40, draftID: "bed-day")
+        let chunks = PhotoImportCommitTransaction.planChunks(singles + draft)
+        #expect(chunks.map(\.count) == [70, 40])
+        #expect(chunks.allSatisfy { $0.count <= PhotoImportLimits.maximumItemsPerRequest })
+
+        let oversized = PhotoImportCommitTransaction.planChunks(try gardenItems(101, draftID: "bed-day"))
+        #expect(oversized.map(\.count) == [100, 1])
+    }
+
+    /// A Location's new Garden entry has no `existingRelated` route; its 101-photo draft
+    /// continues through the Garden entry's own route instead of being refused or mis-sent.
+    @Test func anOversizedGardenEntryDraftContinuesThroughTheEntrysOwnRoute() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        let payload = PhotoImportCommitPayload(
+            deviceID: nil, items: try gardenItems(101, draftID: "bed-day"),
+            drafts: [
+                PhotoImportCommitDraft(
+                    draftID: "bed-day", routeID: "location-new-garden-entry", capturedAt: nil,
+                    body: ["observedOn": .string("2026-06-10")])
+            ])
+        try PhotoImportCommitTransaction.validate(payload)
+        script.push(
+            status: 200,
+            json: """
+                {"committedPhotoIds": [], "createdDestinations": [{"draftId": "bed-day", \
+                "routeId": "location-new-garden-entry", "id": "GDE-NEW1"}], \
+                "committedAt": "2026-01-01T00:00:00.000Z"}
+                """)
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-G100"))
+
+        let result = try await PhotoImportCommitTransaction(payload: payload, client: try makeClient())
+            .commit()
+        #expect(result.committedClientIDs.count == 101)
+        let commits = script.seen.withLock { $0 }
+        #expect(commits.count == 2)
+        let attached = try #require(commits[1].fields["images"]?.arrayValue?.first)
+        #expect(attached["routeId"]?.stringValue == "garden-entry-self")
+        #expect(attached["source"]?["id"]?.stringValue == "GDE-NEW1")
+        #expect(attached["destination"]?["candidateId"]?.stringValue == "GDE-NEW1")
+    }
+
+    /// Reconciling the ambiguous first chunk of a 101-photo group confirms only those 100: the
+    /// journal stays incomplete (the last photo was never sent), and reconcile asks about at
+    /// most 100 images.
+    @Test func reconcilingOneChunkOfALargeGroupLeavesTheRestUnconfirmed() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        let photo = try item()
+        let items = (0..<101).map { index in
+            PhotoImportCommitItem(
+                clientID: "c\(index)",
+                staged: PhotoStagedImage(imageID: ImageCode("IMG-\(index)"), reusedExisting: false),
+                routeID: "product-self", sourceEntity: .product, sourceID: "PRD-0001",
+                destination: .existing(candidateID: "PRD-0001"), reuseExisting: false,
+                replaceConfirmed: false, analysis: photo.analysis)
+        }
+        var journal = PhotoImportCommitTransaction.Journal(
+            payload: PhotoImportCommitPayload(deviceID: nil, items: items, drafts: []))
+        journal.ambiguousClientIDs = items.prefix(100).map(\.clientID)
+        let uploaded = (0..<100).map { index in
+            """
+            {"imageId": "IMG-\(index)", "status": "UPLOADED", "associations": [{"entityKind": "product", \
+            "entityId": "PRD-0001", "entityName": "Sample", "role": "attachment"}]}
+            """
+        }.joined(separator: ", ")
+        script.push(status: 200, json: "{\"items\": [\(uploaded)], \"missing\": []}")
+
+        let transaction = PhotoImportCommitTransaction(journal: journal, client: try makeClient())
+        let result = try await transaction.reconcile()
+        #expect(result.committedClientIDs.count == 100)
+        #expect(await transaction.journal.isComplete == false)
+        #expect(await transaction.journal.unconfirmedClientIDs == ["c100"])
+        let asked = try #require(script.seen.withLock { $0 }.first?.fields["imageIds"]?.arrayValue)
+        #expect(asked.count == 100)
+    }
+}
+
+private final class JournalLog: Sendable {
+    private let entries = Mutex<[PhotoImportCommitTransaction.Journal]>([])
+    func append(_ journal: PhotoImportCommitTransaction.Journal) { entries.withLock { $0.append(journal) } }
+    var last: PhotoImportCommitTransaction.Journal? { entries.withLock { $0.last } }
 }

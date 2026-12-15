@@ -9,7 +9,7 @@ import SwiftUI
 import UserNotifications
 
 /// One bulk-upload surface for adding a photo selection to a photo-inventory import run.
-/// Presented like `PhotoDestinationSheet`'s `PhotoSelectionBatch`: the caller builds `flow` once per
+/// Presented like `PhotoAssignSheet`'s `PhotoSelectionBatch`: the caller builds `flow` once per
 /// batch and owns it, rather than seeding it from this view's own `@State` (apps/apple/AGENTS.md,
 /// "Traps that cost real time" — a re-presented `.sheet(item:)` can otherwise show stale state).
 struct PhotoImportRunSheet: View {

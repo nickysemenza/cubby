@@ -5,7 +5,6 @@ import SwiftUI
 package enum Route: Hashable, Codable {
     case activityList
     case auditHistory
-    case photosLibrary
     case graph(EntityRef?)
     case nutrition(day: String)
     /// A device-local `BackgroundActivity`'s own detail, resolved by id against whatever is
@@ -47,7 +46,7 @@ package struct CalendarRequest: Hashable, Codable {
 /// Stable iOS destinations. Their paths live on root sections so a deep link into a workflow
 /// selects a visible tab without replacing another tab's navigation history.
 package enum PhoneTab: String, CaseIterable, Identifiable {
-    case today, library, find, work, capture, settings, calendar
+    case today, library, photos, find, work, capture, settings, calendar
 
     package var id: String { rawValue }
 
@@ -55,6 +54,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         switch self {
         case .today: "Today"
         case .library: "Library"
+        case .photos: "Photos"
         case .find: "Search"
         case .work: "Work"
         case .capture: "Capture"
@@ -67,6 +67,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         switch self {
         case .today: .today
         case .library: .grid
+        case .photos: .photos
         case .find: .search
         case .work: .work
         case .capture: .camera
@@ -75,9 +76,9 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The four Liquid Glass tabs on iPhone. Capture is the floating button beside them, and
-    /// Settings is a sidebar destination.
-    package static var primary: [PhoneTab] { [.today, .library, .find, .work] }
+    /// The five Liquid Glass tabs on iPhone, in tab-bar order (Search carries the trailing search
+    /// role). Capture opens from the toolbar, and Settings and Calendar are sidebar destinations.
+    package static var primary: [PhoneTab] { [.today, .library, .photos, .work, .find] }
 
     /// UIKit validates selection before SwiftUI can push a sidebar destination on resize.
     /// The tab behind Capture can itself be a sidebar tab from the wider window.
@@ -91,6 +92,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         switch self {
         case .today: .today
         case .library: .browse
+        case .photos: .photos
         case .find: .search
         case .work: .activity
         case .capture: .capture
@@ -152,7 +154,7 @@ package enum AppSection: String, CaseIterable, Identifiable, Codable {
     /// (⌘0) and Settings (⌘,) have their own commands, so neither takes a number.
     package static var tabs: [AppSection] {
         #if os(iOS)
-            [.today, .browse, .search, .activity]
+            [.today, .browse, .photos, .activity, .search]
         #else
             [.today, .activity, .capture, .photos, .search, .graph, .calendar]
         #endif

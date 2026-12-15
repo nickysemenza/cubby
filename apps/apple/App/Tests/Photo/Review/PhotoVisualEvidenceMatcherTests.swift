@@ -30,6 +30,40 @@ struct PhotoVisualEvidenceMatcherTests {
         #expect(winner.1 == 0.41)
     }
 
+    @Test func similarityIsContinuousBetweenTheDistanceBounds() {
+        #expect(PhotoVisualEvidenceMatcher.similarity(distance: 0.2) == 1)
+        #expect(PhotoVisualEvidenceMatcher.similarity(distance: 0.4) == 1)
+        #expect(abs(PhotoVisualEvidenceMatcher.similarity(distance: 0.7) - 0.5) < 0.0001)
+        #expect(PhotoVisualEvidenceMatcher.similarity(distance: 1.0) == 0)
+        #expect(PhotoVisualEvidenceMatcher.similarity(distance: .infinity) == 0)
+    }
+
+    /// `newest` sorts by the attachment's own timestamp; attachments without one follow in
+    /// declared order, never `Set` order.
+    @Test func newestOrderingUsesAttachmentTimestampsThenDeclaredOrder() {
+        let attachments: [JSONValue] = [
+            ["fields": ["url": field("https://gallery.example/undated-a.jpg")]],
+            [
+                "createdAt": "2026-01-01T00:00:00Z",
+                "fields": ["url": field("https://gallery.example/old.jpg")],
+            ],
+            [
+                "createdAt": "2026-03-01T00:00:00Z",
+                "fields": ["url": field("https://gallery.example/new.jpg")],
+            ],
+            ["fields": ["url": field("https://gallery.example/undated-b.jpg")]],
+        ]
+
+        #expect(
+            PhotoVisualEvidenceMatcher.ordered(attachments, by: .newest).map(\.lastPathComponent) == [
+                "new.jpg", "old.jpg", "undated-a.jpg", "undated-b.jpg",
+            ])
+        #expect(
+            PhotoVisualEvidenceMatcher.ordered(attachments, by: .declared).map(\.lastPathComponent) == [
+                "undated-a.jpg", "old.jpg", "new.jpg", "undated-b.jpg",
+            ])
+    }
+
     @Test func abstainsWhenVisualCandidatesAreTooCloseOrTooFar() {
         #expect(
             PhotoVisualEvidenceMatcher.clearWinner([

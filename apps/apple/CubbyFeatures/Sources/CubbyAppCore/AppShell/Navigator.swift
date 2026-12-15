@@ -22,7 +22,8 @@ package final class Navigator {
             case .today: .today
             case .activity: .work
             case .capture: .capture
-            case .photos, .browse, .graph: .library
+            case .photos: .photos
+            case .browse, .graph: .library
             case .search, .dev: .find
             case .settings: .settings
             case .calendar: .calendar
@@ -265,9 +266,7 @@ package final class Navigator {
             openCamera(mode: mode, location: location)
         case .photos:
             section = .photos
-            #if os(iOS)
-                paths[.browse] = [.photosLibrary]
-            #endif
+            paths[.photos] = []
         case .identify:
             openCamera(mode: .identify)
         case .today:
@@ -310,12 +309,16 @@ package final class Navigator {
     /// window's Dev stack (where detail collapses so the kitchen sink takes the full width).
     package func openDesignSystem(layer: String? = nil) {
         #if os(iOS)
+            // Copy out and write back once: indexing `paths[root]` inside its own mutation is an
+            // exclusivity conflict on the observed property.
             let root = phoneTab.rootSection
-            if case .designSystem = paths[root]?.last {
-                paths[root]?[paths[root]!.count - 1] = .designSystem(layer: layer)
+            var path = paths[root] ?? []
+            if case .designSystem = path.last {
+                path[path.index(before: path.endIndex)] = .designSystem(layer: layer)
             } else {
-                paths[root, default: []].append(.designSystem(layer: layer))
+                path.append(.designSystem(layer: layer))
             }
+            paths[root] = path
         #else
             section = .dev
             paths[.dev] = [.designSystem(layer: layer)]

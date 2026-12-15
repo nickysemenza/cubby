@@ -3,20 +3,23 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import type { Database } from "~/server/db/database";
+import * as repositoryAccess from "~/server/db/repository-access.boundary";
+import * as dataQualityHydrate from "~/server/generic/data-quality/repo/hydrate";
 
 import { readRetailerShortlist } from "./retailer-shortlist";
 
-const execute = vi.hoisted(() => vi.fn());
-const loadQuality = vi.hoisted(() => vi.fn());
-vi.mock("~/server/db/repository-access.boundary", () => ({
-  repositoryQueries: () => ({ execute }),
-}));
-vi.mock("~/server/generic/data-quality/repo/hydrate", () => ({
-  loadPageDataQualities: loadQuality,
-}));
+const execute = vi.fn();
+let loadQuality: ReturnType<typeof vi.spyOn>;
 
 const db = fromPartial<Database>({});
 const dialect = new PgDialect();
@@ -50,7 +53,16 @@ const row = (
 
 beforeEach(() => {
   execute.mockReset().mockResolvedValue({ rows: [] });
-  loadQuality.mockReset().mockResolvedValue(new Map());
+  vi.spyOn(repositoryAccess, "repositoryQueries").mockReturnValue(
+    fromPartial({ execute }),
+  );
+  loadQuality = vi
+    .spyOn(dataQualityHydrate, "loadPageDataQualities")
+    .mockResolvedValue(new Map());
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("Engineering retailer shortlist", () => {

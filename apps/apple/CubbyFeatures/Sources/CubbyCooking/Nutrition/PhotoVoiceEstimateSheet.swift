@@ -1,8 +1,9 @@
 import CoreGraphics
+import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
-import PhotosUI
+import CubbyPhotoServices
 import SwiftUI
 
 #if os(iOS)
@@ -32,9 +33,8 @@ struct PhotoVoiceEstimateSheet: View {
     @State private var secondPersonScale: Double = 1.0
 
     // Photo capture & estimation
-    @State private var pickerItem: PhotosPickerItem?
+    @State private var picking: PhotoPickerRequest?
     @State private var selectedCGImage: CGImage?
-    @State private var showingCamera = false
     @State private var photoHint = ""
 
     // Voice & text estimation
@@ -183,10 +183,7 @@ struct PhotoVoiceEstimateSheet: View {
                     .disabled(includedValidItems.isEmpty || isSaving || selectedPersonID.isEmpty)
                 }
             }
-            .onChange(of: pickerItem) { _, next in
-                guard let next else { return }
-                Task { await loadPickedPhoto(next) }
-            }
+            .sheet(item: $picking) { request in AppHooks.photoPicker(request.mode) }
             .onChange(of: voiceController.transcript) { _, next in
                 if !next.isEmpty {
                     spokenText = next
@@ -195,14 +192,6 @@ struct PhotoVoiceEstimateSheet: View {
             .onDisappear {
                 voiceController.stop()
             }
-            #if os(iOS)
-                .sheet(isPresented: $showingCamera) {
-                    NutritionCameraPicker { image in
-                        selectedCGImage = image
-                        Task { await estimateFromSelectedPhoto() }
-                    }
-                }
-            #endif
         }
     }
 
@@ -220,20 +209,15 @@ struct PhotoVoiceEstimateSheet: View {
             }
 
             let photoButtonTitle = selectedCGImage == nil ? "Choose photo" : "Change photo"
-            HStack(spacing: CubbyTokens.Space.sm) {
-                #if os(iOS)
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        CubbyButton("Take photo", icon: .camera, role: .secondary) {
-                            showingCamera = true
-                        }
-                    }
-                #endif
-                PhotosPicker(selection: $pickerItem, matching: .images) {
-                    Label(photoButtonTitle, systemImage: CubbyIcon.photos.systemName)
-                        .font(.subheadline.weight(.semibold))
-                }
-                .buttonStyle(.cubbySecondary)
+            // Cubby's picker in select-only mode: library, camera or files; nothing is uploaded.
+            CubbyButton(photoButtonTitle, icon: .photos, role: .secondary) {
+                picking = PhotoPickerRequest(
+                    mode: .selectOnly(title: "Meal photo", limit: 1) { items in
+                        guard let item = items.first else { return }
+                        Task { await loadPickedPhoto(item) }
+                    })
             }
+            .accessibilityIdentifier("estimate.photo.choose")
 
             TextField("Optional context (e.g. half portion, olive oil on salad)", text: $photoHint)
 
@@ -397,12 +381,13 @@ struct PhotoVoiceEstimateSheet: View {
 
     // MARK: - Actions
 
-    private func loadPickedPhoto(_ item: PhotosPickerItem) async {
+    private func loadPickedPhoto(_ item: PhotoSelectionItem) async {
         errorMessage = nil
         do {
-            guard let data = try await item.loadTransferable(type: Data.self),
-                let cgImage = FoodEstimateEngine.downscaleForVision(data)
-            else {
+            let file = try await item.materialize()
+            let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: file.url) }
+                .value
+            guard let cgImage = FoodEstimateEngine.downscaleForVision(data) else {
                 errorMessage = "Could not decode the selected image."
                 return
             }
@@ -490,50 +475,3 @@ struct PhotoVoiceEstimateSheet: View {
         }
     }
 }
-
-#if os(iOS)
-    private struct NutritionCameraPicker: UIViewControllerRepresentable {
-        let onCapture: (CGImage) -> Void
-        @Environment(\.dismiss) private var dismiss
-
-        func makeUIViewController(context: Context) -> UIImagePickerController {
-            let picker = UIImagePickerController()
-            picker.sourceType = .camera
-            picker.delegate = context.coordinator
-            return picker
-        }
-
-        func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
-
-        func makeCoordinator() -> Coordinator {
-            Coordinator(onCapture: onCapture, dismiss: dismiss)
-        }
-
-        final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-            let onCapture: (CGImage) -> Void
-            let dismiss: DismissAction
-
-            init(onCapture: @escaping (CGImage) -> Void, dismiss: DismissAction) {
-                self.onCapture = onCapture
-                self.dismiss = dismiss
-            }
-
-            func imagePickerController(
-                _ picker: UIImagePickerController,
-                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
-            ) {
-                if let image = info[.originalImage] as? UIImage,
-                    let data = image.jpegData(compressionQuality: 0.85),
-                    let cgImage = FoodEstimateEngine.downscaleForVision(data)
-                {
-                    onCapture(cgImage)
-                }
-                dismiss()
-            }
-
-            func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-                dismiss()
-            }
-        }
-    }
-#endif

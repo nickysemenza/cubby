@@ -3,11 +3,12 @@ import CubbyAppServices
 import CubbyCalendar
 import CubbyDesignSystem
 import CubbyKit
+import CubbyPhoto
 import CubbyRecords
 import SwiftUI
 
-/// The iPhone shell: four Liquid Glass tabs (Today · Library · Search · Work) with a live citron
-/// Needs You badge on Work. Capture opens from the toolbar and returns to the selected tab.
+/// The iPhone shell: five Liquid Glass tabs (Today · Library · Photos · Work · Search) with a live
+/// citron Needs You badge on Work. Capture opens from the toolbar and returns to the selected tab.
 struct RootTabsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -113,6 +114,8 @@ struct RootTabsView: View {
                         }
                     }
             }
+            // The cover hides the root's toast; anything pushed inside Capture keeps Undo visible.
+            .photoCommitToast()
             .environment(model)
         }
         // Today's shortcut tiles move the tab selection; without this they would have nothing to

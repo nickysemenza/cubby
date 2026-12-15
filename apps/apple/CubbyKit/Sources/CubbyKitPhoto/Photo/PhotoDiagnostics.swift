@@ -141,11 +141,7 @@ public enum PhotoDiagnostics {
             }
         // The entity whose classifier match both clears its policy's minimum score and scores
         // highest among those that do — the same verdict the app's "Suggested: …" chip surfaces.
-        let suggestedSource =
-            matches
-            .filter { $0.value.meetsMinimumScore }
-            .max { ($0.value.classifierConfidence ?? 0) < ($1.value.classifierConfidence ?? 0) }
-            .map { $0.key }
+        let suggestedSource = PhotoEvidenceScorer.suggestedType(for: analysis)?.entity
 
         let semanticModel = String(
             describing: FoundationModelsPhotoSemanticModel().availability(for: .current))
@@ -184,14 +180,21 @@ public enum PhotoDiagnostics {
                     description: EntityCatalog[key].plural)
             }
         let matches = PhotoEvidenceScorer.policyMatches(analysis)
-        let deterministicIDs =
+        let allowedIDs =
             matches
             .filter { $0.value.meetsMinimumScore }
-            .sorted { ($0.value.classifierConfidence ?? 0) > ($1.value.classifierConfidence ?? 0) }
+            .sorted { lhs, rhs in
+                let left = lhs.value.classifierConfidence ?? 0
+                let right = rhs.value.classifierConfidence ?? 0
+                return left == right ? lhs.key.rawValue < rhs.key.rawValue : left > right
+            }
             .map { "type:\($0.key.rawValue)" }
+        // A type report has no margin policy: every qualifying type is an allowed alternative and
+        // the model (when available) chooses among them.
         let evidence = PhotoRoutingEvidence(
             photoID: analysis.id, summary: Self.evidenceSummary(analysis),
-            deterministicCandidateIDs: deterministicIDs)
+            deterministicCandidateID: allowedIDs.count == 1 ? allowedIDs.first : nil,
+            allowedCandidateIDs: allowedIDs)
         do {
             let result = try await PhotoSemanticReranker().rerank(
                 evidence: [evidence], candidates: candidates)
@@ -212,6 +215,7 @@ public enum PhotoDiagnostics {
     private static func statusName(_ status: PhotoSemanticModelStatus) -> String {
         switch status {
         case .used: "used"
+        case .notNeeded: "notNeeded"
         case .unavailable(let availability): "unavailable(\(availability))"
         case .failed(let failure): "failed(\(failure.rawValue))"
         }

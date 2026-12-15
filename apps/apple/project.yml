@@ -265,6 +265,9 @@ targets:
           - UIApplicationShortcutItemType: cubby://capture
             UIApplicationShortcutItemTitle: Scan
             UIApplicationShortcutItemIconSymbolName: barcode.viewfinder
+          - UIApplicationShortcutItemType: cubby://photos
+            UIApplicationShortcutItemTitle: Photos
+            UIApplicationShortcutItemIconSymbolName: photo.on.rectangle.angled
           - UIApplicationShortcutItemType: cubby://audit
             UIApplicationShortcutItemTitle: Audit a shelf
             UIApplicationShortcutItemIconSymbolName: checklist

@@ -1,0 +1,321 @@
+import CoreGraphics
+import CubbyAppServices
+import CubbyKit
+import CubbyPhotoServices
+import Foundation
+import Observation
+
+/// What the server confirmed for one hand-off: the photos and where they actually landed (a
+/// raised-bed Location's photos may land on a Garden entry).
+package struct PhotoCommitConfirmation: Equatable, Sendable {
+    package let photoIDs: Set<String>
+    package let destination: EntityRef?
+}
+
+/// The app-owned bridge between a photo surface and `PendingPhotoCommitQueue`. A sheet hands
+/// assigned photos here and can dismiss at once: staging finishes in the background, the job
+/// then waits out its Undo window, and confirmation reaches whichever manifest is still alive.
+///
+/// Each hand-off owns its photos until the server confirms them. Every other ending — a staging
+/// failure, a cancelled upload, Undo, Discard — runs the same cleanup: the photos are unlocked in
+/// their manifest, optimistic previews are removed and the caller's `onReturned` gets them back.
+@MainActor
+@Observable
+package final class PhotoCommitCoordinator {
+    /// A hand-off still staging, before its job reaches the queue.
+    package struct Upload: Identifiable, Equatable {
+        package let id: UUID
+        package let title: String
+        package let photoIDs: [String]
+        package var progress: Double?
+    }
+
+    /// A hand-off that failed before its job was queued; nothing was committed.
+    package struct Failure: Identifiable, Equatable {
+        package let id = UUID()
+        package let title: String
+        package let message: String
+    }
+
+    /// The latest confirmed single-record attach, for follow-ups such as Location item detection.
+    /// `entity`/`recordID` are where the photos actually landed, not the record that was tapped.
+    package struct Attached: Identifiable, Equatable {
+        package let id: String
+        package let entity: EntityKey
+        package let recordID: String
+        package let title: String
+        package let imageID: ImageCode?
+    }
+
+    package let queue: PendingPhotoCommitQueue
+    package private(set) var uploads: [Upload] = []
+    package var failure: Failure?
+    package var lastAttached: Attached?
+
+    @ObservationIgnored private var handOffs: [String: HandOff] = [:]
+    @ObservationIgnored private var staging: [UUID: (handOff: HandOff, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private weak var appModel: AppModel?
+    /// Mounted toast hosts, innermost presentation last; only the last one draws the toast.
+    package private(set) var toastHosts: [UUID] = []
+
+    private struct HandOff {
+        weak var manifest: PhotoImportManifest?
+        let photoIDs: Set<String>
+        /// Optimistic preview id per photo.
+        let pendingLocalIDs: [String: String]
+        let onReturned: (@MainActor (Set<String>) -> Void)?
+        let onConfirmed: (@MainActor (PhotoCommitConfirmation) -> Void)?
+    }
+
+    init(queue: PendingPhotoCommitQueue, appModel: AppModel) {
+        self.queue = queue
+        self.appModel = appModel
+        queue.onCommitted = { [weak self] job, result in self?.committed(job, result: result, complete: true)
+        }
+        queue.onPartiallyCommitted = { [weak self] job, result in
+            self?.committed(job, result: result, complete: false)
+        }
+    }
+
+    /// Library ids of every photo still staging, for the grid's upload badge.
+    package var uploadingPhotoIDs: Set<String> { Set(uploads.flatMap(\.photoIDs)) }
+
+    /// Freezes `photoIDs` of `manifest` (each must already have a destination) into a queued group
+    /// commit. Returns at once; the photos are locked in the manifest while they stage.
+    package func handOff(
+        manifest: PhotoImportManifest, photoIDs: Set<String>, title: String,
+        onReturned: (@MainActor (Set<String>) -> Void)? = nil,
+        onConfirmed: (@MainActor (PhotoCommitConfirmation) -> Void)? = nil
+    ) {
+        stage(
+            manifest: manifest, photoIDs: photoIDs, title: title, uploadID: UUID(), pendingLocalIDs: [:],
+            onReturned: onReturned, onConfirmed: onConfirmed
+        ) { .group($0) }
+    }
+
+    /// Commits every pending photo of `manifest` (already assigned to `target`) as a single-record
+    /// attach, showing each photo on the record right away while it uploads. `makeCover` moves the
+    /// first photo to the front of the record's images once the attach is confirmed.
+    /// `onConfirmed` runs only once the server confirms the attach.
+    package func attach(
+        manifest: PhotoImportManifest, target: EntityRef, title: String, makeCover: Bool,
+        onReturned: (@MainActor (Set<String>) -> Void)? = nil,
+        onConfirmed: (@MainActor (PhotoCommitConfirmation) -> Void)? = nil
+    ) {
+        let photoIDs = Set(manifest.pendingPhotoIDs)
+        let uploadID = UUID()
+        var pendingLocalIDs: [String: String] = [:]
+        for item in manifest.items where photoIDs.contains(item.id) {
+            // Unique per hand-off: the same library photo may be attached to two records.
+            let id = "photo-attach-\(uploadID.uuidString)-\(item.id)"
+            pendingLocalIDs[item.id] = id
+            appModel?.addPendingLocalPhoto(
+                PendingLocalPhoto(
+                    id: id, entity: target.entity, entityID: target.id, image: item.preview,
+                    statusLabel: "Uploading…"))
+        }
+        let cover = makeCover ? manifest.items.first(where: { photoIDs.contains($0.id) })?.id : nil
+        stage(
+            manifest: manifest, photoIDs: photoIDs, title: "Added to \(title)", uploadID: uploadID,
+            pendingLocalIDs: pendingLocalIDs, onReturned: onReturned, onConfirmed: onConfirmed
+        ) { payload in
+            .attach(
+                PhotoRecordAttachPayload(
+                    payload: payload, entity: target.entity, recordID: target.id, coverClientID: cover))
+        }
+    }
+
+    /// Cancels a job still inside its Undo window and gives its photos back.
+    @discardableResult
+    package func undo(jobID: String) -> Bool {
+        guard queue.undo(jobID: jobID) else { return false }
+        if let handOff = handOffs.removeValue(forKey: jobID) { returnPhotos(handOff.photoIDs, of: handOff) }
+        return true
+    }
+
+    /// Drops a failed, interrupted or partly confirmed job. Confirmed photos stay committed; the
+    /// rest go back to their manifest.
+    package func discard(jobID: String) {
+        let confirmed = queue.confirmedClientIDs(of: jobID)
+        queue.discard(jobID: jobID)
+        guard queue.job(jobID) == nil, let handOff = handOffs.removeValue(forKey: jobID) else { return }
+        for id in confirmed {
+            if let local = handOff.pendingLocalIDs[id] { appModel?.removePendingLocalPhoto(id: local) }
+        }
+        returnPhotos(handOff.photoIDs.subtracting(confirmed), of: handOff)
+    }
+
+    /// Stops a hand-off that is still staging; nothing reaches the queue.
+    package func cancelUpload(_ id: UUID) {
+        staging[id]?.task.cancel()
+    }
+
+    /// Retires the coordinator (sign-out, account or server switch): nothing more is sent, any
+    /// optimistic previews are cleared, and journals wait on disk unless `discardPersisted` is set.
+    package func suspend(discardPersisted: Bool = false) {
+        for entry in staging.values {
+            entry.task.cancel()
+            for local in entry.handOff.pendingLocalIDs.values { appModel?.removePendingLocalPhoto(id: local) }
+        }
+        for handOff in handOffs.values {
+            for local in handOff.pendingLocalIDs.values { appModel?.removePendingLocalPhoto(id: local) }
+        }
+        staging = [:]
+        uploads = []
+        handOffs = [:]
+        failure = nil
+        lastAttached = nil
+        queue.suspend(discardPersisted: discardPersisted)
+    }
+
+    // MARK: Toast hosts
+
+    package func registerToastHost(_ id: UUID) {
+        toastHosts.removeAll { $0 == id }
+        toastHosts.append(id)
+    }
+
+    package func unregisterToastHost(_ id: UUID) {
+        toastHosts.removeAll { $0 == id }
+    }
+
+    // MARK: Staging
+
+    private func stage(
+        manifest: PhotoImportManifest, photoIDs: Set<String>, title: String, uploadID: UUID,
+        pendingLocalIDs: [String: String], onReturned: (@MainActor (Set<String>) -> Void)?,
+        onConfirmed: (@MainActor (PhotoCommitConfirmation) -> Void)?,
+        work: @escaping (PhotoImportCommitPayload) -> PendingPhotoCommitWork
+    ) {
+        let handOff = HandOff(
+            manifest: manifest, photoIDs: photoIDs, pendingLocalIDs: pendingLocalIDs, onReturned: onReturned,
+            onConfirmed: onConfirmed)
+        guard let appModel, !photoIDs.isEmpty else {
+            returnPhotos(photoIDs, of: handOff)
+            return
+        }
+        uploads.append(Upload(id: uploadID, title: title, photoIDs: Array(photoIDs), progress: nil))
+        let client = appModel.client
+        let sink: @MainActor (PhotoImportTransactionProgress) -> Void = { [weak self] progress in
+            self?.report(progress, for: uploadID)
+        }
+        let task = Task { [weak self] in
+            do {
+                let pending = try await manifest.makePendingCommit(photoIDs: photoIDs, client: client) {
+                    progress in
+                    Task { @MainActor in sink(progress) }
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+                self.finishStaging(uploadID)
+                let jobID = self.queue.enqueue(work(pending.payload), title: title, files: pending.files)
+                self.handOffs[jobID] = handOff
+            } catch {
+                guard let self else { return }
+                self.finishStaging(uploadID)
+                // `makePendingCommit` already unlocked the photos in the manifest on failure; a
+                // cancellation after it returned leaves them handed off, so unlock either way.
+                self.returnPhotos(photoIDs, of: handOff)
+                guard !(error is CancellationError) else { return }
+                self.failure = Failure(title: title, message: error.userMessage)
+                Diagnostics.report(error, context: "photos.commit.handOff")
+            }
+        }
+        staging[uploadID] = (handOff, task)
+    }
+
+    private func finishStaging(_ id: UUID) {
+        staging.removeValue(forKey: id)
+        uploads.removeAll { $0.id == id }
+    }
+
+    /// The one cleanup for photos a hand-off gives back uncommitted.
+    private func returnPhotos(_ photoIDs: Set<String>, of handOff: HandOff) {
+        guard !photoIDs.isEmpty else { return }
+        handOff.manifest?.restoreHandedOff(photoIDs)
+        for id in photoIDs {
+            if let local = handOff.pendingLocalIDs[id] { appModel?.removePendingLocalPhoto(id: local) }
+        }
+        handOff.onReturned?(photoIDs)
+    }
+
+    private func report(_ progress: PhotoImportTransactionProgress, for id: UUID) {
+        guard let index = uploads.firstIndex(where: { $0.id == id }) else { return }
+        switch progress {
+        case .staging: uploads[index].progress = nil
+        case .uploading(let completed, let total):
+            uploads[index].progress = total > 0 ? Double(completed) / Double(total) : nil
+        case .committing: uploads[index].progress = 1
+        }
+    }
+
+    private func committed(
+        _ job: PendingPhotoCommitQueue.Job, result: PhotoImportCommitResult, complete: Bool
+    ) {
+        let handOff = complete ? handOffs.removeValue(forKey: job.id) : handOffs[job.id]
+        let confirmed = Set(result.committedClientIDs)
+        handOff?.manifest?.markCommitted(result)
+        for id in confirmed {
+            if let local = handOff?.pendingLocalIDs[id] { appModel?.removePendingLocalPhoto(id: local) }
+        }
+        let destination = Self.resolvedDestination(of: job.work.payload, result: result)
+        if !confirmed.isEmpty {
+            handOff?.onConfirmed?(PhotoCommitConfirmation(photoIDs: confirmed, destination: destination))
+        }
+        guard let appModel else { return }
+        appModel.recordEntityMutation(keys: PhotoImportManifest.affectedKeys(of: job.work.payload))
+        if complete, case .attach = job.work, let destination {
+            lastAttached = Attached(
+                id: job.id, entity: destination.entity, recordID: destination.id,
+                title: job.title,
+                imageID: result.committedClientIDs.first.flatMap { result.committedImageIDs[$0] })
+        }
+        let matches = appModel.photoMatches
+        let client = appModel.client
+        Task { await matches.refresh(client: client, priorityIDs: confirmed) }
+    }
+
+    /// Where the first confirmed photo of `payload` landed: an existing destination, or the
+    /// record its create draft made.
+    package nonisolated static func resolvedDestination(
+        of payload: PhotoImportCommitPayload, result: PhotoImportCommitResult
+    ) -> EntityRef? {
+        let confirmed = Set(result.committedClientIDs)
+        for item in payload.items where confirmed.contains(item.clientID) {
+            guard let routeID = item.routeID,
+                let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == routeID })
+            else { continue }
+            switch item.destination {
+            case .existing(let candidateID):
+                return EntityRef(entity: route.target, id: candidateID)
+            case .create(let draftID):
+                if let created = result.createdDestinations[draftID] {
+                    return EntityRef(entity: route.target, id: created)
+                }
+            case .unattached:
+                continue
+            }
+        }
+        return nil
+    }
+
+    /// Applied once an attach's images are committed: moves the cover photo to the front.
+    nonisolated static func followUp(client: CubbyClient) -> PendingPhotoCommitQueue.AttachFollowUp {
+        { attach, result in
+            if let cover = attach.coverClientID, let imageID = result.committedImageIDs[cover] {
+                let existing = try await client.imageIDs(entity: attach.entity, id: attach.recordID)
+                    .filter { $0 != imageID }
+                try await client.setImageOrder(
+                    [imageID] + existing, entity: attach.entity, id: attach.recordID)
+            }
+            let lifted = attach.coverClientID ?? result.committedClientIDs.first
+            if let lift = attach.subjectLift, lift.removesBackground,
+                let imageID = lifted.flatMap({ result.committedImageIDs[$0] })
+            {
+                try await client.update(
+                    EntityCatalog[.image], id: imageID.rawValue,
+                    patch: EntityPatch(values: ["useOriginal": .bool(false)]))
+            }
+        }
+    }
+}

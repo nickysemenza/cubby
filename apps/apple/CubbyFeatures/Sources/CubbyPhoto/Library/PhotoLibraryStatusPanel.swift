@@ -5,15 +5,6 @@ import CubbyKit
 import CubbyPhotoServices
 import SwiftUI
 
-/// The ownership filter `PhotoLibraryBrowser` segments the grid by. Lives outside the browser so
-/// `PhotoLibraryHeader` — a sibling view, not a child — can bind to it;
-/// `PhotoLibraryBrowser.Filter` is a `typealias` back to this.
-enum PhotoLibraryFilter: String, CaseIterable {
-    case all = "All"
-    case missing = "Not in Cubby"
-    case found = "In Cubby"
-}
-
 /// The Photos header's status line, reduced to data: what indicator to draw and what one line of
 /// text to show, computed from plain inputs rather than read live off `PhotoLibraryStore`/
 /// `PhotoMatchStore`/`BackgroundActivityCenter` inside a view body. That split is what makes the
@@ -79,36 +70,13 @@ struct PhotoLibraryStatus: Equatable {
     }
 }
 
-/// Replaces `PhotoLibraryBrowser.controls`: that stack was up to twelve lines of chrome (a
-/// segmented filter, a category chip row, a mini spinner literally captioned "Loading photo
-/// library", a bare refresh button, a six-line monospaced debug dump, and a two-line explainer)
-/// above every grid the Photos screen ever shows. Filters stay visible, the thumbnail dimming
-/// preference and badge key sit in one View options menu, and progress collapses to one status
-/// line with the per-stage detail a tap away. Filter caveats appear only while relevant.
-struct PhotoLibraryHeader: View {
-    @Environment(AppModel.self) private var appModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var textSize
-    @Binding var filter: PhotoLibraryFilter
-    @Binding var selectedCategory: PhotoCategory?
-    @Binding var dimPhotosInCubby: Bool
-    @State private var showsBadgeKey = false
-    /// `!picker` — the picker sheet's browser instance shows the ownership filter with no
-    /// category chips and no per-category footnote.
-    let showsCategories: Bool
-    let unanalysedCount: Int
-
-    /// Sized to the same slim bar `BackgroundActivityBar.swift` draws for determinate progress, so
-    /// a photo import's activity reads identically whether it is seen here or in the bottom
-    /// accessory.
-    @ScaledMetric(relativeTo: .caption) private var barWidth = 44.0
-
-    private var library: PhotoLibraryStore { appModel.photoLibrary }
-    private var matches: PhotoMatchStore { appModel.photoMatches }
-
-    private var status: PhotoLibraryStatus {
-        .derive(
-            PhotoLibraryStatus.Inputs(
+extension PhotoLibraryStatus {
+    /// The live status line, read from the stores at the call site.
+    @MainActor static func live(_ appModel: AppModel) -> PhotoLibraryStatus {
+        let library = appModel.photoLibrary
+        let matches = appModel.photoMatches
+        return .derive(
+            Inputs(
                 isParticipating: library.isParticipating,
                 isLoadingLibrary: library.isLoadingLibrary,
                 indexIsLoading: matches.isLoading,
@@ -119,9 +87,21 @@ struct PhotoLibraryHeader: View {
                 activities: appModel.backgroundActivity.slice(BackgroundActivity.Kind.photoLibrary)))
     }
 
-    private var stages: [PhotoLibraryStages.Stage] {
-        PhotoLibraryStages.derive(
-            PhotoLibraryStages.Inputs(
+    /// Whether the toolbar ring shows: only while work runs or something failed.
+    var showsRing: Bool {
+        switch indicator {
+        case .none: false
+        case .indeterminate, .determinate, .warning: true
+        }
+    }
+}
+
+extension PhotoLibraryStages {
+    @MainActor static func live(_ appModel: AppModel) -> [Stage] {
+        let library = appModel.photoLibrary
+        let matches = appModel.photoMatches
+        return derive(
+            Inputs(
                 loadedAssetCount: library.count,
                 totalAssetCount: library.totalAssetCount,
                 isLoadingLibrary: library.isLoadingLibrary,
@@ -136,186 +116,151 @@ struct PhotoLibraryHeader: View {
                 checkedCount: library.checked.count,
                 libraryCount: library.count,
                 categories: appModel.photoClassificationSweep.map {
-                    PhotoLibraryStages.CategoriesInput(
+                    CategoriesInput(
                         isRunning: $0.isRunning, analysedCount: $0.analysedCount, totalCount: $0.totalCount)
                 }))
     }
+}
 
-    private var footnoteText: String? {
-        var parts: [String] = []
-        if filter == .missing {
-            let unchecked = library.uncheckedCount
-            parts.append(
-                unchecked > 0
-                    ? "Includes \(ValueFormat.count(unchecked)) unchecked photos and possible matches."
-                    : "Includes possible matches.")
+/// The picker's quiet toolbar status: a small ring while the library loads, Cubby is checked or
+/// photos are analysed, a warning mark when a stage failed, and nothing once everything is caught
+/// up. Its popover holds the stage details, the first-run device question and, for developers,
+/// Copy Diagnostics. The caller decides visibility so no empty toolbar pill is drawn.
+struct PhotoLibraryStatusRing: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showsDetails = false
+
+    var body: some View {
+        let status = PhotoLibraryStatus.live(appModel)
+        Button {
+            showsDetails = true
+        } label: {
+            Group {
+                switch status.indicator {
+                case .determinate(let value):
+                    ProgressView(value: value).progressViewStyle(.circular)
+                case .indeterminate:
+                    ProgressView().progressViewStyle(.circular)
+                case .warning:
+                    Image(.warning).foregroundStyle(CubbyTokens.warning)
+                case .none:
+                    Image(appModel.participation.answeredAt == nil ? .info : .activity)
+                }
+            }
+            .controlSize(.small)
+            .frame(minWidth: 28, minHeight: 28)
         }
-        if selectedCategory != nil, unanalysedCount > 0 {
-            parts.append("\(ValueFormat.count(unanalysedCount)) photos not analysed yet")
+        .accessibilityLabel(status.text ?? "Photo library status")
+        .accessibilityValue(status.detail)
+        .accessibilityIdentifier("photos.status")
+        .help(status.text ?? status.detail)
+        .popover(isPresented: $showsDetails) {
+            PhotoLibraryStatusPopover()
+                .presentationCompactAdaptation(.popover)
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+}
+
+private struct PhotoLibraryStatusPopover: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.developerOverlays) private var developerOverlays
+    @ScaledMetric(relativeTo: .caption) private var barWidth = 44.0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if appModel.participation.answeredAt == nil {
+                    DeviceParticipationPrompt()
+                    Divider()
+                }
+                PhotoLibraryStagePanel(
+                    status: .live(appModel), stages: PhotoLibraryStages.live(appModel),
+                    reduceMotion: reduceMotion, barWidth: barWidth, startsExpanded: true)
+                if developerOverlays {
+                    CopyDiagnosticsButton { PhotoLibraryDiagnostics.capture(appModel) }
+                        .font(.caption)
+                }
+            }
+            .padding(CubbyTokens.Space.md)
+        }
+        .frame(idealWidth: 340, idealHeight: 320)
+    }
+}
+
+/// The once-per-install companion-work question, asked in the Photos status popover (which
+/// opens on its own the first time Photos shows with full access) rather than at sign-in. Until
+/// it is answered the master switch stays off; either answer sets `answeredAt`, so it does not
+/// return. Settings › Advanced changes the answer later.
+struct DeviceParticipationPrompt: View {
+    @Environment(AppModel.self) private var appModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            filterRow
-            PhotoLibraryStagePanel(
-                status: status, stages: stages,
-                reduceMotion: reduceMotion, barWidth: barWidth)
-            if let footnoteText {
-                Text(footnoteText).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-            }
-        }
-        .padding(.horizontal, CubbyTokens.Space.md)
-        .padding(.vertical, CubbyTokens.Space.sm)
-    }
-
-    @ViewBuilder private var filterRow: some View {
-        if showsCategories {
-            // `ViewThatFits` measures each branch's ideal size and picks the first that fits the
-            // available width. A horizontal `ScrollView` always reports an ideal width that
-            // "fits" — it can scroll to show the rest of its content — so putting one in the wide
-            // branch would make `ViewThatFits` pick that branch even when the chips visibly
-            // overflow it. The wide branch below must stay a plain `HStack` so an actual overflow
-            // is something `ViewThatFits` can measure and reject in favor of the stacked fallback.
-            // That fallback is also what gives accessibility text sizes DESIGN.md's "content wraps
-            // or stacks" for free: once the wide row no longer fits at a larger Dynamic Type size,
-            // SwiftUI falls back automatically, with no size-class branch to maintain by hand.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    filterPicker.fixedSize()
-                    viewOptionsMenu
-                    HStack(spacing: 6) { chips }
-                    Spacer(minLength: 0)
-                }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    HStack {
-                        filterPicker
-                        viewOptionsMenu
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) { chips }
-                    }
-                }
-            }
-        } else {
-            HStack {
-                filterPicker
-                viewOptionsMenu
-            }
-        }
-    }
-
-    /// Three segments plus the options menu no longer fit at accessibility text sizes, so the
-    /// filter becomes a menu there instead of squeezing its labels.
-    @ViewBuilder private var filterPicker: some View {
-        let picker = Picker("Show", selection: $filter) {
-            ForEach(PhotoLibraryFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        Group {
-            if textSize.isAccessibilitySize {
-                picker.pickerStyle(.menu)
-            } else {
-                picker.pickerStyle(.segmented)
-            }
-        }
-        .accessibilityIdentifier("photos.filter")
-        .help(
-            "Not in Cubby includes unchecked photos and possible matches. More matches may appear while checking continues."
-        )
-    }
-
-    /// Display preferences that change how the grid looks, never which photos it holds.
-    private var viewOptionsMenu: some View {
-        Menu {
-            Toggle("Dim photos in Cubby", isOn: $dimPhotosInCubby)
-                .accessibilityIdentifier("photos.dimInCubby")
-                .help("Greys out strong Cubby matches. Photos remain selectable.")
-            Button("Badge key…", systemImage: CubbyIcon.info.systemName) { showsBadgeKey = true }
-        } label: {
-            Label("View options", icon: .more)
-                .labelStyle(.iconOnly)
-                #if os(iOS)
-                    .frame(minWidth: 44, minHeight: 44)
-                #endif
-        }
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("View options")
-        .help("Dimming and the photo badge key")
-        .popover(isPresented: $showsBadgeKey) {
-            PhotoBadgeKey()
-                .presentationCompactAdaptation(.sheet)
-                .restorePresentationColorScheme()
-        }
-    }
-
-    @ViewBuilder private var chips: some View {
-        ForEach(PhotoImportCatalog.categories, id: \.key) { category in
-            CategoryChip(
-                category: category, selected: selectedCategory?.key == category.key
-            ) {
-                selectedCategory = selectedCategory?.key == category.key ? nil : category
+            Text("Help process photos on this device?").font(.headline)
+            Text(
+                "This device can match your library against Cubby, analyse photos in the background, and run companion image jobs. Change this anytime in Settings."
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Button("Turn on") { appModel.setParticipation(automaticWork: true) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("photos.participation.optIn")
+                Button("Not now") { appModel.setParticipation(automaticWork: false) }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("photos.participation.optOut")
             }
         }
     }
 }
 
-private struct PhotoBadgeKey: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Photo badge key").font(.headline)
-                Text("Color shows what the photo may contain.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading) {
-                    ForEach(PhotoImportCatalog.categories, id: \.key) { category in
-                        HStack(spacing: 8) {
-                            Circle().fill(PhotoCategoryTint.color(for: [category.key]) ?? .gray)
-                                .frame(width: 12, height: 12).accessibilityHidden(true)
-                            Text(category.label)
-                        }
-                    }
-                }
-                HStack(spacing: 8) {
-                    Circle().fill(.gray).frame(width: 12, height: 12).accessibilityHidden(true)
-                    Text("Analyzed; no category found")
-                }
-                Label("Plain badge: classification pending", icon: .incomplete)
-                Divider()
-                Text("The symbol or record abbreviation shows the Cubby match.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading) {
-                    Label("In Cubby", icon: .success)
-                    Label("Possible match", icon: .unknown).symbolVariant(.fill)
-                    Label("No match found", icon: .addPhoto)
-                    Label("Not checked", icon: .unknown)
-                    Label("Checking", icon: .sync)
-                    Label("Unavailable", icon: .warning).symbolVariant(.fill)
-                }
-                Text(
-                    "A record abbreviation names an owner; a question mark means it is only a possible match."
-                )
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(CubbyTokens.Space.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(idealWidth: 330, idealHeight: 340)
+/// One grid cell in the "Copy diagnostics" payload.
+private struct PhotoGridDiagnosticEntry: Encodable {
+    let localIdentifier: String
+    let classifyMs: Double?
+    let topLabel: String?
+    let categories: [String]
+}
+
+/// The grid's "Copy diagnostics" payload, built only when the button is pressed: reading every
+/// cell box from a body would subscribe the view to every cell's state.
+private struct PhotoLibraryDiagnostics: Encodable {
+    let library: PhotoLibraryStore.LoadDiagnostics
+    let activities: [String]
+    let cells: [PhotoGridDiagnosticEntry]
+
+    @MainActor static func capture(_ appModel: AppModel) -> PhotoLibraryDiagnostics {
+        let matches = appModel.photoMatches
+        return PhotoLibraryDiagnostics(
+            library: appModel.photoLibrary.loadDiagnostics,
+            activities: appModel.backgroundActivity.slice(BackgroundActivity.Kind.photoLibrary)
+                .activities.map { "\($0.title)\($0.detail.map { " · \($0)" } ?? "")" },
+            cells: appModel.photoLibrary.months.flatMap(\.items).map { item in
+                let state = matches.cellStateBox(for: item.id).state
+                let categories: [String] =
+                    if case .analysed(let categories) = state.analysis { categories } else { [] }
+                return PhotoGridDiagnosticEntry(
+                    localIdentifier: item.id, classifyMs: state.classifyMs, topLabel: state.topLabel,
+                    categories: categories)
+            })
     }
 }
 
 /// The stage panel's own layout, taking a `PhotoLibraryStatus` and a `[PhotoLibraryStages.Stage]`
-/// rather than reading `PhotoLibraryHeader`'s live stores directly — every case is then
+/// rather than reading the live stores directly — every case is then
 /// previewable from plain `derive(...)` calls, with no `PhotoLibraryStore`/`PhotoMatchStore`/
 /// `PhotoClassificationSweep` instance in sight. One status line leads in every state, with
 /// Details always available to reveal all four stage rows. A failed stage's row shows on its own
 /// without opening the rest, so its raw message is never hidden.
-private struct PhotoLibraryStagePanel: View {
+struct PhotoLibraryStagePanel: View {
     let status: PhotoLibraryStatus
     let stages: [PhotoLibraryStages.Stage]
     let reduceMotion: Bool
     let barWidth: CGFloat
+    var startsExpanded = false
     @State private var expanded = false
     @State private var eta = PhotoStageETA()
     @Environment(\.dynamicTypeSize) private var textSize
@@ -344,6 +289,7 @@ private struct PhotoLibraryStagePanel: View {
             ForEach(visibleStages) { stage in stageRow(stage) }
         }
         .onChange(of: stages, initial: true) { _, stages in eta.record(stages, at: .now) }
+        .onAppear { if startsExpanded { expanded = true } }
     }
 
     private var summaryRow: some View {
@@ -465,27 +411,5 @@ private struct PhotoLibraryStagePanel: View {
         case .off(let reason): return "\(stage.label): \(reason)"
         case .failed(let message): return "\(stage.label): \(message)"
         }
-    }
-}
-
-/// One category filter chip. Moved out of `PhotoLibraryBrowser` (and out of `private`) so this
-/// header can use it too; `PhotosRootView`'s "Category chips" preview moved down here with it.
-struct CategoryChip: View {
-    let category: PhotoCategory
-    let selected: Bool
-    let action: () -> Void
-
-    private var tint: Color {
-        let index = PhotoImportCatalog.categories.firstIndex { $0.key == category.key } ?? 0
-        return CubbyTokens.categoryRamp[index % CubbyTokens.categoryRamp.count]
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Text("\(category.emoji) \(category.label)")
-        }
-        .buttonStyle(.bordered)
-        .tint(selected ? tint : nil)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

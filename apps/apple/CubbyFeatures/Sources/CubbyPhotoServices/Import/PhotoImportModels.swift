@@ -64,6 +64,11 @@ package enum PhotoSourceRecordResolution {
     case replaceConfirmation(option: PhotoDestinationOption)
     case routePicker
     case resolved
+    /// Another routing lookup or commit is running; nothing was assigned.
+    case busy
+    /// The scope or assignments changed (or the lookup was cancelled) while this one ran;
+    /// nothing was assigned.
+    case stale
     case relatedChooser(option: PhotoDestinationOption, page: ListPage<EntityRow>?)
     case createEditor(option: PhotoDestinationOption)
 }

@@ -127,6 +127,14 @@ final class LocationPhotoPassModel {
         save()
     }
 
+    /// Settles `stop` once its photo is queued. The attach finishes asynchronously, so it only
+    /// advances when that stop is still the one on screen; a late completion for a stop the
+    /// member has since skipped or scanned past never moves the pass.
+    func markPhotographed(_ stop: LocationCode) {
+        guard current?.id == stop else { return }
+        advance(photoAdded: true)
+    }
+
     func advance(photoAdded: Bool) {
         if scannedStop != nil {
             if photoAdded { completed += 1 }
@@ -161,7 +169,7 @@ package struct LocationPhotoPassView: View {
     package let scope: LocationCode?
     @Environment(AppModel.self) private var appModel
     @State private var pass: LocationPhotoPassModel?
-    @State private var capture: PhotoCaptureModel?
+    @State private var picker: PhotoPickerRequest?
 
     package init(scope: LocationCode?) {
         self.scope = scope
@@ -196,8 +204,8 @@ package struct LocationPhotoPassView: View {
             self.pass = pass
             await pass.load()
         }
-        .sheet(item: $capture) { capture in
-            AddPhotoSheet(capture: capture) { _ in pass?.advance(photoAdded: true) }
+        .sheet(item: $picker) { request in
+            CubbyPhotoPickerSheet(mode: request.mode)
         }
     }
 
@@ -247,13 +255,16 @@ package struct LocationPhotoPassView: View {
                                 Label("Open location", icon: .externalLink)
                             }
                         }
-                        Button("Take photo", systemImage: CubbyIcon.camera.systemName) {
-                            capture = PhotoCaptureModel(
-                                client: appModel.client, entity: .location,
-                                entityID: stop.id.rawValue, entityTitle: stop.name,
-                                featurePrints: appModel.featurePrints)
+                        Button("Add photo", systemImage: CubbyIcon.addPhoto.systemName) {
+                            let stopID = stop.id
+                            picker = PhotoPickerRequest(
+                                mode: .attach(
+                                    to: EntityRef(entity: .location, id: stopID.rawValue), title: stop.name,
+                                    referenceDate: nil, limit: 20,
+                                    onAttach: { _ in pass.markPhotographed(stopID) }))
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.cubbyPrimary)
+                        .accessibilityIdentifier("photoPass.addPhoto")
                         Button("Skip this stop") { pass.advance(photoAdded: false) }
                     } else {
                         SheetCard { Text("Photo pass complete").font(.cubbyTitle) }
