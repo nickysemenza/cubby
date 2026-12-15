@@ -1,10 +1,9 @@
 name: "Save cache (main only)"
 description: >-
   Saves a large build cache under the key its matching restore step produced,
-  by policy: any run on main (push, nightly, or manual) saves a new exact key
-  over a partial restore, and a PR saves only on a full miss. Main pushes of
-  an already-tested tree skip their native jobs, so the nightly run is what
-  refreshes main's entries. A PR's cache is private to its ref, and a ~1 GB copy per
+  by policy: any run on main saves a new exact key
+  over a partial restore, and a PR saves only on a full miss. Manual CI on main
+  refreshes the Apple compiler cache. A PR's cache is private to its ref, and a ~1 GB copy per
   PR evicts everyone else's caches (the repo sat at 13.4 GB of 10 GB on
   2026-09-22). A concurrent job may have saved the same key first; that 409 is
   harmless and never fails the check. Save only after successful work: immutable

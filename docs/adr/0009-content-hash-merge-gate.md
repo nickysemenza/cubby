@@ -36,11 +36,9 @@ is roughly ten times the allowance.
   Xcode major on a lightweight Mac job, then performs guarded Nx lookups on Linux.
   A verified hit skips expensive native preparation/build. A Mac executor checks
   its own environment again; discovery on another runner is not its identity.
-- PR/main/manual/nightly runs are cache-first. Nightly selects all lanes and
-  detects runtime drift by environment-aware keys, rather than forcing daily
-  rebuilds. Unrelated PRs can reuse the known source baseline before nightly
-  discovers a hosted-native regression. Explicit fresh diagnostics bypass remote
-  reads/writes while retaining fresh per-run local prerequisites.
+- PR, main and manual runs are cache-first. Manual CI selects every lane.
+  Explicit fresh diagnostics bypass remote reads and writes while retaining
+  fresh per-run local prerequisites.
 - Policy-versioned passing-tree artifacts and baseline eligibility prevent old
   proof from bypassing an amended cache contract. Manual diagnostics are named
   apart from `CI passed` and publish no merge evidence.

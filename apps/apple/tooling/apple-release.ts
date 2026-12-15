@@ -45,15 +45,7 @@ export const APPLE_GENERATED_DIRS = [
   "apps/apple/CubbyKit/Sources/CubbyAPI/Models",
 ] as const;
 
-// Only the contents of these SwiftPM resources may bypass simulator compilation.
-// Hash paths in both digests so a missing, added or renamed resource still builds.
-const hostTestedResources = new Set(
-  ["entity-manifest", "native-coverage", "operation-catalog"].map(
-    (name) => `apps/apple/CubbyKit/Sources/CubbyKit/Generated/${name}.json`,
-  ),
-);
-
-/** TestFlight checks all bytes. CI also compares the inputs to compilation. */
+/** CI and TestFlight compare every generated file by path and content. */
 export function hashAppleGeneratedArtifacts(cwd: string) {
   const files: string[] = [];
   const walk = (relDir: string) => {
@@ -73,15 +65,11 @@ export function hashAppleGeneratedArtifacts(cwd: string) {
   }
   files.sort();
   const full = createHash("sha256");
-  const compiled = createHash("sha256");
   for (const file of files) {
     const data = readFileSync(path.join(cwd, file));
     full.update(file).update("\0").update(data).update("\0");
-    compiled.update(file).update("\0");
-    if (!hostTestedResources.has(file)) compiled.update(data);
-    compiled.update("\0");
   }
-  return { full: full.digest("hex"), compiled: compiled.digest("hex") };
+  return full.digest("hex");
 }
 export type GitHub = {
   // Resolves to the documented GitHub REST response shape for `route`.
@@ -318,16 +306,13 @@ const versionAtCommit = (cwd: string, before: string): string | null => {
 };
 
 async function main(command: string | undefined) {
-  if (command === "hash-generated" || command === "ci-hashes") {
-    const { full, compiled } = hashAppleGeneratedArtifacts(
-      process.argv[3] ?? process.cwd(),
-    );
-    console.log(command === "ci-hashes" ? `${full}:${compiled}` : full);
+  if (command === "hash-generated") {
+    console.log(hashAppleGeneratedArtifacts(process.cwd()));
     return;
   }
   if (command !== "plan" && command !== "guard")
     throw new Error(
-      "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated|ci-hashes",
+      "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated",
     );
   const local = !process.env.GITHUB_ACTIONS;
   const github = restGitHub(
