@@ -54,6 +54,14 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         case product(id: String)
         case ingredient(id: String)
         case manual(nutrients: [String: Double])
+
+        var historySubject: DiaryHistorySubjectInput? {
+            switch self {
+            case .product(let id): .product(.init(productId: ProductCode(rawValue: id)))
+            case .ingredient(let id): .ingredient(.init(ingredientId: id))
+            case .manual: nil
+            }
+        }
     }
 
     let id: String

@@ -457,7 +457,7 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
     func macros(for value: Double, unit: String, overrideYieldGrams: Double? = nil)
         -> (calories: Double, protein: Double, carbs: Double, fat: Double)?
     {
-        guard value > 0 else { return nil }
+        guard value > 0, let batchCalories else { return nil }
         let normalizedUnit = unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let share: Double?
         if normalizedUnit == "g" || normalizedUnit == "gram" || normalizedUnit == "grams" {
@@ -469,8 +469,8 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
         } else if normalizedUnit == "serving" || normalizedUnit == "servings" || normalizedUnit == "portion"
             || normalizedUnit == "portions"
         {
-            let totalServings = (recipeServings ?? 1) * scale
-            share = totalServings > 0 ? value / totalServings : nil
+            let totalServings = recipeServings.map { $0 * scale }
+            share = totalServings.flatMap { $0 > 0 ? value / $0 : nil }
         } else if normalizedUnit == "batch" {
             share = value
         } else {
@@ -478,7 +478,7 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
         }
         guard let share, share.isFinite else { return nil }
         return (
-            calories: (batchCalories ?? 0) * share,
+            calories: batchCalories * share,
             protein: (batchProtein ?? 0) * share,
             carbs: (batchCarbs ?? 0) * share,
             fat: (batchFat ?? 0) * share

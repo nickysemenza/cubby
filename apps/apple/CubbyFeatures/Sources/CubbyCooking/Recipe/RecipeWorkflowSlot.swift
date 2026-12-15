@@ -25,8 +25,9 @@ package struct RecipeWorkflowDetailSlot: View {
     package var body: some View {
         if let plan = RecipeCookPlan(recipe: row.raw), !plan.sections.isEmpty {
             RecipeWorkflowView(plan: plan, recipeID: row.id)
-            FoodHistoryButton(subject: .recipe(.init(recipeId: row.id)))
+            RecipeIdentitySection(row: row)
         } else {
+            RecipeIdentitySection(row: row)
             Text("This recipe has no ingredients or method yet.").foregroundStyle(.secondary)
         }
     }

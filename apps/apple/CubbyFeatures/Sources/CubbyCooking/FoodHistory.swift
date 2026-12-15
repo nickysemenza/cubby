@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// Open on demand so browsing the catalog never loads each person's Diary.
@@ -55,11 +56,23 @@ private struct FoodHistorySheet: View {
                                 LabeledContent(
                                     "Usual serving",
                                     value: ValueFormat.amount(unit: amount.unit, value: amount.value))
-                                if canRepeat {
-                                    NavigationLink("Log again") {
-                                        RepeatServing(subject: subject, person: person, amount: amount) {
-                                            revision += 1
+                            }
+                            if case .recipe(let recipe) = subject {
+                                NavigationLink("Log again") {
+                                    RecipeQuickLogSheet(
+                                        recipe: .init(id: recipe.recipeId, name: history.name),
+                                        day: HouseholdDay.string(for: .now),
+                                        initialSlot: .defaultForCurrentTime(),
+                                        initialPersonID: person.eater.id,
+                                        people: history.people.map {
+                                            .init(id: $0.eater.id, name: $0.eater.name)
                                         }
+                                    ) { revision += 1 }
+                                }
+                            } else if let amount = person.typicalAmount, subject.input != nil {
+                                NavigationLink("Log again") {
+                                    RepeatServing(subject: subject, person: person, amount: amount) {
+                                        revision += 1
                                     }
                                 }
                             }
@@ -79,6 +92,23 @@ private struct FoodHistorySheet: View {
                             if person.truncated {
                                 Text("Showing the latest \(person.entries.count) entries.").font(.caption)
                                     .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if history.usedInRecipeCount > 0 {
+                        let recipes = uniqueRecipes(history.usedInRecipes)
+                        Section("Used in recipes (\(history.usedInRecipeCount))") {
+                            ForEach(recipes, id: \.recipeId) { usage in
+                                RecordReferenceLink(
+                                    ref: .init(entity: .recipe, id: usage.recipeId, title: usage.name),
+                                    openAction: {
+                                        dismiss()
+                                        appModel.navigator.openRecord(.init(key: .recipe, id: usage.recipeId))
+                                    })
+                            }
+                            if history.usedInRecipeCount > recipes.count {
+                                Text("Showing \(recipes.count) recipes.")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -103,9 +133,9 @@ private struct FoodHistorySheet: View {
         #endif
     }
 
-    private var canRepeat: Bool {
-        if case .recipe = subject { return false }
-        return true
+    private func uniqueRecipes(_ usages: [DiaryRecipeUsage]) -> [DiaryRecipeUsage] {
+        var seen = Set<String>()
+        return usages.filter { seen.insert($0.recipeId).inserted }
     }
 
     private func entryCaption(_ entry: DiaryHistoryEntry) -> String {

@@ -6,7 +6,7 @@ import Observation
 
 /// Unified state and write coordinator for the Diary-first Nutrition screen.
 /// Uses only existing `CubbyClient` read operations and `WorkflowCommandCatalog` meal mutations
-/// (`meal.saveFood`, `meal.removeFood`, `meal.addRecipe`, `meal.duplicate`, `meal.copyRange`,
+/// (`meal.saveFood`, `meal.removeFood`, `meal.duplicate`, `meal.copyRange`,
 /// `meal.savePreparation`), notifying `AppModel.recordEntityMutation(keys: [.meal])` on writes.
 @MainActor
 @Observable
@@ -74,10 +74,12 @@ final class NutritionDiaryModel {
     private(set) var weekPersonID: String?
     private(set) var weekError: String?
     private(set) var foodMarks: [DiaryFoodMarkKey: DiaryFoodMark] = [:]
+    private(set) var suggestionRecipes: [DiaryRecipeSuggestion] = []
     private(set) var suggestionFoods: [DiaryFoodSuggestionItem] = []
     private(set) var suggestionCombinations: [DiaryCombinationItem] = []
     private(set) var suggestionsKey: String?
     private(set) var suggestionsError: String?
+    private(set) var suggestionNutritionFacts: [String: String] = [:]
     private var requestedMarkKeys: Set<DiaryFoodMarkKey> = []
 
     var scope: DiaryScope = .both
@@ -234,12 +236,30 @@ final class NutritionDiaryModel {
 
     func applySuggestions(
         key: String?, foods: [DiaryFoodSuggestionItem], combinations: [DiaryCombinationItem],
-        error: String?
+        recipes: [DiaryRecipeSuggestion] = [], error: String?
     ) {
+        suggestionRecipes = recipes
         suggestionsKey = key
         suggestionFoods = foods
         suggestionCombinations = combinations
         suggestionsError = error
+    }
+
+    func loadSuggestionNutritionFacts(_ foods: [DiaryFoodSuggestionItem], key: String) async {
+        let pending = foods.filter { suggestionNutritionFacts[$0.key] == nil }
+        await withTaskGroup(of: (String, String?).self) { group in
+            for food in pending {
+                guard let subject = food.draft.source.historySubject else { continue }
+                group.addTask { [self] in
+                    let nutrition = await catalogNutrition(for: subject)
+                    return (food.key, nutrition.map { $0.facts.joined(separator: " · ") })
+                }
+            }
+            for await (foodKey, facts) in group {
+                guard !Task.isCancelled, suggestionsKey == key else { return }
+                suggestionNutritionFacts[foodKey] = facts
+            }
+        }
     }
 
     func beginMutation() { isMutating = true }
@@ -574,53 +594,6 @@ final class NutritionDiaryModel {
         return copied
     }
 
-    /// Adds a recipe to a meal via `meal.addRecipe` and returns the created `mealRecipeId`.
-    func addRecipeToMeal(
-        slot: DiaryMealSlot,
-        existingMealID: String? = nil,
-        recipeID: String,
-        scale: Double = 1,
-        estimatedYieldGrams: Int? = nil
-    ) async throws -> (mealID: String, mealRecipeID: String?) {
-        isMutating = true
-        defer { isMutating = false }
-        let mealID: String
-        if let existingMealID {
-            mealID = existingMealID
-        } else {
-            mealID = try await ensureMealID(for: slot)
-        }
-
-        let beforeIDs = Set(
-            dayMealRows
-                .first(where: { $0.id == mealID })?
-                .raw["recipes"]?.arrayValue?
-                .compactMap { $0["id"]?.stringValue } ?? []
-        )
-        var body: [String: JSONValue] = [
-            "mealId": .string(mealID),
-            "recipeId": .string(recipeID),
-            "scale": .number(scale),
-        ]
-        if let estimatedYieldGrams, estimatedYieldGrams > 0 {
-            body["estimatedYieldGrams"] = .number(Double(estimatedYieldGrams))
-        }
-        let result = try await client.executeCommand(operation: "meal.addRecipe", body: .object(body))
-        let newMealRecipeID = result["recipes"]?.arrayValue?
-            .compactMap { item -> String? in
-                guard let id = item["id"]?.stringValue,
-                    !beforeIDs.contains(id),
-                    item["recipeId"]?.stringValue == recipeID
-                        || item["recipe"]?["id"]?.stringValue == recipeID
-                else { return nil }
-                return id
-            }
-            .last
-        onMealMutation()
-        await load(forceHistory: true)
-        return (mealID, newMealRecipeID)
-    }
-
     /// Saves shared recipe portions or leftover portions via `meal.savePreparation`.
     func preparation(_ prep: RecipePreparationCandidate) async throws
         -> GetMealPreparationsOutPreparationsItem?
@@ -726,21 +699,24 @@ final class NutritionDiaryModel {
         var results: [FoodSearchHit] = []
         for hit in hits {
             guard let key = hit.key else { continue }
+            let context = ([hit.subtitle].compactMap { $0 } + hit.facts)
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            let subtitle = context.isEmpty ? nil : context
             switch key {
             case .product:
                 results.append(
                     FoodSearchHit(
-                        id: "product:\(hit.id)", title: hit.title, subtitle: hit.context,
+                        id: "product:\(hit.id)", title: hit.title, subtitle: subtitle,
                         kind: .product(id: hit.id)))
             case .ingredient:
                 results.append(
                     FoodSearchHit(
-                        id: "ingredient:\(hit.id)", title: hit.title, subtitle: hit.context,
+                        id: "ingredient:\(hit.id)", title: hit.title, subtitle: subtitle,
                         kind: .ingredient(id: hit.id)))
             case .recipe:
                 results.append(
                     FoodSearchHit(
-                        id: "recipe:\(hit.id)", title: hit.title, subtitle: hit.context,
+                        id: "recipe:\(hit.id)", title: hit.title, subtitle: subtitle,
                         kind: .recipe(id: hit.id)))
             default:
                 continue
@@ -753,13 +729,7 @@ final class NutritionDiaryModel {
             let protein = nutrients?["203"]?.doubleValue
             let carbs = nutrients?["205"]?.doubleValue
             let fat = nutrients?["204"]?.doubleValue
-            var subtitleParts: [String] = []
-            if let brand = row.raw["foodInfo"]?["brand_owner"]?.stringValue, !brand.isEmpty {
-                subtitleParts.append(brand)
-            }
-            if let kcal {
-                subtitleParts.append("\(NutritionFormat.kcal(kcal)) kcal / 100 g")
-            }
+            let subtitleParts = FoodIdentityPresentation.usdaFacts(row.raw, kcalPer100g: kcal)
             results.append(
                 FoodSearchHit(
                     id: "usda:\(row.id)", title: row.title,
