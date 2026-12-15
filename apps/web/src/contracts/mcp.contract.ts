@@ -54,13 +54,13 @@ export const playbookContract = defineContract(
     }),
     get: query({
       description:
-        "One playbook's SKILL.md by name. Its relative links are repository paths: read them with playbook.read when a step needs them.",
+        "One playbook's SKILL.md by name. Read any linked relative reference or shared doc path with playbook.read when a step needs it.",
       input: z.strictObject({ name: z.string().min(1) }),
       output: playbookOut.extend({ content: z.string() }),
     }),
     read: query({
       description:
-        "A file a playbook links to, by repository path. Pass a link's #anchor (or the heading text) as heading to read just that section; a large file read without a heading returns its outline instead of its text.",
+        "A file a playbook links to, by linked relative path, skill:// URI, or repository path. Pass a link's #anchor (or the heading text) as heading to read just that section; a large file read without a heading returns its outline instead of its text.",
       input: z.strictObject({
         path: z.string().min(1),
         heading: z.string().min(1).optional(),
