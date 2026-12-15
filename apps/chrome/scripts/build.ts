@@ -29,6 +29,7 @@ const toJs = async (file: string) =>
     mode: "strip",
   })
     .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2")
+    .replaceAll(/(from\s+["']\.\/sha256)(["'])/gu, "$1.js$2")
     .replaceAll(
       /from\s+["']@cubby\/shared\/browser-domains["']/gu,
       'from "./browser-domains.js"',
@@ -97,6 +98,10 @@ for (const name of await readdir(src)) {
 await writeFile(
   join(dist, "browser-domains.js"),
   await toJs(join(repo, "packages/shared/src/browser-domains.ts")),
+);
+await writeFile(
+  join(dist, "sha256.js"),
+  await toJs(join(repo, "packages/shared/src/sha256.ts")),
 );
 const allowLocalOrigins = process.env["CUBBY_CAPTURE_RELEASE"] !== "1";
 await writeFile(

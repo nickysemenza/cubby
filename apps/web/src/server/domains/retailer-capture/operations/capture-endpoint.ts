@@ -1,19 +1,16 @@
 import {
-  browserClipRequest,
+  browserClipInput,
   browserClipOut,
   browserCompanionConfig,
   browserCompanionGrantStatus,
   browserCompanionHeartbeatInput,
   browserContextInput,
   browserContextOut,
+  browserInvestigateInput,
+  browserInvestigateOut,
   browserMediaUploadInput,
   browserMediaUploadOut,
-  browserMissingOrdersInput,
-  browserMissingOrdersOut,
-  browserTaskClaimInput,
-  browserTaskClaimOut,
-  browserTaskReportInput,
-  browserTaskReportOut,
+  browserRunStatusOut,
   type BrowserClipInput,
   type BrowserClipOut,
   type BrowserCompanionConfig,
@@ -22,14 +19,11 @@ import {
   type BrowserCompanionHeartbeatInput,
   type BrowserContextInput,
   type BrowserContextOut,
+  type BrowserInvestigateInput,
+  type BrowserInvestigateOut,
   type BrowserMediaUploadInput,
   type BrowserMediaUploadOut,
-  type BrowserMissingOrdersInput,
-  type BrowserMissingOrdersOut,
-  type BrowserTaskClaimInput,
-  type BrowserTaskClaimOut,
-  type BrowserTaskReportInput,
-  type BrowserTaskReportOut,
+  type BrowserRunStatusOut,
 } from "@cubby/schemas/browser-companion";
 import {
   browserAgentCommandClaimOut,
@@ -39,6 +33,7 @@ import {
   type BrowserAgentCommandResultInput,
   type BrowserAgentCommandResultOut,
 } from "@cubby/schemas/browser-repair";
+import { runShortcode } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
@@ -95,20 +90,14 @@ export type CaptureEndpointDeps = {
     grant: ActiveGrant,
     input: BrowserContextInput,
   ): Promise<BrowserContextOut>;
-  missingOrders(
+  investigate?(
     grant: ActiveGrant,
-    input: BrowserMissingOrdersInput,
-  ): Promise<BrowserMissingOrdersOut>;
-  claimTask(
+    input: BrowserInvestigateInput,
+  ): Promise<BrowserInvestigateOut>;
+  runStatus?(
     grant: ActiveGrant,
-    input: BrowserTaskClaimInput,
-  ): Promise<BrowserTaskClaimOut>;
-  /** Null when this browser holds no live claim on the task. */
-  reportTask(
-    grant: ActiveGrant,
-    taskId: string,
-    input: BrowserTaskReportInput,
-  ): Promise<BrowserTaskReportOut | null>;
+    runShortcode: string,
+  ): Promise<BrowserRunStatusOut | null>;
   claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
   reportAgentCommand?(
     grant: ActiveGrant,
@@ -489,7 +478,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   );
 
   const clip = tokenPost(
-    browserClipRequest,
+    browserClipInput,
     browserClipOut,
     (grant, input, request) => deps.clip(grant, input, request),
     { limit: MAX_CLIP_BODY_BYTES },
@@ -501,43 +490,39 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     (grant, input) => deps.context(grant, input),
   );
 
-  const missingOrders = tokenPost(
-    browserMissingOrdersInput,
-    browserMissingOrdersOut,
-    (grant, input) => deps.missingOrders(grant, input),
+  const investigate = tokenPost(
+    browserInvestigateInput,
+    browserInvestigateOut,
+    (grant, input) => {
+      if (!deps.investigate) {
+        throw new ClipRefusal(
+          "not_found",
+          "Browser investigation launch is unavailable.",
+        );
+      }
+      return deps.investigate(grant, input);
+    },
   );
 
-  const tasksNext = tokenPost(
-    browserTaskClaimInput,
-    browserTaskClaimOut,
-    (grant, input) => deps.claimTask(grant, input),
-  );
-
-  /** `POST /api/capture/tasks/$taskId/report`. */
-  const taskReport: HttpRouteHandlers<{ taskId: string }, "POST" | "OPTIONS"> =
+  /** `GET /api/capture/runs/$shortcode`: lightweight live Run status for the popup. */
+  const runStatus: HttpRouteHandlers<{ shortcode: string }, "GET" | "OPTIONS"> =
     {
       OPTIONS: preflight,
-      POST: async ({ request, params }) => {
+      GET: async ({ request, params }) => {
         const headers = corsHeaders(request);
         const grant = await activeGrant(request, headers);
         if (!grant.ok) return grant.refusal;
-        if (!z.uuid().safeParse(params.taskId).success)
-          return refuse("invalid_payload", "Not a task id.", headers);
-        const body = await parseBody(request, browserTaskReportInput, headers);
-        if (!body.ok) return body.response;
+        const parsed = runShortcode.safeParse(params.shortcode);
+        if (!parsed.success)
+          return refuse("invalid_payload", "Not a Run shortcode.", headers);
         return guarded(headers, async () => {
-          const out = await deps.reportTask(
-            grant.grant,
-            params.taskId,
-            body.value,
-          );
+          if (!deps.runStatus) {
+            return refuse("not_found", "Run status is unavailable.", headers);
+          }
+          const out = await deps.runStatus(grant.grant, parsed.data);
           return out
-            ? json(browserTaskReportOut.parse(out), 200, headers)
-            : refuse(
-                "conflict",
-                "This browser holds no live claim on that task.",
-                headers,
-              );
+            ? json(browserRunStatusOut.parse(out), 200, headers)
+            : refuse("not_found", "Run was not found.", headers);
         });
       },
     };
@@ -595,9 +580,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     mediaUpload,
     clip,
     context,
-    missingOrders,
-    tasksNext,
-    taskReport,
+    investigate,
+    runStatus,
     commandsNext,
     commandResult,
   };

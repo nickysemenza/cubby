@@ -16,7 +16,6 @@ import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import {
-  claimUrlKey,
   ClipRefusal,
   formatEvidenceDoc,
   handleClip,
@@ -24,13 +23,11 @@ import {
   replayAliases,
   resolveEvidenceBindings,
   safeLineEvidence,
-  taskPageMatches,
   titlesMatch,
   type ClipOrderMemory,
   type ClipPorts,
   type ClipPurchase,
   type ClipStoreVendor,
-  type ClipTask,
 } from "./clip-handler";
 
 // Every merchant, order, amount and shortcode here is synthetic.
@@ -139,14 +136,6 @@ function ports(overrides: Partial<ClipPorts> = {}) {
     findHold: vi.fn(async () => false),
     rememberOrder: vi.fn(async () => undefined),
     readPurchase: vi.fn(async (): Promise<ClipPurchase | null> => null),
-    readTask: vi.fn(async (): Promise<ClipTask | null> => null),
-    markTaskHeld: vi.fn(async () => undefined),
-    automaticModes: vi.fn(async () => ({
-      passiveCapture: true,
-      quietBackfill: true,
-      backgroundFetch: true,
-      backgroundProductEnrichment: true,
-    })),
     enrichOrder: vi.fn(async () => ({
       matchedLineCount: 1,
       ambiguousLineCount: 0,
@@ -173,7 +162,6 @@ function ports(overrides: Partial<ClipPorts> = {}) {
     findRecipeByUrl: vi.fn(async () => ({ kind: "none" as const })),
     importRecipe: vi.fn(async () => ({ shortcode: "REC-AAAA", title: "x" })),
     attachStaged: vi.fn(async ({ uploadId }) => uploadId),
-    approveDomain: vi.fn(async () => true),
     ...overrides,
   } satisfies ClipPorts;
 }
@@ -186,11 +174,7 @@ const input = (patch: Partial<BrowserClipInput> = {}): BrowserClipInput => ({
   ...patch,
 });
 
-/** Settings with the synthetic store approved, as automatic clips need. */
-const APPROVED = {
-  ...DEFAULT_BROWSER_COMPANION_SETTINGS,
-  approvedDomains: ["shop.example.test"],
-};
+const APPROVED = DEFAULT_BROWSER_COMPANION_SETTINGS;
 
 const run = (
   clip: BrowserClipInput,
@@ -198,7 +182,12 @@ const run = (
   settings = DEFAULT_BROWSER_COMPANION_SETTINGS,
 ) =>
   handleClip(
-    { settings, deniedDomains: ["bank.example.test"], ports: p },
+    {
+      deniedDomains: [
+        ...new Set(["bank.example.test", ...settings.deniedDomains]),
+      ],
+      ports: p,
+    },
     clip,
   );
 
@@ -336,18 +325,6 @@ describe("order clips", () => {
     expect(p.ledgerCorroborates).not.toHaveBeenCalled();
   });
 
-  it("holds when the member turned auto-settle off", async () => {
-    const p = ports();
-    const out = await run(input(), p, {
-      ...DEFAULT_BROWSER_COMPANION_SETTINGS,
-      aiReceiptAutoSettle: false,
-    });
-    expect(out).toMatchObject({
-      stage: "needs_review",
-      reviewReasons: ["auto_settle_disabled"],
-    });
-  });
-
   it("holds when the server re-reads auto-settle off under lock", async () => {
     const p = ports({
       ingestOrder: vi.fn(async () => ({
@@ -443,27 +420,6 @@ describe("order clips", () => {
       run(input({ pageUrl: "https://www.bank.example.test/statement" }), p),
     ).rejects.toBeInstanceOf(ClipRefusal);
     expect(p.extractOrder).not.toHaveBeenCalled();
-    expect(p.approveDomain).not.toHaveBeenCalled();
-  });
-
-  it("approves the page's domain only when asked", async () => {
-    const p = ports();
-    expect((await run(input(), p)).domainApproved).toBe(false);
-    expect(p.approveDomain).not.toHaveBeenCalled();
-    const out = await run(input({ approveDomain: true }), p);
-    expect(out.domainApproved).toBe(true);
-    expect(p.approveDomain).toHaveBeenCalledWith(
-      "https://shop.example.test/orders/SYN-1001",
-      undefined,
-    );
-    await run(
-      input({ approveDomain: true, approveDomainScope: "shop.example.test" }),
-      p,
-    );
-    expect(p.approveDomain).toHaveBeenLastCalledWith(
-      "https://shop.example.test/orders/SYN-1001",
-      "shop.example.test",
-    );
   });
 });
 
@@ -569,26 +525,6 @@ describe("generic order memory", () => {
         detailUrl: "https://shop.example.test/account/orders/5550001234567",
       }),
     );
-  });
-
-  it("holds a page whose order differs from the claimed task", async () => {
-    const p = ports({
-      readTask: vi.fn(async () => ({
-        kind: "order_detail" as const,
-        targetEntityId: "00000000-0000-4000-8000-0000000000cc",
-        targetShortcode: PURCHASE,
-        expectedHost: "shop.example.test",
-        expectedUrl: "https://shop.example.test/orders/SYN-1001",
-        expectedOrderId: "SYN-2002",
-      })),
-      readPurchase: vi.fn(async () => ({ ...booked(), orderId: "SYN-2002" })),
-    });
-    const out = await run(
-      input({ taskId: "00000000-0000-4000-8000-0000000000dd" }),
-      p,
-    );
-    expect(out.reviewReasons).toEqual(["identity_mismatch"]);
-    expect(p.ingestOrder).not.toHaveBeenCalled();
   });
 });
 
@@ -824,77 +760,18 @@ describe("review blockers", () => {
     expect(p.extractOrder).toHaveBeenCalledOnce();
   });
 
-  it("refuses automatic clips off approved stores or with the mode off", async () => {
+  it("refuses passive clips on member-denied domains", async () => {
+    const p = ports();
     await expect(
-      run(input({ trigger: "passive" }), ports()),
+      run(
+        input({
+          trigger: "passive",
+          pageUrl: "https://bank.example.test/orders/SYN-1001",
+        }),
+        p,
+      ),
     ).rejects.toMatchObject({ code: "domain_denied" });
-    const off = ports({
-      automaticModes: vi.fn(async () => ({
-        passiveCapture: false,
-        quietBackfill: false,
-        backgroundFetch: false,
-        backgroundProductEnrichment: false,
-      })),
-    });
-    await expect(
-      run(input({ trigger: "passive" }), off, APPROVED),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      run(
-        input({
-          trigger: "background",
-          taskId: "00000000-0000-4000-8000-0000000000dd",
-        }),
-        off,
-        APPROVED,
-      ),
-    ).rejects.toMatchObject({ code: "conflict" });
-    // A background clip answers a claimed task, never none.
-    await expect(
-      run(input({ trigger: "background" }), ports(), APPROVED),
-    ).rejects.toMatchObject({ code: "conflict" });
-    expect(off.extractOrder).not.toHaveBeenCalled();
-  });
-
-  it("revalidates a claim's host and URL before trusting its target", async () => {
-    const task: ClipTask = {
-      kind: "order_detail",
-      targetEntityId: "00000000-0000-4000-8000-0000000000cc",
-      targetShortcode: PURCHASE,
-      expectedHost: "shop.example.test",
-      expectedUrl: "https://shop.example.test/orders/SYN-2002",
-      expectedOrderId: "SYN-2002",
-    };
-    const p = ports({
-      readTask: vi.fn(async () => task),
-      readPurchase: vi.fn(async () => ({ ...booked(), orderId: "SYN-2002" })),
-    });
-    await expect(
-      run(input({ taskId: "00000000-0000-4000-8000-0000000000dd" }), p),
-    ).rejects.toMatchObject({ code: "conflict" });
-    expect(p.markTaskHeld).toHaveBeenCalledOnce();
     expect(p.extractOrder).not.toHaveBeenCalled();
-
-    const product = ports({
-      readTask: vi.fn(async () => ({
-        ...task,
-        kind: "product_enrichment" as const,
-        targetShortcode: "PRD-AAAA",
-        expectedUrl: "https://shop.example.test/products/claimed",
-        expectedOrderId: null,
-      })),
-    });
-    await expect(
-      run(
-        input({
-          destination: "product",
-          pageUrl: "https://shop.example.test/products/other",
-          taskId: "00000000-0000-4000-8000-0000000000dd",
-        }),
-        product,
-      ),
-    ).rejects.toMatchObject({ code: "conflict" });
-    expect(product.attachStaged).not.toHaveBeenCalled();
   });
 
   it("keeps public CDN image links, drops off-store product links and denied hosts", () => {
@@ -1172,103 +1049,6 @@ describe("round 2 containment", () => {
     });
   });
 
-  describe("claimed task binding", () => {
-    const task: ClipTask = {
-      kind: "product_enrichment",
-      targetEntityId: "00000000-0000-4000-8000-0000000000ee",
-      targetShortcode: "PRD-AAAA",
-      expectedHost: "shop.example.test",
-      expectedUrl: "https://shop.example.test/products/view?id=111",
-      expectedOrderId: null,
-    };
-
-    it("compares the page URL's path and identifying query, never client URLs", () => {
-      const match = (pageUrl: string, extra = {}) =>
-        taskPageMatches(task, { pageUrl, ...extra }, "shop.example.test");
-      expect(match("https://shop.example.test/products/view?id=111")).toBe(
-        true,
-      );
-      expect(
-        match(
-          "https://shop.example.test/products/view/?utm_source=mail&id=111",
-        ),
-      ).toBe(true);
-      expect(match("https://shop.example.test/products/view?id=222")).toBe(
-        false,
-      );
-      expect(
-        match("https://shop.example.test/products/view?id=111&variant=9"),
-      ).toBe(false);
-      expect(
-        match("https://shop.example.test/unrelated", {
-          canonicalUrl: "https://shop.example.test/products/view?id=111",
-          orderLocatorUrl: "https://shop.example.test/products/view?id=111",
-        }),
-      ).toBe(false);
-      expect(claimUrlKey("not a url")).toBeNull();
-    });
-
-    it("validates a Product task before attaching media to a Project", async () => {
-      const p = ports({ readTask: vi.fn(async () => task) });
-      await expect(
-        run(
-          input({
-            destination: "product",
-            trigger: "background",
-            pageUrl: "https://shop.example.test/products/view?id=222",
-            taskId: "00000000-0000-4000-8000-0000000000dd",
-            targetProjectId: parseShortcodeFor("project", "PRJ-AAAA"),
-            stagedMediaKeys: [STAGED],
-          }),
-          p,
-          APPROVED,
-        ),
-      ).rejects.toMatchObject({ code: "conflict" });
-      expect(p.attachStaged).not.toHaveBeenCalled();
-      expect(p.markTaskHeld).toHaveBeenCalledOnce();
-    });
-  });
-
-  describe("automatic triggers", () => {
-    it("runs a quiet backfill without a task when the mode is on", async () => {
-      const p = ports();
-      const out = await run(input({ trigger: "backfill" }), p, APPROVED);
-      expect(out.destination).toBe("order");
-      expect(p.readTask).not.toHaveBeenCalled();
-    });
-
-    it("refuses a backfill with the mode off, off approved stores or on an action URL", async () => {
-      const off = ports({
-        automaticModes: vi.fn(async () => ({
-          passiveCapture: true,
-          quietBackfill: false,
-          backgroundFetch: true,
-          backgroundProductEnrichment: true,
-        })),
-      });
-      await expect(
-        run(input({ trigger: "backfill" }), off, APPROVED),
-      ).rejects.toMatchObject({ code: "conflict" });
-      await expect(
-        run(input({ trigger: "backfill" }), ports()),
-      ).rejects.toMatchObject({ code: "domain_denied" });
-      for (const pageUrl of [
-        "https://shop.example.test/orders/SYN-1001/cancel",
-        "https://shop.example.test/signin?id=1",
-        "https://shop.example.test/orders/view?id=member%40example.test",
-      ])
-        await expect(
-          run(input({ trigger: "backfill", pageUrl }), ports(), APPROVED),
-        ).rejects.toMatchObject({ code: "invalid_payload" });
-    });
-
-    it("still requires a task for background work", async () => {
-      await expect(
-        run(input({ trigger: "background" }), ports(), APPROVED),
-      ).rejects.toMatchObject({ code: "conflict" });
-    });
-  });
-
   describe("enrichment image hosts", () => {
     it("keeps public CDN thumbnails, drops off-store product links, private hosts and denied image hosts", () => {
       const safe = safeLineEvidence(
@@ -1382,23 +1162,6 @@ describe("round 2 containment", () => {
           linkUnlinkedProducts: true,
         }),
       );
-    });
-  });
-
-  describe("store approval", () => {
-    it("never remembers a store from a clip answering a task", async () => {
-      const p = ports();
-      await expect(
-        run(
-          input({
-            approveDomain: true,
-            approveDomainScope: "shop.example.test",
-            taskId: "00000000-0000-4000-8000-0000000000dd",
-          }),
-          p,
-        ),
-      ).rejects.toMatchObject({ code: "conflict" });
-      expect(p.approveDomain).not.toHaveBeenCalled();
     });
   });
 
@@ -2189,6 +1952,235 @@ describe("round 2 containment", () => {
         pExplicit,
       );
       expect(outExplicit.stage).toBe("created");
+    });
+  });
+
+  describe("cheap-AI clip pipeline (Jev + Clef-flash)", () => {
+    it("rejects Jev-classified error_or_404 and login_or_challenge pages without side effects", async () => {
+      const p = ports({
+        classifyPage: vi.fn(async () => ({
+          pageKind: "error_or_404" as const,
+          confidence: 0.96,
+        })),
+      });
+      await expect(
+        run(
+          input({
+            destination: "auto",
+            pageUrl: "https://shop.example.test/products/gone",
+            title: "Oops — Item Removed",
+            compactText: "Sorry, this listing is no longer available.",
+          }),
+          p,
+        ),
+      ).rejects.toMatchObject({ code: "invalid_payload" });
+      expect(p.createProduct).not.toHaveBeenCalled();
+      expect(p.attachStaged).not.toHaveBeenCalled();
+    });
+
+    it("clears boilerplate policy refund cues when Jev classifies them as boilerplate_policy", async () => {
+      const p = ports({
+        classifyOrderRefund: vi.fn(async () => "boilerplate_policy" as const),
+      });
+      const out = await run(
+        input({
+          compactText:
+            "Order SYN-1001 Synthetic widget $10.00 Tax $2.50 Total $12.50. Buyer Protection Guarantee: orders are refunded in full if not delivered.",
+        }),
+        p,
+      );
+      expect(out.stage).toBe("settled");
+      expect(out.reviewReasons).toEqual([]);
+      expect(p.classifyOrderRefund).toHaveBeenCalledOnce();
+    });
+
+    it("attaches only the Clef-flash chosen hero image when multiple staged candidates are sent", async () => {
+      const first = parseShortcodeFor("image", "IMG-AAAA");
+      const winner = parseShortcodeFor("image", "IMG-BBBB");
+      const p = ports({
+        createProduct: vi.fn(async () => ({
+          shortcode: "PRD-AAAA",
+          name: "Synthetic Ceramic Mug",
+        })),
+        extractProduct: vi.fn(async () => ({
+          title: "Synthetic Ceramic Mug",
+          brand: "Acme",
+          variant: null,
+          price: 24,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high" as const,
+        })),
+        pickHeroMedia: vi.fn(async () => winner),
+      });
+      const out = await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/products/mug",
+          title: "Synthetic Ceramic Mug",
+          stagedMediaKeys: [first, winner],
+        }),
+        p,
+      );
+      expect(out.stage).toBe("created");
+      expect(p.pickHeroMedia).toHaveBeenCalledWith({
+        expectedTitle: "Synthetic Ceramic Mug",
+        kind: "product",
+        stagedMediaKeys: [first, winner],
+      });
+      expect(p.attachStaged).toHaveBeenCalledTimes(1);
+      expect(p.attachStaged).toHaveBeenCalledWith(
+        expect.objectContaining({ uploadId: winner }),
+      );
+      expect(out.attachedMedia).toEqual([winner]);
+    });
+
+    it("never lets Jev refund boilerplate clear non-refund conflict cues like gift cards", async () => {
+      const p = ports({
+        classifyOrderRefund: vi.fn(async () => "boilerplate_policy" as const),
+      });
+      const out = await run(
+        input({
+          compactText:
+            "Order SYN-1001 Synthetic widget $10.00 Gift Card -$5.00 Total $12.50. Refund policy footer.",
+        }),
+        p,
+      );
+      expect(out.stage).toBe("needs_review");
+      expect(out.reviewReasons).toContain("page_conflict_cue");
+      expect(p.classifyOrderRefund).not.toHaveBeenCalled();
+    });
+
+    it("honors forceCreate so Save as new creates a new Product instead of updating a match", async () => {
+      const p = ports({
+        findProduct: vi.fn(async () => ({
+          shortcode: "PRD-OLD1",
+          name: "Existing Synthetic Kettle",
+        })),
+        createProduct: vi.fn(async () => ({
+          shortcode: "PRD-NEW1",
+          name: "New Synthetic Kettle",
+        })),
+        extractProduct: vi.fn(async () => ({
+          title: "New Synthetic Kettle",
+          brand: "Acme",
+          variant: null,
+          price: 49,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high" as const,
+        })),
+      });
+      const out = await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/products/kettle",
+          title: "New Synthetic Kettle",
+          forceCreate: true,
+        }),
+        p,
+      );
+      expect(out.stage).toBe("created");
+      expect(out.entity?.shortcode).toBe("PRD-NEW1");
+      expect(p.findProduct).not.toHaveBeenCalled();
+      expect(p.createProduct).toHaveBeenCalledOnce();
+    });
+
+    it("links a fuzzy Recipe match on a different URL when intent is enrich and selects one cover for Project clips", async () => {
+      const first = parseShortcodeFor("image", "IMG-AAAA");
+      const winner = parseShortcodeFor("image", "IMG-BBBB");
+      const pRecipe = ports({
+        findRecipeByUrl: vi.fn(async () => ({ kind: "none" as const })),
+        findRecipeByShortcode: vi.fn(async () => ({
+          shortcode: "RCP-FUZZ",
+          title: "Synthetic Sourdough Loaf",
+          hasCover: false,
+        })),
+        recordRecipeSourceUrl: vi.fn(async () => true),
+        pickHeroMedia: vi.fn(async () => winner),
+      });
+      const recipeOut = await run(
+        input({
+          destination: "recipe",
+          intent: "enrich",
+          pageUrl: "https://blogs.example.test/mirror-sourdough",
+          title: "Synthetic Sourdough Loaf",
+          compactText: "Ingredients: flour, water, salt.",
+          targetRecipeId: parseShortcodeFor("recipe", "RCP-FUZZ"),
+          stagedMediaKeys: [first, winner],
+        }),
+        pRecipe,
+      );
+      expect(recipeOut.stage).toBe("updated");
+      expect(recipeOut.deduped).toBe(false);
+      expect(recipeOut.entity?.shortcode).toBe("RCP-FUZZ");
+      expect(recipeOut.attachedMedia).toEqual([winner]);
+      expect(pRecipe.recordRecipeSourceUrl).toHaveBeenCalledWith({
+        recipeShortcode: "RCP-FUZZ",
+        url: "https://blogs.example.test/mirror-sourdough",
+      });
+      expect(pRecipe.attachStaged).toHaveBeenCalledTimes(1);
+
+      const pRecipeNoImg = ports({
+        findRecipeByUrl: vi.fn(async () => ({ kind: "none" as const })),
+        findRecipeByShortcode: vi.fn(async () => ({
+          shortcode: "RCP-FUZZ",
+          title: "Synthetic Sourdough Loaf",
+          hasCover: true,
+        })),
+        recordRecipeSourceUrl: vi.fn(async () => true),
+      });
+      const recipeNoImgOut = await run(
+        input({
+          destination: "recipe",
+          intent: "enrich",
+          pageUrl: "https://blogs.example.test/mirror-sourdough",
+          title: "Synthetic Sourdough Loaf",
+          compactText: "Ingredients: flour, water, salt.",
+          targetRecipeId: parseShortcodeFor("recipe", "RCP-FUZZ"),
+        }),
+        pRecipeNoImg,
+      );
+      expect(recipeNoImgOut.stage).toBe("updated");
+      expect(recipeNoImgOut.deduped).toBe(false);
+      expect(pRecipeNoImg.recordRecipeSourceUrl).toHaveBeenCalledWith({
+        recipeShortcode: "RCP-FUZZ",
+        url: "https://blogs.example.test/mirror-sourdough",
+      });
+
+      const pProject = ports({
+        pickHeroMedia: vi.fn(async () => winner),
+      });
+      const projectOut = await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/products/lamp",
+          title: "Synthetic Brass Lamp",
+          targetProjectId: parseShortcodeFor("project", "PRJ-AAAA"),
+          stagedMediaKeys: [first, winner],
+        }),
+        pProject,
+      );
+      expect(projectOut.stage).toBe("attached");
+      expect(projectOut.attachedMedia).toEqual([winner]);
+      expect(pProject.attachStaged).toHaveBeenCalledTimes(1);
+
+      const pProjectRejected = ports({
+        pickHeroMedia: vi.fn(async () => null),
+      });
+      await expect(
+        run(
+          input({
+            destination: "product",
+            pageUrl: "https://shop.example.test/products/lamp",
+            title: "Synthetic Brass Lamp",
+            targetProjectId: parseShortcodeFor("project", "PRJ-AAAA"),
+            stagedMediaKeys: [first, winner],
+          }),
+          pProjectRejected,
+        ),
+      ).rejects.toMatchObject({ code: "invalid_payload" });
+      expect(pProjectRejected.attachStaged).not.toHaveBeenCalled();
     });
   });
 });

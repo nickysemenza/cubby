@@ -5,7 +5,7 @@ import {
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
-import { and, asc, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -13,12 +13,17 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { recipe } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import type { RecipeMetaColumns } from "~/server/domains/recipe/repo/meta";
 import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 
 const recipeSourceType = z.enum(recipeSourceValues);
 const websiteSource = sqlEnumConstant(
   recipeSourceType,
   recipeSourceType.enum.Website,
+);
+const bookSource = sqlEnumConstant(
+  recipeSourceType,
+  recipeSourceType.enum.Book,
 );
 
 const RECIPE_TRACKING_PARAM =
@@ -57,7 +62,9 @@ export function normalizeRecipeSourceUrl(
 
 const escapeLike = (value: string) => value.replaceAll(/[\\%_]/gu, "\\$&");
 
-const recipeHasDisplayableImageSql = (recipeId: ReturnType<typeof sql.raw>) =>
+export const recipeHasDisplayableImageSql = (
+  recipeId: ReturnType<typeof sql.raw>,
+) =>
   sql`EXISTS (
     SELECT 1 FROM "EntityAttachment" rimg_att
     JOIN "Image" rimg_img
@@ -156,4 +163,46 @@ export async function findLiveRecipesBySourceUrls(
   return matches.length === 1
     ? { kind: "matched", recipe: matches[0]! }
     : { kind: "none" };
+}
+
+/**
+ * Look up a single live non-deleted, non-book Recipe by shortcode (excluding
+ * both cookbook-linked rows and legacy Book recipes without a cookbookId).
+ */
+export async function findLiveRecipeByShortcode(
+  db: Database,
+  shortcode: string,
+): Promise<(MatchedRecipe & { metaColumns: RecipeMetaColumns }) | null> {
+  const [row] = await repositoryQueries(db)
+    .select({
+      id: recipe.id,
+      shortcode: recipe.shortcode,
+      name: recipe.name,
+      activeMinutes: recipe.activeMinutes,
+      totalMinutes: recipe.totalMinutes,
+      meta: recipe.meta,
+      hasCover: recipeHasDisplayableImageSql(sql.raw('"Recipe"."id"')),
+    })
+    .from(recipe)
+    .where(
+      and(
+        eq(recipe.shortcode, shortcode),
+        isNull(recipe.deletedAt),
+        isNull(recipe.cookbookId),
+        sql`${recipe.sourceType} IS DISTINCT FROM ${bookSource}`,
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  return {
+    id: parseEntityId("recipe", row.id),
+    shortcode: parseShortcodeFor("recipe", row.shortcode),
+    title: row.name,
+    hasCover: !!row.hasCover,
+    metaColumns: {
+      activeMinutes: row.activeMinutes,
+      totalMinutes: row.totalMinutes,
+      meta: row.meta,
+    },
+  };
 }

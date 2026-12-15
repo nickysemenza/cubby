@@ -1,12 +1,8 @@
 import {
-  ALL_STORES_WILDCARD,
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
-  hasAllStoresApproval,
-  isApprovedBrowserDomainList,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
-  originCoversDomain,
 } from "@cubby/shared/browser-domains";
 import { z } from "zod";
 
@@ -16,33 +12,30 @@ import {
   projectShortcode,
   purchaseShortcode,
   recipeShortcode,
+  runShortcode,
   vendorAccountShortcode,
   vendorShortcode,
 } from "./identifier-fields";
 
 /**
  * The Cubby Browser Companion: one revocable grant per member Chrome
- * installation, member-wide capture defaults, and the typed endpoints the
- * extension, Cubby web and the Mac app call. Every route authenticates the
- * member (a capture token or a Cubby session) and derives the VendorAccount
- * itself; a client never names another member's account, Purchase or Product.
+ * installation, member-wide denied-domain exclusions, and the typed endpoints
+ * the extension and Cubby web call. Every route authenticates the member
+ * (a capture token or a Cubby session) and derives ownership itself; a client
+ * never names another member's account, Purchase or Product.
  */
 
-export const BROWSER_COMPANION_CONFIG_VERSION = 1 as const;
+export const BROWSER_COMPANION_CONFIG_VERSION = 2 as const;
 
 // ---------------------------------------------------------------------------
 // Domains (canonical definitions live in `@cubby/shared/browser-domains`)
 // ---------------------------------------------------------------------------
 
 export {
-  ALL_STORES_WILDCARD,
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
-  hasAllStoresApproval,
-  isApprovedBrowserDomainList,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
-  originCoversDomain,
 };
 
 const browserDomain = z
@@ -57,40 +50,8 @@ const browserDomain = z
     return domain;
   });
 
-/**
- * A domain exactly as spelled: already lowercase, trimmed, with no scheme,
- * port, path or leading `www.`. Nothing is normalized away, so a scope the
- * member saw as `www.shop.example` is refused rather than widened.
- */
-const exactBrowserDomain = z
-  .string()
-  .max(300)
-  .refine(
-    (value) =>
-      !value.startsWith("www.") && normalizeBrowserDomain(value) === value,
-    { message: "Not an exact domain." },
-  );
-
 const browserDomainList = z
   .array(browserDomain)
-  .max(200)
-  .transform((domains) => [...new Set(domains)].sort());
-
-const approvedBrowserDomain = z
-  .string()
-  .max(300)
-  .transform((value, context) => {
-    if (value.trim() === ALL_STORES_WILDCARD) return ALL_STORES_WILDCARD;
-    const domain = normalizeBrowserDomain(value);
-    if (!domain) {
-      context.addIssue({ code: "custom", message: "Not a domain." });
-      return z.NEVER;
-    }
-    return domain;
-  });
-
-const approvedBrowserDomainList = z
-  .array(approvedBrowserDomain)
   .max(200)
   .transform((domains) => [...new Set(domains)].sort());
 
@@ -98,60 +59,19 @@ const approvedBrowserDomainList = z
 // Member defaults
 // ---------------------------------------------------------------------------
 
-export const BROWSER_BACKGROUND_DAILY_CAP = { min: 1, max: 50 } as const;
-
-/** Every member-wide default the companion reads; one row per member. */
+/** Member-wide Browser Companion settings; everything is active everywhere unless denied. */
 export const browserCompanionSettings = z.object({
-  /** Record an order page the member opens on an approved retailer. */
-  passiveOrderCapture: z.boolean(),
-  /** Read the visible order list quietly to find orders Cubby lacks. */
-  quietOrderListBackfill: z.boolean(),
-  /** Offer a local badge on a first visit to an unseen checkout. */
-  checkoutBadgeDetection: z.boolean(),
-  /** Show what Cubby knows about the current page in the popup. */
-  livePopupMemory: z.boolean(),
-  /** Settle an AI-read receipt when every conservation and corroboration gate passes. */
-  aiReceiptAutoSettle: z.boolean(),
-  /** Open canonical Product pages in the background to fill missing images and specs. */
-  backgroundProductEnrichment: z.boolean(),
-  /** Open verified order-detail pages in the background; never arbitrary links. */
-  backgroundOrderFetch: z.boolean(),
-  backgroundDailyCap: z
-    .int()
-    .min(BROWSER_BACKGROUND_DAILY_CAP.min)
-    .max(BROWSER_BACKGROUND_DAILY_CAP.max),
-  approvedDomains: z.array(z.string()),
-  /** The member's own additions to the built-in deny list. */
+  /** Domains the member explicitly chose to exclude from Browser Companion. */
   deniedDomains: z.array(z.string()),
 });
 export type BrowserCompanionSettings = z.infer<typeof browserCompanionSettings>;
 
 export const DEFAULT_BROWSER_COMPANION_SETTINGS: BrowserCompanionSettings = {
-  passiveOrderCapture: true,
-  quietOrderListBackfill: false,
-  checkoutBadgeDetection: true,
-  livePopupMemory: true,
-  aiReceiptAutoSettle: true,
-  backgroundProductEnrichment: true,
-  backgroundOrderFetch: true,
-  backgroundDailyCap: 15,
-  /** A new member approves each store from the popup; nothing is pre-approved. */
-  approvedDomains: [],
   deniedDomains: [],
 };
 
 /** `browserCompanion.updateSettings`: any subset; omitted fields keep their value. */
 export const updateMemberBrowserCompanionSettingsInput = z.strictObject({
-  passiveOrderCapture: z.boolean().optional(),
-  quietOrderListBackfill: z.boolean().optional(),
-  checkoutBadgeDetection: z.boolean().optional(),
-  livePopupMemory: z.boolean().optional(),
-  aiReceiptAutoSettle: z.boolean().optional(),
-  backgroundProductEnrichment: z.boolean().optional(),
-  backgroundOrderFetch: z.boolean().optional(),
-  backgroundDailyCap:
-    browserCompanionSettings.shape.backgroundDailyCap.optional(),
-  approvedDomains: approvedBrowserDomainList.optional(),
   deniedDomains: browserDomainList.optional(),
 });
 export type UpdateMemberBrowserCompanionSettingsInput = z.infer<
@@ -213,35 +133,8 @@ export type BrowserCompanionGrantStatus = z.infer<
 >;
 
 // ---------------------------------------------------------------------------
-// Background task coordination
+// Held receipt release
 // ---------------------------------------------------------------------------
-
-export const browserTaskKind = z.enum(["order_detail", "product_enrichment"]);
-export type BrowserTaskKind = z.infer<typeof browserTaskKind>;
-
-export const browserCoordinationStatus = z.enum([
-  "active",
-  "needs_human",
-  "cooldown",
-]);
-export type BrowserCoordinationStatus = z.infer<
-  typeof browserCoordinationStatus
->;
-
-export const browserTaskFailureReason = z.enum([
-  "login_required",
-  "captcha",
-  "not_found",
-  "layout_changed",
-  "network",
-  "denied_domain",
-  /** The page read back as a receipt Cubby held for the member's review. */
-  "held_for_review",
-  /** The landed page was not the expected order or Product. */
-  "identity_mismatch",
-  "other",
-]);
-export type BrowserTaskFailureReason = z.infer<typeof browserTaskFailureReason>;
 
 /**
  * `work.releaseHeldReceipt`: a member releases a clipped receipt the Browser
@@ -279,9 +172,17 @@ export const browserCompanionConfig = z.object({
   member: z.object({ name: z.string().nullable() }),
   grant: z.object({ id: z.uuid(), deviceLabel: z.string() }),
   settings: browserCompanionSettings,
-  approvedDomains: z.array(z.string()),
-  /** Built-in banks, mail, work and medical hosts plus the member's own. */
+  /** Member's custom denied domains (empty by default; no hardcoded site blocklist). */
   effectiveDeniedDomains: z.array(z.string()),
+  /**
+   * Compact offline lookup index of 16-hex-char SHA-256 prefixes for the
+   * member's known Products (URLs, ASINs, GTIN-14s), Recipes (source URLs),
+   * and Orders (`domain:orderKey`). Enables instant 0ms toolbar `✓` badges
+   * with zero network requests and zero readable catalog data in storage.
+   */
+  knownIndex: z.object({
+    hashes: z.array(z.string().regex(/^[a-f0-9]{16}$/u)),
+  }),
   /** Server-owned quiet hours window so background polling lets Neon sleep. */
   quietHours: z.object({
     timeZone: z.string().min(1).max(100),
@@ -371,12 +272,7 @@ const browserClipIntent = z.enum([
 export type BrowserClipIntent = z.infer<typeof browserClipIntent>;
 
 /** What started a clip; passive revisits are deduplicated before any AI call. */
-const browserClipTrigger = z.enum([
-  "manual",
-  "passive",
-  "backfill",
-  "background",
-]);
+const browserClipTrigger = z.enum(["manual", "passive"]);
 export type BrowserClipTrigger = z.infer<typeof browserClipTrigger>;
 
 const BROWSER_LINE_EVIDENCE_MAX = 100;
@@ -440,99 +336,92 @@ const browserLineEvidence = z.strictObject({
 export type BrowserLineEvidence = z.infer<typeof browserLineEvidence>;
 
 /** `POST /api/capture/clip`: a sanitized compact page bundle and its target. */
-export const browserClipInput = z.strictObject({
-  destination: browserClipDestination,
-  /** Order pages only; default `save`. */
-  intent: browserClipIntent.optional(),
-  /** Default `manual`. */
-  trigger: browserClipTrigger.optional(),
-  pageUrl: httpsUrl,
-  canonicalUrl: httpsUrl.optional(),
-  title: z.string().trim().min(1).max(500),
-  /** The order number the page labels as such (never a tracking number). */
-  orderId: browserOrderId.optional(),
-  /**
-   * The same-origin order detail URL the page was reached by, when its path
-   * carries an opaque id (`/orders/5550001234567`) rather than the order
-   * number. Recorded as a verified locator once the order is identified.
-   */
-  orderLocatorUrl: httpsUrl.optional(),
-  /**
-   * Optional client fingerprint of the receipt facts; the server computes its
-   * own and uses this only as a hint for passive revisits.
-   */
-  receiptFingerprint: z
-    .string()
-    .regex(/^[a-f0-9]{16,64}$/u)
-    .optional(),
-  /** Row-associated order lines with their literal links and thumbnails. */
-  lineEvidence: z
-    .array(browserLineEvidence)
-    .max(BROWSER_LINE_EVIDENCE_MAX)
-    .optional(),
-  /** Indexed main-content blocks, links and images for deterministic asset binding. */
-  evidenceDoc: browserEvidenceDocument.optional(),
-  /** Cleaned visible text; inputs, passwords and tokens already stripped. */
-  compactText: z.string().max(60_000).optional(),
-  tables: z
-    .array(
-      z.strictObject({
-        caption: z.string().max(300).optional(),
-        rows: z.array(z.array(z.string().max(500)).max(20)).max(200),
-      }),
-    )
-    .max(20)
-    .optional(),
-  jsonLd: z.array(z.json()).max(20).optional(),
-  openGraph: z.record(z.string().max(100), z.string().max(2_000)).optional(),
-  /** Preserved recipe markup for `recipe` clips. */
-  recipeHtml: z.string().max(600_000).optional(),
-  links: z
-    .array(
-      z.strictObject({
-        href: httpsUrl,
-        text: z.string().max(300).optional(),
-      }),
-    )
-    .max(100)
-    .optional(),
-  stagedMediaKeys: z.array(imageShortcode).max(10).optional(),
-  candidateImageUrls: z.array(httpsUrl).max(10).optional(),
-  targetProductId: productShortcode.optional(),
-  targetProjectId: projectShortcode.optional(),
-  targetPurchaseId: purchaseShortcode.optional(),
-  targetRecipeId: recipeShortcode.optional(),
-  /**
-   * The background task this clip answers (`trigger: "background"`): the
-   * server checks the page against the claimed target and expected order.
-   */
-  taskId: z.uuid().optional(),
-  /** Remember the page's store (the context's `suggestedApprovalDomain`). */
-  approveDomain: z.boolean().optional(),
-  /**
-   * The exact domain the member saw and agreed to remember. The server never
-   * approves a broader one: it must cover the page, be approvable, undenied
-   * and no wider than the store scope Cubby computes, or the clip is refused.
-   */
-  approveDomainScope: exactBrowserDomain.optional(),
-});
-export type BrowserClipInput = z.infer<typeof browserClipInput>;
-
-/**
- * The clip request as the server accepts it: `browserClipInput`, and a clip
- * that remembers its store (`approveDomain: true`) always names the exact
- * domain the member saw. Kept apart from the object so clients may extend it.
- */
-export const browserClipRequest = browserClipInput.superRefine(
-  (input, context) => {
-    if (input.approveDomain === true && input.approveDomainScope === undefined)
-      context.addIssue({
+export const browserClipInput = z
+  .strictObject({
+    destination: browserClipDestination,
+    /** Order pages only; default `save`. */
+    intent: browserClipIntent.optional(),
+    /** Default `manual`. */
+    trigger: browserClipTrigger.optional(),
+    pageUrl: httpsUrl,
+    canonicalUrl: httpsUrl.optional(),
+    title: z.string().trim().min(1).max(500),
+    /** The order number the page labels as such (never a tracking number). */
+    orderId: browserOrderId.optional(),
+    /**
+     * The same-origin order detail URL the page was reached by, when its path
+     * carries an opaque id (`/orders/5550001234567`) rather than the order
+     * number. Recorded as a verified locator once the order is identified.
+     */
+    orderLocatorUrl: httpsUrl.optional(),
+    /**
+     * Optional client fingerprint of the receipt facts; the server computes its
+     * own and uses this only as a hint for passive revisits.
+     */
+    receiptFingerprint: z
+      .string()
+      .regex(/^[a-f0-9]{16,64}$/u)
+      .optional(),
+    /** Row-associated order lines with their literal links and thumbnails. */
+    lineEvidence: z
+      .array(browserLineEvidence)
+      .max(BROWSER_LINE_EVIDENCE_MAX)
+      .optional(),
+    /** Indexed main-content blocks, links and images for deterministic asset binding. */
+    evidenceDoc: browserEvidenceDocument.optional(),
+    /** Cleaned visible text; inputs, passwords and tokens already stripped. */
+    compactText: z.string().max(60_000).optional(),
+    tables: z
+      .array(
+        z.strictObject({
+          caption: z.string().max(300).optional(),
+          rows: z.array(z.array(z.string().max(500)).max(20)).max(200),
+        }),
+      )
+      .max(20)
+      .optional(),
+    jsonLd: z.array(z.json()).max(20).optional(),
+    openGraph: z.record(z.string().max(100), z.string().max(2_000)).optional(),
+    /** Preserved recipe markup for `recipe` clips. */
+    recipeHtml: z.string().max(600_000).optional(),
+    links: z
+      .array(
+        z.strictObject({
+          href: httpsUrl,
+          text: z.string().max(300).optional(),
+        }),
+      )
+      .max(100)
+      .optional(),
+    stagedMediaKeys: z.array(imageShortcode).max(10).optional(),
+    candidateImageUrls: z.array(httpsUrl).max(10).optional(),
+    targetProductId: productShortcode.optional(),
+    targetProjectId: projectShortcode.optional(),
+    targetPurchaseId: purchaseShortcode.optional(),
+    targetRecipeId: recipeShortcode.optional(),
+    /**
+     * Explicit create-only intent (e.g. clicking "Save as new" on a fuzzy popup
+     * match): skips existing-record matching so a rejected match is never
+     * silently updated. Cannot be combined with any `target*Id`.
+     */
+    forceCreate: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (
+      value.forceCreate &&
+      (value.targetProductId ||
+        value.targetProjectId ||
+        value.targetPurchaseId ||
+        value.targetRecipeId)
+    ) {
+      ctx.addIssue({
         code: "custom",
-        message: "Remembering a store names the exact domain to remember.",
-        path: ["approveDomainScope"],
+        message: "forceCreate cannot be combined with a target entity id.",
+        path: ["forceCreate"],
       });
-  },
-);
+    }
+  });
+export type BrowserClipInput = z.infer<typeof browserClipInput>;
 
 /** How far an order has converged in Cubby. */
 const browserOrderStage = z.enum([
@@ -637,7 +526,6 @@ export const browserClipOut = z.object({
     total: z.number().nullable().optional(),
   }),
   attachedMedia: z.array(imageShortcode),
-  domainApproved: z.boolean(),
   /** Why an order was held for review rather than settled. */
   reviewReasons: z.array(z.string()),
   /**
@@ -684,10 +572,33 @@ export const browserContextInput = z.strictObject({
   candidateOrderIds: z.array(browserOrderId).max(5).optional(),
   identifiers: z.array(browserProductIdentifier).max(10).optional(),
   title: z.string().trim().min(1).max(500).optional(),
+  /** Optional short page snippet (brand/price/headings) for Jev fuzzy matching. */
+  snippet: z.string().trim().max(1_000).optional(),
 });
 export type BrowserContextInput = z.infer<typeof browserContextInput>;
 
 const pickerTarget = z.object({ shortcode: z.string(), name: z.string() });
+
+const browserMatchedProduct = z.object({
+  shortcode: productShortcode,
+  name: z.string(),
+  purchaseCount: z.int().nonnegative(),
+  lastPurchasedAt: z.string().nullable(),
+  lastPrice: z.number().nullable(),
+  stockCount: z.number().nullable(),
+  stockUnit: z.string().nullable(),
+  primaryLocation: z.string().nullable(),
+  otherLocationCount: z.int().nonnegative(),
+  hasCover: z.boolean(),
+});
+
+const browserMatchedRecipe = z.object({
+  shortcode: recipeShortcode,
+  title: z.string(),
+  cookCount: z.int().nonnegative(),
+  lastCookedAt: z.string().nullable(),
+  hasCover: z.boolean(),
+});
 
 export const browserContextOut = z.object({
   purchase: z
@@ -716,28 +627,29 @@ export const browserContextOut = z.object({
    * `held` for a held receipt not yet on a Purchase. Null with no order id.
    */
   orderStatus: browserOrderStatus.nullable(),
-  product: z
-    .object({
+  product: browserMatchedProduct.nullable(),
+  /**
+   * High-confidence Jev fuzzy Product match when exact ASIN/GTIN/URL/SKU
+   * matching found nothing. Presented in the popup as an interactive choice
+   * ("Link & enrich existing" vs "Save as new") — never auto-bound silently.
+   */
+  fuzzyProduct: browserMatchedProduct
+    .extend({ confidence: z.number().min(0).max(1) })
+    .nullable(),
+  /** Up to 3 close cousins in the household catalog for popup awareness. */
+  similarProducts: z.array(
+    z.object({
       shortcode: productShortcode,
       name: z.string(),
       purchaseCount: z.int().nonnegative(),
-      lastPurchasedAt: z.string().nullable(),
       lastPrice: z.number().nullable(),
-      stockCount: z.number().nullable(),
-      stockUnit: z.string().nullable(),
-      primaryLocation: z.string().nullable(),
-      otherLocationCount: z.int().nonnegative(),
       hasCover: z.boolean(),
-    })
-    .nullable(),
-  recipe: z
-    .object({
-      shortcode: recipeShortcode,
-      title: z.string(),
-      cookCount: z.int().nonnegative(),
-      lastCookedAt: z.string().nullable(),
-      hasCover: z.boolean(),
-    })
+    }),
+  ),
+  recipe: browserMatchedRecipe.nullable(),
+  /** High-confidence Jev fuzzy Recipe match when exact URL matching found nothing. */
+  fuzzyRecipe: browserMatchedRecipe
+    .extend({ confidence: z.number().min(0).max(1) })
     .nullable(),
   /** The Vendor whose recorded domain covers the page, with or without an account. */
   vendor: z
@@ -746,133 +658,76 @@ export const browserContextOut = z.object({
       vendorName: z.string(),
     })
     .nullable(),
+  /** The member's own VendorAccount on this store, if one exists (enables account Pi Runs). */
+  vendorAccount: z
+    .object({
+      shortcode: vendorAccountShortcode,
+      vendorName: z.string(),
+    })
+    .nullable(),
   recentProjects: z.array(pickerTarget),
   recentProducts: z.array(pickerTarget),
-  domainApproved: z.boolean(),
-  /**
-   * The exact store scope "Remember" approves (`approveDomain: true` on a
-   * clip): the Vendor's verified domain covering the page, else its
-   * registrable domain, tenant-scoped on shared platforms. Null when the page
-   * is denied, already approved, or on a shared host with no tenant.
-   */
-  suggestedApprovalDomain: z.string().nullable(),
 });
 export type BrowserContextOut = z.infer<typeof browserContextOut>;
 
 // ---------------------------------------------------------------------------
-// Stateless order-list backfill
+// Direct Pi investigation from the Chrome popup
 // ---------------------------------------------------------------------------
 
-const BROWSER_MISSING_ORDERS_MAX = 100;
-
-/**
- * `POST /api/capture/missing-orders`: the submitted list is never stored, and
- * detail URLs stay in the extension. Name the page by `url` (preferred) or
- * `hostname`.
- */
-export const browserMissingOrdersInput = z
-  .strictObject({
+/** `POST /api/capture/investigate`: launch a Pi-durable browser Run from the popup. */
+export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
+  z.strictObject({
+    targetKind: z.literal("purchase"),
+    shortcode: purchaseShortcode,
     url: httpsUrl.optional(),
-    hostname: z.string().trim().min(1).max(300).optional(),
-    orderIds: z.array(browserOrderId).min(1).max(BROWSER_MISSING_ORDERS_MAX),
-  })
-  .refine((input) => input.url !== undefined || input.hostname !== undefined, {
-    message: "Name the order list page by url or hostname.",
-    path: ["url"],
-  });
-export type BrowserMissingOrdersInput = z.infer<
-  typeof browserMissingOrdersInput
->;
+    mode: z.enum(["investigate", "repair"]).default("repair"),
+  }),
+  z.strictObject({
+    targetKind: z.literal("vendor_account"),
+    shortcode: vendorAccountShortcode,
+    url: httpsUrl.optional(),
+    mode: z.enum(["investigate", "repair"]).default("repair"),
+  }),
+  z.strictObject({
+    targetKind: z.literal("product"),
+    shortcode: productShortcode,
+    url: httpsUrl.optional(),
+    mode: z.enum(["investigate", "repair"]).default("repair"),
+  }),
+]);
+export type BrowserInvestigateInput = z.infer<typeof browserInvestigateInput>;
 
-const browserOrderClassification = z.object({
-  /** As submitted (trimmed). */
-  orderId: z.string(),
-  status: browserOrderStatus,
-  purchaseShortcode: purchaseShortcode.nullable(),
-  unlinkedItemCount: z.int().nonnegative().nullable(),
-  missingCoverCount: z.int().nonnegative().nullable(),
+export const browserInvestigateOut = z.object({
+  runId: z.uuid(),
+  runShortcode: runShortcode,
+  runUrl: z.string(),
 });
-export type BrowserOrderClassification = z.infer<
-  typeof browserOrderClassification
->;
+export type BrowserInvestigateOut = z.infer<typeof browserInvestigateOut>;
 
-export const browserMissingOrdersOut = z.object({
-  /** Null when no single Vendor's recorded domain covers the page. */
-  vendor: z
-    .object({ vendorId: vendorShortcode, vendorName: z.string() })
+/** `GET /api/capture/runs/:shortcode`: lightweight live Run status for the popup. */
+export const browserRunStatusOut = z.object({
+  runShortcode: runShortcode,
+  status: z.enum(["running", "completed", "failed", "cancelled"]),
+  stage: z.string().nullable(),
+  summary: z.string().nullable(),
+  pendingIntervention: z
+    .object({
+      kind: z.enum(["sign_in", "captcha", "missing_url", "clarification"]),
+      prompt: z.string(),
+      openUrl: z.string().nullable(),
+    })
     .nullable(),
-  /** One entry per distinct submitted order id, in submitted order. */
-  items: z.array(browserOrderClassification),
-  /** `missing`: offer "Sync N missing orders". */
-  missingOrderIds: z.array(z.string()),
-  /** `unitemized`: synced with the missing ones to add their lines. */
-  unitemizedOrderIds: z.array(z.string()),
-  /** `needs_enrichment`: offer "Enrich N existing orders". */
-  enrichableOrderIds: z.array(z.string()),
-  heldOrderIds: z.array(z.string()),
+  pendingProposal: z
+    .object({
+      status: z.string(),
+      summary: z.string(),
+      actionCount: z.int().nonnegative(),
+      findingCount: z.int().nonnegative(),
+    })
+    .nullable(),
+  runUrl: z.string(),
 });
-export type BrowserMissingOrdersOut = z.infer<typeof browserMissingOrdersOut>;
-
-// ---------------------------------------------------------------------------
-// Gap-derived background fetch
-// ---------------------------------------------------------------------------
-
-/** `POST /api/capture/tasks/next`. */
-export const browserTaskClaimInput = z.strictObject({
-  kinds: z.array(browserTaskKind).min(1).max(2).optional(),
-  /** Scope claims to one of the member's own VendorAccounts (e.g. from its detail page). */
-  vendorAccountId: vendorAccountShortcode.optional(),
-});
-export type BrowserTaskClaimInput = z.infer<typeof browserTaskClaimInput>;
-
-const browserTask = z.object({
-  id: z.uuid(),
-  kind: browserTaskKind,
-  /**
-   * A verified HTTPS URL on an approved store: an order detail page Cubby saw
-   * the member open, the Vendor's order URL template, or a Product's
-   * recorded listing. Open it read-only.
-   */
-  url: httpsUrl,
-  /** The host the landed page must still be on (redirects elsewhere fail). */
-  expectedHost: z.string(),
-  /** For `order_detail`: the order number the landed page must show. */
-  expectedOrderId: z.string().nullable(),
-  /** The Purchase (`order_detail`) or Product (`product_enrichment`) shortcode. */
-  targetShortcode: z.string(),
-  vendorAccountId: vendorAccountShortcode.nullable(),
-  claimExpiresAt: z.iso.datetime(),
-});
-export type BrowserTask = z.infer<typeof browserTask>;
-
-export const browserTaskClaimOut = z.object({
-  task: browserTask.nullable(),
-  remainingToday: z.int().nonnegative(),
-  /** Why nothing was issued, when `task` is null. */
-  idleReason: z.enum(["disabled", "daily_cap", "no_gaps", "paused"]).nullable(),
-});
-export type BrowserTaskClaimOut = z.infer<typeof browserTaskClaimOut>;
-
-/** `POST /api/capture/tasks/:id/report`. */
-export const browserTaskReportInput = z.strictObject({
-  outcome: z.enum(["completed", "needs_human", "failed", "skipped"]),
-  reason: browserTaskFailureReason.optional(),
-  detail: z.string().trim().max(300).optional(),
-});
-export type BrowserTaskReportInput = z.infer<typeof browserTaskReportInput>;
-
-export const browserTaskReportOut = z.object({
-  accepted: z.boolean(),
-  /** Whether the gap is still open after this report. */
-  stillEligible: z.boolean(),
-  status: z.enum(["closed", ...browserCoordinationStatus.options]),
-  /**
-   * The target's receipt is held for the member's review: the task is parked
-   * (`cooldown`, reason `held_for_review`), never counted as completed.
-   */
-  heldForReview: z.boolean(),
-});
-export type BrowserTaskReportOut = z.infer<typeof browserTaskReportOut>;
+export type BrowserRunStatusOut = z.infer<typeof browserRunStatusOut>;
 
 /** Refusals every capture route can answer with. */
 const browserCompanionErrorCode = z.enum([

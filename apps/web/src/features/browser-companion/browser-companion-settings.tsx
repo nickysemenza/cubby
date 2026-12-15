@@ -30,10 +30,11 @@ export function BrowserCompanionSettings() {
   return (
     <Stack gap="lg">
       <Description size="xs" className="max-w-prose">
-        The Cubby Capture extension works on any store you approve: it records
-        order pages you open, finds orders Cubby is missing, and saves pages you
-        clip. Each Chrome browser gets its own key, and you can revoke any of
-        them here.
+        The Cubby Capture extension works automatically across HTTPS sites: it
+        shows what Cubby already knows, records order pages you open, saves
+        products and recipes in one click, and lets Cubby investigate orders and
+        accounts directly in Chrome. Each browser gets its own key, and you can
+        revoke any of them here.
       </Description>
       <Section
         headingAs="h3"
@@ -42,10 +43,7 @@ export function BrowserCompanionSettings() {
         count={liveGrants(grants).length}
       >
         <Stack gap="md">
-          <ConnectedBrowserList
-            grants={grants}
-            approvedDomains={settings.approvedDomains}
-          />
+          <ConnectedBrowserList grants={grants} />
           <ConnectBrowserForm />
         </Stack>
       </Section>

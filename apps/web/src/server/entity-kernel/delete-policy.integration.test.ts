@@ -83,7 +83,6 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
-  browserCaptureCoordination,
   browserCompanionGrant,
   browserMediaReservation,
   browserOrderLocator,
@@ -1544,17 +1543,6 @@ async function seedDeletePolicyStagingRows(
       await getDb(db)
         .insert(memberBrowserCompanionSettings)
         .values({ userId, ledgerPartyId });
-      await getDb(db)
-        .insert(browserCaptureCoordination)
-        .values({
-          ledgerPartyId,
-          vendorAccountId: parseEntityId("vendorAccount", account.id),
-          targetKind: "order_detail",
-          targetEntityId: account.id,
-          targetKey: "synthetic-order",
-          pauseScopeKey: `account:${account.id}`,
-          status: "active",
-        });
       await getDb(db)
         .insert(browserOrderLocator)
         .values({

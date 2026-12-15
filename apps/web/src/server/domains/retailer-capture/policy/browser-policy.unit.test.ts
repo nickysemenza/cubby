@@ -18,17 +18,14 @@ import {
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
 import {
-  approveDomain,
   etagMatches,
-  isApprovedHost,
+  isAllowedBrowserHost,
   resolveBrowserSettings,
 } from "./browser-policy";
 import {
   approvalScope,
   bestVendorMatch,
-  isApprovableDomain,
   registrableDomain,
-  requestedApprovalScope,
   resolveVendorCandidates,
   sameStoreOrigin,
 } from "./domain-scope";
@@ -36,81 +33,37 @@ import {
 const settings = DEFAULT_BROWSER_COMPANION_SETTINGS;
 
 describe("domains", () => {
-  it("starts new members with no approved stores", () => {
-    expect(settings.approvedDomains).toEqual([]);
-    expect(isApprovedHost("www.example-retailer.test", settings)).toBe(false);
+  it("starts new members with no denied sites (all HTTPS sites enabled)", () => {
+    expect(settings.deniedDomains).toEqual([]);
+    expect(isAllowedBrowserHost("www.example-retailer.test", settings)).toBe(
+      true,
+    );
   });
 
-  it("never approves a built-in or member-denied domain", () => {
-    const approved = approveDomain(settings, "example-retailer.test").settings;
-    expect(approved.approvedDomains).toContain("example-retailer.test");
-    expect(isApprovedHost("smile.example-retailer.test", approved)).toBe(true);
-    expect(
-      isApprovedHost("smile.example-retailer.test", {
-        ...approved,
-        deniedDomains: ["example-retailer.test"],
-      }),
-    ).toBe(false);
-    const denied = { ...settings, deniedDomains: ["example-retailer.test"] };
-    expect(approveDomain(denied, "example-retailer.test")).toEqual({
-      settings: denied,
-      approved: false,
+  it("blocks member-denied domains and their subdomains", () => {
+    const denied = resolveBrowserSettings({
+      deniedDomains: ["example-retailer.test"],
     });
+    expect(isAllowedBrowserHost("example-retailer.test", denied)).toBe(false);
+    expect(isAllowedBrowserHost("smile.example-retailer.test", denied)).toBe(
+      false,
+    );
+    expect(isAllowedBrowserHost("other-retailer.test", denied)).toBe(true);
   });
 
-  it("never approves a whole shared hosting platform", () => {
-    for (const platform of ["myshopify.com", "bigcommerce.com", "square.site"])
-      expect(approveDomain(settings, platform).approved).toBe(false);
-    expect(isApprovableDomain("acme.myshopify.com")).toBe(true);
-    expect(isApprovableDomain("etsy.com")).toBe(true);
+  it("rejects wildcards in deniedDomains", () => {
+    expect(() =>
+      updateMemberBrowserCompanionSettingsInput.parse({
+        deniedDomains: ["*"],
+      }),
+    ).toThrow(/Not a domain/i);
   });
 
-  it("never approves a private suffix root", () => {
+  it("recognizes private suffix roots as non-registrable", () => {
     for (const root of ["pages.dev", "github.io", "myshopify.com"]) {
       expect(registrableDomain(root)).toBeNull();
-      expect(isApprovableDomain(root)).toBe(false);
     }
-    expect(isApprovableDomain("acme.pages.dev")).toBe(true);
-  });
-
-  it("approves exactly the displayed scope, never a broader one", () => {
-    const options = { computedScope: "shop.example.com", deniedDomains: [] };
-    expect(
-      requestedApprovalScope(
-        "orders.shop.example.com",
-        "shop.example.com",
-        options,
-      ),
-    ).toEqual({ kind: "ok", scope: "shop.example.com" });
-    expect(
-      requestedApprovalScope(
-        "orders.shop.example.com",
-        "orders.shop.example.com",
-        options,
-      ),
-    ).toEqual({ kind: "ok", scope: "orders.shop.example.com" });
-    expect(
-      requestedApprovalScope("orders.shop.example.com", "example.com", options),
-    ).toEqual({ kind: "invalid" });
-    expect(
-      requestedApprovalScope(
-        "orders.shop.example.com",
-        "other.example",
-        options,
-      ),
-    ).toEqual({ kind: "invalid" });
-    expect(
-      requestedApprovalScope("acme.pages.dev", "pages.dev", {
-        computedScope: "acme.pages.dev",
-        deniedDomains: [],
-      }),
-    ).toEqual({ kind: "invalid" });
-    expect(
-      requestedApprovalScope("orders.shop.example.com", "shop.example.com", {
-        ...options,
-        deniedDomains: ["shop.example.com"],
-      }),
-    ).toEqual({ kind: "denied" });
+    expect(registrableDomain("acme.pages.dev")).toBe("acme.pages.dev");
   });
 
   it("reads Chrome host permission patterns", () => {
@@ -134,32 +87,6 @@ describe("domains", () => {
       originCoversDomain("https://example.test/*", "example-retailer.test"),
     ).toBe(false);
     expect(originCoversDomain("<all_urls>", "example-retailer.test")).toBe(
-      false,
-    );
-  });
-
-  it("supports wildcard * in approvedDomains while honoring deniedDomains", () => {
-    const parsed = updateMemberBrowserCompanionSettingsInput.parse({
-      approvedDomains: ["*", "shop.example.test"],
-    });
-    expect(parsed.approvedDomains).toEqual(["*", "shop.example.test"]);
-    expect(() =>
-      updateMemberBrowserCompanionSettingsInput.parse({
-        deniedDomains: ["*"],
-      }),
-    ).toThrow(/Not a domain/i);
-    const wildcardSettings = resolveBrowserSettings({
-      approvedDomains: ["*"],
-      deniedDomains: ["blocked.example.test"],
-    });
-    expect(wildcardSettings.approvedDomains).toEqual(["*"]);
-    expect(isApprovedHost("any-store.example.test", wildcardSettings)).toBe(
-      true,
-    );
-    expect(isApprovedHost("blocked.example.test", wildcardSettings)).toBe(
-      false,
-    );
-    expect(isApprovedHost("sub.blocked.example.test", wildcardSettings)).toBe(
       false,
     );
   });

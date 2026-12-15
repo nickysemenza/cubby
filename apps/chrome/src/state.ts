@@ -81,6 +81,7 @@ const LEGACY_KEYS = [
   "captures",
   "captureAttempts",
   "pendingDownload",
+  "runnerClaims",
 ];
 const MAX_ACTIVITY = 40;
 
@@ -107,17 +108,13 @@ export function isCurrentConfig(value: unknown): value is CaptureConfig {
   const config = value as Partial<CaptureConfig> | null | undefined;
   return Boolean(
     config &&
-    config.version === 1 &&
+    config.version === 2 &&
     config.grant &&
     config.settings &&
-    typeof config.settings.passiveOrderCapture === "boolean" &&
-    typeof config.settings.quietOrderListBackfill === "boolean" &&
-    typeof config.settings.backgroundOrderFetch === "boolean" &&
-    typeof config.settings.backgroundProductEnrichment === "boolean" &&
-    Array.isArray(config.approvedDomains) &&
+    Array.isArray(config.settings.deniedDomains) &&
     Array.isArray(config.effectiveDeniedDomains) &&
-    !("vendorAccounts" in config) &&
-    !("activeHandoffs" in config),
+    config.knownIndex &&
+    Array.isArray(config.knownIndex.hashes),
   );
 }
 
@@ -200,6 +197,7 @@ export async function writeConnection(
         "pendingCover",
         "backfill",
         "passiveSent",
+        "activeRun",
       ]);
     }
     if (connection) await chrome.storage.local.set({ connection });
@@ -316,44 +314,17 @@ type RunnerTab = {
   startedAt: number;
 };
 
-/**
- * Progress of an order-list sync; counts only, never order numbers or
- * detail links.
- */
-type BackfillProgress = {
-  /** The order-list tab the sync started from. */
-  tabId: number;
-  /** That tab's order list page, as `orderListKey` gives it. */
-  listUrl: string;
-  /** `sync` saves missing and itemizes unitemized orders; `enrich` enriches. */
-  mode: "sync" | "enrich";
-  /** The sync's own background tab while it runs. */
-  workerTabId?: number;
-  total: number;
-  /** Orders attempted so far: `succeeded` plus `failed`. */
-  done: number;
-  succeeded: number;
-  failed: number;
-  running: boolean;
-  /** Set when a worker restart cut the sync short. */
-  interrupted?: boolean;
-  /** Why the sync stopped early: sign-in, pause or a load timeout. */
-  stopped?: string;
+/** An active Pi investigation Run launched from the popup. */
+type ActiveRun = {
+  runShortcode: string;
+  runUrl: string;
+  targetLabel: string;
+  startedAt: number;
 };
-
-/**
- * An order list page as a sync remembers it: origin, path and query, so
- * another page or filter of the list in the same tab is a different page.
- */
-export function orderListKey(rawUrl: string | undefined): string | null {
-  if (!rawUrl || !URL.canParse(rawUrl)) return null;
-  const url = new URL(rawUrl);
-  return url.origin + url.pathname + url.search;
-}
 
 export type SessionState = {
   runner: RunnerTab | null;
-  backfill: BackfillProgress | null;
+  activeRun: ActiveRun | null;
   /** Receipt fingerprint → when passive capture sent it. */
   passiveSent: Record<string, number> | null;
 };
@@ -361,12 +332,12 @@ export type SessionState = {
 export async function readSession(): Promise<SessionState> {
   const stored = await chrome.storage.session.get([
     "runner",
-    "backfill",
+    "activeRun",
     "passiveSent",
   ]);
   return {
     runner: (stored["runner"] as RunnerTab | undefined) ?? null,
-    backfill: (stored["backfill"] as BackfillProgress | undefined) ?? null,
+    activeRun: (stored["activeRun"] as ActiveRun | undefined) ?? null,
     passiveSent:
       (stored["passiveSent"] as Record<string, number> | undefined) ?? null,
   };

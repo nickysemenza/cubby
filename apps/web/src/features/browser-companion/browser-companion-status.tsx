@@ -13,8 +13,8 @@ import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  grantMissingAllSitesAccess,
   liveGrants,
-  missingPermissions,
   useBrowserCompanionOverview,
 } from "./browser-companion-data";
 import { ConnectBrowserForm } from "./connected-browsers";
@@ -65,13 +65,7 @@ export function BrowserCompanionStatus({
     .filter((value): value is string => value !== null)
     .sort()
     .at(-1);
-  const missing = new Set(
-    data
-      ? live.flatMap((grant) =>
-          missingPermissions(grant, data.settings.approvedDomains),
-        )
-      : [],
-  );
+  const missingAccess = live.some(grantMissingAllSitesAccess);
   return (
     <Section headingAs="h2" title="Browser Companion" actions={settingsLink}>
       {overview.isError ? (
@@ -102,11 +96,9 @@ export function BrowserCompanionStatus({
                   : formatRelative(lastSeen, now)}
               </span>
             ) : null}
-            {missing.size > 0 ? (
+            {missingAccess ? (
               <Badge variant="warning" size="sm">
-                {missing.has("*")
-                  ? "Chrome missing all-sites access"
-                  : `${missing.size} ${missing.size === 1 ? "store" : "stores"} missing Chrome access`}
+                Chrome missing all-sites access
               </Badge>
             ) : null}
             {reviewCount > 0 ? (

@@ -446,10 +446,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "scopes Browser Companion defaults to one member",
   },
-  "BrowserCaptureCoordination.ledgerPartyId": {
-    classification: "metadata",
-    reason: "scopes ephemeral background-runner state to one member",
-  },
   "BrowserMediaReservation.ledgerPartyId": {
     classification: "metadata",
     reason:
@@ -478,11 +474,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "BrowserProductEvidence.productId": {
     classification: "metadata",
     reason: "links an observed product page to its Product",
-  },
-  "BrowserCaptureCoordination.vendorAccountId": {
-    classification: "metadata",
-    reason:
-      "names the retailer login a background claim or sign-in hold is for",
   },
   "BrowserAgentCommand.runId": {
     classification: "ownership",

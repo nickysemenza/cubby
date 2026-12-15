@@ -18,19 +18,15 @@ import type {
   BrowserCompanionConfig,
   BrowserContextOut,
   BrowserEnrichmentOutcome,
+  BrowserInvestigateOut,
   BrowserMediaUploadOut,
-  BrowserMissingOrdersOut,
   BrowserOrderStage,
-  BrowserTaskClaimOut,
-  BrowserTaskFailureReason,
-  BrowserTaskReportOut,
+  BrowserRunStatusOut,
   browserClipInput,
   browserCompanionHeartbeatInput,
   browserContextInput,
+  browserInvestigateInput,
   browserMediaUploadInput,
-  browserMissingOrdersInput,
-  browserTaskClaimInput,
-  browserTaskReportInput,
 } from "@cubby/schemas/browser-companion";
 
 import {
@@ -50,14 +46,7 @@ export type ClipDestination = BrowserClipDestination;
 export type ClipIntent = BrowserClipIntent;
 export type ClipTrigger = BrowserClipTrigger;
 export type EnrichmentOutcome = BrowserEnrichmentOutcome;
-/**
- * `approveDomainScope` names the exact store scope the member saw next to
- * "Remember"; spelled out here as well so this build typechecks against a
- * schema with or without it.
- */
-export type ClipPayload = WireInput<typeof browserClipInput> & {
-  approveDomainScope?: string;
-};
+export type ClipPayload = WireInput<typeof browserClipInput>;
 export type ClipResponse = BrowserClipOut;
 export type LineEvidence = NonNullable<ClipPayload["lineEvidence"]>[number];
 export type ContextRequest = WireInput<typeof browserContextInput>;
@@ -70,15 +59,9 @@ export type MediaUploadRequest = WireInput<typeof browserMediaUploadInput>;
 export type MediaUploadResponse = BrowserMediaUploadOut;
 export type MediaContentType =
   MediaUploadRequest["files"][number]["contentType"];
-export type MissingOrdersRequest = WireInput<typeof browserMissingOrdersInput>;
-export type MissingOrdersResponse = BrowserMissingOrdersOut;
-export type TaskClaimRequest = WireInput<typeof browserTaskClaimInput>;
-export type TaskClaimResponse = BrowserTaskClaimOut;
-export type CaptureTask = NonNullable<TaskClaimResponse["task"]>;
-export type TaskReportRequest = WireInput<typeof browserTaskReportInput>;
-export type TaskReportResponse = BrowserTaskReportOut;
-export type TaskOutcome = TaskReportRequest["outcome"];
-export type TaskFailureReason = BrowserTaskFailureReason;
+export type InvestigateRequest = WireInput<typeof browserInvestigateInput>;
+export type InvestigateResponse = BrowserInvestigateOut;
+export type RunStatusResponse = BrowserRunStatusOut;
 
 /** Content types `POST /api/capture/media-upload` accepts. */
 export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [

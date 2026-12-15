@@ -1,6 +1,4 @@
 import {
-  ALL_STORES_WILDCARD,
-  isApprovedBrowserDomainList,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
   type BrowserClipDestination,
@@ -8,7 +6,6 @@ import {
   type BrowserClipIntent,
   type BrowserClipOut,
   type BrowserClipTrigger,
-  type BrowserCompanionSettings,
   type BrowserEnrichmentOutcome,
   type BrowserEvidenceDocument,
   type BrowserLineEvidence,
@@ -30,6 +27,7 @@ import {
 import {
   autoSettleDecision,
   conservationRefusal,
+  hasOnlyRefundReturnCancelConflictCues,
   jsonLdOrderIds,
   normalizeCountedLineAmounts,
   normalizeExtractedDate,
@@ -40,7 +38,12 @@ import {
   tenderClean,
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
-import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
+import { ClipRefusal } from "../policy/clip-refusal";
+import {
+  extractUrlAsin,
+  registrableDomain,
+  sameStoreOrigin,
+} from "../policy/domain-scope";
 import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,
@@ -48,7 +51,7 @@ import {
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
-import { extractUrlAsin } from "./context-lookup";
+import type { BrowserClipPageClass } from "./clip-ai";
 
 /** The Vendor a page's host resolved to (see `resolveStoreVendor`). */
 export type ClipStoreVendor = {
@@ -92,30 +95,22 @@ export type ClipOrderMemory = {
   fingerprint: string | null;
 };
 
-/**
- * The claimed background task a clip answers, with everything the claim
- * recorded when it was issued: the page must still be on its host and URL,
- * and an order page must show its order.
- */
-export type ClipTask = {
-  kind: "order_detail" | "product_enrichment";
-  targetEntityId: string;
-  targetShortcode: string;
-  expectedHost: string | null;
-  expectedUrl: string | null;
-  expectedOrderId: string | null;
-};
-
-/** Whether the member's modes let an automatic clip read this store. */
-type AutomaticModes = {
-  passiveCapture: boolean;
-  quietBackfill: boolean;
-  backgroundFetch: boolean;
-  backgroundProductEnrichment: boolean;
-};
-
 /** Everything the clipper reads or writes, injected so tests run without AI or R2. */
 export type ClipPorts = {
+  /** Optional Jev page-type classifier (`order_receipt` / `product` / `recipe` / `error_or_404` / ...). */
+  classifyPage?(
+    input: BrowserClipInput,
+  ): Promise<{ pageKind: BrowserClipPageClass; confidence: number } | null>;
+  /** Optional Jev classifier distinguishing actual order refunds/returns from boilerplate return policy prose. */
+  classifyOrderRefund?(
+    input: BrowserClipInput,
+  ): Promise<"actual_order_event" | "boilerplate_policy" | null>;
+  /** Optional Clef-flash hero-photo selector picking the best cover photo from staged candidates. */
+  pickHeroMedia?(input: {
+    stagedMediaKeys: readonly ImageShortcode[];
+    expectedTitle: string;
+    kind: "product" | "recipe";
+  }): Promise<ImageShortcode | null>;
   extractOrder(
     bundle: BrowserClipBundle,
   ): Promise<BrowserExtractedOrder | null>;
@@ -161,15 +156,6 @@ export type ClipPorts = {
   }): Promise<void>;
   /** The member-owned Purchase with this shortcode, or null. */
   readPurchase(purchaseShortcode: string): Promise<ClipPurchase | null>;
-  /** This browser's live claim on a background task, or null. */
-  readTask(taskId: string): Promise<ClipTask | null>;
-  /**
-   * Record that the page a claimed task opened was held for review (or did
-   * not read as the claimed target), so the task is parked, never completed.
-   */
-  markTaskHeld(taskId: string): Promise<void>;
-  /** The member's effective automatic modes at the store serving `host`. */
-  automaticModes(host: string): Promise<AutomaticModes>;
   /**
    * Bind browser-observed line evidence to an itemized Purchase's existing
    * lines: Product listing URLs, staged thumbnails as missing covers, and
@@ -248,6 +234,13 @@ export type ClipPorts = {
       }
     | { kind: "ambiguous"; count: number }
   >;
+  findRecipeByShortcode?(
+    shortcode: string,
+  ): Promise<{ shortcode: string; title: string; hasCover: boolean } | null>;
+  recordRecipeSourceUrl?(input: {
+    recipeShortcode: string;
+    url: string;
+  }): Promise<boolean>;
   importRecipe(input: {
     html?: string;
     text?: string;
@@ -260,31 +253,9 @@ export type ClipPorts = {
     uploadId: ImageShortcode;
     sourcePageUrl: string;
   }): Promise<ImageShortcode>;
-  /**
-   * Approve the page's store scope (see `storeApprovalScope`) atomically;
-   * false when it is denied or has no safe scope. With `requestedScope` (the
-   * domain the member saw), exactly that domain is approved, and the clip is
-   * refused when it is denied, unapprovable, does not cover the page or is
-   * broader than the computed scope.
-   */
-  approveDomain(pageUrl: string, requestedScope?: string): Promise<boolean>;
 };
 
-export class ClipRefusal extends Error {
-  constructor(
-    readonly code:
-      | "invalid_payload"
-      | "domain_denied"
-      | "grant_revoked"
-      | "binding_invalid"
-      | "account_conflict"
-      | "not_found"
-      | "conflict",
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { ClipRefusal };
 
 const lineRowsOf = (lines: readonly BrowserLineEvidence[] | undefined) =>
   (lines ?? [])
@@ -379,8 +350,7 @@ function resolveDestination(
 }
 
 type ClipContext = {
-  settings: BrowserCompanionSettings;
-  /** Built-in plus member deny list. */
+  /** Member deny list. */
   deniedDomains: readonly string[];
   ports: ClipPorts;
 };
@@ -411,36 +381,54 @@ export async function handleClip(
       "Cubby never reads pages on this domain.",
     );
   const trigger: BrowserClipTrigger = input.trigger ?? "manual";
-  let domainApproved = isApprovedBrowserDomainList(
-    host,
-    context.settings.approvedDomains,
+  const hasExplicitTarget = Boolean(
+    input.targetProductId ||
+    input.targetProjectId ||
+    input.targetPurchaseId ||
+    input.targetRecipeId,
   );
-  const destination = resolveDestination(input);
-  // Passive and background clips run without a member's click: they read only
-  // a store the member already approved, with the matching mode still on.
-  if (trigger !== "manual") {
-    if (input.approveDomain)
+  const pageClass =
+    !hasExplicitTarget && context.ports.classifyPage
+      ? await context.ports.classifyPage(input)
+      : null;
+  if (pageClass && pageClass.confidence >= 0.72) {
+    if (pageClass.pageKind === "error_or_404") {
+      throw new ClipRefusal(
+        "invalid_payload",
+        "This page looks like an error or 404 page; nothing was saved.",
+      );
+    }
+    if (pageClass.pageKind === "login_or_challenge") {
+      throw new ClipRefusal(
+        "invalid_payload",
+        "This page looks like a sign-in or challenge screen; nothing was saved.",
+      );
+    }
+    if (trigger === "passive" && pageClass.pageKind !== "order_receipt") {
       throw new ClipRefusal(
         "conflict",
-        "Only a clip the member asked for can remember a store.",
+        "Only confirmed single-order receipt pages are captured passively.",
       );
-    await requireAutomaticAllowed(context, input, host, trigger, {
-      domainApproved,
-      destination,
-    });
-  } else if (input.approveDomain && input.taskId)
+    }
+  }
+  let destination = resolveDestination(input);
+  if (
+    input.destination === "auto" &&
+    pageClass &&
+    pageClass.confidence >= 0.72
+  ) {
+    if (pageClass.pageKind === "order_receipt") destination = "order";
+    else if (pageClass.pageKind === "recipe") destination = "recipe";
+    else if (pageClass.pageKind === "product") destination = "product";
+  }
+  if (trigger === "passive" && destination !== "order") {
     throw new ClipRefusal(
       "conflict",
-      "A clip answering a background task never remembers a store.",
+      "Only order pages are captured passively.",
     );
-  else if (input.approveDomain && !domainApproved)
-    domainApproved = await context.ports.approveDomain(
-      input.pageUrl,
-      input.approveDomainScope,
-    );
+  }
   const base = {
     destination,
-    domainApproved,
     intent: input.intent ?? ("save" as const),
     deduped: false,
     enrichment: null,
@@ -448,9 +436,6 @@ export async function handleClip(
   switch (destination) {
     case "order": {
       const body = await clipOrder(context, input, host);
-      // A background page that read back held never completes its task.
-      if (input.taskId && body.stage === "needs_review")
-        await context.ports.markTaskHeld(input.taskId);
       return { ...base, ...body };
     }
     case "product":
@@ -460,115 +445,9 @@ export async function handleClip(
   }
 }
 
-/**
- * Refuse an automatic clip unless the host is approved and not denied right
- * now, and the member's mode for that trigger is on: passive capture for a
- * passive visit to an order page; quiet backfill for an order detail page the
- * order list opened (a verified page URL, never an action, sign-in or
- * tokenized link; no task needed); background order fetch or Product
- * enrichment (by the page's destination) for a claimed background task.
- */
-async function requireAutomaticAllowed(
-  context: ClipContext,
-  input: BrowserClipInput,
-  host: string,
-  trigger: Exclude<BrowserClipTrigger, "manual">,
-  page: {
-    domainApproved: boolean;
-    destination: Exclude<BrowserClipDestination, "auto">;
-  },
-): Promise<void> {
-  if (!page.domainApproved)
-    throw new ClipRefusal(
-      "domain_denied",
-      "Cubby reads pages automatically only on stores you approved.",
-    );
-  if (
-    trigger === "backfill" &&
-    [input.pageUrl, input.orderLocatorUrl].some(
-      (url) => url !== undefined && !verifiedPageUrl(url),
-    )
-  )
-    throw new ClipRefusal(
-      "invalid_payload",
-      "Quiet backfill reads only plain order pages.",
-    );
-  const modes = await context.ports.automaticModes(host);
-  const allowed =
-    trigger === "passive"
-      ? page.destination === "order" && modes.passiveCapture
-      : trigger === "backfill"
-        ? page.destination === "order" && modes.quietBackfill
-        : !!input.taskId &&
-          (page.destination === "order"
-            ? modes.backgroundFetch
-            : page.destination === "product" &&
-              modes.backgroundProductEnrichment);
-  if (!allowed)
-    throw new ClipRefusal(
-      "conflict",
-      trigger === "passive"
-        ? "Passive capture is off for this store."
-        : trigger === "backfill"
-          ? "Quiet backfill is off for this store."
-          : "Background work is off for this store, or this clip answers no task.",
-    );
-}
-
-/**
- * Query parameters that only track a visit, never name what a page shows:
- * dropped before a claimed URL is compared. Every other parameter (`id`,
- * `order`, `sku`, `variant`, …) must match exactly.
- */
-const TRACKING_PARAM =
-  /^(?:utm_.*|fbclid|gclid|dclid|msclkid|yclid|mc_.*|_ga|_gl|ref|ref_|referrer|source|campaign|igshid|si)$/iu;
-
-/**
- * A URL as a claim compares it: normalized host, path without trailing
- * slashes, and every non-tracking query parameter, sorted. Null when it is
- * not a URL.
- */
-export function claimUrlKey(value: string): string | null {
-  const url = URL.parse(value);
-  const host = url ? normalizeBrowserDomain(url.hostname) : null;
-  if (!url || !host) return null;
-  const params = [...url.searchParams]
-    .filter(([name]) => !TRACKING_PARAM.test(name))
-    .map(([name, param]): [string, string] => [name.toLowerCase(), param])
-    .toSorted(([aKey, aVal], [bKey, bVal]) =>
-      aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
-    );
-  return JSON.stringify([
-    url.protocol,
-    host,
-    url.port,
-    url.pathname.replace(/\/+$/u, ""),
-    params,
-  ]);
-}
-
-/**
- * Whether the clipped page is the page a claimed task opened: the same host
- * the claim recorded, and the page's own URL (never a canonical or locator
- * URL the client supplied) equal to the claim's URL in host, path and every
- * identifying query parameter. A claim recorded without either never matches.
- */
-export function taskPageMatches(
-  task: Pick<ClipTask, "expectedHost" | "expectedUrl">,
-  input: Pick<BrowserClipInput, "pageUrl">,
-  host: string,
-): boolean {
-  const expectedHost = task.expectedHost
-    ? normalizeBrowserDomain(task.expectedHost)
-    : null;
-  const expected = task.expectedUrl ? claimUrlKey(task.expectedUrl) : null;
-  if (!expectedHost || !expected || host !== expectedHost) return false;
-  return claimUrlKey(input.pageUrl) === expected;
-}
-
 type ClipBody = Omit<
   BrowserClipOut,
-  "destination" | "domainApproved" | "intent" | "deduped" | "enrichment"
+  "destination" | "intent" | "deduped" | "enrichment"
 > &
   Partial<Pick<BrowserClipOut, "deduped" | "enrichment">>;
 
@@ -901,42 +780,14 @@ const purchaseEntity = (shortcode: string, title: string | null = null) => ({
 async function orderTarget(
   ports: ClipPorts,
   input: BrowserClipInput,
-  host: string,
 ): Promise<{ target: ClipPurchase | null; expectedOrderId: string | null }> {
-  const task = input.taskId ? await ports.readTask(input.taskId) : null;
-  if (input.taskId && task?.kind !== "order_detail")
-    throw new ClipRefusal(
-      "conflict",
-      "This browser holds no live order task with that id.",
-    );
-  // The claim is revalidated in full: the page is still the claimed one.
-  if (
-    input.taskId &&
-    task &&
-    (!task.expectedOrderId || !taskPageMatches(task, input, host))
-  ) {
-    await ports.markTaskHeld(input.taskId);
-    throw new ClipRefusal(
-      "conflict",
-      "This page is not the order page the task opened.",
-    );
-  }
-  if (
-    task &&
-    input.targetPurchaseId &&
-    input.targetPurchaseId !== task.targetShortcode
-  )
-    throw new ClipRefusal(
-      "conflict",
-      "This task is for another Purchase than the one picked.",
-    );
-  const shortcode = task?.targetShortcode ?? input.targetPurchaseId;
+  const shortcode = input.targetPurchaseId;
   const target = shortcode ? await ports.readPurchase(shortcode) : null;
   if (shortcode && !target)
     throw new ClipRefusal("not_found", "No Purchase of yours has that id.");
   return {
     target,
-    expectedOrderId: task?.expectedOrderId ?? target?.orderId ?? null,
+    expectedOrderId: target?.orderId ?? null,
   };
 }
 
@@ -1264,7 +1115,7 @@ function readMatchesIdentity(
  * be read.
  */
 async function answerBeforeRead(
-  { ports, settings, deniedDomains }: ClipContext,
+  { ports, deniedDomains }: ClipContext,
   input: BrowserClipInput,
   host: string,
   page: {
@@ -1318,12 +1169,7 @@ async function answerBeforeRead(
         ports,
         input,
         safeLineEvidence(input.lineEvidence ?? [], host, {
-          vendorDomains: [
-            ...(vendor?.domains ?? []),
-            ...settings.approvedDomains.filter(
-              (domain) => domain !== ALL_STORES_WILDCARD,
-            ),
-          ],
+          vendorDomains: [...(vendor?.domains ?? [])],
           deniedDomains,
         }),
         vendor,
@@ -1429,24 +1275,39 @@ function resolveOrderAssets(
   return { lineLinks, enrichmentLines: [...originalBound, ...appended] };
 }
 
+async function resolveOrderConflictCues(
+  ports: ClipPorts,
+  input: BrowserClipInput,
+): Promise<string[]> {
+  const rawCues = pageConflictCues(input);
+  // Only let Jev clear `page_conflict_cue` when refund/return/cancellation
+  // wording in page text is the sole conflict cue — never when gift cards,
+  // split tenders, voids, chargebacks, store credit, points, adjustments, or
+  // JSON-LD order fields also triggered a conflict.
+  if (
+    rawCues.includes("page_conflict_cue") &&
+    hasOnlyRefundReturnCancelConflictCues(input) &&
+    ports.classifyOrderRefund &&
+    (await ports.classifyOrderRefund(input)) === "boilerplate_policy"
+  ) {
+    return rawCues.filter((cue) => cue !== "page_conflict_cue");
+  }
+  return rawCues;
+}
+
 async function clipOrder(
-  { ports, settings, deniedDomains }: ClipContext,
+  { ports, deniedDomains }: ClipContext,
   input: BrowserClipInput,
   host: string,
 ): Promise<ClipBody> {
   const printed = input.jsonLd?.length ? orderFromJsonLd(input.jsonLd) : null;
-  // The bundle's deterministic conflicts (every lifecycle status any Order
-  // node prints, markup naming two orders, several payment methods, or a
-  // cancellation, refund, void, stored-value, split tender or charge cue),
-  // read once, before and independently of any model read. They hold the
-  // receipt whichever tier reads it: a clean model read never clears one.
-  const cues = pageConflictCues(input);
+  const cues = await resolveOrderConflictCues(ports, input);
   const tier1: BrowserExtractedOrder | null =
     printed && cues.length && printed.confidence === "high"
       ? { ...printed, confidence: "medium" }
       : printed;
-  // The claimed task or picked Purchase is validated before anything else.
-  const { target, expectedOrderId } = await orderTarget(ports, input, host);
+  // Any picked target Purchase is validated before anything else.
+  const { target, expectedOrderId } = await orderTarget(ports, input);
 
   const store = await ports.resolveStore(host);
   const vendor = store.kind === "resolved" ? store.vendor : null;
@@ -1510,7 +1371,7 @@ async function clipOrder(
     (input.receiptFingerprint ? `client:${input.receiptFingerprint}` : null);
 
   const answered = await answerBeforeRead(
-    { ports, settings, deniedDomains },
+    { ports, deniedDomains },
     input,
     host,
     {
@@ -1558,12 +1419,7 @@ async function clipOrder(
 
   if (!vendor) return heldBody([`vendor_${store.kind}`], extracted);
   const storeHosts = {
-    vendorDomains: [
-      ...vendor.domains,
-      ...settings.approvedDomains.filter(
-        (domain) => domain !== ALL_STORES_WILDCARD,
-      ),
-    ],
+    vendorDomains: [...vendor.domains],
     deniedDomains,
   };
   const { lineLinks, enrichmentLines } = resolveOrderAssets(
@@ -1625,7 +1481,7 @@ async function clipOrder(
         })
       : false;
   const decision = autoSettleDecision({
-    autoSettleEnabled: settings.aiReceiptAutoSettle,
+    autoSettleEnabled: true,
     conservation,
     vendor: "resolved",
     tenderClean: tenderClean(extracted),
@@ -1707,6 +1563,34 @@ async function attachAll(
       }),
     );
   return attached;
+}
+
+async function attachSelectedCover(
+  ports: ClipPorts,
+  entityKind: "product" | "recipe" | "project",
+  entityId: string,
+  expectedTitle: string,
+  input: BrowserClipInput,
+): Promise<ImageShortcode[]> {
+  const keys = input.stagedMediaKeys ?? [];
+  if (keys.length === 0) return [];
+  if (ports.pickHeroMedia) {
+    const winner = await ports.pickHeroMedia({
+      stagedMediaKeys: keys,
+      expectedTitle,
+      kind: entityKind === "recipe" ? "recipe" : "product",
+    });
+    if (!winner) return [];
+    return [
+      await ports.attachStaged({
+        entityKind,
+        entityId,
+        uploadId: winner,
+        sourcePageUrl: input.pageUrl,
+      }),
+    ];
+  }
+  return attachAll(ports, entityKind, entityId, input);
 }
 
 const ERROR_TITLE_SEGMENT =
@@ -1805,31 +1689,27 @@ async function clipProduct(
     .filter(Boolean)
     .join(" · ");
 
-  // A claimed Product task is validated before any side effect, a media
-  // attachment included.
-  let targetProductId: string | undefined = input.targetProductId;
-  if (input.taskId) {
-    const task = await ports.readTask(input.taskId);
-    if (
-      !task ||
-      task.kind !== "product_enrichment" ||
-      (targetProductId && targetProductId !== task.targetShortcode)
-    )
-      throw new ClipRefusal(
-        "conflict",
-        "This browser holds no live Product task with that id.",
-      );
-    // A claimed Product is trusted only on the listing page its task opened.
-    if (!taskPageMatches(task, input, host)) {
-      await ports.markTaskHeld(input.taskId);
-      throw new ClipRefusal(
-        "conflict",
-        "This page is not the listing the Product task opened.",
-      );
-    }
-    targetProductId = task.targetShortcode;
+  const targetProductId: string | undefined = input.targetProductId;
+  if (input.forceCreate && (targetProductId || input.targetProjectId)) {
+    throw new ClipRefusal(
+      "invalid_payload",
+      "forceCreate cannot be combined with a target entity id.",
+    );
   }
   if (input.targetProjectId && !targetProductId) {
+    const attachedMedia = await attachSelectedCover(
+      ports,
+      "project",
+      input.targetProjectId,
+      name,
+      input,
+    );
+    if (attachedMedia.length === 0) {
+      throw new ClipRefusal(
+        "invalid_payload",
+        "No usable photo or document was found on this page to attach to that Project.",
+      );
+    }
     return {
       stage: "attached",
       entity: {
@@ -1838,12 +1718,7 @@ async function clipProduct(
         title: null,
       },
       preview: { summary },
-      attachedMedia: await attachAll(
-        ports,
-        "project",
-        input.targetProjectId,
-        input,
-      ),
+      attachedMedia,
       reviewReasons: [],
     };
   }
@@ -1851,15 +1726,17 @@ async function clipProduct(
   const store = await ports.resolveStore(host);
   const existing = targetProductId
     ? { shortcode: targetProductId, name }
-    : await ports.findProduct({
-        url: input.pageUrl,
-        ...(storeCanonicalUrl ? { canonicalUrl: storeCanonicalUrl } : {}),
-        identifiers,
-        title: extracted?.title ?? null,
-        vendorIds: store.kind === "resolved" ? store.vendor.vendorIds : [],
-        exactVendorIds:
-          store.kind === "resolved" ? [store.vendor.vendorId] : [],
-      });
+    : input.forceCreate
+      ? null
+      : await ports.findProduct({
+          url: input.pageUrl,
+          ...(storeCanonicalUrl ? { canonicalUrl: storeCanonicalUrl } : {}),
+          identifiers,
+          title: extracted?.title ?? null,
+          vendorIds: store.kind === "resolved" ? store.vendor.vendorIds : [],
+          exactVendorIds:
+            store.kind === "resolved" ? [store.vendor.vendorId] : [],
+        });
   assertAutoProductHasEvidence(input, existing, tier1, extracted, sku);
   const productRef =
     existing ??
@@ -1888,10 +1765,11 @@ async function clipProduct(
       title: productRef.name,
     },
     preview: { summary },
-    attachedMedia: await attachAll(
+    attachedMedia: await attachSelectedCover(
       ports,
       "product",
       productRef.shortcode,
+      productRef.name,
       input,
     ),
     reviewReasons: [],
@@ -1907,19 +1785,32 @@ async function clipRecipe(
       "invalid_payload",
       "A recipe clip needs the page's recipe markup or text.",
     );
+  if (input.forceCreate && input.targetRecipeId) {
+    throw new ClipRefusal(
+      "invalid_payload",
+      "forceCreate cannot be combined with a target recipe id.",
+    );
+  }
   const hasStagedImages = Boolean(input.stagedMediaKeys?.length);
-  const existingMatch = ports.findRecipeByUrl
-    ? await ports.findRecipeByUrl([input.canonicalUrl, input.pageUrl])
-    : { kind: "none" as const };
+  const existingMatch =
+    !input.forceCreate && ports.findRecipeByUrl
+      ? await ports.findRecipeByUrl([input.canonicalUrl, input.pageUrl])
+      : { kind: "none" as const };
   if (existingMatch.kind === "ambiguous") {
     throw new ClipRefusal(
       "conflict",
       "More than one recipe in Cubby already uses this URL. Open Cubby to review.",
     );
   }
+  let targetExisting: {
+    shortcode: string;
+    title: string;
+    hasCover: boolean;
+  } | null = existingMatch.kind === "matched" ? existingMatch.recipe : null;
+  let linkedByShortcode = false;
   if (input.targetRecipeId) {
     if (
-      existingMatch.kind !== "matched" ||
+      existingMatch.kind === "matched" &&
       existingMatch.recipe.shortcode !== input.targetRecipeId
     ) {
       throw new ClipRefusal(
@@ -1927,12 +1818,47 @@ async function clipRecipe(
         "This page no longer matches the recipe you selected.",
       );
     }
+    if (existingMatch.kind === "none") {
+      // Explicit fuzzy-match linking sends `intent: "enrich"` with a different
+      // URL; exact-URL cover actions (`intent: "save"`) still reject tab drift.
+      if (input.intent === "enrich" && ports.findRecipeByShortcode) {
+        const byShortcode = await ports.findRecipeByShortcode(
+          input.targetRecipeId,
+        );
+        if (!byShortcode) {
+          throw new ClipRefusal(
+            "not_found",
+            "No recipe with that shortcode was found.",
+          );
+        }
+        targetExisting = byShortcode;
+        linkedByShortcode = true;
+      } else {
+        throw new ClipRefusal(
+          "conflict",
+          "This page no longer matches the recipe you selected.",
+        );
+      }
+    }
   }
-  if (existingMatch.kind === "matched") {
-    const existing = existingMatch.recipe;
+  if (targetExisting) {
+    const existing = targetExisting;
+    const urlLinked =
+      linkedByShortcode && ports.recordRecipeSourceUrl
+        ? await ports.recordRecipeSourceUrl({
+            recipeShortcode: existing.shortcode,
+            url: input.canonicalUrl ?? input.pageUrl,
+          })
+        : false;
     const attachedMedia =
       (!existing.hasCover || Boolean(input.targetRecipeId)) && hasStagedImages
-        ? await attachAll(ports, "recipe", existing.shortcode, input)
+        ? await attachSelectedCover(
+            ports,
+            "recipe",
+            existing.shortcode,
+            existing.title,
+            input,
+          )
         : [];
     return {
       stage: "updated",
@@ -1944,7 +1870,7 @@ async function clipRecipe(
       preview: { summary: existing.title },
       attachedMedia,
       reviewReasons: [],
-      deduped: attachedMedia.length === 0,
+      deduped: attachedMedia.length === 0 && !urlLinked,
     };
   }
   const recipe = await ports.importRecipe({
@@ -1954,7 +1880,13 @@ async function clipRecipe(
     hasStagedImages,
   });
   const attachedMedia = hasStagedImages
-    ? await attachAll(ports, "recipe", recipe.shortcode, input)
+    ? await attachSelectedCover(
+        ports,
+        "recipe",
+        recipe.shortcode,
+        recipe.title,
+        input,
+      )
     : [];
   return {
     stage: "created",

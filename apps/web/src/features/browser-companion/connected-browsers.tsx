@@ -16,7 +16,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
-  missingPermissions,
+  grantMissingAllSitesAccess,
   useCreateBrowserGrant,
   useRevokeBrowserGrant,
 } from "./browser-companion-data";
@@ -314,30 +314,18 @@ function grantActivity(
   return parts.join(" · ");
 }
 
-const MAX_LISTED_MISSING = 5;
-
-function summarizeList(items: readonly string[]): string {
-  const unique = [...new Set(items)].map((item) =>
-    item === "*" ? "all sites" : item,
-  );
-  if (unique.length <= MAX_LISTED_MISSING) return unique.join(", ");
-  return `${unique.slice(0, MAX_LISTED_MISSING).join(", ")} and ${unique.length - MAX_LISTED_MISSING} more`;
-}
-
 function GrantRow({
   grant,
-  approvedDomains,
   onRevoke,
   revoking,
 }: {
   grant: BrowserCompanionGrantSummary;
-  approvedDomains: readonly string[];
   onRevoke: (grantId: string) => void;
   revoking: boolean;
 }) {
   const when = useWhen();
   const revoked = grant.revokedAt !== null;
-  const missing = missingPermissions(grant, approvedDomains);
+  const missingAccess = grantMissingAllSitesAccess(grant);
   const sites = grant.grantedOrigins.length;
   const allSites = grant.grantedOrigins.some(
     (origin) =>
@@ -370,15 +358,13 @@ function GrantRow({
                 : `${sites} ${sites === 1 ? "site" : "sites"} allowed`}
             </Badge>
           )}
-          {missing.length > 0 ? (
+          {missingAccess ? (
             <Badge
               variant="warning"
               size="sm"
-              title={`Chrome hasn't granted access to ${summarizeList(missing)}.`}
+              title="Chrome hasn't granted broad HTTPS site access to Cubby Capture yet."
             >
-              {missing.includes("*")
-                ? "Missing access: all sites"
-                : `Missing access: ${missing.length} ${missing.length === 1 ? "store" : "stores"}`}
+              Missing site access
             </Badge>
           ) : null}
         </Row>
@@ -387,10 +373,10 @@ function GrantRow({
             ? `Revoked ${when(grant.revokedAt!)}`
             : grantActivity(grant, when)}
         </span>
-        {missing.length > 0 ? (
+        {missingAccess ? (
           <span className="text-xs text-warning-ink">
-            Approved for {summarizeList(missing)}, but this browser hasn't
-            allowed access yet. Open the extension to grant access.
+            Chrome hasn't granted site access yet. Open the extension to allow
+            access.
           </span>
         ) : null}
       </Stack>
@@ -413,10 +399,8 @@ function GrantRow({
 /** Every key this member issued, live first; revoked ones stay for the record. */
 export function ConnectedBrowserList({
   grants,
-  approvedDomains,
 }: {
   grants: readonly BrowserCompanionGrantSummary[];
-  approvedDomains: readonly string[];
 }) {
   const revoke = useRevokeBrowserGrant();
   const ordered = [...grants].sort(
@@ -438,7 +422,6 @@ export function ConnectedBrowserList({
             <GrantRow
               key={grant.id}
               grant={grant}
-              approvedDomains={approvedDomains}
               revoking={
                 revoke.isPending && revoke.variables?.grantId === grant.id
               }

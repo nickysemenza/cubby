@@ -1,13 +1,9 @@
 import {
-  ALL_STORES_WILDCARD,
-  BROWSER_BACKGROUND_DAILY_CAP,
-  hasAllStoresApproval,
   normalizeBrowserDomain,
   type BrowserCompanionSettings,
 } from "@cubby/schemas/browser-companion";
 import { useId, useState } from "react";
 
-import { NumberInput } from "~/ui/forms/number-input";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -15,320 +11,128 @@ import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 import { ActionFailureNotice } from "~/ui/primitives/load-failure";
 import { StatusText } from "~/ui/primitives/status-text";
-import { Switch } from "~/ui/primitives/switch";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import {
-  BACKGROUND_TOGGLES,
-  CAPTURE_TOGGLES,
-  useUpdateBrowserSettings,
-  type SettingToggle,
-} from "./browser-companion-data";
-
-type UpdateSettings = ReturnType<typeof useUpdateBrowserSettings>;
-
-function ToggleRow({
-  toggle,
-  checked,
-  update,
-}: {
-  toggle: SettingToggle;
-  checked: boolean;
-  update: UpdateSettings;
-}) {
-  const id = useId();
-  return (
-    <label
-      htmlFor={id}
-      className="flex min-h-11 items-center justify-between gap-4 text-sm"
-    >
-      <span className="min-w-0">
-        <span className="block font-medium">{toggle.label}</span>
-        <span className="block text-xs text-muted-foreground">
-          {toggle.description}
-        </span>
-      </span>
-      <Switch
-        id={id}
-        checked={checked}
-        onCheckedChange={(next) => update.mutate({ [toggle.key]: next })}
-      />
-    </label>
-  );
-}
-
-function DailyCapInput({
-  value,
-  update,
-}: {
-  value: number;
-  update: UpdateSettings;
-}) {
-  const id = useId();
-  const [draft, setDraft] = useState<number | null>(value);
-  const { min, max } = BROWSER_BACKGROUND_DAILY_CAP;
-  const valid =
-    draft !== null && Number.isInteger(draft) && draft >= min && draft <= max;
-  return (
-    <div className="flex min-h-11 items-center justify-between gap-4 text-sm">
-      <span className="min-w-0">
-        <Label htmlFor={id} className="block font-medium">
-          Background pages per day
-        </Label>
-        <span className="block text-xs text-muted-foreground">
-          {valid
-            ? `At most this many quiet tabs a day, ${min}–${max}.`
-            : `Enter a whole number from ${min} to ${max}.`}
-        </span>
-      </span>
-      <NumberInput
-        id={id}
-        value={draft}
-        min={min}
-        max={max}
-        step={1}
-        inputMode="numeric"
-        align="right"
-        className="w-20"
-        aria-invalid={!valid}
-        format={{ maximumFractionDigits: 0, useGrouping: false }}
-        onValueChange={setDraft}
-        onValueCommitted={(next) => {
-          if (
-            next !== null &&
-            Number.isInteger(next) &&
-            next >= min &&
-            next <= max &&
-            next !== value
-          )
-            update.mutate({ backgroundDailyCap: next });
-        }}
-      />
-    </div>
-  );
-}
-
-function DomainList({
-  label,
-  description,
-  domains,
-  placeholder,
-  emptyText = "None yet.",
-  check,
-  onChange,
-  pending,
-}: {
-  label: string;
-  description: string;
-  domains: readonly string[];
-  placeholder: string;
-  emptyText?: string;
-  /** Why a normalized domain can't join this list, or null. */
-  check?: (domain: string) => string | null;
-  onChange: (next: string[]) => void;
-  pending: boolean;
-}) {
-  const id = useId();
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const add = () => {
-    const domain = normalizeBrowserDomain(draft);
-    if (!domain) {
-      setError("Enter a domain like example.com.");
-      return;
-    }
-    if (domains.includes(domain)) {
-      setError(`${domain} is already on the list.`);
-      return;
-    }
-    const refusal = check?.(domain) ?? null;
-    if (refusal) {
-      setError(refusal);
-      return;
-    }
-    setError(null);
-    setDraft("");
-    onChange([...domains, domain].sort());
-  };
-  return (
-    <Stack gap="xs">
-      <div>
-        <Label htmlFor={id} className="block text-sm font-medium">
-          {label}
-        </Label>
-        <Description size="xs">{description}</Description>
-      </div>
-      {domains.length > 0 ? (
-        <ul aria-label={label} className="flex flex-wrap gap-1.5">
-          {domains.map((domain) => (
-            <li
-              key={domain}
-              className="inline-flex items-center gap-1 rounded-chip border border-border bg-sheet py-0.5 pr-0.5 pl-2 font-mono text-xs"
-            >
-              {domain}
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label={`Remove ${domain}`}
-                disabled={pending}
-                onClick={() =>
-                  onChange(domains.filter((entry) => entry !== domain))
-                }
-              >
-                <CloseIcon aria-hidden />
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Description size="xs">{emptyText}</Description>
-      )}
-      <form
-        className="flex flex-wrap items-center gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          add();
-        }}
-      >
-        <Input
-          id={id}
-          value={draft}
-          placeholder={placeholder}
-          className="min-w-40 flex-1 sm:max-w-64"
-          aria-invalid={error !== null}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setError(null);
-          }}
-        />
-        <Button type="submit" size="sm" variant="outline" disabled={pending}>
-          Add
-        </Button>
-      </form>
-      {error ? (
-        <StatusText as="p" tone="destructive" className="text-xs" role="alert">
-          {error}
-        </StatusText>
-      ) : null}
-    </Stack>
-  );
-}
+import { useUpdateBrowserSettings } from "./browser-companion-data";
 
 /**
- * The member-wide defaults every connected browser reads on its next sync.
- * Each VendorAccount inherits the three capture modes (order pages, missing
- * orders, background order details) and can set its own; everything else is
- * one setting for the member. Nothing captures at a store until it is
- * approved.
+ * Member-wide Browser Companion exclusions. Everything is active on every
+ * HTTPS site by default; add domains here only if you want Cubby Capture to
+ * leave a site completely untouched.
  */
 export function MemberDefaults({
   settings,
 }: {
   settings: BrowserCompanionSettings;
 }) {
-  const allStoresId = useId();
+  const inputId = useId();
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const update = useUpdateBrowserSettings();
-  const allStores = hasAllStoresApproval(settings.approvedDomains);
-  const specificApprovedDomains = settings.approvedDomains.filter(
-    (domain) => domain !== ALL_STORES_WILDCARD,
-  );
-  const setAllStores = (enabled: boolean) => {
-    const next = enabled
-      ? [ALL_STORES_WILDCARD, ...specificApprovedDomains]
-      : specificApprovedDomains;
-    update.mutate({ approvedDomains: next });
+  const domains = settings.deniedDomains;
+
+  const add = () => {
+    const domain = normalizeBrowserDomain(draft);
+    if (!domain) {
+      setError("Enter a domain such as example.com.");
+      return;
+    }
+    if (domains.includes(domain)) {
+      setDraft("");
+      setError(null);
+      return;
+    }
+    update.mutate({ deniedDomains: [...domains, domain].sort() });
+    setDraft("");
+    setError(null);
   };
+
   return (
     <Stack gap="lg">
       <Section
         headingAs="h3"
         compact
-        title="Capture and clipping"
-        caption="These work the same at every store you approve. A store's Vendor account inherits them, or sets its own for capture, missing orders and background order details."
+        title="Denied sites"
+        caption="Cubby Capture works automatically on every HTTPS site you visit. Add any domains below you want Cubby to leave completely alone."
       >
-        <div className="divide-y divide-border/60">
-          {CAPTURE_TOGGLES.map((toggle) => (
-            <ToggleRow
-              key={toggle.key}
-              toggle={toggle}
-              checked={settings[toggle.key]}
-              update={update}
-            />
-          ))}
-        </div>
-      </Section>
-      <Section
-        headingAs="h3"
-        compact
-        title="Background work and notifications"
-        caption="A background tab opens only a verified order or product page on an approved store, reads it, and pauses for you if the store asks you to sign in."
-      >
-        <div className="divide-y divide-border/60">
-          {BACKGROUND_TOGGLES.map((toggle) => (
-            <ToggleRow
-              key={toggle.key}
-              toggle={toggle}
-              checked={settings[toggle.key]}
-              update={update}
-            />
-          ))}
-          <DailyCapInput
-            key={settings.backgroundDailyCap}
-            value={settings.backgroundDailyCap}
-            update={update}
-          />
-        </div>
-      </Section>
-      <Section headingAs="h3" compact title="Sites">
-        <Stack gap="md">
-          <label
-            htmlFor={allStoresId}
-            className="flex min-h-11 items-center justify-between gap-4 text-sm"
+        <Stack gap="sm">
+          {domains.length > 0 ? (
+            <ul aria-label="Denied sites" className="flex flex-wrap gap-1.5">
+              {domains.map((domain) => (
+                <li
+                  key={domain}
+                  className="inline-flex items-center gap-1 rounded-sm border border-border bg-well/40 py-0.5 pr-1 pl-2 text-xs"
+                >
+                  <span>{domain}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${domain} from Denied sites`}
+                    disabled={update.isPending}
+                    className="rounded-xs p-0.5 text-muted-foreground hover:bg-well hover:text-foreground"
+                    onClick={() =>
+                      update.mutate({
+                        deniedDomains: domains.filter(
+                          (item) => item !== domain,
+                        ),
+                      })
+                    }
+                  >
+                    <CloseIcon className="size-3" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Description size="xs">
+              None — Cubby Capture is enabled on every HTTPS site.
+            </Description>
+          )}
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              add();
+            }}
           >
-            <span className="min-w-0">
-              <span className="block font-medium">All stores (*)</span>
-              <span className="block text-xs text-muted-foreground">
-                Automatically capture orders and run background enrichment on
-                any store you visit, except denied domains.
-              </span>
-            </span>
-            <Switch
-              id={allStoresId}
-              checked={allStores}
-              disabled={update.isPending}
-              onCheckedChange={setAllStores}
-            />
-          </label>
-          <DomainList
-            label="Approved stores"
-            description={
-              allStores
-                ? "All stores are currently approved via *. Specific stores listed below are kept if you turn All stores off later."
-                : "Automatic order capture and background sync run only on these stores and their subdomains. Saving a page yourself from the extension works on any HTTPS site, with no approval needed. Check “Remember … for future captures” when you save from a store's page, or add it here."
-            }
-            domains={specificApprovedDomains}
-            placeholder="example.com"
-            emptyText={
-              allStores
-                ? "Every undenied HTTPS store is approved."
-                : "No stores yet. Nothing is captured automatically until you approve a store."
-            }
-            pending={update.isPending}
-            onChange={(nextSpecific) =>
-              update.mutate({
-                approvedDomains: allStores
-                  ? [ALL_STORES_WILDCARD, ...nextSpecific]
-                  : nextSpecific,
-              })
-            }
-          />
+            <div className="min-w-48 flex-1 sm:max-w-72">
+              <Label htmlFor={inputId} className="sr-only">
+                Add to Denied sites
+              </Label>
+              <Input
+                id={inputId}
+                value={draft}
+                placeholder="example.com"
+                onChange={(event) => {
+                  setDraft(event.target.value);
+                  if (error) setError(null);
+                }}
+              />
+            </div>
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={update.isPending || !draft.trim()}
+            >
+              Add
+            </Button>
+          </form>
+          {error ? (
+            <StatusText
+              as="p"
+              tone="destructive"
+              className="text-xs"
+              role="alert"
+            >
+              {error}
+            </StatusText>
+          ) : null}
         </Stack>
       </Section>
       {update.isError ? (
         <ActionFailureNotice
-          title="Couldn't save the setting"
+          title="Couldn't update denied sites"
           error={update.error}
         />
       ) : null}

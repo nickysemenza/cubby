@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.14.1",
-  "description": "Saves orders, products and recipes you choose to Cubby, and keeps orders from the stores you approve in sync.",
+  "version": "0.15.0",
+  "description": "Saves orders, products, and recipes to Cubby and investigates household purchases with Pi.",
   "minimum_chrome_version": "120",
   "permissions": [
     "storage",

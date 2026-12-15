@@ -1,14 +1,6 @@
 import {
-  BROWSER_BACKGROUND_DAILY_CAP,
   BROWSER_MEDIA_CONTENT_TYPES,
   BROWSER_MEDIA_MAX_BYTES,
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
-  browserCoordinationStatus,
-  browserTaskFailureReason,
-  browserTaskKind,
-  type BrowserCoordinationStatus,
-  type BrowserTaskFailureReason,
-  type BrowserTaskKind,
 } from "@cubby/schemas/browser-companion";
 import {
   browserCommandKind,
@@ -33,7 +25,6 @@ import type {
 import { getTableName, sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
-  boolean,
   check,
   foreignKey,
   index,
@@ -48,7 +39,7 @@ import {
 
 import { user } from "~/server/db/auth.schema";
 import { pkUuid } from "~/server/db/schema-primitives";
-import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
+import { sqlEnumList } from "~/server/db/sql-enum";
 import {
   ledgerParty,
   purchase,
@@ -62,8 +53,6 @@ import {
 
 const fk = (table: string, column: string, target: string) =>
   [table, column, target, "id", "fk"].join("_").slice(0, 63);
-
-const defaults = DEFAULT_BROWSER_COMPANION_SETTINGS;
 
 /**
  * One revocable Browser Companion key per member Chrome installation. Only
@@ -121,8 +110,8 @@ export const browserCompanionGrant = pgTable(
 );
 
 /**
- * A member's Browser Companion defaults. A missing row reads as the defaults;
- * a VendorAccount's override columns layer on top of these.
+ * A member's Browser Companion preferences (optional custom denied domains).
+ * Everything else is on by default on every HTTPS site.
  */
 export const memberBrowserCompanionSettings = pgTable(
   "MemberBrowserCompanionSettings",
@@ -130,38 +119,6 @@ export const memberBrowserCompanionSettings = pgTable(
     id: pkUuid(),
     userId: text("userId").notNull().$type<UserId>(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
-    passiveOrderCapture: boolean("passiveOrderCapture")
-      .notNull()
-      .default(defaults.passiveOrderCapture),
-    quietOrderListBackfill: boolean("quietOrderListBackfill")
-      .notNull()
-      .default(defaults.quietOrderListBackfill),
-    checkoutBadgeDetection: boolean("checkoutBadgeDetection")
-      .notNull()
-      .default(defaults.checkoutBadgeDetection),
-    livePopupMemory: boolean("livePopupMemory")
-      .notNull()
-      .default(defaults.livePopupMemory),
-    downloadPdfPrompt: boolean("downloadPdfPrompt").notNull().default(true),
-    aiReceiptAutoSettle: boolean("aiReceiptAutoSettle")
-      .notNull()
-      .default(defaults.aiReceiptAutoSettle),
-    backgroundProductEnrichment: boolean("backgroundProductEnrichment")
-      .notNull()
-      .default(defaults.backgroundProductEnrichment),
-    backgroundOrderFetch: boolean("backgroundOrderFetch")
-      .notNull()
-      .default(defaults.backgroundOrderFetch),
-    backgroundDailyCap: integer("backgroundDailyCap")
-      .notNull()
-      .default(defaults.backgroundDailyCap),
-    macSignInNotifications: boolean("macSignInNotifications")
-      .notNull()
-      .default(true),
-    approvedDomains: jsonb("approvedDomains")
-      .$type<string[]>()
-      .notNull()
-      .default(sql`'[]'::jsonb`),
     deniedDomains: jsonb("deniedDomains")
       .$type<string[]>()
       .notNull()
@@ -191,136 +148,8 @@ export const memberBrowserCompanionSettings = pgTable(
       table.ledgerPartyId,
     ),
     check(
-      "MemberBrowserCompanionSettings_backgroundDailyCap_check",
-      sql`${table.backgroundDailyCap} BETWEEN ${sql.raw(String(BROWSER_BACKGROUND_DAILY_CAP.min))} AND ${sql.raw(String(BROWSER_BACKGROUND_DAILY_CAP.max))}`,
-    ),
-    check(
       "MemberBrowserCompanionSettings_domains_check",
-      sql`jsonb_typeof(${table.approvedDomains}) = 'array' AND jsonb_typeof(${table.deniedDomains}) = 'array'`,
-    ),
-  ],
-);
-
-/**
- * Ephemeral execution state of the background runner: claims, cooldowns and
- * sign-in holds. It copies no order or product data; whether a gap is closed
- * is always read from the canonical Purchase or Product.
- */
-export const browserCaptureCoordination = pgTable(
-  "BrowserCaptureCoordination",
-  {
-    id: pkUuid(),
-    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
-    vendorAccountId: uuid("vendorAccountId").$type<VendorAccountId>(),
-    targetKind: text("targetKind").notNull().$type<BrowserTaskKind>(),
-    targetEntityId: uuid("targetEntityId").notNull(),
-    targetKey: text("targetKey").notNull(),
-    claimedByGrantId: uuid("claimedByGrantId"),
-    /** Unique nonce generated on each claim so late results from prior leases cannot settle a reclaimed command. */
-    claimToken: uuid("claimToken"),
-    claimExpiresAt: timestamp("claimExpiresAt", { mode: "date" }),
-    /** When a browser last took this target. */
-    lastClaimedAt: timestamp("lastClaimedAt", { mode: "date" }),
-    /**
-     * Every page load issued for this target in the last day, kept after the
-     * claim is released: the rolling daily cap counts these, so re-issuing
-     * the same target counts each time.
-     */
-    claimHistory: timestamp("claimHistory", { mode: "date" })
-      .array()
-      .notNull()
-      .default(sql`'{}'::timestamp[]`),
-    /**
-     * What a sign-in hold pauses: `account:<VendorAccount id>` for a target
-     * at one of the member's accounts, `domain:<registrable domain>` for an
-     * accountless target such as a Product page.
-     */
-    pauseScopeKey: text("pauseScopeKey").notNull(),
-    /**
-     * What the live claim issued, revalidated server-side when its clip is
-     * written: the host the landed page must be on, the URL it opened and,
-     * for an order page, the order number it must show.
-     */
-    expectedHost: text("expectedHost"),
-    expectedUrl: text("expectedUrl"),
-    expectedOrderId: text("expectedOrderId"),
-    status: text("status")
-      .notNull()
-      .default("active")
-      .$type<BrowserCoordinationStatus>(),
-    reason: text("reason").$type<BrowserTaskFailureReason>(),
-    notifiedAt: timestamp("notifiedAt", { mode: "date" }),
-    cooldownUntil: timestamp("cooldownUntil", { mode: "date" }),
-    attemptCount: integer("attemptCount").notNull().default(0),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk(
-        "BrowserCaptureCoordination",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: fk(
-        "BrowserCaptureCoordination",
-        "vendorAccountId",
-        getTableName(vendorAccount),
-      ),
-      columns: [table.vendorAccountId],
-      foreignColumns: [vendorAccount.id],
-    }),
-    foreignKey({
-      name: fk(
-        "BrowserCaptureCoordination",
-        "claimedByGrantId",
-        "BrowserCompanionGrant",
-      ),
-      columns: [table.claimedByGrantId],
-      foreignColumns: [browserCompanionGrant.id],
-    }).onDelete("set null"),
-    uniqueIndex("BrowserCaptureCoordination_target_key").on(
-      table.ledgerPartyId,
-      table.targetKind,
-      table.targetKey,
-    ),
-    index("BrowserCaptureCoordination_vendorAccountId_idx").on(
-      table.vendorAccountId,
-    ),
-    index("BrowserCaptureCoordination_claimedByGrantId_idx").on(
-      table.claimedByGrantId,
-    ),
-    index("BrowserCaptureCoordination_needs_human_idx")
-      .on(table.ledgerPartyId, table.pauseScopeKey)
-      .where(
-        sql`${table.status} = ${sqlEnumConstant(browserCoordinationStatus, "needs_human")}`,
-      ),
-    // One announced sign-in hold per paused scope: a second hold on the same
-    // account or domain waits silently behind the first.
-    uniqueIndex("BrowserCaptureCoordination_announced_scope_key")
-      .on(table.ledgerPartyId, table.pauseScopeKey)
-      .where(
-        sql`${table.status} = ${sqlEnumConstant(browserCoordinationStatus, "needs_human")} AND ${table.notifiedAt} IS NOT NULL`,
-      ),
-    check(
-      "BrowserCaptureCoordination_pauseScopeKey_check",
-      sql`${table.pauseScopeKey} ~ '^(account|domain):.+'`,
-    ),
-    check(
-      "BrowserCaptureCoordination_targetKind_check",
-      sql`${table.targetKind} IN (${sqlEnumList(browserTaskKind)})`,
-    ),
-    check(
-      "BrowserCaptureCoordination_status_check",
-      sql`${table.status} IN (${sqlEnumList(browserCoordinationStatus)})`,
-    ),
-    check(
-      "BrowserCaptureCoordination_reason_check",
-      sql`${table.reason} IS NULL OR ${table.reason} IN (${sqlEnumList(browserTaskFailureReason)})`,
+      sql`jsonb_typeof(${table.deniedDomains}) = 'array'`,
     ),
   ],
 );

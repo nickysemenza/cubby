@@ -1,0 +1,532 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "3ff656a5-c2ad-4bac-8d26-b9fe6342d2cd",
+  "prevIds": [
+    "e8ab7d6a-8233-41eb-a378-46e928969ff9"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserCaptureCoordination"
+      ],
+      "writes": [
+        "s|tbl|public.BrowserCaptureCoordination",
+        "n|tbl|public.BrowserCaptureCoordination",
+        "e|tbl|public.BrowserCaptureCoordination",
+        "n|rel|public.BrowserCaptureCoordination",
+        "n|type|public.BrowserCaptureCoordination"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MemberBrowserCompanionSettings"
+      ],
+      "writes": [
+        "s|ck|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_backgroundDailyCap_check",
+        "n|ck|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_backgroundDailyCap_check",
+        "e|ck|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_backgroundDailyCap_check",
+        "n|con|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_backgroundDailyCap_check"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public",
+        "e|col|public.MemberBrowserCompanionSettings.backgroundDailyCap"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "VendorAccount",
+        "browserPassiveCaptureOverride"
+      ],
+      "writes": [
+        "s|col|public.VendorAccount.browserPassiveCaptureOverride",
+        "n|col|public.VendorAccount.browserPassiveCaptureOverride",
+        "e|col|public.VendorAccount.browserPassiveCaptureOverride"
+      ],
+      "reads": [
+        "n|tbl|public.VendorAccount",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "VendorAccount",
+        "browserQuietBackfillOverride"
+      ],
+      "writes": [
+        "s|col|public.VendorAccount.browserQuietBackfillOverride",
+        "n|col|public.VendorAccount.browserQuietBackfillOverride",
+        "e|col|public.VendorAccount.browserQuietBackfillOverride"
+      ],
+      "reads": [
+        "n|tbl|public.VendorAccount",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "VendorAccount",
+        "browserBackgroundFetchOverride"
+      ],
+      "writes": [
+        "s|col|public.VendorAccount.browserBackgroundFetchOverride",
+        "n|col|public.VendorAccount.browserBackgroundFetchOverride",
+        "e|col|public.VendorAccount.browserBackgroundFetchOverride"
+      ],
+      "reads": [
+        "n|tbl|public.VendorAccount",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "passiveOrderCapture"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.passiveOrderCapture",
+        "n|col|public.MemberBrowserCompanionSettings.passiveOrderCapture",
+        "e|col|public.MemberBrowserCompanionSettings.passiveOrderCapture"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "quietOrderListBackfill"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.quietOrderListBackfill",
+        "n|col|public.MemberBrowserCompanionSettings.quietOrderListBackfill",
+        "e|col|public.MemberBrowserCompanionSettings.quietOrderListBackfill"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "checkoutBadgeDetection"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.checkoutBadgeDetection",
+        "n|col|public.MemberBrowserCompanionSettings.checkoutBadgeDetection",
+        "e|col|public.MemberBrowserCompanionSettings.checkoutBadgeDetection"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "livePopupMemory"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.livePopupMemory",
+        "n|col|public.MemberBrowserCompanionSettings.livePopupMemory",
+        "e|col|public.MemberBrowserCompanionSettings.livePopupMemory"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "downloadPdfPrompt"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.downloadPdfPrompt",
+        "n|col|public.MemberBrowserCompanionSettings.downloadPdfPrompt",
+        "e|col|public.MemberBrowserCompanionSettings.downloadPdfPrompt"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "aiReceiptAutoSettle"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.aiReceiptAutoSettle",
+        "n|col|public.MemberBrowserCompanionSettings.aiReceiptAutoSettle",
+        "e|col|public.MemberBrowserCompanionSettings.aiReceiptAutoSettle"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "backgroundProductEnrichment"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.backgroundProductEnrichment",
+        "n|col|public.MemberBrowserCompanionSettings.backgroundProductEnrichment",
+        "e|col|public.MemberBrowserCompanionSettings.backgroundProductEnrichment"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "backgroundOrderFetch"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.backgroundOrderFetch",
+        "n|col|public.MemberBrowserCompanionSettings.backgroundOrderFetch",
+        "e|col|public.MemberBrowserCompanionSettings.backgroundOrderFetch"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "backgroundDailyCap"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.backgroundDailyCap",
+        "n|col|public.MemberBrowserCompanionSettings.backgroundDailyCap",
+        "e|col|public.MemberBrowserCompanionSettings.backgroundDailyCap"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "macSignInNotifications"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.macSignInNotifications",
+        "n|col|public.MemberBrowserCompanionSettings.macSignInNotifications",
+        "e|col|public.MemberBrowserCompanionSettings.macSignInNotifications"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MemberBrowserCompanionSettings",
+        "approvedDomains"
+      ],
+      "writes": [
+        "s|col|public.MemberBrowserCompanionSettings.approvedDomains",
+        "n|col|public.MemberBrowserCompanionSettings.approvedDomains",
+        "e|col|public.MemberBrowserCompanionSettings.approvedDomains"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MemberBrowserCompanionSettings"
+      ],
+      "writes": [
+        "s|ck|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_domains_check",
+        "n|ck|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_domains_check",
+        "e|ck|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_domains_check",
+        "n|con|public.MemberBrowserCompanionSettings.MemberBrowserCompanionSettings_domains_check"
+      ],
+      "reads": [
+        "n|tbl|public.MemberBrowserCompanionSettings",
+        "n|sch|public",
+        "n|col|public.MemberBrowserCompanionSettings.deniedDomains"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"BrowserCaptureCoordination\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"VendorAccount\",\"browserPassiveCaptureOverride\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"VendorAccount\",\"browserQuietBackfillOverride\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"VendorAccount\",\"browserBackgroundFetchOverride\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"ledgerPartyId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"vendorAccountId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"targetKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"targetEntityId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"targetKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"claimedByGrantId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"claimExpiresAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"lastClaimedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"claimHistory\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"pauseScopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"notifiedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"cooldownUntil\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"attemptCount\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"passiveOrderCapture\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"quietOrderListBackfill\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"checkoutBadgeDetection\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"livePopupMemory\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"downloadPdfPrompt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"aiReceiptAutoSettle\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"backgroundProductEnrichment\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"backgroundOrderFetch\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"backgroundDailyCap\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"macSignInNotifications\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"approvedDomains\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"expectedHost\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"expectedUrl\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"expectedOrderId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"BrowserCaptureCoordination\",\"claimToken\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserCaptureCoordination_target_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserCaptureCoordination_vendorAccountId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserCaptureCoordination_claimedByGrantId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserCaptureCoordination_needs_human_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"BrowserCaptureCoordination_announced_scope_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_ledgerPartyId_LedgerParty_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_vendorAccountId_VendorAccount_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_claimedByGrantId_BrowserCompanionGra\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_pauseScopeKey_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_targetKind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"BrowserCaptureCoordination\",\"BrowserCaptureCoordination_reason_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_backgroundDailyCap_check\"]"
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"MemberBrowserCompanionSettings\",\"MemberBrowserCompanionSettings_domains_check\"]",
+      "set": {
+        "value": "jsonb_typeof(\"deniedDomains\") = 'array'"
+      }
+    }
+  ]
+}

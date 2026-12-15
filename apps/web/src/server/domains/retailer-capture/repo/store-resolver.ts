@@ -1,7 +1,4 @@
-import {
-  normalizeBrowserDomain,
-  type BrowserCompanionSettings,
-} from "@cubby/schemas/browser-companion";
+import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -16,12 +13,8 @@ import { siblingRetailerDomains } from "~/server/domains/purchase-money/policy/s
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
+import { vendorDomainsOf } from "../policy/browser-policy";
 import {
-  effectiveDeniedDomains,
-  vendorDomainsOf,
-} from "../policy/browser-policy";
-import {
-  approvalScope,
   registrableDomain,
   resolveVendorCandidates,
 } from "../policy/domain-scope";
@@ -152,21 +145,4 @@ export async function resolveStoreVendor(
     account: accounts.length === 1 ? accounts[0]! : null,
     accountAmbiguous: accounts.length > 1,
   };
-}
-
-/**
- * The exact store scope "Remember" approves for a page, read from the same
- * Vendor resolution: its verified domain covering the host, else the host's
- * registrable domain (tenant-scoped on shared platforms). Null when denied.
- */
-export function storeApprovalScope(
-  host: string,
-  resolution: StoreResolution,
-  settings: BrowserCompanionSettings,
-): string | null {
-  return approvalScope(host, {
-    vendorDomains:
-      resolution.kind === "resolved" ? resolution.vendor.domains : [],
-    deniedDomains: effectiveDeniedDomains(settings),
-  });
 }

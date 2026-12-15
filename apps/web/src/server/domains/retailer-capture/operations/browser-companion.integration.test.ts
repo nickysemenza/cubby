@@ -3,17 +3,15 @@ import type {
   BrowserCompanionConfig,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext } from "@cubby/schemas/context";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/shared";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
-import { browserCaptureCoordination } from "~/server/db/browser-companion-schema";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
@@ -25,13 +23,6 @@ import { loadOperationHandler } from "~/server/operation-runtime/operation-handl
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
-import {
-  accountPauseScope,
-  claimNextTask,
-  readHeldClaim,
-  settleClaim,
-  type TaskCandidate,
-} from "../repo/coordination";
 import {
   insertMemberGrant,
   lockCapture,
@@ -192,121 +183,28 @@ describe("Browser Companion", () => {
     expect((await t.getConfig()).status).toBe(401);
   });
 
-  it("serves config with an ETag that updates when settings change", async () => {
+  it("serves config with an ETag and knownIndex that updates when settings change", async () => {
     const t = await setup();
-    // A new member approves no store until they choose one.
-    await updateMemberSettings(t.db, t.member, {
-      approvedDomains: ["market.example.test"],
-    });
     const first = await t.getConfig();
     expect(first.status).toBe(200);
     const etag = first.headers.get("etag")!;
     expect(first.headers.get("access-control-expose-headers")).toBe("ETag");
     expect((await t.getConfig(etag)).status).toBe(304);
-    expect(
-      ((await first.json()) as BrowserCompanionConfig).settings
-        .backgroundOrderFetch,
-    ).toBe(true);
+    const firstBody = (await first.json()) as BrowserCompanionConfig;
+    expect(firstBody.version).toBe(2);
+    expect(firstBody.settings.deniedDomains).toEqual([]);
+    expect(Array.isArray(firstBody.knownIndex.hashes)).toBe(true);
 
-    await updateMemberSettings(t.db, t.member, { backgroundOrderFetch: false });
+    await updateMemberSettings(t.db, t.member, {
+      deniedDomains: ["blocked.example.test"],
+    });
     const changed = await t.getConfig(etag);
     expect(changed.status).toBe(200);
     const nextEtag = changed.headers.get("etag")!;
     expect(nextEtag).not.toBe(etag);
     expect(
-      ((await changed.json()) as BrowserCompanionConfig).settings
-        .backgroundOrderFetch,
-    ).toBe(false);
-  });
-
-  it("expires claims, holds the daily cap and announces a sign-in hold once", async () => {
-    const t = await setup();
-    const second = await insertMemberGrant(
-      t.db,
-      t.member,
-      "Synthetic desktop",
-      await captureTokenHash(mintCaptureToken()),
-    );
-    const candidate = (n: number): TaskCandidate => ({
-      kind: "order_detail",
-      targetEntityId: `00000000-0000-4000-8000-00000000010${n}`,
-      targetKey: `synthetic-order-${n}`,
-      targetShortcode: `PUR-SYN${n}`,
-      url: `https://www.market.example.test/orders/SYN-000${n}`,
-      vendorAccountId: parseEntityId("vendorAccount", t.account.id),
-      pauseScopeKey: accountPauseScope(t.account.id),
-      expectedHost: "www.market.example.test",
-      expectedOrderId: `SYN-000${n}`,
-    });
-    const candidates = [candidate(1), candidate(2)];
-    const now = new Date("2026-03-01T12:00:00Z");
-    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
-    const claim = (grantId: string, when: Date, cap = 50) =>
-      withTransactionDatabase(t.db, (tx) =>
-        claimNextTask(tx, t.member, grantId, candidates, cap, when),
-      );
-
-    const a = await claim(t.grant.id, now);
-    const b = await claim(second.id, now);
-    expect(a.kind === "claimed" && a.candidate.targetKey).toBe(
-      "synthetic-order-1",
-    );
-    // Another browser never takes a target this one holds.
-    expect(b.kind === "claimed" && b.candidate.targetKey).toBe(
-      "synthetic-order-2",
-    );
-    expect((await claim(second.id, at(1))).kind).toBe("no_gaps");
-    // An abandoned claim expires and the target is issued again.
-    const reissued = await claim(second.id, at(6));
-    expect(reissued.kind === "claimed" && reissued.candidate.targetKey).toBe(
-      "synthetic-order-1",
-    );
-    expect(reissued.claimsToday).toBe(2);
-    if (b.kind !== "claimed" || reissued.kind !== "claimed")
-      throw new Error("expected claims");
-    // The first browser no longer holds its expired claim.
-    expect(
-      await withTransactionDatabase(t.db, (tx) =>
-        readHeldClaim(tx, t.member, t.grant.id, reissued.row.id, at(6)),
-      ),
-    ).toBeNull();
-
-    const report = (grantId: string, rowId: string, when: Date) =>
-      withTransactionDatabase(t.db, async (tx) => {
-        const row = await readHeldClaim(tx, t.member, grantId, rowId, when);
-        if (!row) throw new Error("claim not held");
-        return settleClaim(
-          tx,
-          row,
-          { outcome: "needs_human", reason: "login_required" },
-          true,
-          when,
-        );
-      });
-    expect((await report(second.id, b.row.id, at(2))).status).toBe("cooldown");
-    expect((await report(second.id, reissued.row.id, at(7))).status).toBe(
-      "cooldown",
-    );
-    const cooled = await repositoryQueries(t.db)
-      .select({
-        status: browserCaptureCoordination.status,
-        reason: browserCaptureCoordination.reason,
-      })
-      .from(browserCaptureCoordination)
-      .where(
-        and(
-          eq(browserCaptureCoordination.ledgerPartyId, t.party.id),
-          eq(browserCaptureCoordination.status, "cooldown"),
-        ),
-      );
-    expect(cooled).toHaveLength(2);
-
-    // The scope cools down for 6 hours, then resumes automatically.
-    expect((await claim(t.grant.id, at(8))).kind).toBe("paused");
-    // Three page loads were issued today, the re-issued target included: a
-    // cap of three stops the runner even after the 6h cooldown expires.
-    expect((await claim(t.grant.id, at(7 * 60), 3)).kind).toBe("daily_cap");
-    expect((await claim(t.grant.id, at(7 * 60), 4)).kind).toBe("claimed");
+      ((await changed.json()) as BrowserCompanionConfig).settings.deniedDomains,
+    ).toEqual(["blocked.example.test"]);
   });
 
   it("settles a corroborated clipped order and holds an unbalanced one for review", async () => {
@@ -482,7 +380,7 @@ describe("Browser Companion operations", () => {
     );
     expect(
       await update({
-        data: { quietOrderListBackfill: true },
+        data: { deniedDomains: ["blocked.example.test"] },
         request: asRun,
       }),
     ).toMatchObject(refused);
@@ -521,19 +419,19 @@ describe("Browser Companion operations", () => {
     expect(replayRows).toEqual([]);
 
     const updated = await update({
-      data: { quietOrderListBackfill: true, backgroundDailyCap: 7 },
+      data: { deniedDomains: ["blocked.example.test"] },
       request,
     });
     expect(updated).toMatchObject({
       ok: true,
-      data: { quietOrderListBackfill: true, backgroundDailyCap: 7 },
+      data: { deniedDomains: ["blocked.example.test"] },
     });
 
     const read = await overview({ data: undefined, request });
     expect(read).toMatchObject({
       ok: true,
       data: {
-        settings: { quietOrderListBackfill: true, backgroundDailyCap: 7 },
+        settings: { deniedDomains: ["blocked.example.test"] },
         grants: [{ id: issued.grant.id, revokedAt: null }],
       },
     });

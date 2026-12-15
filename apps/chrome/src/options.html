@@ -54,6 +54,10 @@
       </section>
       <p id="connect-error" role="alert" hidden></p>
 
+      <section id="active-run-section" aria-label="Active investigation" hidden>
+        <div id="active-run" class="card"></div>
+      </section>
+
       <section id="current" aria-labelledby="current-heading" hidden>
         <h2 id="current-heading">Current page</h2>
         <div id="memory" class="card" hidden></div>
@@ -80,26 +84,18 @@
             >Variant or note
             <input id="clip-note" type="text" maxlength="200" />
           </label>
-          <label id="remember-row" class="check" hidden>
-            <input type="checkbox" id="remember" />
-            <span id="remember-label"></span>
-          </label>
-          <button id="clip-save" type="button"></button>
-          <p id="clip-result" role="status" hidden></p>
-        </div>
-        <div id="backfill" class="card" hidden>
-          <p id="backfill-status" role="status"></p>
           <div class="actions">
-            <button id="backfill-sync" type="button" hidden></button>
+            <button id="clip-save" type="button"></button>
             <button
-              id="backfill-enrich"
+              id="clip-investigate"
               class="secondary"
               type="button"
               hidden
             ></button>
           </div>
-          <ul id="backfill-matched" class="backfill-matched" hidden></ul>
+          <p id="clip-result" role="status" hidden></p>
         </div>
+        <div id="similar" class="card" hidden></div>
       </section>
 
       <section id="access" aria-labelledby="access-heading" hidden>

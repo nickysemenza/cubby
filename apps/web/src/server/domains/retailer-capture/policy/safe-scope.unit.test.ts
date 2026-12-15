@@ -1,12 +1,12 @@
 import {
-  browserClipRequest,
+  browserClipInput,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
 } from "@cubby/schemas/browser-companion";
 import { describe, expect, it } from "vite-plus/test";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 
-import { isApprovedHost, resolveBrowserSettings } from "./browser-policy";
+import { isAllowedBrowserHost, resolveBrowserSettings } from "./browser-policy";
 
 // Every domain and URL here is synthetic.
 describe("safe page URL verifier", () => {
@@ -41,66 +41,37 @@ describe("safe page URL verifier", () => {
   });
 });
 
-describe("approved domains on read", () => {
-  it("drops private-suffix roots, platforms, bare suffixes and denied entries", () => {
+describe("denied domains on read", () => {
+  it("normalizes deniedDomains and blocks subdomains while allowing other hosts", () => {
     const settings = resolveBrowserSettings({
       ...DEFAULT_BROWSER_COMPANION_SETTINGS,
-      approvedDomains: [
-        "myshopify.com",
-        "cloudfront.net",
-        "github.io",
-        "com",
-        "co.uk",
-        "blocked-shop.test",
-        "sub.blocked-shop.test",
-        "acme.myshopify.com",
-        "shop.example.test",
-      ],
-      deniedDomains: ["blocked-shop.test"],
+      deniedDomains: ["https://www.Blocked-Shop.test/path", "not a domain"],
     });
-    expect(settings.approvedDomains).toEqual([
-      "acme.myshopify.com",
-      "shop.example.test",
-    ]);
-    expect(isApprovedHost("evil.cloudfront.net", settings)).toBe(false);
-    expect(isApprovedHost("other.myshopify.com", settings)).toBe(false);
-    expect(isApprovedHost("orders.shop.example.test", settings)).toBe(true);
+    expect(settings.deniedDomains).toEqual(["blocked-shop.test"]);
+    expect(isAllowedBrowserHost("blocked-shop.test", settings)).toBe(false);
+    expect(isAllowedBrowserHost("sub.blocked-shop.test", settings)).toBe(false);
+    expect(isAllowedBrowserHost("orders.shop.example.test", settings)).toBe(
+      true,
+    );
   });
 });
 
-describe("approve-domain scope contract", () => {
-  const clip = (patch: Record<string, unknown>) => ({
-    destination: "order",
-    pageUrl: "https://www.shop.example.test/orders/1",
-    title: "Order",
-    ...patch,
-  });
-
-  it("requires the exact scope whenever a clip remembers its store", () => {
+describe("strict clip request schema", () => {
+  it("accepts clean order clips and rejects unknown legacy fields", () => {
+    const base = {
+      destination: "order",
+      pageUrl: "https://www.shop.example.test/orders/1",
+      title: "Order",
+    };
+    expect(browserClipInput.safeParse(base).success).toBe(true);
     expect(
-      browserClipRequest.safeParse(clip({ approveDomain: true })).success,
+      browserClipInput.safeParse({ ...base, approveDomain: true }).success,
     ).toBe(false);
     expect(
-      browserClipRequest.safeParse(
-        clip({ approveDomain: true, approveDomainScope: "shop.example.test" }),
-      ).success,
-    ).toBe(true);
-    expect(browserClipRequest.safeParse(clip({})).success).toBe(true);
-  });
-
-  it.each([
-    "www.shop.example.test",
-    "WWW.shop.example.test",
-    "Shop.Example.Test",
-    " shop.example.test",
-    "https://shop.example.test",
-    "shop.example.test/orders",
-    "shop.example.test:443",
-  ])("refuses %j rather than normalizing it", (scope) => {
-    expect(
-      browserClipRequest.safeParse(
-        clip({ approveDomain: true, approveDomainScope: scope }),
-      ).success,
+      browserClipInput.safeParse({
+        ...base,
+        taskId: "00000000-0000-4000-8000-000000000001",
+      }).success,
     ).toBe(false);
   });
 });

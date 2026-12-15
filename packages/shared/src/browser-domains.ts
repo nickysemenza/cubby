@@ -1,3 +1,5 @@
+import { sha256Hex } from "./sha256";
+
 /**
  * Shared browser-companion domain, platform-host, and Chrome origin matching
  * helpers. Zero runtime dependencies so `@cubby/schemas`, `apps/web`, and the
@@ -47,13 +49,6 @@ export const MARKETPLACE_DOMAINS = [
   "poshmark.com",
 ] as const;
 
-/** Sentinel entry in `approvedDomains` approving every undenied HTTPS store. */
-export const ALL_STORES_WILDCARD = "*" as const;
-
-/** Whether an approved-domains list approves every undenied HTTPS store. */
-export const hasAllStoresApproval = (domains: readonly string[]): boolean =>
-  domains.includes(ALL_STORES_WILDCARD);
-
 const DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 
@@ -94,27 +89,12 @@ export function isDeniedBrowserHost(
   );
 }
 
-/** Whether a page host is covered by an approved-domains list (including `*`). */
-export function isApprovedBrowserDomainList(
-  host: string,
-  approvedDomains: readonly string[],
-): boolean {
-  const normalized = normalizeBrowserDomain(host);
-  if (!normalized) return false;
-  return approvedDomains.some(
-    (domain) =>
-      domain === ALL_STORES_WILDCARD ||
-      browserHostMatchesDomain(normalized, domain),
-  );
-}
-
 /** Whether a Chrome host permission pattern covers a normalized store domain (or `*`). */
 export function originCoversDomain(pattern: string, domain: string): boolean {
   const match = /^(?:https?|\*):\/\/([^/]+)\//u.exec(pattern);
   const host = match?.[1];
   if (!host) return false;
   if (host === "*") return true;
-  if (domain === ALL_STORES_WILDCARD) return false;
   if (host.startsWith("*.")) {
     const base = host.slice(2).toLowerCase();
     return base === domain || browserHostMatchesDomain(domain, base);
@@ -124,4 +104,65 @@ export function originCoversDomain(pattern: string, domain: string): boolean {
     normalized !== null &&
     (normalized === domain || browserHostMatchesDomain(normalized, domain))
   );
+}
+
+const KNOWN_INDEX_TRACKING_PARAMS =
+  /^(?:utm_[a-z0-9_]+|fbclid|gclid|msclkid|mc_cid|mc_eid|ref|ref_|referrer|src|source|from|tag|linkcode|psc|th|sr|qid|dib|dib_tag|keywords|sprefix|crid|pd_rd_[a-z0-9_]+|pf_rd_[a-z0-9_]+|content-id|hvadid|hvpos|hvnetw|hvrand|hvpone|hvptwo|hvqmt|hvdev|hvdvcmdl|hvlocint|hvlocphy|hvtargid|hydadcr|gad_source|s|sp_csd)$/iu;
+
+const PRODUCT_ASIN_PATH =
+  /(?:^|\/)(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/iu;
+
+/**
+ * Canonical HTTPS URL form for the offline `✓` badge hash index: strips
+ * `www.`, fragments, trailing slashes, and tracking query parameters, then
+ * sorts remaining query parameters deterministically.
+ */
+export function normalizeKnownUrl(
+  raw: string | null | undefined,
+): string | null {
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const host = url.hostname
+    .toLowerCase()
+    .replace(/^www\./u, "")
+    .replace(/\.$/u, "");
+  if (!host) return null;
+  const path = url.pathname.replace(/\/+$/u, "") || "/";
+  const entries = [...url.searchParams.entries()].filter(
+    ([key]) => !KNOWN_INDEX_TRACKING_PARAMS.test(key),
+  );
+  entries.sort(([aKey, aVal], [bKey, bVal]) =>
+    aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+  );
+  const query =
+    entries.length > 0
+      ? `?${entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`
+      : "";
+  return `${host}${path}${query}`;
+}
+
+/** Extract a 10-character product catalog ASIN from `/dp/<id>` or `/gp/product/<id>` paths. */
+export function extractUrlAsin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const match = PRODUCT_ASIN_PATH.exec(url.pathname);
+  const code = match?.[1]?.toUpperCase();
+  return code && /^[A-Z0-9]{10}$/u.test(code) ? code : null;
+}
+
+/** 16-hex-char SHA-256 prefix for one offline `knownIndex` key (`url:...`, `asin:...`, `gtin:...`). */
+export async function knownIndexHash(key: string): Promise<string> {
+  return (await sha256Hex(key)).slice(0, 16);
 }

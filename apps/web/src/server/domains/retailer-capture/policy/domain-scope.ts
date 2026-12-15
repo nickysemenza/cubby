@@ -64,6 +64,54 @@ const isMultiMerchantDomain = (domain: string): boolean =>
 const isHostingPlatformDomain = (domain: string): boolean =>
   HOSTING_PLATFORM_DOMAINS.has(domain);
 
+const URL_ASIN_PATH = /(?:^|\/)(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/iu;
+const AMAZON_RETAIL_DOMAINS = [
+  "amazon.com",
+  "amazon.ca",
+  "amazon.co.uk",
+  "amazon.co.jp",
+  "amazon.com.au",
+  "amazon.com.mx",
+  "amazon.com.br",
+  "amazon.de",
+  "amazon.fr",
+  "amazon.it",
+  "amazon.es",
+  "amazon.nl",
+  "amazon.se",
+  "amazon.pl",
+  "amazon.sg",
+  "amazon.ae",
+  "amazon.sa",
+  "amazon.in",
+  "amazon.eg",
+] as const;
+
+/**
+ * Extract a 10-character ASIN from `/dp/<id>` or `/gp/product/<id>` paths only
+ * on explicit Amazon retail domains so unrelated stores never collide with or
+ * mint global ASIN identities.
+ */
+export function extractUrlAsin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    const host = url.hostname.toLowerCase();
+    if (
+      !AMAZON_RETAIL_DOMAINS.some((domain) =>
+        browserHostMatchesDomain(host, domain),
+      )
+    )
+      return null;
+    const match = URL_ASIN_PATH.exec(url.pathname);
+    const code = match?.[1]?.toUpperCase();
+    return code && /^[A-Z0-9]{10}$/u.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The tenant scope of a host on a shared platform: the one label directly
  * under the platform domain (`acme.square.site` for
@@ -298,46 +346,6 @@ export function approvalScope(
   if (!scope || isDeniedBrowserHost(scope, options.deniedDomains)) return null;
   return scope;
 }
-
-/**
- * The domain a "Remember this store" click may approve when the browser names
- * the exact domain it showed the member: that domain itself, only when it is
- * approvable (never a whole shared platform or a bare suffix), undenied,
- * covers the page host and is no broader than the scope Cubby computes for
- * the page (it may be narrower). Anything else is refused, never widened.
- */
-export function requestedApprovalScope(
-  host: string,
-  requested: string,
-  options: { computedScope: string | null; deniedDomains: readonly string[] },
-): { kind: "ok"; scope: string } | { kind: "denied" } | { kind: "invalid" } {
-  const page = normalizeBrowserDomain(host);
-  const domain = normalizeBrowserDomain(requested);
-  if (!page || !domain) return { kind: "invalid" };
-  if (
-    isDeniedBrowserHost(domain, options.deniedDomains) ||
-    isDeniedBrowserHost(page, options.deniedDomains)
-  )
-    return { kind: "denied" };
-  if (
-    !isApprovableDomain(domain) ||
-    !browserHostMatchesDomain(page, domain) ||
-    !options.computedScope ||
-    !browserHostMatchesDomain(domain, options.computedScope)
-  )
-    return { kind: "invalid" };
-  return { kind: "ok", scope: domain };
-}
-
-/**
- * Whether an approved-domain entry is safe to keep: a real registrable or
- * tenant domain, never a whole shared platform or cloud/regional infrastructure
- * domain (`amazonaws.com`, `us-west-2.amazonaws.com`, etc.).
- */
-export const isApprovableDomain = (domain: string): boolean =>
-  !isHostingPlatformDomain(domain) &&
-  !browserHostMatchesDomain(domain, "amazonaws.com") &&
-  registrableDomain(domain) !== null;
 
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
 export function sameStoreOrigin(left: string, right: string): boolean {

@@ -49,15 +49,6 @@ struct BrowserCompanionTests {
 
     private static let settingsJSON = """
         {
-          "passiveOrderCapture": true,
-          "quietOrderListBackfill": false,
-          "checkoutBadgeDetection": true,
-          "livePopupMemory": true,
-          "aiReceiptAutoSettle": true,
-          "backgroundProductEnrichment": true,
-          "backgroundOrderFetch": true,
-          "backgroundDailyCap": 15,
-          "approvedDomains": [],
           "deniedDomains": []
         }
         """
@@ -97,8 +88,7 @@ struct BrowserCompanionTests {
         #expect(overview.activeGrants.map(\.deviceLabel) == ["Example Mac Chrome"])
         #expect(overview.grants[0].extensionVersion == "0.12.0")
         #expect(overview.grants[1].revokedAt != nil)
-        #expect(overview.settings.backgroundDailyCap == 15)
-        #expect(overview.settings.passiveOrderCapture)
+        #expect(overview.settings.deniedDomains.isEmpty)
     }
 
     @Test func createGrantDecodes() throws {
@@ -116,15 +106,14 @@ struct BrowserCompanionTests {
         // `browserCompanion.updateSettings` answers with the settings themselves, not a wrapper.
         let settings = try JSONDecoder.cubby().decode(
             BrowserCompanionSettings.self, from: Data(Self.settingsJSON.utf8))
-        #expect(settings.backgroundDailyCap == 15)
-        // New members start with nothing approved.
-        #expect(settings.approvedDomains.isEmpty)
+        // New members start with no denied domains.
+        #expect(settings.deniedDomains.isEmpty)
     }
 
     @Test func settingsPatchSendsOnlySetFields() throws {
         let data = try JSONEncoder.cubby().encode(
-            UpdateMemberBrowserCompanionSettingsInput(passiveOrderCapture: false))
-        #expect(String(decoding: data, as: UTF8.self) == #"{"passiveOrderCapture":false}"#)
+            UpdateMemberBrowserCompanionSettingsInput(deniedDomains: ["example.test"]))
+        #expect(String(decoding: data, as: UTF8.self) == #"{"deniedDomains":["example.test"]}"#)
         let empty = try JSONEncoder.cubby().encode(UpdateMemberBrowserCompanionSettingsInput())
         #expect(String(decoding: empty, as: UTF8.self) == "{}")
     }
@@ -141,14 +130,14 @@ struct BrowserCompanionTests {
         #expect(revoke.first?.input?["grantId"]?.stringValue == "00000000-0000-4000-8000-000000000001")
 
         let settings = try await capture(
-            reply: Self.settingsJSON,
+            reply: #"{"deniedDomains":["example.test"]}"#,
             { client in
                 let out = try await client.updateBrowserCompanionSettings(
-                    UpdateMemberBrowserCompanionSettingsInput(passiveOrderCapture: true))
-                #expect(out.passiveOrderCapture)
+                    UpdateMemberBrowserCompanionSettingsInput(deniedDomains: ["example.test"]))
+                #expect(out.deniedDomains == ["example.test"])
             })
         #expect(settings.map(\.operation) == ["browserCompanion.updateSettings"])
-        #expect(settings.first?.input?.objectValue?.keys.sorted() == ["passiveOrderCapture"])
+        #expect(settings.first?.input?.objectValue?.keys.sorted() == ["deniedDomains"])
 
         let release = try await capture(
             reply: #"{"released":true,"purchaseShortcode":null}"#,

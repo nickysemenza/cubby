@@ -118,37 +118,6 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "BrowserCaptureCoordination.ledgerPartyId",
-      from: "row:BrowserCaptureCoordination",
-      to: "ledgerParty",
-      ownership: {
-        kind: "excluded",
-        reason: "Ephemeral runner state, not a relationship between entities.",
-      },
-      toEnd: {
-        role: "history",
-        label: "browser capture coordination",
-        description:
-          "Background fetch claims, cooldowns and sign-in holds for this member.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason: "A deleted member issues no further claims.",
-        },
-      },
-      order: 92,
-      onDelete: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description:
-          "Keep ephemeral runner state; a deleted party issues no further claims.",
-      },
-      onMerge: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description: "Runner state stays with the party it ran for.",
-      },
-    }),
-    fkEdge({
       column: "BrowserMediaReservation.ledgerPartyId",
       from: "row:BrowserMediaReservation",
       to: "ledgerParty",

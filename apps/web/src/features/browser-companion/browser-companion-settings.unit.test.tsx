@@ -37,18 +37,11 @@ afterEach(() => {
 const renderSettings = () =>
   render(<BrowserCompanionSettings />, { wrapper: harness.wrapper });
 
-// Failure modes: a connection code that never shows or can't be copied, a
-// revoke or resume that hits the wrong id, a toggle or domain edit that sends
-// the wrong patch, and a browser missing a store's Chrome access going unflagged.
 describe("BrowserCompanionSettings", () => {
-  it("lists browsers and flags an approved store this browser can't reach", async () => {
+  it("lists browsers and flags one missing broad Chrome site access", async () => {
     stubCaptureServer(
       harness,
       overview({
-        settings: {
-          ...overview().settings,
-          approvedDomains: ["example-store.test"],
-        },
         grants: [
           grant({
             deviceLabel: "Laptop Chrome",
@@ -67,7 +60,7 @@ describe("BrowserCompanionSettings", () => {
     renderSettings();
     const live = await screen.findByRole("listitem", { name: "Laptop Chrome" });
     expect(within(live).getByText("1 site allowed")).toBeVisible();
-    expect(within(live).getByText(/Missing access: 1 store/u)).toBeVisible();
+    expect(within(live).getByText("Missing site access")).toBeVisible();
     expect(within(live).getByText(/v0\.12\.0/u)).toBeVisible();
     const revoked = screen.getByRole("listitem", { name: "Old Chrome" });
     expect(within(revoked).getByText("Revoked")).toBeVisible();
@@ -122,87 +115,61 @@ describe("BrowserCompanionSettings", () => {
     ]);
   });
 
-  it("saves a member default the moment it is toggled", async () => {
-    const server = stubCaptureServer(harness, overview());
-    renderSettings();
-    const toggle = await screen.findByRole("switch", {
-      name: /Find missing orders/u,
-    });
-    expect(toggle).not.toBeChecked();
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).toBeChecked());
-    expect(server.writes()).toEqual([
-      {
-        operation: "browserCompanion.updateSettings",
-        input: { quietOrderListBackfill: true },
-      },
-    ]);
-  });
-
-  it("starts a new member with no approved stores", async () => {
-    expect(DEFAULT_BROWSER_COMPANION_SETTINGS.approvedDomains).toEqual([]);
+  it("starts a new member with no denied sites", async () => {
+    expect(DEFAULT_BROWSER_COMPANION_SETTINGS.deniedDomains).toEqual([]);
     stubCaptureServer(harness, overview());
     renderSettings();
     expect(
       await screen.findByText(
-        "No stores yet. Nothing is captured automatically until you approve a store.",
+        "None — Cubby Capture is enabled on every HTTPS site.",
       ),
     ).toBeVisible();
-    // Approval gates automatic capture only; a member's own save needs none.
-    expect(
-      screen.getByText(
-        /Saving a page yourself from the extension works on any HTTPS site/u,
-      ),
-    ).toBeVisible();
-    // Quiet backfill opens only missing and unitemized orders.
-    expect(
-      screen.getByText(
-        /open each order Cubby is missing or hasn't itemized in a background tab, up to your daily page limit\. Other orders aren't opened\./u,
-      ),
-    ).toBeVisible();
-    expect(screen.queryByRole("list", { name: "Approved stores" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Denied sites" })).toBeNull();
   });
 
-  it("adds and removes approved stores without rendering a blocklist", async () => {
+  it("adds and removes denied sites", async () => {
     const server = stubCaptureServer(
       harness,
       overview({
         settings: {
-          ...overview().settings,
-          approvedDomains: ["example-store.test"],
+          deniedDomains: ["example-store.test"],
         },
       }),
     );
     renderSettings();
-    const approved = await screen.findByLabelText("Approved stores", {
+    const deniedInput = await screen.findByLabelText("Add to Denied sites", {
       selector: "input",
     });
 
-    fireEvent.change(approved, {
+    fireEvent.change(deniedInput, {
       target: { value: "https://www.Second-Store.test/cart" },
     });
-    fireEvent.submit(approved.closest("form")!);
-    await screen.findByRole("button", { name: "Remove second-store.test" });
+    fireEvent.submit(deniedInput.closest("form")!);
+    await screen.findByRole("button", {
+      name: "Remove second-store.test from Denied sites",
+    });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Remove example-store.test" }),
+      screen.getByRole("button", {
+        name: "Remove example-store.test from Denied sites",
+      }),
     );
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: "Remove example-store.test" }),
+        screen.queryByRole("button", {
+          name: "Remove example-store.test from Denied sites",
+        }),
       ).toBeNull(),
     );
     expect(server.writes()).toEqual([
       {
         operation: "browserCompanion.updateSettings",
-        input: { approvedDomains: ["example-store.test", "second-store.test"] },
+        input: { deniedDomains: ["example-store.test", "second-store.test"] },
       },
       {
         operation: "browserCompanion.updateSettings",
-        input: { approvedDomains: ["second-store.test"] },
+        input: { deniedDomains: ["second-store.test"] },
       },
     ]);
-    expect(screen.queryByText("Always blocked")).toBeNull();
-    expect(screen.queryByText("Blocked sites")).toBeNull();
   });
 });
