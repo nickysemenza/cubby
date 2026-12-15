@@ -23,11 +23,15 @@ enum MeasureStyle: Hashable {
     }
 
     fileprivate var spokenUnit: String? {
+        spokenUnit(singular: false)
+    }
+
+    fileprivate func spokenUnit(singular: Bool) -> String? {
         switch self {
-        case .calories: "calories"
-        case .mass("g"): "grams"
-        case .mass("mg"): "milligrams"
-        case .mass("µg"): "micrograms"
+        case .calories: singular ? "calorie" : "calories"
+        case .mass("g"): singular ? "gram" : "grams"
+        case .mass("mg"): singular ? "milligram" : "milligrams"
+        case .mass("µg"): singular ? "microgram" : "micrograms"
         case .mass(let unit): unit
         case .currency, .percent, .number: nil
         }
@@ -115,9 +119,10 @@ enum MeasuredText {
         _ amount: MeasuredAmount, style: MeasureStyle, target: Double? = nil, estimated: Bool = false
     ) -> String {
         guard let total = amount.total else { return amount.hasPending ? "still calculating" : "not known" }
+        let number = figure(total, style: style, target: target, reading: .spoken)
         var text = [
             estimated ? "roughly" : nil,
-            figure(total, style: style, target: target, reading: .spoken), style.spokenUnit,
+            number, style.spokenUnit(singular: number == "1"),
         ].compactMap { $0 }.joined(separator: " ")
         if amount.hasProxy {
             text += ", estimated from \(amount.covered) of \(amount.alternatives) alternatives"

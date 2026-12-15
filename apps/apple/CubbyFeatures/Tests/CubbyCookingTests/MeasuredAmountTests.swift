@@ -21,6 +21,10 @@ struct MeasuredAmountTests {
         #expect((range(5, 6) + .pending).isPartial)
     }
 
+    @Test func spokenPortionUsesSingularUnit() {
+        #expect(MeasuredText.spoken(range(4, 4).scaled(by: 0.25), style: .grams) == "1 gram")
+    }
+
     @Test func proxyCannotConfirmGoalOrBalance() {
         let proxy = MeasuredAmount(MeasuredBounds(166), covered: 1, alternatives: 4).scaled(by: 0.5)
         #expect(MeasuredText.value(proxy, style: .calories) == "Proxy 1/4 · 83")
