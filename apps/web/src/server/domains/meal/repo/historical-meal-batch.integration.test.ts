@@ -667,6 +667,24 @@ describe("historical Meal batches", () => {
       { date: "2026-03-08" },
     );
     expect((await run(gap)).slots[0]?.rows[0]?.status).toBe("invalid_time");
+    const repeated = (sourceTime: string) =>
+      batch(
+        member.shortcode,
+        [
+          {
+            ...manual("fall"),
+            evidence: { ...manual("fall").evidence, sourceTime },
+          },
+        ],
+        { date: "2025-11-02" },
+      );
+    expect((await run(repeated("01:30:00"))).slots[0]?.rows[0]?.status).toBe(
+      "invalid_time",
+    );
+    expect(
+      (await run(repeated("2025-11-02T01:30:00-08:00"))).slots[0]?.rows[0]
+        ?.status,
+    ).toBe("ready");
     expect(await tableRows()).toHaveLength(0);
   });
 });

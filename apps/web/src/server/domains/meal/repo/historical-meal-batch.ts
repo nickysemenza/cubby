@@ -43,6 +43,7 @@ import {
   sourceRetryStatus,
   sourceRowFingerprint,
 } from "~/server/mcp/source-row";
+import { withoutTraceErrorDetails } from "~/server/observability/tracing";
 
 import { addRecipeToMeal, createMealWithEntityId } from "./crud";
 import { saveMealFood } from "./food";
@@ -87,6 +88,21 @@ function sourceInstant(date: string, time: string | undefined): Date | null {
     milliseconds,
   );
   const zoned = new TZDate(instant.getTime(), HOUSEHOLD_TIMEZONE);
+  // The household zone repeats one hour in the fall. Require an offset
+  // when either neighbouring instant represents the same wall time.
+  if (
+    [-1, 1].some((delta) => {
+      const other = new TZDate(
+        instant.getTime() + delta * 3_600_000,
+        HOUSEHOLD_TIMEZONE,
+      );
+      return (
+        other.getHours() === zoned.getHours() &&
+        other.getMinutes() === zoned.getMinutes()
+      );
+    })
+  )
+    return null;
   // The timezone conversion can normalize a wall time in the spring DST gap.
   return householdLocalDate(instant) === day &&
     zoned.getHours() === Number(hour) &&
@@ -249,239 +265,248 @@ export async function historicalMealBatch(
   previewToken?: string,
 ): Promise<HistoricalMealBatchOut> {
   const apply = previewToken !== undefined;
-  return withTransaction(
-    db,
-    async (tx) => {
-      const transactionDb = databaseForTransaction(tx);
-      const owner = await currentMemberLedgerParty(transactionDb, actor);
-      if (!owner || owner.shortcode !== input.memberId)
-        throw createAppError(
-          "HOUSEHOLD_MEMBER_REQUIRED",
-          "This action requires an authorized Health connection.",
-        );
-      await requireHealthAccess(transactionDb, actor, owner.id, "history");
-
-      if (apply) {
-        await lockMealSlots(tx, input.slots);
-        // A member's receipt keys also span slots and sources.
-        await advisoryXactLocks(tx, "source", [
-          JSON.stringify(["historical-meal-member", owner.id]),
-        ]);
-        const [locked] = await lockLedgerPartiesForReference(tx, [
-          owner.shortcode,
-        ]);
-        if (locked?.id !== owner.id || locked.kind !== "member")
+  const execute = () =>
+    withTransaction<HistoricalMealBatchOut>(
+      db,
+      async (tx) => {
+        const transactionDb = databaseForTransaction(tx);
+        const owner = await currentMemberLedgerParty(transactionDb, actor);
+        if (!owner || owner.shortcode !== input.memberId)
           throw createAppError(
             "HOUSEHOLD_MEMBER_REQUIRED",
             "This action requires an authorized Health connection.",
           );
-        // Check again after lock waits so a revoked grant stops the write.
         await requireHealthAccess(transactionDb, actor, owner.id, "history");
-      }
-      const member = owner;
 
-      const resolveReference = await loadHistoricalFoodReferences(
-        tx,
-        input.slots.flatMap((slot) => slot.rows.map((row) => row.food)),
-        apply,
-        usdaClient,
-      );
-      const state = await loadHistoricalMealState(tx, input, member.id, apply);
-      const now = new Date();
-      const today = householdLocalDate(now);
+        if (apply) {
+          await lockMealSlots(tx, input.slots);
+          // A member's receipt keys also span slots and sources.
+          await advisoryXactLocks(tx, "source", [
+            JSON.stringify(["historical-meal-member", owner.id]),
+          ]);
+          const [locked] = await lockLedgerPartiesForReference(tx, [
+            owner.shortcode,
+          ]);
+          if (locked?.id !== owner.id || locked.kind !== "member")
+            throw createAppError(
+              "HOUSEHOLD_MEMBER_REQUIRED",
+              "This action requires an authorized Health connection.",
+            );
+          // Check again after lock waits so a revoked grant stops the write.
+          await requireHealthAccess(transactionDb, actor, owner.id, "history", {
+            lockGrant: true,
+          });
+        }
+        const member = owner;
 
-      const plans = [];
-      for (const slot of input.slots) {
-        const { date, mealType, targetMealId } = slot;
-        const candidates = state.candidates(slot);
-        const eligible = candidates.filter(({ view }) => view.canAppend);
-        const sourceOwned = eligible.filter(
-          (candidate) => candidate.sourceOwned,
+        const resolveReference = await loadHistoricalFoodReferences(
+          tx,
+          input.slots.flatMap((slot) => slot.rows.map((row) => row.food)),
+          apply,
+          usdaClient,
         );
-        const target = targetMealId
-          ? eligible.find(({ view }) => view.mealId === targetMealId)?.view
-              .mealId
-          : sourceOwned.length === 1
-            ? sourceOwned[0]!.view.mealId
-            : undefined;
-        const rows: PlannedRow[] = [];
-        for (const incoming of slot.rows) {
-          const { rowKey, evidence, food, decision } = incoming;
-          const receipt = state.receiptByKey.get(rowKey);
-          const confirmedAt = sourceInstant(date, evidence.sourceTime);
-          const resolved = resolveReference(food);
-          const sourceHash = await sourceRowFingerprint({
+        const state = await loadHistoricalMealState(
+          tx,
+          input,
+          member.id,
+          apply,
+        );
+        const now = new Date();
+        const today = householdLocalDate(now);
+
+        const plans = [];
+        for (const slot of input.slots) {
+          const { date, mealType, targetMealId } = slot;
+          const candidates = state.candidates(slot);
+          const eligible = candidates.filter(({ view }) => view.canAppend);
+          const sourceOwned = eligible.filter(
+            (candidate) => candidate.sourceOwned,
+          );
+          const target = targetMealId
+            ? eligible.find(({ view }) => view.mealId === targetMealId)?.view
+                .mealId
+            : sourceOwned.length === 1
+              ? sourceOwned[0]!.view.mealId
+              : undefined;
+          const rows: PlannedRow[] = [];
+          for (const incoming of slot.rows) {
+            const { rowKey, evidence, food, decision } = incoming;
+            const receipt = state.receiptByKey.get(rowKey);
+            const confirmedAt = sourceInstant(date, evidence.sourceTime);
+            const resolved = resolveReference(food);
+            const sourceHash = await sourceRowFingerprint({
+              date,
+              mealType,
+              evidence,
+              food,
+              resolvedId: resolved.identity,
+            });
+            const result: BatchRow = {
+              incoming,
+              ...reviewContribution(incoming, resolved),
+              reference: resolved.reference,
+              status: "ready",
+              mealId: target ?? null,
+            };
+            if (receipt) {
+              result.status = sourceRetryStatus(
+                receipt,
+                sourceHash,
+                await state.receiptEntryHash(receipt),
+              );
+              const originalMeal = state.mealById.get(receipt.mealId);
+              if (
+                result.status === "already_applied" &&
+                targetMealId &&
+                targetMealId !== originalMeal?.shortcode
+              )
+                result.status = "changed_source";
+              result.mealId = originalMeal
+                ? parseShortcodeFor("meal", originalMeal.shortcode)
+                : null;
+            } else if (decision === "skip") {
+              result.status = "skipped";
+            } else if (!confirmedAt) {
+              result.status = "invalid_time";
+              result.detail =
+                "The reported time does not exist in the household timezone.";
+            } else if (date > today || confirmedAt > now) {
+              result.status = "future_date";
+            } else if (resolved.error) {
+              result.status = "invalid_reference";
+              result.detail = resolved.error;
+            } else if (targetMealId && !target) {
+              result.status = "ineligible_meal";
+              result.detail = "Choose an eligible meal on this date and slot.";
+            } else if (food.sourceKind === "recipe" && resolved.recipe) {
+              const scale = Math.fround(food.scale);
+              const basis = yieldBasisFor(
+                null,
+                food.estimatedYieldGrams ?? null,
+                resolved.recipe.yield,
+                scale,
+              );
+              const share = definiteRecipePortionShare(food.amount, {
+                sourceRecipe: resolved.recipe,
+                basis,
+                scale,
+                actualYieldGrams: null,
+              });
+              if (recipePortionExceedsBatch(share)) {
+                result.status = "invalid_portion";
+                result.detail =
+                  "The portion exceeds the recipe batch. Review its amount or scale.";
+              }
+            }
+            if (
+              result.status === "ready" &&
+              candidates.length &&
+              decision !== "add"
+            )
+              result.status = "overlap";
+            rows.push({
+              result,
+              sourceHash,
+              confirmedAt,
+              referenceRevision: resolved.revision,
+            });
+          }
+          const output = {
             date,
             mealType,
-            evidence,
-            food,
-            resolvedId: resolved.identity,
-          });
-          const result: BatchRow = {
-            incoming,
-            ...reviewContribution(incoming, resolved),
-            reference: resolved.reference,
-            status: "ready",
-            mealId: target ?? null,
+            targetMealId: target ?? null,
+            existing: candidates.map(({ view }) => view),
+            rows: rows.map(({ result }) => result),
           };
-          if (receipt) {
-            result.status = sourceRetryStatus(
-              receipt,
-              sourceHash,
-              await state.receiptEntryHash(receipt),
-            );
-            const originalMeal = state.mealById.get(receipt.mealId);
-            if (
-              result.status === "already_applied" &&
-              targetMealId &&
-              targetMealId !== originalMeal?.shortcode
-            )
-              result.status = "changed_source";
-            result.mealId = originalMeal
-              ? parseShortcodeFor("meal", originalMeal.shortcode)
-              : null;
-          } else if (decision === "skip") {
-            result.status = "skipped";
-          } else if (!confirmedAt) {
-            result.status = "invalid_time";
-            result.detail =
-              "The reported time does not exist in the household timezone.";
-          } else if (date > today || confirmedAt > now) {
-            result.status = "future_date";
-          } else if (resolved.error) {
-            result.status = "invalid_reference";
-            result.detail = resolved.error;
-          } else if (targetMealId && !target) {
-            result.status = "ineligible_meal";
-            result.detail = "Choose an eligible meal on this date and slot.";
-          } else if (food.sourceKind === "recipe" && resolved.recipe) {
-            const scale = Math.fround(food.scale);
-            const basis = yieldBasisFor(
-              null,
-              food.estimatedYieldGrams ?? null,
-              resolved.recipe.yield,
-              scale,
-            );
-            const share = definiteRecipePortionShare(food.amount, {
-              sourceRecipe: resolved.recipe,
-              basis,
-              scale,
-              actualYieldGrams: null,
-            });
-            if (recipePortionExceedsBatch(share)) {
-              result.status = "invalid_portion";
-              result.detail =
-                "The portion exceeds the recipe batch. Review its amount or scale.";
+          plans.push({
+            output,
+            rows,
+            revisions: candidates.map(({ revision }) => revision),
+          });
+        }
+
+        const token = await sourcePreviewToken("meal.history", {
+          input,
+          member: member.id,
+          plans,
+        });
+        const result: HistoricalMealBatchOut = {
+          outcome: "preview",
+          previewToken: token,
+          slots: plans.map(({ output }) => output),
+        };
+        if (!apply) {
+          for (const { rows } of plans) {
+            for (const { result: row } of rows) {
+              const receipt = state.receiptByKey.get(row.incoming.rowKey);
+              if (receipt) row.recordedEvidence = receipt.provenance;
             }
           }
-          if (
-            result.status === "ready" &&
-            candidates.length &&
-            decision !== "add"
-          )
-            result.status = "overlap";
-          rows.push({
-            result,
-            sourceHash,
-            confirmedAt,
-            referenceRevision: resolved.revision,
-          });
+          return result;
         }
-        const output = {
-          date,
-          mealType,
-          targetMealId: target ?? null,
-          existing: candidates.map(({ view }) => view),
-          rows: rows.map(({ result }) => result),
-        };
-        plans.push({
-          output,
-          rows,
-          revisions: candidates.map(({ revision }) => revision),
-        });
-      }
 
-      const token = await sourcePreviewToken("meal.history", {
-        input,
-        member: member.id,
-        plans,
-      });
-      const result: HistoricalMealBatchOut = {
-        outcome: "preview",
-        previewToken: token,
-        slots: plans.map(({ output }) => output),
-      };
-      if (!apply) {
-        for (const { rows } of plans) {
-          for (const { result: row } of rows) {
-            const receipt = state.receiptByKey.get(row.incoming.rowKey);
-            if (receipt) row.recordedEvidence = receipt.provenance;
+        const rows = plans.flatMap((plan) => plan.rows);
+        const allowed = new Set<BatchRow["status"]>([
+          "ready",
+          "already_applied",
+          "skipped",
+        ]);
+        if (rows.some(({ result }) => !allowed.has(result.status))) {
+          return { ...result, outcome: "blocked" };
+        }
+        // An exact resend is safe after a lost response, even though its original
+        // preview described uncommitted rows. Every saved target was rechecked.
+        if (!rows.some(({ result }) => result.status === "ready"))
+          return { ...result, outcome: "applied" };
+        if (token !== previewToken)
+          return { ...result, outcome: "stale_preview" };
+
+        for (const { output, rows } of plans) {
+          const ready = rows.filter(({ result }) => result.status === "ready");
+          if (!ready.length) continue;
+          const existing = [...state.mealById.values()].find(
+            (row) => row.shortcode === output.targetMealId,
+          );
+          let target: Target;
+          if (existing) {
+            target = {
+              id: existing.id,
+              shortcode: parseShortcodeFor("meal", existing.shortcode),
+            };
+          } else {
+            const created = await createMealWithEntityId(
+              transactionDb,
+              {
+                date: output.date,
+                mealType: output.mealType,
+                mealKind: "other",
+                name: MEAL_TYPE_LABELS[output.mealType],
+              },
+              actor,
+            );
+            target = { id: created.entityId, shortcode: created.output.id };
           }
+          output.targetMealId = target.shortcode;
+          for (const row of ready)
+            await saveHistoricalRow(
+              tx,
+              transactionDb,
+              actor,
+              { id: member.id, shortcode: input.memberId },
+              input.source,
+              target,
+              row,
+            );
         }
-        return result;
-      }
-
-      const rows = plans.flatMap((plan) => plan.rows);
-      const allowed = new Set<BatchRow["status"]>([
-        "ready",
-        "already_applied",
-        "skipped",
-      ]);
-      if (rows.some(({ result }) => !allowed.has(result.status))) {
-        return { ...result, outcome: "blocked" };
-      }
-      // An exact resend is safe after a lost response, even though its original
-      // preview described uncommitted rows. Every saved target was rechecked.
-      if (!rows.some(({ result }) => result.status === "ready"))
+        await recordChange(transactionDb, {
+          kind: "source",
+          categories: ["meal"],
+        });
         return { ...result, outcome: "applied" };
-      if (token !== previewToken)
-        return { ...result, outcome: "stale_preview" };
-
-      for (const { output, rows } of plans) {
-        const ready = rows.filter(({ result }) => result.status === "ready");
-        if (!ready.length) continue;
-        const existing = [...state.mealById.values()].find(
-          (row) => row.shortcode === output.targetMealId,
-        );
-        let target: Target;
-        if (existing) {
-          target = {
-            id: existing.id,
-            shortcode: parseShortcodeFor("meal", existing.shortcode),
-          };
-        } else {
-          const created = await createMealWithEntityId(
-            transactionDb,
-            {
-              date: output.date,
-              mealType: output.mealType,
-              mealKind: "other",
-              name: MEAL_TYPE_LABELS[output.mealType],
-            },
-            actor,
-          );
-          target = { id: created.entityId, shortcode: created.output.id };
-        }
-        output.targetMealId = target.shortcode;
-        for (const row of ready)
-          await saveHistoricalRow(
-            tx,
-            transactionDb,
-            actor,
-            { id: member.id, shortcode: input.memberId },
-            input.source,
-            target,
-            row,
-          );
-      }
-      await recordChange(transactionDb, {
-        kind: "source",
-        categories: ["meal"],
-      });
-      return { ...result, outcome: "applied" };
-    },
-    apply
-      ? undefined
-      : { isolationLevel: "repeatable read", accessMode: "read only" },
-  );
+      },
+      apply
+        ? undefined
+        : { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+  return withoutTraceErrorDetails(execute);
 }

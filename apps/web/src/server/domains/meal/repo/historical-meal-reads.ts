@@ -23,6 +23,7 @@ import {
   mealRecipePortion,
   mealSourceReceipt,
   product,
+  productUnitMappings,
   recipe,
 } from "~/server/db/schema";
 import {
@@ -78,6 +79,7 @@ export async function loadHistoricalFoodReferences(
       shortcode: ingredient.shortcode,
       name: ingredient.name,
       recipeId: ingredient.recipeId,
+      parentId: ingredient.derivedFromIngredientId,
     })
     .from(ingredient)
     .where(
@@ -119,6 +121,39 @@ export async function loadHistoricalFoodReferences(
       : []
     ).map((row) => [row.shortcode, row]),
   );
+
+  if (lock) {
+    const parents = [...ingredientRows.values()].flatMap((row) =>
+      row.parentId ? [row.parentId] : [],
+    );
+    if (parents.length)
+      await tx
+        .select({ id: ingredient.id })
+        .from(ingredient)
+        .where(inArray(ingredient.id, parents))
+        .orderBy(ingredient.id)
+        .for("share");
+    const dependencies = [
+      ...parents,
+      ...[...ingredientRows.values()].map((row) => row.id),
+    ];
+    const linked = dependencies.length
+      ? await tx
+          .select({ id: product.id })
+          .from(product)
+          .where(inArray(product.ingredientId, dependencies))
+          .orderBy(product.id)
+          .for("share")
+      : [];
+    const ids = [...linked, ...productRows.values()].map((row) => row.id);
+    if (ids.length)
+      await tx
+        .select({ id: productUnitMappings.id })
+        .from(productUnitMappings)
+        .where(inArray(productUnitMappings.productId, ids))
+        .orderBy(productUnitMappings.id)
+        .for("share");
+  }
 
   // Identifier writers lock the owning Product before changing its IDs.
   // Re-read those bindings after taking the Product locks for apply.

@@ -109,11 +109,23 @@ export const databaseTraceCaller = (): string | undefined => {
   );
 };
 
+// A driver error may embed user-supplied SQL parameters. Keep the protection
+// active across nested spans, including transaction rollback.
+const privateScope = "db.private";
+export function withoutTraceErrorDetails<T>(work: () => T): T {
+  return traceContext.run(
+    [...(traceContext.getStore() ?? []), privateScope],
+    work,
+  );
+}
+
 const MAX_SPAN_ERROR_MESSAGE = 1_000;
 
 const safeErrorAttributes = (
   error: unknown,
 ): { type: string; message?: string; code?: string } => {
+  if (traceContext.getStore()?.includes(privateScope))
+    return { type: "PrivateError" };
   try {
     const type =
       error instanceof Error
