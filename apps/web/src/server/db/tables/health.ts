@@ -12,8 +12,10 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -27,11 +29,6 @@ const owner = () =>
     .notNull()
     .$type<LedgerPartyId>()
     .references(() => ledgerParty.id);
-const sampleKey = () => ({
-  memberId: owner(),
-  type: text("type").notNull(),
-  uuid: uuid("uuid").notNull(),
-});
 export const healthConnection = pgTable(
   "HealthConnection",
   {
@@ -75,31 +72,64 @@ export const healthCoverage = pgTable(
   },
   (t) => [primaryKey({ columns: [t.memberId, t.type] })],
 );
-// A deleted UUID retains only its key, preventing a stale device from restoring the value.
-export const healthSample = pgTable(
-  "HealthSample",
+// One member's history of one type. Readings carry this id in place of both keys.
+export const healthStream = pgTable(
+  "HealthStream",
   {
-    ...sampleKey(),
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    memberId: owner(),
+    type: text("type").notNull(),
+  },
+  (t) => [uniqueIndex("HealthStream_member_type").on(t.memberId, t.type)],
+);
+const streamId = () =>
+  integer("streamId")
+    .notNull()
+    .references(() => healthStream.id);
+// The app, device and unit text that most readings in a stream share.
+export const healthOrigin = pgTable(
+  "HealthOrigin",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    streamId: streamId(),
+    hash: text("hash").notNull(),
+    source: text("source").notNull(),
+    unit: text("unit"),
+    envelope: text("envelope").notNull(),
+  },
+  (t) => [uniqueIndex("HealthOrigin_stream_hash").on(t.streamId, t.hash)],
+);
+// A deleted UUID retains only its key, preventing a stale device from restoring the value.
+// Columns run widest first so millions of rows carry no padding.
+export const healthReading = pgTable(
+  "HealthReading",
+  {
+    uuid: uuid("uuid").notNull(),
     start: timestamp("start"),
     end: timestamp("end"),
-    source: text("source"),
-    label: text("label"),
-    unit: text("unit"),
     value: doublePrecision("value"),
-    detail: text("detail"),
-    parts: integer("parts").notNull().default(0),
+    streamId: streamId(),
+    // No foreign key: it would scan every reading for each origin an erase deletes.
+    originId: integer("originId"),
+    parts: smallint("parts").notNull().default(0),
+    // How `detail` was split; see `detail-codec.ts`.
+    flags: smallint("flags").notNull().default(0),
+    label: text("label"),
+    extra: text("extra"),
   },
   (t) => [
-    primaryKey({ columns: [t.memberId, t.type, t.uuid] }),
-    index("HealthSample_time").on(t.memberId, t.type, t.start, t.uuid),
+    primaryKey({ columns: [t.streamId, t.uuid] }),
+    // Leaves out `uuid`: few readings share a start, so sorting ties costs less than storing it.
+    index("HealthReading_time").on(t.streamId, t.start),
   ],
 );
-export const healthSamplePart = pgTable(
-  "HealthSamplePart",
+export const healthReadingPart = pgTable(
+  "HealthReadingPart",
   {
-    ...sampleKey(),
-    index: integer("index").notNull(),
+    streamId: streamId(),
+    uuid: uuid("uuid").notNull(),
+    index: smallint("index").notNull(),
     data: text("data").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.memberId, t.type, t.uuid, t.index] })],
+  (t) => [primaryKey({ columns: [t.streamId, t.uuid, t.index] })],
 );

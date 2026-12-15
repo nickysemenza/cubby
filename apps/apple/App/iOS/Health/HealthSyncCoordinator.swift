@@ -119,7 +119,9 @@ final class HealthSyncCoordinator {
             uploader: { batch in
                 guard await self.active == token else { throw HealthSyncControlError.scopeSuperseded }
                 do {
-                    try await HealthUpload.send(try Self.envelope(batch, scope.generation), to: client)
+                    try await HealthUpload.send(
+                        try Self.envelope(batch, scope.generation),
+                        historyImported: batch.historyImported, to: client)
                 } catch let error as CubbyAPIError {
                     switch error.status {
                     case 401, 403:
@@ -190,7 +192,14 @@ final class HealthSyncCoordinator {
             while let next = pendingProgress {
                 pendingProgress = nil
                 guard next.token == active else { continue }
-                _ = try? await next.client.reportHealthProgress(next.progress)
+                do {
+                    _ = try await next.client.reportHealthProgress(next.progress)
+                } catch let error as CubbyAPIError where error.status == 401 || error.status == 403 {
+                    // The server ended this connection, so an idle phone must stop and offer Connect.
+                    if next.token == active { await stop() }
+                } catch {
+                    // The next report replaces this one.
+                }
             }
             progressReport = nil
         }

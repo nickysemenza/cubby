@@ -61,6 +61,8 @@ for (const entity of entities) {
 // internal edges (session -> user, oauth_refresh_token -> oauth_client, etc.)
 // all need an entry here as well, since none of them are app-domain entities.
 const NON_ENTITY_FK_TARGETS = {
+  HealthStream:
+    "one member's history of one type, read only through the Health archive",
   CoachingProgram:
     "private program versions referenced by weekly coaching decisions",
   BrowserCompanionGrant:
@@ -143,13 +145,9 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason: "sync progress belongs to the member’s private archive",
   },
-  "HealthSample.memberId": {
+  "HealthStream.memberId": {
     classification: "ownership",
-    reason: "sample reads require a separate health access check",
-  },
-  "HealthSamplePart.memberId": {
-    classification: "ownership",
-    reason: "upload fragments belong to the member’s private archive",
+    reason: "reading lookups require a separate health access check",
   },
   "CoachingProgram.memberId": {
     classification: "ownership",

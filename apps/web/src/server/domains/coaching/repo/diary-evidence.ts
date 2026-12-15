@@ -135,10 +135,12 @@ export async function getDiaryAndWeightEvidenceStart(
        WHERE pr."ledgerPartyId" = ${memberId} AND ${notDeleted("pr")}
       UNION ALL
       SELECT (min(s."start") AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date AS d
-        FROM "HealthSample" s
-       WHERE s."memberId" = ${memberId}
-         AND s."type" = 'HKQuantityTypeIdentifierBodyMass'
-         AND s."unit" = 'kg'
+        FROM "HealthReading" s
+        JOIN "HealthOrigin" o ON o.id = s."originId" AND o."unit" = 'kg'
+       WHERE s."streamId" = (
+               SELECT h.id FROM "HealthStream" h
+                WHERE h."memberId" = ${memberId}
+                  AND h."type" = 'HKQuantityTypeIdentifierBodyMass')
          AND s."value" > 0
     ) bounds
   `);

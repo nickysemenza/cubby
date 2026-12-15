@@ -21,6 +21,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  lte,
   max,
   or,
   notExists,
@@ -45,15 +46,24 @@ import {
   coachingDailyState,
   coachingDiaryDay,
   healthConnection as connection,
-  healthSample as sample,
   healthCoverage as coverage,
-  healthSamplePart as part,
+  healthOrigin as origin,
+  healthReading as reading,
+  healthReadingPart as part,
+  healthStream as stream,
   healthClientGrant as grant,
   ledgerParty,
 } from "~/server/db/schema";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
+
+import {
+  joinDetail,
+  originHash,
+  splitDetail,
+  type Origin,
+} from "./detail-codec";
 
 function denied(): never {
   throw createAppError(
@@ -169,27 +179,78 @@ async function checkInstall(
   if (!owned) denied();
   return owned.id;
 }
+const memberStreams = (db: Database, id: LedgerPartyId) =>
+  getDb(db)
+    .select({ id: stream.id })
+    .from(stream)
+    .where(eq(stream.memberId, id));
 // A partial upload must never be assembled from bytes left by an older connection.
 async function discardStagedParts(db: Database, id: LedgerPartyId) {
   const client = getDb(db);
   await client.delete(part).where(
     and(
-      eq(part.memberId, id),
+      inArray(part.streamId, memberStreams(db, id)),
       notExists(
         client
-          .select({ uuid: sample.uuid })
-          .from(sample)
+          .select({ uuid: reading.uuid })
+          .from(reading)
           .where(
             and(
-              eq(sample.memberId, part.memberId),
-              eq(sample.type, part.type),
-              eq(sample.uuid, part.uuid),
-              isNotNull(sample.start),
+              eq(reading.streamId, part.streamId),
+              eq(reading.uuid, part.uuid),
+              isNotNull(reading.start),
             ),
           ),
       ),
     ),
   );
+}
+// The caller holds this member and type's advisory lock, so ids are never created twice.
+async function ensureStream(
+  db: Database,
+  memberId: LedgerPartyId,
+  type: string,
+) {
+  const client = getDb(db);
+  const [known] = await client
+    .select({ id: stream.id })
+    .from(stream)
+    .where(and(eq(stream.memberId, memberId), eq(stream.type, type)));
+  if (known) return known.id;
+  const [created] = await client
+    .insert(stream)
+    .values({ memberId, type })
+    .returning({ id: stream.id });
+  return created!.id;
+}
+// The caller holds the stream's advisory lock.
+async function ensureOrigins(
+  db: Database,
+  streamId: number,
+  origins: ReadonlyMap<string, Origin>,
+) {
+  const client = getDb(db);
+  const columns = { id: origin.id, hash: origin.hash };
+  const known = await client
+    .select(columns)
+    .from(origin)
+    .where(
+      and(
+        eq(origin.streamId, streamId),
+        inArray(origin.hash, [...origins.keys()]),
+      ),
+    );
+  const ids = new Map(known.map((row) => [row.hash, row.id]));
+  const missing = [...origins].flatMap(([hash, value]) =>
+    ids.has(hash) ? [] : [{ streamId, hash, ...value }],
+  );
+  if (missing.length)
+    for (const row of await client
+      .insert(origin)
+      .values(missing)
+      .returning(columns))
+      ids.set(row.hash, row.id);
+  return ids;
 }
 export function connectHealth(
   context: AuthenticatedOperationContext,
@@ -289,8 +350,11 @@ export function disconnectHealth(
       await client
         .delete(coachingDiaryDay)
         .where(eq(coachingDiaryDay.memberId, id));
-      await client.delete(part).where(eq(part.memberId, id));
-      await client.delete(sample).where(eq(sample.memberId, id));
+      const streams = memberStreams(db, id);
+      await client.delete(part).where(inArray(part.streamId, streams));
+      await client.delete(reading).where(inArray(reading.streamId, streams));
+      await client.delete(origin).where(inArray(origin.streamId, streams));
+      await client.delete(stream).where(eq(stream.memberId, id));
       await client.delete(coverage).where(eq(coverage.memberId, id));
     }
   });
@@ -328,7 +392,7 @@ export function authorizeClient(
       });
   });
 }
-const identity = [sample.memberId, sample.type, sample.uuid];
+const identity = [reading.streamId, reading.uuid];
 export function uploadHealth(
   context: AuthenticatedOperationContext,
   input: HealthBatch | HealthPart | HealthProgress,
@@ -379,13 +443,14 @@ export function uploadHealth(
       if (!active?.types.includes(type)) denied();
       // Coverage counts are read-modify-write per type.
       await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
-      const scope = and(eq(sample.memberId, memberId), eq(sample.type, type));
-      const parts = and(eq(part.memberId, memberId), eq(part.type, type));
+      const streamId = await ensureStream(db, memberId, type);
+      const scope = eq(reading.streamId, streamId);
+      const parts = eq(part.streamId, streamId);
       if ("data" in input) {
         const [existing] = await client
-          .select({ uuid: sample.uuid })
-          .from(sample)
-          .where(and(scope, eq(sample.uuid, input.uuid)));
+          .select({ uuid: reading.uuid })
+          .from(reading)
+          .where(and(scope, eq(reading.uuid, input.uuid)));
         if (!existing) {
           if (input.index === 0)
             await client
@@ -394,14 +459,13 @@ export function uploadHealth(
           await client
             .insert(part)
             .values({
-              memberId,
-              type,
+              streamId,
               uuid: input.uuid,
               index: input.index,
               data: input.data,
             })
             .onConflictDoUpdate({
-              target: [part.memberId, part.type, part.uuid, part.index],
+              target: [part.streamId, part.uuid, part.index],
               set: { data: input.data },
             });
         }
@@ -416,9 +480,9 @@ export function uploadHealth(
       const keys = [...new Set([...incoming, ...deleted])];
       const prior = keys.length
         ? await client
-            .select({ uuid: sample.uuid, start: sample.start })
-            .from(sample)
-            .where(and(scope, inArray(sample.uuid, keys)))
+            .select({ uuid: reading.uuid, start: reading.start })
+            .from(reading)
+            .where(and(scope, inArray(reading.uuid, keys)))
         : [];
       let delta = 0;
       for (const row of prior) {
@@ -440,19 +504,19 @@ export function uploadHealth(
       }
       if (deleted.size) {
         await client
-          .insert(sample)
-          .values([...deleted].map((uuid) => ({ memberId, type, uuid })))
+          .insert(reading)
+          .values([...deleted].map((uuid) => ({ streamId, uuid })))
           .onConflictDoUpdate({
             target: identity,
             set: {
               start: null,
               end: null,
-              source: null,
-              label: null,
-              unit: null,
               value: null,
-              detail: null,
+              originId: null,
               parts: 0,
+              flags: 0,
+              label: null,
+              extra: null,
             },
           });
         await client
@@ -465,46 +529,60 @@ export function uploadHealth(
         ).values(),
       ]
         .filter((row) => !deleted.has(row.uuid.toLowerCase()))
-        .map((row) => ({
-          ...row,
-          memberId,
-          type,
-          start: new Date(row.start),
-          end: new Date(row.end),
-        }));
-      if (rows.length) {
-        for (const row of rows) {
-          if (row.end < row.start || row.parts > 0 !== (row.detail === null))
+        .map(({ detail, start, end, source, unit, label, ...row }) => {
+          const time = { start: new Date(start), end: new Date(end) };
+          if (time.end < time.start || row.parts > 0 !== (detail === null))
             throw createAppError(
               "HEALTH_UPLOAD_INVALID",
               "Invalid Health sample envelope.",
             );
-        }
+          const { envelope, ...stored } =
+            detail === null
+              ? { envelope: "{}", flags: 0, extra: null }
+              : splitDetail({ ...time, value: row.value }, detail);
+          const from = { source, unit, envelope };
+          return {
+            origin: from,
+            hash: originHash(from),
+            row: { ...row, ...time, ...stored, label, streamId },
+          };
+        });
+      if (rows.length) {
+        const origins = await ensureOrigins(
+          db,
+          streamId,
+          new Map(rows.map((entry) => [entry.hash, entry.origin])),
+        );
         // Snapshot queries (activity summaries, characteristics, medications) return revised
         // values under a stable key. An explicit deletion always wins, even on a replay.
         const inserted = await client
-          .insert(sample)
-          .values(rows)
+          .insert(reading)
+          .values(
+            rows.map((entry) => ({
+              ...entry.row,
+              originId: origins.get(entry.hash)!,
+            })),
+          )
           .onConflictDoUpdate({
             target: identity,
             set: {
               start: sql`excluded."start"`,
               end: sql`excluded."end"`,
-              source: sql`excluded."source"`,
-              label: sql`excluded."label"`,
-              unit: sql`excluded."unit"`,
               value: sql`excluded."value"`,
-              detail: sql`excluded."detail"`,
+              originId: sql`excluded."originId"`,
+              flags: sql`excluded."flags"`,
+              label: sql`excluded."label"`,
+              extra: sql`excluded."extra"`,
             },
             setWhere: and(
-              isNotNull(sample.start),
-              eq(sample.parts, 0),
+              isNotNull(reading.start),
+              eq(reading.parts, 0),
               sql`excluded."parts" = 0`,
-              sql`(${sample.label},${sample.detail},${sample.value},${sample.unit},${sample.source},${sample.start},${sample.end})
-              IS DISTINCT FROM (excluded."label",excluded."detail",excluded."value",excluded."unit",excluded."source",excluded."start",excluded."end")`,
+              sql`(${reading.label},${reading.extra},${reading.flags},${reading.value},${reading.originId},${reading.start},${reading.end})
+              IS DISTINCT FROM (excluded."label",excluded."extra",excluded."flags",excluded."value",excluded."originId",excluded."start",excluded."end")`,
             ),
           })
-          .returning({ uuid: sample.uuid, parts: sample.parts });
+          .returning({ uuid: reading.uuid, parts: reading.parts });
         const segmented = inserted.filter((row) => row.parts > 0);
         if (segmented.length) {
           const sums = await client
@@ -553,6 +631,16 @@ export function uploadHealth(
   );
 }
 
+// Reads one index entry per type. `min` and `max` over a join would read every reading.
+const endpoint = (direction: "asc" | "desc") =>
+  sql<Date | null>`(
+    select s."start" from "HealthReading" s
+     where s."streamId" = ${stream.id} and s."start" is not null
+       and (${stream.type} <> 'HKActivitySummaryTypeIdentifier' or s."start" >= '2014-01-01')
+     order by s."start" ${sql.raw(direction)} limit 1)`.mapWith(
+    coverage.checkedAt,
+  );
+
 export async function healthStatus(
   context: AuthenticatedOperationContext,
   member?: LedgerPartyShortcode,
@@ -589,16 +677,17 @@ export async function healthStatus(
       checkedAt: coverage.checkedAt,
       complete: coverage.complete,
       count: coverage.count,
-      earliest:
-        sql<Date | null>`(select min(s.start) from "HealthSample" s where s."memberId" = "HealthCoverage"."memberId" and s.type = "HealthCoverage".type and (s.type <> 'HKActivitySummaryTypeIdentifier' or s.start >= '2014-01-01'))`.mapWith(
-          coverage.checkedAt,
-        ),
-      latest:
-        sql<Date | null>`(select max(s.start) from "HealthSample" s where s."memberId" = "HealthCoverage"."memberId" and s.type = "HealthCoverage".type and (s.type <> 'HKActivitySummaryTypeIdentifier' or s.start >= '2014-01-01'))`.mapWith(
-          coverage.checkedAt,
-        ),
+      earliest: endpoint("asc"),
+      latest: endpoint("desc"),
     })
     .from(coverage)
+    .leftJoin(
+      stream,
+      and(
+        eq(stream.memberId, coverage.memberId),
+        eq(stream.type, coverage.type),
+      ),
+    )
     .where(eq(coverage.memberId, target.id))
     .orderBy(coverage.type);
   return {
@@ -629,6 +718,16 @@ export async function healthStatus(
     })),
   };
 }
+// A scalar lookup lets Postgres walk the stream's index. Joining the stream instead makes it
+// plan for an average stream and scan every reading.
+const inStream = (db: Database, memberId: LedgerPartyId, type: string) =>
+  eq(
+    reading.streamId,
+    getDb(db)
+      .select({ id: stream.id })
+      .from(stream)
+      .where(and(eq(stream.memberId, memberId), eq(stream.type, type))),
+  );
 export async function browseHealth(
   db: Database,
   id: LedgerPartyId,
@@ -644,35 +743,36 @@ export async function browseHealth(
   const cursor = date && uuid ? { start: date, uuid } : undefined;
   const rows = await getDb(db)
     .select({
-      uuid: sample.uuid,
-      start: sample.start,
-      end: sample.end,
-      source: sample.source,
-      label: sample.label,
-      value: sample.value,
-      unit: sample.unit,
-      parts: sample.parts,
+      uuid: reading.uuid,
+      start: reading.start,
+      end: reading.end,
+      source: origin.source,
+      label: reading.label,
+      value: reading.value,
+      unit: origin.unit,
+      parts: reading.parts,
     })
-    .from(sample)
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
     .where(
       and(
-        eq(sample.memberId, id),
-        eq(sample.type, input.type),
-        isNotNull(sample.start),
-        input.from ? gte(sample.start, new Date(input.from)) : undefined,
-        input.before ? lt(sample.start, new Date(input.before)) : undefined,
+        inStream(db, id, input.type),
+        isNotNull(reading.start),
+        input.from ? gte(reading.start, new Date(input.from)) : undefined,
+        input.before ? lt(reading.start, new Date(input.before)) : undefined,
+        cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
         cursor
           ? or(
-              lt(sample.start, new Date(cursor.start)),
+              lt(reading.start, new Date(cursor.start)),
               and(
-                eq(sample.start, new Date(cursor.start)),
-                lt(sample.uuid, cursor.uuid),
+                eq(reading.start, new Date(cursor.start)),
+                lt(reading.uuid, cursor.uuid),
               ),
             )
           : undefined,
       ),
     )
-    .orderBy(desc(sample.start), desc(sample.uuid))
+    .orderBy(desc(reading.start), desc(reading.uuid))
     .limit(input.limit + 1);
   const last = rows[input.limit - 1];
   return {
@@ -694,28 +794,39 @@ export async function healthDetail(
   input: { type: string; uuid: string; index: number },
 ) {
   const [row] = await getDb(db)
-    .select({ parts: sample.parts, detail: sample.detail, data: part.data })
-    .from(sample)
+    .select({
+      start: reading.start,
+      end: reading.end,
+      value: reading.value,
+      parts: reading.parts,
+      flags: reading.flags,
+      extra: reading.extra,
+      envelope: origin.envelope,
+      data: part.data,
+    })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
     .leftJoin(
       part,
       and(
-        eq(part.memberId, sample.memberId),
-        eq(part.type, sample.type),
-        eq(part.uuid, sample.uuid),
+        eq(part.streamId, reading.streamId),
+        eq(part.uuid, reading.uuid),
         eq(part.index, input.index),
       ),
     )
     .where(
       and(
-        eq(sample.memberId, id),
-        eq(sample.type, input.type),
-        eq(sample.uuid, input.uuid),
-        isNotNull(sample.start),
+        inStream(db, id, input.type),
+        eq(reading.uuid, input.uuid),
+        isNotNull(reading.start),
       ),
     );
-  if (!row || input.index >= Math.max(1, row.parts)) denied();
+  if (!row?.start || !row.end || input.index >= Math.max(1, row.parts))
+    denied();
   return {
-    data: row.detail ?? row.data ?? denied(),
+    data: row.parts
+      ? (row.data ?? denied())
+      : joinDetail({ ...row, start: row.start, end: row.end }),
     parts: Math.max(1, row.parts),
   };
 }
@@ -728,22 +839,22 @@ export async function getHealthWeights(
 ) {
   // Prefer an original scale reading over a mirrored weigh-in, then the first reading of the household day.
   const rows = await getDb(db)
-    .select({ start: sample.start, value: sample.value })
-    .from(sample)
+    .select({ start: reading.start, value: reading.value })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
     .where(
       and(
-        eq(sample.memberId, memberId),
-        eq(sample.type, "HKQuantityTypeIdentifierBodyMass"),
-        eq(sample.unit, "kg"),
-        isNotNull(sample.value),
-        gte(sample.start, householdDateTime(from)),
-        lt(sample.start, householdDateTime(shiftPlainDate(to, 1))),
+        inStream(db, memberId, "HKQuantityTypeIdentifierBodyMass"),
+        eq(origin.unit, "kg"),
+        isNotNull(reading.value),
+        gte(reading.start, householdDateTime(from)),
+        lt(reading.start, householdDateTime(shiftPlainDate(to, 1))),
       ),
     )
     .orderBy(
-      desc(sql`lower(${sample.source}) like '%inbody%'`),
-      asc(sample.start),
-      asc(sample.uuid),
+      desc(sql`lower(${origin.source}) like '%inbody%'`),
+      asc(reading.start),
+      asc(reading.uuid),
     );
   const weights = new Map<string, number>();
   for (const row of rows) {
@@ -769,30 +880,30 @@ export async function healthSeries(
   if (!quantity && !summary) return { points: [], unit: null, label: "" };
   const name = input.type.slice("HKQuantityTypeIdentifier".length);
   const sum = quantity && cumulative.test(name);
-  const day = sql<string>`to_char(("start" at time zone 'UTC') at time zone ${HOUSEHOLD_TIMEZONE}, 'YYYY-MM-DD')`;
+  const day = sql<string>`to_char((${reading.start} at time zone 'UTC') at time zone ${HOUSEHOLD_TIMEZONE}, 'YYYY-MM-DD')`;
   const rows = await getDb(db)
     .select({
       day,
-      unit: sample.unit,
+      unit: origin.unit,
       value: (sum
-        ? sql<number>`sum("value")`
-        : sql<number>`avg("value")`
+        ? sql<number>`sum(${reading.value})`
+        : sql<number>`avg(${reading.value})`
       ).mapWith(Number),
     })
-    .from(sample)
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
     .where(
       and(
-        eq(sample.memberId, id),
-        eq(sample.type, input.type),
+        inStream(db, id, input.type),
         gte(
-          sample.start,
+          reading.start,
           householdDateTime(shiftPlainDate(today, 1 - input.days)),
         ),
-        lt(sample.start, householdDateTime(shiftPlainDate(today, 1))),
-        isNotNull(sample.value),
+        lt(reading.start, householdDateTime(shiftPlainDate(today, 1))),
+        isNotNull(reading.value),
       ),
     )
-    .groupBy(sql`1, 2`, ...(sum ? [sample.source] : []))
+    .groupBy(sql`1, 2`, ...(sum ? [origin.source] : []))
     .orderBy(sql`1 asc, 3 desc`);
   const unit = rows.at(-1)?.unit ?? null;
   const points = rows

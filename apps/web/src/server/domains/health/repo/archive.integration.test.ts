@@ -25,6 +25,10 @@ import { repositoryTransaction } from "~/server/db/repository-access.boundary";
 import {
   coachingDailyState,
   coachingDiaryDay,
+  healthOrigin,
+  healthReading,
+  healthReadingPart,
+  healthStream,
   mealFoodEntry,
   mealRecipe,
   mealRecipePortion,
@@ -756,6 +760,51 @@ describe("Health archive", () => {
     expect((await healthStatus(phone)).coverage[0]?.count).toBe(1);
     await disconnectHealth(phone, true);
     expect((await healthStatus(phone)).coverage).toEqual([]);
+  });
+  it("stores shared text once, returns each detail unchanged and erases everything", async () => {
+    const { phone, owner, batch, record } = await setup();
+    const client = getDb(ctx.db);
+    const shared =
+      '"sampleType":"HKQuantityTypeIdentifierBodyMass","sourceRevision":{"version":"1"}';
+    const samples = [
+      { ...record, detail: `{"count":1,${shared}}` },
+      {
+        ...record,
+        uuid: randomUUID(),
+        detail: `{"count":3,"metadata":{"note":"é"},${shared}}`,
+      },
+      { ...record, uuid: randomUUID(), detail: "{ }" },
+    ];
+    await uploadHealth(phone, { ...batch, samples });
+    const origins = () => client.select().from(healthOrigin);
+    expect((await origins()).map((row) => row.envelope).sort()).toEqual(
+      [`{${shared}}`, "{}"].sort(),
+    );
+    const detail = (uuid: string) =>
+      healthDetail(ctx.db, owner.id, { type, uuid, index: 0 });
+    for (const sample of samples)
+      expect((await detail(sample.uuid)).data).toBe(sample.detail);
+
+    const before = await client.select().from(healthReading);
+    const next = `{"count":1,"sourceRevision":{"version":"2"}}`;
+    await uploadHealth(phone, {
+      ...batch,
+      samples: [{ ...samples[0]!, detail: next }, ...samples.slice(1)],
+    });
+    expect((await detail(record.uuid)).data).toBe(next);
+    expect(await origins()).toHaveLength(3);
+    expect(await client.select().from(healthReading)).toHaveLength(
+      before.length,
+    );
+
+    await disconnectHealth(phone, true);
+    for (const table of [
+      healthStream,
+      healthOrigin,
+      healthReading,
+      healthReadingPart,
+    ])
+      expect(await client.select().from(table)).toEqual([]);
   });
   it("publishes large samples only once all parts arrive", async () => {
     const { phone, owner, batch, record } = await setup();

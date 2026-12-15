@@ -1,7 +1,8 @@
 import CubbyAPI
 import Foundation
 
-/// Each page is safe to resend after interruption. Only the final envelope marks a type caught up.
+/// Each page is safe to resend after interruption. During a first import only the final envelope
+/// marks a type caught up. Once its history is imported, every envelope keeps it marked.
 public enum HealthUpload {
     enum Failure: Error { case rejected }
     /// Matches `healthBatchSampleLimit`. Fewer, larger commits dominate backfill speed: each
@@ -28,18 +29,22 @@ public enum HealthUpload {
         return parts
     }
 
-    public static func send(_ page: HealthBatch, to client: CubbyClient) async throws {
+    public static func send(
+        _ page: HealthBatch, historyImported: Bool, to client: CubbyClient
+    ) async throws {
         try await send(
-            page, stage: { try await client.stageHealthPart($0).accepted },
+            page, historyImported: historyImported,
+            stage: { try await client.stageHealthPart($0).accepted },
             commit: { try await client.ingestHealth($0).accepted })
     }
 
     static func send(
-        _ page: HealthBatch, stage: (HealthPart) async throws -> Bool,
+        _ page: HealthBatch, historyImported: Bool, stage: (HealthPart) async throws -> Bool,
         commit: (HealthBatch) async throws -> Bool
     ) async throws {
         var pending = HealthBatch(
-            generation: page.generation, type: page.type, samples: [], deleted: page.deleted, complete: false)
+            generation: page.generation, type: page.type, samples: [], deleted: page.deleted,
+            complete: historyImported)
         var bytes = 0
         for var sample in page.samples {
             try Task.checkCancellation()
@@ -69,7 +74,7 @@ public enum HealthUpload {
             bytes += inline
         }
         try Task.checkCancellation()
-        pending.complete = page.complete
+        pending.complete = historyImported || page.complete
         guard try await commit(pending) else { throw Failure.rejected }
     }
 }

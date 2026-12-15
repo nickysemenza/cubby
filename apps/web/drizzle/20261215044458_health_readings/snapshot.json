@@ -1,0 +1,1019 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "28c9051f-f7b4-4b43-bbd2-ccc4b7772c1c",
+  "prevIds": [
+    "6a670e4e-7184-4ebe-8c1b-640043005aa2"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthOrigin"
+      ],
+      "writes": [
+        "s|tbl|public.HealthOrigin",
+        "n|tbl|public.HealthOrigin",
+        "e|tbl|public.HealthOrigin",
+        "n|rel|public.HealthOrigin",
+        "n|type|public.HealthOrigin",
+        "n|rel|public.HealthOrigin_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthReading"
+      ],
+      "writes": [
+        "s|tbl|public.HealthReading",
+        "n|tbl|public.HealthReading",
+        "e|tbl|public.HealthReading",
+        "n|rel|public.HealthReading",
+        "n|type|public.HealthReading",
+        "n|rel|public.HealthReading_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthReadingPart"
+      ],
+      "writes": [
+        "s|tbl|public.HealthReadingPart",
+        "n|tbl|public.HealthReadingPart",
+        "e|tbl|public.HealthReadingPart",
+        "n|rel|public.HealthReadingPart",
+        "n|type|public.HealthReadingPart",
+        "n|rel|public.HealthReadingPart_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthStream"
+      ],
+      "writes": [
+        "s|tbl|public.HealthStream",
+        "n|tbl|public.HealthStream",
+        "e|tbl|public.HealthStream",
+        "n|rel|public.HealthStream",
+        "n|type|public.HealthStream",
+        "n|rel|public.HealthStream_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "HealthOrigin",
+        "HealthOrigin_stream_hash"
+      ],
+      "writes": [
+        "s|idx|public.HealthOrigin_stream_hash",
+        "n|idx|public.HealthOrigin_stream_hash",
+        "e|idx|public.HealthOrigin_stream_hash",
+        "n|rel|public.HealthOrigin_stream_hash"
+      ],
+      "reads": [
+        "n|tbl|public.HealthOrigin",
+        "n|sch|public",
+        "n|col|public.HealthOrigin.streamId",
+        "n|col|public.HealthOrigin.hash"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "HealthReading",
+        "HealthReading_time"
+      ],
+      "writes": [
+        "s|idx|public.HealthReading_time",
+        "n|idx|public.HealthReading_time",
+        "e|idx|public.HealthReading_time",
+        "n|rel|public.HealthReading_time"
+      ],
+      "reads": [
+        "n|tbl|public.HealthReading",
+        "n|sch|public",
+        "n|col|public.HealthReading.streamId",
+        "n|col|public.HealthReading.start"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "HealthStream",
+        "HealthStream_member_type"
+      ],
+      "writes": [
+        "s|idx|public.HealthStream_member_type",
+        "n|idx|public.HealthStream_member_type",
+        "e|idx|public.HealthStream_member_type",
+        "n|rel|public.HealthStream_member_type"
+      ],
+      "reads": [
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|col|public.HealthStream.memberId",
+        "n|col|public.HealthStream.type"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthOrigin"
+      ],
+      "writes": [
+        "s|fk|public.HealthOrigin.HealthOrigin_streamId_HealthStream_id_fkey",
+        "n|fk|public.HealthOrigin.HealthOrigin_streamId_HealthStream_id_fkey",
+        "e|fk|public.HealthOrigin.HealthOrigin_streamId_HealthStream_id_fkey",
+        "n|con|public.HealthOrigin.HealthOrigin_streamId_HealthStream_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.HealthOrigin",
+        "n|sch|public",
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|col|public.HealthOrigin.streamId",
+        "n|col|public.HealthStream.id",
+        "e|uniqueness|public.HealthStream.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthReading"
+      ],
+      "writes": [
+        "s|fk|public.HealthReading.HealthReading_streamId_HealthStream_id_fkey",
+        "n|fk|public.HealthReading.HealthReading_streamId_HealthStream_id_fkey",
+        "e|fk|public.HealthReading.HealthReading_streamId_HealthStream_id_fkey",
+        "n|con|public.HealthReading.HealthReading_streamId_HealthStream_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.HealthReading",
+        "n|sch|public",
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|col|public.HealthReading.streamId",
+        "n|col|public.HealthStream.id",
+        "e|uniqueness|public.HealthStream.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthReadingPart"
+      ],
+      "writes": [
+        "s|fk|public.HealthReadingPart.HealthReadingPart_streamId_HealthStream_id_fkey",
+        "n|fk|public.HealthReadingPart.HealthReadingPart_streamId_HealthStream_id_fkey",
+        "e|fk|public.HealthReadingPart.HealthReadingPart_streamId_HealthStream_id_fkey",
+        "n|con|public.HealthReadingPart.HealthReadingPart_streamId_HealthStream_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.HealthReadingPart",
+        "n|sch|public",
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|col|public.HealthReadingPart.streamId",
+        "n|col|public.HealthStream.id",
+        "e|uniqueness|public.HealthStream.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthStream"
+      ],
+      "writes": [
+        "s|fk|public.HealthStream.HealthStream_memberId_LedgerParty_id_fkey",
+        "n|fk|public.HealthStream.HealthStream_memberId_LedgerParty_id_fkey",
+        "e|fk|public.HealthStream.HealthStream_memberId_LedgerParty_id_fkey",
+        "n|con|public.HealthStream.HealthStream_memberId_LedgerParty_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.HealthStream.memberId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthSample"
+      ],
+      "writes": [
+        "s|tbl|public.HealthSample",
+        "n|tbl|public.HealthSample",
+        "e|tbl|public.HealthSample",
+        "n|rel|public.HealthSample",
+        "n|type|public.HealthSample"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthSamplePart"
+      ],
+      "writes": [
+        "s|tbl|public.HealthSamplePart",
+        "n|tbl|public.HealthSamplePart",
+        "e|tbl|public.HealthSamplePart",
+        "n|rel|public.HealthSamplePart",
+        "n|type|public.HealthSamplePart"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "HealthOrigin",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "HealthReading",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "HealthReadingPart",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "HealthStream",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "id",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": {
+          "type": "always",
+          "name": "HealthOrigin_id_seq",
+          "increment": "1",
+          "startWith": "1",
+          "minValue": "1",
+          "maxValue": "2147483647",
+          "cache": 1,
+          "cycle": false
+        },
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "streamId",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "unit",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "envelope",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "uuid",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "start",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "end",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "value",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "streamId",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "originId",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "parts",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "flags",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "extra",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingPart",
+        "name": "streamId",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingPart",
+        "name": "uuid",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingPart",
+        "name": "index",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingPart",
+        "name": "data",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthStream",
+        "name": "id",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": {
+          "type": "always",
+          "name": "HealthStream_id_seq",
+          "increment": "1",
+          "startWith": "1",
+          "minValue": "1",
+          "maxValue": "2147483647",
+          "cache": 1,
+          "cycle": false
+        },
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthStream",
+        "name": "memberId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthStream",
+        "name": "type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "HealthOrigin_stream_hash",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "streamId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "hash",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "HealthReading_time",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "streamId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "start",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthStream",
+        "name": "HealthStream_member_type",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "memberId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "HealthOrigin_streamId_HealthStream_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "streamId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "HealthStream",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "HealthReading_streamId_HealthStream_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "streamId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "HealthStream",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingPart",
+        "name": "HealthReadingPart_streamId_HealthStream_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "streamId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "HealthStream",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthStream",
+        "name": "HealthStream_memberId_LedgerParty_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "memberId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "HealthReading_pkey",
+        "columns": [
+          "streamId",
+          "uuid"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingPart",
+        "name": "HealthReadingPart_pkey",
+        "columns": [
+          "streamId",
+          "uuid",
+          "index"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthOrigin",
+        "name": "HealthOrigin_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthStream",
+        "name": "HealthStream_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"HealthSample\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"HealthSamplePart\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"memberId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"uuid\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"start\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"end\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"source\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"unit\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"value\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"detail\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"parts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSamplePart\",\"memberId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSamplePart\",\"type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSamplePart\",\"uuid\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSamplePart\",\"index\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSamplePart\",\"data\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthSample\",\"label\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"HealthSample_time\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"HealthSample\",\"HealthSample_memberId_LedgerParty_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"HealthSamplePart\",\"HealthSamplePart_memberId_LedgerParty_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"HealthSample\",\"HealthSample_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"HealthSamplePart\",\"HealthSamplePart_pkey\"]"
+    }
+  ]
+}

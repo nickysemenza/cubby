@@ -42,17 +42,21 @@ public nonisolated struct HealthSyncBatch: Sendable, Hashable, Codable {
     public let samples: [HealthSyncSample]
     public let deleted: [String]
     public let complete: Bool
+    /// The type finished its first import earlier, so an upload split must keep it marked complete.
+    public let historyImported: Bool
 
     public init(
         type: String,
         samples: [HealthSyncSample],
         deleted: [String],
-        complete: Bool
+        complete: Bool,
+        historyImported: Bool = false
     ) {
         self.type = type
         self.samples = samples
         self.deleted = deleted
         self.complete = complete
+        self.historyImported = historyImported
     }
 }
 
