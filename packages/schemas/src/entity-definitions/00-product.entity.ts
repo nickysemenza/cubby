@@ -336,6 +336,39 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       }),
       fkEdge({
+        column: "BrowserRepairProposal.productId",
+        from: "row:BrowserRepairProposal",
+        to: "product",
+        ownership: {
+          kind: "excluded",
+          reason: "Run-owned purchase repair proposal record.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "browser repair proposals",
+          description:
+            "Pending and applied Chrome investigation repair proposals for this Product.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Proposals cascade on hard delete and refuse application if the Product was deleted.",
+          },
+        },
+        order: 16,
+        onDelete: {
+          code: "preserve-browser-companion",
+          effect: "preserve",
+          description:
+            "Soft-deleting a Product keeps historical proposals readable while refusing writes.",
+        },
+        onMerge: {
+          code: "preserve-browser-companion",
+          effect: "preserve",
+          description:
+            "Repair proposals remain tied to the original Product Run.",
+        },
+      }),
+      fkEdge({
         column: "ImportSourceProduct.productId",
         from: "row:ImportSourceProduct",
         to: "product",

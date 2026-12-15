@@ -23,17 +23,30 @@
           >Checking connection…</strong
         >
         <p id="account" hidden></p>
-        <form id="connect-form" hidden>
-          <label for="connection-code">Connection code from Cubby</label>
-          <input
-            type="password"
-            id="connection-code"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="cubbycap1.…"
-          />
-          <button type="submit">Connect</button>
-        </form>
+        <div id="connect-panel" hidden>
+          <a
+            id="connect-one-click"
+            class="primary-link"
+            target="_blank"
+            rel="noreferrer"
+            hidden
+            >Connect to Cubby →</a
+          >
+          <details id="manual-connect">
+            <summary>Use a connection code</summary>
+            <form id="connect-form">
+              <label for="connection-code">Connection code from Cubby</label>
+              <input
+                type="password"
+                id="connection-code"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="cubbycap1.…"
+              />
+              <button type="submit">Connect</button>
+            </form>
+          </details>
+        </div>
         <label id="pause-row" class="switch" hidden>
           <input type="checkbox" id="pause" role="switch" />
           <span>Pause this browser</span>

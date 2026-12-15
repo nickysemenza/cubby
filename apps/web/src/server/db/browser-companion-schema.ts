@@ -629,7 +629,9 @@ export const browserRepairProposal = pgTable(
   {
     id: pkUuid(),
     runId: uuid("runId").notNull().$type<RunId>(),
-    purchaseId: uuid("purchaseId").notNull().$type<PurchaseId>(),
+    purchaseId: uuid("purchaseId").$type<PurchaseId>(),
+    vendorAccountId: uuid("vendorAccountId").$type<VendorAccountId>(),
+    productId: uuid("productId").$type<ProductId>(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     userId: text("userId").notNull().$type<UserId>(),
     generation: text("generation").notNull(),
@@ -665,6 +667,20 @@ export const browserRepairProposal = pgTable(
     foreignKey({
       name: fk(
         "BrowserRepairProposal",
+        "vendorAccountId",
+        getTableName(vendorAccount),
+      ),
+      columns: [table.vendorAccountId],
+      foreignColumns: [vendorAccount.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk("BrowserRepairProposal", "productId", getTableName(product)),
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk(
+        "BrowserRepairProposal",
         "ledgerPartyId",
         getTableName(ledgerParty),
       ),
@@ -678,7 +694,15 @@ export const browserRepairProposal = pgTable(
     }).onDelete("cascade"),
     index("BrowserRepairProposal_runId_idx").on(table.runId),
     index("BrowserRepairProposal_purchaseId_idx").on(table.purchaseId),
+    index("BrowserRepairProposal_vendorAccountId_idx").on(
+      table.vendorAccountId,
+    ),
+    index("BrowserRepairProposal_productId_idx").on(table.productId),
     index("BrowserRepairProposal_ledgerPartyId_idx").on(table.ledgerPartyId),
+    check(
+      "BrowserRepairProposal_target_check",
+      sql`${table.purchaseId} IS NOT NULL OR ${table.vendorAccountId} IS NOT NULL OR ${table.productId} IS NOT NULL`,
+    ),
     check(
       "BrowserRepairProposal_status_check",
       sql`${table.status} IN (${sqlEnumList(browserRepairProposalStatus)})`,

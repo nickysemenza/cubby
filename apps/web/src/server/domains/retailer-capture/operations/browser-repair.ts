@@ -28,8 +28,11 @@ import {
   runEntityId,
   type ImageShortcode,
   type LedgerPartyId,
+  type ProductId,
+  type PurchaseId,
   type RunId,
   type UserId,
+  type VendorAccountId,
 } from "@cubby/schemas/identifiers";
 import {
   coordinatorModelFor,
@@ -41,19 +44,39 @@ import {
   readBrowserCommandInput,
   readBrowserRepairProposalInput,
   saveBrowserRepairProposalInput,
+  verifyStagedImageInput,
   type PurchaseRepairContextResult,
+  type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
 import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
+import {
+  FAST_VISION_DECISION_MODEL,
+  VISION_DECISION_MODEL,
+  type SupportedDecisionModel,
+} from "@cubby/shared/ai/models";
 import {
   browserHostMatchesDomain,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/shared/browser-domains";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  sql,
+} from "drizzle-orm";
 import type { z } from "zod";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
+import { runDecisionChoice } from "~/server/ai/decision-model";
+import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import { getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
@@ -62,6 +85,7 @@ import {
   browserCompanionGrant,
   browserMediaReservation,
   browserOrderLocator,
+  browserProductEvidence,
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
 import {
@@ -72,6 +96,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  entityExternalId,
   expense,
   financialTransaction,
   financialTransactionAllocation,
@@ -80,12 +105,20 @@ import {
   purchase,
   run as runTable,
   vendor,
+  vendorAccount,
 } from "~/server/db/schema";
+import { calculateFinancialReconciliation } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
 import {
   bindStagedImageUpload,
   linkBoundImageUpload,
   releaseBoundImageUpload,
 } from "~/server/domains/image/repo/image-storage";
+import {
+  emptyPurchaseFinancialAggregate,
+  loadPurchaseFinancialAggregates,
+  type PurchaseFinancialAggregate,
+} from "~/server/domains/purchase/repo/purchase-financial-aggregates";
+import { liveSettlementAllocationWhere } from "~/server/domains/purchase/repo/settlement-predicates";
 import type { RunPurposeLifecycle } from "~/server/domains/run/repo/purpose-lifecycle";
 import {
   loadRunScopeByShortcode,
@@ -183,19 +216,86 @@ async function computeProposalHash(
   return sha256Hex(canonicalJson(proposal));
 }
 
+type RepairTargetScope = {
+  targetKind: "purchase" | "vendor_account" | "product";
+  purchaseId: PurchaseId | null;
+  vendorAccountId: VendorAccountId | null;
+  productId: ProductId | null;
+  scopeId: string;
+};
+
+function scopeTargetOf(input: PurchaseRepairRunInput): RepairTargetScope {
+  if (input.targetKind === "vendor_account") {
+    return {
+      targetKind: "vendor_account",
+      purchaseId: null,
+      vendorAccountId: parseEntityId("vendorAccount", input.vendorAccountId),
+      productId: null,
+      scopeId: input.vendorAccountId,
+    };
+  }
+  if (input.targetKind === "product") {
+    return {
+      targetKind: "product",
+      purchaseId: null,
+      vendorAccountId: null,
+      productId: parseEntityId("product", input.productId),
+      scopeId: input.productId,
+    };
+  }
+  return {
+    targetKind: "purchase",
+    purchaseId: parseEntityId("purchase", input.purchaseId),
+    vendorAccountId: null,
+    productId: null,
+    scopeId: input.purchaseId,
+  };
+}
+
+function proposalMatchesTargetScope(
+  row: {
+    purchaseId: PurchaseId | null;
+    vendorAccountId: VendorAccountId | null;
+    productId: ProductId | null;
+  },
+  scope: RepairTargetScope,
+): boolean {
+  return (
+    row.purchaseId === scope.purchaseId &&
+    row.vendorAccountId === scope.vendorAccountId &&
+    row.productId === scope.productId
+  );
+}
+
 async function computeApprovalHash(input: {
   proposalId: string;
   proposalHash: string;
   generation: string;
-  purchaseId: string;
+  purchaseId: string | null;
+  vendorAccountId?: string | null;
+  productId?: string | null;
   approvedActionIds: readonly string[];
 }): Promise<string> {
+  // Preserve exact pre-0.14.1 hash layout for single-Purchase proposals.
+  if (input.purchaseId && !input.vendorAccountId && !input.productId) {
+    return sha256Hex(
+      canonicalJson({
+        proposalId: input.proposalId,
+        proposalHash: input.proposalHash,
+        generation: input.generation,
+        purchaseId: input.purchaseId,
+        approvedActionIds: [...input.approvedActionIds].sort(),
+      }),
+    );
+  }
   return sha256Hex(
     canonicalJson({
       proposalId: input.proposalId,
       proposalHash: input.proposalHash,
       generation: input.generation,
       purchaseId: input.purchaseId,
+      vendorAccountId: input.vendorAccountId ?? null,
+      productId: input.productId ?? null,
       approvedActionIds: [...input.approvedActionIds].sort(),
     }),
   );
@@ -212,8 +312,71 @@ async function collectAuthorizedStartUrls(
   };
   add(loaded.input.initialUrl);
 
-  const purchaseId = parseEntityId("purchase", loaded.input.purchaseId);
   const q = repositoryQueries(db);
+  if (loaded.input.targetKind === "vendor_account") {
+    const vendorId = parseEntityId("vendor", loaded.input.vendorId);
+    const vendorAccountId = parseEntityId(
+      "vendorAccount",
+      loaded.input.vendorAccountId,
+    );
+    const [vendorRow] = await q
+      .select({ website: vendor.website })
+      .from(vendor)
+      .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+      .limit(1);
+    add(vendorRow?.website);
+
+    const locators = await q
+      .select({ detailUrl: browserOrderLocator.detailUrl })
+      .from(browserOrderLocator)
+      .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+      .where(
+        and(
+          eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
+          eq(browserOrderLocator.vendorId, vendorId),
+          eq(purchase.vendorAccountId, vendorAccountId),
+          eq(purchase.vendorId, vendorId),
+          memberOwnsPurchase(loaded.member),
+          notDeleted(purchase),
+        ),
+      )
+      .orderBy(desc(browserOrderLocator.updatedAt))
+      .limit(20);
+    for (const loc of locators) add(loc.detailUrl);
+    return urls;
+  }
+
+  if (loaded.input.targetKind === "product") {
+    const productId = parseEntityId("product", loaded.input.productId);
+    const extRows = await q
+      .select({ url: entityExternalId.url })
+      .from(entityExternalId)
+      .where(
+        and(
+          eq(entityExternalId.entityId, productId),
+          eq(entityExternalId.entityKind, "product"),
+          notDeleted(entityExternalId),
+        ),
+      )
+      .limit(15);
+    for (const ext of extRows) add(ext.url);
+
+    const evRows = await q
+      .select({ url: browserProductEvidence.url })
+      .from(browserProductEvidence)
+      .where(
+        and(
+          eq(browserProductEvidence.ledgerPartyId, loaded.member.ledgerPartyId),
+          eq(browserProductEvidence.productId, productId),
+        ),
+      )
+      .orderBy(desc(browserProductEvidence.observedAt))
+      .limit(15);
+    for (const ev of evRows) add(ev.url);
+    return urls;
+  }
+
+  const purchaseId = parseEntityId("purchase", loaded.input.purchaseId);
   const locators = await q
     .select({ detailUrl: browserOrderLocator.detailUrl })
     .from(browserOrderLocator)
@@ -470,80 +633,237 @@ export async function startPurchaseRepairRun(
     ledgerPartyId: party.id,
   };
   const settings = await readMemberSettings(db, member);
+  const q = repositoryQueries(db);
 
-  const [target] = await repositoryQueries(db)
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      orderId: purchase.orderId,
-      vendorId: purchase.vendorId,
-    })
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.shortcode, input.purchaseShortcode),
-        memberOwnsPurchase(member),
-        notDeleted(purchase),
-      ),
-    )
-    .limit(1);
-
-  if (!target) {
-    throw createAppError(
-      "PURCHASE_NOT_FOUND",
-      "Purchase was not found for this member.",
-    );
-  }
-
-  const [vendorRow] = target.vendorId
-    ? await repositoryQueries(db)
-        .select({ website: vendor.website, name: vendor.name })
-        .from(vendor)
-        .where(and(eq(vendor.id, target.vendorId), notDeleted(vendor)))
-        .limit(1)
-    : [];
-
-  const [locator] = await repositoryQueries(db)
-    .select({ detailUrl: browserOrderLocator.detailUrl })
-    .from(browserOrderLocator)
-    .where(
-      and(
-        eq(browserOrderLocator.ledgerPartyId, party.id),
-        eq(browserOrderLocator.purchaseId, target.id),
-      ),
-    )
-    .orderBy(desc(browserOrderLocator.updatedAt))
-    .limit(1);
-
-  const initialParsed =
-    parseVerifiedBrowserUrl(input.url) ??
-    parseVerifiedBrowserUrl(locator?.detailUrl);
-
-  const allowedOriginsSet = new Set<string>();
-  for (const candidate of [
-    initialParsed?.hostname,
-    parseVerifiedBrowserUrl(locator?.detailUrl)?.hostname,
-    parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
-  ]) {
-    if (!candidate) continue;
-    const normalized = normalizeBrowserDomain(candidate);
-    if (
-      normalized &&
-      !isForbiddenBrowserHost(normalized) &&
-      !isDeniedBrowserHost(normalized, effectiveDeniedDomains(settings))
-    ) {
-      allowedOriginsSet.add(normalized);
+  const collectOrigins = (candidates: Array<string | null | undefined>) => {
+    const set = new Set<string>();
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const normalized = normalizeBrowserDomain(candidate);
+      if (
+        normalized &&
+        !isForbiddenBrowserHost(normalized) &&
+        !isDeniedBrowserHost(normalized, effectiveDeniedDomains(settings))
+      ) {
+        set.add(normalized);
+      }
     }
-  }
-
-  const runInput: PurchaseRepairRunInput = {
-    kind: "purchase_repair",
-    mode: input.mode,
-    purchaseId: target.id,
-    purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-    initialUrl: initialParsed?.toString() ?? null,
-    allowedOrigins: [...allowedOriginsSet],
+    return [...set].slice(0, 12);
   };
+
+  let runInput: PurchaseRepairRunInput;
+  let runVendorId: typeof vendor.$inferSelect.id | null = null;
+  let runVendorAccountId: VendorAccountId | null = null;
+  let runNotes: string;
+
+  if ("vendorAccountShortcode" in input) {
+    const [accountRow] = await q
+      .select({
+        id: vendorAccount.id,
+        shortcode: vendorAccount.shortcode,
+        vendorId: vendorAccount.vendorId,
+      })
+      .from(vendorAccount)
+      .where(
+        and(
+          eq(vendorAccount.shortcode, input.vendorAccountShortcode),
+          eq(vendorAccount.ledgerPartyId, party.id),
+          notDeleted(vendorAccount),
+        ),
+      )
+      .limit(1);
+    if (!accountRow) {
+      throw createAppError(
+        "VENDOR_ACCOUNT_NOT_FOUND",
+        "Vendor account was not found for this member.",
+      );
+    }
+    const [vendorRow] = await q
+      .select({ name: vendor.name, website: vendor.website })
+      .from(vendor)
+      .where(and(eq(vendor.id, accountRow.vendorId), notDeleted(vendor)))
+      .limit(1);
+    const locators = await q
+      .select({ detailUrl: browserOrderLocator.detailUrl })
+      .from(browserOrderLocator)
+      .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+      .where(
+        and(
+          eq(browserOrderLocator.ledgerPartyId, party.id),
+          eq(browserOrderLocator.vendorId, accountRow.vendorId),
+          eq(purchase.vendorAccountId, accountRow.id),
+          eq(purchase.vendorId, accountRow.vendorId),
+          memberOwnsPurchase(member),
+          notDeleted(purchase),
+        ),
+      )
+      .orderBy(desc(browserOrderLocator.updatedAt))
+      .limit(10);
+    const initialParsed =
+      parseVerifiedBrowserUrl(input.url) ??
+      parseVerifiedBrowserUrl(vendorRow?.website) ??
+      parseVerifiedBrowserUrl(locators[0]?.detailUrl);
+    const allowedOrigins = collectOrigins([
+      initialParsed?.hostname,
+      parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
+      ...locators.map(
+        (loc) => parseVerifiedBrowserUrl(loc.detailUrl)?.hostname,
+      ),
+    ]);
+    runVendorId = accountRow.vendorId;
+    runVendorAccountId = accountRow.id;
+    runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${accountRow.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
+    runInput = {
+      kind: "purchase_repair",
+      targetKind: "vendor_account",
+      mode: input.mode,
+      vendorAccountId: accountRow.id,
+      vendorAccountShortcode: parseShortcodeFor(
+        "vendorAccount",
+        accountRow.shortcode,
+      ),
+      vendorId: accountRow.vendorId,
+      vendorName: vendorRow?.name ?? accountRow.shortcode,
+      initialUrl: initialParsed?.toString() ?? null,
+      allowedOrigins,
+    };
+  } else if ("productShortcode" in input) {
+    const [productRow] = await q
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        brandId: product.brandId,
+      })
+      .from(product)
+      .where(
+        and(eq(product.shortcode, input.productShortcode), notDeleted(product)),
+      )
+      .limit(1);
+    if (!productRow) {
+      throw createAppError("PRODUCT_NOT_FOUND", "Product was not found.");
+    }
+    const [extRows, evRows] = await Promise.all([
+      q
+        .select({ url: entityExternalId.url })
+        .from(entityExternalId)
+        .where(
+          and(
+            eq(entityExternalId.entityId, productRow.id),
+            eq(entityExternalId.entityKind, "product"),
+            notDeleted(entityExternalId),
+          ),
+        )
+        .limit(10),
+      q
+        .select({
+          url: browserProductEvidence.url,
+          vendorId: browserProductEvidence.vendorId,
+        })
+        .from(browserProductEvidence)
+        .where(
+          and(
+            eq(browserProductEvidence.ledgerPartyId, party.id),
+            eq(browserProductEvidence.productId, productRow.id),
+          ),
+        )
+        .orderBy(desc(browserProductEvidence.observedAt))
+        .limit(10),
+    ]);
+    const initialParsed =
+      parseVerifiedBrowserUrl(input.url) ??
+      extRows
+        .map((r) => parseVerifiedBrowserUrl(r.url))
+        .find((u): u is URL => Boolean(u)) ??
+      evRows
+        .map((r) => parseVerifiedBrowserUrl(r.url))
+        .find((u): u is URL => Boolean(u)) ??
+      null;
+    const allowedOrigins = collectOrigins([
+      initialParsed?.hostname,
+      ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
+      ...evRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
+    ]);
+    runVendorId = evRows[0]?.vendorId ?? productRow.brandId ?? null;
+    runNotes = `${input.mode === "repair" ? "Investigate & enrich" : "Investigate"} ${productRow.shortcode} (${productRow.name.slice(0, 80)})`;
+    runInput = {
+      kind: "purchase_repair",
+      targetKind: "product",
+      mode: input.mode,
+      productId: productRow.id,
+      productShortcode: parseShortcodeFor("product", productRow.shortcode),
+      productName: productRow.name,
+      vendorId: runVendorId,
+      initialUrl: initialParsed?.toString() ?? null,
+      allowedOrigins,
+    };
+  } else {
+    const [target] = await q
+      .select({
+        id: purchase.id,
+        shortcode: purchase.shortcode,
+        orderId: purchase.orderId,
+        vendorId: purchase.vendorId,
+      })
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.shortcode, input.purchaseShortcode),
+          memberOwnsPurchase(member),
+          notDeleted(purchase),
+        ),
+      )
+      .limit(1);
+
+    if (!target) {
+      throw createAppError(
+        "PURCHASE_NOT_FOUND",
+        "Purchase was not found for this member.",
+      );
+    }
+
+    const [vendorRow] = target.vendorId
+      ? await q
+          .select({ website: vendor.website, name: vendor.name })
+          .from(vendor)
+          .where(and(eq(vendor.id, target.vendorId), notDeleted(vendor)))
+          .limit(1)
+      : [];
+
+    const [locator] = await q
+      .select({ detailUrl: browserOrderLocator.detailUrl })
+      .from(browserOrderLocator)
+      .where(
+        and(
+          eq(browserOrderLocator.ledgerPartyId, party.id),
+          eq(browserOrderLocator.purchaseId, target.id),
+        ),
+      )
+      .orderBy(desc(browserOrderLocator.updatedAt))
+      .limit(1);
+
+    const initialParsed =
+      parseVerifiedBrowserUrl(input.url) ??
+      parseVerifiedBrowserUrl(locator?.detailUrl);
+
+    const allowedOrigins = collectOrigins([
+      initialParsed?.hostname,
+      parseVerifiedBrowserUrl(locator?.detailUrl)?.hostname,
+      parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
+    ]);
+
+    runVendorId = target.vendorId ?? null;
+    runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${target.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
+    runInput = {
+      kind: "purchase_repair",
+      targetKind: "purchase",
+      mode: input.mode,
+      purchaseId: target.id,
+      purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+      initialUrl: initialParsed?.toString() ?? null,
+      allowedOrigins,
+    };
+  }
 
   const created = await withTransaction(db, async (tx) => {
     const id = runEntityId.parse(crypto.randomUUID());
@@ -557,8 +877,8 @@ export async function startPurchaseRepairRun(
       actorLedgerPartyShortcode: party.shortcode,
       actorLedgerPartyName: party.name,
       actorLedgerPartyKind: "person",
-      vendorId: target.vendorId ?? null,
-      vendorAccountId: null,
+      vendorId: runVendorId,
+      vendorAccountId: runVendorAccountId,
       purpose: runPurpose.enum.purchase_repair,
       coordinatorModel: coordinatorModelFor("purchase_repair"),
       trigger: runTrigger.enum.manual,
@@ -566,7 +886,7 @@ export async function startPurchaseRepairRun(
       status: "running",
       dispatchEventId: eventId,
       agentSessionId: importRunAgentIdentity(id, "purchase_repair"),
-      notes: `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${target.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`,
+      notes: runNotes,
       input: runInput,
     });
     await scheduleCoordinatorExecution(databaseForTransaction(tx), {
@@ -589,6 +909,75 @@ export async function startPurchaseRepairRun(
 
 // ---- Context loader for Pi `inspect_target_purchase` ---------------------
 
+function computePurchaseGaps(snapshot: {
+  orderId: string | null;
+  orderUrl: string | null;
+  expenses: Array<{
+    kind: string;
+    amountMinor: bigint | number | null;
+    future: boolean;
+    productShortcode: string | null;
+    productHasImage: boolean;
+  }>;
+  financialAggregate: PurchaseFinancialAggregate;
+}): string[] {
+  const gaps: string[] = [];
+  if (!snapshot.orderId) gaps.push("missing_order_id");
+  if (!snapshot.orderUrl) gaps.push("missing_order_url");
+  if (
+    snapshot.expenses.some(
+      (e) => e.kind === "item" && e.productShortcode === null,
+    )
+  ) {
+    gaps.push("unlinked_expense");
+  }
+  if (
+    snapshot.expenses.some(
+      (e) => e.productShortcode !== null && !e.productHasImage,
+    )
+  ) {
+    gaps.push("missing_product_image");
+  }
+  let settleableExpenseTotal = 0;
+  let settleableUnpricedExpenseCount = 0;
+  for (const exp of snapshot.expenses) {
+    if (exp.future) continue;
+    if (exp.amountMinor === null) {
+      settleableUnpricedExpenseCount += 1;
+    } else {
+      settleableExpenseTotal += Number(exp.amountMinor) / 100;
+    }
+  }
+  const reconciliation = calculateFinancialReconciliation({
+    ...snapshot.financialAggregate,
+    settleableExpenseTotal,
+    settleableUnpricedExpenseCount,
+  });
+  if (reconciliation.status === "mismatch") {
+    gaps.push("settlement_mismatch");
+  }
+  return gaps;
+}
+
+async function loadCatalogCandidates(db: Database) {
+  const candidateRows = await repositoryQueries(db)
+    .select({
+      shortcode: product.shortcode,
+      name: product.name,
+      hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+    })
+    .from(product)
+    .where(notDeleted(product))
+    .orderBy(desc(product.updatedAt))
+    .limit(20);
+  return candidateRows.map((row) => ({
+    shortcode: row.shortcode,
+    name: row.name,
+    brand: null,
+    hasImage: Boolean(row.hasImage),
+  }));
+}
+
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
@@ -601,8 +990,368 @@ export async function loadPurchaseRepairContext(
     );
   }
   const { input, member } = loaded;
-  const purchaseId = parseEntityId("purchase", input.purchaseId);
   const q = repositoryQueries(db);
+  const hasConnectedBrowser = await hasConnectedBrowserGrant(db, member);
+  const verifiedInitialUrl =
+    parseVerifiedBrowserUrl(input.initialUrl)?.toString() ?? null;
+
+  if (input.targetKind === "product") {
+    const productId = parseEntityId("product", input.productId);
+    const [prodRow] = await q
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        brandId: product.brandId,
+        notes: product.notes,
+        hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+      })
+      .from(product)
+      .where(and(eq(product.id, productId), notDeleted(product)))
+      .limit(1);
+    if (!prodRow) {
+      throw createAppError(
+        "PRODUCT_NOT_FOUND",
+        "Target Product was not found.",
+      );
+    }
+    const [[brandRow], extRows, evRows] = await Promise.all([
+      prodRow.brandId
+        ? q
+            .select({ name: vendor.name })
+            .from(vendor)
+            .where(and(eq(vendor.id, prodRow.brandId), notDeleted(vendor)))
+            .limit(1)
+        : Promise.resolve([]),
+      q
+        .select({
+          provider: entityExternalId.source,
+          externalId: entityExternalId.externalId,
+          url: entityExternalId.url,
+        })
+        .from(entityExternalId)
+        .where(
+          and(
+            eq(entityExternalId.entityId, productId),
+            eq(entityExternalId.entityKind, "product"),
+            notDeleted(entityExternalId),
+          ),
+        )
+        .limit(15),
+      q
+        .select({ url: browserProductEvidence.url })
+        .from(browserProductEvidence)
+        .where(
+          and(
+            eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
+            eq(browserProductEvidence.productId, productId),
+          ),
+        )
+        .orderBy(desc(browserProductEvidence.observedAt))
+        .limit(15),
+    ]);
+    const listingUrls = [
+      ...new Set(
+        [
+          verifiedInitialUrl,
+          ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.toString()),
+          ...evRows.map((r) => parseVerifiedBrowserUrl(r.url)?.toString()),
+        ].filter((u): u is string => Boolean(u)),
+      ),
+    ];
+    return {
+      targetKind: "product",
+      mode: input.mode,
+      purchase: null,
+      vendorAccount: null,
+      product: {
+        id: prodRow.id,
+        shortcode: prodRow.shortcode,
+        name: prodRow.name,
+        brand: brandRow?.name ?? null,
+        notes: prodRow.notes ?? null,
+        hasImage: Boolean(prodRow.hasImage),
+        listingUrls,
+        externalIds: extRows.map((r) => ({
+          provider: r.provider,
+          externalId: r.externalId,
+          url: parseVerifiedBrowserUrl(r.url)?.toString() ?? null,
+        })),
+      },
+      allowedOrigins: input.allowedOrigins,
+      initialUrl: verifiedInitialUrl,
+      hasConnectedBrowser,
+    };
+  }
+
+  if (input.targetKind === "vendor_account") {
+    const vendorId = parseEntityId("vendor", input.vendorId);
+    const vendorAccountId = parseEntityId(
+      "vendorAccount",
+      input.vendorAccountId,
+    );
+    const [
+      [vendorRow],
+      locators,
+      purchaseRows,
+      knownOrderIdRows,
+      catalogCandidates,
+    ] = await Promise.all([
+      q
+        .select({ name: vendor.name, website: vendor.website })
+        .from(vendor)
+        .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+        .limit(1),
+      q
+        .select({
+          purchaseId: browserOrderLocator.purchaseId,
+          detailUrl: browserOrderLocator.detailUrl,
+        })
+        .from(browserOrderLocator)
+        .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+        .where(
+          and(
+            eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+            eq(browserOrderLocator.vendorId, vendorId),
+            eq(purchase.vendorAccountId, vendorAccountId),
+            eq(purchase.vendorId, vendorId),
+            memberOwnsPurchase(member),
+            notDeleted(purchase),
+          ),
+        )
+        .orderBy(desc(browserOrderLocator.updatedAt))
+        .limit(40),
+      q
+        .select({
+          id: purchase.id,
+          shortcode: purchase.shortcode,
+          orderId: purchase.orderId,
+          date: purchase.date,
+          statedTotal: purchase.statedTotal,
+          sourceCurrency: purchase.sourceCurrency,
+          notes: purchase.notes,
+        })
+        .from(purchase)
+        .where(
+          and(
+            eq(purchase.vendorAccountId, vendorAccountId),
+            eq(purchase.vendorId, vendorId),
+            memberOwnsPurchase(member),
+            notDeleted(purchase),
+          ),
+        )
+        .orderBy(desc(purchase.date), desc(purchase.createdAt))
+        .limit(25),
+      q
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(
+          and(
+            eq(purchase.vendorAccountId, vendorAccountId),
+            eq(purchase.vendorId, vendorId),
+            memberOwnsPurchase(member),
+            notDeleted(purchase),
+            isNotNull(purchase.orderId),
+          ),
+        ),
+      loadCatalogCandidates(db),
+    ]);
+
+    const knownOrderIds = [
+      ...new Set(
+        knownOrderIdRows
+          .map((row) => row.orderId?.trim())
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+
+    const purchaseIds = purchaseRows.map((p) => p.id);
+    const locatorByPurchase = new Map<string, string>();
+    const savedOrderUrls: string[] = [];
+    const seenUrls = new Set<string>();
+    for (const loc of locators) {
+      const verified = parseVerifiedBrowserUrl(loc.detailUrl)?.toString();
+      if (!verified) continue;
+      if (loc.purchaseId && !locatorByPurchase.has(loc.purchaseId)) {
+        locatorByPurchase.set(loc.purchaseId, verified);
+      }
+      if (!seenUrls.has(verified)) {
+        seenUrls.add(verified);
+        savedOrderUrls.push(verified);
+      }
+    }
+
+    const [expenseRows, financialAggregates, txRows] = await Promise.all([
+      purchaseIds.length > 0
+        ? q
+            .select({
+              purchaseId: expense.purchaseId,
+              shortcode: expense.shortcode,
+              title: expense.name,
+              amountMinor: expense.cost,
+              future: expense.future,
+              quantity: expense.productQuantity,
+              kind: expense.lineKind,
+              productId: expense.productId,
+            })
+            .from(expense)
+            .where(
+              and(
+                inArray(expense.purchaseId, purchaseIds),
+                notDeleted(expense),
+              ),
+            )
+            .orderBy(asc(expense.createdAt))
+        : Promise.resolve([]),
+      loadPurchaseFinancialAggregates(db, purchaseIds),
+      purchaseIds.length > 0
+        ? q
+            .select({
+              purchaseId: financialTransactionAllocation.purchaseId,
+              shortcode: financialTransaction.shortcode,
+              amountMinor: financialTransactionAllocation.amountMinor,
+              date: financialTransaction.transactionDate,
+              merchant: financialTransaction.merchant,
+            })
+            .from(financialTransactionAllocation)
+            .innerJoin(
+              financialTransaction,
+              eq(
+                financialTransaction.id,
+                financialTransactionAllocation.transactionId,
+              ),
+            )
+            .where(
+              and(
+                inArray(financialTransactionAllocation.purchaseId, purchaseIds),
+                liveSettlementAllocationWhere,
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
+
+    const linkedProductIds = [
+      ...new Set(
+        expenseRows
+          .map((row) => row.productId)
+          .filter((id): id is NonNullable<typeof id> => Boolean(id)),
+      ),
+    ];
+    const productMap = new Map<
+      string,
+      { shortcode: string; name: string; hasImage: boolean }
+    >();
+    if (linkedProductIds.length > 0) {
+      const products = await q
+        .select({
+          id: product.id,
+          shortcode: product.shortcode,
+          name: product.name,
+          hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+        })
+        .from(product)
+        .where(and(inArray(product.id, linkedProductIds), notDeleted(product)));
+      for (const row of products) {
+        productMap.set(row.id, {
+          shortcode: row.shortcode,
+          name: row.name,
+          hasImage: Boolean(row.hasImage),
+        });
+      }
+    }
+
+    const vendorWebsite =
+      parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
+    const purchases = purchaseRows.map((row) => {
+      const rawExpenses = expenseRows.filter((e) => e.purchaseId === row.id);
+      const pExpenses = rawExpenses.map((e) => {
+        const linked = e.productId ? productMap.get(e.productId) : undefined;
+        return {
+          shortcode: e.shortcode,
+          title: e.title ?? "",
+          amount: e.amountMinor !== null ? Number(e.amountMinor) / 100 : 0,
+          quantity: e.quantity !== null ? Number(e.quantity) : null,
+          kind: e.kind,
+          productShortcode: linked?.shortcode ?? null,
+          productName: linked?.name ?? null,
+          productHasImage: linked?.hasImage ?? false,
+        };
+      });
+      const seenTx = new Set<string>();
+      const pTxs = txRows
+        .filter((t) => {
+          if (t.purchaseId !== row.id || seenTx.has(t.shortcode)) return false;
+          seenTx.add(t.shortcode);
+          return true;
+        })
+        .map((t) => ({
+          shortcode: t.shortcode,
+          amount: Number(t.amountMinor) / 100,
+          date: t.date ? String(t.date) : null,
+          accountName: null,
+          merchant: t.merchant ?? null,
+        }));
+      const locatorUrl = locatorByPurchase.get(row.id) ?? null;
+      const statedTotal =
+        row.statedTotal !== null ? Number(row.statedTotal) / 100 : null;
+      return {
+        id: row.id,
+        shortcode: row.shortcode,
+        vendorName: vendorRow?.name ?? input.vendorName,
+        vendorWebsite,
+        orderId: row.orderId ?? null,
+        orderUrl: locatorUrl,
+        purchaseDate: row.date ? String(row.date) : null,
+        statedTotal,
+        currency: row.sourceCurrency ?? "USD",
+        notes: row.notes ?? null,
+        locatorDetailUrl: locatorUrl,
+        gaps: computePurchaseGaps({
+          orderId: row.orderId ?? null,
+          orderUrl: locatorUrl,
+          expenses: rawExpenses.map((e) => {
+            const linked = e.productId
+              ? productMap.get(e.productId)
+              : undefined;
+            return {
+              kind: e.kind,
+              amountMinor: e.amountMinor,
+              future: Boolean(e.future),
+              productShortcode: linked?.shortcode ?? null,
+              productHasImage: linked?.hasImage ?? false,
+            };
+          }),
+          financialAggregate:
+            financialAggregates.get(row.id) ??
+            emptyPurchaseFinancialAggregate(),
+        }),
+        expenses: pExpenses,
+        linkedTransactions: pTxs,
+      };
+    });
+
+    return {
+      targetKind: "vendor_account",
+      mode: input.mode,
+      purchase: null,
+      vendorAccount: {
+        id: input.vendorAccountId,
+        shortcode: input.vendorAccountShortcode,
+        vendorName: vendorRow?.name ?? input.vendorName,
+        vendorWebsite,
+        savedOrderUrls,
+        knownOrderIds,
+        purchases,
+        catalogCandidates,
+      },
+      product: null,
+      allowedOrigins: input.allowedOrigins,
+      initialUrl: verifiedInitialUrl,
+      hasConnectedBrowser,
+    };
+  }
+
+  const purchaseId = parseEntityId("purchase", input.purchaseId);
 
   const [purchaseRow] = await q
     .select({
@@ -658,6 +1407,7 @@ export async function loadPurchaseRepairContext(
       shortcode: expense.shortcode,
       title: expense.name,
       amountMinor: expense.cost,
+      future: expense.future,
       quantity: expense.productQuantity,
       kind: expense.lineKind,
       productId: expense.productId,
@@ -684,7 +1434,7 @@ export async function loadPurchaseRepairContext(
         id: product.id,
         shortcode: product.shortcode,
         name: product.name,
-        hasImage: productHasDisplayableImageSql(product.id),
+        hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
       })
       .from(product)
       .where(and(inArray(product.id, linkedProductIds), notDeleted(product)));
@@ -697,28 +1447,34 @@ export async function loadPurchaseRepairContext(
     }
   }
 
-  const linkedTransactions: PurchaseRepairContextResult["purchase"]["linkedTransactions"] =
-    [];
-  const links = await q
-    .select({
-      shortcode: financialTransaction.shortcode,
-      amountMinor: financialTransaction.amount,
-      date: financialTransaction.transactionDate,
-      merchant: financialTransaction.merchant,
-    })
-    .from(financialTransactionAllocation)
-    .innerJoin(
-      financialTransaction,
-      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
-    )
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, purchaseId),
-        notDeleted(financialTransactionAllocation),
-        notDeleted(financialTransaction),
-      ),
-    )
-    .limit(20);
+  const linkedTransactions: NonNullable<
+    PurchaseRepairContextResult["purchase"]
+  >["linkedTransactions"] = [];
+  const [financialAggregates, links] = await Promise.all([
+    loadPurchaseFinancialAggregates(db, [purchaseId]),
+    q
+      .select({
+        shortcode: financialTransaction.shortcode,
+        amountMinor: financialTransactionAllocation.amountMinor,
+        date: financialTransaction.transactionDate,
+        merchant: financialTransaction.merchant,
+      })
+      .from(financialTransactionAllocation)
+      .innerJoin(
+        financialTransaction,
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+      )
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, purchaseId),
+          liveSettlementAllocationWhere,
+        ),
+      )
+      .limit(20),
+  ]);
   const seenTx = new Set<string>();
   for (const txRow of links) {
     if (seenTx.has(txRow.shortcode)) continue;
@@ -732,28 +1488,30 @@ export async function loadPurchaseRepairContext(
     });
   }
 
-  const catalogCandidates: PurchaseRepairContextResult["purchase"]["catalogCandidates"] =
-    [];
-  const candidateRows = await q
-    .select({
-      shortcode: product.shortcode,
-      name: product.name,
-      hasImage: productHasDisplayableImageSql(product.id),
-    })
-    .from(product)
-    .where(notDeleted(product))
-    .orderBy(desc(product.updatedAt))
-    .limit(20);
-  for (const row of candidateRows) {
-    catalogCandidates.push({
+  const catalogCandidates = await loadCatalogCandidates(db);
+  const locatorDetailUrl =
+    parseVerifiedBrowserUrl(locator?.detailUrl)?.toString() ?? null;
+  const orderUrl = locatorDetailUrl ?? verifiedInitialUrl;
+  const statedTotal =
+    purchaseRow.statedTotal !== null
+      ? Number(purchaseRow.statedTotal) / 100
+      : null;
+  const mappedExpenses = expenseRows.map((row) => {
+    const linked = row.productId ? productMap.get(row.productId) : undefined;
+    return {
       shortcode: row.shortcode,
-      name: row.name,
-      brand: null,
-      hasImage: Boolean(row.hasImage),
-    });
-  }
+      title: row.title ?? "",
+      amount: row.amountMinor !== null ? Number(row.amountMinor) / 100 : 0,
+      quantity: row.quantity !== null ? Number(row.quantity) : null,
+      kind: row.kind,
+      productShortcode: linked?.shortcode ?? null,
+      productName: linked?.name ?? null,
+      productHasImage: linked?.hasImage ?? false,
+    };
+  });
 
   return {
+    targetKind: "purchase",
     mode: input.mode,
     purchase: {
       id: purchaseRow.id,
@@ -762,41 +1520,255 @@ export async function loadPurchaseRepairContext(
       vendorWebsite:
         parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null,
       orderId: purchaseRow.orderId ?? null,
-      orderUrl:
-        parseVerifiedBrowserUrl(locator?.detailUrl)?.toString() ??
-        parseVerifiedBrowserUrl(input.initialUrl)?.toString() ??
-        null,
+      orderUrl,
       purchaseDate: purchaseRow.date ? String(purchaseRow.date) : null,
-      statedTotal:
-        purchaseRow.statedTotal !== null
-          ? Number(purchaseRow.statedTotal) / 100
-          : null,
+      statedTotal,
       currency: purchaseRow.sourceCurrency ?? "USD",
       notes: purchaseRow.notes ?? null,
-      locatorDetailUrl:
-        parseVerifiedBrowserUrl(locator?.detailUrl)?.toString() ?? null,
-      expenses: expenseRows.map((row) => {
-        const linked = row.productId
-          ? productMap.get(row.productId)
-          : undefined;
-        return {
-          shortcode: row.shortcode,
-          title: row.title ?? "",
-          amount: row.amountMinor !== null ? Number(row.amountMinor) / 100 : 0,
-          quantity: row.quantity !== null ? Number(row.quantity) : null,
-          kind: row.kind,
-          productShortcode: linked?.shortcode ?? null,
-          productName: linked?.name ?? null,
-          productHasImage: linked?.hasImage ?? false,
-        };
+      locatorDetailUrl,
+      gaps: computePurchaseGaps({
+        orderId: purchaseRow.orderId ?? null,
+        orderUrl,
+        expenses: expenseRows.map((row) => {
+          const linked = row.productId
+            ? productMap.get(row.productId)
+            : undefined;
+          return {
+            kind: row.kind,
+            amountMinor: row.amountMinor,
+            future: Boolean(row.future),
+            productShortcode: linked?.shortcode ?? null,
+            productHasImage: linked?.hasImage ?? false,
+          };
+        }),
+        financialAggregate:
+          financialAggregates.get(purchaseId) ??
+          emptyPurchaseFinancialAggregate(),
       }),
+      expenses: mappedExpenses,
       linkedTransactions,
       catalogCandidates,
     },
+    vendorAccount: null,
+    product: null,
     allowedOrigins: input.allowedOrigins,
-    initialUrl: parseVerifiedBrowserUrl(input.initialUrl)?.toString() ?? null,
-    hasConnectedBrowser: await hasConnectedBrowserGrant(db, member),
+    initialUrl: verifiedInitialUrl,
+    hasConnectedBrowser,
   };
+}
+
+// ---- Clef visual verification for staged cover images --------------------
+
+const STAGED_IMAGE_VERDICTS = [
+  "product_photo",
+  "wrong_product",
+  "logo_or_banner",
+  "unusable",
+] as const;
+
+const CLEF_MAX_BYTES = 4 * 1024 * 1024;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function classifyStagedImageWithClef(options: {
+  db: Database;
+  runId: RunId;
+  stagedMediaKey: ImageShortcode;
+  expectedProduct: string;
+  bytes: Uint8Array;
+  contentType: string;
+}): Promise<z.infer<typeof verifyStagedImageResult>> {
+  const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
+    options.contentType === "image/png"
+      ? "image/png"
+      : options.contentType === "image/jpeg"
+        ? "image/jpeg"
+        : options.contentType === "image/webp"
+          ? "image/webp"
+          : null;
+  if (!clefMime || options.bytes.byteLength > CLEF_MAX_BYTES) {
+    return {
+      stagedMediaKey: options.stagedMediaKey,
+      verdict: "unusable",
+      confidence: 1,
+      model: "deterministic-guard",
+    };
+  }
+
+  const prompt = {
+    subject: `Expected product: ${options.expectedProduct}`,
+    rules:
+      "Classify the attached image for use as a catalog cover photo for the expected product. Choose `product_photo` ONLY when the image clearly depicts the expected product itself. Choose `wrong_product` if it shows a different product. Choose `logo_or_banner` if it is a store logo, icon, promo graphic, shipping badge, or UI banner. Choose `unusable` if it is blurry, blank, placeholder, error graphic, or text-only.",
+    choices: STAGED_IMAGE_VERDICTS,
+  };
+  const images = [
+    { content_type: clefMime, base64: bytesToBase64(options.bytes) },
+  ];
+  const usage = {
+    db: options.db,
+    runId: options.runId,
+    feature: "purchase_import_agent" as const,
+    operation: "browser_repair.verify_staged_image",
+  };
+  const models: readonly SupportedDecisionModel[] = [
+    FAST_VISION_DECISION_MODEL,
+    VISION_DECISION_MODEL,
+  ];
+
+  for (const model of models) {
+    try {
+      const result = await runDecisionChoice({
+        feature: BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
+        ...prompt,
+        images,
+        decisionModel: model,
+        usage,
+      });
+      const verdict =
+        result.selectedIndex !== null
+          ? (STAGED_IMAGE_VERDICTS[result.selectedIndex] ?? "unusable")
+          : "unusable";
+      const confidence =
+        result.selectedIndex !== null ? result.probability : null;
+      if (
+        model === FAST_VISION_DECISION_MODEL &&
+        confidence !== null &&
+        confidence < 0.65
+      ) {
+        continue;
+      }
+      return {
+        stagedMediaKey: options.stagedMediaKey,
+        verdict,
+        confidence,
+        model,
+      };
+    } catch {
+      // SILENT: fall through to full Clef if clef-flash fails transiently.
+    }
+  }
+
+  return {
+    stagedMediaKey: options.stagedMediaKey,
+    verdict: "unusable",
+    confidence: null,
+    model: VISION_DECISION_MODEL,
+  };
+}
+
+/**
+ * Visually classify a Run-staged image using Cloudflare Workers AI Clef
+ * (`@cf/cloudflare/clef-flash` with `@cf/cloudflare/clef` fallback) so Pi
+ * never proposes store logos, promo banners, or unrelated products as covers.
+ */
+export async function verifyStagedImageForRun(
+  db: Database,
+  runId: RunId,
+  rawInput: z.input<typeof verifyStagedImageInput>,
+): Promise<z.infer<typeof verifyStagedImageResult>> {
+  const input = verifyStagedImageInput.parse(rawInput);
+  const loaded = await loadActivePurchaseRepairRun(db, runId);
+  if (
+    !loaded ||
+    loaded.run.status !== "running" ||
+    !loaded.run.dispatchEventId
+  ) {
+    throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer active.");
+  }
+  const parsedKey = imageShortcode.safeParse(input.stagedMediaKey);
+  if (!parsedKey.success) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Invalid stagedMediaKey.",
+    );
+  }
+  const observedStagedKeys = await collectRunObservedStagedKeys(
+    db,
+    runId,
+    loaded.run.dispatchEventId,
+  );
+  if (!observedStagedKeys.has(parsedKey.data)) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      `Staged media ${parsedKey.data} was not observed in this Run.`,
+    );
+  }
+  const resolvedUuid = await resolveLiveShortcode(db, parsedKey.data, "image");
+  if (!resolvedUuid) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      `Staged media ${parsedKey.data} is no longer available.`,
+    );
+  }
+  const imageId = parseEntityId("image", resolvedUuid);
+  const [row] = await repositoryQueries(db)
+    .select({
+      key: imageTable.key,
+      contentType: browserMediaReservation.contentType,
+      byteLength: browserMediaReservation.byteLength,
+    })
+    .from(browserMediaReservation)
+    .innerJoin(imageTable, eq(imageTable.id, browserMediaReservation.imageId))
+    .innerJoin(
+      browserCompanionGrant,
+      eq(browserCompanionGrant.id, browserMediaReservation.grantId),
+    )
+    .where(
+      and(
+        eq(browserMediaReservation.imageId, imageId),
+        eq(browserMediaReservation.userId, loaded.member.userId),
+        eq(browserMediaReservation.ledgerPartyId, loaded.member.ledgerPartyId),
+        isNull(browserMediaReservation.consumedAt),
+        isNull(browserCompanionGrant.revokedAt),
+        notDeleted(imageTable),
+      ),
+    )
+    .limit(1);
+  if (!row) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      `Staged media ${parsedKey.data} has no live member reservation.`,
+    );
+  }
+  if (row.byteLength > CLEF_MAX_BYTES) {
+    return {
+      stagedMediaKey: parsedKey.data,
+      verdict: "unusable",
+      confidence: 1,
+      model: "deterministic-guard",
+    };
+  }
+  const objectRes = await getS3Object(row.key);
+  if (!objectRes.ok) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      `Staged media ${parsedKey.data} bytes could not be read.`,
+    );
+  }
+  const bytes = new Uint8Array(await objectRes.arrayBuffer());
+  if (bytes.byteLength !== row.byteLength) {
+    return {
+      stagedMediaKey: parsedKey.data,
+      verdict: "unusable",
+      confidence: 1,
+      model: "deterministic-guard",
+    };
+  }
+  return classifyStagedImageWithClef({
+    db,
+    runId,
+    stagedMediaKey: parsedKey.data,
+    expectedProduct: input.expectedProduct,
+    bytes,
+    contentType: row.contentType,
+  });
 }
 
 // ---- Pi -> Server browser command queue ----------------------------------
@@ -1475,6 +2447,139 @@ export async function reportBrowserCommandResult(
 
 // ---- Proposal save, member decision, and validated apply -----------------
 
+async function validateProposalScopeAndExpenses(
+  db: Database,
+  loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
+  actions: readonly BrowserRepairAction[],
+): Promise<Map<string, Set<string>>> {
+  const q = repositoryQueries(db);
+  const expensesByPurchase = new Map<string, Set<string>>();
+  if (loaded.input.targetKind === "vendor_account") {
+    const neededCodes = new Set<string>();
+    for (const action of actions) {
+      if (!action.purchaseShortcode) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Action ${action.id} must specify purchaseShortcode on a vendor account investigation.`,
+        );
+      }
+      neededCodes.add(action.purchaseShortcode);
+    }
+    if (neededCodes.size === 0) return expensesByPurchase;
+    const vendorId = parseEntityId("vendor", loaded.input.vendorId);
+    const vendorAccountId = parseEntityId(
+      "vendorAccount",
+      loaded.input.vendorAccountId,
+    );
+    const matchedPurchases = await q
+      .select({ id: purchase.id, shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(
+        and(
+          inArray(purchase.shortcode, [...neededCodes]),
+          eq(purchase.vendorAccountId, vendorAccountId),
+          eq(purchase.vendorId, vendorId),
+          memberOwnsPurchase(loaded.member),
+          notDeleted(purchase),
+        ),
+      );
+    const idByCode = new Map(
+      matchedPurchases.map((row) => [row.shortcode, row.id]),
+    );
+    for (const code of neededCodes) {
+      if (!idByCode.has(code)) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Purchase ${code} does not belong to this member's vendor account.`,
+        );
+      }
+      expensesByPurchase.set(code, new Set());
+    }
+    const matchedIds = matchedPurchases.map((row) => row.id);
+    const codeById = new Map(
+      matchedPurchases.map((row) => [row.id, row.shortcode]),
+    );
+    const expRows = await q
+      .select({
+        purchaseId: expense.purchaseId,
+        shortcode: expense.shortcode,
+      })
+      .from(expense)
+      .where(and(inArray(expense.purchaseId, matchedIds), notDeleted(expense)));
+    for (const row of expRows) {
+      if (!row.purchaseId) continue;
+      const pCode = codeById.get(row.purchaseId);
+      if (pCode) expensesByPurchase.get(pCode)?.add(row.shortcode);
+    }
+    return expensesByPurchase;
+  }
+
+  if (loaded.input.targetKind === "product") {
+    const allowedCode = loaded.input.productShortcode;
+    for (const action of actions) {
+      if (
+        action.kind !== "update_product_metadata" &&
+        action.kind !== "attach_product_cover" &&
+        action.kind !== "record_browser_evidence"
+      ) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Action kind ${action.kind} is not supported on a Product investigation.`,
+        );
+      }
+      if (
+        (action.kind === "update_product_metadata" ||
+          action.kind === "attach_product_cover") &&
+        action.productShortcode !== allowedCode
+      ) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Action ${action.id} must target ${allowedCode}.`,
+        );
+      }
+      if (action.kind === "record_browser_evidence") {
+        if (action.detailUrl) {
+          throw createAppError(
+            "OPERATION_KIND_UNSUPPORTED",
+            `Action ${action.id} cannot record an order detailUrl on a Product investigation.`,
+          );
+        }
+        for (const ev of action.productEvidence ?? []) {
+          if (ev.productShortcode !== allowedCode) {
+            throw createAppError(
+              "OPERATION_KIND_UNSUPPORTED",
+              `Action ${action.id} productEvidence must target ${allowedCode}.`,
+            );
+          }
+        }
+      }
+    }
+    return expensesByPurchase;
+  }
+
+  const purchaseId = parseEntityId("purchase", loaded.input.purchaseId);
+  const targetExpenses = await q
+    .select({ shortcode: expense.shortcode })
+    .from(expense)
+    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
+  expensesByPurchase.set(
+    loaded.input.purchaseShortcode,
+    new Set(targetExpenses.map((row) => row.shortcode)),
+  );
+  for (const action of actions) {
+    if (
+      action.purchaseShortcode &&
+      action.purchaseShortcode !== loaded.input.purchaseShortcode
+    ) {
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Action ${action.id} targets ${action.purchaseShortcode}, outside frozen target ${loaded.input.purchaseShortcode}.`,
+      );
+    }
+  }
+  return expensesByPurchase;
+}
+
 export async function saveBrowserRepairProposal(
   db: Database,
   runId: RunId,
@@ -1489,7 +2594,7 @@ export async function saveBrowserRepairProposal(
     throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
   }
 
-  const purchaseId = parseEntityId("purchase", loaded.input.purchaseId);
+  const targetScope = scopeTargetOf(loaded.input);
   const q = repositoryQueries(db);
 
   // Fast-path idempotent replay BEFORE reading live staged media reservations,
@@ -1513,13 +2618,10 @@ export async function saveBrowserRepairProposal(
     };
   }
 
-  // Verify every referenced Expense belongs to the frozen target Purchase.
-  const targetExpenses = await q
-    .select({ shortcode: expense.shortcode })
-    .from(expense)
-    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
-  const validExpenseShortcodes = new Set(
-    targetExpenses.map((row) => row.shortcode),
+  const expensesByPurchase = await validateProposalScopeAndExpenses(
+    db,
+    loaded,
+    input.proposal.actions,
   );
 
   const observedStagedKeys = await collectRunObservedStagedKeys(
@@ -1531,10 +2633,17 @@ export async function saveBrowserRepairProposal(
 
   for (const action of input.proposal.actions) {
     if (action.kind === "link_expense_product") {
-      if (!validExpenseShortcodes.has(action.expenseShortcode)) {
+      const targetCode =
+        action.purchaseShortcode ??
+        (loaded.input.targetKind !== "vendor_account" &&
+        loaded.input.targetKind !== "product"
+          ? loaded.input.purchaseShortcode
+          : "");
+      const validExpenses = expensesByPurchase.get(targetCode);
+      if (!validExpenses?.has(action.expenseShortcode)) {
         throw createAppError(
           "OPERATION_KIND_UNSUPPORTED",
-          `Expense ${action.expenseShortcode} does not belong to target Purchase ${loaded.input.purchaseShortcode}.`,
+          `Expense ${action.expenseShortcode} does not belong to target Purchase ${targetCode}.`,
         );
       }
       if (!action.existingProductShortcode && !action.createProduct) {
@@ -1564,7 +2673,7 @@ export async function saveBrowserRepairProposal(
         ) {
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references a productUrl outside this Purchase's approved origins.`,
+            `Action ${action.id} references a productUrl outside this Run's approved origins.`,
           );
         }
       }
@@ -1588,7 +2697,7 @@ export async function saveBrowserRepairProposal(
         ) {
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references an orderLocatorUrl outside this Purchase's approved origins.`,
+            `Action ${action.id} references an orderLocatorUrl outside this Run's approved origins.`,
           );
         }
       }
@@ -1605,7 +2714,7 @@ export async function saveBrowserRepairProposal(
         ) {
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references a detailUrl outside this Purchase's approved origins.`,
+            `Action ${action.id} references a detailUrl outside this Run's approved origins.`,
           );
         }
       }
@@ -1621,7 +2730,7 @@ export async function saveBrowserRepairProposal(
         ) {
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references productEvidence URL outside this Purchase's approved origins.`,
+            `Action ${action.id} references productEvidence URL outside this Run's approved origins.`,
           );
         }
       }
@@ -1647,11 +2756,21 @@ export async function saveBrowserRepairProposal(
     }
   }
 
-  // Bind the exact SHA-256 content digest of every referenced staged image into
-  // the stored proposal before computing proposalHash so same-size R2 byte
-  // replacements after approval cannot pass apply.
+  await validateMissingOrderFindings(
+    db,
+    runId,
+    input.generation,
+    loaded,
+    input.proposal.findings,
+  );
+
+  // Bind the exact SHA-256 content digest of every referenced staged image AND
+  // enforce Clef visual product verification against those exact bytes before
+  // computing proposalHash so unverified, mismatched, or swapped images cannot
+  // be proposed or applied.
   const stagedMediaDigests = await computeStagedMediaDigests(
     db,
+    runId,
     loaded.member,
     observedStagedKeys,
     input.proposal.actions,
@@ -1696,7 +2815,9 @@ export async function saveBrowserRepairProposal(
     await tx.insert(browserRepairProposal).values({
       id: input.proposalId,
       runId,
-      purchaseId,
+      purchaseId: targetScope.purchaseId,
+      vendorAccountId: targetScope.vendorAccountId,
+      productId: targetScope.productId,
       ledgerPartyId: loaded.member.ledgerPartyId,
       userId: loaded.member.userId,
       generation: input.generation,
@@ -1866,16 +2987,16 @@ export async function decideBrowserRepairProposal(
     if (!row) {
       throw createAppError("RUN_NOT_FOUND", "Repair proposal was not found.");
     }
+    const targetScope = scopeTargetOf(parsedRunInput.data);
     if (
       row.userId !== actor.userId ||
       row.ledgerPartyId !== party.id ||
-      row.purchaseId !==
-        parseEntityId("purchase", parsedRunInput.data.purchaseId) ||
+      !proposalMatchesTargetScope(row, targetScope) ||
       row.generation !== lockedRun.dispatchEventId
     ) {
       throw createAppError(
         "RUN_CONTROL_REFUSED",
-        "Repair proposal does not match the active Run generation or Purchase scope.",
+        "Repair proposal does not match the active Run generation or target scope.",
       );
     }
     if (row.status !== "proposed") {
@@ -1929,6 +3050,8 @@ export async function decideBrowserRepairProposal(
         proposalHash: row.proposalHash,
         generation: row.generation,
         purchaseId: row.purchaseId,
+        vendorAccountId: row.vendorAccountId,
+        productId: row.productId,
         approvedActionIds: approvedIds,
       });
     }
@@ -2241,29 +3364,256 @@ export async function loadAuthorizedStagedImageBytes(
   };
 }
 
+async function collectRunObservedUrls(
+  db: Database,
+  runId: RunId,
+  generation: string,
+): Promise<Set<string>> {
+  const rows = await repositoryQueries(db)
+    .select({
+      url: browserAgentCommand.url,
+      observation: browserAgentCommand.observation,
+    })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+        eq(browserAgentCommand.status, "completed"),
+      ),
+    );
+  const urls = new Set<string>();
+  const add = (raw: string | null | undefined) => {
+    const parsed = parseVerifiedBrowserUrl(raw);
+    if (parsed) urls.add(parsed.toString());
+  };
+  for (const row of rows) {
+    add(row.url);
+    add(row.observation?.finalUrl);
+    for (const link of row.observation?.links ?? []) {
+      add(link.href);
+    }
+  }
+  return urls;
+}
+
+/**
+ * Ensures every `missingOrder` finding carries an observed order-detail URL
+ * from this Run, a valid order identifier, and does not duplicate an existing
+ * live Purchase in Cubby across complete account history.
+ */
+async function validateMissingOrderFindings(
+  db: Database,
+  runId: RunId,
+  generation: string,
+  loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
+  findings: readonly z.output<
+    typeof saveBrowserRepairProposalInput
+  >["proposal"]["findings"][number][],
+): Promise<void> {
+  const missingFindings = findings.filter((f) => Boolean(f.missingOrder));
+  if (missingFindings.length === 0) return;
+
+  const runInput = loaded.input;
+  if (runInput.targetKind === "product") {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "missingOrder findings are not supported on a Product investigation.",
+    );
+  }
+
+  const [observedUrls, existingOrderKeys] = await Promise.all([
+    collectRunObservedUrls(db, runId, generation),
+    (async () => {
+      const q = repositoryQueries(db);
+      const keys = new Set<string>();
+      if (runInput.targetKind === "vendor_account") {
+        const vendorAccountId = parseEntityId(
+          "vendorAccount",
+          runInput.vendorAccountId,
+        );
+        const vendorId = parseEntityId("vendor", runInput.vendorId);
+        const rows = await q
+          .select({ orderId: purchase.orderId })
+          .from(purchase)
+          .where(
+            and(
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(loaded.member),
+              notDeleted(purchase),
+              isNotNull(purchase.orderId),
+            ),
+          );
+        for (const row of rows) {
+          const key = orderMemoryKey(row.orderId ?? "");
+          if (key) keys.add(key);
+        }
+        return keys;
+      }
+      const purchaseId = parseEntityId("purchase", runInput.purchaseId);
+      const [target] = await q
+        .select({
+          vendorId: purchase.vendorId,
+          vendorAccountId: purchase.vendorAccountId,
+          orderId: purchase.orderId,
+        })
+        .from(purchase)
+        .where(
+          and(
+            eq(purchase.id, purchaseId),
+            memberOwnsPurchase(loaded.member),
+            notDeleted(purchase),
+          ),
+        )
+        .limit(1);
+      if (target?.orderId) {
+        const key = orderMemoryKey(target.orderId);
+        if (key) keys.add(key);
+      }
+      if (target?.vendorAccountId && target.vendorId) {
+        const rows = await q
+          .select({ orderId: purchase.orderId })
+          .from(purchase)
+          .where(
+            and(
+              eq(purchase.vendorAccountId, target.vendorAccountId),
+              eq(purchase.vendorId, target.vendorId),
+              memberOwnsPurchase(loaded.member),
+              notDeleted(purchase),
+              isNotNull(purchase.orderId),
+            ),
+          );
+        for (const row of rows) {
+          const key = orderMemoryKey(row.orderId ?? "");
+          if (key) keys.add(key);
+        }
+      } else if (target?.vendorId) {
+        const rows = await q
+          .select({ orderId: purchase.orderId })
+          .from(purchase)
+          .where(
+            and(
+              eq(purchase.vendorId, target.vendorId),
+              memberOwnsPurchase(loaded.member),
+              notDeleted(purchase),
+              isNotNull(purchase.orderId),
+            ),
+          );
+        for (const row of rows) {
+          const key = orderMemoryKey(row.orderId ?? "");
+          if (key) keys.add(key);
+        }
+      }
+      return keys;
+    })(),
+  ]);
+
+  for (const finding of missingFindings) {
+    const orderId = finding.missingOrder!.orderId;
+    const normalizedKey = orderMemoryKey(orderId);
+    if (!normalizedKey) {
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Finding ${finding.id} has an invalid missingOrder.orderId.`,
+      );
+    }
+    if (existingOrderKeys.has(normalizedKey)) {
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Finding ${finding.id} reports order ${orderId} as missing, but it is already recorded in Cubby.`,
+      );
+    }
+    const verifiedSource = parseVerifiedBrowserUrl(
+      finding.sourceUrl,
+    )?.toString();
+    if (!verifiedSource || !observedUrls.has(verifiedSource)) {
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Finding ${finding.id} missingOrder must cite an observed order-detail sourceUrl from this Run.`,
+      );
+    }
+  }
+}
+
 /**
  * Compute exact SHA-256 digests of every staged image referenced by a proposal
- * (verifying Run provenance, member ownership, unconsumed reservation, and live grant).
+ * AND enforce Clef visual product verification against those exact bytes
+ * (verifying Run provenance, member ownership, unconsumed reservation, live
+ * grant, and `product_photo` classification for the intended product).
  */
 async function computeStagedMediaDigests(
   db: Database,
+  runId: RunId,
   member: CaptureMember,
   observedStagedKeys: ReadonlySet<string>,
   actions: readonly BrowserRepairAction[],
 ): Promise<Record<string, string>> {
-  const keys = new Set<ImageShortcode>();
+  const attachProductCodes = new Set<string>();
+  for (const action of actions) {
+    if (action.kind === "attach_product_cover") {
+      attachProductCodes.add(action.productShortcode);
+    }
+  }
+
+  const productNameByCode = new Map<string, string>();
+  if (attachProductCodes.size > 0) {
+    const rows = await repositoryQueries(db)
+      .select({ shortcode: product.shortcode, name: product.name })
+      .from(product)
+      .where(
+        and(
+          inArray(product.shortcode, [...attachProductCodes]),
+          notDeleted(product),
+        ),
+      );
+    for (const row of rows) {
+      productNameByCode.set(row.shortcode, row.name);
+    }
+    for (const code of attachProductCodes) {
+      if (!productNameByCode.has(code)) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Product ${code} referenced by attach_product_cover was not found.`,
+        );
+      }
+    }
+  }
+
+  const expectedProductsByKey = new Map<ImageShortcode, Set<string>>();
+  const addRequirement = (key: ImageShortcode, expectedProduct: string) => {
+    let set = expectedProductsByKey.get(key);
+    if (!set) {
+      set = new Set();
+      expectedProductsByKey.set(key, set);
+    }
+    set.add(expectedProduct);
+  };
   for (const action of actions) {
     if (
       action.kind === "link_expense_product" &&
       action.createProduct?.stagedMediaKey
     ) {
-      keys.add(action.createProduct.stagedMediaKey);
+      addRequirement(
+        action.createProduct.stagedMediaKey,
+        action.createProduct.name,
+      );
     } else if (action.kind === "attach_product_cover") {
-      keys.add(action.stagedMediaKey);
+      // Always verify against the live persisted Product name rather than an
+      // optional rename action that the member may decline at approval time.
+      const expectedName = productNameByCode.get(action.productShortcode);
+      if (!expectedName) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Product ${action.productShortcode} referenced by attach_product_cover has no name.`,
+        );
+      }
+      addRequirement(action.stagedMediaKey, expectedName);
     }
   }
+
   const digests: Record<string, string> = {};
-  for (const uploadId of keys) {
+  for (const [uploadId, expectedProducts] of expectedProductsByKey) {
     if (!observedStagedKeys.has(uploadId)) {
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
@@ -2281,6 +3631,7 @@ async function computeStagedMediaDigests(
     const [row] = await repositoryQueries(db)
       .select({
         key: imageTable.key,
+        contentType: browserMediaReservation.contentType,
         byteLength: browserMediaReservation.byteLength,
       })
       .from(browserMediaReservation)
@@ -2319,6 +3670,22 @@ async function computeStagedMediaDigests(
         "OPERATION_KIND_UNSUPPORTED",
         `Staged media ${uploadId} size does not match reservation.`,
       );
+    }
+    for (const expectedProduct of expectedProducts) {
+      const verification = await classifyStagedImageWithClef({
+        db,
+        runId,
+        stagedMediaKey: uploadId,
+        expectedProduct,
+        bytes,
+        contentType: row.contentType,
+      });
+      if (verification.verdict !== "product_photo") {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Staged media ${uploadId} failed visual product verification for "${expectedProduct}" (verdict: ${verification.verdict}).`,
+        );
+      }
     }
     digests[uploadId] = await sha256Hex(bytes);
   }
@@ -2558,14 +3925,15 @@ type ApplyRepairContext = {
   preboundImages: Map<string, PreboundStagedImage>;
   allowedOrigins: readonly string[];
   settings: Awaited<ReturnType<typeof readMemberSettings>>;
-  purchaseId: ReturnType<typeof parseEntityId<"purchase">>;
+  purchaseId: PurchaseId | null;
   purchaseRow: {
-    id: ReturnType<typeof parseEntityId<"purchase">>;
+    id: PurchaseId;
     shortcode: string;
-    vendorId: typeof purchase.$inferSelect.vendorId;
+    vendorId: typeof purchase.$inferSelect.vendorId | null;
     orderId: string | null;
     notes: string | null;
-  };
+  } | null;
+  vendorId: typeof purchase.$inferSelect.vendorId | null;
   expenseByShortcode: Map<string, { shortcode: string }>;
   allowedProductShortcodes: Set<string>;
   sourcePageUrl: string;
@@ -2577,7 +3945,10 @@ async function applyLinkExpenseProductAction(
   ctx: ApplyRepairContext,
   action: Extract<BrowserRepairAction, { kind: "link_expense_product" }>,
 ): Promise<BrowserRepairActionOutcome> {
-  if (!ctx.expenseByShortcode.has(action.expenseShortcode)) {
+  if (
+    !ctx.purchaseRow ||
+    !ctx.expenseByShortcode.has(action.expenseShortcode)
+  ) {
     return {
       actionId: action.id,
       kind: action.kind,
@@ -2629,6 +4000,12 @@ async function applyLinkExpenseProductAction(
       )
         ? parsedProdUrl.toString()
         : undefined;
+    const noteParts = [
+      action.createProduct.brand
+        ? `Brand: ${action.createProduct.brand}`
+        : null,
+      safeProdUrl ? `Observed from ${safeProdUrl}` : null,
+    ].filter((part): part is string => Boolean(part));
     const created = await executeEntity(
       ctx.kernelCtx,
       entityBrowserMutationCommandSchema.parse({
@@ -2636,10 +4013,10 @@ async function applyLinkExpenseProductAction(
         entity: "product",
         data: {
           name: action.createProduct.name,
-          ...(action.createProduct.brand
-            ? { brand: action.createProduct.brand }
+          ...(action.createProduct.sku
+            ? { model: action.createProduct.sku }
             : {}),
-          ...(safeProdUrl ? { notes: `Observed from ${safeProdUrl}` } : {}),
+          ...(noteParts.length > 0 ? { notes: noteParts.join("\n") } : {}),
         },
       }),
     );
@@ -2664,7 +4041,7 @@ async function applyLinkExpenseProductAction(
         );
       }
     }
-    if (ctx.purchaseRow.vendorId && safeProdUrl) {
+    if (ctx.vendorId && safeProdUrl) {
       const productUuid = await resolveLiveShortcode(
         ctx.db,
         productShortcode,
@@ -2672,7 +4049,7 @@ async function applyLinkExpenseProductAction(
       );
       if (productUuid) {
         await recordProductEvidence(ctx.db, ctx.member, {
-          vendorId: ctx.purchaseRow.vendorId,
+          vendorId: ctx.vendorId,
           productId: parseEntityId("product", productUuid),
           url: safeProdUrl,
           sku: action.createProduct.sku ?? null,
@@ -2707,6 +4084,212 @@ async function applyLinkExpenseProductAction(
   };
 }
 
+async function applyUpdateProductMetadataAction(
+  ctx: ApplyRepairContext,
+  action: Extract<BrowserRepairAction, { kind: "update_product_metadata" }>,
+): Promise<BrowserRepairActionOutcome> {
+  if (!ctx.allowedProductShortcodes.has(action.productShortcode)) {
+    return {
+      actionId: action.id,
+      kind: action.kind,
+      status: "failed",
+      detail: `Product ${action.productShortcode} is outside this investigation's target scope.`,
+    };
+  }
+  const productUuid = await resolveLiveShortcode(
+    ctx.db,
+    action.productShortcode,
+    "product",
+  );
+  if (!productUuid) {
+    return {
+      actionId: action.id,
+      kind: action.kind,
+      status: "failed",
+      detail: `Product ${action.productShortcode} was not found.`,
+    };
+  }
+  const [existingProduct] = await repositoryQueries(ctx.db)
+    .select({ notes: product.notes })
+    .from(product)
+    .where(eq(product.id, parseEntityId("product", productUuid)))
+    .limit(1);
+  const patch: Record<string, unknown> = {};
+  if (action.name) patch.name = action.name;
+  const noteAdditions = [
+    action.brand ? `Brand: ${action.brand}` : null,
+    action.notes ?? null,
+  ].filter((part): part is string => Boolean(part));
+  if (noteAdditions.length > 0) {
+    const existing = existingProduct?.notes?.trim() ?? "";
+    patch.notes = existing
+      ? `${existing}\n\n${noteAdditions.join("\n")}`
+      : noteAdditions.join("\n");
+  }
+  if (Object.keys(patch).length === 0) {
+    return {
+      actionId: action.id,
+      kind: action.kind,
+      status: "skipped",
+      detail: "No valid writable Product fields to update.",
+    };
+  }
+  await executeEntity(
+    ctx.kernelCtx,
+    entityBrowserMutationCommandSchema.parse({
+      action: "update",
+      entity: "product",
+      id: action.productShortcode,
+      data: patch,
+    }),
+  );
+  return {
+    actionId: action.id,
+    kind: action.kind,
+    status: "applied",
+    detail: `Updated metadata on ${action.productShortcode}.`,
+    entityShortcode: action.productShortcode,
+  };
+}
+
+async function applyUpdatePurchaseMetadataAction(
+  ctx: ApplyRepairContext,
+  action: Extract<BrowserRepairAction, { kind: "update_purchase_metadata" }>,
+): Promise<BrowserRepairActionOutcome> {
+  if (!ctx.purchaseRow || !ctx.purchaseId) {
+    return {
+      actionId: action.id,
+      kind: action.kind,
+      status: "failed",
+      detail: "No target Purchase available for update_purchase_metadata.",
+    };
+  }
+  const patch: Record<string, unknown> = {};
+  if (action.orderId) {
+    patch.orderId = action.orderId;
+    ctx.runningOrderId.value = action.orderId;
+  }
+  if (action.notes) {
+    ctx.runningNotes.value = ctx.runningNotes.value
+      ? `${ctx.runningNotes.value}\n\n${action.notes}`
+      : action.notes;
+    patch.notes = ctx.runningNotes.value;
+  }
+  let changed = false;
+  if (Object.keys(patch).length > 0) {
+    await executeEntity(
+      ctx.kernelCtx,
+      entityBrowserMutationCommandSchema.parse({
+        action: "update",
+        entity: "purchase",
+        id: ctx.purchaseRow.shortcode,
+        data: patch,
+      }),
+    );
+    changed = true;
+  }
+  if (action.orderLocatorUrl && ctx.vendorId) {
+    const parsed = parseVerifiedBrowserUrl(action.orderLocatorUrl);
+    if (
+      parsed &&
+      isOriginAllowedForRun(parsed.hostname, ctx.allowedOrigins, ctx.settings)
+    ) {
+      const key = orderMemoryKey(ctx.runningOrderId.value ?? "");
+      if (key) {
+        await recordOrderMemory(ctx.db, ctx.member, {
+          vendorId: ctx.vendorId,
+          orderKey: key,
+          orderId: ctx.runningOrderId.value,
+          purchaseId: ctx.purchaseId,
+          detailUrl: parsed.toString(),
+          fingerprint: null,
+        });
+        changed = true;
+      }
+    }
+  }
+  if (!changed) {
+    return {
+      actionId: action.id,
+      kind: action.kind,
+      status: "skipped",
+      detail: "No valid writable metadata fields to update.",
+    };
+  }
+  return {
+    actionId: action.id,
+    kind: action.kind,
+    status: "applied",
+    detail: `Updated metadata on ${ctx.purchaseRow.shortcode}.`,
+    entityShortcode: ctx.purchaseRow.shortcode,
+  };
+}
+
+async function applyRecordBrowserEvidenceAction(
+  ctx: ApplyRepairContext,
+  action: Extract<BrowserRepairAction, { kind: "record_browser_evidence" }>,
+): Promise<BrowserRepairActionOutcome> {
+  let recorded = 0;
+  if (ctx.vendorId && ctx.purchaseId && action.detailUrl) {
+    const parsed = parseVerifiedBrowserUrl(action.detailUrl);
+    if (
+      parsed &&
+      isOriginAllowedForRun(parsed.hostname, ctx.allowedOrigins, ctx.settings)
+    ) {
+      const key = orderMemoryKey(ctx.runningOrderId.value ?? "");
+      if (key) {
+        await recordOrderMemory(ctx.db, ctx.member, {
+          vendorId: ctx.vendorId,
+          orderKey: key,
+          orderId: ctx.runningOrderId.value,
+          purchaseId: ctx.purchaseId,
+          detailUrl: parsed.toString(),
+          fingerprint: null,
+        });
+        recorded += 1;
+      }
+    }
+  }
+  if (ctx.vendorId && action.productEvidence?.length) {
+    for (const ev of action.productEvidence) {
+      if (!ctx.allowedProductShortcodes.has(ev.productShortcode)) continue;
+      const parsed = parseVerifiedBrowserUrl(ev.url);
+      if (
+        !parsed ||
+        !isOriginAllowedForRun(
+          parsed.hostname,
+          ctx.allowedOrigins,
+          ctx.settings,
+        )
+      )
+        continue;
+      const productUuid = await resolveLiveShortcode(
+        ctx.db,
+        ev.productShortcode,
+        "product",
+      );
+      if (!productUuid) continue;
+      await recordProductEvidence(ctx.db, ctx.member, {
+        vendorId: ctx.vendorId,
+        productId: parseEntityId("product", productUuid),
+        url: parsed.toString(),
+        sku: ev.sku ?? null,
+      });
+      recorded += 1;
+    }
+  }
+  return {
+    actionId: action.id,
+    kind: action.kind,
+    status: recorded > 0 ? "applied" : "skipped",
+    detail:
+      recorded > 0
+        ? `Recorded ${recorded} browser evidence locator${recorded === 1 ? "" : "s"}.`
+        : "No new browser evidence locators to record.",
+    ...(ctx.purchaseRow ? { entityShortcode: ctx.purchaseRow.shortcode } : {}),
+  };
+}
+
 async function applySingleRepairAction(
   ctx: ApplyRepairContext,
   action: BrowserRepairAction,
@@ -2720,7 +4303,7 @@ async function applySingleRepairAction(
         actionId: action.id,
         kind: action.kind,
         status: "failed",
-        detail: `Product ${action.productShortcode} is not linked to target Purchase ${ctx.purchaseRow.shortcode}.`,
+        detail: `Product ${action.productShortcode} is outside this investigation's target scope.`,
       };
     }
     const parsedKey = imageShortcode.safeParse(action.stagedMediaKey);
@@ -2751,127 +4334,21 @@ async function applySingleRepairAction(
       entityShortcode: action.productShortcode,
     };
   }
+  if (action.kind === "update_product_metadata") {
+    return applyUpdateProductMetadataAction(ctx, action);
+  }
   if (action.kind === "update_purchase_metadata") {
-    const patch: Record<string, unknown> = {};
-    if (action.orderId) {
-      patch.orderId = action.orderId;
-      ctx.runningOrderId.value = action.orderId;
-    }
-    if (action.notes) {
-      ctx.runningNotes.value = ctx.runningNotes.value
-        ? `${ctx.runningNotes.value}\n\n${action.notes}`
-        : action.notes;
-      patch.notes = ctx.runningNotes.value;
-    }
-    let changed = false;
-    if (Object.keys(patch).length > 0) {
-      await executeEntity(
-        ctx.kernelCtx,
-        entityBrowserMutationCommandSchema.parse({
-          action: "update",
-          entity: "purchase",
-          id: ctx.purchaseRow.shortcode,
-          data: patch,
-        }),
-      );
-      changed = true;
-    }
-    // `Purchase.orderUrl` is read-only; persist verified detail URLs through BrowserOrderLocator.
-    if (action.orderLocatorUrl && ctx.purchaseRow.vendorId) {
-      const parsed = parseVerifiedBrowserUrl(action.orderLocatorUrl);
-      if (
-        parsed &&
-        isOriginAllowedForRun(parsed.hostname, ctx.allowedOrigins, ctx.settings)
-      ) {
-        const key = orderMemoryKey(ctx.runningOrderId.value ?? "");
-        if (key) {
-          await recordOrderMemory(ctx.db, ctx.member, {
-            vendorId: ctx.purchaseRow.vendorId,
-            orderKey: key,
-            orderId: ctx.runningOrderId.value,
-            purchaseId: ctx.purchaseId,
-            detailUrl: parsed.toString(),
-            fingerprint: null,
-          });
-          changed = true;
-        }
-      }
-    }
-    if (!changed) {
-      return {
-        actionId: action.id,
-        kind: action.kind,
-        status: "skipped",
-        detail: "No valid writable metadata fields to update.",
-      };
-    }
-    return {
-      actionId: action.id,
-      kind: action.kind,
-      status: "applied",
-      detail: `Updated metadata on ${ctx.purchaseRow.shortcode}.`,
-      entityShortcode: ctx.purchaseRow.shortcode,
-    };
+    return applyUpdatePurchaseMetadataAction(ctx, action);
   }
   if (action.kind === "record_browser_evidence") {
-    let recorded = 0;
-    if (ctx.purchaseRow.vendorId && action.detailUrl) {
-      const parsed = parseVerifiedBrowserUrl(action.detailUrl);
-      if (
-        parsed &&
-        isOriginAllowedForRun(parsed.hostname, ctx.allowedOrigins, ctx.settings)
-      ) {
-        const key = orderMemoryKey(ctx.runningOrderId.value ?? "");
-        if (key) {
-          await recordOrderMemory(ctx.db, ctx.member, {
-            vendorId: ctx.purchaseRow.vendorId,
-            orderKey: key,
-            orderId: ctx.runningOrderId.value,
-            purchaseId: ctx.purchaseId,
-            detailUrl: parsed.toString(),
-            fingerprint: null,
-          });
-          recorded += 1;
-        }
-      }
-    }
-    if (ctx.purchaseRow.vendorId && action.productEvidence?.length) {
-      for (const ev of action.productEvidence) {
-        if (!ctx.allowedProductShortcodes.has(ev.productShortcode)) continue;
-        const parsed = parseVerifiedBrowserUrl(ev.url);
-        if (
-          !parsed ||
-          !isOriginAllowedForRun(
-            parsed.hostname,
-            ctx.allowedOrigins,
-            ctx.settings,
-          )
-        )
-          continue;
-        const productUuid = await resolveLiveShortcode(
-          ctx.db,
-          ev.productShortcode,
-          "product",
-        );
-        if (!productUuid) continue;
-        await recordProductEvidence(ctx.db, ctx.member, {
-          vendorId: ctx.purchaseRow.vendorId,
-          productId: parseEntityId("product", productUuid),
-          url: parsed.toString(),
-          sku: ev.sku ?? null,
-        });
-        recorded += 1;
-      }
-    }
+    return applyRecordBrowserEvidenceAction(ctx, action);
+  }
+  if (!ctx.purchaseRow) {
     return {
       actionId: action.id,
       kind: action.kind,
-      status: recorded > 0 ? "applied" : "skipped",
-      detail:
-        recorded > 0
-          ? `Recorded ${recorded} browser evidence locator${recorded === 1 ? "" : "s"}.`
-          : "No new browser evidence locators to record.",
-      entityShortcode: ctx.purchaseRow.shortcode,
+      status: "failed",
+      detail: "No target Purchase available for note_financial_discrepancy.",
     };
   }
   const stamped = `[Browser investigation] ${action.note}`;
@@ -2893,6 +4370,174 @@ async function applySingleRepairAction(
     status: "applied",
     detail: `Recorded discrepancy note on ${ctx.purchaseRow.shortcode}.`,
     entityShortcode: ctx.purchaseRow.shortcode,
+  };
+}
+
+type PurchaseApplyState = {
+  purchaseId: PurchaseId;
+  purchaseRow: {
+    id: PurchaseId;
+    shortcode: string;
+    vendorId: typeof purchase.$inferSelect.vendorId | null;
+    orderId: string | null;
+    notes: string | null;
+  };
+  expenseByShortcode: Map<string, { shortcode: string }>;
+  allowedProductShortcodes: Set<string>;
+  runningNotes: { value: string };
+  runningOrderId: { value: string | null };
+};
+
+async function loadPurchaseApplyStateInTx(
+  db: Database,
+  member: CaptureMember,
+  codeOrId:
+    | { id: PurchaseId }
+    | {
+        shortcode: string;
+        vendorId: typeof vendor.$inferSelect.id;
+        vendorAccountId: VendorAccountId;
+      },
+): Promise<PurchaseApplyState | null> {
+  const q = repositoryQueries(db);
+  const [pRow] = await q
+    .select({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      vendorId: purchase.vendorId,
+      orderId: purchase.orderId,
+      notes: purchase.notes,
+    })
+    .from(purchase)
+    .where(
+      "id" in codeOrId
+        ? and(
+            eq(purchase.id, codeOrId.id),
+            memberOwnsPurchase(member),
+            notDeleted(purchase),
+          )
+        : and(
+            eq(purchase.shortcode, codeOrId.shortcode),
+            eq(purchase.vendorAccountId, codeOrId.vendorAccountId),
+            eq(purchase.vendorId, codeOrId.vendorId),
+            memberOwnsPurchase(member),
+            notDeleted(purchase),
+          ),
+    )
+    .for("no key update")
+    .limit(1);
+  if (!pRow) return null;
+  const expRows = await q
+    .select({
+      id: expense.id,
+      shortcode: expense.shortcode,
+      productId: expense.productId,
+    })
+    .from(expense)
+    .where(and(eq(expense.purchaseId, pRow.id), notDeleted(expense)));
+  const expMap = new Map(expRows.map((e) => [e.shortcode, e]));
+  const linkedProdIds = [
+    ...new Set(
+      expRows
+        .map((e) => e.productId)
+        .filter((id): id is NonNullable<typeof id> => Boolean(id)),
+    ),
+  ];
+  const allowedProds = new Set<string>();
+  if (linkedProdIds.length > 0) {
+    const linkedProds = await q
+      .select({ shortcode: product.shortcode })
+      .from(product)
+      .where(and(inArray(product.id, linkedProdIds), notDeleted(product)));
+    for (const p of linkedProds) allowedProds.add(p.shortcode);
+  }
+  return {
+    purchaseId: pRow.id,
+    purchaseRow: pRow,
+    expenseByShortcode: expMap,
+    allowedProductShortcodes: allowedProds,
+    runningNotes: { value: pRow.notes ?? "" },
+    runningOrderId: { value: pRow.orderId ?? null },
+  };
+}
+
+async function loadApplyTargetStatesInTx(
+  txDb: Database,
+  member: CaptureMember,
+  runInput: PurchaseRepairRunInput,
+  actions: readonly BrowserRepairAction[],
+  approvedIds: readonly string[],
+): Promise<{
+  purchaseStates: Map<string, PurchaseApplyState>;
+  productOnlyAllowed: Set<string> | null;
+  productOnlyVendorId: typeof purchase.$inferSelect.vendorId | null;
+}> {
+  const purchaseStates = new Map<string, PurchaseApplyState>();
+  if (runInput.targetKind === "product") {
+    const targetProductId = parseEntityId("product", runInput.productId);
+    const [prodRow] = await repositoryQueries(txDb)
+      .select({ id: product.id, shortcode: product.shortcode })
+      .from(product)
+      .where(and(eq(product.id, targetProductId), notDeleted(product)))
+      .for("no key update")
+      .limit(1);
+    if (!prodRow) {
+      throw createAppError(
+        "PRODUCT_NOT_FOUND",
+        "Target Product no longer exists.",
+      );
+    }
+    return {
+      purchaseStates,
+      productOnlyAllowed: new Set([prodRow.shortcode]),
+      productOnlyVendorId: runInput.vendorId
+        ? parseEntityId("vendor", runInput.vendorId)
+        : null,
+    };
+  }
+  if (runInput.targetKind === "vendor_account") {
+    const vendorId = parseEntityId("vendor", runInput.vendorId);
+    const vendorAccountId = parseEntityId(
+      "vendorAccount",
+      runInput.vendorAccountId,
+    );
+    const approvedSetPre = new Set(approvedIds);
+    const codes = new Set<string>();
+    for (const action of actions) {
+      if (approvedSetPre.has(action.id) && action.purchaseShortcode) {
+        codes.add(action.purchaseShortcode);
+      }
+    }
+    // Lock purchases in deterministic shortcode order to prevent deadlocks
+    // across concurrent multi-purchase proposals.
+    for (const code of [...codes].sort()) {
+      const state = await loadPurchaseApplyStateInTx(txDb, member, {
+        shortcode: code,
+        vendorId,
+        vendorAccountId,
+      });
+      if (state) purchaseStates.set(code, state);
+    }
+    return {
+      purchaseStates,
+      productOnlyAllowed: null,
+      productOnlyVendorId: null,
+    };
+  }
+  const state = await loadPurchaseApplyStateInTx(txDb, member, {
+    id: parseEntityId("purchase", runInput.purchaseId),
+  });
+  if (!state) {
+    throw createAppError(
+      "PURCHASE_NOT_FOUND",
+      "Target Purchase no longer exists.",
+    );
+  }
+  purchaseStates.set(state.purchaseRow.shortcode, state);
+  return {
+    purchaseStates,
+    productOnlyAllowed: null,
+    productOnlyVendorId: null,
   };
 }
 
@@ -3002,10 +4647,7 @@ export async function applyBrowserRepairProposal(
         userId: lockedRun.actorUserId,
         ledgerPartyId: lockedRun.ledgerPartyId,
       };
-      const purchaseId = parseEntityId(
-        "purchase",
-        parsedRunInput.data.purchaseId,
-      );
+      const targetScope = scopeTargetOf(parsedRunInput.data);
 
       const [row] = await tx
         .select()
@@ -3036,7 +4678,7 @@ export async function applyBrowserRepairProposal(
       }
       if (
         row.generation !== lockedRun.dispatchEventId ||
-        row.purchaseId !== purchaseId ||
+        !proposalMatchesTargetScope(row, targetScope) ||
         row.userId !== member.userId ||
         row.ledgerPartyId !== member.ledgerPartyId
       ) {
@@ -3054,6 +4696,8 @@ export async function applyBrowserRepairProposal(
           proposalHash: row.proposalHash,
           generation: row.generation,
           purchaseId: row.purchaseId,
+          vendorAccountId: row.vendorAccountId,
+          productId: row.productId,
           approvedActionIds: approvedIds,
         }),
       ]);
@@ -3068,65 +4712,17 @@ export async function applyBrowserRepairProposal(
         );
       }
 
-      const [purchaseRow] = await tx
-        .select({
-          id: purchase.id,
-          shortcode: purchase.shortcode,
-          vendorId: purchase.vendorId,
-          orderId: purchase.orderId,
-          notes: purchase.notes,
-        })
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.id, purchaseId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
-          ),
-        )
-        .for("no key update")
-        .limit(1);
-      if (!purchaseRow) {
-        throw createAppError(
-          "PURCHASE_NOT_FOUND",
-          "Target Purchase no longer exists.",
+      const { purchaseStates, productOnlyAllowed, productOnlyVendorId } =
+        await loadApplyTargetStatesInTx(
+          txDb,
+          member,
+          parsedRunInput.data,
+          row.proposal.actions,
+          approvedIds,
         );
-      }
-
-      const expenseRows = await tx
-        .select({
-          id: expense.id,
-          shortcode: expense.shortcode,
-          productId: expense.productId,
-        })
-        .from(expense)
-        .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
-      const expenseByShortcode = new Map(
-        expenseRows.map((e) => [e.shortcode, e]),
-      );
-      const linkedProductIds = [
-        ...new Set(
-          expenseRows
-            .map((e) => e.productId)
-            .filter((id): id is NonNullable<typeof id> => Boolean(id)),
-        ),
-      ];
-      const allowedProductShortcodes = new Set<string>();
-      if (linkedProductIds.length > 0) {
-        const linkedProducts = await tx
-          .select({ shortcode: product.shortcode })
-          .from(product)
-          .where(
-            and(inArray(product.id, linkedProductIds), notDeleted(product)),
-          );
-        for (const p of linkedProducts)
-          allowedProductShortcodes.add(p.shortcode);
-      }
 
       const actor = buildActorContext(member.userId, "api", { runId });
       const approvedSet = new Set(approvedIds);
-      const runningNotes = { value: purchaseRow.notes ?? "" };
-      const runningOrderId = { value: purchaseRow.orderId ?? null };
       const outcomes: BrowserRepairActionOutcome[] = [];
 
       for (const action of row.proposal.actions) {
@@ -3139,6 +4735,35 @@ export async function applyBrowserRepairProposal(
           });
           continue;
         }
+        const targetPurchaseState =
+          parsedRunInput.data.targetKind === "product"
+            ? null
+            : parsedRunInput.data.targetKind === "vendor_account"
+              ? action.purchaseShortcode
+                ? (purchaseStates.get(action.purchaseShortcode) ?? null)
+                : null
+              : (purchaseStates.get(parsedRunInput.data.purchaseShortcode) ??
+                null);
+        if (
+          parsedRunInput.data.targetKind !== "product" &&
+          !targetPurchaseState
+        ) {
+          outcomes.push({
+            actionId: action.id,
+            kind: action.kind,
+            status: "failed",
+            detail: `Target Purchase ${action.purchaseShortcode ?? ""} no longer exists or is outside this account.`,
+          });
+          continue;
+        }
+        const runningNotes = targetPurchaseState?.runningNotes ?? { value: "" };
+        const runningOrderId = targetPurchaseState?.runningOrderId ?? {
+          value: null,
+        };
+        const allowedProductShortcodes =
+          targetPurchaseState?.allowedProductShortcodes ??
+          productOnlyAllowed ??
+          new Set<string>();
         const notesSnapshot = runningNotes.value;
         const orderIdSnapshot = runningOrderId.value;
         const productsSnapshot = new Set(allowedProductShortcodes);
@@ -3163,9 +4788,13 @@ export async function applyBrowserRepairProposal(
               preboundImages,
               allowedOrigins: parsedRunInput.data.allowedOrigins,
               settings,
-              purchaseId,
-              purchaseRow,
-              expenseByShortcode,
+              purchaseId: targetPurchaseState?.purchaseId ?? null,
+              purchaseRow: targetPurchaseState?.purchaseRow ?? null,
+              vendorId:
+                targetPurchaseState?.purchaseRow.vendorId ??
+                productOnlyVendorId,
+              expenseByShortcode:
+                targetPurchaseState?.expenseByShortcode ?? new Map(),
               allowedProductShortcodes,
               sourcePageUrl:
                 parsedRunInput.data.initialUrl ?? "https://cubby.invalid/",

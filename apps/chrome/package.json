@@ -1,11 +1,12 @@
 {
   "name": "@cubby/chrome",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "private": true,
   "description": "Private Chrome MV3 companion for Cubby: receipt capture, clipping and background order sync.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.ts",
+    "build:prod": "CUBBY_CAPTURE_ORIGINS=https://cubby.nickysemenza.com node scripts/build.ts",
     "package": "node scripts/package.ts",
     "test": "node scripts/build.ts && playwright test",
     "test:ci": "playwright install --no-shell chromium && pnpm test",

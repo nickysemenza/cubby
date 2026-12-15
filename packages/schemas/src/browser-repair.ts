@@ -2,8 +2,10 @@ import { z } from "zod";
 
 import {
   imageShortcode,
+  productShortcode,
   purchaseShortcode,
   runShortcode,
+  vendorAccountShortcode,
 } from "./identifier-fields";
 
 /**
@@ -11,7 +13,7 @@ import {
  * member-approved `purchase_repair` Runs.
  */
 
-export const BROWSER_COMMAND_MAX_OBSERVATIONS = 5;
+export const BROWSER_COMMAND_MAX_OBSERVATIONS = 8;
 const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
 const BROWSER_COMMAND_MAX_LINKS = 40;
 const BROWSER_COMMAND_MAX_IMAGES = 12;
@@ -155,15 +157,26 @@ const browserRepairFinding = z.object({
   detail: z.string().trim().min(1).max(2_000),
   evidenceQuote: z.string().trim().max(500).optional(),
   sourceUrl: z.string().url().max(2_048).optional(),
+  /** Present when an account-wide investigation spots an order on the store website missing from Cubby. */
+  missingOrder: z
+    .object({
+      orderId: z.string().trim().min(1).max(64),
+      orderDate: z.string().trim().max(40).optional(),
+      total: z.string().trim().max(60).optional(),
+      itemSummary: z.string().trim().max(300).optional(),
+    })
+    .optional(),
 });
 
 const browserRepairAction = z.discriminatedUnion("kind", [
   z.object({
     id: z.string().trim().min(1).max(64),
     kind: z.literal("link_expense_product"),
+    /** Required for vendor_account runs; optional for single-Purchase runs. */
+    purchaseShortcode: purchaseShortcode.optional(),
     label: z.string().trim().min(1).max(240),
     rationale: z.string().trim().min(1).max(1_000),
-    /** Expense shortcode (e.g. EXP-...) on the frozen target Purchase. */
+    /** Expense shortcode (e.g. EXP-...) on the target Purchase. */
     expenseShortcode: z.string().trim().min(1).max(64),
     /** Link to an existing Product shortcode, OR create a new Product below. */
     existingProductShortcode: z.string().trim().min(1).max(64).optional(),
@@ -180,6 +193,7 @@ const browserRepairAction = z.discriminatedUnion("kind", [
   z.object({
     id: z.string().trim().min(1).max(64),
     kind: z.literal("attach_product_cover"),
+    purchaseShortcode: purchaseShortcode.optional(),
     label: z.string().trim().min(1).max(240),
     rationale: z.string().trim().min(1).max(1_000),
     productShortcode: z.string().trim().min(1).max(64),
@@ -188,6 +202,7 @@ const browserRepairAction = z.discriminatedUnion("kind", [
   z.object({
     id: z.string().trim().min(1).max(64),
     kind: z.literal("update_purchase_metadata"),
+    purchaseShortcode: purchaseShortcode.optional(),
     label: z.string().trim().min(1).max(240),
     rationale: z.string().trim().min(1).max(1_000),
     /** Verified merchant order detail URL saved to BrowserOrderLocator (Purchase.orderUrl is read-only). */
@@ -198,6 +213,7 @@ const browserRepairAction = z.discriminatedUnion("kind", [
   z.object({
     id: z.string().trim().min(1).max(64),
     kind: z.literal("record_browser_evidence"),
+    purchaseShortcode: purchaseShortcode.optional(),
     label: z.string().trim().min(1).max(240),
     rationale: z.string().trim().min(1).max(1_000),
     detailUrl: z.string().url().max(2_048).optional(),
@@ -214,7 +230,19 @@ const browserRepairAction = z.discriminatedUnion("kind", [
   }),
   z.object({
     id: z.string().trim().min(1).max(64),
+    kind: z.literal("update_product_metadata"),
+    purchaseShortcode: purchaseShortcode.optional(),
+    label: z.string().trim().min(1).max(240),
+    rationale: z.string().trim().min(1).max(1_000),
+    productShortcode: productShortcode,
+    name: z.string().trim().min(1).max(300).optional(),
+    brand: z.string().trim().min(1).max(120).optional(),
+    notes: z.string().trim().min(1).max(2_000).optional(),
+  }),
+  z.object({
+    id: z.string().trim().min(1).max(64),
     kind: z.literal("note_financial_discrepancy"),
+    purchaseShortcode: purchaseShortcode.optional(),
     label: z.string().trim().min(1).max(240),
     rationale: z.string().trim().min(1).max(1_000),
     /** Appended to Purchase notes as an evidence-cited audit note; never mutates spend. */
@@ -298,14 +326,39 @@ export type BrowserRepairApplySummary = z.infer<
 export const purchaseRepairMode = z.enum(["investigate", "repair"]);
 export type PurchaseRepairMode = z.infer<typeof purchaseRepairMode>;
 
-export const purchaseRepairRunInput = z.object({
-  kind: z.literal("purchase_repair"),
-  mode: purchaseRepairMode,
-  purchaseId: z.uuid(),
-  purchaseShortcode: purchaseShortcode,
-  initialUrl: z.string().url().max(2_048).nullable(),
-  allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
-});
+export const purchaseRepairRunInput = z.union([
+  z.object({
+    kind: z.literal("purchase_repair"),
+    targetKind: z.literal("purchase").optional(),
+    mode: purchaseRepairMode,
+    purchaseId: z.uuid(),
+    purchaseShortcode: purchaseShortcode,
+    initialUrl: z.string().url().max(2_048).nullable(),
+    allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+  }),
+  z.object({
+    kind: z.literal("purchase_repair"),
+    targetKind: z.literal("vendor_account"),
+    mode: purchaseRepairMode,
+    vendorAccountId: z.uuid(),
+    vendorAccountShortcode: vendorAccountShortcode,
+    vendorId: z.uuid(),
+    vendorName: z.string().trim().min(1).max(240),
+    initialUrl: z.string().url().max(2_048).nullable(),
+    allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+  }),
+  z.object({
+    kind: z.literal("purchase_repair"),
+    targetKind: z.literal("product"),
+    mode: purchaseRepairMode,
+    productId: z.uuid(),
+    productShortcode: productShortcode,
+    productName: z.string().trim().min(1).max(300),
+    vendorId: z.uuid().nullable(),
+    initialUrl: z.string().url().max(2_048).nullable(),
+    allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+  }),
+]);
 export type PurchaseRepairRunInput = z.infer<typeof purchaseRepairRunInput>;
 
 export const browserInterventionKind = z.enum([
@@ -323,6 +376,9 @@ export const browserInterventionKind = z.enum([
 export const browserLiveStateSchema = z.object({
   mode: purchaseRepairMode.optional(),
   purchaseShortcode: z.string().optional(),
+  vendorAccountShortcode: z.string().optional(),
+  productShortcode: z.string().optional(),
+  targetLabel: z.string().optional(),
   stage: z
     .enum([
       "inspecting_cubby",
@@ -381,11 +437,23 @@ export type BrowserLiveState = z.infer<typeof browserLiveStateSchema>;
 
 // ---- Member HTTP actions -------------------------------------------------
 
-export const startPurchaseRepairInput = z.object({
-  purchaseShortcode: purchaseShortcode,
-  mode: purchaseRepairMode.default("repair"),
-  url: z.string().url().max(2_048).optional(),
-});
+export const startPurchaseRepairInput = z.union([
+  z.object({
+    purchaseShortcode: purchaseShortcode,
+    mode: purchaseRepairMode.default("repair"),
+    url: z.string().url().max(2_048).optional(),
+  }),
+  z.object({
+    vendorAccountShortcode: vendorAccountShortcode,
+    mode: purchaseRepairMode.default("repair"),
+    url: z.string().url().max(2_048).optional(),
+  }),
+  z.object({
+    productShortcode: productShortcode,
+    mode: purchaseRepairMode.default("repair"),
+    url: z.string().url().max(2_048).optional(),
+  }),
+]);
 export type StartPurchaseRepairInput = z.infer<typeof startPurchaseRepairInput>;
 
 const startPurchaseRepairOut = z.object({

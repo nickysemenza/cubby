@@ -1,5 +1,5 @@
 import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { copyText } from "~/lib/clipboard";
 import { formatInstant, formatRelative } from "~/lib/date-format";
@@ -11,6 +11,7 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 import { ActionFailureNotice } from "~/ui/primitives/load-failure";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -48,48 +49,84 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
     version: string | null;
   } | null>(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [connectPrompted, setConnectPrompted] = useState(false);
   const create = useCreateBrowserGrant();
   const bridge = useChromeBridgeStatus();
+  const connectButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const submit = () => {
-    const label = deviceLabel.trim() || DEFAULT_DEVICE_LABEL;
-    setBridgeError(null);
-    setPairedDirect(null);
-    create.mutate(
-      { deviceLabel: label },
-      {
-        onSuccess: (out) => {
-          if (bridge.status?.installed) {
-            void connectChromeBridge(out.connectionCode).then((reply) => {
-              if (reply.ok) {
-                setPairedDirect({
-                  deviceLabel: reply.data.deviceLabel ?? out.grant.deviceLabel,
-                  version: reply.data.version,
-                });
-                setDeviceLabel("");
-                bridge.refresh();
-              } else {
-                setBridgeError(reply.error);
-                setIssued({
-                  code: out.connectionCode,
-                  deviceLabel: out.grant.deviceLabel,
-                });
-                setCopied(false);
-                setDeviceLabel("");
-              }
+  const submit = useCallback(
+    (options?: { mode?: "bridge" | "manual"; overrideLabel?: string }) => {
+      const mode = options?.mode ?? "manual";
+      const label =
+        (options?.overrideLabel ?? deviceLabel).trim() || DEFAULT_DEVICE_LABEL;
+      setBridgeError(null);
+      setPairedDirect(null);
+      create.mutate(
+        { deviceLabel: label },
+        {
+          onSuccess: (out) => {
+            if (mode === "bridge" && bridge.status?.installed) {
+              void connectChromeBridge(out.connectionCode).then((reply) => {
+                if (reply.ok) {
+                  setPairedDirect({
+                    deviceLabel:
+                      reply.data.deviceLabel ?? out.grant.deviceLabel,
+                    version: reply.data.version,
+                  });
+                  setConnectPrompted(false);
+                  setDeviceLabel("");
+                  bridge.refresh();
+                } else {
+                  setBridgeError(reply.error);
+                  setIssued({
+                    code: out.connectionCode,
+                    deviceLabel: out.grant.deviceLabel,
+                  });
+                  setCopied(false);
+                  setDeviceLabel("");
+                }
+              });
+              return;
+            }
+            setIssued({
+              code: out.connectionCode,
+              deviceLabel: out.grant.deviceLabel,
             });
-            return;
-          }
-          setIssued({
-            code: out.connectionCode,
-            deviceLabel: out.grant.deviceLabel,
-          });
-          setCopied(false);
-          setDeviceLabel("");
+            setCopied(false);
+            setDeviceLabel("");
+          },
         },
-      },
-    );
-  };
+      );
+    },
+    [bridge, create, deviceLabel],
+  );
+
+  // When opened via the extension popup's "Connect to Cubby" link, strip the
+  // query parameter and highlight/focus the explicit confirmation button rather
+  // than auto-minting a grant on GET navigation.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("connectChrome") !== "1") return;
+    params.delete("connectChrome");
+    const nextSearch = params.toString();
+    const nextUrl =
+      window.location.pathname +
+      (nextSearch ? `?${nextSearch}` : "") +
+      window.location.hash;
+    window.history.replaceState(null, "", nextUrl);
+    setConnectPrompted(true);
+  }, []);
+
+  useEffect(() => {
+    if (
+      connectPrompted &&
+      bridge.status?.installed &&
+      !bridge.status.connected
+    ) {
+      connectButtonRef.current?.focus();
+    }
+  }, [connectPrompted, bridge.status?.installed, bridge.status?.connected]);
 
   if (pairedDirect)
     return (
@@ -168,47 +205,83 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
       </output>
     );
 
+  if (bridge.status?.installed && !bridge.status.connected) {
+    return (
+      <Stack gap="xs">
+        <Row gap="sm" align="center" wrap>
+          <Button
+            ref={connectButtonRef}
+            type="button"
+            disabled={create.isPending}
+            onClick={() =>
+              submit({ mode: "bridge", overrideLabel: DEFAULT_DEVICE_LABEL })
+            }
+          >
+            {create.isPending ? "Connecting…" : "Connect this Chrome"}
+          </Button>
+          <Description size="xs">
+            {connectPrompted
+              ? `Click "Connect this Chrome" to confirm pairing Cubby Capture v${bridge.status.version} with your Cubby account.`
+              : `Cubby Capture v${bridge.status.version} detected — connects in one click using your Cubby session.`}
+          </Description>
+        </Row>
+        {bridgeError ? (
+          <Description size="xs">{bridgeError}</Description>
+        ) : null}
+        {create.isError ? (
+          <ActionFailureNotice
+            title="Couldn't connect this Chrome"
+            error={create.error}
+          />
+        ) : null}
+      </Stack>
+    );
+  }
+
+  const manualForm = (
+    <form
+      className="flex flex-wrap items-end gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit({ mode: "manual" });
+      }}
+    >
+      <div
+        className={compact ? "min-w-40 flex-1" : "min-w-48 flex-1 sm:max-w-72"}
+      >
+        <Label htmlFor={labelId} className="mb-1 block text-xs">
+          Browser name
+        </Label>
+        <Input
+          id={labelId}
+          value={deviceLabel}
+          maxLength={80}
+          placeholder={DEFAULT_DEVICE_LABEL}
+          onChange={(event) => setDeviceLabel(event.target.value)}
+        />
+      </div>
+      <Button type="submit" variant="outline" disabled={create.isPending}>
+        {create.isPending ? "Connecting…" : "Connect another browser"}
+      </Button>
+    </form>
+  );
+
   return (
     <Stack gap="xs">
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
-        <div
-          className={
-            compact ? "min-w-40 flex-1" : "min-w-48 flex-1 sm:max-w-72"
-          }
-        >
-          <Label htmlFor={labelId} className="mb-1 block text-xs">
-            Browser name
-          </Label>
-          <Input
-            id={labelId}
-            value={deviceLabel}
-            maxLength={80}
-            placeholder={DEFAULT_DEVICE_LABEL}
-            onChange={(event) => setDeviceLabel(event.target.value)}
-          />
-        </div>
-        <Button type="submit" disabled={create.isPending}>
-          {create.isPending
-            ? "Connecting…"
-            : bridge.status?.installed
-              ? "Connect this Chrome"
-              : "Connect a browser"}
-        </Button>
-      </form>
-      {bridge.status?.installed ? (
-        <Description size="xs">
-          Cubby Capture v{bridge.status.version} detected in this browser
-          {bridge.status.connected
-            ? ` (connected as ${bridge.status.deviceLabel ?? "this browser"}).`
-            : " — pairs in one click with no code copy/paste."}
-        </Description>
-      ) : null}
+      {bridge.status?.connected ? (
+        <>
+          <Description size="xs">
+            This Chrome is connected as{" "}
+            <strong>{bridge.status.deviceLabel ?? DEFAULT_DEVICE_LABEL}</strong>{" "}
+            (v{bridge.status.version}).
+          </Description>
+          <Disclosure summary="Connect another browser" keepFolded>
+            <div className="mt-2">{manualForm}</div>
+          </Disclosure>
+        </>
+      ) : (
+        manualForm
+      )}
       {bridgeError ? <Description size="xs">{bridgeError}</Description> : null}
       {create.isError ? (
         <ActionFailureNotice

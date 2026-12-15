@@ -500,6 +500,16 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "scopes a repair proposal to the target Purchase it was built for",
   },
+  "BrowserRepairProposal.vendorAccountId": {
+    classification: "metadata",
+    reason:
+      "scopes an account-wide repair proposal to the target VendorAccount it was built for",
+  },
+  "BrowserRepairProposal.productId": {
+    classification: "metadata",
+    reason:
+      "scopes a product-focused repair proposal to the target Product it was built for",
+  },
   "BrowserRepairProposal.ledgerPartyId": {
     classification: "metadata",
     reason: "scopes a repair proposal to the initiating member",
