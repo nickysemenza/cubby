@@ -1453,6 +1453,20 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     );
     expect(harness.mock.clips.length).toBe(clipsBefore404);
 
+    // destination: "auto" refuses generic non-product homepages without posting.
+    const homeUrl = `${SHOP}/`;
+    await harness.serve(
+      homeUrl,
+      `<!doctype html><html><head><title>Synthetic Marketplace</title></head><body><h1>Welcome to Synthetic Marketplace</h1></body></html>`,
+    );
+    await visit(harness, homeUrl);
+    const autoHome = await clipFrom(options, homeUrl, "auto");
+    expect(autoHome).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/doesn’t look like/i),
+    });
+    expect(harness.mock.clips.length).toBe(clipsBefore404);
+
     // Known recipes show Cubby memory, cook count, and offer Add cover photo when missing.
     const recipeTab = await visit(harness, recipeUrl);
     await popupFor(options, recipeTab);
@@ -1493,7 +1507,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
           () => document.documentElement.dataset["cubbyCaptureVersion"] ?? null,
         ),
       )
-      .toBe("0.13.1");
+      .toBe("0.13.2");
 
     const bridgeCall = (
       command: string,
@@ -1533,7 +1547,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     const before = await bridgeCall("ping");
     expect(before).toMatchObject({
       ok: true,
-      data: { installed: true, version: "0.13.1", connected: false },
+      data: { installed: true, version: "0.13.2", connected: false },
     });
 
     // A syntactically valid connection code minted for another allowed origin
@@ -1553,7 +1567,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     });
     expect(connected).toMatchObject({
       ok: true,
-      data: { connected: true, version: "0.13.1" },
+      data: { connected: true, version: "0.13.2" },
     });
 
     const after = await bridgeCall("ping");
@@ -1569,6 +1583,15 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     expect(badAccount).toMatchObject({
       ok: false,
       error: "Invalid vendor account id.",
+    });
+
+    // Local-only inspection commands are refused from web pages.
+    const webInspect = await bridgeCall("inspectUrl", {
+      url: "https://shop.example/item",
+    });
+    expect(webInspect).toMatchObject({
+      ok: false,
+      error: "Not permitted from web pages.",
     });
   } finally {
     await harness.cleanup();

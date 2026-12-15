@@ -31,6 +31,7 @@ export type ChromeCaptureUrlResult = {
   shortcode?: string | null;
   stage?: string;
   summary?: string;
+  reviewReasons?: string[];
   attachedMediaCount?: number;
 };
 

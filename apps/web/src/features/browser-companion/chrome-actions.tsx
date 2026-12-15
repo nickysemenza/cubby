@@ -37,6 +37,28 @@ async function openUrlInChrome(url: string) {
   if (!res.ok) toast.error(res.error);
 }
 
+const REVIEW_REASON_LABELS: Record<string, string> = {
+  existing_browser_hold: "Already held for review in Cubby",
+  identity_mismatch: "Page didn’t match this order",
+  unreadable: "Couldn’t read order details from this page",
+  order_identity_conflict: "Page showed conflicting order numbers",
+  vendor_unknown: "Store isn’t linked to a Vendor yet",
+  vendor_ambiguous: "More than one Vendor matches this store",
+};
+
+function formatReviewMessage(
+  summary: string | undefined,
+  reasons: readonly string[] | undefined,
+): string {
+  const mapped = (reasons ?? [])
+    .map(
+      (reason) => REVIEW_REASON_LABELS[reason] ?? reason.replaceAll("_", " "),
+    )
+    .filter(Boolean);
+  if (mapped.length > 0) return mapped.join(" · ");
+  return summary || "Needs review in Chrome.";
+}
+
 function reportChromeFailure(
   res: { error: string; needsHuman?: boolean },
   openUrl: string | null,
@@ -199,7 +221,21 @@ function PurchaseChromeEnrichAction({
         reportChromeFailure(res, orderUrl);
         return;
       }
-      toast.success(res.data.summary || "Enriched order from Chrome.");
+      if (res.data.stage === "needs_review") {
+        toast.warning(
+          formatReviewMessage(res.data.summary, res.data.reviewReasons),
+          {
+            action: {
+              label: "Open in Chrome",
+              onClick: () => {
+                void openUrlInChrome(orderUrl);
+              },
+            },
+          },
+        );
+      } else {
+        toast.success(res.data.summary || "Enriched order from Chrome.");
+      }
       void invalidateOperationTags(
         queryClient,
         rippleFor(["purchase", "product", "image"]),
@@ -248,11 +284,25 @@ export function ProductChromeRefreshAction({
         reportChromeFailure(res, listingUrl);
         return;
       }
-      toast.success(
-        res.data.attachedMediaCount
-          ? "Refreshed product and added photo from Chrome."
-          : res.data.summary || "Refreshed product from Chrome.",
-      );
+      if (res.data.stage === "needs_review") {
+        toast.warning(
+          formatReviewMessage(res.data.summary, res.data.reviewReasons),
+          {
+            action: {
+              label: "Open in Chrome",
+              onClick: () => {
+                void openUrlInChrome(listingUrl);
+              },
+            },
+          },
+        );
+      } else {
+        toast.success(
+          res.data.attachedMediaCount
+            ? "Refreshed product and added photo from Chrome."
+            : res.data.summary || "Refreshed product from Chrome.",
+        );
+      }
       void invalidateOperationTags(
         queryClient,
         rippleFor(["purchase", "product", "image"]),

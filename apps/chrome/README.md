@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.13.1 is a private Manifest V3 companion for Cubby, ready for
+Cubby Capture 0.13.2 is a private Manifest V3 companion for Cubby, ready for
 a Chrome Web Store private trusted-testers listing. It keeps the name of
 earlier builds, so an installed extension upgrades in place. Automated tests
 use a disposable profile.
