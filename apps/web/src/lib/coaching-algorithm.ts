@@ -454,8 +454,7 @@ function resolveHistoricalByDate(
       const hasPositiveKcal = payload.kcal != null && payload.kcal > 0;
       const effectiveCompleteness: DayCompletenessReview = isFasting
         ? "fasting"
-        : payload.completeness === "untracked" ||
-            (payload.completeness === "complete" && !hasPositiveKcal)
+        : !hasPositiveKcal
           ? "untracked"
           : payload.completeness;
       intake = {

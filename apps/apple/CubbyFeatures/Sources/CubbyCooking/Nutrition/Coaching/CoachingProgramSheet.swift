@@ -299,7 +299,7 @@ package struct CoachingProgramEditorSheet: View {
                         hasAdaptiveExpenditureHistory
                             ? (existingProgram?.effectiveFrom.rawValue
                                 == HouseholdDay.string(for: draft.effectiveFromDate)
-                                ? "Editing this starting program in place reseeds historical replay (accepted check-in targets stay unchanged). Choose a later effective date to keep learned expenditure."
+                                ? "Editing the first program version in place reseeds historical replay (accepted check-in targets stay unchanged); editing a later version or choosing a later effective date keeps learned expenditure intact."
                                 : "Later program versions keep learned expenditure intact.")
                             : "If provided, this estimate is the starting baseline until adaptive updates begin."
                     )

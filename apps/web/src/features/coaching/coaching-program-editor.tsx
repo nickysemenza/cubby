@@ -229,7 +229,7 @@ function initialExpenditureHelpText(
     return "Sets an initial daily baseline until adaptive updates start.";
   }
   if (effectiveFrom === program.effectiveFrom) {
-    return "Editing this starting program in place reseeds historical replay (accepted check-in targets stay unchanged). Choose a later effective date to preserve learned expenditure.";
+    return "Editing the first program version in place reseeds historical replay (accepted check-in targets stay unchanged); editing a later version or choosing a later effective date keeps learned expenditure intact.";
   }
   return "Later program versions keep learned expenditure intact.";
 }

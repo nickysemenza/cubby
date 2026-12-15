@@ -1224,5 +1224,41 @@ describe("coaching-algorithm v3 open days, baselines and diagnostics", () => {
     expect(
       withNonFastingZero.at(-1)!.updateBreakdown?.meanValidIntakeKcal,
     ).toBe(2400);
+
+    // Partial zero-kcal records must also normalize to untracked so they never
+    // inflate partialOrUncertainDays or trigger excessive_partial_days.
+    const withFourPartialZeros = computeCoachingSeries({
+      from,
+      to,
+      asOfToday: "2026-01-21",
+      programs: [
+        makeProgram({ effectiveFrom: from, initialExpenditureKcal: 2400 }),
+      ],
+      healthWeightsByDate: weights,
+      diaryByDate: new Map(),
+      historicalRecords: [
+        ...baseRecords.filter((r) => r.date < shiftPlainDate(from, 14)),
+        ...[14, 15, 16, 17].map((idx) => ({
+          recordKind: "daily_intake" as const,
+          date: shiftPlainDate(from, idx),
+          source: "synthetic_import",
+          externalKey: `partial-zero-${idx}`,
+          sourcePrecedenceRank: 0,
+          payload: {
+            kind: "daily_intake" as const,
+            kcal: 0,
+            completeness: "partial" as const,
+            isEstimate: false,
+          },
+        })),
+        ...baseRecords.filter((r) => r.date >= shiftPlainDate(from, 18)),
+      ],
+      dayReviewsByDate: new Map(),
+    });
+    expect(withFourPartialZeros[14]!.dayCompleteness).toBe("untracked");
+    expect(withFourPartialZeros[14]!.intakeKcal).toBeNull();
+    expect(withFourPartialZeros.at(-1)!.holdReason).not.toBe(
+      "excessive_partial_days",
+    );
   });
 });
