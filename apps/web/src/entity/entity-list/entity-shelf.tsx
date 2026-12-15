@@ -1,6 +1,11 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
+  ImageRenderStatus,
+  ImageStorageStatus,
+  isDisplayableImageFile,
+} from "@cubby/schemas/image";
+import {
   preferredImageUrl,
   publicImageUrl,
   publicImageUrlSummary,
@@ -39,10 +44,15 @@ function shelfTitle(entity: BrowserRoutedEntity, row: ShelfRow): string {
 }
 
 // Image browser rows are the media record itself, not an entity carrying
-// displayImages. Pending/failed uploads must remain icon tiles.
+// displayImages. Pending uploads preview when their bytes are already in
+// storage (falling back to the tile otherwise); failed or non-image files stay
+// icon tiles.
 const imageBrowserMedia = publicImageUrlSummary.extend({
   id: z.string(),
-  status: z.literal("UPLOADED"),
+  status: z.enum(["UPLOADED", "PENDING"]),
+  contentType: z.string().optional(),
+  renderStatus: ImageRenderStatus.nullable().optional(),
+  storageStatus: ImageStorageStatus.nullable().optional(),
 });
 // A card shows the server-preferred representation: the background-removed
 // cutout when one is ready and the image is not pinned to its original.
@@ -52,8 +62,19 @@ function shelfImages(entity: BrowserRoutedEntity, row: ShelfRow) {
     return image ? [{ id: image.id, url: preferredImageUrl(image) }] : [];
   }
   const image = imageBrowserMedia.safeParse(row);
-  const url = image.success ? publicImageUrl(image.data) : undefined;
-  return image.success && url ? [{ id: image.data.id, url }] : [];
+  if (
+    !image.success ||
+    (image.data.contentType !== undefined &&
+      !isDisplayableImageFile({
+        contentType: image.data.contentType,
+        renderStatus: image.data.renderStatus,
+        storageStatus: image.data.storageStatus,
+      }))
+  ) {
+    return [];
+  }
+  const url = publicImageUrl(image.data);
+  return url ? [{ id: image.data.id, url }] : [];
 }
 
 /**

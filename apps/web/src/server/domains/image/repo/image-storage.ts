@@ -2,8 +2,10 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ImageId,
   ImageShortcode,
+  LedgerPartyId,
   ProductId,
   PurchaseId,
+  UserId,
 } from "@cubby/schemas/identifiers";
 import {
   parseEntityId,
@@ -67,6 +69,7 @@ import {
   createUploadedImageRecord,
   cullPendingImages,
   deleteImages,
+  deleteUnconsumedPendingBrowserImages,
   findAttachmentByIdempotencyKey,
   readImageById,
   getImageByKey,
@@ -1621,3 +1624,26 @@ export const initiateImageUploadWithoutEntity =
   productionImageStorage.initiateImageUploadWithoutEntity;
 export const stageBrowserUpload = productionImageStorage.stageBrowserUpload;
 export const presignStagedUpload = productionImageStorage.presignStagedUpload;
+
+/**
+ * Release unconsumed PENDING Browser Companion uploads that a clip submitted
+ * without attaching or retaining: deletes the DB rows (and reservations) under
+ * the grant's ownership check, then best-effort deletes their R2 objects.
+ */
+export async function releaseUnusedBrowserUploads(
+  db: Database,
+  owner: { userId: UserId; ledgerPartyId: LedgerPartyId; grantId: string },
+  shortcodes: readonly ImageShortcode[],
+): Promise<{ deletedCount: number }> {
+  const result = await deleteUnconsumedPendingBrowserImages(
+    db,
+    owner,
+    shortcodes,
+  );
+  if (result.deletedKeys.length > 0) {
+    await productionImageStorage
+      .deleteStoredObjects(result.deletedKeys)
+      .catch(() => undefined);
+  }
+  return { deletedCount: result.deletedIds.length };
+}

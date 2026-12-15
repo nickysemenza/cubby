@@ -160,6 +160,8 @@ export async function enrichOrderLines(
     }): Promise<LinkLineProductOutcome>;
     /** Run a write under the browser key's fence. */
     fenced<T>(write: (tx: Database) => Promise<T>): Promise<T>;
+    /** Mark a staged upload as retained in a line-link proposal so post-clip cleanup keeps it. */
+    onRetainStagedMedia?: (key: ImageShortcode) => void;
   },
   input: {
     purchase: ClipPurchase;
@@ -362,6 +364,13 @@ export async function enrichOrderLines(
         }),
       )
     : 0;
+  for (const proposal of proposals) {
+    if (proposal.stagedMediaKey) {
+      deps.onRetainStagedMedia?.(
+        parseShortcodeFor("image", proposal.stagedMediaKey),
+      );
+    }
+  }
   return {
     matchedLineCount: pairs.size - skipped - extraAmbiguous,
     ambiguousLineCount: ambiguous + extraAmbiguous,

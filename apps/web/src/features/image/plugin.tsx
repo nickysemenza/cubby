@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { isDisplayableImageFile } from "@cubby/schemas/image";
 import { lazy } from "react";
 
 import { defineEntityAction } from "~/entity/actions/entity-action-definition";
@@ -28,7 +29,13 @@ const uploadedImageRenderer: ListRenderer<"image"> = (helper, queryClient) =>
         provenance: null,
         getImages: (row) => {
           const url = fieldValueOf(row.fields.url);
-          return row.status === "UPLOADED" && url
+          return row.status !== "FAILED" &&
+            url &&
+            isDisplayableImageFile({
+              contentType: row.contentType,
+              renderStatus: row.renderStatus,
+              storageStatus: row.storageStatus,
+            })
             ? [{ id: row.id, url, filename: row.filename }]
             : [];
         },

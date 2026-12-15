@@ -617,12 +617,27 @@ describe("Browser Companion guards", () => {
     });
     // A declared size the bytes do not match is refused.
     const lying = await upload(a, ONE_PIXEL_PNG.length + 5);
+    const lyingKey = await stagedKey(lying);
     const refused = await attach(a, prod.shortcode, lying);
     expect(refused).toMatchObject({
       status: 422,
       body: { error: "invalid_payload" },
     });
     expect(refused.headers.get("access-control-allow-origin")).toBe(EXTENSION);
+    // Unconsumed staged uploads belonging to this grant are released after the
+    // clip finishes, while another member's earlier failed clip never touched `key`.
+    expect(
+      await repositoryQueries(db)
+        .select({ shortcode: image.shortcode })
+        .from(image)
+        .where(eq(image.shortcode, lying)),
+    ).toEqual([]);
+    expect(objects.has(lyingKey)).toBe(false);
+    expect(
+      await repositoryQueries(db)
+        .select({ grantId: browserMediaReservation.grantId })
+        .from(browserMediaReservation),
+    ).toEqual([{ grantId: a.grant.grantId }]);
     // Oversized files never get a presigned PUT.
     expect(
       (

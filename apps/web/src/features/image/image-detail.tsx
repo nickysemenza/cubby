@@ -29,8 +29,23 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
       (preview === null &&
         fieldValueOf(image.fields.representations)?.preferredKind ===
           "transparent"));
+  const url = fieldValueOf(image.fields.url);
   if (image.status === "UPLOADED" && image.contentType === "application/pdf")
     return <DocumentPreview key={image.id} image={image} />;
+  const canPreviewImage =
+    image.status !== "FAILED" &&
+    image.contentType !== "application/pdf" &&
+    Boolean(url);
+  const placeholder = (
+    <div className="flex h-full w-full items-center justify-center bg-muted/30">
+      <div className="text-center">
+        <ImageIcon className="mx-auto size-12 text-muted-foreground/50" />
+        <Description className="mt-2">
+          {image.status === "PENDING" ? "Upload pending..." : "Upload failed"}
+        </Description>
+      </div>
+    </div>
+  );
   return (
     <div className="space-y-2">
       {image.status === "UPLOADED" ? (
@@ -59,21 +74,22 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
         flush
         className="relative aspect-square w-full max-md:rounded-none max-md:border-x-0 md:max-w-sm"
       >
-        {image.status === "UPLOADED" ? (
+        {canPreviewImage ? (
           <Image
             src={
               preview === "original"
-                ? (fieldValueOf(image.fields.url) ?? undefined)
+                ? (url ?? undefined)
                 : showTransparent
-                  ? (transparent ?? fieldValueOf(image.fields.url) ?? undefined)
+                  ? (transparent ?? url ?? undefined)
                   : preferredImageUrl({
-                      url: fieldValueOf(image.fields.url) ?? "",
+                      url: url ?? "",
                       representations:
                         fieldValueOf(image.fields.representations) ?? undefined,
                     })
             }
             alt={image.filename}
             displayWidth={640}
+            fallback={image.status === "PENDING" ? placeholder : undefined}
             className="absolute inset-0 h-full w-full object-contain"
             style={
               showTransparent
@@ -87,16 +103,7 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
             }
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center bg-muted/30">
-            <div className="text-center">
-              <ImageIcon className="mx-auto size-12 text-muted-foreground/50" />
-              <Description className="mt-2">
-                {image.status === "PENDING"
-                  ? "Upload pending..."
-                  : "Upload failed"}
-              </Description>
-            </div>
-          </div>
+          placeholder
         )}
       </Panel>
     </div>
