@@ -173,7 +173,10 @@ const safeErrorAttributes = (
   }
 };
 
-const recordSpanErrorDetails = (span: TraceSpan, error: unknown): void => {
+export const recordSpanErrorDetails = (
+  span: TraceSpan,
+  error: unknown,
+): void => {
   if (!span.isRecording) return;
   const attrs = safeErrorAttributes(error);
   if (attrs.message) span.setAttribute("error.message", attrs.message);

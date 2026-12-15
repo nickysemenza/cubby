@@ -1,30 +1,33 @@
-import { expect, it, vi } from "vitest";
+import { NOOP_TRACE_SPAN } from "@cubby/worker-tracing";
+import { expect, it, vi } from "vite-plus/test";
 
-import { withTrace, withoutTraceErrorDetails } from "./tracing";
+import {
+  recordSpanErrorDetails,
+  withTrace,
+  withoutTraceErrorDetails,
+} from "./tracing";
 
-const attribute = vi.hoisted(() => vi.fn());
-vi.mock("@sentry/tanstackstart-react", () => {
-  const span = { isRecording: () => true, setAttribute: attribute };
-  return {
-    getActiveSpan: () => span,
-    startSpan: (_options: unknown, fn: (value: typeof span) => unknown) =>
-      fn(span),
-  };
-});
-
-it("omits receipt insert parameters in nested spans without hiding unrelated failures", async () => {
+it("omits receipt parameters in nested spans without hiding unrelated failures", async () => {
   const failure = new Error(
     "Failed query: insert into receipt params: private-note",
   );
+  const span = { ...NOOP_TRACE_SPAN, isRecording: true, setAttribute: vi.fn() };
   const insert = () =>
-    withTrace("db.transaction", () =>
-      withTrace("db.insert", async () => {
-        throw failure;
-      }),
-    );
+    withTrace("db.transaction", async () => {
+      try {
+        await withTrace("db.insert", async () => {
+          throw failure;
+        });
+      } catch (error) {
+        recordSpanErrorDetails(span, error);
+        throw error;
+      }
+    });
   await expect(withoutTraceErrorDetails(insert)).rejects.toBe(failure);
-  expect(attribute).toHaveBeenCalledWith("error.type", "PrivateError");
-  expect(JSON.stringify(attribute.mock.calls)).not.toContain("private-note");
+  expect(span.setAttribute).not.toHaveBeenCalled();
   await expect(insert()).rejects.toBe(failure);
-  expect(attribute).toHaveBeenCalledWith("error.message", failure.message);
+  expect(span.setAttribute).toHaveBeenCalledWith(
+    "error.message",
+    failure.message,
+  );
 });

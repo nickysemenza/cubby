@@ -12,7 +12,11 @@ import {
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   healthClientGrant,
   meal,
@@ -22,6 +26,7 @@ import {
   mealSourceReceipt,
 } from "~/server/db/schema";
 import { logDiaryFoodsTx } from "~/server/domains/diary/repo/move";
+import { requireHealthAccess } from "~/server/domains/health/repo/archive";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -560,6 +565,23 @@ describe("historical Meal batches", () => {
       (await call("nutrition", "apply_historical_batch", apply)).isError,
     ).toBe(true);
     await getDb(ctx.db).update(healthClientGrant).set({ history: true });
+    // A second connection cannot acquire a revocation lock until commit.
+    const revocable = () =>
+      getDb(ctx.db)
+        .select({ client: healthClientGrant.client })
+        .from(healthClientGrant)
+        .for("update", { skipLocked: true });
+    await withTransaction(ctx.db, async (tx) => {
+      await requireHealthAccess(
+        databaseForTransaction(tx),
+        actor,
+        member.id,
+        "history",
+        { lockGrant: true },
+      );
+      expect(await revocable()).toEqual([]);
+    });
+    expect(await revocable()).toEqual([{ client }]);
     await expect(run(otherInput, undefined, actor)).rejects.toThrow(
       "authorized Health connection",
     );
