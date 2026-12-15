@@ -58,6 +58,7 @@ import {
   ROOT_CONVERSATION_ID,
   ToolTask,
   type EntryRecord,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
@@ -66,6 +67,14 @@ import { Agent } from "agents";
 import { PiHarness, type PiHarnessContext } from "agents/harness/pi";
 import { z } from "zod";
 
+import {
+  BrowserCommandSignal,
+  BrowserInvestigationDoc,
+  browserRepairExtension,
+  MemberApprovalSignal,
+  MemberInterventionSignal,
+  projectBrowserLiveState,
+} from "./browser-tools";
 import { createContextRecorder } from "./context-breakdown";
 import { projectConversation } from "./conversation";
 import {
@@ -1125,6 +1134,17 @@ export class PurchaseImportRunAgent
         ],
       }),
     );
+    if (purpose === "purchase_repair") {
+      this.registry.install(
+        browserRepairExtension({
+          services: () => this.services(),
+          generationFor: (api, context) => this.toolGeneration(api, context),
+        }),
+      );
+      checkpoint("tools.ready", { tools: 7 });
+      this.installed = runId;
+      return;
+    }
     checkpoint("tools.load");
     const mcpTools = await this.agentEnv.mcpTools(purpose);
     const readCode =
@@ -1437,11 +1457,87 @@ export class PurchaseImportRunAgent
     if (request.method === "GET" && suffix === "stream")
       return this.stream(request);
     if (request.method === "POST" && suffix === "") return this.prompt(request);
+    if (request.method === "POST" && suffix === "signal")
+      return this.deliverSignal(request);
     if (request.method === "POST" && suffix === "abort") {
       await this.harness.abort();
       return Response.json({ aborted: true });
     }
     return new Response("Not found", { status: 404 });
+  }
+
+  /** Deliver a typed external signal to a parked pi-durable tool call. */
+  private async deliverSignal(request: Request): Promise<Response> {
+    const identity = this.identity();
+    if (!identity)
+      return Response.json(
+        { error: "The agent has not started for this run" },
+        { status: 409 },
+      );
+    const parsed = z
+      .object({
+        signalKind: z.enum([
+          "browser_command",
+          "member_intervention",
+          "member_approval",
+        ]),
+        taskId: z.string().min(1),
+        key: z.string().min(1),
+        value: z.record(z.string(), z.json()),
+      })
+      .safeParse(await request.json().catch(() => null));
+    if (!parsed.success)
+      return Response.json({ error: parsed.error.message }, { status: 400 });
+    await this.ensureRunReady(identity);
+    const { signalKind, taskId, key, value } = parsed.data;
+    const numericTaskId = Number(taskId);
+    if (!Number.isSafeInteger(numericTaskId) || numericTaskId <= 0)
+      return Response.json({ error: "Invalid taskId" }, { status: 400 });
+    const piTaskId = numericTaskId as TaskId;
+    if (signalKind === "member_intervention") {
+      const pi = await this.harness.pi();
+      const doc = await pi.snapshot(
+        BrowserInvestigationDoc,
+        ROOT_CONVERSATION_ID,
+        context,
+      );
+      if (
+        !doc?.pendingIntervention ||
+        doc.pendingIntervention.interventionId !== key ||
+        doc.pendingIntervention.taskId !== taskId ||
+        (value.url !== undefined &&
+          (doc.pendingIntervention.kind !== "missing_url" ||
+            value.action !== "continue"))
+      ) {
+        return Response.json({ result: "invalid" as const });
+      }
+    }
+    type SignalValueOf<S> =
+      S extends import("@earendil-works/pi-durable").SignalToken<infer T>
+        ? T
+        : never;
+    const result =
+      signalKind === "browser_command"
+        ? await this.harness.signal(
+            piTaskId,
+            BrowserCommandSignal,
+            key,
+            value as SignalValueOf<typeof BrowserCommandSignal>,
+          )
+        : signalKind === "member_intervention"
+          ? await this.harness.signal(
+              piTaskId,
+              MemberInterventionSignal,
+              key,
+              value as SignalValueOf<typeof MemberInterventionSignal>,
+            )
+          : await this.harness.signal(
+              piTaskId,
+              MemberApprovalSignal,
+              key,
+              value as SignalValueOf<typeof MemberApprovalSignal>,
+            );
+    return Response.json({ result });
   }
 
   /** A member's instruction joins the running work after its current round. */
@@ -1521,6 +1617,16 @@ export class PurchaseImportRunAgent
       });
     // pi commits the in-flight partial as the JSON form of an AssistantMessage.
     const partial = assistantPartial.safeParse(live?.generation?.message).data;
+    const currentIdentity = this.identity();
+    const browserDoc =
+      currentIdentity?.purpose === "purchase_repair"
+        ? await pi.snapshot(
+            BrowserInvestigationDoc,
+            ROOT_CONVERSATION_ID,
+            context,
+          )
+        : undefined;
+    const browserState = projectBrowserLiveState(browserDoc);
     return {
       ...projectConversation({
         entries,
@@ -1530,6 +1636,7 @@ export class PurchaseImportRunAgent
         partial,
       }),
       modelUsage: readPiModelUsage(this.ctx.storage.sql),
+      ...(browserState ? { browserState } : {}),
     };
   }
 

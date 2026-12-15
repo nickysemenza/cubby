@@ -29,6 +29,7 @@ import {
 const limits = {
   mail_import: { calls: 32, wallMs: 20_000 },
   photo_inventory: { calls: 24, wallMs: 20_000 },
+  purchase_repair: { calls: 0, wallMs: 5_000 },
 } as const;
 
 const codeInput = z.object({ code: z.string().min(1).max(32_000) });

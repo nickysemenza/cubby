@@ -9,6 +9,15 @@
  */
 import { z } from "zod";
 import { aiCallCostFields } from "./ai-cost";
+import {
+  browserCommandKind,
+  browserCommandObservation,
+  browserCommandStatus,
+  browserRepairApplySummary,
+  browserRepairProposalPayload,
+  browserRepairProposalStatus,
+  purchaseRepairMode,
+} from "./browser-repair";
 import { runProgressStamp } from "./run-fields";
 
 import { aiUsageTransport } from "./telemetry";
@@ -256,3 +265,138 @@ export const webResearchAnswer = z.object({
     .max(5),
 });
 export type WebResearchAnswer = z.infer<typeof webResearchAnswer>;
+
+// ---- Browser repair run services -----------------------------------------
+
+export const enqueueBrowserCommandInput = z.object({
+  commandId: z.uuid(),
+  generation: z.string().min(1),
+  piTaskId: z.string().min(1).max(256),
+  kind: browserCommandKind,
+  url: z.string().url().max(2_048),
+  sectionHint: z.string().max(200).optional(),
+});
+
+export const enqueueBrowserCommandResult = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("queued"),
+    commandId: z.uuid(),
+    url: z.string().url(),
+    expiresAt: z.iso.datetime(),
+    hasConnectedBrowser: z.boolean(),
+  }),
+  z.object({
+    status: z.literal("already_completed"),
+    commandId: z.uuid(),
+    observation: browserCommandObservation,
+  }),
+  z.object({
+    status: z.literal("already_failed"),
+    commandId: z.uuid(),
+    url: z.string().url(),
+    errorCode: z.string(),
+    errorMessage: z.string(),
+    observedUrl: z.string().optional(),
+  }),
+  z.object({
+    status: z.literal("refused"),
+    reason: z.string(),
+  }),
+]);
+
+export const readBrowserCommandInput = z.object({
+  commandId: z.uuid(),
+  expireIfPending: z.boolean().optional(),
+});
+
+export const readBrowserCommandResult = z.object({
+  commandId: z.uuid(),
+  status: browserCommandStatus,
+  url: z.string().url().nullable(),
+  observation: browserCommandObservation.nullable(),
+  errorCode: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+});
+
+export const saveBrowserRepairProposalInput = z.object({
+  proposalId: z.uuid(),
+  generation: z.string().min(1),
+  piTaskId: z.string().min(1).max(256),
+  proposal: browserRepairProposalPayload,
+});
+
+export const saveBrowserRepairProposalResult = z.object({
+  proposalId: z.uuid(),
+  status: browserRepairProposalStatus,
+  approvedActionIds: z.array(z.string()).nullable(),
+  decisionNote: z.string().nullable(),
+});
+
+export const readBrowserRepairProposalInput = z.object({
+  proposalId: z.uuid(),
+  expireIfProposed: z.boolean().optional(),
+});
+
+export const applyBrowserRepairProposalInput = z.object({
+  proposalId: z.uuid(),
+  generation: z.string().min(1),
+  operationId: z.string().min(1).max(256),
+});
+
+export const applyBrowserRepairProposalResult = z.object({
+  proposalId: z.uuid(),
+  status: browserRepairProposalStatus,
+  summary: browserRepairApplySummary,
+});
+
+const purchaseRepairContextResult = z.object({
+  mode: purchaseRepairMode,
+  purchase: z.object({
+    id: z.uuid(),
+    shortcode: z.string(),
+    vendorName: z.string().nullable(),
+    vendorWebsite: z.string().nullable(),
+    orderId: z.string().nullable(),
+    orderUrl: z.string().nullable(),
+    purchaseDate: z.string().nullable(),
+    statedTotal: z.number().nullable(),
+    currency: z.string().nullable(),
+    notes: z.string().nullable(),
+    locatorDetailUrl: z.string().nullable(),
+    expenses: z.array(
+      z.object({
+        shortcode: z.string(),
+        title: z.string(),
+        amount: z.number(),
+        quantity: z.number().nullable(),
+        kind: z.string(),
+        productShortcode: z.string().nullable(),
+        productName: z.string().nullable(),
+        productHasImage: z.boolean(),
+      }),
+    ),
+    linkedTransactions: z.array(
+      z.object({
+        shortcode: z.string(),
+        amount: z.number(),
+        date: z.string().nullable(),
+        accountName: z.string().nullable(),
+        merchant: z.string().nullable(),
+      }),
+    ),
+    catalogCandidates: z.array(
+      z.object({
+        shortcode: z.string(),
+        name: z.string(),
+        brand: z.string().nullable(),
+        hasImage: z.boolean(),
+      }),
+    ),
+  }),
+  allowedOrigins: z.array(z.string()),
+  initialUrl: z.string().nullable(),
+  hasConnectedBrowser: z.boolean(),
+});
+export type PurchaseRepairContextResult = z.infer<
+  typeof purchaseRepairContextResult
+>;

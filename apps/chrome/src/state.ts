@@ -312,6 +312,7 @@ export function appendActivity(source: Connection, record: ActivityRecord) {
 type RunnerTab = {
   tabId: number;
   taskId: string;
+  claimToken?: string;
   startedAt: number;
 };
 

@@ -137,6 +137,10 @@ import {
   targetHeldForReview,
   targetStillEligible,
 } from "./background-tasks";
+import {
+  claimNextBrowserCommand,
+  reportBrowserCommandResult,
+} from "./browser-repair";
 import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
 import {
   ClipRefusal,
@@ -1266,6 +1270,9 @@ export function captureDepsForDatabase(
         });
       });
     },
+    claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
+    reportAgentCommand: (grant, commandId, input) =>
+      reportBrowserCommandResult(db, grant, commandId, input),
   };
 }
 

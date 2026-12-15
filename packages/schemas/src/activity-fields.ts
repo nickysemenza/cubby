@@ -242,6 +242,27 @@ export const RUN_KINDS = {
     trigger: "member",
     progress: "targets",
   },
+  purchase_repair: {
+    fundingRecoverable: true,
+    importReport: true,
+    explanation: {
+      targets: "One Purchase and its linked order pages in Chrome.",
+      exclusions:
+        "Read-only browser evidence never mutates financial spend; repairs apply only after explicit member approval.",
+      effects:
+        "Inspects the retailer order page in Chrome, cites discrepancies, and applies approved Product, cover, and metadata repairs.",
+      dependencies:
+        "A connected Browser Companion installation and an approved store origin.",
+      cost: "AI calls use the configured model and funding policy; recorded usage belongs to the Run.",
+      recovery:
+        "Continue after signing in, approve or reject the proposal, or re-run investigation from the Purchase.",
+    },
+    label: "Purchase repair",
+    description:
+      "An agent investigating a purchase with Chrome and applying approved repairs.",
+    trigger: "member",
+    progress: "operations",
+  },
   // Every AI call belongs to a run; these purposes group work that is not an
   // import. Their lifetime is set by `trigger` (`ephemeral` or not).
   ai_suggest: {

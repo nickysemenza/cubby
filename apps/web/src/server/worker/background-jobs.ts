@@ -12,6 +12,7 @@ const MAX_QUEUE_DELAY_SECONDS = 43_200;
 export const hostedRunStepPurposeSchema = z.enum([
   "shop_sync",
   "photo_inventory",
+  "purchase_repair",
   "mail_discovery",
   "mail_import",
   "maintenance",

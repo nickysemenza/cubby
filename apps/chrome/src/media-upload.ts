@@ -21,7 +21,12 @@ import {
   type MediaUploadResponse,
 } from "./api.ts";
 import { isDenied } from "./config-sync.ts";
-import { readState, type Connection, type ExtensionState } from "./state.ts";
+import {
+  readState,
+  sameConnection,
+  type Connection,
+  type ExtensionState,
+} from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
 const MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -161,6 +166,21 @@ async function fetchImage(
   }
 }
 
+async function connectionStillActive(
+  connection: Connection,
+  stillValid?: () => Promise<boolean>,
+): Promise<boolean> {
+  const latest = await readState();
+  if (
+    latest.paused ||
+    !sameConnection(latest.connection, connection) ||
+    latest.connection?.refusedAt
+  )
+    return false;
+  if (stillValid && !(await stillValid())) return false;
+  return true;
+}
+
 /**
  * Uploads `files` through presigned URLs, keeping each file's place: the
  * answer at an index is that file's staged key, or null when it was refused,
@@ -169,6 +189,7 @@ async function fetchImage(
 async function stageEach(
   connection: Connection,
   files: readonly (StagedFile | null)[],
+  stillValid?: () => Promise<boolean>,
 ): Promise<(string | null)[]> {
   // Cubby stages only JPEG, PNG and WebP images; anything else stays a URL.
   const accepted = files
@@ -179,6 +200,7 @@ async function stageEach(
     .slice(0, MAX_FILES);
   const keys: (string | null)[] = files.map(() => null);
   if (!accepted.length) return keys;
+  if (!(await connectionStillActive(connection, stillValid))) return keys;
   let uploads: MediaUploadResponse["uploads"];
   try {
     const body: MediaUploadRequest = {
@@ -205,6 +227,7 @@ async function stageEach(
     accepted.map(async ({ file, index }, position) => {
       const upload = uploads[position];
       if (!upload || !URL.canParse(upload.uploadUrl)) return;
+      if (!(await connectionStillActive(connection, stillValid))) return;
       try {
         const response = await fetch(upload.uploadUrl, {
           method: "PUT",
@@ -333,6 +356,7 @@ export async function stageEachImage(
   urls: readonly (string | null | undefined)[],
   pageUrl: string,
   max = MAX_FILES,
+  stillValid?: () => Promise<boolean>,
 ): Promise<(string | null)[]> {
   const limit = Math.min(max, MAX_FILES);
   const state = await readState();
@@ -359,6 +383,7 @@ export async function stageEachImage(
   const keys = await stageEach(
     connection,
     wanted.map((index) => fetched.get(urls[index]!) ?? null),
+    stillValid,
   );
   const staged: (string | null)[] = urls.map(() => null);
   wanted.forEach((index, position) => {

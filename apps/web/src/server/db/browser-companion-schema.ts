@@ -10,10 +10,22 @@ import {
   type BrowserTaskFailureReason,
   type BrowserTaskKind,
 } from "@cubby/schemas/browser-companion";
+import {
+  browserCommandKind,
+  browserCommandStatus,
+  browserRepairProposalStatus,
+  type BrowserCommandKind,
+  type BrowserCommandObservation,
+  type BrowserCommandStatus,
+  type BrowserRepairApplySummary,
+  type BrowserRepairProposalPayload,
+  type BrowserRepairProposalStatus,
+} from "@cubby/schemas/browser-repair";
 import type {
   LedgerPartyId,
   ProductId,
   PurchaseId,
+  RunId,
   UserId,
   VendorAccountId,
   VendorId,
@@ -40,6 +52,7 @@ import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import {
   ledgerParty,
   purchase,
+  run,
   vendorAccount,
 } from "~/server/generated/entity-table-definitions.gen";
 import {
@@ -203,6 +216,8 @@ export const browserCaptureCoordination = pgTable(
     targetEntityId: uuid("targetEntityId").notNull(),
     targetKey: text("targetKey").notNull(),
     claimedByGrantId: uuid("claimedByGrantId"),
+    /** Unique nonce generated on each claim so late results from prior leases cannot settle a reclaimed command. */
+    claimToken: uuid("claimToken"),
     claimExpiresAt: timestamp("claimExpiresAt", { mode: "date" }),
     /** When a browser last took this target. */
     lastClaimedAt: timestamp("lastClaimedAt", { mode: "date" }),
@@ -514,6 +529,167 @@ export const browserProductEvidence = pgTable(
     check(
       "BrowserProductEvidence_url_check",
       sql`${table.url} LIKE 'https://%'`,
+    ),
+  ],
+);
+
+/**
+ * One leased browser command issued by a Pi durable Run (`purchase_repair`)
+ * and claimed/executed by a member's connected Chrome Browser Companion.
+ * Results wake the parked Pi tool through `PurchaseImportRunAgentHost` under
+ * the Run's next admitted Pass claim.
+ */
+export const browserAgentCommand = pgTable(
+  "BrowserAgentCommand",
+  {
+    id: pkUuid(),
+    runId: uuid("runId").notNull().$type<RunId>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    userId: text("userId").notNull().$type<UserId>(),
+    generation: text("generation").notNull(),
+    piTaskId: text("piTaskId").notNull(),
+    kind: text("kind").notNull().$type<BrowserCommandKind>(),
+    url: text("url").notNull(),
+    expectedHost: text("expectedHost").notNull(),
+    sectionHint: text("sectionHint"),
+    status: text("status")
+      .notNull()
+      .default("pending")
+      .$type<BrowserCommandStatus>(),
+    claimedByGrantId: uuid("claimedByGrantId"),
+    /** Unique nonce generated on each claim so late results from prior leases cannot settle a reclaimed command. */
+    claimToken: uuid("claimToken"),
+    claimExpiresAt: timestamp("claimExpiresAt", { mode: "date" }),
+    expiresAt: timestamp("expiresAt", { mode: "date" }).notNull(),
+    observation: jsonb("observation").$type<BrowserCommandObservation | null>(),
+    errorCode: text("errorCode"),
+    errorMessage: text("errorMessage"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    completedAt: timestamp("completedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: fk("BrowserAgentCommand", "runId", getTableName(run)),
+      columns: [table.runId],
+      foreignColumns: [run.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk(
+        "BrowserAgentCommand",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+      ),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: fk("BrowserAgentCommand", "userId", getTableName(user)),
+      columns: [table.userId],
+      foreignColumns: [user.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk(
+        "BrowserAgentCommand",
+        "claimedByGrantId",
+        "BrowserCompanionGrant",
+      ),
+      columns: [table.claimedByGrantId],
+      foreignColumns: [browserCompanionGrant.id],
+    }).onDelete("set null"),
+    index("BrowserAgentCommand_member_status_idx").on(
+      table.ledgerPartyId,
+      table.status,
+      table.expiresAt,
+    ),
+    index("BrowserAgentCommand_runId_idx").on(table.runId),
+    index("BrowserAgentCommand_claimedByGrantId_idx").on(
+      table.claimedByGrantId,
+    ),
+    check(
+      "BrowserAgentCommand_kind_check",
+      sql`${table.kind} IN (${sqlEnumList(browserCommandKind)})`,
+    ),
+    check(
+      "BrowserAgentCommand_status_check",
+      sql`${table.status} IN (${sqlEnumList(browserCommandStatus)})`,
+    ),
+    check("BrowserAgentCommand_url_check", sql`${table.url} LIKE 'https://%'`),
+  ],
+);
+
+/**
+ * One evidence-cited repair proposal produced by a `purchase_repair` Pi Run
+ * for a single frozen target Purchase. Member approval binds to the exact
+ * `proposalHash` and `approvedActionIds`, and the apply step executes only
+ * those approved actions inside Cubby's validated writers.
+ */
+export const browserRepairProposal = pgTable(
+  "BrowserRepairProposal",
+  {
+    id: pkUuid(),
+    runId: uuid("runId").notNull().$type<RunId>(),
+    purchaseId: uuid("purchaseId").notNull().$type<PurchaseId>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    userId: text("userId").notNull().$type<UserId>(),
+    generation: text("generation").notNull(),
+    piTaskId: text("piTaskId").notNull(),
+    status: text("status")
+      .notNull()
+      .default("proposed")
+      .$type<BrowserRepairProposalStatus>(),
+    proposal: jsonb("proposal").$type<BrowserRepairProposalPayload>().notNull(),
+    proposalHash: text("proposalHash").notNull(),
+    /** Canonical SHA-256 binding proposalHash + generation + purchaseId + sorted approvedActionIds. */
+    approvalHash: text("approvalHash"),
+    approvedActionIds: jsonb("approvedActionIds").$type<string[] | null>(),
+    decisionNote: text("decisionNote"),
+    applyOperationId: text("applyOperationId"),
+    applyResult: jsonb("applyResult").$type<BrowserRepairApplySummary | null>(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    decidedAt: timestamp("decidedAt", { mode: "date" }),
+    appliedAt: timestamp("appliedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: fk("BrowserRepairProposal", "runId", getTableName(run)),
+      columns: [table.runId],
+      foreignColumns: [run.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk("BrowserRepairProposal", "purchaseId", getTableName(purchase)),
+      columns: [table.purchaseId],
+      foreignColumns: [purchase.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk(
+        "BrowserRepairProposal",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+      ),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: fk("BrowserRepairProposal", "userId", getTableName(user)),
+      columns: [table.userId],
+      foreignColumns: [user.id],
+    }).onDelete("cascade"),
+    index("BrowserRepairProposal_runId_idx").on(table.runId),
+    index("BrowserRepairProposal_purchaseId_idx").on(table.purchaseId),
+    index("BrowserRepairProposal_ledgerPartyId_idx").on(table.ledgerPartyId),
+    check(
+      "BrowserRepairProposal_status_check",
+      sql`${table.status} IN (${sqlEnumList(browserRepairProposalStatus)})`,
+    ),
+    check(
+      "BrowserRepairProposal_proposalHash_check",
+      sql`${table.proposalHash} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "BrowserRepairProposal_approvalHash_check",
+      sql`${table.approvalHash} IS NULL OR ${table.approvalHash} ~ '^[a-f0-9]{64}$'`,
     ),
   ],
 );

@@ -26,6 +26,10 @@ const lifecycles = {
   photo_inventory: async () =>
     (await import("~/server/domains/photo-import/repo/run/photo-run"))
       .photoRunLifecycle,
+  purchase_repair: async () =>
+    (
+      await import("~/server/domains/retailer-capture/operations/browser-repair")
+    ).purchaseRepairLifecycle,
 } satisfies Record<AgentImportRunPurpose, () => Promise<RunPurposeLifecycle>>;
 
 /** The owning domain's lifecycle, or null for a purpose without a coordinator. */

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { browserLiveStateSchema } from "./browser-repair";
 import { contextBreakdownSchema } from "./context-breakdown";
 
 /**
@@ -103,6 +104,8 @@ export const agentConversationSchema = z.object({
       }),
     )
     .optional(),
+  /** Present on `purchase_repair` Runs: live Pi browser session & proposal state. */
+  browserState: browserLiveStateSchema.optional(),
 });
 
 export type AgentConversationPart = z.infer<typeof agentConversationPartSchema>;

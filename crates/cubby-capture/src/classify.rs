@@ -221,7 +221,7 @@ lazy_regex!(STATUS_CUE, STATUS_CUE_SOURCE);
 /// active settlement conflicts on the order. Never strips `"order cancellation"`
 /// globally (so `"Order cancellation confirmed"` still holds); site navigation
 /// and footers are excluded at the DOM reader instead.
-pub(crate) const BOILERPLATE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:(?:refund|return|cancellation)s?[ \t]+polic(?:y|ies)|no[ \t]+(?:refunds?|returns?(?:[ \t]+or[ \t]+exchanges?)?(?:[ \t]+(?:accepted|allowed|permitted))?)|non-?refundable)(?-u:\b)";
+pub(crate) const BOILERPLATE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:(?:refund|return|cancellation)s?[ \t]+polic(?:y|ies)|no[ \t]+(?:refunds?|returns?(?:[ \t]+or[ \t]+exchanges?)?(?:[ \t]+(?:accepted|allowed|permitted))?)|non-?refundable|(?:will|shall|may)[ \t]+not[ \t]+be[ \t]+refunded|(?:eligible|qualify|qualifies)[ \t]+for[ \t]+a[ \t]+(?:full[ \t]+)?refund|full[ \t]+refund[ \t]+(?:if|when|within)|money-?back[ \t]+guarantee|buyer[ \t]+protection|request[ \t]+a[ \t]+return)(?-u:\b)";
 lazy_regex!(BOILERPLATE_CONFLICT, BOILERPLATE_CONFLICT_SOURCE);
 
 /// Lifecycle, refund and tender words a receipt page should not carry clean.
@@ -258,12 +258,12 @@ static CUE_KINDS: LazyLock<Vec<(&'static str, crate::StaticRegex)>> = LazyLock::
 pub(crate) static TOTAL_LINE_SOURCE: LazyLock<String> = LazyLock::new(|| {
     let ws = js::WS;
     format!(
-        r"(?i)^(?:order[{ws}]+|grand[{ws}]+)?total(?:[{ws}]+paid)?[{ws}]*:?[{ws}]*(?:USD[{ws}]*)?(-?)[{ws}]*[$€£]?[{ws}]*([0-9][0-9,]*\.[0-9]{{2}})"
+        r"(?i)^(?:order[{ws}]+|grand[{ws}]+)?total(?:[{ws}]+(?:\(?paid\)?))?[{ws}]*:?[{ws}]*(?:USD[{ws}]*)?(-?)[{ws}]*[$€£]?[{ws}]*([0-9][0-9,]*\.[0-9]{{2}})"
     )
 });
 lazy_regex!(TOTAL_LINE, *TOTAL_LINE_SOURCE);
 pub(crate) const TOTAL_LABEL_ONLY_SOURCE: &str =
-    r"(?i)^(?:order[ \t]+|grand[ \t]+)?total(?:[ \t]+paid)?[ \t]*:?$";
+    r"(?i)^(?:order[ \t]+|grand[ \t]+)?total(?:[ \t]+\(?paid\)?)?[ \t]*:?$";
 lazy_regex!(TOTAL_LABEL_ONLY, TOTAL_LABEL_ONLY_SOURCE);
 pub(crate) const MONEY_ONLY_SOURCE: &str = r"^(?:USD[ \t]*)?(-?)[ \t]*[$€£]?[ \t]*([0-9][0-9,]*\.[0-9]{2})(?:[ \t]*(?:USD|EUR|GBP|CAD|AUD))?$";
 lazy_regex!(MONEY_ONLY, MONEY_ONLY_SOURCE);

@@ -11,13 +11,18 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import {
   AdmissionDatabaseFault,
+  applyBrowserRepairProposalInput,
+  enqueueBrowserCommandInput,
   mailAttemptInput,
   agentProgressReport,
   agentUsageEvent,
   markRunFailedInput,
   purchaseAgentEventRef,
   purchaseAgentOperationRef,
+  readBrowserCommandInput,
+  readBrowserRepairProposalInput,
   reconcileSettledRunInput,
+  saveBrowserRepairProposalInput,
   stopForReviewInput,
 } from "@cubby/schemas/purchase-agent-services";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
@@ -42,6 +47,15 @@ import type {
 } from "~/server/domains/purchase-agent/service/environment";
 import { readRunEmailId } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { assertCoordinatorPaidSend } from "~/server/domains/purchase-import/service/execution-transport";
+import {
+  applyBrowserRepairProposal,
+  enqueueBrowserCommand,
+  listSettledPurchaseRepairSignals,
+  loadPurchaseRepairContext,
+  readBrowserCommand,
+  readBrowserRepairProposal,
+  saveBrowserRepairProposal,
+} from "~/server/domains/retailer-capture/operations/browser-repair";
 import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -610,6 +624,8 @@ export function runServicesFor(
                 return claimMailImportWork(db, runId);
               case "photo_inventory":
                 return claimPhotoInventoryWork(db, runId);
+              case "purchase_repair":
+                return null;
             }
           },
         ),
@@ -703,7 +719,55 @@ export function runServicesFor(
       };
       return withDatabase(async (db) => reconcileSettledRun(db, payload));
     },
+
+    loadPurchaseRepairContext: () =>
+      withAgentDatabase((db) => loadPurchaseRepairContext(db, runId)),
+
+    enqueueBrowserCommand: (input) => {
+      const parsed = enqueueBrowserCommandInput.parse(input);
+      return withAgentDatabase((db) =>
+        enqueueBrowserCommand(db, runId, parsed),
+      );
+    },
+
+    readBrowserCommand: (input) => {
+      const parsed = readBrowserCommandInput.parse(input);
+      return withAgentDatabase((db) => readBrowserCommand(db, runId, parsed));
+    },
+
+    saveBrowserRepairProposal: (input) => {
+      const parsed = saveBrowserRepairProposalInput.parse(input);
+      return withAgentDatabase((db) =>
+        saveBrowserRepairProposal(db, runId, parsed),
+      );
+    },
+
+    readBrowserRepairProposal: (input) => {
+      const parsed = readBrowserRepairProposalInput.parse(input);
+      return withAgentDatabase((db) =>
+        readBrowserRepairProposal(db, runId, parsed),
+      );
+    },
+
+    applyBrowserRepairProposal: (input) => {
+      const parsed = applyBrowserRepairProposalInput.parse(input);
+      return withAgentDatabase((db) =>
+        applyBrowserRepairProposal(db, runId, parsed),
+      );
+    },
   };
+}
+
+export function listPendingPurchaseRepairSignalsForRun(
+  env: Env,
+  ctx: HostContext,
+  runId: string,
+) {
+  return retryTransientHostRead(() =>
+    withHostDatabase(env, ctx, (db) =>
+      listSettledPurchaseRepairSignals(db, runEntityId.parse(runId)),
+    ),
+  );
 }
 
 export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {

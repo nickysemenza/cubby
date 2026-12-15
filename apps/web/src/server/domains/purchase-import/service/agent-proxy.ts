@@ -41,7 +41,15 @@ async function loadMemberAgentRunScope(input: {
     scope.public.purpose === "agent_work" &&
     scope.actorUserId === input.context.auth.userId &&
     scope.ledgerPartyId === input.party.id;
+  // Strict actor + party ownership for `purchase_repair` conversations (UI
+  // SSE/history/abort), keeping `delegatedRunHolds` (and MCP delegation)
+  // excluded for `purchase_repair`.
+  const ownsPurchaseRepair =
+    scope.public.purpose === "purchase_repair" &&
+    scope.actorUserId === input.context.auth.userId &&
+    scope.ledgerPartyId === input.party.id;
   return ownsHistory ||
+    ownsPurchaseRepair ||
     delegatedRunHolds(scope, input.context.auth.userId, input.party)
     ? scope
     : null;

@@ -1,0 +1,1160 @@
+import {
+  BROWSER_COMMAND_MAX_OBSERVATIONS,
+  BROWSER_COMMAND_TTL_MS,
+  browserInterventionKind,
+  browserRepairProposalPayload,
+  type BrowserCommandImage,
+  type BrowserCommandLink,
+  type BrowserCommandObservation,
+  type BrowserLiveState,
+  type BrowserRepairApplySummary,
+  type BrowserRepairProposalPayload,
+  type BrowserRepairProposalStatus,
+  type PurchaseRepairMode,
+} from "@cubby/schemas/browser-repair";
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import {
+  defineDoc,
+  defineExtension,
+  defineSignal,
+  defineTool,
+  type Extension,
+  type ToolExecutionApi,
+  type ToolExecutionResult,
+  type ToolPark,
+} from "@earendil-works/pi-durable";
+import { z } from "zod";
+
+import type { RunServices } from "./environment";
+
+// ---- Durable Pi Signals --------------------------------------------------
+
+export const BrowserCommandSignal = defineSignal({
+  name: "cubby.browser.command_result",
+  version: 1,
+  schema: {
+    type: "object",
+    properties: {
+      commandId: { type: "string" },
+      status: { type: "string" },
+      errorCode: { type: "string" },
+      observedUrl: { type: "string" },
+    },
+    required: ["commandId", "status"],
+    additionalProperties: false,
+  } as const,
+});
+
+export const MemberInterventionSignal = defineSignal({
+  name: "cubby.browser.member_intervention",
+  version: 1,
+  schema: {
+    type: "object",
+    properties: {
+      interventionId: { type: "string" },
+      action: { type: "string", enum: ["continue", "cancel"] },
+      url: { type: "string" },
+      note: { type: "string" },
+    },
+    required: ["interventionId", "action"],
+    additionalProperties: false,
+  } as const,
+});
+
+export const MemberApprovalSignal = defineSignal({
+  name: "cubby.browser.member_approval",
+  version: 1,
+  schema: {
+    type: "object",
+    properties: {
+      proposalId: { type: "string" },
+      decision: { type: "string", enum: ["approved", "rejected"] },
+      approvedActionIds: {
+        type: "array",
+        items: { type: "string" },
+      },
+      note: { type: "string" },
+    },
+    required: ["proposalId", "decision"],
+    additionalProperties: false,
+  } as const,
+});
+
+// ---- Durable Conversation Document ---------------------------------------
+
+type StoredPageRecord = {
+  pageRef: string;
+  url: string;
+  origin: string;
+  title: string;
+  kind: string;
+  links: Record<string, BrowserCommandLink>;
+  images: Record<string, BrowserCommandImage>;
+};
+
+export type BrowserInvestigationDocState = {
+  mode: PurchaseRepairMode | "";
+  purchaseShortcode: string;
+  stage:
+    | "inspecting_cubby"
+    | "waiting_for_chrome"
+    | "analyzing"
+    | "awaiting_member"
+    | "awaiting_approval"
+    | "applying_repair"
+    | "completed";
+  stageLabel: string;
+  activeUrl: string;
+  observationsUsed: number;
+  pages: Record<string, StoredPageRecord>;
+  pageOrder: string[];
+  pendingIntervention: {
+    interventionId: string;
+    taskId: string;
+    kind: "sign_in" | "captcha" | "missing_url" | "clarification";
+    prompt: string;
+    openUrl: string;
+  } | null;
+  latestProposal: {
+    proposalId: string;
+    taskId: string;
+    status: BrowserRepairProposalStatus;
+    proposal: BrowserRepairProposalPayload;
+    approvedActionIds: string[] | null;
+    applyResult: BrowserRepairApplySummary | null;
+  } | null;
+};
+
+export const BROWSER_INVESTIGATION_DOC_KIND = "cubby.browser.investigation";
+export const BROWSER_INVESTIGATION_DOC_VERSION = 1;
+
+export const BrowserInvestigationDoc = defineDoc<BrowserInvestigationDocState>({
+  kind: BROWSER_INVESTIGATION_DOC_KIND,
+  version: BROWSER_INVESTIGATION_DOC_VERSION,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: (): BrowserInvestigationDocState => ({
+    mode: "",
+    purchaseShortcode: "",
+    stage: "inspecting_cubby",
+    stageLabel: "Inspecting target Purchase in Cubby",
+    activeUrl: "",
+    observationsUsed: 0,
+    pages: {},
+    pageOrder: [],
+    pendingIntervention: null,
+    latestProposal: null,
+  }),
+  checkpointWhen: () => true,
+});
+
+export function projectBrowserLiveState(
+  doc: BrowserInvestigationDocState | undefined,
+): BrowserLiveState | undefined {
+  if (!doc) return undefined;
+  const stagedImages: Record<
+    string,
+    { src: string; alt: string; pageUrl: string }
+  > = {};
+  for (const ref of doc.pageOrder) {
+    const page = doc.pages[ref];
+    if (!page) continue;
+    for (const img of Object.values(page.images)) {
+      if (img.stagedMediaKey) {
+        stagedImages[img.stagedMediaKey] = {
+          src: img.src,
+          alt: img.alt,
+          pageUrl: page.url,
+        };
+      }
+    }
+  }
+  return {
+    ...(doc.mode ? { mode: doc.mode } : {}),
+    ...(doc.purchaseShortcode
+      ? { purchaseShortcode: doc.purchaseShortcode }
+      : {}),
+    stage: doc.stage,
+    stageLabel: doc.stageLabel,
+    ...(doc.activeUrl ? { activeUrl: doc.activeUrl } : {}),
+    observationsUsed: doc.observationsUsed,
+    maxObservations: BROWSER_COMMAND_MAX_OBSERVATIONS,
+    visitedPages: doc.pageOrder
+      .map((ref) => doc.pages[ref])
+      .filter((page): page is StoredPageRecord => Boolean(page))
+      .map((page) => ({
+        pageRef: page.pageRef,
+        url: page.url,
+        title: page.title,
+        kind: page.kind,
+      })),
+    ...(Object.keys(stagedImages).length > 0 ? { stagedImages } : {}),
+    pendingIntervention: doc.pendingIntervention
+      ? {
+          interventionId: doc.pendingIntervention.interventionId,
+          taskId: doc.pendingIntervention.taskId,
+          kind: doc.pendingIntervention.kind,
+          prompt: doc.pendingIntervention.prompt,
+          ...(doc.pendingIntervention.openUrl
+            ? { openUrl: doc.pendingIntervention.openUrl }
+            : {}),
+        }
+      : null,
+    latestProposal: doc.latestProposal
+      ? {
+          proposalId: doc.latestProposal.proposalId,
+          taskId: doc.latestProposal.taskId,
+          status: doc.latestProposal.status,
+          proposal: doc.latestProposal.proposal,
+          approvedActionIds: doc.latestProposal.approvedActionIds,
+          applyResult: doc.latestProposal.applyResult,
+        }
+      : null,
+  };
+}
+
+// ---- Tool helpers --------------------------------------------------------
+
+const COMMAND_PARK_MS = BROWSER_COMMAND_TTL_MS;
+const MEMBER_WAIT_PARK_MS = 30 * 60_000;
+
+function normalizeHttpsUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const parsed = URL.parse(raw.trim());
+  if (
+    !parsed ||
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.hash
+  ) {
+    return null;
+  }
+  return parsed.toString();
+}
+
+function jsonResult(
+  value: JsonValue,
+  options?: {
+    isError?: boolean;
+    control?: ToolExecutionResult["control"];
+  },
+): ToolExecutionResult {
+  return {
+    output: [{ type: "text", text: JSON.stringify(value) }],
+    ...(options?.isError ? { isError: true } : {}),
+    ...(options?.control ? { control: options.control } : {}),
+  };
+}
+
+async function recordObservationPage(
+  api: ToolExecutionApi,
+  context: Context,
+  observation: BrowserCommandObservation,
+): Promise<string> {
+  return api.commit(async (tx) => {
+    const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+    const pageRef = `p${doc.pageOrder.length + 1}`;
+    const links: Record<string, BrowserCommandLink> = {};
+    for (const link of observation.links) {
+      links[link.ref] = link;
+    }
+    const images: Record<string, BrowserCommandImage> = {};
+    for (const img of observation.images) {
+      images[img.ref] = img;
+    }
+    doc.pages[pageRef] = {
+      pageRef,
+      url: observation.finalUrl,
+      origin: observation.origin,
+      title: observation.title,
+      kind: observation.kind,
+      links,
+      images,
+    };
+    doc.pageOrder.push(pageRef);
+    doc.observationsUsed += 1;
+    doc.stage = "analyzing";
+    doc.stageLabel = `Analyzed ${observation.title || observation.finalUrl}`;
+    doc.activeUrl = observation.finalUrl;
+    return pageRef;
+  }, context);
+}
+
+function summarizeObservationForModel(
+  pageRef: string,
+  obs: BrowserCommandObservation,
+): JsonValue {
+  return {
+    pageRef,
+    url: obs.finalUrl,
+    title: obs.title,
+    kind: obs.kind,
+    challenge: obs.challenge,
+    headings: obs.headings,
+    identifiers: obs.identifiers,
+    ...(obs.jsonLdSummary ? { jsonLdSummary: obs.jsonLdSummary } : {}),
+    tables: obs.tables,
+    links: obs.links.map((l) => ({
+      ref: l.ref,
+      kind: l.kind,
+      label: l.label,
+      href: l.href,
+    })),
+    images: obs.images.map((img) => ({
+      ref: img.ref,
+      alt: img.alt,
+      width: img.width,
+      height: img.height,
+      ...(img.stagedMediaKey ? { stagedMediaKey: img.stagedMediaKey } : {}),
+    })),
+    text: obs.text,
+    truncated: obs.truncated,
+  };
+}
+
+async function recordFailedBrowserCommand(args: {
+  api: ToolExecutionApi;
+  context: Context;
+  verifiedUrl: string | null;
+  label: string;
+  status: string;
+  errorCode: string | null | undefined;
+  errorMessage: string | null | undefined;
+}): Promise<ToolExecutionResult> {
+  const { api, context, verifiedUrl } = args;
+  const failedPageRef = await api.commit(async (tx) => {
+    const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+    let ref: string | undefined;
+    if (
+      verifiedUrl &&
+      (args.errorCode === "login_required" ||
+        args.errorCode === "captcha" ||
+        args.errorCode === "timeout")
+    ) {
+      const existing = Object.values(doc.pages).find(
+        (page) => page.url === verifiedUrl,
+      );
+      if (existing) {
+        ref = existing.pageRef;
+      } else {
+        const nextRef = `p${doc.pageOrder.length + 1}`;
+        let origin = "";
+        try {
+          origin = new URL(verifiedUrl).origin;
+        } catch {
+          // SILENT: verifiedUrl is server-validated HTTPS; fallback keeps doc valid.
+        }
+        doc.pages[nextRef] = {
+          pageRef: nextRef,
+          url: verifiedUrl,
+          origin,
+          title: args.label || verifiedUrl,
+          kind: "challenge",
+          links: {},
+          images: {},
+        };
+        doc.pageOrder.push(nextRef);
+        ref = nextRef;
+      }
+    }
+    doc.stage = "analyzing";
+    doc.stageLabel = args.errorMessage ?? `Browser command ${args.status}`;
+    return ref;
+  }, context);
+
+  return jsonResult({
+    ok: false,
+    status: args.status,
+    errorCode: args.errorCode ?? args.status,
+    errorMessage:
+      args.errorMessage ??
+      "Chrome could not read that page. Consider calling ask_member if sign-in or CAPTCHA is needed.",
+    ...(verifiedUrl ? { url: verifiedUrl } : {}),
+    ...(failedPageRef ? { pageRef: failedPageRef } : {}),
+  });
+}
+
+async function executeParkedBrowserCommand(args: {
+  kind: "read" | "reread" | "follow";
+  url: string;
+  sectionHint?: string;
+  label: string;
+  services: () => RunServices;
+  generation: () => Promise<string | undefined>;
+  api: ToolExecutionApi;
+  context: Context;
+}): Promise<ToolExecutionResult | ToolPark<{ commandId: string }>> {
+  const { api, context } = args;
+  const generation = await args.generation();
+  if (!generation) {
+    return jsonResult(
+      { error: "Run generation is unavailable; cannot dispatch command." },
+      { isError: true },
+    );
+  }
+
+  // Wake path: either Chrome delivered the BrowserCommandSignal or the park timed out.
+  if (api.wake && api.checkpoint) {
+    const checkpoint = z
+      .object({ commandId: z.uuid() })
+      .safeParse(api.checkpoint).data;
+    if (!checkpoint) {
+      return jsonResult(
+        { error: "Missing commandId checkpoint on wake." },
+        { isError: true },
+      );
+    }
+    const signalState = await api.readSignal(
+      BrowserCommandSignal,
+      checkpoint.commandId,
+      context,
+    );
+    const timedOut = signalState?.kind !== "value";
+    const result = await args.services().readBrowserCommand({
+      commandId: checkpoint.commandId,
+      expireIfPending: timedOut,
+    });
+
+    if (result.status === "completed" && result.observation) {
+      const pageRef = await recordObservationPage(
+        api,
+        context,
+        result.observation,
+      );
+      await api.details(
+        {
+          stage: "analyzing",
+          label: `Observed ${result.observation.title || result.observation.finalUrl}`,
+          url: result.observation.finalUrl,
+          pageRef,
+        },
+        context,
+      );
+      return jsonResult(
+        summarizeObservationForModel(pageRef, result.observation),
+      );
+    }
+
+    return recordFailedBrowserCommand({
+      api,
+      context,
+      verifiedUrl: result.url,
+      label: args.label,
+      status: result.status,
+      errorCode: result.errorCode,
+      errorMessage: result.errorMessage,
+    });
+  }
+
+  // Fresh call (or replay before park): memoize commandId so a crash/restart
+  // never enqueues a second command.
+  const memo = await api.memo<{ commandId: string }>(
+    "browser-command-id",
+    { commandId: crypto.randomUUID() },
+    context,
+  );
+  const commandId = memo.commandId;
+
+  const enqueued = await args.services().enqueueBrowserCommand({
+    commandId,
+    generation,
+    piTaskId: String(api.taskId),
+    kind: args.kind,
+    url: args.url,
+    ...(args.sectionHint ? { sectionHint: args.sectionHint } : {}),
+  });
+
+  if (enqueued.status === "refused") {
+    return jsonResult(
+      { ok: false, refused: enqueued.reason },
+      { isError: true },
+    );
+  }
+  if (enqueued.status === "already_completed") {
+    const pageRef = await recordObservationPage(
+      api,
+      context,
+      enqueued.observation,
+    );
+    return jsonResult(
+      summarizeObservationForModel(pageRef, enqueued.observation),
+    );
+  }
+  if (enqueued.status === "already_failed") {
+    return recordFailedBrowserCommand({
+      api,
+      context,
+      verifiedUrl: enqueued.url,
+      label: args.label,
+      status: "failed",
+      errorCode: enqueued.errorCode,
+      errorMessage: enqueued.errorMessage,
+    });
+  }
+
+  await api.commit(async (tx) => {
+    const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+    doc.stage = "waiting_for_chrome";
+    doc.stageLabel = args.label;
+    doc.activeUrl = enqueued.url;
+  }, context);
+
+  await api.details(
+    {
+      stage: "waiting_for_chrome",
+      label: args.label,
+      url: enqueued.url,
+      commandId,
+    },
+    context,
+  );
+
+  // Park durably: the Durable Object can hibernate until Chrome posts the
+  // result (waking via `BrowserCommandSignal`) or the deadline arrives.
+  return {
+    kind: "sleep",
+    signals: [BrowserCommandSignal.key(commandId)],
+    until: api.now() + COMMAND_PARK_MS,
+    checkpoint: { commandId },
+  };
+}
+
+// ---- Tool schemas --------------------------------------------------------
+
+const readSchema = z.toJSONSchema(
+  z.object({
+    url: z
+      .string()
+      .url()
+      .optional()
+      .describe(
+        "Authorized starting HTTPS URL for this Purchase (omit to read the Purchase's primary order URL). To visit links found on a page, use browser_follow; for a new URL, use ask_member(kind='missing_url').",
+      ),
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .max(240)
+      .describe("Short human-readable reason shown in live progress."),
+  }),
+);
+
+const followSchema = z.toJSONSchema(
+  z.object({
+    pageRef: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .describe(
+        "Page reference returned by an earlier browser_read (e.g. p1).",
+      ),
+    linkRef: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .describe(
+        "Link reference from that page's links list (e.g. l1 for 'View Receipt' or a product listing).",
+      ),
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .max(240)
+      .describe("Short human-readable reason for following this link."),
+  }),
+);
+
+const rereadSchema = z.toJSONSchema(
+  z.object({
+    pageRef: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .describe("Page reference to re-read (e.g. after sign-in or SPA load)."),
+    sectionHint: z
+      .string()
+      .trim()
+      .max(200)
+      .optional()
+      .describe("Optional section heading or area of interest."),
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .max(240)
+      .describe("Short reason for re-reading this page."),
+  }),
+);
+
+const askMemberSchema = z.toJSONSchema(
+  z.object({
+    kind: browserInterventionKind.describe(
+      "Why you need the member: sign_in, captcha, missing_url, or clarification.",
+    ),
+    prompt: z
+      .string()
+      .trim()
+      .min(1)
+      .max(600)
+      .describe(
+        "Clear one-sentence instruction telling the member what to do.",
+      ),
+    openUrl: z
+      .string()
+      .url()
+      .optional()
+      .describe("Optional HTTPS URL for a 1-click 'Open in Chrome' button."),
+  }),
+);
+
+const proposeRepairSchema = z.toJSONSchema(browserRepairProposalPayload);
+
+const applyRepairSchema = z.toJSONSchema(
+  z.object({
+    proposalId: z
+      .uuid()
+      .describe("The exact proposalId approved by the member."),
+  }),
+);
+
+// ---- Extension builder ---------------------------------------------------
+
+export function browserRepairExtension(input: {
+  services: () => RunServices;
+  generationFor: (
+    api: ToolExecutionApi,
+    context: Context,
+  ) => Promise<string | undefined>;
+}): Extension {
+  const { services, generationFor } = input;
+
+  return defineExtension({
+    name: "cubby.browser_repair",
+    tools: [
+      defineTool({
+        name: "inspect_target_purchase",
+        description:
+          "Load the frozen target Purchase, its Expenses, linked Products, linked bank transactions, Vendor, order URLs, and existing catalog candidates in Cubby. Call this first.",
+        parameters: {
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        },
+        replay: "safe",
+        execute: async (_args, api, context) => {
+          const data = await services().loadPurchaseRepairContext();
+          await api.commit(async (tx) => {
+            const doc = await tx.doc(
+              BrowserInvestigationDoc,
+              api.conversationId,
+            );
+            doc.mode = data.mode;
+            doc.purchaseShortcode = data.purchase.shortcode;
+            doc.stage = "analyzing";
+            doc.stageLabel = `Loaded ${data.purchase.shortcode} (${data.purchase.vendorName ?? "Unknown vendor"})`;
+            if (data.initialUrl) doc.activeUrl = data.initialUrl;
+          }, context);
+          await api.details(
+            {
+              stage: "inspecting_cubby",
+              label: `Loaded ${data.purchase.shortcode}`,
+            },
+            context,
+          );
+          return jsonResult(z.json().parse(data));
+        },
+      }),
+
+      defineTool({
+        name: "browser_read",
+        description:
+          "Ask the member's connected Chrome Browser Companion to open and read an approved HTTPS page (order page, receipt, or product page) in a background tab. Returns sanitized text, tables, identifiers, verified links, and staged product cover keys.",
+        parameters: readSchema,
+        replay: "safe",
+        execute: async (rawArgs, api, context) => {
+          const parsed = z
+            .object({
+              url: z.string().url().optional(),
+              reason: z.string().trim().min(1).max(240),
+            })
+            .parse(rawArgs);
+          let targetUrl = parsed.url;
+          if (!targetUrl) {
+            const ctx = await services().loadPurchaseRepairContext();
+            targetUrl =
+              ctx.initialUrl ??
+              ctx.purchase.orderUrl ??
+              ctx.purchase.locatorDetailUrl ??
+              undefined;
+          }
+          if (!targetUrl) {
+            return jsonResult({
+              ok: false,
+              errorCode: "missing_url",
+              errorMessage:
+                "This Purchase has no order URL yet. Call ask_member with kind='missing_url' so the member can provide one.",
+            });
+          }
+          return executeParkedBrowserCommand({
+            kind: "read",
+            url: targetUrl,
+            label: parsed.reason,
+            services,
+            generation: () => generationFor(api, context),
+            api,
+            context,
+          });
+        },
+      }),
+
+      defineTool({
+        name: "browser_follow",
+        description:
+          "Follow one locally verified safe link (`linkRef`) discovered on an earlier observed page (`pageRef`) — such as a 'View Receipt' link or an item's product detail link.",
+        parameters: followSchema,
+        replay: "safe",
+        execute: async (rawArgs, api, context) => {
+          const parsed = z
+            .object({
+              pageRef: z.string().trim().min(1),
+              linkRef: z.string().trim().min(1),
+              reason: z.string().trim().min(1).max(240),
+            })
+            .parse(rawArgs);
+          const state = await api.snapshot(
+            BrowserInvestigationDoc,
+            api.conversationId,
+            context,
+          );
+          const page = state?.pages[parsed.pageRef];
+          const link = page?.links[parsed.linkRef];
+          if (!page || !link) {
+            return jsonResult(
+              {
+                ok: false,
+                error: `Unknown pageRef '${parsed.pageRef}' or linkRef '${parsed.linkRef}'. Only follow verified linkRefs returned by browser_read.`,
+              },
+              { isError: true },
+            );
+          }
+          return executeParkedBrowserCommand({
+            kind: "follow",
+            url: link.href,
+            label: parsed.reason,
+            services,
+            generation: () => generationFor(api, context),
+            api,
+            context,
+          });
+        },
+      }),
+
+      defineTool({
+        name: "browser_reread",
+        description:
+          "Re-read an already visited page (`pageRef`), for example after the member completes sign-in or CAPTCHA via ask_member, or after an SPA needed more time to render.",
+        parameters: rereadSchema,
+        replay: "safe",
+        execute: async (rawArgs, api, context) => {
+          const parsed = z
+            .object({
+              pageRef: z.string().trim().min(1),
+              sectionHint: z.string().trim().max(200).optional(),
+              reason: z.string().trim().min(1).max(240),
+            })
+            .parse(rawArgs);
+          const state = await api.snapshot(
+            BrowserInvestigationDoc,
+            api.conversationId,
+            context,
+          );
+          const page = state?.pages[parsed.pageRef];
+          if (!page) {
+            return jsonResult(
+              { ok: false, error: `Unknown pageRef '${parsed.pageRef}'.` },
+              { isError: true },
+            );
+          }
+          return executeParkedBrowserCommand({
+            kind: "reread",
+            url: page.url,
+            sectionHint: parsed.sectionHint,
+            label: parsed.reason,
+            services,
+            generation: () => generationFor(api, context),
+            api,
+            context,
+          });
+        },
+      }),
+
+      defineTool({
+        name: "ask_member",
+        description:
+          "Pause durably and ask the member to sign in, solve a CAPTCHA, supply a missing order URL, or clarify an ambiguity. Resumes automatically when the member clicks Continue in Cubby.",
+        parameters: askMemberSchema,
+        replay: "safe",
+        execute: async (rawArgs, api, context) => {
+          const parsed = z
+            .object({
+              kind: browserInterventionKind,
+              prompt: z.string().trim().min(1).max(600),
+              openUrl: z.string().url().optional(),
+            })
+            .parse(rawArgs);
+
+          if (api.wake && api.checkpoint) {
+            const checkpoint = z
+              .object({ interventionId: z.string() })
+              .safeParse(api.checkpoint).data;
+            const sig = checkpoint
+              ? await api.readSignal(
+                  MemberInterventionSignal,
+                  checkpoint.interventionId,
+                  context,
+                )
+              : undefined;
+            const interventionValue =
+              sig?.kind === "value"
+                ? z
+                    .object({
+                      action: z.enum(["continue", "cancel"]),
+                      url: z.string().optional(),
+                      note: z.string().optional(),
+                    })
+                    .safeParse(sig.value).data
+                : undefined;
+            await api.commit(async (tx) => {
+              const doc = await tx.doc(
+                BrowserInvestigationDoc,
+                api.conversationId,
+              );
+              doc.pendingIntervention = null;
+              doc.stage = "analyzing";
+              doc.stageLabel =
+                interventionValue?.action === "continue"
+                  ? "Member resumed investigation"
+                  : "Member wait ended";
+            }, context);
+            if (interventionValue) {
+              return jsonResult({
+                action: interventionValue.action,
+                ...(interventionValue.url
+                  ? { url: interventionValue.url }
+                  : {}),
+                ...(interventionValue.note
+                  ? { note: interventionValue.note }
+                  : {}),
+              });
+            }
+            return jsonResult({
+              action: "timeout",
+              note: "Timed out waiting for member response.",
+            });
+          }
+
+          let verifiedOpenUrl = "";
+          if (parsed.openUrl) {
+            const candidate = normalizeHttpsUrl(parsed.openUrl);
+            if (!candidate) {
+              return jsonResult(
+                {
+                  ok: false,
+                  error:
+                    "openUrl must be a valid HTTPS URL without credentials.",
+                },
+                { isError: true },
+              );
+            }
+            const [docSnap, repairCtx] = await Promise.all([
+              api.snapshot(
+                BrowserInvestigationDoc,
+                api.conversationId,
+                context,
+              ),
+              services().loadPurchaseRepairContext(),
+            ]);
+            const allowedUrls = new Set<string>();
+            const addUrl = (raw: string | null | undefined) => {
+              const v = normalizeHttpsUrl(raw);
+              if (v) allowedUrls.add(v);
+            };
+            addUrl(repairCtx.initialUrl);
+            addUrl(repairCtx.purchase.orderUrl);
+            addUrl(repairCtx.purchase.locatorDetailUrl);
+            addUrl(repairCtx.purchase.vendorWebsite);
+            for (const page of Object.values(docSnap?.pages ?? {})) {
+              addUrl(page.url);
+              for (const link of Object.values(page.links)) addUrl(link.href);
+            }
+            if (!allowedUrls.has(candidate)) {
+              return jsonResult(
+                {
+                  ok: false,
+                  error:
+                    "openUrl must match an authorized URL for this Purchase or an observed page/link in this Run.",
+                },
+                { isError: true },
+              );
+            }
+            verifiedOpenUrl = candidate;
+          }
+
+          const memo = await api.memo<{ interventionId: string }>(
+            "intervention-id",
+            { interventionId: crypto.randomUUID() },
+            context,
+          );
+          const interventionId = memo.interventionId;
+
+          await api.commit(async (tx) => {
+            const doc = await tx.doc(
+              BrowserInvestigationDoc,
+              api.conversationId,
+            );
+            doc.stage = "awaiting_member";
+            doc.stageLabel = parsed.prompt;
+            doc.pendingIntervention = {
+              interventionId,
+              taskId: String(api.taskId),
+              kind: parsed.kind,
+              prompt: parsed.prompt,
+              openUrl: verifiedOpenUrl,
+            };
+          }, context);
+
+          await api.details(
+            {
+              stage: "awaiting_member",
+              kind: parsed.kind,
+              prompt: parsed.prompt,
+              ...(verifiedOpenUrl ? { openUrl: verifiedOpenUrl } : {}),
+            },
+            context,
+          );
+
+          return {
+            kind: "sleep",
+            signals: [MemberInterventionSignal.key(interventionId)],
+            until: api.now() + MEMBER_WAIT_PARK_MS,
+            checkpoint: { interventionId },
+          };
+        },
+      }),
+
+      defineTool({
+        name: "propose_purchase_repair",
+        description:
+          "Record your cited investigation findings and concrete, safe repair actions for the target Purchase. In 'investigate' mode or when there are 0 repair actions, this completes the run. In 'repair' mode with actions, this parks durably until the member approves or rejects your proposal, then unlocks apply_purchase_repair on approval.",
+        parameters: proposeRepairSchema,
+        replay: "safe",
+        execute: async (rawArgs, api, context) => {
+          const proposal = browserRepairProposalPayload.parse(rawArgs);
+          const generation = await generationFor(api, context);
+          if (!generation) {
+            return jsonResult(
+              { error: "Run generation unavailable." },
+              { isError: true },
+            );
+          }
+
+          if (api.wake && api.checkpoint) {
+            const checkpoint = z
+              .object({ proposalId: z.uuid() })
+              .safeParse(api.checkpoint).data;
+            if (!checkpoint) {
+              return jsonResult(
+                { error: "Missing proposalId checkpoint on wake." },
+                { isError: true },
+              );
+            }
+            const sig = await api.readSignal(
+              MemberApprovalSignal,
+              checkpoint.proposalId,
+              context,
+            );
+            const current = await services().readBrowserRepairProposal({
+              proposalId: checkpoint.proposalId,
+              expireIfProposed: sig?.kind !== "value",
+            });
+            await api.commit(async (tx) => {
+              const doc = await tx.doc(
+                BrowserInvestigationDoc,
+                api.conversationId,
+              );
+              if (doc.latestProposal) {
+                doc.latestProposal.status = current.status;
+                doc.latestProposal.approvedActionIds =
+                  current.approvedActionIds;
+              }
+              doc.stage =
+                current.status === "approved" ? "applying_repair" : "completed";
+              doc.stageLabel =
+                current.status === "approved"
+                  ? "Member approved repair proposal — applying approved changes"
+                  : `Proposal ${current.status}`;
+            }, context);
+
+            if (current.status === "approved") {
+              return jsonResult(
+                {
+                  proposalId: checkpoint.proposalId,
+                  decision: "approved",
+                  approvedActionIds: current.approvedActionIds ?? [],
+                  ...(current.decisionNote
+                    ? { note: current.decisionNote }
+                    : {}),
+                  instruction:
+                    "The member approved this proposal. Call apply_purchase_repair now with this exact proposalId.",
+                },
+                {
+                  control: { addTools: ["apply_purchase_repair"] },
+                },
+              );
+            }
+
+            return jsonResult(
+              {
+                proposalId: checkpoint.proposalId,
+                decision: current.status,
+                ...(current.decisionNote ? { note: current.decisionNote } : {}),
+              },
+              { control: { terminate: true } },
+            );
+          }
+
+          const memo = await api.memo<{ proposalId: string }>(
+            "proposal-id",
+            { proposalId: crypto.randomUUID() },
+            context,
+          );
+          const proposalId = memo.proposalId;
+
+          const saved = await services().saveBrowserRepairProposal({
+            proposalId,
+            generation,
+            piTaskId: String(api.taskId),
+            proposal,
+          });
+
+          const needsApproval = saved.status === "proposed";
+
+          await api.commit(async (tx) => {
+            const doc = await tx.doc(
+              BrowserInvestigationDoc,
+              api.conversationId,
+            );
+            doc.latestProposal = {
+              proposalId,
+              taskId: String(api.taskId),
+              status: saved.status,
+              proposal,
+              approvedActionIds: saved.approvedActionIds,
+              applyResult: null,
+            };
+            doc.stage = needsApproval ? "awaiting_approval" : "completed";
+            doc.stageLabel = needsApproval
+              ? `Ready for approval (${proposal.actions.length} proposed repair${proposal.actions.length === 1 ? "" : "s"})`
+              : "Investigation complete";
+          }, context);
+
+          await api.details(
+            {
+              stage: needsApproval ? "awaiting_approval" : "completed",
+              proposalId,
+              actionCount: proposal.actions.length,
+              findingCount: proposal.findings.length,
+            },
+            context,
+          );
+
+          if (!needsApproval) {
+            if (saved.status === "approved") {
+              return jsonResult(
+                {
+                  proposalId,
+                  decision: "approved",
+                  approvedActionIds: saved.approvedActionIds ?? [],
+                },
+                { control: { addTools: ["apply_purchase_repair"] } },
+              );
+            }
+            return jsonResult(
+              {
+                proposalId,
+                status: saved.status,
+                summary: proposal.summary,
+                findingCount: proposal.findings.length,
+              },
+              { control: { terminate: true } },
+            );
+          }
+
+          return {
+            kind: "sleep",
+            signals: [MemberApprovalSignal.key(proposalId)],
+            until: api.now() + MEMBER_WAIT_PARK_MS,
+            checkpoint: { proposalId },
+          };
+        },
+      }),
+
+      defineTool({
+        name: "apply_purchase_repair",
+        deferred: true,
+        description:
+          "Apply ONLY the member-approved repair actions from an approved proposal through Cubby's validated writers, then finish the Run.",
+        parameters: applyRepairSchema,
+        replay: "safe",
+        execute: async (rawArgs, api, context) => {
+          const parsed = z.object({ proposalId: z.uuid() }).parse(rawArgs);
+          const generation = await generationFor(api, context);
+          if (!generation) {
+            return jsonResult(
+              { error: "Run generation unavailable." },
+              { isError: true },
+            );
+          }
+
+          await api.details(
+            {
+              stage: "applying_repair",
+              label: "Applying approved repairs",
+              proposalId: parsed.proposalId,
+            },
+            context,
+          );
+
+          const applied = await services().applyBrowserRepairProposal({
+            proposalId: parsed.proposalId,
+            generation,
+            operationId: `apply-repair:${String(api.taskId)}`,
+          });
+
+          await api.commit(async (tx) => {
+            const doc = await tx.doc(
+              BrowserInvestigationDoc,
+              api.conversationId,
+            );
+            if (doc.latestProposal) {
+              doc.latestProposal.status = applied.status;
+              doc.latestProposal.applyResult = applied.summary;
+            }
+            doc.stage = "completed";
+            doc.stageLabel = `Applied ${applied.summary.appliedCount} repair${applied.summary.appliedCount === 1 ? "" : "s"}`;
+          }, context);
+
+          return jsonResult(z.json().parse(applied), {
+            control: { terminate: true },
+          });
+        },
+      }),
+    ],
+  });
+}

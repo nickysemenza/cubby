@@ -38,6 +38,7 @@ const RUN_WRITERS = {
       "update an offered photo's description or notes (directly or as commands items)",
     field_authority: "research on an offered photo",
   },
+  purchase_repair: {},
 } as const satisfies Record<AgentImportRunPurpose, Record<string, string>>;
 
 /**
@@ -79,6 +80,7 @@ export function compileAgentToolCatalog(): {
   const purposes = {
     mail_import: reachableFor("mail_import"),
     photo_inventory: reachableFor("photo_inventory"),
+    purchase_repair: [],
   } satisfies Record<AgentImportRunPurpose, readonly string[]>;
   return { tools, purposes };
 }
