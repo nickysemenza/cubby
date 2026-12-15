@@ -76,16 +76,24 @@ const projectBudgetRow = z.object({
     ),
   actual: z.number().describe("Money already spent (subtree)"),
   committed: z.number().describe("Planned, not-yet-spent expenses (subtree)"),
-  projected: z.number().describe("actual + committed"),
+  projected: z.number().describe("Actual plus committed less credits"),
   remaining: z
     .number()
     .nullable()
-    .describe("estimate − projected; null when there's no estimate"),
+    .describe(
+      "Estimate less net projected spend, null with incomplete coverage",
+    ),
   percentUsed: z
     .number()
     .nullable()
-    .describe("Whole-percent projected/estimate; null without an estimate"),
-  overBudget: z.boolean().describe("projected exceeds estimate"),
+    .describe(
+      "Whole percent of a fully priced, single-valued budget, otherwise null",
+    ),
+  overBudget: z
+    .boolean()
+    .describe(
+      "True only when net projected spend exceeds the entire covered budget",
+    ),
   estimateUpper: z
     .number()
     .nullable()
@@ -95,7 +103,7 @@ const projectBudgetRow = z.object({
     .number()
     .nullable()
     .describe(
-      "estimate − (projected − credits), matching the project's own budget; null while coverage or pricing is incomplete",
+      "estimate − projected, matching the project's own budget; null while coverage or pricing is incomplete",
     ),
   unpricedExpenseCount: z
     .number()
@@ -178,7 +186,7 @@ export const projectContract = defineContract(
     budget: query({
       exposure: "capability",
       description:
-        "Which projects are over budget: per project, the subtree budget estimate vs actual + committed spend, with remaining, percentUsed and an overBudget flag, worst overrun first (unbudgeted projects last), plus portfolio totals and planned-vs-actual spend by month. Same optional scope filters as house_status, but statusScope defaults to no condition (all four statuses, including done) — a budget read silently omitting completed spend would be a bug. dateFrom/dateTo scope the whole query, not just the monthly series: while a window is set a project is kept when its startDate/endDate override overlaps it OR it owns a task or expense inside it.",
+        "Which projects are over budget: per project, the subtree budget estimate vs net projected spend, with remaining, percentUsed and an overBudget flag, worst overrun first (unbudgeted projects last), plus portfolio totals and planned-vs-actual spend by month. Same optional scope filters as house_status, but statusScope defaults to no condition (all four statuses, including done) — a budget read silently omitting completed spend would be a bug. dateFrom/dateTo scope the whole query, not just the monthly series: while a window is set a project is kept when its startDate/endDate override overlaps it OR it owns a task or expense inside it.",
       input: schemas.projectDashboardFiltersSchema,
       output: projectBudgetOut,
     }),

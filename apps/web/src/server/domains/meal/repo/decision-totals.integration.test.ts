@@ -96,15 +96,23 @@ describe("meal recipe decision totals catch-up", () => {
       await enumerateStaleMealRecipeDecisionTotals(ctx.db, null, 20),
     ).toEqual(published.map((entry) => entry.id).sort());
 
-    const prepared = await prepareMealRecipeDecisionTotals(
-      ctx.db,
-      {
-        computeTotalsWithDecisions: async (entries) =>
-          new Map(entries.map((_, index) => [index, computed])),
-      },
-      published.map((entry) => entry.id),
+    const prepare = () =>
+      prepareMealRecipeDecisionTotals(
+        ctx.db,
+        {
+          computeTotalsWithDecisions: async (entries) =>
+            new Map(entries.map((_, index) => [index, computed])),
+        },
+        published.map((entry) => entry.id),
+      );
+    const outdated = await prepare();
+    expect(await markMealRecipeDecisionTotalsStaleForWrite(ctx.db, write)).toBe(
+      2,
     );
-    expect(await commitMealRecipeDecisionTotals(ctx.db, prepared)).toBe(2);
+    expect(await commitMealRecipeDecisionTotals(ctx.db, outdated)).toBe(0);
+    expect(await commitMealRecipeDecisionTotals(ctx.db, await prepare())).toBe(
+      2,
+    );
     expect(
       await markMealRecipeDecisionTotalsStaleForWrite(
         ctx.db,

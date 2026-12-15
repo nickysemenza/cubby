@@ -375,23 +375,21 @@ struct RecipeQuickLogSheet: View {
         from batch: GetMealPreparationsOutPreparationsItem, suggested: DiaryRecentPreparation?
     ) -> Preparation? {
         let summary = batch.sourceSummary
-        let grams = suggested?.gramsLeft ?? summary?.unassignedGrams.map { MeasuredBounds($0) }
+        let grams = summary?.unassignedGrams.map { MeasuredBounds(max(0, $0)) } ?? suggested?.gramsLeft
         let batchServings = batch.recipeServings.map {
             MeasuredBounds(lower: $0, upper: batch.recipeServingsUpper).scaled(by: batch.scale)
         }
         let servings: MeasuredBounds?
-        if let known = suggested?.servingsLeft {
-            servings = known
-        } else if let summary, summary.sharedGrams == 0, case .complete(let share) = summary.assignedShare {
+        if let summary, summary.sharedGrams == 0, case .complete(let share) = summary.assignedShare {
             // The most that is left follows from the least that was assigned.
             servings = batchServings.map { count in
                 MeasuredBounds(
                     lower: count.lower * max(0, 1 - (share.upper ?? share.lower)),
                     upper: count.upper * max(0, 1 - share.lower)
                 )
-            }
+            } ?? suggested?.servingsLeft
         } else {
-            servings = nil
+            servings = suggested?.servingsLeft
         }
         if grams.map({ $0.upper <= 0 }) == true || servings.map({ $0.upper <= 0 }) == true { return nil }
         guard grams != nil || servings != nil || suggested != nil else { return nil }

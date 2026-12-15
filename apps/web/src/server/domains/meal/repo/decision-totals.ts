@@ -143,8 +143,8 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
       ), picked_products AS MATERIALIZED (${pickedProductCodes})
     UPDATE "MealRecipe" mr
     SET "decisionTotalsComputedAt" = NULL
-    WHERE mr."decisionTotals" IS NOT NULL
-      AND mr."decisionTotalsComputedAt" IS NOT NULL
+    -- Touch pending rows too. A second invalidation must supersede in-flight work.
+    WHERE mr.decisions IS NOT NULL
       AND ${notDeleted("mr")}
       AND EXISTS (
         SELECT 1 FROM jsonb_each(mr.decisions) d
@@ -187,6 +187,7 @@ export type PreparedMealRecipeDecisionTotals = {
   id: string;
   decisions: RecipeDecisions | null;
   /** `Recipe.totalsPublishedAt` as Postgres text, so the guard compares at full precision. */
+  rowVersion: string;
   recipeTotalsPublishedAt: string | null;
   totals: StoredRecipeTotals | null;
 };
@@ -202,9 +203,13 @@ export const prepareMealRecipeDecisionTotals = async (
     id: string;
     recipeId: RecipeId;
     decisions: RecipeDecisions | null;
+    rowVersion: string;
     recipeTotalsPublishedAt: string | null;
   }>(sql`
     SELECT mr.id::text AS id, mr."recipeId" AS "recipeId", mr.decisions,
+      -- Compare only across this prepare/publish pair. ctid also changes on
+      -- repeated updates in one transaction. Neither value is stored.
+      mr.xmin::text || '/' || mr.ctid::text AS "rowVersion",
       r."totalsPublishedAt"::text AS "recipeTotalsPublishedAt"
     FROM "MealRecipe" mr
     JOIN "Recipe" r ON r.id = mr."recipeId"
@@ -254,12 +259,12 @@ export const commitMealRecipeDecisionTotals = async (
       (entry) =>
         sql`(${entry.id}::uuid, ${JSON.stringify(entry.decisions)}::jsonb, ${
           entry.totals ? JSON.stringify(toStoredTotals(entry.totals)) : null
-        }::jsonb, ${entry.recipeTotalsPublishedAt}::text)`,
+        }::jsonb, ${entry.recipeTotalsPublishedAt}::text, ${entry.rowVersion}::text)`,
     ),
     sql`, `,
   );
   const result = await getDb(db).execute<{ id: string }>(sql`
-    WITH input(id, decisions, totals, "recipeTotalsPublishedAt") AS (VALUES ${values})
+    WITH input(id, decisions, totals, "recipeTotalsPublishedAt", "rowVersion") AS (VALUES ${values})
     UPDATE "MealRecipe" mr
     SET "decisionTotals" = input.totals,
       "decisionTotalsComputedAt" = now() AT TIME ZONE 'UTC'
@@ -269,6 +274,7 @@ export const commitMealRecipeDecisionTotals = async (
       AND ${decisionTotalsAreStale}
       AND ${notDeleted("mr")}
       AND ${notDeleted("r")}
+      AND (mr.xmin::text || '/' || mr.ctid::text) = input."rowVersion"
       AND mr.decisions IS NOT DISTINCT FROM input.decisions
       AND r."totalsPublishedAt"::text IS NOT DISTINCT FROM input."recipeTotalsPublishedAt"
     RETURNING mr.id`);

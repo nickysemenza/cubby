@@ -82,3 +82,35 @@ it("counts a linked generic reference once while leaving unlinked packages unkno
     highs: [products[2]!.id],
   });
 });
+
+it("keeps package suppliers separate within a single verified formulation", () => {
+  const products = [100, 110].map((kcal, index) => ({
+    ...makeProduct("Grain", {
+      labelNutrition: {
+        servingGrams: 100,
+        nutrients: { kcal },
+        source: null,
+        formulation: {
+          manufacturerReference: "grain",
+          evidence: "Manufacturer",
+        },
+      },
+    }),
+    id: testShortcode("product", `PRD-GRAIN${index}`),
+  }));
+  const { nutrition } = calculateFoodAmount(amount, {
+    kind: "ingredient",
+    ingredient: { product: products, naKinds: [] },
+  }).totals;
+  const sources = ingredientSources(products, amount, nutrition);
+  expect(sources).toHaveLength(1);
+  expect(
+    sources[0]!.supplies.map((s) => [
+      s.lowerFor.includes("kcal"),
+      s.upperFor.includes("kcal"),
+    ]),
+  ).toEqual([
+    [true, false],
+    [false, true],
+  ]);
+});

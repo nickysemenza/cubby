@@ -705,15 +705,9 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
             ).totals.nutrition;
             const sourcesByProduct = new Map(
               ingredientSources(products, { value: 100, unit }, per100).flatMap(
-                ({
-                  packages,
-                  formulationKey,
-                  lowerFor,
-                  upperFor,
-                  referenceFdcId,
-                }) =>
-                  packages.map(
-                    (p) =>
+                ({ supplies, formulationKey, referenceFdcId }) =>
+                  supplies.map(
+                    ({ product: p, lowerFor, upperFor }) =>
                       [
                         p.id,
                         { formulationKey, lowerFor, upperFor, referenceFdcId },

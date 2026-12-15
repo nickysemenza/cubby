@@ -170,20 +170,25 @@ function projectBudget(
 ) {
   const projects = analytics.costVsEstimate
     .map((row) => {
-      const projected = dollars(cents(row.actual) + cents(row.committed));
+      const projected = dollars(
+        cents(row.actual) + cents(row.committed) - cents(row.credits),
+      );
       const estimate = row.estimate;
       return {
         ...row,
         projected,
-        remaining:
-          estimate === null
-            ? null
-            : dollars(cents(estimate) - cents(projected)),
+        remaining: row.budgetBalance,
         percentUsed:
-          estimate === null || estimate <= 0
+          row.budgetBalance === null ||
+          estimate === null ||
+          estimate <= 0 ||
+          (row.estimateUpper != null && row.estimateUpper > estimate)
             ? null
             : Math.round((projected / estimate) * 100),
-        overBudget: estimate !== null && projected > estimate,
+        overBudget:
+          row.budgetBalance !== null &&
+          estimate !== null &&
+          projected > (row.estimateUpper ?? estimate),
       };
     })
     .sort((a, b) => {

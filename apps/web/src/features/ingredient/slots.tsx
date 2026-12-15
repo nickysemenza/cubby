@@ -186,11 +186,13 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                       : "Product mapping";
               const label =
                 known && estimate.upper != null
-                  ? low
-                    ? "Low"
-                    : high
-                      ? "High"
-                      : null
+                  ? low && high
+                    ? "Low and high"
+                    : low
+                      ? "Low"
+                      : high
+                        ? "High"
+                        : null
                   : null;
               const included =
                 known &&
@@ -215,18 +217,27 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                     <span className="tabular-nums">
                       {label && `${label} · `}
                       {included
-                        ? `${precision(value.lower)} ${suffix}`
+                        ? `${precision(value.lower)}${value.upper != null ? "–" + precision(value.upper) : ""} ${suffix}`
                         : "Not counted"}
                     </span>
                   </div>
                   {included ? (
                     <Description>
+                      {value.upper != null ? "Low · " : ""}
                       {source} ·{" "}
                       {printed != null && labelNutrition && unit === "g"
                         ? `${printed} ${suffix} × ${amount.value} g ÷ ${labelNutrition.servingGrams} g`
                         : food && source.startsWith("USDA")
                           ? food.foodInfo.description
                           : supplier.name}
+                      {value.upper != null && (
+                        <div>
+                          High ·{" "}
+                          {group.packages.find(
+                            (p) => p.id === evidence?.upperProductId,
+                          )?.name ?? "See package details"}
+                        </div>
+                      )}
                     </Description>
                   ) : (
                     <Description>
@@ -243,12 +254,19 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                         : `${group.packages.length} packages`
                     }
                   >
-                    {group.packages.map((p) => (
-                      <div key={p.id}>
-                        <EntityRefLink entity="product" data={p} />
-                        {p.stocked && " · In stock"}
-                      </div>
-                    ))}
+                    {group.supplies.map(
+                      ({ product: p, lowerFor, upperFor }) => (
+                        <div key={p.id}>
+                          <EntityRefLink entity="product" data={p} />
+                          {known &&
+                            estimate.upper != null &&
+                            lowerFor.includes(key) &&
+                            " · Low"}
+                          {upperFor.includes(key) && " · High"}
+                          {p.stocked && " · In stock"}
+                        </div>
+                      ),
+                    )}
                   </Disclosure>
                 </div>
               );

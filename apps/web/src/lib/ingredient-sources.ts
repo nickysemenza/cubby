@@ -44,7 +44,39 @@ export function ingredientSources<P extends Product>(
       if (span.upper != null && (value.upper ?? value.lower) === span.upper)
         upperFor.push(key);
     }
+    // A shared formulation can still have different printed values. Attribute
+    // the ends to packages using unrounded amounts on the same basis.
+    const supplies = packages.map((product) => {
+      const values =
+        packages.length === 1
+          ? nutrition
+          : calculateFoodAmount(amount, { kind: "product", product }).totals
+              .nutrition;
+      return {
+        product,
+        lowerFor: lowerFor.filter((key) => {
+          const value = values[key],
+            span = combined[key];
+          return (
+            hasKnownEstimate(value) &&
+            hasKnownEstimate(span) &&
+            value.lower === span.lower &&
+            !(value.coverage.inferredZero && (span.upper ?? span.lower) > 0)
+          );
+        }),
+        upperFor: upperFor.filter((key) => {
+          const value = values[key],
+            span = combined[key];
+          return (
+            hasKnownEstimate(value) &&
+            hasKnownEstimate(span) &&
+            (value.upper ?? value.lower) === span.upper
+          );
+        }),
+      };
+    });
     return {
+      supplies,
       packages,
       formulationKey: first.id,
       lowerFor,
