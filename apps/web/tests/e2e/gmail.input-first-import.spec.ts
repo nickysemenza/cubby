@@ -89,7 +89,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
       ],
     },
   });
-  await gotoAuthenticatedPage(page, "/settings");
+  await gotoAuthenticatedPage(page, "/settings/purchases");
   await showDetailSection(page, "purchase-email");
   const disconnect = page.getByRole("button", {
     name: "Disconnect Google & Gmail",
@@ -222,7 +222,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     sender: "Synthetic Relay <noreply@order.online>",
     subject: "Synthetic seller receipt",
   });
-  await gotoAuthenticatedPage(page, "/settings");
+  await gotoAuthenticatedPage(page, "/settings/purchases");
   await showDetailSection(page, "mail-import");
   const coverageLink = page.getByRole("link", {
     name: "Mail coverage & vendors",

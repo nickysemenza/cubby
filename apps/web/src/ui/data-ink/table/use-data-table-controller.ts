@@ -218,33 +218,49 @@ export function useDataTableController<TItem extends RowData>({
   );
   // Automatic omissions are presentation only: do not feed them to the list
   // query. Include hidden columns here so they can return as the pane widens.
-  const adaptiveColumns = table
-    .getAllLeafColumns()
-    .filter((column) => !unpaintedColumns.has(column.id));
-  const adaptiveWidths = resolvedTableColumnWidths(
-    adaptiveColumns,
+  const leaves = table.getAllLeafColumns();
+  const sizing = table.state.columnSizing;
+  const pinning = table.state.columnPinning;
+  const adaptiveMeasurement = useMemo(() => {
+    // No fit is possible during SSR or before the pane has a content box.
+    if (tableContainerWidth <= 0 || !hasAdaptiveLayout(table)) return null;
+    const columns = leaves.filter((column) => !unpaintedColumns.has(column.id));
+    const { widths } = resolvedTableColumnWidths(
+      columns,
+      tableContainerWidth,
+      new Set(Object.keys(sizing ?? {})),
+      renderedWidths,
+    );
+    const pinned = new Set([
+      ...(pinning?.start ?? []),
+      ...(pinning?.end ?? []),
+    ]);
+    return {
+      width: tableContainerWidth,
+      columns: columns.map((column) => ({
+        id: column.id,
+        width: widths[column.id] ?? column.getSize(),
+        required:
+          pinned.has(column.id) ||
+          column.columnDef.meta?.entityColumnRole === "identity" ||
+          Boolean(sizing?.[column.id]),
+      })),
+    };
+  }, [
+    table,
+    leaves,
     tableContainerWidth,
-    new Set(userSizedKey ? userSizedKey.split(",") : []),
+    sizing,
+    pinning,
     renderedWidths,
-  ).widths;
-  const adaptiveMeasurement = {
-    width: tableContainerWidth,
-    columns: adaptiveColumns.map((column) => ({
-      id: column.id,
-      width: adaptiveWidths[column.id] ?? column.getSize(),
-      required:
-        Boolean(column.getIsPinned()) ||
-        column.columnDef.meta?.entityColumnRole === "identity" ||
-        Boolean(table.state.columnSizing?.[column.id]),
-    })),
-  };
-  const adaptiveKey = JSON.stringify(adaptiveMeasurement);
+    unpaintedColumns,
+  ]);
   const lastAdaptiveWidth = useRef(0);
   const restoreHorizontal = useRef<number | null>(null);
   useLayoutEffect(() => {
+    if (!adaptiveMeasurement) return;
     const pane = tableContainerRef.current;
     const report = () => {
-      if (!hasAdaptiveLayout(table)) return;
       // Never remove a focused cell or editor during a resize or fit update.
       if (pane?.contains(document.activeElement)) return;
       const previousWidth = lastAdaptiveWidth.current;
@@ -273,8 +289,7 @@ export function useDataTableController<TItem extends RowData>({
     report();
     pane?.addEventListener("focusout", afterFocus);
     return () => pane?.removeEventListener("focusout", afterFocus);
-    // oxlint-disable-next-line react/exhaustive-deps -- signature captures geometry
-  }, [table, adaptiveKey]);
+  }, [table, tableContainerRef, tableContainerWidth, adaptiveMeasurement]);
   const columnSizesKey = table
     .getVisibleLeafColumns()
     .map((column) => `${column.id}:${column.getSize()}`)
