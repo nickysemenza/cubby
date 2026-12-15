@@ -192,9 +192,11 @@ export function useMealPreparationController({
   );
   const updateDecisionsMutation = useMutation(
     mealOperations.updateRecipe.mutationOptions({
-      onSuccess: () => {
-        void preparationQuery.refetch();
-        void sourcePreparationQuery.refetch();
+      onSuccess: async () => {
+        await Promise.all([
+          preparationQuery.refetch(),
+          sourcePreparationQuery.refetch(),
+        ]);
         invalidate();
       },
       onError: (error) => {

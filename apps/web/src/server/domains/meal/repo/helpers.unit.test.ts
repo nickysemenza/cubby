@@ -3,6 +3,7 @@ import type {
   RecipeDecisions,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -71,6 +72,21 @@ describe("effective planned recipe totals", () => {
       decisionTotalsComputedAt: null,
     });
     expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
+    expect(needsLiveDecisionTotals(entry)).toBe(true);
+  });
+
+  it("keeps batch totals pending until a product choice can be applied", () => {
+    const entry = occurrence({
+      decisions: {
+        "line-a": { productId: testShortcode("product", "batch-choice") },
+      },
+      decisionTotals: null,
+      decisionTotalsComputedAt: null,
+    });
+    expect(effectiveMealRecipeTotals(entry)).toEqual({
+      totals: null,
+      computedAt: null,
+    });
     expect(needsLiveDecisionTotals(entry)).toBe(true);
   });
 

@@ -6,6 +6,7 @@ import { optionalFieldResolutionsSchema } from "./field-resolution";
 import {
   cookbookShortcode,
   ingredientShortcode,
+  productShortcode,
   recipeShortcode,
 } from "./identifier-fields";
 import {
@@ -213,6 +214,11 @@ const recipeLineDecision = z.strictObject({
   substituteIngredientId: ingredientShortcode
     .optional()
     .describe("Ad-hoc store-bought ingredient override for this line."),
+  productId: productShortcode
+    .optional()
+    .describe(
+      "Explicit product linked to the resolved ingredient on this meal recipe line.",
+    ),
   amountsOverride: z.array(amount).min(1).optional(),
   retainedFraction: z.number().gt(0).lte(1).optional(),
 });

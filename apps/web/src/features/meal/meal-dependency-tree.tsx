@@ -14,6 +14,7 @@ import {
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import type { UnitSystemPreference } from "~/lib/quantity-presentation";
+import { hasRecipeProductChoices } from "~/lib/recipe-decisions";
 import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
 import {
   PackageBuyDisplay,
@@ -704,7 +705,10 @@ export function MealDependencyTree({
               cell: (info) => {
                 const row = info.row.original;
                 if (row.kind === "recipe") {
-                  if (row.usedCost != null || row.checkoutCost != null) {
+                  if (
+                    !hasRecipeProductChoices(row.decisions) &&
+                    (row.usedCost != null || row.checkoutCost != null)
+                  ) {
                     return (
                       <DualCostCell
                         usedCost={row.usedCost}

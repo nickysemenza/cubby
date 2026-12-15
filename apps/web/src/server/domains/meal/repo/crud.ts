@@ -3,7 +3,11 @@ import {
   type MealCreateInput,
   type MealUpdateInput,
 } from "@cubby/schemas/entities/meal";
-import type { MealId, MealRecipeId } from "@cubby/schemas/identifiers";
+import type {
+  MealId,
+  MealRecipeId,
+  RecipeId,
+} from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { MealRecipeInput } from "@cubby/schemas/meal";
 import { mealTypeValues } from "@cubby/schemas/meal-classification";
@@ -19,10 +23,20 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { mealRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.meal.gen";
+import {
+  hasRecipeProductChoices,
+  newRecipeProductChoices,
+  recipeProductChoiceFits,
+  resolveRecipeDecisions,
+} from "~/lib/recipe-decisions";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   associateUploadedImages,
   galleryBinding,
@@ -35,10 +49,20 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import { mapImages } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
-import { meal, mealRecipe, mealRecipePortion } from "~/server/db/schema";
+import {
+  ingredient,
+  meal,
+  mealRecipe,
+  mealRecipePortion,
+  product,
+} from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import { mealSearch } from "~/server/domains/meal/repo/search-read-meal";
+import {
+  getRecipesForCosting,
+  getSubRecipeClosure,
+} from "~/server/domains/recipe/repo/crud";
 import {
   type MutationReceipt,
   defineMutationWriter,
@@ -70,6 +94,74 @@ import {
 } from "./helpers";
 
 type MealMutationResult = { output: RawMealOutput; entityId: MealId };
+
+async function validateRecipeProductChoices(
+  tx: DrizzleTransaction,
+  entries: readonly {
+    recipeId: RecipeId;
+    decisions?: RecipeDecisions | null;
+    previous?: RecipeDecisions | null;
+  }[],
+) {
+  const pending = entries.flatMap(({ recipeId, decisions, previous }) => {
+    const choices = newRecipeProductChoices(decisions, previous);
+    return choices.length ? [{ recipeId, decisions, choices }] : [];
+  });
+  if (pending.length === 0) return;
+
+  const db = databaseForTransaction(tx);
+  const roots = await getRecipesForCosting(
+    db,
+    pending.map((p) => p.recipeId),
+  );
+  const recipesById = new Map(roots.map((root) => [root.internalId, root]));
+  const closure = await getSubRecipeClosure(db, roots);
+  const codes = [
+    ...new Set(pending.flatMap((p) => p.choices.map(([, id]) => id))),
+  ];
+  const productIds = await resolveAllPresent(tx, "product", codes);
+  const links = productIds.length
+    ? await tx
+        .select({
+          productCode: product.shortcode,
+          ingredientCode: ingredient.shortcode,
+        })
+        .from(product)
+        .innerJoin(ingredient, eq(product.ingredientId, ingredient.id))
+        .where(
+          and(
+            inArray(product.id, productIds),
+            notDeleted(product),
+            notDeleted(ingredient),
+          ),
+        )
+        .for("share", { of: product })
+    : [];
+  const ingredientByProduct = new Map(
+    links.map((link) => [
+      parseShortcodeFor("product", link.productCode),
+      parseShortcodeFor("ingredient", link.ingredientCode),
+    ]),
+  );
+  for (const { recipeId, decisions, choices } of pending) {
+    const root = recipesById.get(recipeId);
+    if (!root) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
+    const { resolvedByPath } = resolveRecipeDecisions(root, closure, decisions);
+    for (const [path, productId] of choices) {
+      if (
+        !recipeProductChoiceFits(
+          resolvedByPath.get(path),
+          ingredientByProduct.get(productId),
+        )
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Choose a product linked to the ingredient on this recipe line.",
+        );
+      }
+    }
+  }
+}
 
 /** A protocol adapter may compare its stale projection while this update owns
  * the row lock. The Meal repository remains the only owner of writes. */
@@ -362,6 +454,13 @@ export const createMealWithEntityId = defineMutationWriter({
           "recipe",
           data.recipes.map((recipe) => recipe.recipeId),
         );
+        await validateRecipeProductChoices(
+          tx,
+          data.recipes.map((entry, i) => ({
+            recipeId: recipeIds[i]!,
+            decisions: entry.decisions,
+          })),
+        );
         await tx.insert(mealRecipe).values(
           data.recipes.map((r, i) => ({
             mealId: created.id,
@@ -505,6 +604,9 @@ export const addRecipeToMeal = async (
 ): Promise<{ meal: RawMealOutput; mealRecipeId: MealRecipeId }> => {
   const mealRecipeId = await withTransaction(db, async (tx) => {
     const recipeId = await resolveOrThrow(tx, "recipe", input.recipeId);
+    await validateRecipeProductChoices(tx, [
+      { recipeId, decisions: input.decisions },
+    ]);
     // Repeats are INTENTIONAL, not a duplicate bug: a meal may serve the same
     // recipe more than once at different scales, and each occurrence must stay
     // a distinguishable shopping-list contribution. Guard-backed by
@@ -575,6 +677,28 @@ const updateMealRecipe = async (
           : data.cookNote;
     }
     if (data.decisions !== undefined) {
+      if (hasRecipeProductChoices(data.decisions)) {
+        const [current] = await tx
+          .select({
+            recipeId: mealRecipe.recipeId,
+            decisions: mealRecipe.decisions,
+          })
+          .from(mealRecipe)
+          .where(and(eq(mealRecipe.id, id), notDeleted(mealRecipe)))
+          .for("update");
+        if (!current)
+          throw createAppError(
+            "MEAL_RECIPE_NOT_FOUND",
+            "Meal recipe not found",
+          );
+        await validateRecipeProductChoices(tx, [
+          {
+            recipeId: current.recipeId,
+            decisions: data.decisions,
+            previous: current.decisions,
+          },
+        ]);
+      }
       // Stored totals are unscaled, so only a decisions change invalidates them.
       recipePatch.decisions = data.decisions;
       Object.assign(recipePatch, decisionTotalsColumnsFor(data.decisions));

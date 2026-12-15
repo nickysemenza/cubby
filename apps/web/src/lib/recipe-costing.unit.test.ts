@@ -1,4 +1,5 @@
 import type { Amount } from "@cubby/schemas/codec";
+import { testShortcode } from "@cubby/schemas/testing";
 import {
   manualUnitMapping,
   type UnitMapping,
@@ -7,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   computeRecipeCosting,
+  computeRecipeCostingList,
   convertAmountToPrice,
   flattenSections,
 } from "~/lib/recipe-costing";
@@ -14,6 +16,8 @@ import {
   calculateTotals,
   costRecipe,
   emptyIngredient,
+  each,
+  g,
   getName,
   ingredientFromMappings,
   ingredientWith,
@@ -30,6 +34,54 @@ const m = (aVal: number, aUnit: string, bVal: number, bUnit: string) =>
     { value: bVal, unit: bUnit },
     "test",
   );
+
+it("applies one product to one repeated line and keeps independent meal batches scoped", () => {
+  const makePackage = (name: string, price: number, kcal: number) => ({
+    ...makeProduct(name, {
+      price,
+      nutrientsPer100: { "208": kcal },
+      mappings: [{ a: each(1), b: g(100) }],
+    }),
+    id: testShortcode("product", name),
+  });
+  const light = makePackage("light", 2, 100);
+  const rich = makePackage("rich", 7, 350);
+  const ingredient = ingredientWith("paste", "Paste", [light, rich]);
+  const firstLine = makeEntry("paste", "Paste", [g(100)]);
+  const recipe = makeRootRecipe([firstLine, { ...firstLine, id: "repeated" }]);
+  const [chosen, available, unlinked] = computeRecipeCostingList(
+    [recipe, recipe, recipe],
+    { [ingredient.id]: ingredient },
+    getName,
+    {},
+    {
+      rootDecisions: [
+        { [firstLine.id]: { productId: rich.id } },
+        {},
+        { [firstLine.id]: { productId: testShortcode("product", "unlinked") } },
+      ],
+    },
+  );
+
+  expect(chosen?.rows[0]?.priceInfo?.price._unsafeUnwrap().value).toBeCloseTo(
+    7,
+  );
+  expect(chosen?.rows[0]?.nutrition.kcal).toMatchObject({
+    lower: 350,
+    upper: null,
+  });
+  expect(chosen?.rows[1]?.nutrition.kcal).toEqual(
+    available?.rows[1]?.nutrition.kcal,
+  );
+  expect(chosen?.rows[1]?.priceInfo?.price).toEqual(
+    available?.rows[1]?.priceInfo?.price,
+  );
+  expect(unlinked?.rows[0]?.priceInfo?.price.isErr()).toBe(true);
+  expect(unlinked?.rows[0]?.nutrition.kcal.status).toBe("unavailable");
+  expect(unlinked?.rows[1]?.nutrition.kcal).toEqual(
+    available?.rows[1]?.nutrition.kcal,
+  );
+});
 
 describe("convertAmountToPrice", () => {
   it.each([

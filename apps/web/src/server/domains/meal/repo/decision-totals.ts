@@ -2,7 +2,7 @@
  * Persistence + invalidation for decision-adjusted `MealRecipe.decisionTotals`.
  *
  * A planned recipe whose `decisions` change cost or nutrition (substitutions,
- * exclusions, option picks, amount overrides, retained fractions) stores its
+ * exclusions, option picks, product picks, amount overrides, retained fractions) stores its
  * own unscaled totals so meal reads, list filters and data-quality checks never
  * run the costing engine per read. `decisionTotals` is non-null only while the
  * decisions affect totals; readers fall back to `Recipe.totals` otherwise.
@@ -10,7 +10,7 @@
  * The derived catch-up drains rows with decisions and a missing timestamp
  * or an outdated calculation version. Rows go stale when their decisions
  * change, when their recipe's totals change, and when a substitute ingredient
- * named in their decisions (or one of its Products) changes.
+ * or product named in their decisions changes.
  */
 import type { RecipeId } from "@cubby/schemas/identifiers";
 import {
@@ -71,10 +71,8 @@ export const decisionTotalsNeedDrain = (
 ): boolean => hasNutritionAffectingDecisions(decisions);
 
 /**
- * Mark stored decision totals stale where a decision substitutes one of these
- * ingredients — directly, or through a written Product of that ingredient.
- * Decisions store ingredient shortcodes, so the match resolves the written ids
- * to shortcodes first. Returns how many rows went stale.
+ * Match explicit product picks by shortcode even if the write removed the
+ * ingredient link. Also match substitute ingredients and changes to their products.
  */
 export const markMealRecipeDecisionTotalsStaleForWrite = async (
   db: Db,
@@ -112,6 +110,16 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
                   AND p."ingredientId" IS NOT NULL`
           : null;
   if (!baseIngredientIds) return 0;
+  const pickedProductCodes =
+    write.table === "Product"
+      ? sql`SELECT lower(p.shortcode) AS code FROM "Product" p
+            WHERE p.id = ANY(${uuidArrayParam(write.ids)})`
+      : write.table === "ProductUnitMapping"
+        ? sql`SELECT lower(p.shortcode) AS code FROM "Product" p
+              WHERE p.id = ANY(${uuidArrayParam(previousProductIds)})
+                 OR p.id IN (SELECT m."productId" FROM "ProductUnitMapping" m
+                             WHERE m.id = ANY(${uuidArrayParam(write.ids)}))`
+        : sql`SELECT NULL::text AS code WHERE false`;
   const result = await getDb(db).execute<{ id: string }>(sql`
     WITH base AS MATERIALIZED (${baseIngredientIds}),
       codes AS MATERIALIZED (
@@ -120,7 +128,7 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
         UNION
         SELECT lower(d.shortcode) AS code FROM "Ingredient" d
         JOIN base ON base.id = d."derivedFromIngredientId"
-      )
+      ), picked_products AS MATERIALIZED (${pickedProductCodes})
     UPDATE "MealRecipe" mr
     SET "decisionTotalsComputedAt" = NULL
     WHERE mr."decisionTotals" IS NOT NULL
@@ -128,7 +136,8 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
       AND ${notDeleted("mr")}
       AND EXISTS (
         SELECT 1 FROM jsonb_each(mr.decisions) d
-        JOIN codes ON codes.code = lower(d.value ->> 'substituteIngredientId')
+        WHERE lower(d.value ->> 'substituteIngredientId') IN (SELECT code FROM codes)
+           OR lower(d.value ->> 'productId') IN (SELECT code FROM picked_products)
       )
     RETURNING mr.id`);
   return result.rows.length;

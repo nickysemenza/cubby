@@ -49,6 +49,7 @@ import {
   removeLineDecision,
   summarizeRecipeDecisions,
 } from "../recipe-decision-summary";
+import { MealRecipeProductChoices } from "./product-choices";
 import {
   mealLabel,
   type MealPreparation,
@@ -1028,6 +1029,15 @@ function YieldFields({
             </Row>
           </Stack>
         </Panel>
+      )}
+      {onUpdateDecisions && (
+        <Disclosure summary="Ingredient products">
+          <MealRecipeProductChoices
+            source={source}
+            disabled={isUpdatingDecisions}
+            onUpdate={onUpdateDecisions}
+          />
+        </Disclosure>
       )}
       <Disclosure
         summary="Recipe nutrition details"

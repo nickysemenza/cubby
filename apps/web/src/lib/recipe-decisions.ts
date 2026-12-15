@@ -10,6 +10,7 @@ import type {
 import type { Amount } from "@cubby/schemas/codec";
 import type {
   IngredientShortcode,
+  ProductShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
@@ -114,6 +115,7 @@ export const hasNutritionAffectingDecisions = (
       d.excluded !== undefined ||
       d.subRecipeMode === "on_hand" ||
       d.substituteIngredientId !== undefined ||
+      d.productId !== undefined ||
       (d.amountsOverride !== undefined && d.amountsOverride.length > 0) ||
       d.retainedFraction !== undefined
     ) {
@@ -148,6 +150,7 @@ export const pruneDefaultDecisions = (
     if (entry.substituteIngredientId !== undefined) {
       cleaned.substituteIngredientId = entry.substituteIngredientId;
     }
+    if (entry.productId !== undefined) cleaned.productId = entry.productId;
     if (
       entry.amountsOverride !== undefined &&
       entry.amountsOverride.length > 0
@@ -209,11 +212,54 @@ export const toWRecipeDecisions = (
     if (entry.retainedFraction !== undefined) {
       w.retained_fraction = entry.retainedFraction;
     }
+    if (entry.productId !== undefined) w.product_id = entry.productId;
     if (Object.keys(w).length > 0) {
       out[path] = w;
     }
   }
   return out;
+};
+
+/** Product choices that are new to this occurrence, keyed by exact line path. */
+export const newRecipeProductChoices = (
+  decisions: RecipeDecisions | null | undefined,
+  previous?: RecipeDecisions | null,
+): Array<[string, ProductShortcode]> =>
+  Object.entries(decisions ?? {}).flatMap(([path, entry]) => {
+    const prior = previous?.[path];
+    return entry.productId &&
+      (entry.productId !== prior?.productId ||
+        entry.optionIndex !== prior.optionIndex ||
+        entry.substituteIngredientId !== prior.substituteIngredientId ||
+        entry.subRecipeMode !== prior.subRecipeMode)
+      ? [[path, entry.productId]]
+      : [];
+  });
+
+export const hasRecipeProductChoices = (
+  decisions: RecipeDecisions | null | undefined,
+): boolean =>
+  Object.values(decisions ?? {}).some((entry) => entry.productId !== undefined);
+
+/** A product may be assigned only to its own ingredient on an active line. */
+export const recipeProductChoiceFits = (
+  line: ResolvedLineChoice | undefined,
+  linkedIngredientId: IngredientShortcode | undefined,
+): boolean =>
+  line?.kind === "ingredient" &&
+  !line.excluded &&
+  line.targetId === linkedIngredientId;
+
+/** Product choices belong to the original batch, so a copied plan starts unresolved. */
+export const withoutRecipeProductChoices = (
+  decisions: RecipeDecisions,
+): RecipeDecisions => {
+  const next: RecipeDecisions = {};
+  for (const [path, entry] of Object.entries(decisions)) {
+    const { productId: _productId, ...otherDecisions } = entry;
+    next[path] = otherDecisions;
+  }
+  return pruneDefaultDecisions(next);
 };
 
 /** Collect unique ad-hoc `substituteIngredientId`s referenced across `decisions`. */
@@ -472,6 +518,18 @@ export const applySubRecipeDecision = (
   const next: RecipeDecisions = { ...decisions };
   for (const path of targets) {
     const merged: RecipeLineDecision = { ...next[path] };
+    if (
+      ("optionIndex" in patch && patch.optionIndex !== merged.optionIndex) ||
+      ("substituteIngredientId" in patch &&
+        patch.substituteIngredientId !== merged.substituteIngredientId) ||
+      ("subRecipeMode" in patch && patch.subRecipeMode !== merged.subRecipeMode)
+    ) {
+      delete merged.productId;
+    }
+    if ("productId" in patch) {
+      if (patch.productId === undefined) delete merged.productId;
+      else merged.productId = patch.productId;
+    }
     if ("optionIndex" in patch) {
       if (patch.optionIndex === undefined) delete merged.optionIndex;
       else merged.optionIndex = patch.optionIndex;

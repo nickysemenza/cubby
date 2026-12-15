@@ -10,7 +10,6 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { chunk, keyBy } from "es-toolkit";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
@@ -18,6 +17,7 @@ import { collectDecisionSubstituteIds } from "~/lib/recipe-decisions";
 import {
   collectIngredientIds,
   collectSubRecipeIds,
+  type RecipeGraphRecipe,
   recipeLinkSignature,
 } from "~/lib/recipe-graph";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -38,7 +38,7 @@ type RecipeCostingData = {
  * Query (`ensureQueryData`).
  */
 async function loadRecipeCostingData(
-  recipes: RecipeOut[],
+  recipes: readonly RecipeGraphRecipe[],
   queryClient: QueryClient,
   extraIngredientIds: readonly IngredientShortcode[] = [],
 ): Promise<RecipeCostingData> {
@@ -91,6 +91,7 @@ async function loadRecipeCostingData(
         const price = fieldValueOf(product.fields.price) ?? null;
         return {
           id: product.id,
+          name: product.name,
           unitMappings: product.unitMappings,
           labelNutrition: product.labelNutrition,
           fdc_id: product.fdc_id,
@@ -113,7 +114,7 @@ async function loadRecipeCostingData(
  * signature so streaming/refetch re-renders don't restart the work.
  */
 export function useRecipeCostingData(
-  recipes: RecipeOut[],
+  recipes: readonly RecipeGraphRecipe[],
   decisions?: RecipeDecisions,
 ) {
   const queryClient = useQueryClient();
@@ -126,6 +127,7 @@ export function useRecipeCostingData(
     {},
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [isError, setIsError] = useState(false);
 
   // Read the latest recipes & decision substitute ids through refs so the
   // effect can depend on a stable content signature instead of object/array
@@ -147,6 +149,7 @@ export function useRecipeCostingData(
     let cancelled = false;
     const current = recipesRef.current;
     const currentExtraIds = extraIdsRef.current;
+    setIsError(false);
 
     if (current.length === 0) {
       setIngMap({});
@@ -167,6 +170,7 @@ export function useRecipeCostingData(
         // Callers render the empty map as a zero-cost state rather than an
         // error UI, so the failure has to surface here.
         showErrorToast(e, "Recipe costing data failed to load");
+        setIsError(true);
         setIngMap({});
         setRecipeMap({});
       })
@@ -179,7 +183,5 @@ export function useRecipeCostingData(
     };
   }, [queryClient, signature]);
 
-  return { ingMap, recipeMap, isLoading };
+  return { ingMap, recipeMap, isLoading, isError };
 }
-
-type RecipeOut = DetailRecordOf<"recipe">;

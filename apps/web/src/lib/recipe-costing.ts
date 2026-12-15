@@ -13,6 +13,7 @@ import type {
   WRowResult,
 } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
+import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type { IngredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
 import {
   type NutritionEstimate,
@@ -74,6 +75,7 @@ export type RecipeCostingIngredient = Pick<
       | "fdc_id"
       | "primaryGtin"
     > & {
+      name?: string;
       pricing?: Pick<
         RawProductWithMappingsAndFood["pricing"],
         "effectivePrice"
@@ -398,16 +400,22 @@ const nutrientsToResult = (n: WNutrientsResult): Result<NutrientsPer100> => {
 const rowNutritionSource = (
   r: WRowResult,
   ingMap: Record<string, RecipeCostingIngredient>,
+  productId?: ProductShortcode,
 ): RowDiagnostic["nutritionSource"] => {
   if (r.excluded || r.kind !== "ingredient") return null;
   const targetId = r.effective_target_id;
   if (!targetId) return "none";
   const ing = ingMap[targetId];
   if (!ing) return "none";
+  const selected = productId
+    ? ing.product.find((p) => p.id === productId)
+    : undefined;
+  if (productId && !selected) return "none";
   const nutritionIng =
     ing.derivedFromIngredientId && ing.nutritionMode === "conserved"
       ? (ingMap[ing.derivedFromIngredientId] ?? ing)
       : ing;
+  if (selected && nutritionIng === ing) return productNutritionSource(selected);
   const sources = nutritionIng.product.map((p) => productNutritionSource(p));
   const hasLabel = sources.includes("label");
   const hasUsda = sources.includes("usda");
@@ -420,6 +428,7 @@ const rowNutritionSource = (
 const toRowDiagnostic = (
   r: WRowResult,
   ingMap: Record<string, RecipeCostingIngredient>,
+  productId?: ProductShortcode,
 ): RowDiagnostic => {
   const diagnostic: RowDiagnostic = {
     id: r.id,
@@ -445,7 +454,7 @@ const toRowDiagnostic = (
           nutrientCount: r.nutrients.entries.length,
         }
       : { ok: false, error: r.nutrients.error },
-    nutritionSource: rowNutritionSource(r, ingMap),
+    nutritionSource: rowNutritionSource(r, ingMap, productId),
     missing: r.missing,
     ...(r.warnings && r.warnings.length > 0 ? { warnings: r.warnings } : {}),
   };
@@ -463,6 +472,7 @@ const projectRecipeCosting = (
   w: WRecipeCosting,
   rows: CostingRow[],
   ingMap: Record<string, RecipeCostingIngredient>,
+  decisions?: RecipeDecisions,
 ): RecipeCosting => {
   const nutrients: NutrientsPer100 = {};
   const nutrientsUpper: NutrientsPer100 = {};
@@ -490,7 +500,9 @@ const projectRecipeCosting = (
       weight: [...w.missing_by_type.weight],
       nutrients: [...w.missing_by_type.nutrients],
     },
-    diagnostics: w.rows.map((r) => toRowDiagnostic(r, ingMap)),
+    diagnostics: w.rows.map((r) =>
+      toRowDiagnostic(r, ingMap, decisions?.[r.id]?.productId),
+    ),
     estimates: withMacros({
       cost: fromWMeasureEstimate(w.estimates.cost),
       nutrition: fromNamedEstimates(w.estimates.nutrition),
@@ -601,6 +613,7 @@ export const computeRecipeCostingList = (
       w,
       flattenSections(recipes[i]?.sections ?? []),
       ingMap,
+      opts.rootDecisions ? opts.rootDecisions[i] : opts.decisions,
     ),
   );
 };

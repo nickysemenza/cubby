@@ -25,7 +25,10 @@ import {
   pendingTotals,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
-import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
+import {
+  hasNutritionAffectingDecisions,
+  hasRecipeProductChoices,
+} from "~/lib/recipe-decisions";
 import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import { mealCostLabel } from "~/server/generic/list/repo/list-display-labels";
 
@@ -56,11 +59,14 @@ type MealRecipeTotalsSource = {
  * decision-adjusted `decisionTotals` while its decisions change cost or
  * nutrition and the drain has stored them, else its recipe's `totals`. A
  * stale `decisionTotalsComputedAt` reads as stale, like a stale recipe.
+ * Product choices require their own totals so the batch can never display
+ * the unresolved recipe estimate as though it describes the chosen product.
  */
 export const effectiveMealRecipeTotals = (
   entry: MealRecipeTotalsSource,
 ): { totals: StoredRecipeTotals | null; computedAt: Date | null } =>
-  hasNutritionAffectingDecisions(entry.decisions) && entry.decisionTotals
+  (hasNutritionAffectingDecisions(entry.decisions) && entry.decisionTotals) ||
+  hasRecipeProductChoices(entry.decisions)
     ? {
         totals: entry.decisionTotals,
         computedAt: entry.decisionTotalsComputedAt,
