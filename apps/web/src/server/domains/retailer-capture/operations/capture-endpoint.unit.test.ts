@@ -72,18 +72,17 @@ const clipped = (deduped: boolean): BrowserClipOut => ({
   preview: { summary: "Synthetic shop #501234" },
   attachedMedia: [],
   reviewReasons: [],
-  domainApproved: true,
   deduped,
   enrichment: null,
 });
 
 const config: BrowserCompanionConfig = {
-  version: 1,
+  version: 2,
   member: { name: "Synthetic member" },
   grant: { id: GRANT_ID, deviceLabel: grantRow.deviceLabel },
   settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
-  approvedDomains: DEFAULT_BROWSER_COMPANION_SETTINGS.approvedDomains,
   effectiveDeniedDomains: [],
+  knownIndex: { hashes: [] },
   quietHours: { timeZone: "America/Los_Angeles", startHour: 23, endHour: 7 },
 };
 
@@ -123,9 +122,8 @@ function harness(initial: GrantLookup["kind"] = "active") {
       return clipped(replayed);
     }),
     context: vi.fn(unexpected),
-    missingOrders: vi.fn(unexpected),
-    claimTask: vi.fn(unexpected),
-    reportTask: vi.fn(async () => null),
+    investigate: vi.fn(unexpected),
+    runStatus: vi.fn(async () => null),
   } satisfies CaptureEndpointDeps;
   return { deps, state, handlers: createCaptureHandlers(deps) };
 }
@@ -320,7 +318,7 @@ describe("GET /api/capture/config", () => {
     const etag = first.headers.get("etag");
     expect(etag).toMatch(/^W\/"[0-9a-f]{32}"$/u);
     expect(first.headers.get("access-control-expose-headers")).toBe("ETag");
-    expect(first.body).toMatchObject({ version: 1, grant: { id: GRANT_ID } });
+    expect(first.body).toMatchObject({ version: 2, grant: { id: GRANT_ID } });
     const again = await get(handlers, { "if-none-match": etag! });
     expect(again.status).toBe(304);
     expect(again.body).toBeNull();
@@ -332,7 +330,7 @@ describe("GET /api/capture/config", () => {
     const etag = (await get(handlers)).headers.get("etag")!;
     deps.config.mockResolvedValueOnce({
       ...config,
-      approvedDomains: [...config.approvedDomains, "example.test"],
+      effectiveDeniedDomains: ["blocked.example.test"],
     });
     const changed = await get(handlers, { "if-none-match": etag });
     expect(changed.status).toBe(200);
@@ -371,24 +369,21 @@ describe("token-authenticated JSON routes", () => {
     expect(response.headers.get("access-control-allow-origin")).toBe(EXTENSION);
   });
 
-  it("refuses a report on a task this browser does not hold", async () => {
+  it("returns 404 when reading an unknown Pi Run shortcode", async () => {
     const { handlers, deps } = harness();
     const response = await read(
-      await handlers.taskReport.POST({
-        request: new Request(`${ORIGIN}/api/capture/tasks/x/report`, {
-          method: "POST",
-          headers: { ...keyed, "content-type": "application/json" },
-          body: JSON.stringify({ outcome: "completed" }),
+      await handlers.runStatus.GET({
+        request: new Request(`${ORIGIN}/api/capture/runs/RUN-AAAA`, {
+          headers: keyed,
         }),
-        params: { taskId: "00000000-0000-4000-8000-0000000000bb" },
+        params: { shortcode: "RUN-AAAA" },
       }),
     );
-    expect(response.status).toBe(409);
-    expect(response.body).toMatchObject({ error: "conflict" });
-    expect(deps.reportTask).toHaveBeenCalledWith(
+    expect(response.status).toBe(404);
+    expect(response.body).toMatchObject({ error: "not_found" });
+    expect(deps.runStatus).toHaveBeenCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
-      "00000000-0000-4000-8000-0000000000bb",
-      { outcome: "completed" },
+      "RUN-AAAA",
     );
   });
 

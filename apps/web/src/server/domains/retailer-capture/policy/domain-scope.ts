@@ -299,46 +299,6 @@ export function approvalScope(
   return scope;
 }
 
-/**
- * The domain a "Remember this store" click may approve when the browser names
- * the exact domain it showed the member: that domain itself, only when it is
- * approvable (never a whole shared platform or a bare suffix), undenied,
- * covers the page host and is no broader than the scope Cubby computes for
- * the page (it may be narrower). Anything else is refused, never widened.
- */
-export function requestedApprovalScope(
-  host: string,
-  requested: string,
-  options: { computedScope: string | null; deniedDomains: readonly string[] },
-): { kind: "ok"; scope: string } | { kind: "denied" } | { kind: "invalid" } {
-  const page = normalizeBrowserDomain(host);
-  const domain = normalizeBrowserDomain(requested);
-  if (!page || !domain) return { kind: "invalid" };
-  if (
-    isDeniedBrowserHost(domain, options.deniedDomains) ||
-    isDeniedBrowserHost(page, options.deniedDomains)
-  )
-    return { kind: "denied" };
-  if (
-    !isApprovableDomain(domain) ||
-    !browserHostMatchesDomain(page, domain) ||
-    !options.computedScope ||
-    !browserHostMatchesDomain(domain, options.computedScope)
-  )
-    return { kind: "invalid" };
-  return { kind: "ok", scope: domain };
-}
-
-/**
- * Whether an approved-domain entry is safe to keep: a real registrable or
- * tenant domain, never a whole shared platform or cloud/regional infrastructure
- * domain (`amazonaws.com`, `us-west-2.amazonaws.com`, etc.).
- */
-export const isApprovableDomain = (domain: string): boolean =>
-  !isHostingPlatformDomain(domain) &&
-  !browserHostMatchesDomain(domain, "amazonaws.com") &&
-  registrableDomain(domain) !== null;
-
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
 export function sameStoreOrigin(left: string, right: string): boolean {
   const a = normalizeBrowserDomain(left);

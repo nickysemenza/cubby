@@ -1,16 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-export const Route = createFileRoute("/api/capture/tasks/$taskId/report")({
+export const Route = createFileRoute("/api/capture/runs/$shortcode")({
   server: {
     handlers: {
-      POST: async (ctx) =>
+      GET: async (ctx) =>
         (
           await import("~/server/domains/retailer-capture/operations/capture-routes")
-        ).captureHandlers.taskReport.POST(ctx),
+        ).captureHandlers.runStatus.GET(ctx),
       OPTIONS: async (ctx) =>
         (
           await import("~/server/domains/retailer-capture/operations/capture-routes")
-        ).captureHandlers.taskReport.OPTIONS(ctx),
+        ).captureHandlers.runStatus.OPTIONS(ctx),
     },
   },
 });

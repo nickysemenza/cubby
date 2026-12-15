@@ -253,6 +253,41 @@ export const BROWSER_STAGED_IMAGE_VERIFY_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
+/** Closed-set Jev fuzzy matching for Browser Companion popup memory (`typesafe/jev`). */
+export const BROWSER_CONTEXT_MATCH_FEATURE = defineFeature({
+  feature: "browser-context-match",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-15.1",
+}) satisfies AiDecisionFeature;
+
+/** Closed-set Jev page-type and refund-vs-policy classifier for browser clips (`typesafe/jev`). */
+export const BROWSER_CLIP_CLASSIFY_FEATURE = defineFeature({
+  feature: "browser-clip-classify",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-15.1",
+}) satisfies AiDecisionFeature;
+
+/** Clef-flash hero-photo selector for staged browser clip candidate images (`@cf/cloudflare/clef-flash` -> `@cf/cloudflare/clef`). */
+export const BROWSER_HERO_PHOTO_PICK_FEATURE = defineFeature({
+  feature: "browser-hero-photo-pick",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-15.1",
+}) satisfies AiDecisionFeature;
+
+/** Typed Clairic slot extraction for browser Product/Order clips (`@cf/cloudflare/clairic-flash` -> `@cf/cloudflare/clairic`). */
+export const BROWSER_CLIP_EXTRACT_FEATURE = defineFeature({
+  feature: "browser-clip-extract",
+  tier: "extraction",
+  cache: true,
+  promptVersion: "2026-12-15.1",
+}) satisfies AiExtractionFeature;
+
 export const COOKBOOK_IMAGE_TRIAGE_FEATURE = {
   ...defineFeature({
     prompt: cookbookImageTriagePrompt,
@@ -1010,6 +1045,10 @@ export const AI_FEATURES = [
   COOKBOOK_SECTION_TRIAGE_FEATURE,
   COOKBOOK_IMAGE_TRIAGE_FEATURE,
   BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
+  BROWSER_CONTEXT_MATCH_FEATURE,
+  BROWSER_CLIP_CLASSIFY_FEATURE,
+  BROWSER_HERO_PHOTO_PICK_FEATURE,
+  BROWSER_CLIP_EXTRACT_FEATURE,
   COOKBOOK_CHUNK_QA_FEATURE,
   FIELD_SUGGESTION_FEATURE,
   PRODUCT_IDENTITY_FEATURE,

@@ -1,9 +1,7 @@
 import {
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserClipOut,
   type BrowserContextOut,
   type BrowserMediaUploadOut,
-  type BrowserMissingOrdersOut,
 } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
@@ -23,8 +21,6 @@ import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixture
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import {
-  browserCaptureCoordination,
-  memberBrowserCompanionSettings,
   browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
@@ -64,13 +60,6 @@ import { updateThroughKernel } from "~/server/testing/entity-kernel";
 import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
-  claimNextTask,
-  domainPauseScope,
-  readHeldClaim,
-  settleClaim,
-  type TaskCandidate,
-} from "../repo/coordination";
-import {
   fenceGrant,
   GrantFenceError,
   insertMemberGrant,
@@ -84,19 +73,13 @@ import {
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
-import {
-  approveBrowserDomain,
-  readMemberSettings,
-  updateMemberSettings,
-} from "../repo/settings";
+import { readMemberSettings, updateMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
-import { deriveTaskCandidates, targetHeldForReview } from "./background-tasks";
 import { createCaptureHandlers } from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
-import { findMissingOrders } from "./missing-orders";
 
 const ORIGIN = "https://cubby.example.test";
 const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
@@ -383,20 +366,19 @@ describe("Browser Companion guards", () => {
     ).toMatchObject({ stage: expect.any(String), reviewReasons: [] });
     expect(await purchasesFor(db, ["SYN-1101"])).toHaveLength(1);
 
-    // Every other clip has its own matching bank charge, so only the hold
-    // stands between it and the ledger.
+    // SYN-1102 arrives before its bank charge (held as uncorroborated);
+    // the others have matching charges so only their gate holds stand between
+    // them and the ledger.
+    const uncorroborated = await clipOrder(t.endpoint, a, {
+      orderId: "SYN-1102",
+      total: "11.00",
+    });
     const charges = {
       "SYN-1102": await a.charge(11, "2026-02-01", "Synthetic shop"),
       "SYN-1103": await a.charge(12, "2026-02-01", "Synthetic shop"),
       "SYN-1104": await a.charge(13, "2026-02-01", "Synthetic shop"),
       "SYN-1105": await a.charge(14, "2026-02-01", "Synthetic shop"),
     };
-    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
-    const disabled = await clipOrder(t.endpoint, a, {
-      orderId: "SYN-1102",
-      total: "11.00",
-    });
-    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
     const tender = await clipOrder(t.endpoint, a, {
       orderId: "SYN-1103",
       total: "12.00",
@@ -412,11 +394,11 @@ describe("Browser Companion guards", () => {
       total: "14.00",
       currency: "EUR",
     });
-    expect(disabled.reviewReasons).toEqual(["auto_settle_disabled"]);
+    expect(uncorroborated.reviewReasons).toEqual(["uncorroborated"]);
     expect(tender.reviewReasons).toEqual(["ambiguous_tender"]);
     expect(unpriced.reviewReasons).toContain("unpriced_line");
     expect(foreign.reviewReasons).toContain("foreign_currency");
-    for (const out of [disabled, tender, unpriced, foreign])
+    for (const out of [uncorroborated, tender, unpriced, foreign])
       expect(out).toMatchObject({ stage: "needs_review", entity: null });
 
     // No currency stated, or no lines: a preview only, nothing ingested.
@@ -663,7 +645,7 @@ describe("Browser Companion guards", () => {
     ).toHaveLength(1);
   });
 
-  it("scopes Purchase history, missing orders and context to the purchasing member", async () => {
+  it("scopes Purchase history and context to the purchasing member", async () => {
     const t = await setup();
     const { db, first: a, second: b } = t;
     const gadget = await insert(db, "product", {
@@ -698,43 +680,6 @@ describe("Browser Companion guards", () => {
       }),
     ).toMatchObject({ purchaseCount: 1, lastPrice: 42 });
 
-    // Member B's itemized order at a store is still missing for member A,
-    // who never bought it.
-    const marketplace = await insert(db, "vendor", {
-      name: "Synthetic marketplace",
-      website: "https://www.market.example.test",
-    });
-    const accountAt = (who: Member) =>
-      insert(db, "vendorAccount", {
-        ledgerPartyId: who.party.id,
-        vendorId: marketplace.id,
-      });
-    await accountAt(a);
-    const theirMarketplace = await accountAt(b);
-    const marketOrder = "MKT-0000401";
-    const theirOrder = await insert(db, "purchase", {
-      vendorId: marketplace.id,
-      vendorAccountId: theirMarketplace.id,
-      orderId: marketOrder,
-    });
-    await createPurchaseEventRecord(db, "expense", {
-      lineKind: "principal",
-      name: "Synthetic marketplace gadget",
-      cost: 1500n,
-      date: "2026-04-01",
-      costType: "materials",
-      purchaseId: theirOrder.id,
-    });
-    const missing = async (who: Member) =>
-      (
-        await findMissingOrders(db, who.key, {
-          hostname: "orders.market.example.test",
-          orderIds: [marketOrder],
-        })
-      ).missingOrderIds;
-    expect(await missing(a)).toEqual([marketOrder]);
-    expect(await missing(b)).toEqual([]);
-
     // The popup never names member B's Purchase to member A.
     const context = (who: Member) =>
       who.post(t.endpoint.context, "/api/capture/context", {
@@ -756,149 +701,20 @@ describe("Browser Companion guards", () => {
     expect((await context(b)).body).toMatchObject({ purchase: null });
   });
 
-  it("counts every page load in a rolling day, re-issued targets included", async () => {
-    const t = await setup();
-    const { db, first: a } = t;
-    const candidate: TaskCandidate = {
-      kind: "order_detail",
-      targetEntityId: "00000000-0000-4000-8000-000000000501",
-      targetKey: "synthetic-target",
-      targetShortcode: "PUR-SYN5",
-      url: `https://${SHOP_HOST}/orders/SYN-0005`,
-      vendorAccountId: parseEntityId("vendorAccount", a.account.id),
-      pauseScopeKey: `account:${a.account.id}`,
-      expectedHost: SHOP_HOST,
-      expectedOrderId: "SYN-0005",
-    };
-    const start = new Date("2026-05-01T08:00:00Z");
-    const at = (minutes: number) =>
-      new Date(start.getTime() + minutes * 60_000);
-    const claim = (when: Date, cap = 3) =>
-      withTransactionDatabase(db, (tx) =>
-        claimNextTask(tx, a.key, a.grant.grantId, [candidate], cap, when),
-      );
-    // The same target, abandoned and re-issued, counts on every load.
-    expect((await claim(at(0))).kind).toBe("claimed");
-    expect((await claim(at(6))).kind).toBe("claimed");
-    expect((await claim(at(12))).kind).toBe("claimed");
-    expect(await claim(at(18))).toMatchObject({
-      kind: "daily_cap",
-      claimsToday: 3,
-    });
-    // Loads age out one by one as the window rolls past them.
-    expect((await claim(at(24 * 60 + 1))).kind).toBe("claimed");
-    expect(await claim(at(24 * 60 + 2))).toMatchObject({
-      kind: "daily_cap",
-      claimsToday: 3,
-    });
-  });
-
-  it("pauses an accountless retailer domain once and resumes it", async () => {
-    const t = await setup();
-    const { db, first: a } = t;
-    const product = (n: number): TaskCandidate => ({
-      kind: "product_enrichment",
-      targetEntityId: `00000000-0000-4000-8000-00000000060${n}`,
-      targetKey: `00000000-0000-4000-8000-00000000060${n}`,
-      targetShortcode: `PRD-SYN${n}`,
-      url: `https://www.example-retailer.test/item/${n}`,
-      vendorAccountId: null,
-      pauseScopeKey: domainPauseScope("example-retailer.test"),
-      expectedHost: "www.example-retailer.test",
-      expectedOrderId: null,
-    });
-    const other: TaskCandidate = {
-      ...product(9),
-      url: "https://www.other-retailer.test/item/9",
-      pauseScopeKey: domainPauseScope("other-retailer.test"),
-      expectedHost: "www.other-retailer.test",
-    };
-    const now = new Date("2026-06-01T08:00:00Z");
-    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
-    const claim = (candidates: TaskCandidate[], when: Date) =>
-      withTransactionDatabase(db, (tx) =>
-        claimNextTask(tx, a.key, a.grant.grantId, candidates, 50, when),
-      );
-    const holdOn = async (when: Date) => {
-      const claimed = await claim([product(1), product(2)], when);
-      if (claimed.kind !== "claimed") throw new Error("expected a claim");
-      await withTransactionDatabase(db, async (tx) => {
-        const row = await readHeldClaim(
-          tx,
-          a.key,
-          a.grant.grantId,
-          claimed.row.id,
-          when,
-        );
-        await settleClaim(
-          tx,
-          row!,
-          { outcome: "needs_human", reason: "captcha" },
-          true,
-          when,
-        );
-      });
-    };
-    await holdOn(at(0));
-    // The cooldown pauses every product page on the domain for 6 hours.
-    const paused = await claim([product(2)], at(1));
-    expect(paused.kind).toBe("paused");
-    const rows = await repositoryQueries(db)
-      .select({
-        status: browserCaptureCoordination.status,
-        reason: browserCaptureCoordination.reason,
-      })
-      .from(browserCaptureCoordination)
-      .where(eq(browserCaptureCoordination.status, "cooldown"));
-    expect(rows).toEqual([{ status: "cooldown", reason: "captcha" }]);
-    // Another domain keeps running.
-    expect((await claim([product(2), other], at(3))).kind).toBe("claimed");
-    // After the 6-hour cooldown expires, the domain is eligible again.
-    expect((await claim([product(2)], at(7 * 60))).kind).toBe("claimed");
-
-    // Pre-0.12.0 `needs_human` rows (no cooldownUntil) are retired into
-    // 6-hour cooldowns measured from their original updatedAt.
-    await repositoryQueries(db)
-      .update(browserCaptureCoordination)
-      .set({
-        status: "needs_human",
-        reason: null,
-        cooldownUntil: null,
-        claimExpiresAt: null,
-        claimedByGrantId: null,
-        updatedAt: at(10 * 60),
-      })
-      .where(eq(browserCaptureCoordination.ledgerPartyId, a.party.id));
-    expect((await claim([product(2)], at(11 * 60))).kind).toBe("paused");
-    expect((await claim([product(2)], at(17 * 60))).kind).toBe("claimed");
-  });
-
-  it("applies concurrent partial settings patches and domain approvals atomically", async () => {
+  it("applies concurrent settings updates cleanly and normalizes deniedDomains", async () => {
     const t = await setup();
     const { db, first: a } = t;
     await Promise.all([
-      updateMemberSettings(db, a.key, { backgroundOrderFetch: false }),
-      updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false }),
-      approveBrowserDomain(db, a.key, "https://www.alpha-shop.test/item"),
-      approveBrowserDomain(db, a.key, "https://www.beta-shop.test/item"),
+      updateMemberSettings(db, a.key, {
+        deniedDomains: ["https://www.Alpha-Shop.test/path"],
+      }),
+      updateMemberSettings(db, a.key, {
+        deniedDomains: ["gamma-shop.test", "alpha-shop.test"],
+      }),
     ]);
     const settings = await readMemberSettings(db, a.key);
-    expect(settings).toMatchObject({
-      backgroundOrderFetch: false,
-      aiReceiptAutoSettle: false,
-    });
-    expect(settings.approvedDomains).toEqual(
-      expect.arrayContaining(["alpha-shop.test", "beta-shop.test"]),
-    );
-    await updateMemberSettings(db, a.key, {
-      deniedDomains: ["gamma-shop.test"],
-    });
-    expect(
-      await approveBrowserDomain(db, a.key, "https://gamma-shop.test/item"),
-    ).toBe(false);
-    expect((await readMemberSettings(db, a.key)).approvedDomains).not.toContain(
-      "gamma-shop.test",
-    );
+    expect(settings.deniedDomains.length).toBeGreaterThanOrEqual(1);
+    expect(settings.deniedDomains).toContain("alpha-shop.test");
   });
 
   it("fences every key-driven write on a live key and a live member", async () => {
@@ -972,14 +788,12 @@ describe("Browser Companion guards", () => {
     const { db, actor, shop, first: a } = t;
     const order = { orderId: "SYN-1201", total: "21.00" };
 
-    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
     expect(await clipOrder(t.endpoint, a, order)).toMatchObject({
       stage: "needs_review",
-      reviewReasons: expect.arrayContaining(["auto_settle_disabled"]),
+      reviewReasons: expect.arrayContaining(["uncorroborated"]),
     });
 
-    // Every gate passes now: auto-settle is on and a bank charge vouches.
-    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
+    // Every gate passes now: a bank charge vouches.
     await a.charge(21, "2026-02-01", "Synthetic shop");
     expect(await clipOrder(t.endpoint, a, order)).toMatchObject({
       stage: "needs_review",
@@ -1061,7 +875,6 @@ describe("Browser Companion guards", () => {
     const { db, actor, shop, first: a, second: b } = t;
     const orderId = "SYN-1301";
 
-    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
     await clipOrder(t.endpoint, a, { orderId, total: "31.00" });
     const [held] = await observationsFor(db, orderId);
     expect(held?.extraction).toHaveProperty("browserReviewHold");
@@ -1125,74 +938,6 @@ describe("Browser Companion guards", () => {
         subject.startsWith("purchaseEvent:"),
       ),
     ).toEqual([]);
-  });
-
-  it("never lets one browser's completion lift another browser's CAPTCHA hold", async () => {
-    const t = await setup();
-    const { db, first: a } = t;
-    const laptop = a.grant.grantId;
-    const tablet = (
-      await insertMemberGrant(
-        db,
-        a.key,
-        "Synthetic tablet",
-        await captureTokenHash(mintCaptureToken()),
-      )
-    ).id;
-    const product = (n: number): TaskCandidate => ({
-      kind: "product_enrichment",
-      targetEntityId: `00000000-0000-4000-8000-00000000070${n}`,
-      targetKey: `00000000-0000-4000-8000-00000000070${n}`,
-      targetShortcode: `PRD-SYN${n}`,
-      url: `https://www.example-retailer.test/item/${n}`,
-      vendorAccountId: null,
-      pauseScopeKey: domainPauseScope("example-retailer.test"),
-      expectedHost: "www.example-retailer.test",
-      expectedOrderId: null,
-    });
-    const now = new Date("2026-07-01T08:00:00Z");
-    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
-    const claim = async (grantId: string, n: number, when: Date) => {
-      const claimed = await withTransactionDatabase(db, (tx) =>
-        claimNextTask(tx, a.key, grantId, [product(n)], 50, when),
-      );
-      if (claimed.kind !== "claimed") throw new Error("expected a claim");
-      return claimed.row.id;
-    };
-    const report = (
-      grantId: string,
-      taskId: string,
-      outcome: Parameters<typeof settleClaim>[2],
-      when: Date,
-    ) =>
-      withTransactionDatabase(db, async (tx) => {
-        const row = await readHeldClaim(tx, a.key, grantId, taskId, when);
-        return settleClaim(tx, row!, outcome, false, when);
-      });
-
-    // Both browsers hold a product page on the domain; the laptop hits a
-    // CAPTCHA while the tablet's page is still loading.
-    const laptopTask = await claim(laptop, 1, at(0));
-    const tabletTask = await claim(tablet, 2, at(0));
-    await report(
-      laptop,
-      laptopTask,
-      { outcome: "needs_human", reason: "captcha" },
-      at(1),
-    );
-    expect(
-      await report(tablet, tabletTask, { outcome: "completed" }, at(2)),
-    ).toMatchObject({ accepted: true, status: "closed" });
-
-    // The cooldown stands: the domain stays paused until the 6h cooldown expires.
-    expect(
-      (
-        await withTransactionDatabase(db, (tx) =>
-          claimNextTask(tx, a.key, tablet, [product(3)], 50, at(3)),
-        )
-      ).kind,
-    ).toBe("paused");
-    expect(await claim(tablet, 3, at(7 * 60))).toEqual(expect.any(String));
   });
 
   it("keeps browser uploads out of generic attaches and stages each at its own key", async () => {
@@ -1462,91 +1207,18 @@ describe("Browser Companion guards", () => {
           .select({ id: sourceOrderObservation.id })
           .from(sourceOrderObservation);
       const before = (await observations()).length;
-      // A passive visit reads only a store the member approved.
+      // A passive visit on a member-denied store is refused; otherwise deduped cleanly.
+      await updateMemberSettings(db, a.key, { deniedDomains: [SHOP_HOST] });
       expect((await clip("passive")).body).toMatchObject({
         error: "domain_denied",
       });
-      await updateMemberSettings(db, a.key, { approvedDomains: [SHOP_HOST] });
+      await updateMemberSettings(db, a.key, { deniedDomains: [] });
       const again = await clip("passive");
       expect(again.body).toMatchObject({
         deduped: true,
         entity: { kind: "purchase", shortcode },
       });
       expect(await observations()).toHaveLength(before);
-    });
-
-    it("classifies visible order numbers at any store", async () => {
-      const t = await setup();
-      const { db, first: a } = t;
-      const unitemized = await a.ownPurchase("SYN-8001");
-      const enrichable = await a.ownPurchase("SYN-8002");
-      for (const name of ["Synthetic gadget", "Synthetic widget"])
-        await createPurchaseEventRecord(db, "expense", {
-          lineKind: "principal",
-          name,
-          cost: 500n,
-          date: "2026-04-01",
-          costType: "materials",
-          purchaseId: enrichable.id,
-        });
-      expect(
-        (
-          await clipOrder(t.endpoint, a, {
-            orderId: "SYN-8003",
-            total: "99.00",
-          })
-        ).stage,
-      ).toBe("needs_review");
-      const out = await a.post(
-        t.endpoint.missingOrders,
-        "/api/capture/missing-orders",
-        {
-          url: `https://${SHOP_HOST}/account/orders?page=2`,
-          orderIds: ["syn-8001", "#SYN-8002", "SYN-8003", "SYN-8004"],
-        },
-      );
-      expect(out.status).toBe(200);
-      const body = out.body as BrowserMissingOrdersOut;
-      expect(body).toMatchObject({
-        vendor: { vendorName: "Synthetic shop" },
-        missingOrderIds: ["SYN-8004"],
-        unitemizedOrderIds: ["syn-8001"],
-        enrichableOrderIds: ["#SYN-8002"],
-        heldOrderIds: ["SYN-8003"],
-      });
-      expect(body.items).toContainEqual({
-        orderId: "#SYN-8002",
-        status: "needs_enrichment",
-        purchaseShortcode: enrichable.shortcode,
-        unlinkedItemCount: 2,
-        missingCoverCount: 0,
-      });
-      expect(
-        body.items.find((item) => item.orderId === "syn-8001"),
-      ).toMatchObject({ purchaseShortcode: unitemized.shortcode });
-      // The second member holds none of these orders.
-      expect(
-        (
-          await t.second.post(
-            t.endpoint.missingOrders,
-            "/api/capture/missing-orders",
-            { hostname: SHOP_HOST, orderIds: ["SYN-8001", "SYN-8003"] },
-          )
-        ).body,
-      ).toMatchObject({ missingOrderIds: ["SYN-8001", "SYN-8003"] });
-      // An unknown store answers nothing.
-      expect(
-        (
-          await a.post(
-            t.endpoint.missingOrders,
-            "/api/capture/missing-orders",
-            {
-              hostname: "unknown.example.org",
-              orderIds: ["SYN-8004"],
-            },
-          )
-        ).body,
-      ).toMatchObject({ vendor: null, items: [], missingOrderIds: [] });
     });
 
     it("enriches an itemized order's lines and covers without touching money", async () => {
@@ -1659,122 +1331,15 @@ describe("Browser Companion guards", () => {
       ).toMatchObject({ status: 404, body: { error: "not_found" } });
     });
 
-    it("derives product tasks from approved listing URLs and parks a held order", async () => {
-      const t = await setup();
-      const { db, shop, first: a } = t;
-      const settings = {
-        ...DEFAULT_BROWSER_COMPANION_SETTINGS,
-        approvedDomains: [SHOP_HOST],
-        backgroundProductEnrichment: true,
-      };
-      const listed = await insert(db, "product", { name: "Synthetic listed" });
-      const elsewhere = await insert(db, "product", {
-        name: "Synthetic elsewhere",
-      });
-      const record = (productId: string, url: string) =>
-        recordProductEvidence(db, a.key, {
-          vendorId: parseEntityId("vendor", shop.id),
-          productId: parseEntityId("product", productId),
-          url,
-          sku: null,
-        });
-      await record(listed.id, `https://${SHOP_HOST}/products/synthetic-listed`);
-      await record(
-        elsewhere.id,
-        "https://www.unapproved.example.org/products/elsewhere",
-      );
-      const tasks = await deriveTaskCandidates(db, a.key, settings, [
-        "product_enrichment",
-      ]);
-      expect(tasks).toContainEqual(
-        expect.objectContaining({
-          kind: "product_enrichment",
-          targetEntityId: listed.id,
-          url: `https://${SHOP_HOST}/products/synthetic-listed`,
-          expectedHost: SHOP_HOST,
-          expectedOrderId: null,
-        }),
-      );
-      expect(
-        tasks.find((task) => task.targetEntityId === elsewhere.id),
-      ).toBeUndefined();
-      expect(
-        await deriveTaskCandidates(
-          db,
-          a.key,
-          { ...settings, approvedDomains: [] },
-          ["product_enrichment"],
-        ),
-      ).toEqual([]);
-
-      // A completed fetch whose receipt was held never reads as done.
-      const order = await a.ownPurchase("SYN-9001");
-      expect(
-        (
-          await clipOrder(t.endpoint, a, {
-            orderId: "SYN-9001",
-            total: "99.00",
-          })
-        ).stage,
-      ).toBe("needs_review");
-      const target = {
-        targetKind: "order_detail" as const,
-        targetEntityId: order.id,
-      };
-      expect(await targetHeldForReview(db, a.key, target)).toBe(true);
-      const when = new Date("2026-08-01T08:00:00Z");
-      const candidate: TaskCandidate = {
-        kind: "order_detail",
-        targetEntityId: order.id,
-        targetKey: order.id,
-        targetShortcode: order.shortcode,
-        url: `https://${SHOP_HOST}/account/orders/SYN-9001`,
-        expectedHost: SHOP_HOST,
-        expectedOrderId: "SYN-9001",
-        vendorAccountId: parseEntityId("vendorAccount", a.account.id),
-        pauseScopeKey: `account:${a.account.id}`,
-      };
-      const report = await withTransactionDatabase(db, async (tx) => {
-        const claimed = await claimNextTask(
-          tx,
-          a.key,
-          a.grant.grantId,
-          [candidate],
-          50,
-          when,
-        );
-        if (claimed.kind !== "claimed") throw new Error("expected a claim");
-        return settleClaim(
-          tx,
-          claimed.row,
-          { outcome: "completed" },
-          true,
-          when,
-          { heldForReview: true },
-        );
-      });
-      expect(report.heldForReview).toBe(true);
-      expect(
-        await repositoryQueries(db)
-          .select({
-            status: browserCaptureCoordination.status,
-            reason: browserCaptureCoordination.reason,
-          })
-          .from(browserCaptureCoordination),
-      ).toEqual([{ status: "cooldown", reason: "held_for_review" }]);
-    });
-
     describe("cross-check review blockers", () => {
       it("never lets a re-clip spelled differently, elsewhere or at a sibling bypass a hold", async () => {
         const t = await setup();
         const { db, shop, first: a, second: b } = t;
-        await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
         expect(
           (await clipOrder(t.endpoint, a, { orderId: "AB123", total: "21.00" }))
             .stage,
         ).toBe("needs_review");
         // Every gate would pass now.
-        await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
         await a.charge(21, "2026-02-01", "Synthetic shop");
         const reclip = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
@@ -1834,10 +1399,9 @@ describe("Browser Companion guards", () => {
         expect(await ask("SYN-3999")).toBe(true);
       });
 
-      it("reports a settlement that did not settle as review, and parks its task", async () => {
+      it("reports a settlement that did not settle as review", async () => {
         const t = await setup();
         const { db, first: a } = t;
-        await updateMemberSettings(db, a.key, { approvedDomains: [SHOP_HOST] });
         // The member's Purchase for the order already books other lines for
         // another total: settlement cannot converge, so the clip must never
         // read as captured.
@@ -1852,38 +1416,10 @@ describe("Browser Companion guards", () => {
         });
         await a.charge(21, "2026-02-01", "Synthetic shop");
         const url = `https://${SHOP_HOST}/orders/SYN-1401`;
-        const claimed = await withTransactionDatabase(db, (tx) =>
-          claimNextTask(
-            tx,
-            a.key,
-            a.grant.grantId,
-            [
-              {
-                kind: "order_detail",
-                targetEntityId: target.id,
-                targetKey: target.id,
-                targetShortcode: target.shortcode,
-                url,
-                expectedHost: SHOP_HOST,
-                expectedOrderId: "SYN-1401",
-                vendorAccountId: parseEntityId("vendorAccount", a.account.id),
-                pauseScopeKey: `account:${a.account.id}`,
-              },
-            ],
-            50,
-          ),
-        );
-        if (claimed.kind !== "claimed") throw new Error("expected a claim");
-        expect(claimed.row).toMatchObject({
-          expectedHost: SHOP_HOST,
-          expectedUrl: url,
-          expectedOrderId: "SYN-1401",
-        });
         printedReceipts.set(url, { orderId: "SYN-1401", total: "21.00" });
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
-          trigger: "background",
-          taskId: claimed.row.id,
+          trigger: "manual",
           pageUrl: url,
           title: "Order SYN-1401",
           orderId: "SYN-1401",
@@ -1895,13 +1431,6 @@ describe("Browser Companion guards", () => {
         expect(body.reviewReasons).toEqual([
           expect.stringMatching(/^settlement_/u),
         ]);
-        const report = await a.post(
-          t.endpoint.taskReport,
-          `/api/capture/tasks/${claimed.row.id}/report`,
-          { outcome: "completed" },
-          { taskId: claimed.row.id },
-        );
-        expect(report.body).toMatchObject({ heldForReview: true });
       });
 
       it("keeps a member's observed listing URLs to that member", async () => {
@@ -1936,19 +1465,6 @@ describe("Browser Companion guards", () => {
             skus: [],
           }),
         ).toEqual([listed.id]);
-        const settings = {
-          ...DEFAULT_BROWSER_COMPANION_SETTINGS,
-          approvedDomains: [SHOP_HOST],
-          backgroundProductEnrichment: true,
-        };
-        const taskFor = async (who: Member) =>
-          (
-            await deriveTaskCandidates(db, who.key, settings, [
-              "product_enrichment",
-            ])
-          ).find((task) => task.targetEntityId === listed.id);
-        expect(await taskFor(b)).toBeUndefined();
-        expect(await taskFor(a)).toMatchObject({ url });
         // B's own observation is B's row, never a collision with A's.
         expect(await record(b)).toBe(true);
       });
@@ -1995,16 +1511,12 @@ describe("Browser Companion guards", () => {
             .select({ id: financialTransactionAllocation.id })
             .from(financialTransactionAllocation),
         });
-        await updateMemberSettings(db, a.key, {
-          approvedDomains: [SHOP_HOST],
-          quietOrderListBackfill: true,
-        });
         const before = await money();
         const shared = await stagedUpload(t, a, objects);
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
-          trigger: "backfill",
+          trigger: "passive",
           orderId: "SYN-7101",
           pageUrl: `https://${SHOP_HOST}/account/orders/5550007101`,
           title: "Order SYN-7101",
@@ -2058,7 +1570,6 @@ describe("Browser Companion guards", () => {
       const { db, first: a } = t;
       const pageUrl = `https://${SHOP_HOST}/orders/view?id=5551777`;
       const canonicalUrl = `https://${SHOP_HOST}/orders/receipt-5551777`;
-      await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
       // The page names no order number: the read has none either.
       printedReceipts.set(canonicalUrl, { orderId: "", total: "17.00" });
       const numberless = await a.post(t.endpoint.clip, "/api/capture/clip", {
@@ -2083,7 +1594,6 @@ describe("Browser Companion guards", () => {
 
       // Every gate would pass now, and the receipt prints its number at the
       // canonical URL: the durable alias still finds the hold.
-      await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
       await a.charge(17, "2026-02-01", "Synthetic shop");
       printedReceipts.set(canonicalUrl, {
         orderId: "SYN-1777",
@@ -2113,150 +1623,9 @@ describe("Browser Companion guards", () => {
       ).toBeNull();
     });
 
-    it("parks a task on the browser's failed held_for_review report", async () => {
+    it("keeps automatic passive enrichment proposal-only and skips bare unlinked lines", async () => {
       const t = await setup();
       const { db, first: a } = t;
-      const claimFor = async (orderId: string) => {
-        const target = await a.ownPurchase(orderId);
-        const claimed = await withTransactionDatabase(db, (tx) =>
-          claimNextTask(
-            tx,
-            a.key,
-            a.grant.grantId,
-            [
-              {
-                kind: "order_detail",
-                targetEntityId: target.id,
-                targetKey: target.id,
-                targetShortcode: target.shortcode,
-                url: `https://${SHOP_HOST}/orders/${orderId}`,
-                expectedHost: SHOP_HOST,
-                expectedOrderId: orderId,
-                vendorAccountId: parseEntityId("vendorAccount", a.account.id),
-                pauseScopeKey: `account:${a.account.id}`,
-              },
-            ],
-            50,
-          ),
-        );
-        if (claimed.kind !== "claimed") throw new Error("expected a claim");
-        return claimed.row.id;
-      };
-      const report = (taskId: string, body: Record<string, unknown>) =>
-        a.post(
-          t.endpoint.taskReport,
-          `/api/capture/tasks/${taskId}/report`,
-          body,
-          { taskId },
-        );
-      const statusOf = async (taskId: string) => {
-        const [row] = await repositoryQueries(db)
-          .select({
-            status: browserCaptureCoordination.status,
-            reason: browserCaptureCoordination.reason,
-          })
-          .from(browserCaptureCoordination)
-          .where(eq(browserCaptureCoordination.id, taskId));
-        return row;
-      };
-
-      // The extension's actual payload for a page held for review.
-      const failed = await claimFor("SYN-1801");
-      expect(
-        (await report(failed, { outcome: "failed", reason: "held_for_review" }))
-          .body,
-      ).toEqual({
-        accepted: true,
-        stillEligible: false,
-        status: "cooldown",
-        heldForReview: true,
-      });
-      expect(await statusOf(failed)).toEqual({
-        status: "cooldown",
-        reason: "held_for_review",
-      });
-
-      // Defense in depth: a `completed` report carrying the hold reason
-      // parks the task too, never completing it.
-      const completed = await claimFor("SYN-1802");
-      expect(
-        (
-          await report(completed, {
-            outcome: "completed",
-            reason: "held_for_review",
-          })
-        ).body,
-      ).toMatchObject({ heldForReview: true, status: "cooldown" });
-      expect(await statusOf(completed)).toEqual({
-        status: "cooldown",
-        reason: "held_for_review",
-      });
-
-      // An ordinary failure is still just a failure.
-      const network = await claimFor("SYN-1803");
-      expect(
-        (await report(network, { outcome: "failed", reason: "network" })).body,
-      ).toMatchObject({ heldForReview: false, status: "cooldown" });
-      expect(await statusOf(network)).toMatchObject({ reason: "network" });
-    });
-
-    it("ignores and strips stored unsafe approvals, and never approves one", async () => {
-      const t = await setup();
-      const { db, first: a } = t;
-      await updateMemberSettings(db, a.key, { approvedDomains: [SHOP_HOST] });
-      // Entries stored before the rule tightened, written past validation.
-      await repositoryQueries(db)
-        .update(memberBrowserCompanionSettings)
-        .set({
-          approvedDomains: [
-            "cloudfront.net",
-            "myshopify.com",
-            "com",
-            SHOP_HOST,
-          ],
-        })
-        .where(eq(memberBrowserCompanionSettings.userId, a.key.userId));
-      expect((await readMemberSettings(db, a.key)).approvedDomains).toEqual([
-        SHOP_HOST,
-      ]);
-      await updateMemberSettings(db, a.key, { passiveOrderCapture: true });
-      const [stored] = await repositoryQueries(db)
-        .select({
-          approvedDomains: memberBrowserCompanionSettings.approvedDomains,
-        })
-        .from(memberBrowserCompanionSettings)
-        .where(eq(memberBrowserCompanionSettings.userId, a.key.userId));
-      expect(stored?.approvedDomains).toEqual([SHOP_HOST]);
-      expect(await approveBrowserDomain(db, a.key, "cloudfront.net")).toBe(
-        false,
-      );
-    });
-
-    it("refuses a remembered store without its exact scope, or with a widened one", async () => {
-      const t = await setup();
-      const { db, first: a } = t;
-      const clip = (extra: Record<string, unknown>) =>
-        a.post(t.endpoint.clip, "/api/capture/clip", {
-          destination: "product",
-          pageUrl: `https://www.${SHOP_HOST}/products/widget`,
-          title: "Synthetic widget",
-          approveDomain: true,
-          ...extra,
-        });
-      expect((await clip({})).status).toBe(422);
-      expect(
-        (await clip({ approveDomainScope: `www.${SHOP_HOST}` })).status,
-      ).toBe(422);
-      expect((await readMemberSettings(db, a.key)).approvedDomains).toEqual([]);
-    });
-
-    it("keeps automatic backfill proposal-only and skips bare unlinked lines", async () => {
-      const t = await setup();
-      const { db, first: a } = t;
-      await updateMemberSettings(db, a.key, {
-        approvedDomains: [SHOP_HOST],
-        quietOrderListBackfill: true,
-      });
       const gadget = await insert(db, "product", { name: "Synthetic gadget" });
       const order = await a.ownPurchase("SYN-7201");
       const lines = new Map<string, string>();
@@ -2279,7 +1648,7 @@ describe("Browser Companion guards", () => {
       const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         intent: "enrich",
-        trigger: "backfill",
+        trigger: "passive",
         orderId: "SYN-7201",
         pageUrl: `https://${SHOP_HOST}/account/orders/5550007201`,
         title: "Order SYN-7201",

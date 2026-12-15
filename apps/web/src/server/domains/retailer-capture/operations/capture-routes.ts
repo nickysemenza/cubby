@@ -2,10 +2,7 @@ import {
   BROWSER_COMPANION_CONFIG_VERSION,
   BROWSER_MEDIA_CONTENT_TYPES,
   BROWSER_MEDIA_MAX_BYTES,
-  normalizeBrowserDomain,
   type BrowserClipInput,
-  type BrowserTask,
-  type BrowserTaskClaimOut,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
@@ -50,14 +47,17 @@ import {
   insertImportWorkflow,
   parseHtmlWorkflow,
 } from "~/server/domains/recipe/operations/recipe-import.server";
-import { findLiveRecipesBySourceUrls } from "~/server/domains/recipe/repo/source-url";
+import { recipeMetaFromColumns } from "~/server/domains/recipe/repo/meta";
+import {
+  findLiveRecipeByShortcode,
+  findLiveRecipesBySourceUrls,
+} from "~/server/domains/recipe/repo/source-url";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   ledgerParty,
   purchase,
-  vendorAccount,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 import {
@@ -73,17 +73,7 @@ import {
 } from "~/server/http/request-context";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
-import {
-  effectiveDeniedDomains,
-  isApprovedHost,
-} from "../policy/browser-policy";
-import { requestedApprovalScope } from "../policy/domain-scope";
-import {
-  claimNextTask,
-  markClaimHeld,
-  readHeldClaim,
-  settleClaim,
-} from "../repo/coordination";
+import { effectiveDeniedDomains } from "../policy/browser-policy";
 import {
   fenceGrant,
   lockCapture,
@@ -102,6 +92,7 @@ import {
   findUnreleasedHold,
   mergeHeldReceiptAliases,
 } from "../repo/held-receipts";
+import { buildKnownIndex } from "../repo/known-index";
 import {
   consumeMediaReservation,
   readMediaReservation,
@@ -121,27 +112,22 @@ import {
 import { recordProductEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
-import {
-  approveBrowserDomain,
-  lockMemberSettings,
-  readMemberSettings,
-} from "../repo/settings";
+import { readMemberSettings } from "../repo/settings";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
-import {
-  resolveStoreVendor,
-  storeApprovalScope,
-  type StoreVendor,
-} from "../repo/store-resolver";
-import {
-  deriveTaskCandidates,
-  targetHeldForReview,
-  targetStillEligible,
-} from "./background-tasks";
+import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
 import {
   claimNextBrowserCommand,
+  readBrowserRunStatusForGrant,
   reportBrowserCommandResult,
+  startBrowserInvestigateFromGrant,
 } from "./browser-repair";
 import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
+import {
+  classifyBrowserClipPage,
+  classifyOrderRefundSignal,
+  extractProductWithClairic,
+  pickBestStagedHeroImage,
+} from "./clip-ai";
 import {
   ClipRefusal,
   handleClip,
@@ -156,7 +142,6 @@ import {
   lookupContext,
   matchProduct,
 } from "./context-lookup";
-import { findMissingOrders } from "./missing-orders";
 import { enrichOrderLines } from "./order-enrichment";
 
 const actorFor = (member: CaptureMember) =>
@@ -413,18 +398,33 @@ function clipPorts(
     interactive: true,
   });
   return {
+    classifyPage: (clipInput) => classifyBrowserClipPage(db, clipInput),
+    classifyOrderRefund: (clipInput) =>
+      classifyOrderRefundSignal(db, clipInput),
+    pickHeroMedia: ({ stagedMediaKeys, expectedTitle, kind }) =>
+      pickBestStagedHeroImage({
+        db,
+        member,
+        grantId: grant.grantId,
+        stagedMediaKeys,
+        expectedTitle,
+        kind,
+      }),
     extractOrder: (bundle) =>
       runStructuredFeature(
         BROWSER_ORDER_EXTRACTION_FEATURE,
         BROWSER_ORDER_EXTRACTION_FEATURE.request(bundle),
         ai("browserCompanion.clipOrder"),
       ),
-    extractProduct: (bundle) =>
-      runStructuredFeature(
+    extractProduct: async (bundle) => {
+      const fromClairic = await extractProductWithClairic(db, bundle);
+      if (fromClairic) return fromClairic;
+      return runStructuredFeature(
         BROWSER_PRODUCT_EXTRACTION_FEATURE,
         BROWSER_PRODUCT_EXTRACTION_FEATURE.request(bundle),
         ai("browserCompanion.clipProduct"),
-      ),
+      );
+    },
     resolveStore: async (host) => {
       const found = await resolveStoreVendor(db, member, host);
       return found.kind === "resolved"
@@ -513,64 +513,6 @@ function clipPorts(
       clipPurchaseOf(
         await readMemberPurchaseByShortcode(db, member, shortcode),
       ),
-    readTask: async (taskId) => {
-      const row = await withGrantFence(db, grant, (tx) =>
-        readHeldClaim(tx, member, grant.grantId, taskId),
-      );
-      if (!row) return null;
-      // Everything the claim recorded when it was issued: the clip is checked
-      // against these, never against what the page says about itself.
-      const claim = {
-        expectedHost: row.expectedHost,
-        expectedUrl: row.expectedUrl,
-        expectedOrderId: row.expectedOrderId,
-      };
-      if (row.targetKind === "order_detail") {
-        const target = await readMemberPurchase(db, member, row.targetEntityId);
-        return target
-          ? {
-              kind: "order_detail",
-              targetEntityId: row.targetEntityId,
-              targetShortcode: target.shortcode,
-              ...claim,
-            }
-          : null;
-      }
-      const [target] = await repositoryQueries(db)
-        .select({ shortcode: product.shortcode })
-        .from(product)
-        .where(
-          and(
-            eq(product.id, parseEntityId("product", row.targetEntityId)),
-            isNull(product.deletedAt),
-          ),
-        );
-      return target
-        ? {
-            kind: "product_enrichment",
-            targetEntityId: row.targetEntityId,
-            targetShortcode: target.shortcode,
-            ...claim,
-            expectedOrderId: null,
-          }
-        : null;
-    },
-    markTaskHeld: async (taskId) => {
-      await withGrantFence(db, grant, (tx) =>
-        markClaimHeld(tx, member, grant.grantId, taskId),
-      );
-    },
-    automaticModes: async (host) => {
-      const settings = await readMemberSettings(db, member);
-      const approved = isApprovedHost(host, settings);
-      return {
-        passiveCapture: approved && settings.passiveOrderCapture,
-        quietBackfill: approved && settings.quietOrderListBackfill,
-        backgroundFetch: approved && settings.backgroundOrderFetch,
-        backgroundProductEnrichment:
-          approved && settings.backgroundProductEnrichment,
-      };
-    },
     enrichOrder: (input) =>
       enrichOrderLines(
         {
@@ -880,16 +822,7 @@ function clipPorts(
             reviewReasons: ["existing_browser_hold"],
           };
         }
-        // Auto-settle is read again under the settings row lock: a member who
-        // just turned it off is never settled by a clip already in flight.
-        const current = await lockMemberSettings(tx, member, "share");
-        const reasons = [
-          ...gateReasons,
-          ...(!current.aiReceiptAutoSettle &&
-          !gateReasons.includes("auto_settle_disabled")
-            ? ["auto_settle_disabled"]
-            : []),
-        ];
+        const reasons = [...gateReasons];
         const reviewHold = reasons.length
           ? `Held by the Browser Companion: ${reasons.join(", ")}.`
           : null;
@@ -1009,6 +942,25 @@ function clipPorts(
         });
       }),
     findRecipeByUrl: (urls) => findLiveRecipesBySourceUrls(db, urls),
+    findRecipeByShortcode: (shortcode) =>
+      findLiveRecipeByShortcode(db, shortcode),
+    recordRecipeSourceUrl: ({ recipeShortcode, url }) =>
+      withGrantFence(db, grant, async (tx) => {
+        const existing = await findLiveRecipeByShortcode(tx, recipeShortcode);
+        if (!existing) return false;
+        await executeEntity(
+          kernelContext(tx, actor),
+          entityBrowserMutationCommandSchema.parse({
+            action: "update",
+            entity: "recipe",
+            id: recipeShortcode,
+            data: {
+              meta: recipeMetaFromColumns(existing.metaColumns, url),
+            },
+          }),
+        );
+        return true;
+      }),
     importRecipe: async ({ html, text, url, hasStagedImages }) => {
       const operation = requireActor(
         await createRequestContext({
@@ -1031,54 +983,25 @@ function clipPorts(
       return { shortcode: saved.id, title: parsed.meta.title };
     },
     attachStaged: (input) => attachStagedMedia(db, grant, actor, input),
-    approveDomain: async (pageUrl, requestedScope) => {
-      const host = normalizeBrowserDomain(pageUrl);
-      if (!host) return false;
-      const settings = await readMemberSettings(db, member);
-      const computed = storeApprovalScope(
-        host,
-        await resolveStoreVendor(db, member, host),
-        settings,
-      );
-      // Exactly the domain the member saw, and never a broader one: a clip
-      // that does not name it approves nothing.
-      if (requestedScope === undefined)
-        throw new ClipRefusal(
-          "invalid_payload",
-          "Name the exact store domain to remember.",
-        );
-      const requested = requestedApprovalScope(host, requestedScope, {
-        computedScope: computed,
-        deniedDomains: effectiveDeniedDomains(settings),
-      });
-      if (requested.kind === "denied")
-        throw new ClipRefusal(
-          "domain_denied",
-          "Cubby never remembers a denied store.",
-        );
-      if (requested.kind === "invalid")
-        throw new ClipRefusal(
-          "invalid_payload",
-          "That domain does not match this page's store.",
-        );
-      const scope = requested.scope;
-      return scope
-        ? withGrantFence(db, grant, (tx) =>
-            approveBrowserDomain(tx, member, scope),
-          )
-        : false;
-    },
   };
 }
 
 type CaptureDeps = Parameters<typeof createCaptureHandlers>[0];
 
-/** The capture endpoint's database-bound handlers, before HTTP wiring. */
 /**
  * The model reads a clip makes, replaceable so tests drive the server path
  * without a model call; production always passes none.
  */
-type ClipReaders = Partial<Pick<ClipPorts, "extractOrder" | "extractProduct">>;
+type ClipReaders = Partial<
+  Pick<
+    ClipPorts,
+    | "classifyPage"
+    | "classifyOrderRefund"
+    | "pickHeroMedia"
+    | "extractOrder"
+    | "extractProduct"
+  >
+>;
 
 export function captureDepsForDatabase(
   db: Database,
@@ -1090,14 +1013,17 @@ export function captureDepsForDatabase(
 
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
-      const settings = await readMemberSettings(db, grant.member);
+      const [settings, knownIndex] = await Promise.all([
+        readMemberSettings(db, grant.member),
+        buildKnownIndex(db, grant.member),
+      ]);
       return {
         version: BROWSER_COMPANION_CONFIG_VERSION,
         member: { name: grant.memberName },
         grant: { id: grant.grantId, deviceLabel: grant.deviceLabel },
         settings,
-        approvedDomains: settings.approvedDomains,
         effectiveDeniedDomains: effectiveDeniedDomains(settings),
+        knownIndex,
         quietHours: {
           timeZone: HOUSEHOLD_TIMEZONE,
           startHour: QUIET_HOURS_START,
@@ -1151,7 +1077,6 @@ export function captureDepsForDatabase(
       try {
         return await handleClip(
           {
-            settings,
             deniedDomains: effectiveDeniedDomains(settings),
             ports: {
               ...clipPorts(
@@ -1183,93 +1108,11 @@ export function captureDepsForDatabase(
         }
       }
     },
-    context: async (grant, input) => {
-      const settings = await readMemberSettings(db, grant.member);
-      return lookupContext(db, grant.member, settings, input);
-    },
-    missingOrders: (grant, input) => findMissingOrders(db, grant.member, input),
-    claimTask: async (grant, input): Promise<BrowserTaskClaimOut> => {
-      const settings = await readMemberSettings(db, grant.member);
-      const kinds = input.kinds ?? ["order_detail", "product_enrichment"];
-      const enabled = kinds.filter((kind) =>
-        kind === "order_detail"
-          ? settings.backgroundOrderFetch
-          : settings.backgroundProductEnrichment,
-      );
-      if (!enabled.length)
-        return { task: null, remainingToday: 0, idleReason: "disabled" };
-      const candidates = await deriveTaskCandidates(
-        db,
-        grant.member,
-        settings,
-        enabled,
-        input.vendorAccountId
-          ? { vendorAccountShortcode: input.vendorAccountId }
-          : {},
-      );
-      const claimed = await withGrantFence(db, grant, (tx) =>
-        claimNextTask(
-          tx,
-          grant.member,
-          grant.grantId,
-          candidates,
-          settings.backgroundDailyCap,
-        ),
-      );
-      const remaining = Math.max(
-        0,
-        settings.backgroundDailyCap -
-          claimed.claimsToday -
-          (claimed.kind === "claimed" ? 1 : 0),
-      );
-      if (claimed.kind !== "claimed")
-        return {
-          task: null,
-          remainingToday: remaining,
-          idleReason: claimed.kind,
-        };
-      const task: BrowserTask = {
-        id: claimed.row.id,
-        kind: claimed.candidate.kind,
-        url: claimed.candidate.url,
-        expectedHost: claimed.candidate.expectedHost,
-        expectedOrderId: claimed.candidate.expectedOrderId,
-        targetShortcode: claimed.candidate.targetShortcode,
-        vendorAccountId: claimed.candidate.vendorAccountId
-          ? await vendorAccountShortcode(db, claimed.candidate.vendorAccountId)
-          : null,
-        claimExpiresAt: claimed.row.claimExpiresAt!.toISOString(),
-      };
-      return { task, remainingToday: remaining, idleReason: null };
-    },
-    reportTask: async (grant, taskId, input) => {
-      const settings = await readMemberSettings(db, grant.member);
-      return withGrantFence(db, grant, async (tx) => {
-        const row = await readHeldClaim(
-          tx,
-          grant.member,
-          grant.grantId,
-          taskId,
-        );
-        if (!row) return null;
-        // A page that read back as a receipt held for review (or whose clip
-        // did not settle, or was not the claimed page) parks the task with
-        // that outcome recorded; it never counts as completed.
-        // The browser reports a held page as `failed` with reason
-        // `held_for_review`; a `completed` report is checked too.
-        const heldForReview =
-          (input.outcome === "completed" || input.outcome === "failed") &&
-          (input.reason === "held_for_review" ||
-            row.reason === "held_for_review" ||
-            (await targetHeldForReview(tx, grant.member, row)));
-        const stillEligible = heldForReview
-          ? false
-          : await targetStillEligible(tx, grant.member, settings, row);
-        return settleClaim(tx, row, input, stillEligible, new Date(), {
-          heldForReview,
-        });
-      });
-    },
+    context: async (grant, input) => lookupContext(db, grant.member, input),
+    investigate: (grant, input) =>
+      startBrowserInvestigateFromGrant(db, grant, input),
+    runStatus: (grant, shortcode) =>
+      readBrowserRunStatusForGrant(db, grant, shortcode),
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),
@@ -1278,14 +1121,6 @@ export function captureDepsForDatabase(
 
 export function captureForDatabase(db: Database) {
   return createCaptureHandlers(captureDepsForDatabase(db));
-}
-
-async function vendorAccountShortcode(db: Database, id: string) {
-  const [row] = await repositoryQueries(db)
-    .select({ shortcode: vendorAccount.shortcode })
-    .from(vendorAccount)
-    .where(eq(vendorAccount.id, id as never));
-  return row ? parseShortcodeFor("vendorAccount", row.shortcode) : null;
 }
 
 export const captureHandlers = captureForDatabase(productionDb);

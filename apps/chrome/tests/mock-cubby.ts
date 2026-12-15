@@ -8,17 +8,15 @@ import {
   browserCompanionHeartbeatInput,
   browserContextInput,
   browserContextOut,
+  browserInvestigateInput,
+  browserInvestigateOut,
   browserMediaUploadInput,
   browserMediaUploadOut,
-  browserMissingOrdersInput,
-  browserMissingOrdersOut,
-  browserTaskClaimInput,
-  browserTaskClaimOut,
-  browserTaskReportInput,
-  browserTaskReportOut,
+  browserRunStatusOut,
   type BrowserClipInput,
+  type BrowserInvestigateInput,
   type BrowserOrderStatus,
-  type BrowserTaskReportInput,
+  type BrowserRunStatusOut,
 } from "@cubby/schemas/browser-companion";
 
 /**
@@ -35,19 +33,14 @@ type WireInput<Schema extends { _zod: { input: unknown } }> =
 export type MockConfig = WireInput<typeof browserCompanionConfig>;
 export type MockContext = WireInput<typeof browserContextOut>;
 export type MockClipAnswer = WireInput<typeof browserClipOut>;
-/** What Cubby holds for one order number, for missing-orders and context. */
 export type MockOrder = {
   status: BrowserOrderStatus;
   purchaseShortcode?: string;
   unlinkedItemCount?: number;
   missingCoverCount?: number;
 };
-export type MockTask = NonNullable<
-  WireInput<typeof browserTaskClaimOut>["task"]
->;
 
 export type Call = { method: string; path: string; body: unknown };
-/** A request or answer that does not match the server's schema. */
 export type ContractViolation = {
   path: string;
   side: "request" | "response";
@@ -58,29 +51,18 @@ export type MockCubby = {
   origin: string;
   token: string;
   connectionCode: string;
-  /** Every accepted clip, parsed, in order. */
   clips: ClipInput[];
-  /** Orders Cubby holds, by normalized order number; others are missing. */
   orders: Map<string, MockOrder>;
-  /** Overrides for the next clip answers, first first. */
   clipAnswers: Partial<MockClipAnswer>[];
-  /** Every authorized call, in order. */
   calls: Call[];
   callsTo(path: string): Call[];
-  /** Bytes PUT to presigned upload URLs, by staged media key. */
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
-  /** Bumps the config; the next sync gets a new ETag. */
   setConfig(edit: (config: MockConfig) => void): void;
-  /** Answers for `POST /context`, by page URL prefix. */
   contexts: Map<string, Partial<MockContext>>;
-  /** Tasks handed out by `POST /tasks/next`, first first. */
-  tasks: MockTask[];
-  reports: { id: string; body: BrowserTaskReportInput }[];
-  /** What Cubby answered each report, in order. */
-  reportAnswers: WireInput<typeof browserTaskReportOut>[];
+  investigations: BrowserInvestigateInput[];
+  runStatuses: Map<string, BrowserRunStatusOut>;
   configResponses: number[];
-  /** Requests and answers that broke the wire contract; must stay empty. */
   violations: ContractViolation[];
   revoke(): void;
   revokedBy: "member_web" | "extension" | null;
@@ -95,52 +77,13 @@ const readBody = (request: IncomingMessage) =>
     request.on("error", reject);
   });
 
-/** Shortcode body characters (no 0/O, 1/I/L), as Cubby mints them. */
 const SHORTCODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
-/**
- * An order number as Cubby compares it: trimmed, leading `#` dropped,
- * upper-cased, hyphens kept (`#SYN-1001` is `SYN-1001`, never `SYN1001`).
- */
 export const orderKey = (orderId: string) =>
   orderId.trim().replace(/^#\s*/u, "").toUpperCase();
 
 type ClipInput = BrowserClipInput;
 
-/**
- * The clip rules Cubby's clip handler enforces beyond the schema, checked on
- * the raw body: `approveDomain: true` always names its `approveDomainScope`,
- * which never keeps a leading `www.`; a `background` clip names its `taskId`
- * and no other trigger does; a `backfill` clip (a quiet backfill) is only for
- * an approved store whose effective quiet backfill is on. A member-clicked
- * sync is `manual`.
- */
-function clipRuleIssues(raw: Record<string, unknown>, config: MockConfig) {
-  const issues: string[] = [];
-  const scope = raw["approveDomainScope"];
-  if (raw["approveDomain"] === true && typeof scope !== "string")
-    issues.push("approveDomain without approveDomainScope");
-  if (typeof scope === "string" && /^www\./iu.test(scope.trim()))
-    issues.push("approveDomainScope keeps www.");
-  if (raw["approveDomain"] !== true && scope !== undefined)
-    issues.push("approveDomainScope without approveDomain");
-  const trigger = raw["trigger"];
-  if ((trigger === "background") !== (raw["taskId"] !== undefined))
-    issues.push("taskId goes with trigger background only");
-  if (trigger === "backfill") {
-    const host = URL.canParse(String(raw["pageUrl"]))
-      ? new URL(String(raw["pageUrl"])).hostname
-      : "";
-    if (
-      !covers(config.approvedDomains, host) ||
-      !config.settings.quietOrderListBackfill
-    )
-      issues.push("backfill on a store without quiet backfill");
-  }
-  return issues;
-}
-
-/** The synthetic Purchase shortcode the mock files an order under. */
 export const purchaseShortcodeFor = (orderId: string) =>
   "PUR-" +
   orderKey(orderId)
@@ -151,7 +94,6 @@ export const purchaseShortcodeFor = (orderId: string) =>
     .replaceAll(/[ILO]/gu, "X")
     .replaceAll(/\d/gu, (digit) => SHORTCODE_CHARS[Number(digit)]!);
 
-/** The synthetic store the mock fixtures represent. */
 export const shopAccount = {
   vendorAccountId: "VACCT-SHP22",
   vendorId: "VEN-SHP22",
@@ -161,38 +103,26 @@ export const shopAccount = {
 
 export function defaultConfig(): MockConfig {
   return {
-    version: 1,
+    version: 2,
     grant: {
       id: "00000000-0000-4000-8000-000000000001",
       deviceLabel: "Test Chrome",
     },
     member: { name: "Example Member" },
     settings: {
-      passiveOrderCapture: true,
-      quietOrderListBackfill: false,
-      checkoutBadgeDetection: true,
-      livePopupMemory: true,
-      aiReceiptAutoSettle: true,
-      backgroundProductEnrichment: false,
-      backgroundOrderFetch: false,
-      backgroundDailyCap: 15,
-      approvedDomains: [],
       deniedDomains: [],
     },
-    approvedDomains: [],
     effectiveDeniedDomains: ["blocked.example"],
+    knownIndex: { hashes: [] },
     quietHours: { timeZone: "UTC", startHour: 0, endHour: 0 },
   };
 }
 
-/** Whether `host` falls under one of `domains` (including `*`). */
 const covers = (domains: readonly string[], host: string) =>
   domains.some(
     (domain) =>
       domain === "*" || host === domain || host.endsWith("." + domain),
   );
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 const ENTITY_PREFIX = {
   purchase: "PUR",
@@ -213,13 +143,13 @@ export async function startMockCubby(): Promise<MockCubby> {
     config: defaultConfig(),
     configVersion: 1,
     contexts: new Map<string, Partial<MockContext>>(),
-    tasks: [] as MockTask[],
-    reports: [] as { id: string; body: BrowserTaskReportInput }[],
-    reportAnswers: [] as WireInput<typeof browserTaskReportOut>[],
+    investigations: [] as BrowserInvestigateInput[],
+    runStatuses: new Map<string, BrowserRunStatusOut>(),
     configResponses: [] as number[],
     violations: [] as ContractViolation[],
     revokedBy: null as MockCubby["revokedBy"],
     uploadCount: 0,
+    runCount: 0,
   };
   let origin = "";
   const etag = () =>
@@ -237,7 +167,6 @@ export async function startMockCubby(): Promise<MockCubby> {
       | { success: false; error: { issues: unknown } };
   };
 
-  /** Parses a request body with the server's schema, or answers 422. */
   const accept = <T>(
     path: string,
     schema: Schema<T>,
@@ -259,7 +188,6 @@ export async function startMockCubby(): Promise<MockCubby> {
     return null;
   };
 
-  /** Sends `body` only once the server's output schema accepts it. */
   const reply = <T>(
     path: string,
     schema: Schema<T>,
@@ -288,20 +216,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     return "IMG-" + body;
   };
 
-  /** `POST /api/capture/clip`. */
   const answerClip = (path: string, body: unknown, send: Send) => {
-    const issues = clipRuleIssues(
-      (body ?? {}) as Record<string, unknown>,
-      state.config,
-    );
-    if (issues.length) {
-      state.violations.push({ path, side: "request", issues });
-      return send(422, {
-        error: "invalid_payload",
-        message: "The clip breaks the Browser Companion clip rules.",
-        issues,
-      });
-    }
     const input: ClipInput | null = accept(path, browserClipInput, body, send);
     if (!input) return;
     state.clips.push(input);
@@ -325,7 +240,6 @@ export async function startMockCubby(): Promise<MockCubby> {
     const intent = input.intent ?? "save";
     const order = resolved === "order";
     const lines = input.lineEvidence ?? [];
-    // A passive revisit with the same receipt facts reads nothing.
     const deduped =
       order &&
       input.trigger === "passive" &&
@@ -356,7 +270,6 @@ export async function startMockCubby(): Promise<MockCubby> {
           kind && shortcode ? { kind, shortcode, title: input.title } : null,
         preview: { summary: `Saved ${resolved} to Cubby.` },
         attachedMedia: input.stagedMediaKeys ?? [],
-        domainApproved: input.approveDomain ?? false,
         reviewReasons: [],
         deduped,
         enrichment:
@@ -379,7 +292,6 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
   };
 
-  /** `POST /api/capture/context`. */
   const answerContext = (path: string, body: unknown, send: Send) => {
     const input = accept(path, browserContextInput, body, send);
     if (!input) return;
@@ -387,7 +299,6 @@ export async function startMockCubby(): Promise<MockCubby> {
       input.url.startsWith(prefix),
     );
     const host = new URL(input.url).hostname;
-    const approved = covers(state.config.approvedDomains, host);
     const matchedShop = covers(shopAccount.vendorDomains, host);
     return reply(
       path,
@@ -396,82 +307,30 @@ export async function startMockCubby(): Promise<MockCubby> {
         purchase: null,
         orderStatus: input.orderId ? "missing" : null,
         product: null,
+        fuzzyProduct: null,
+        similarProducts: [],
         recipe: null,
+        fuzzyRecipe: null,
         vendor: matchedShop
           ? {
               vendorId: shopAccount.vendorId,
               vendorName: shopAccount.vendorName,
             }
           : null,
+        vendorAccount: matchedShop
+          ? {
+              shortcode: shopAccount.vendorAccountId,
+              vendorName: shopAccount.vendorName,
+            }
+          : null,
         recentProjects: [],
         recentProducts: [],
-        domainApproved: approved,
-        // The registrable store domain, as Cubby proposes it.
-        suggestedApprovalDomain: approved
-          ? null
-          : host.split(".").slice(-2).join("."),
         ...match?.[1],
       },
       send,
     );
   };
 
-  /** `POST /api/capture/missing-orders`. */
-  const answerMissingOrders = (path: string, body: unknown, send: Send) => {
-    const input = accept(path, browserMissingOrdersInput, body, send);
-    if (!input) return;
-    const host = input.url ? new URL(input.url).hostname : input.hostname!;
-    const matchedShop = covers(shopAccount.vendorDomains, host);
-    if (!matchedShop) {
-      return reply(
-        path,
-        browserMissingOrdersOut,
-        {
-          vendor: null,
-          items: [],
-          missingOrderIds: [],
-          unitemizedOrderIds: [],
-          enrichableOrderIds: [],
-          heldOrderIds: [],
-        },
-        send,
-      );
-    }
-    const items = [...new Set(input.orderIds.map((id) => id.trim()))].map(
-      (orderId) => {
-        const known = state.orders.get(orderKey(orderId));
-        return {
-          orderId,
-          status: known?.status ?? ("missing" as const),
-          purchaseShortcode: known?.purchaseShortcode ?? null,
-          unlinkedItemCount: known?.unlinkedItemCount ?? null,
-          missingCoverCount: known?.missingCoverCount ?? null,
-        };
-      },
-    );
-    const ids = (status: BrowserOrderStatus) =>
-      items
-        .filter((item) => item.status === status)
-        .map((item) => item.orderId);
-    return reply(
-      path,
-      browserMissingOrdersOut,
-      {
-        vendor: {
-          vendorId: shopAccount.vendorId,
-          vendorName: shopAccount.vendorName,
-        },
-        items,
-        missingOrderIds: ids("missing"),
-        unitemizedOrderIds: ids("unitemized"),
-        enrichableOrderIds: ids("needs_enrichment"),
-        heldOrderIds: ids("held"),
-      },
-      send,
-    );
-  };
-
-  /** Answers an authorized capture-API call. */
   const answer = (
     path: string,
     method: string,
@@ -493,6 +352,14 @@ export async function startMockCubby(): Promise<MockCubby> {
       return reply(path, browserCompanionConfig, state.config, send, 200, {
         etag: tag,
       });
+    }
+    const runMatch = /^\/api\/capture\/runs\/([^/]+)$/u.exec(path);
+    if (runMatch && method === "GET") {
+      const shortcode = decodeURIComponent(runMatch[1]!);
+      const found = state.runStatuses.get(shortcode);
+      if (!found)
+        return send(404, { error: "not_found", message: "Run not found." });
+      return reply(path, browserRunStatusOut, found, send);
     }
     if (method !== "POST")
       return send(404, { error: "not_found", message: "Not found." });
@@ -521,59 +388,36 @@ export async function startMockCubby(): Promise<MockCubby> {
     }
     if (path === "/api/capture/clip") return answerClip(path, body, send);
     if (path === "/api/capture/context") return answerContext(path, body, send);
-    if (path === "/api/capture/missing-orders")
-      return answerMissingOrders(path, body, send);
-    if (path === "/api/capture/tasks/next") {
-      const input = accept(path, browserTaskClaimInput, body, send);
+    if (path === "/api/capture/investigate") {
+      const input = accept(path, browserInvestigateInput, body, send);
       if (!input) return;
-      const index = state.tasks.findIndex(
-        (task) => !input.kinds || input.kinds.includes(task.kind),
-      );
-      const task = index === -1 ? null : state.tasks.splice(index, 1)[0]!;
+      state.investigations.push(input);
+      const n = ++state.runCount;
+      const runShortcode = `RUN-SYN${SHORTCODE_CHARS[n % SHORTCODE_CHARS.length]}${SHORTCODE_CHARS[(n + 3) % SHORTCODE_CHARS.length]}`;
+      const runUrl = `/runs/${runShortcode}`;
+      const status: BrowserRunStatusOut = {
+        runShortcode: runShortcode as BrowserRunStatusOut["runShortcode"],
+        status: "running",
+        stage: "Reading store page",
+        summary: null,
+        pendingIntervention: null,
+        pendingProposal: null,
+        runUrl,
+      };
+      state.runStatuses.set(runShortcode, status);
       return reply(
         path,
-        browserTaskClaimOut,
+        browserInvestigateOut,
         {
-          task,
-          remainingToday: 10,
-          idleReason: task ? null : "no_gaps",
+          runId: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+          runShortcode,
+          runUrl,
         },
         send,
       );
     }
-    const reportMatch = /^\/api\/capture\/tasks\/([^/]+)\/report$/u.exec(path);
-    if (reportMatch) {
-      const id = decodeURIComponent(reportMatch[1]!);
-      if (!UUID.test(id)) {
-        state.violations.push({ path, side: "request", issues: "task id" });
-        return send(422, {
-          error: "invalid_payload",
-          message: "Not a task id.",
-        });
-      }
-      const input = accept(path, browserTaskReportInput, body, send);
-      if (!input) return;
-      state.reports.push({ id, body: input });
-      // A receipt Cubby holds for review cools the gap down: it is not
-      // eligible again until the member settles it.
-      const held =
-        input.outcome === "failed" && input.reason === "held_for_review";
-      const answer = {
-        accepted: true,
-        stillEligible:
-          input.outcome !== "completed" &&
-          input.outcome !== "needs_human" &&
-          !held,
-        status:
-          input.outcome === "completed"
-            ? ("closed" as const)
-            : input.outcome === "needs_human" || held
-              ? ("cooldown" as const)
-              : ("active" as const),
-        heldForReview: held,
-      };
-      state.reportAnswers.push(answer);
-      return reply(path, browserTaskReportOut, answer, send);
+    if (path === "/api/capture/commands/next") {
+      return send(200, { command: null, pendingCount: 0 });
     }
     return send(404, { error: "not_found", message: "Not found." });
   };
@@ -608,7 +452,6 @@ export async function startMockCubby(): Promise<MockCubby> {
 
       const url = new URL(request.url ?? "/", "http://mock");
       const path = url.pathname;
-      // Presigned uploads carry no capture key, like a real object store.
       if (path.startsWith("/upload/") && request.method === "PUT") {
         const bytes = await readBody(request);
         state.uploads.set(decodeURIComponent(path.slice("/upload/".length)), {
@@ -689,14 +532,11 @@ export async function startMockCubby(): Promise<MockCubby> {
     get contexts() {
       return state.contexts;
     },
-    get tasks() {
-      return state.tasks;
+    get investigations() {
+      return state.investigations;
     },
-    get reports() {
-      return state.reports;
-    },
-    get reportAnswers() {
-      return state.reportAnswers;
+    get runStatuses() {
+      return state.runStatuses;
     },
     get configResponses() {
       return state.configResponses;

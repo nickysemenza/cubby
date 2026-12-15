@@ -7,7 +7,6 @@ import {
   FIRST_ORDER,
   launch,
   LIST_URL,
-  orderCard,
   orderPage,
   orderUrl,
   passiveClips,
@@ -15,25 +14,21 @@ import {
   popupFor,
   quiet,
   SECOND_ORDER,
-  THIRD_ORDER,
   visit,
   type Harness,
 } from "./harness.ts";
 
 /**
- * Guards from the second cross-check of the 0.9.0 companion: fresh policy
- * for passive capture, safe order-list links, store-only thumbnails, the
- * exact "Remember" scope, list classification, JSON-LD in the receipt
- * fingerprint, token-like product-link values, and a sync bound to its
- * connection before it waits. Every page is a synthetic fixture and Cubby is
- * the local mock.
+ * Guards from cross-check reviews: fresh deny-list policy for passive
+ * capture, safe order-list link validation, store-only thumbnails, list
+ * classification, JSON-LD in the receipt fingerprint, token-like product-link
+ * values, and div-grid order lines. Every page is synthetic.
  */
 
-/** Approves `domains` for capture, as "Remember" in the popup would. */
-const approve = (harness: Harness, domains = ["shop.example"]) =>
+const deny = (harness: Harness, domains: string[]) =>
   harness.mock.setConfig((config) => {
-    config.approvedDomains = domains;
-    config.settings.approvedDomains = domains;
+    config.settings.deniedDomains = domains;
+    config.effectiveDeniedDomains = ["blocked.example", ...domains];
   });
 
 /** Ages the worker's cached config, so its next sync asks Cubby again. */
@@ -67,14 +62,6 @@ const message = <T>(
 const clipBody = (harness: Harness, index = 0) =>
   harness.mock.callsTo("clip")[index]!.body as Record<string, unknown>;
 
-/** An order-list card whose one detail link is `href`. */
-const cardLinking = (orderId: string, href: string) => `
-<div class="order-card">
-  <h2>Order #${orderId}</h2>
-  <p>Delivered January 15, 2026 · $12.00</p>
-  <a href="${href}">View order</a>
-</div>`;
-
 const listOf = (cards: string) =>
   `<!doctype html><html><head><title>Orders - Shop Example</title></head><body><main><h1>Orders</h1>${cards}</main></body></html>`;
 
@@ -82,13 +69,10 @@ test("passive capture decides on fresh config, and re-checks the whole policy af
   test.setTimeout(90_000);
   const harness = await launch("consented");
   try {
-    approve(harness);
     await connect(harness);
-    // Cubby turns passive capture off; the worker's copy is
-    // old enough that the next capture must ask again before reading.
-    harness.mock.setConfig((config) => {
-      config.settings.passiveOrderCapture = false;
-    });
+    // Cubby denies the store; the worker's copy is old enough that the next
+    // capture must ask again before sending.
+    deny(harness, ["shop.example"]);
     await staleConfig(harness);
     const before = harness.mock.configResponses.length;
     await visit(harness, orderUrl(FIRST_ORDER));
@@ -96,19 +80,16 @@ test("passive capture decides on fresh config, and re-checks the whole policy af
     expect(passiveClips(harness)).toHaveLength(0);
     expect(harness.mock.configResponses.length).toBeGreaterThan(before);
 
-    // On again; this time Cubby unapproves the store while the line
+    // Allowed again; this time Cubby denies the store while the line
     // pictures stage, so the clip is never sent.
-    harness.mock.setConfig((config) => {
-      config.settings.passiveOrderCapture = true;
-    });
+    deny(harness, []);
     await staleConfig(harness);
     let staging = 0;
     await harness.context.route(
       "https://cdn.shop.example/**",
       async (route) => {
-        // The worker staging a line picture, not the page showing it.
         if (route.request().serviceWorker() && ++staging === 1) {
-          approve(harness, []);
+          deny(harness, ["shop.example"]);
           await staleConfig(harness);
         }
         await route.fulfill({ contentType: "image/png", body: PNG });
@@ -123,36 +104,7 @@ test("passive capture decides on fresh config, and re-checks the whole policy af
   }
 });
 
-test("order-list detail links that act, sign in, carry secrets or leave the store are never read", async () => {
-  const harness = await launch("consented");
-  try {
-    await harness.serve(
-      LIST_URL,
-      listOf(
-        [
-          cardLinking("AB201", "/orders/AB201%252Fcancel"),
-          cardLinking("AB202", "/orders/view?id=member%40example.com"),
-          cardLinking("AB203", "/orders/AB203?token=SYNTHETIC"),
-          cardLinking("AB204", "/orders/AB204?ref=%2Flogout"),
-          cardLinking("AB205", "/orders/AB205/%E0%A4%A"),
-          cardLinking("AB206", "https://other-store.example/orders/AB206"),
-          cardLinking("AB207", "/orders/AB207"),
-        ].join(""),
-      ),
-    );
-    const options = await connect(harness);
-    await visit(harness, LIST_URL);
-    expect(
-      await message(options, LIST_URL, { type: "missing-orders" }),
-    ).toMatchObject({ ok: true, visible: 1 });
-    expect(harness.mock.callsTo("missing-orders")[0]!.body).toMatchObject({
-      orderIds: ["AB207"],
-    });
-  } finally {
-    await harness.cleanup();
-  }
-
-  // The worker checks each link again before a tab opens.
+test("order-list detail links that act, sign in, carry secrets or leave the store are never safe", async () => {
   const list = `${ACCOUNT}/orders`;
   for (const unsafe of [
     `${ACCOUNT}/orders/AB201%252Fcancel`,
@@ -260,12 +212,11 @@ test("order list cards with #number and card-wrapping links classify as order_li
     );
     const options = await connect(harness);
     const tab = await visit(harness, listPage);
+    await quiet(1_500);
+    expect(passiveClips(harness)).toHaveLength(0);
     await popupFor(options, tab);
-    await expect(options.locator("#backfill")).toBeVisible();
-    await expect(options.locator("#backfill-status")).toContainText(
-      "2 of 2 orders on this page",
-    );
-    await expect(options.locator("#clipper")).toBeHidden();
+    await expect(options.locator("#clip-kind")).toHaveText("Orders");
+    await expect(options.locator("#clip-save")).toBeHidden();
   } finally {
     await harness.cleanup();
   }
@@ -333,39 +284,6 @@ test("persistent mini-cart sidebars and Item(s) Subtotal summary rows are exclud
   }
 });
 
-test("Remember on a www host shows and sends the domain without www", async () => {
-  const harness = await launch("consented");
-  try {
-    const listing = "https://www.shop.example.test/products/synthetic-kettle";
-    await harness.serve(
-      listing,
-      `<!doctype html><html><head><title>Synthetic Kettle</title><meta property="og:type" content="product" /><meta property="og:title" content="Synthetic Kettle" /></head><body><h1>Synthetic Kettle</h1><p>Price $17.99</p></body></html>`,
-    );
-    harness.mock.setConfig((config) => {
-      config.settings.livePopupMemory = false;
-    });
-    const options = await connect(harness);
-    const product = await visit(harness, listing);
-    await popupFor(options, product);
-    await expect(options.locator("#remember-label")).toHaveText(
-      "Remember shop.example.test for future captures",
-    );
-    await options
-      .getByLabel("Remember shop.example.test for future captures")
-      .check();
-    await options.getByRole("button", { name: "Save product" }).click();
-    await expect(options.locator("#clip-result")).toContainText(
-      "Saved product",
-    );
-    expect(clipBody(harness)).toMatchObject({
-      approveDomain: true,
-      approveDomainScope: "shop.example.test",
-    });
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("a one-card /orders list linking to /orders?id= is a list, never a passive order", async () => {
   const harness = await launch("consented");
   try {
@@ -378,7 +296,6 @@ test("a one-card /orders list linking to /orders?id= is a list, never a passive 
   <a href="/orders?id=AB123">View order</a>
 </div>`),
     );
-    approve(harness);
     const options = await connect(harness);
     await visit(harness, LIST_URL);
     await expect
@@ -411,7 +328,6 @@ test("a JSON-LD-only status change is a new receipt for passive capture", async 
       page,
       await withStatus('"https://schema.org/OrderProcessing"'),
     );
-    approve(harness);
     await connect(harness);
     await visit(harness, page);
     await expect.poll(() => passiveClips(harness).length).toBe(1);
@@ -476,88 +392,6 @@ test("a product link never keeps a token-like sku or variant", async () => {
     const sent = JSON.stringify(clipBody(harness));
     expect(sent).not.toContain("0123456789abcdef0123456789abcdef");
     expect(sent).not.toContain("AbCdEfGhIjKlMnOpQrStUvWx");
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a sync that waits on the runner lock never inherits a replacement connection", async () => {
-  test.setTimeout(90_000);
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await visit(harness, LIST_URL);
-    // Something else holds the runner lock while the member clicks Sync.
-    await harness.worker.evaluate(() => {
-      void navigator.locks.request(
-        "cubby-runner",
-        () =>
-          new Promise<void>((resolve) => {
-            (globalThis as { releaseRunner?: () => void }).releaseRunner =
-              resolve;
-          }),
-      );
-    });
-    const opened: string[] = [];
-    harness.context.on("page", (page) => opened.push(page.url()));
-    expect(
-      await message(options, LIST_URL, {
-        type: "sync-orders",
-        mode: "sync",
-        orderIds: [FIRST_ORDER, SECOND_ORDER, THIRD_ORDER],
-      }),
-    ).toMatchObject({ ok: true, started: 3 });
-    // Another account's code is pasted while the batch waits.
-    await options.evaluate(async () => {
-      const { connection } = await chrome.storage.local.get("connection");
-      await chrome.storage.local.set({
-        connection: {
-          ...(connection as Record<string, unknown>),
-          token: `cct_${"U".repeat(43)}`,
-        },
-      });
-    });
-    await harness.worker.evaluate(() =>
-      (globalThis as { releaseRunner?: () => void }).releaseRunner?.(),
-    );
-    await quiet(6_000);
-    expect(harness.mock.clips).toHaveLength(0);
-    expect(opened).toHaveLength(0);
-    // The new key was never presented: Cubby never refused it.
-    expect(
-      await harness.worker.evaluate(
-        async () =>
-          (
-            (await chrome.storage.local.get("connection"))["connection"] as {
-              refusedAt: string | null;
-            }
-          ).refusedAt,
-      ),
-    ).toBeNull();
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("order-list rows keep hyphens, so AB-123 and AB123 are two orders", async () => {
-  const harness = await launch("consented");
-  try {
-    await harness.serve(
-      LIST_URL,
-      listOf(
-        cardLinking("AB-123", "/orders/9000000000001") +
-          cardLinking("AB123", "/orders/9000000000002") +
-          orderCard(FIRST_ORDER),
-      ),
-    );
-    const options = await connect(harness);
-    await visit(harness, LIST_URL);
-    expect(
-      await message(options, LIST_URL, { type: "missing-orders" }),
-    ).toMatchObject({ ok: true, visible: 3 });
-    expect(harness.mock.callsTo("missing-orders")[0]!.body).toMatchObject({
-      orderIds: ["AB-123", "AB123", FIRST_ORDER],
-    });
   } finally {
     await harness.cleanup();
   }
@@ -769,59 +603,6 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
   }
 });
 
-test("order list links matched orders to Cubby and does not claim unresolved stores are in Cubby", async () => {
-  const harness = await launch("consented");
-  try {
-    harness.mock.orders.set(FIRST_ORDER, {
-      status: "complete",
-      purchaseShortcode: "PUR-SYN23",
-    });
-    harness.mock.orders.set(SECOND_ORDER, {
-      status: "needs_enrichment",
-      purchaseShortcode: "PUR-SYN22",
-      unlinkedItemCount: 1,
-    });
-    const options = await connect(harness);
-    const tab = await visit(harness, LIST_URL);
-    await popupFor(options, tab);
-    await expect(options.locator("#backfill")).toBeVisible();
-    await expect(options.locator("#backfill-matched li")).toHaveCount(2);
-    const firstLink = options
-      .locator("#backfill-matched a")
-      .filter({ hasText: "PUR-SYN23 ↗" });
-    await expect(firstLink).toHaveAttribute(
-      "href",
-      `${harness.mock.origin}/PUR-SYN23`,
-    );
-    const secondApp = options
-      .locator("#backfill-matched li")
-      .nth(1)
-      .getByRole("link", { name: "App" });
-    await expect(secondApp).toHaveAttribute("href", "cubby://entity/PUR-SYN22");
-
-    // An order list on a store Cubby could not resolve must never say
-    // "All N orders on this page are in Cubby."
-    const unknownList = "https://unknown-store.example/orders";
-    await harness.serve(
-      unknownList,
-      listOf(
-        cardLinking("UK-101", "/orders/UK-101") +
-          cardLinking("UK-102", "/orders/UK-102"),
-      ),
-    );
-    const unknownTab = await visit(harness, unknownList);
-    await popupFor(options, unknownTab);
-    await expect(options.locator("#backfill")).toBeVisible();
-    await expect(options.locator("#backfill-status")).toHaveText(
-      "Cubby doesn’t have a matching store for this site yet.",
-    );
-    await expect(options.locator("#backfill-sync")).toBeHidden();
-    await expect(options.locator("#backfill-matched")).toBeHidden();
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("split-line order heading + #id captures passively, and non-semantic support link clusters drop without hiding refund notices", async () => {
   const harness = await launch("consented");
   try {
@@ -856,10 +637,6 @@ test("split-line order heading + #id captures passively, and non-semantic suppor
         </div>
       </body></html>`,
     );
-    harness.mock.setConfig((config) => {
-      config.approvedDomains = ["store.example.test"];
-      config.settings.approvedDomains = ["store.example.test"];
-    });
     await connect(harness);
     await visit(harness, page);
     // Passive capture runs both initial inspection and lightweight passive recheck.

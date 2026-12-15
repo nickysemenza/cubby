@@ -18,8 +18,10 @@ export type Detected = {
   orderId: string | null;
   candidateOrderIds: string[];
   orderLocatorUrl: string | null;
-  /** Order rows with their own detail link, on an order list. */
-  visibleOrderCount: number;
+  /** Short trimmed excerpt of the page body for fuzzy catalog matching. */
+  snippet?: string;
+  /** True when the page looks like a sign-in wall or CAPTCHA challenge. */
+  challenge?: boolean;
 };
 
 /** Debug payload returned for the popup's collapsed "Inspect page" drawer. */
@@ -54,6 +56,10 @@ export type WorkerRequest =
       destination: ClipDestination;
       intent?: ClipIntent;
       targets?: ClipTargets;
+      /** Detected sanitized page URL this action is bound to; rejects tab drift. */
+      expectedPageUrl?: string;
+      /** Raw live tab URL this action is bound to; checked before and after staging. */
+      expectedTabUrl?: string;
     }
   | { type: "detect"; tabId: number }
   | { type: "inspect-debug"; tabId: number }
@@ -63,18 +69,15 @@ export type WorkerRequest =
       badge: "known" | "order" | "clear";
       title?: string;
     }
-  | { type: "missing-orders"; tabId: number }
-  /**
-   * `sync` saves the list's missing orders and itemizes its unitemized ones;
-   * `enrich` enriches its itemized orders. The worker re-reads the list and
-   * asks Cubby again; `orderIds` only narrows what it found.
-   */
   | {
-      type: "sync-orders";
-      tabId: number;
-      mode: "sync" | "enrich";
-      orderIds: string[];
+      type: "investigate";
+      targetKind: "purchase" | "vendor_account" | "product";
+      shortcode: string;
+      url?: string;
+      targetLabel: string;
     }
+  | { type: "run-status"; runShortcode: string }
+  | { type: "dismiss-active-run" }
   | { type: "sync-config" };
 
 export function sendToWorker<T>(request: WorkerRequest): Promise<T> {

@@ -1,42 +1,38 @@
 /**
  * The toolbar popup, also served as the options page.
  *
- * It shows the connection and local pause switch, the live Cubby memory for
- * the current page (`POST /api/capture/context`) with the one action that
- * moves it forward (Save, Itemize, Enrich, Review or View), the order-list
- * strip (Sync missing orders, Enrich existing orders) on any store's order
- * list, Chrome access gaps, and recent activity. Nothing is injected into any
- * web page.
+ * Streamlined 0.15.0 layout:
+ * 1. Header + Connection + Pause switch + Settings ↗.
+ * 2. Live Pi Run strip (polls `GET /api/capture/runs/:shortcode` while open).
+ * 3. Current page card:
+ *    - Exact match (Purchase / Product / Recipe) + Investigate in Cubby
+ *    - Fuzzy Jev match ("Looks like [Name]") with explicit Link vs Save as new
+ *    - New page 1-click Save + Investigate store (when VendorAccount matches)
+ *    - Compact "Similar in Cubby" links
+ * 4. Chrome access gap (broad all-sites grant if missing) & Recent activity.
  */
 import type {
   ClipDestination,
   ClipIntent,
   ContextRequest,
+  InvestigateResponse,
   PageContext,
+  RunStatusResponse,
   Stage,
 } from "./api.ts";
-import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
-import type { MissingOrdersResult } from "./background-tasks.ts";
+import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
 import { CAPTURE_ORIGINS } from "./capture-origins.ts";
 import {
   BROAD_ORIGINS,
-  domainApproved,
   hasBroadAccess,
   isDenied,
-  originPatternsForDomain,
   syncConfig,
 } from "./config-sync.ts";
-import {
-  displayDomain,
-  exactApprovalDomain,
-  hostMatches,
-  hostOf,
-} from "./deny-list.ts";
+import { displayDomain } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type DebugSnapshot, type Detected } from "./messages.ts";
 import {
-  orderListKey,
   parseConnectionCode,
   readSession,
   readState,
@@ -198,10 +194,11 @@ type PageInfo = {
   denied: boolean;
   detected: Detected | null;
   context: PageContext | null;
-  missing: MissingOrdersResult | null;
 };
 
 let page: PageInfo | null = null;
+let liveRunStatus: RunStatusResponse | null = null;
+let runPollTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** The tab the popup describes: the active tab, unless it is this page. */
 async function currentTab() {
@@ -217,12 +214,12 @@ function contextRequest(detected: Detected): ContextRequest {
     .map((id) => id.trim())
     .filter((id) => id && id.length <= 64)
     .slice(0, 5);
+  const snippet = detected.snippet?.trim().slice(0, 600);
   return {
     url: detected.pageUrl,
     ...(detected.canonicalUrl && isHttpsUrl(detected.canonicalUrl)
       ? { canonicalUrl: detected.canonicalUrl }
       : {}),
-    // Weaker candidates go only when no single order number stands out.
     ...(detected.orderId && detected.orderId.length <= 64
       ? { orderId: detected.orderId }
       : candidates.length
@@ -235,6 +232,7 @@ function contextRequest(detected: Detected): ContextRequest {
       ? { identifiers: detected.identifiers.slice(0, 10) }
       : {}),
     ...(title ? { title } : {}),
+    ...(snippet ? { snippet } : {}),
   };
 }
 
@@ -253,52 +251,38 @@ async function loadPage(state: ExtensionState) {
     denied,
     detected: null,
     context: null,
-    missing: null,
   };
   page = info;
   if (denied || state.paused) return;
-  const config = state.config?.config;
   info.detected = await sendToWorker<Detected | null>({
     type: "detect",
     tabId: tab.id,
   }).catch(() => null);
   await render();
-  const latestConfig = (await readState()).config?.config ?? config;
-  const tabId = tab.id;
-  await Promise.all([
-    maybeLoadContext(info),
-    latestConfig && (info.detected?.visibleOrderCount ?? 0) > 0
-      ? sendToWorker<MissingOrdersResult>({ type: "missing-orders", tabId })
-          .catch(() => null)
-          .then((missing) => {
-            info.missing = missing;
-            return render();
-          })
-      : null,
-  ]);
+  await maybeLoadContext(info);
   await render();
 }
 
-/** Pages whose context was already asked for, so it is asked once. */
 const contextRequested = new WeakSet<PageInfo>();
 
-/**
- * Asks Cubby about the detected page once live popup memory is on. Called
- * when the page is detected and again when the popup's config sync lands,
- * so a policy that just turned it on is honored without a reopen.
- */
 async function maybeLoadContext(info: PageInfo | null) {
   if (!info?.detected || contextRequested.has(info)) return;
-  if (!(await readState()).config?.config.settings.livePopupMemory) return;
   contextRequested.add(info);
   await loadContext(info);
   await render();
 }
 
-/** Asks Cubby what it knows about the detected page. */
+/** Asks Cubby what it knows about the detected page (exact + Jev fuzzy). */
 async function loadContext(info: PageInfo) {
-  const { connection } = await readState();
-  if (!connection || !info.detected || !isHttpsUrl(info.detected.pageUrl))
+  const state = await readState();
+  const { connection } = state;
+  if (
+    !connection ||
+    !info.detected ||
+    info.detected.challenge ||
+    !isHttpsUrl(info.detected.pageUrl) ||
+    isDenied(info.detected.pageUrl, state)
+  )
     return;
   const response = await cubby<PageContext>(connection, "context", {
     body: contextRequest(info.detected),
@@ -316,6 +300,30 @@ async function loadContext(info: PageInfo) {
           title: `In Cubby · ${hit.shortcode}`,
         }).catch(() => {});
       }
+    }
+  }
+}
+
+async function pollActiveRunOnce() {
+  if (runPollTimer !== null) {
+    clearTimeout(runPollTimer);
+    runPollTimer = null;
+  }
+  const session = await readSession();
+  const activeRun = session.activeRun;
+  if (!activeRun) {
+    liveRunStatus = null;
+    return;
+  }
+  const status = await sendToWorker<RunStatusResponse | null>({
+    type: "run-status",
+    runShortcode: activeRun.runShortcode,
+  }).catch(() => null);
+  if (status) {
+    liveRunStatus = status;
+    await render();
+    if (status.status === "running") {
+      runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
     }
   }
 }
@@ -369,9 +377,98 @@ async function render() {
 
   await renderAccess(state);
   if (version !== revision) return;
-  renderCurrent(state, session);
+  renderActiveRun(state, session);
+  renderCurrent(state);
   renderDebugDrawer(state);
   renderRecent(state);
+}
+
+function renderActiveRun(state: ExtensionState, session: SessionState) {
+  const section = byId("active-run-section");
+  const card = byId("active-run");
+  const run = session.activeRun;
+  const origin = state.connection?.origin;
+  if (!run || !origin || state.connection?.refusedAt) {
+    section.hidden = true;
+    card.replaceChildren();
+    return;
+  }
+  section.hidden = false;
+  card.replaceChildren();
+
+  const status =
+    liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null;
+  const statusKind = status?.status ?? "running";
+  const pillText = status?.pendingIntervention
+    ? "Needs you"
+    : status?.pendingProposal
+      ? "Ready to review"
+      : statusKind === "completed"
+        ? "Done"
+        : statusKind === "failed"
+          ? "Failed"
+          : statusKind === "cancelled"
+            ? "Cancelled"
+            : "Investigating";
+  const pillClass = status?.pendingIntervention
+    ? "pill warn"
+    : statusKind === "failed"
+      ? "pill problem"
+      : statusKind === "completed" || status?.pendingProposal
+        ? "pill ok"
+        : "pill";
+
+  const header = element("div", { className: "run-header" });
+  const titleWrap = element("div", { className: "run-title" });
+  titleWrap.append(
+    element("span", { className: pillClass, text: pillText }),
+    element("strong", { className: "memory-code", text: run.runShortcode }),
+  );
+  const dismiss = element("button", {
+    className: "secondary run-dismiss",
+    text: "Dismiss",
+  });
+  dismiss.type = "button";
+  dismiss.addEventListener("click", () => {
+    liveRunStatus = null;
+    if (runPollTimer !== null) {
+      clearTimeout(runPollTimer);
+      runPollTimer = null;
+    }
+    void sendToWorker({ type: "dismiss-active-run" }).then(() => render());
+  });
+  header.append(titleWrap, dismiss);
+  card.append(header);
+
+  const subtitle = status?.pendingIntervention
+    ? status.pendingIntervention.prompt
+    : status?.pendingProposal
+      ? `${status.pendingProposal.summary} (${status.pendingProposal.actionCount} ${status.pendingProposal.actionCount === 1 ? "change" : "changes"})`
+      : status?.summary || status?.stage || `Checking ${run.targetLabel}…`;
+  card.append(element("p", { text: subtitle }));
+
+  const actions = element("div", { className: "actions" });
+  const runHref = new URL(status?.runUrl ?? run.runUrl, origin).href;
+  if (
+    status?.pendingIntervention?.openUrl &&
+    isHttpsUrl(status.pendingIntervention.openUrl)
+  ) {
+    actions.append(
+      link(
+        status.pendingIntervention.openUrl,
+        "Open site to continue ↗",
+        "button-link",
+      ),
+    );
+  }
+  actions.append(
+    link(
+      runHref,
+      status?.pendingProposal ? "Review Run in Cubby ↗" : "Open Run in Cubby ↗",
+      status?.pendingIntervention?.openUrl ? "entity-link" : "button-link",
+    ),
+  );
+  card.append(actions);
 }
 
 let debugSnapshot: DebugSnapshot | null = null;
@@ -453,7 +550,6 @@ function renderDebugBody() {
         snap.checkoutForm ? "checkout" : null,
         snap.challenge ? "challenge" : null,
         snap.conflictingOrderIds ? "conflicting-ids" : null,
-        snap.visibleOrderCount > 0 ? `orders:${snap.visibleOrderCount}` : null,
         snap.lineEvidenceCount > 0 ? `lines:${snap.lineEvidenceCount}` : null,
       ]
         .filter(Boolean)
@@ -471,7 +567,11 @@ function renderDebugBody() {
       ? `${ctx.product.shortcode} (${ctx.product.name})`
       : ctx?.recipe
         ? `${ctx.recipe.shortcode} (${ctx.recipe.title})`
-        : "none";
+        : ctx?.fuzzyProduct
+          ? `fuzzy:${ctx.fuzzyProduct.shortcode} (${ctx.fuzzyProduct.name})`
+          : ctx?.fuzzyRecipe
+            ? `fuzzy:${ctx.fuzzyRecipe.shortcode} (${ctx.fuzzyRecipe.title})`
+            : "none";
   rows.push(["Cubby match", matchLabel]);
   for (const [label, value] of rows) {
     meta.append(element("dt", { text: label }), element("dd", { text: value }));
@@ -552,9 +652,6 @@ function targetsFor(value: string | null): ClipTargets {
         : {};
 }
 
-const MAX_ACCESS_ROWS = 5;
-let showAllAccess = false;
-
 async function renderAccess(state: ExtensionState) {
   const config = state.config?.config;
   const section = byId("access");
@@ -563,115 +660,33 @@ async function renderAccess(state: ExtensionState) {
     section.hidden = true;
     return;
   }
-  const activeHost = page && !page.denied ? hostOf(page.url) : null;
-  const domainRows: HTMLLIElement[] = [];
-  let requestedBroad = false;
-  const hasWildcard = config.approvedDomains.includes("*");
-  if (hasWildcard && !(await hasBroadAccess())) {
-    requestedBroad = true;
-    const item = element("li", { className: "card access-row" });
-    item.append(
-      element("span", {
-        text: "All stores are approved in Cubby, but Chrome needs access on all sites.",
-      }),
-    );
-    const grant = element("button", { text: "Allow on all sites" });
-    grant.type = "button";
-    grant.dataset["domain"] = "*";
-    grant.addEventListener("click", () => {
-      void chrome.permissions
-        .request({ origins: BROAD_ORIGINS })
-        .catch(() => false)
-        .then((allowed) => {
-          if (!allowed) showError("Chrome access to all sites is still off.");
-          void sendToWorker({ type: "sync-config" }).finally(() => {
-            void render();
-          });
+  if (await hasBroadAccess()) {
+    section.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  const item = element("li", { className: "card access-row" });
+  item.append(
+    element("span", {
+      text: "Chrome needs site access so Cubby can read pages and run investigations.",
+    }),
+  );
+  const grant = element("button", { text: "Allow on all sites" });
+  grant.type = "button";
+  grant.addEventListener("click", () => {
+    void chrome.permissions
+      .request({ origins: BROAD_ORIGINS })
+      .catch(() => false)
+      .then((allowed) => {
+        if (!allowed) showError("Chrome access to all sites is still off.");
+        void sendToWorker({ type: "sync-config" }).finally(() => {
+          void render();
         });
-    });
-    item.append(grant);
-    domainRows.push(item);
-  }
-  const ordered = hasWildcard
-    ? []
-    : [...config.approvedDomains].sort(
-        (a, b) =>
-          Number(Boolean(activeHost && hostMatches(activeHost, b))) -
-          Number(Boolean(activeHost && hostMatches(activeHost, a))),
-      );
-  for (const domain of ordered) {
-    const origins = originPatternsForDomain(domain);
-    if (!origins.length || (await chrome.permissions.contains({ origins })))
-      continue;
-    const item = element("li", { className: "card access-row" });
-    item.append(
-      element("span", {
-        text: `${domain} is approved in Cubby but Chrome can’t read it here.`,
-      }),
-    );
-    const grant = element("button", { text: "Grant Chrome access" });
-    grant.type = "button";
-    grant.dataset["domain"] = domain;
-    grant.addEventListener("click", () => {
-      // Requested inside the click so Chrome sees the member's gesture.
-      void chrome.permissions
-        .request({ origins })
-        .catch(() => false)
-        .then((allowed) => {
-          if (!allowed) showError(`Chrome access to ${domain} is still off.`);
-          void sendToWorker({ type: "sync-config" }).finally(() => {
-            void render();
-          });
-        });
-    });
-    item.append(grant);
-    domainRows.push(item);
-  }
-  const rows: HTMLLIElement[] = showAllAccess
-    ? domainRows
-    : domainRows.slice(0, MAX_ACCESS_ROWS);
-  if (!showAllAccess && domainRows.length > MAX_ACCESS_ROWS) {
-    const moreItem = element("li", { className: "card access-row" });
-    const remaining = domainRows.length - MAX_ACCESS_ROWS;
-    const showMore = element("button", {
-      className: "secondary",
-      text: `Show ${remaining} more ${remaining === 1 ? "store" : "stores"}`,
-    });
-    showMore.type = "button";
-    showMore.addEventListener("click", () => {
-      showAllAccess = true;
-      void render();
-    });
-    moreItem.append(showMore);
-    rows.push(moreItem);
-  }
-  if (
-    !requestedBroad &&
-    config.settings.checkoutBadgeDetection &&
-    !(await hasBroadAccess())
-  ) {
-    const item = element("li", { className: "card access-row" });
-    item.append(
-      element("span", {
-        text: "Spot orders on new stores (checked on this Mac only).",
-      }),
-    );
-    const grant = element("button", {
-      className: "secondary",
-      text: "Allow on all sites",
-    });
-    grant.type = "button";
-    grant.addEventListener("click", () => {
-      void chrome.permissions
-        .request({ origins: BROAD_ORIGINS })
-        .catch(() => false)
-        .then(() => render());
-    });
-    item.append(grant);
-    rows.push(item);
-  }
-  section.hidden = rows.length === 0;
-  list.replaceChildren(...rows);
+      });
+  });
+  item.append(grant);
+  section.hidden = false;
+  list.replaceChildren(item);
 }
 
 const usd = new Intl.NumberFormat("en-US", {
@@ -688,7 +703,6 @@ function money(amount: number | null | undefined) {
   return amount == null || !Number.isFinite(amount) ? null : usd.format(amount);
 }
 
-/** A `YYYY-MM-DD` or ISO date as the popup shows it. */
 function shortDate(value: string | null) {
   if (!value) return null;
   const date = new Date(
@@ -710,11 +724,6 @@ const isProblem = (record: ActivityRecord) =>
   ["failed", "refused", "needs_human"].includes(record.outcome) ||
   record.stage === "needs_review";
 
-/**
- * An order line's thumbnail: an HTTPS image on a host the extension may read
- * (Cubby's own media or the store's), with no query string, credentials or
- * referrer.
- */
 function thumbnail(imageUrl: string | undefined, state: ExtensionState) {
   if (!imageUrl || !isHttpsUrl(imageUrl)) return null;
   const url = new URL(imageUrl);
@@ -817,7 +826,6 @@ function percent(score: number | null) {
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
-/** What an itemized order still lacks, in plain words. */
 function gapSummary(purchase: NonNullable<PageContext["purchase"]>) {
   return [
     purchase.unlinkedItemCount > 0
@@ -835,7 +843,6 @@ function gapSummary(purchase: NonNullable<PageContext["purchase"]>) {
     .join(" · ");
 }
 
-/** The outcome of the memory card's last action, kept across re-renders. */
 let memoryOutcome: {
   url: string;
   text: string;
@@ -843,39 +850,88 @@ let memoryOutcome: {
   shortcode: string | null;
 } | null = null;
 
-/** Sends the current order page with `intent`, then refreshes the memory. */
-function runOrderAction(
-  info: PageInfo,
-  intent: ClipIntent,
-  targetPurchaseId: string,
-  button: HTMLButtonElement,
-) {
-  if (info.tab.id === undefined) return;
-  button.disabled = true;
+function launchInvestigate(options: {
+  targetKind: "purchase" | "vendor_account" | "product";
+  shortcode: string;
+  url?: string;
+  targetLabel: string;
+  button: HTMLButtonElement;
+  info: PageInfo;
+}) {
+  options.button.disabled = true;
   memoryOutcome = {
-    url: info.url,
-    text:
-      intent === "enrich"
-        ? "Enriching…"
-        : intent === "itemize"
-          ? "Itemizing…"
-          : "Refreshing…",
+    url: options.info.url,
+    text: "Starting Pi investigation…",
+    problem: false,
+    shortcode: null,
+  };
+  void render();
+  void sendToWorker<
+    { ok: true; run: InvestigateResponse } | { ok: false; message: string }
+  >({
+    type: "investigate",
+    targetKind: options.targetKind,
+    shortcode: options.shortcode,
+    ...(options.url ? { url: options.url } : {}),
+    targetLabel: options.targetLabel,
+  })
+    .catch(() => null)
+    .then(async (res) => {
+      options.button.disabled = false;
+      if (!res?.ok) {
+        memoryOutcome = {
+          url: options.info.url,
+          text: res?.message ?? "Couldn’t start investigation.",
+          problem: true,
+          shortcode: null,
+        };
+        await render();
+        return;
+      }
+      memoryOutcome = {
+        url: options.info.url,
+        text: `Started ${res.run.runShortcode}.`,
+        problem: false,
+        shortcode: res.run.runShortcode,
+      };
+      await render();
+      void pollActiveRunOnce();
+    });
+}
+
+function runDirectClip(options: {
+  info: PageInfo;
+  destination: ClipDestination;
+  intent?: ClipIntent;
+  targets?: ClipTargets;
+  busyText: string;
+  button: HTMLButtonElement;
+}) {
+  if (options.info.tab.id === undefined) return;
+  options.button.disabled = true;
+  memoryOutcome = {
+    url: options.info.url,
+    text: options.busyText,
     problem: false,
     shortcode: null,
   };
   void render();
   void sendToWorker<ClipResult>({
     type: "clip",
-    tabId: info.tab.id,
-    destination: "order",
-    intent,
-    targets: { targetPurchaseId },
+    tabId: options.info.tab.id,
+    destination: options.destination,
+    ...(options.intent ? { intent: options.intent } : {}),
+    ...(options.targets ? { targets: options.targets } : {}),
+    ...(options.info.detected?.pageUrl
+      ? { expectedPageUrl: options.info.detected.pageUrl }
+      : {}),
+    expectedTabUrl: options.info.url,
   })
     .catch(() => null)
     .then(async (outcome) => {
       memoryOutcome = outcome?.ok
         ? {
-            url: info.url,
+            url: options.info.url,
             text: clipSummary(outcome.response),
             problem:
               outcome.response.stage === "needs_review" ||
@@ -883,21 +939,61 @@ function runOrderAction(
             shortcode: outcome.response.entity?.shortcode ?? null,
           }
         : {
-            url: info.url,
-            text: outcome?.message ?? "Couldn’t send this order.",
+            url: options.info.url,
+            text: outcome?.message ?? "Couldn’t save this page.",
             problem: true,
             shortcode: null,
           };
-      if (outcome?.ok) await loadContext(info);
+      if (outcome?.ok) await loadContext(options.info);
       await render();
     });
 }
 
-/** The live Cubby memory card for a known Purchase or Product. */
+function formatProductDetails(
+  product: NonNullable<PageContext["product"]>,
+): string {
+  const countUnit =
+    product.stockUnit &&
+    !/^(?:each|count|unit|units|item|items)$/iu.test(product.stockUnit)
+      ? ` ${product.stockUnit}`
+      : "";
+  const qtyLabel =
+    product.stockCount != null ? `${product.stockCount}${countUnit}` : null;
+  const moreRooms =
+    product.otherLocationCount > 0
+      ? ` +${product.otherLocationCount} more`
+      : "";
+  const stock = product.primaryLocation
+    ? qtyLabel
+      ? `${product.primaryLocation} (${qtyLabel})${moreRooms}`
+      : `${product.primaryLocation}${moreRooms}`
+    : null;
+  return [
+    product.purchaseCount > 0 ? `Bought ${product.purchaseCount}×` : null,
+    money(product.lastPrice) ? `last ${money(product.lastPrice)}` : null,
+    stock,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Live Cubby memory card: exact match OR Jev fuzzy match (with explicit Link vs New). */
 function renderMemory(origin: string, info: PageInfo) {
   const context = info.context;
   const memory = byId("memory");
   memory.replaceChildren();
+  const appendOutcome = () => {
+    if (memoryOutcome?.url !== info.url) return;
+    const outcome = element("p", {
+      className: "memory-result",
+      text: memoryOutcome.text,
+    });
+    outcome.id = "memory-result";
+    outcome.setAttribute("role", "status");
+    outcome.classList.toggle("problem", memoryOutcome.problem);
+    memory.append(outcome);
+  };
+
   if (context?.purchase) {
     const purchase = context.purchase;
     const score = percent(purchase.completenessScore);
@@ -921,53 +1017,46 @@ function renderMemory(origin: string, info: PageInfo) {
       memory.append(element("p", { className: "memory-gaps", text: gaps }));
     const actions = element("div", { className: "actions memory-actions" });
     const href = new URL("/" + purchase.shortcode, origin).href;
-    const actionButton = (
-      text: string,
-      intent: ClipIntent,
-      secondary = false,
-    ) => {
-      const button = element("button", {
-        text,
-        ...(secondary ? { className: "secondary" } : {}),
-      });
-      button.type = "button";
-      button.id = secondary ? "memory-refresh" : "memory-action";
-      button.addEventListener("click", () =>
-        runOrderAction(info, intent, purchase.shortcode, button),
+    if (purchase.recommendedAction === "itemize") {
+      const itemize = element("button", { text: "Itemize order" });
+      itemize.type = "button";
+      itemize.id = "memory-action";
+      itemize.addEventListener("click", () =>
+        runDirectClip({
+          info,
+          destination: "order",
+          intent: "itemize",
+          targets: { targetPurchaseId: purchase.shortcode },
+          busyText: "Itemizing…",
+          button: itemize,
+        }),
       );
-      return button;
-    };
-    switch (purchase.recommendedAction) {
-      case "itemize":
-        actions.append(actionButton("Itemize order", "itemize"));
-        break;
-      case "enrich":
-        actions.append(actionButton("Enrich order", "enrich"));
-        break;
-      case "review":
-        actions.append(link(href, "Review in Cubby ↗", "button-link"));
-        break;
-      case "view":
-        actions.append(
-          link(href, "View in Cubby ↗", "button-link"),
-          actionButton("Refresh", "save", true),
-        );
-        break;
+      actions.append(itemize);
+    } else if (purchase.recommendedAction === "review") {
+      actions.append(link(href, "Review in Cubby ↗", "button-link"));
     }
-    memory.append(actions, entityLinks(origin, purchase.shortcode));
-    if (memoryOutcome?.url === info.url) {
-      const outcome = element("p", {
-        className: "memory-result",
-        text: memoryOutcome.text,
+    const investigate = element("button", {
+      text: "Investigate in Cubby",
+      ...(actions.childElementCount > 0 ? { className: "secondary" } : {}),
+    });
+    investigate.type = "button";
+    investigate.id = "memory-investigate";
+    investigate.addEventListener("click", () => {
+      const safePageUrl =
+        info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
+      launchInvestigate({
+        targetKind: "purchase",
+        shortcode: purchase.shortcode,
+        ...(safePageUrl ? { url: safePageUrl } : {}),
+        targetLabel: purchase.title || purchase.shortcode,
+        button: investigate,
+        info,
       });
-      outcome.id = "memory-result";
-      outcome.setAttribute("role", "status");
-      outcome.classList.toggle("problem", memoryOutcome.problem);
-      memory.append(outcome);
-    }
+    });
+    actions.append(investigate);
+    memory.append(actions, entityLinks(origin, purchase.shortcode));
+    appendOutcome();
   } else if (context?.orderStatus === "held") {
-    // A clipped receipt waits for review and is on no Purchase yet: saving
-    // it again would only hold another copy.
     const actions = element("div", { className: "actions memory-actions" });
     actions.append(
       link(
@@ -985,37 +1074,34 @@ function renderMemory(origin: string, info: PageInfo) {
     );
   } else if (context?.product) {
     const product = context.product;
-    const countUnit =
-      product.stockUnit &&
-      !/^(?:each|count|unit|units|item|items)$/iu.test(product.stockUnit)
-        ? ` ${product.stockUnit}`
-        : "";
-    const qtyLabel =
-      product.stockCount != null ? `${product.stockCount}${countUnit}` : null;
-    const moreRooms =
-      product.otherLocationCount > 0
-        ? ` +${product.otherLocationCount} more`
-        : "";
-    const stock = product.primaryLocation
-      ? qtyLabel
-        ? `${product.primaryLocation} (${qtyLabel})${moreRooms}`
-        : `${product.primaryLocation}${moreRooms}`
-      : null;
-    const details = [
-      product.purchaseCount > 0 ? `Bought ${product.purchaseCount}×` : null,
-      money(product.lastPrice) ? `last ${money(product.lastPrice)}` : null,
-      stock,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const details = formatProductDetails(product);
+    const actions = element("div", { className: "actions memory-actions" });
+    const investigate = element("button", { text: "Investigate in Cubby" });
+    investigate.type = "button";
+    investigate.id = "memory-investigate";
+    investigate.addEventListener("click", () => {
+      const safePageUrl =
+        info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
+      launchInvestigate({
+        targetKind: "product",
+        shortcode: product.shortcode,
+        ...(safePageUrl ? { url: safePageUrl } : {}),
+        targetLabel: product.name,
+        button: investigate,
+        info,
+      });
+    });
+    actions.append(investigate);
     memory.append(
       element("span", { className: "pill", text: "In Cubby" }),
       element("strong", { className: "memory-code", text: product.shortcode }),
       element("p", {
         text: details ? `${product.name} · ${details}` : product.name,
       }),
+      actions,
       entityLinks(origin, product.shortcode, "Open"),
     );
+    appendOutcome();
   } else if (context?.recipe) {
     const recipe = context.recipe;
     const cooked =
@@ -1039,87 +1125,161 @@ function renderMemory(origin: string, info: PageInfo) {
       const addCover = element("button", { text: "Add cover photo" });
       addCover.type = "button";
       addCover.id = "memory-action";
-      addCover.addEventListener("click", () => {
-        if (info.tab.id === undefined) return;
-        addCover.disabled = true;
-        memoryOutcome = {
-          url: info.url,
-          text: "Adding cover photo…",
-          problem: false,
-          shortcode: recipe.shortcode,
-        };
-        void render();
-        void sendToWorker<ClipResult>({
-          type: "clip",
-          tabId: info.tab.id,
+      addCover.addEventListener("click", () =>
+        runDirectClip({
+          info,
           destination: "recipe",
           targets: { targetRecipeId: recipe.shortcode },
-        })
-          .catch(() => null)
-          .then(async (outcome) => {
-            memoryOutcome = outcome?.ok
-              ? {
-                  url: info.url,
-                  text:
-                    outcome.response.attachedMedia.length > 0
-                      ? "Cover photo added."
-                      : clipSummary(outcome.response),
-                  problem: false,
-                  shortcode: outcome.response.entity?.shortcode ?? null,
-                }
-              : {
-                  url: info.url,
-                  text: outcome?.message ?? "Couldn’t add cover photo.",
-                  problem: true,
-                  shortcode: null,
-                };
-            if (outcome?.ok) await loadContext(info);
-            await render();
-          });
-      });
+          busyText: "Adding cover photo…",
+          button: addCover,
+        }),
+      );
       actions.append(addCover);
       memory.append(actions);
     }
     memory.append(entityLinks(origin, recipe.shortcode, "Open"));
-    if (memoryOutcome?.url === info.url) {
-      const outcome = element("p", {
-        className: "memory-result",
-        text: memoryOutcome.text,
-      });
-      outcome.id = "memory-result";
-      outcome.setAttribute("role", "status");
-      outcome.classList.toggle("problem", memoryOutcome.problem);
-      memory.append(outcome);
-    }
+    appendOutcome();
+  } else if (context?.fuzzyProduct) {
+    const match = context.fuzzyProduct;
+    const details = formatProductDetails(match);
+    memory.append(
+      element("span", { className: "pill warn", text: "Possible match" }),
+      element("strong", { className: "memory-code", text: match.shortcode }),
+      element("p", {
+        text: `Looks like ${match.name}${details ? ` · ${details}` : ""}`,
+      }),
+    );
+    const actions = element("div", { className: "actions memory-actions" });
+    const linkBtn = element("button", { text: "Link & enrich existing" });
+    linkBtn.type = "button";
+    linkBtn.id = "fuzzy-link";
+    linkBtn.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "product",
+        targets: { targetProductId: match.shortcode },
+        busyText: "Linking & enriching…",
+        button: linkBtn,
+      }),
+    );
+    const saveNewBtn = element("button", {
+      className: "secondary",
+      text: "Save as new",
+    });
+    saveNewBtn.type = "button";
+    saveNewBtn.id = "fuzzy-save-new";
+    saveNewBtn.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "product",
+        targets: { forceCreate: true },
+        busyText: "Saving as new…",
+        button: saveNewBtn,
+      }),
+    );
+    actions.append(linkBtn, saveNewBtn);
+    memory.append(
+      actions,
+      entityLinks(origin, match.shortcode, "Open existing"),
+    );
+    appendOutcome();
+  } else if (context?.fuzzyRecipe) {
+    const match = context.fuzzyRecipe;
+    memory.append(
+      element("span", { className: "pill warn", text: "Possible match" }),
+      element("strong", { className: "memory-code", text: match.shortcode }),
+      element("p", { text: `Looks like ${match.title}` }),
+    );
+    const actions = element("div", { className: "actions memory-actions" });
+    const linkBtn = element("button", { text: "Link & enrich existing" });
+    linkBtn.type = "button";
+    linkBtn.id = "fuzzy-link";
+    linkBtn.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "recipe",
+        intent: "enrich",
+        targets: { targetRecipeId: match.shortcode },
+        busyText: "Linking & enriching…",
+        button: linkBtn,
+      }),
+    );
+    const saveNewBtn = element("button", {
+      className: "secondary",
+      text: "Save as new",
+    });
+    saveNewBtn.type = "button";
+    saveNewBtn.id = "fuzzy-save-new";
+    saveNewBtn.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "recipe",
+        targets: { forceCreate: true },
+        busyText: "Saving as new…",
+        button: saveNewBtn,
+      }),
+    );
+    actions.append(linkBtn, saveNewBtn);
+    memory.append(
+      actions,
+      entityLinks(origin, match.shortcode, "Open existing"),
+    );
+    appendOutcome();
   }
   memory.hidden = memory.childElementCount === 0;
 }
 
+function renderSimilar(origin: string, info: PageInfo) {
+  const box = byId("similar");
+  const similar = info.context?.similarProducts ?? [];
+  if (!similar.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren(
+    element("p", { className: "similar-heading", text: "Similar in Cubby" }),
+  );
+  const list = element("ul", { className: "similar-list" });
+  for (const item of similar.slice(0, 3)) {
+    const li = element("li");
+    li.append(
+      element("span", { className: "similar-name", text: item.name }),
+      link(
+        new URL("/" + item.shortcode, origin).href,
+        item.shortcode + " ↗",
+        "order-link",
+      ),
+    );
+    list.append(li);
+  }
+  box.append(list);
+}
+
 let clipKey = "";
-/** The primary save action for an unseen page. */
+/** The primary save action for an unseen page (plus Investigate store when known). */
 function renderClipper(state: ExtensionState, info: PageInfo) {
   const clipper = byId("clipper");
   const detected = info.detected;
   const config = state.config?.config;
-  const known =
+  const matched =
     info.context?.purchase ||
     info.context?.product ||
     info.context?.recipe ||
+    info.context?.fuzzyProduct ||
+    info.context?.fuzzyRecipe ||
     info.context?.orderStatus === "held";
-  if (
-    !detected ||
-    !config ||
-    known ||
-    detected.kind === "order_list" ||
-    detected.kind === "pdf"
-  ) {
+  if (!detected || !config || matched || detected.kind === "pdf") {
     clipper.hidden = true;
     return;
   }
   clipper.hidden = false;
-  const key = `${info.url}|${detected.kind}|${info.context ? JSON.stringify([info.context.domainApproved, info.context.suggestedApprovalDomain]) : 0}`;
+  const vendorAcct = info.context?.vendorAccount ?? null;
+  const key = `${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}`;
   if (clipKey === key) return;
   clipKey = key;
+
   byId("clip-kind").textContent = KIND_LABELS[detected.kind];
   byId("clip-title").textContent = detected.title || displayDomain(info.url);
   const slot = byId("clip-image-slot");
@@ -1135,25 +1295,29 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     image.addEventListener("error", () => image.remove(), { once: true });
     slot.append(image);
   }
+
   const modeField = byId<HTMLFieldSetElement>("clip-mode");
   const pickerBox = byId("clip-picker");
-  modeField.hidden = detected.kind !== "product";
-  byId("clip-note-row").hidden = detected.kind !== "product";
-  const save = byId<HTMLButtonElement>("clip-save");
-  const clipResult = byId("clip-result");
-  clipResult.hidden = true;
-  let chosen: string | null = null;
   const projects = (info.context?.recentProjects ?? []).map((project) => ({
     value: "project:" + project.shortcode,
     label: project.name,
     group: project.shortcode,
   }));
+  modeField.hidden = detected.kind !== "product" || projects.length === 0;
+  byId("clip-note-row").hidden = detected.kind !== "product";
+
+  const save = byId<HTMLButtonElement>("clip-save");
+  const investigateBtn = byId<HTMLButtonElement>("clip-investigate");
+  const clipResult = byId("clip-result");
+  clipResult.hidden = true;
+  let chosen: string | null = null;
+
   const drawPicker = () => {
     const mode =
       document.querySelector<HTMLInputElement>(
         'input[name="clip-mode"]:checked',
       )?.value ?? "product";
-    if (detected.kind === "product" && mode === "project") {
+    if (detected.kind === "product" && mode === "project" && projects.length) {
       pickerBox.hidden = false;
       picker(pickerBox, "clip-target", projects, (value) => {
         chosen = value;
@@ -1171,25 +1335,6 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     handle(radio, "change", drawPicker);
   drawPicker();
 
-  // Cubby names the exact store scope "Remember" approves; before it answers
-  // (or with live memory off) only the page's own host is offered, stripping
-  // one leading `www.` only when no `www.` remains. The scope shown is the
-  // exact scope sent, so Cubby never approves more or other than the label.
-  const scope = info.context
-    ? info.context.suggestedApprovalDomain
-    : (() => {
-        const host = hostOf(info.url);
-        return host ? exactApprovalDomain(host) : null;
-      })();
-  const approved = info.context
-    ? info.context.domainApproved
-    : domainApproved(config, info.url);
-  const rememberRow = byId("remember-row");
-  rememberRow.hidden = approved || !scope;
-  byId("remember-label").textContent =
-    `Remember ${scope ?? ""} for future captures`;
-  byId<HTMLInputElement>("remember").checked = false;
-
   const destination: ClipDestination =
     detected.kind === "recipe"
       ? "recipe"
@@ -1198,6 +1343,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
         : detected.kind === "product"
           ? "product"
           : "auto";
+  save.hidden = detected.kind === "order_list";
   save.textContent =
     detected.kind === "recipe"
       ? "Save recipe"
@@ -1206,14 +1352,35 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
         : detected.kind === "product"
           ? "Save product"
           : "Save to Cubby";
+
+  if (vendorAcct) {
+    investigateBtn.hidden = false;
+    investigateBtn.textContent =
+      detected.kind === "order_list"
+        ? `Investigate ${vendorAcct.vendorName} orders`
+        : "Investigate in Cubby";
+    investigateBtn.disabled = false;
+    handle(investigateBtn, "click", () => {
+      const safePageUrl =
+        info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
+      launchInvestigate({
+        targetKind: "vendor_account",
+        shortcode: vendorAcct.shortcode,
+        ...(safePageUrl ? { url: safePageUrl } : {}),
+        targetLabel: vendorAcct.vendorName,
+        button: investigateBtn,
+        info,
+      });
+    });
+  } else {
+    investigateBtn.hidden = true;
+  }
+
   handle(save, "click", () => {
     if (!info.tab.id) return;
     save.disabled = true;
     const targets: ClipTargets = {
       ...targetsFor(chosen),
-      ...(byId<HTMLInputElement>("remember").checked && scope
-        ? { approveDomain: true, approveDomainScope: scope }
-        : {}),
       ...(detected.kind === "product" &&
       byId<HTMLInputElement>("clip-note").value
         ? { note: byId<HTMLInputElement>("clip-note").value }
@@ -1234,7 +1401,6 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       if (!outcome?.ok) {
         clipResult.classList.add("problem");
         clipResult.textContent = outcome?.message ?? "Couldn’t save.";
-        save.disabled = false;
         return;
       }
       const response = outcome.response;
@@ -1252,154 +1418,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   });
 }
 
-function renderBackfill(
-  state: ExtensionState,
-  session: SessionState,
-  info: PageInfo,
-) {
-  const box = byId("backfill");
-  const status = byId("backfill-status");
-  const sync = byId<HTMLButtonElement>("backfill-sync");
-  const enrich = byId<HTMLButtonElement>("backfill-enrich");
-  const matchedList = byId<HTMLUListElement>("backfill-matched");
-  const missing = info.missing;
-  // A finished sync belongs to the very order list page it ran on: another
-  // page or filter in the same tab offers its own Sync.
-  const listUrl = orderListKey(info.url);
-  const backfill = session.backfill;
-  const progress =
-    backfill &&
-    backfill.tabId === info.tab.id &&
-    listUrl !== null &&
-    backfill.listUrl === listUrl
-      ? backfill
-      : null;
-  sync.hidden = true;
-  enrich.hidden = true;
-  matchedList.hidden = true;
-  matchedList.replaceChildren();
-  if (!missing && !progress) {
-    box.hidden = true;
-    return;
-  }
-  box.hidden = false;
-  if (progress?.running) {
-    status.textContent = `${progress.mode === "enrich" ? "Enriching" : "Syncing"} ${progress.done} of ${progress.total} orders…`;
-    return;
-  }
-  // A finished sync that left orders behind (a failure, a sign-in, a pause or
-  // a worker restart) keeps Retry, for whatever Cubby still reports.
-  const incomplete =
-    progress !== null &&
-    (progress.failed > 0 ||
-      progress.interrupted === true ||
-      progress.done < progress.total);
-  const finished = progress
-    ? `${progress.mode === "enrich" ? "Enriched" : "Synced"} ${progress.succeeded} of ${progress.total} orders.` +
-      (progress.interrupted
-        ? " The sync was interrupted."
-        : progress.failed > 0
-          ? ` ${progress.failed} couldn’t be read.`
-          : "")
-    : "";
-  if (!missing?.ok) {
-    status.textContent = finished || (missing?.message ?? "");
-    return;
-  }
-  const syncIds = missing.syncOrderIds;
-  const enrichIds = missing.enrichOrderIds;
-  const matched = missing.matched ?? [];
-  const missingCount = missing.missingCount;
-  const unitemizedCount = missing.unitemizedCount;
-  const actionParts = [
-    missingCount
-      ? `${missingCount} of ${missing.visible} orders on this page ${missingCount === 1 ? "isn’t" : "aren’t"} in Cubby yet.`
-      : "",
-    unitemizedCount
-      ? `${unitemizedCount} ${unitemizedCount === 1 ? "order needs" : "orders need"} item details.`
-      : "",
-    enrichIds.length
-      ? `${enrichIds.length} ${enrichIds.length === 1 ? "order needs" : "orders need"} Product links or photos.`
-      : "",
-    missing.held > 0
-      ? `${missing.held} ${missing.held === 1 ? "order waits" : "orders wait"} for review in Cubby.`
-      : "",
-  ].filter(Boolean);
-  status.textContent =
-    finished ||
-    (!missing.vendorResolved
-      ? "Cubby doesn’t have a matching store for this site yet."
-      : actionParts.length > 0
-        ? actionParts.join(" ")
-        : matched.length >= missing.visible
-          ? `All ${missing.visible} orders on this page are in Cubby.`
-          : `${matched.length} of ${missing.visible} orders on this page matched in Cubby.`);
-  const orders = (count: number) => `order${count === 1 ? "" : "s"}`;
-  const offer = (
-    button: HTMLButtonElement,
-    mode: "sync" | "enrich",
-    ids: string[],
-    label: string,
-  ) => {
-    // A sync that just finished cleanly is not offered again from the
-    // counts read before it ran.
-    const done = progress !== null && !incomplete && progress.mode === mode;
-    button.hidden = ids.length === 0 || state.paused || done;
-    const retry = progress?.mode === mode && incomplete;
-    button.textContent = `${retry ? "Retry" : mode === "sync" ? "Sync" : "Enrich"} ${ids.length}${label ? ` ${label}` : ""} ${orders(ids.length)}`;
-    button.disabled = false;
-    handle(button, "click", () => {
-      if (info.tab.id === undefined) return;
-      button.disabled = true;
-      void sendToWorker({
-        type: "sync-orders",
-        tabId: info.tab.id,
-        mode,
-        orderIds: ids,
-      });
-    });
-  };
-  const syncLabel =
-    missingCount > 0 && unitemizedCount === 0
-      ? "missing"
-      : missingCount === 0 && unitemizedCount > 0
-        ? "unitemized"
-        : "";
-  offer(sync, "sync", syncIds, syncLabel);
-  offer(enrich, "enrich", enrichIds, "existing");
-  const origin = state.connection?.origin;
-  if (origin && matched.length) {
-    const MAX_MATCHED_ROWS = 10;
-    const rows = matched.slice(0, MAX_MATCHED_ROWS).map((item) => {
-      const li = element("li");
-      li.append(
-        element("span", {
-          className: "backfill-order-id",
-          text: `#${item.orderId.replace(/^#/u, "")}`,
-        }),
-      );
-      const links = entityLinks(
-        origin,
-        item.purchaseShortcode,
-        item.purchaseShortcode,
-      );
-      links.classList.add("backfill-matched-links");
-      li.append(links);
-      return li;
-    });
-    if (matched.length > MAX_MATCHED_ROWS)
-      rows.push(
-        element("li", {
-          className: "muted",
-          text: `+${matched.length - MAX_MATCHED_ROWS} more in Cubby`,
-        }),
-      );
-    matchedList.replaceChildren(...rows);
-    matchedList.hidden = false;
-  }
-}
-
-function renderCurrent(state: ExtensionState, session: SessionState) {
+function renderCurrent(state: ExtensionState) {
   const section = byId("current");
   const { connection } = state;
   const config = state.config?.config;
@@ -1414,7 +1433,7 @@ function renderCurrent(state: ExtensionState, session: SessionState) {
   if (info.denied || state.paused) {
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
-    byId("backfill").hidden = true;
+    byId("similar").hidden = true;
     result.textContent = info.denied
       ? "Cubby doesn’t read this page."
       : "Paused. Nothing on this browser is read or sent.";
@@ -1422,7 +1441,7 @@ function renderCurrent(state: ExtensionState, session: SessionState) {
   }
   renderMemory(connection.origin, info);
   renderClipper(state, info);
-  renderBackfill(state, session, info);
+  renderSimilar(connection.origin, info);
 }
 
 function renderRecent(state: ExtensionState) {
@@ -1464,6 +1483,7 @@ byId("disconnect").addEventListener("click", () => {
     const { connection } = await readState();
     await writeConnection(null);
     page = null;
+    liveRunStatus = null;
     if (connection)
       await cubby(connection, "grant", {
         method: "DELETE",
@@ -1480,7 +1500,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
       ["connection", "config", "paused", "activity"].some((key) =>
         Object.hasOwn(changes, key),
       )) ||
-    (area === "session" && Object.hasOwn(changes, "backfill"))
+    (area === "session" && Object.hasOwn(changes, "activeRun"))
   ) {
     if (renderQueued) return;
     renderQueued = true;
@@ -1491,24 +1511,23 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-/** Syncs config and reads the current page in parallel, rendering as each finishes. */
+/** Syncs config first so newly denied sites are never read, then loads page & active Pi Run. */
 async function start() {
   await render();
   const state = await readState();
   const { connection } = state;
   if (connection && !connection.refusedAt) {
-    const sync = sendToWorker<boolean>({ type: "sync-config" })
-      .catch(() => false)
-      .then((synced) =>
-        synced ? null : syncConfig(connection, { force: true }),
-      )
-      .then(() => maybeLoadContext(page))
-      .then(() => render())
-      .catch(() => {});
-    if (state.config?.config) {
-      await Promise.all([sync, loadPage(state).catch(() => {})]);
-    } else {
-      await sync;
+    void pollActiveRunOnce();
+    let synced = await sendToWorker<boolean>({ type: "sync-config" }).catch(
+      () => false,
+    );
+    if (!synced) {
+      const res = await syncConfig(connection, { force: true }).catch(
+        () => null,
+      );
+      synced = res?.status === "ok";
+    }
+    if (synced) {
       await loadPage(await readState()).catch(() => {});
     }
   }

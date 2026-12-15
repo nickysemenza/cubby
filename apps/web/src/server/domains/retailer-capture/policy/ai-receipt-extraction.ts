@@ -430,6 +430,66 @@ export function pageConflictCues(bundle: {
   return [...new Set(cues)];
 }
 
+const REFUND_BOILERPLATE_DISAMBIGUABLE_CUES = new Set([
+  "refund",
+  "return",
+  "cancel",
+  "status",
+]);
+
+/**
+ * True ONLY when a bundle's `page_conflict_cue` came solely from refund,
+ * return, or cancellation wording in page text — never when gift cards, split
+ * payments, voids, chargebacks, store credit, points, adjustments, or JSON-LD
+ * order fields also triggered a conflict. Used to gate Jev boilerplate
+ * disambiguation so unrelated financial holds can never be cleared.
+ */
+export function hasOnlyRefundReturnCancelConflictCues(bundle: {
+  title?: string | undefined;
+  compactText?: string | undefined;
+  tables?:
+    | readonly {
+        caption?: string | undefined;
+        rows: readonly (readonly string[])[];
+      }[]
+    | undefined;
+  evidenceDoc?:
+    | { blocks: readonly { text: string; collapsed?: boolean | undefined }[] }
+    | undefined;
+  jsonLd?: readonly unknown[] | undefined;
+}): boolean {
+  const jsonLd = [...(bundle.jsonLd ?? [])];
+  if (
+    jsonLd.length > 0 &&
+    captureWasm.detect_settlement_cues("", jsonLd).conflict
+  ) {
+    return false;
+  }
+  const tableText = (bundle.tables ?? [])
+    .map((table) =>
+      [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
+        "\n",
+      ),
+    )
+    .join("\n");
+  const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
+    .map((block) => block.text)
+    .join("\n");
+  const allText = [
+    bundle.title ?? "",
+    bundle.compactText ?? "",
+    tableText,
+    evidenceText,
+  ].join("\n");
+  const settlement = captureWasm.detect_settlement_cues(allText, jsonLd);
+  if (!settlement.conflict) return false;
+  const nonStatus = settlement.cues.filter((cue) => cue !== "status");
+  if (nonStatus.length === 0) return false;
+  return nonStatus.every((cue) =>
+    REFUND_BOILERPLATE_DISAMBIGUABLE_CUES.has(cue),
+  );
+}
+
 /** Tier 1: a schema.org `Product` the page publishes. */
 export function productFromJsonLd(
   documents: readonly unknown[],

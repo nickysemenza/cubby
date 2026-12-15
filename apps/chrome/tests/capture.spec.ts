@@ -1,6 +1,10 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import {
+  knownIndexHash,
+  normalizeKnownUrl,
+} from "@cubby/shared/browser-domains";
 import { expect, test } from "@playwright/test";
 
 import {
@@ -21,28 +25,19 @@ import {
   SECOND_ORDER,
   storedActivity,
   visit,
-  type Harness,
 } from "./harness.ts";
 import { purchaseShortcodeFor } from "./mock-cubby.ts";
 
 /**
- * Passive order capture on any approved store, and the switches that stop
- * it. Every page is a synthetic Shopify-style customer account and Cubby is
- * the local mock.
+ * Passive order capture on any non-denied HTTPS store, offline knownIndex
+ * badges, and the switches that stop capture. Every page is synthetic.
  */
-
-/** Approves the synthetic store, as "Remember" in the popup would. */
-const approveShop = (harness: Harness) =>
-  harness.mock.setConfig((config) => {
-    config.approvedDomains = ["shop.example"];
-    config.settings.approvedDomains = ["shop.example"];
-  });
 
 test("the manifest asks for the companion's permissions and the build carries no store-specific code", async () => {
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["version"]).toBe("0.14.1");
+  expect(manifest["version"]).toBe("0.15.0");
   expect(manifest["name"]).toBe("Cubby Capture");
   expect(manifest["permissions"]).toEqual([
     "storage",
@@ -63,7 +58,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const packageJson = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ) as { version: string };
-  expect(packageJson.version).toBe("0.14.1");
+  expect(packageJson.version).toBe("0.15.0");
   // One generic pipeline: no retailer readers, registries or validators.
   const files = await readdir(dist);
   for (const gone of [
@@ -91,13 +86,12 @@ test("the manifest asks for the companion's permissions and the build carries no
 test("without Chrome host access, a connected extension reads no store page and offers the grant", async () => {
   const harness = await launch("restricted");
   try {
-    approveShop(harness);
     const options = await connect(harness);
     await expect(options.locator("#access-list")).toContainText(
-      "shop.example is approved in Cubby but Chrome can’t read it here.",
+      "Chrome needs site access so Cubby can read pages and run investigations.",
     );
     await expect(
-      options.getByRole("button", { name: "Grant Chrome access" }),
+      options.getByRole("button", { name: "Allow on all sites" }),
     ).toBeVisible();
     expect(
       await harness.worker.evaluate(() =>
@@ -114,20 +108,11 @@ test("without Chrome host access, a connected extension reads no store page and 
   }
 });
 
-test("an approved store's order page is sent once with its order number, locator, fingerprint and lines; a revisit is deduplicated and an in-page route change is captured", async () => {
+test("any non-denied store's order page is sent once with its order number, locator, fingerprint and lines; a revisit is deduplicated and an in-page route change is captured", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
   try {
-    const options = await connect(harness);
-
-    // A store Cubby knows but the member never approved: nothing is read.
-    await visit(harness, ORDER_URL);
-    await quiet();
-    expect(harness.mock.clips).toHaveLength(0);
-
-    approveShop(harness);
-    await options.reload();
-    await expect(options.locator("#connection-status")).toHaveText("Connected");
+    await connect(harness);
 
     const page = await visit(harness, ORDER_URL);
     await expect.poll(() => passiveClips(harness).length).toBe(1);
@@ -233,7 +218,6 @@ test("an approved store's order page is sent once with its order number, locator
 test("a page naming two different orders is never captured passively", async () => {
   const harness = await launch("consented");
   try {
-    approveShop(harness);
     await connect(harness);
     const conflicting = `${ACCOUNT}/orders/8172986007799`;
     await harness.serve(
@@ -254,7 +238,6 @@ test("a page naming two different orders is never captured passively", async () 
 test("revocation in Cubby stops collection", async () => {
   const harness = await launch("consented");
   try {
-    approveShop(harness);
     const options = await connect(harness);
     await visit(harness, ORDER_URL);
     await expect.poll(() => harness.mock.clips.length).toBe(1);
@@ -277,13 +260,13 @@ test("revocation in Cubby stops collection", async () => {
 
 const orderUrlFor = (orderId: string) => `${ACCOUNT}/orders/${ORDERS[orderId]}`;
 
-test("Cubby turning a store off, the local pause, or disconnecting stops collection", async () => {
+test("denying a store, the local pause, or disconnecting stops collection", async () => {
   const harness = await launch("consented");
   try {
-    approveShop(harness);
     const options = await connect(harness);
     harness.mock.setConfig((config) => {
-      config.settings.passiveOrderCapture = false;
+      config.settings.deniedDomains = ["shop.example"];
+      config.effectiveDeniedDomains = ["blocked.example", "shop.example"];
     });
     await options.reload();
     await expect(options.locator("#connection-status")).toHaveText("Connected");
@@ -292,7 +275,8 @@ test("Cubby turning a store off, the local pause, or disconnecting stops collect
     expect(harness.mock.clips).toHaveLength(0);
 
     harness.mock.setConfig((config) => {
-      config.settings.passiveOrderCapture = true;
+      config.settings.deniedDomains = [];
+      config.effectiveDeniedDomains = ["blocked.example"];
     });
     await options.bringToFront();
     await options.reload();
@@ -338,10 +322,9 @@ test("Cubby turning a store off, the local pause, or disconnecting stops collect
   }
 });
 
-test("with quiet backfill off, an order list is never read and no tab is opened", async () => {
+test("an order list never opens background tabs or calls the server passively", async () => {
   const harness = await launch("consented");
   try {
-    approveShop(harness);
     await connect(harness);
     const opened: string[] = [];
     harness.context.on("page", (page) => opened.push(page.url()));
@@ -351,6 +334,44 @@ test("with quiet backfill off, an order list is never read and no tab is opened"
     expect(harness.mock.callsTo("missing-orders")).toHaveLength(0);
     // Only the page this test opened itself.
     expect(opened).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("knownIndex lights up a green checkmark badge offline with zero network calls", async () => {
+  const harness = await launch("consented");
+  try {
+    const knownUrl = "https://catalog.example/products/known-mug";
+    const hash = await knownIndexHash(`url:${normalizeKnownUrl(knownUrl)!}`);
+    harness.mock.setConfig((config) => {
+      config.knownIndex = { hashes: [hash] };
+    });
+    await harness.serve(
+      `${knownUrl}*`,
+      `<!doctype html><title>Known Mug</title><h1>Known Mug</h1><p>$24.00</p>`,
+    );
+    await connect(harness);
+    const callsBefore = harness.mock.calls.length;
+    await visit(harness, `${knownUrl}?utm_source=newsletter&ref=home`);
+    await expect
+      .poll(async () =>
+        harness.worker.evaluate(async () => {
+          const tabs = await chrome.tabs.query({});
+          const tab = tabs.find((candidate) =>
+            candidate.url?.startsWith(
+              "https://catalog.example/products/known-mug",
+            ),
+          );
+          return tab?.id !== undefined
+            ? chrome.action.getBadgeText({ tabId: tab.id })
+            : "";
+        }),
+      )
+      .toBe("✓");
+    await quiet();
+    // Zero network requests to Cubby for browsing a known product page!
+    expect(harness.mock.calls.length).toBe(callsBefore);
   } finally {
     await harness.cleanup();
   }
@@ -418,7 +439,6 @@ test("a saved connection for an excluded origin never sends requests", async () 
 test("captures structured evidenceDoc across mixed expanded and collapsed shipments and hydrating SPAs", async () => {
   const harness = await launch("consented");
   try {
-    approveShop(harness);
     await connect(harness);
     const spaUrl = `${ACCOUNT}/orders/spa-hydrated-701234`;
     await harness.context.route(spaUrl, (route) =>

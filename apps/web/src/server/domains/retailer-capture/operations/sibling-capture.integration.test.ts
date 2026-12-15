@@ -25,7 +25,6 @@ import {
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
-import { updateMemberSettings } from "../repo/settings";
 import { createCaptureHandlers } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 
@@ -468,7 +467,6 @@ describe("Sibling retailer captures and observed Products", () => {
 
   it("finds a numberless hold from its sibling store's numbered page at the same URL", async () => {
     const s = await setup();
-    await updateMemberSettings(s.db, s.member, { aiReceiptAutoSettle: false });
     const shared = `https://${GROCER_HOST}/orders/receipt-5552001`;
     const read = (orderId: string | null): BrowserExtractedOrder => ({
       orderId,
@@ -517,7 +515,6 @@ describe("Sibling retailer captures and observed Products", () => {
       read(null),
     );
     expect(held.body).toMatchObject({ stage: "needs_review" });
-    await updateMemberSettings(s.db, s.member, { aiReceiptAutoSettle: true });
     // The sibling grocer's page, numbered, at that canonical URL.
     const later = await s.clipPage(
       {

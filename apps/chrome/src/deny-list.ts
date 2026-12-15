@@ -28,7 +28,7 @@ export function hostOf(rawUrl: string): string | null {
 }
 
 /** True when `host` is `domain` or one of its subdomains. */
-export function hostMatches(host: string, domain: string): boolean {
+function hostMatches(host: string, domain: string): boolean {
   const normalized = domain.toLowerCase().replace(/^\*?\./u, "");
   return host === normalized || host.endsWith("." + normalized);
 }
@@ -77,20 +77,6 @@ function normalizedDomain(host: string): string {
   const clean = host.toLowerCase().replace(/\.$/u, "");
   const bare = clean.replace(/^www\./u, "");
   return bare.includes(".") ? bare : clean;
-}
-
-/**
- * Exact fallback approval scope when live Cubby context is unavailable:
- * strips one leading `www.` ONLY when a clean, non-`www.` multi-label domain
- * remains (`www.shop.example` → `shop.example`), and returns null for
- * repeated `www.www.*` hosts so the displayed label never diverges from the
- * scope Cubby receives.
- */
-export function exactApprovalDomain(host: string): string | null {
-  const clean = host.toLowerCase().replace(/\.$/u, "");
-  const bare = clean.replace(/^www\./u, "");
-  if (!bare.includes(".") || bare.startsWith("www.")) return null;
-  return bare;
 }
 
 /** Second-level labels under a two-letter country code (`co.uk`, `com.au`). */

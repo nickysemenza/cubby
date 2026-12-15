@@ -1,12 +1,13 @@
 /**
  * The service worker: wires Chrome events to the companion's features.
  *
- * - Tab loads and in-page (SPA) route changes: passive order capture on an
- *   approved store when `passiveOrderCapture` is on, quiet order-list
- *   backfill when `quietOrderListBackfill` is on, the local-only checkout
- *   badge elsewhere, and a nudge for the background runner.
- * - Alarms: config sync with heartbeat, and the background runner.
- * - Messages from the popup (extension pages only).
+ * - Tab activations, loads, and in-page (SPA) route changes:
+ *   1. Offline 0ms `✓` badge from ETag-synced SHA-256 `knownIndex` (zero network).
+ *   2. Local deterministic pre-filter on settled HTTPS pages (zero network on
+ *      non-order pages); passive capture fires only on confirmed finished orders.
+ *   3. Local-only `+` checkout badge on unrecognized checkout pages.
+ * - Alarms: config sync with heartbeat, and Pi durable agent command polling.
+ * - Messages from the popup (extension pages only) and Cubby web bridge.
  *
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
@@ -17,17 +18,15 @@ import {
   isHttpsUrl,
   type ClipDestination,
   type ClipIntent,
+  type InvestigateRequest,
+  type InvestigateResponse,
+  type RunStatusResponse,
 } from "./api.ts";
 import {
   captureUrlInBackground,
-  findMissingOrders,
   inspectUrlInBackground,
-  nudgeRunner,
-  quietBackfill,
   recoverInterruptedWork,
   runAgentCommands,
-  runBackgroundTasks,
-  startOrderSync,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
 import {
@@ -40,15 +39,16 @@ import {
 } from "./clip.ts";
 import { looksLikeCheckout, waitForStableDom } from "./compact-bundle.ts";
 import {
-  domainApproved,
   hasBroadAccess,
   hasHostPermission,
+  isConfigFresh,
   isCubbyOrigin,
   isDenied,
+  isKnownUrlOffline,
   sendHeartbeat,
   syncConfig,
 } from "./config-sync.ts";
-import { hostOf } from "./deny-list.ts";
+import { hostOf, isDeniedUrl, safeOrderDetailUrl } from "./deny-list.ts";
 import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
@@ -60,10 +60,10 @@ import {
   readState,
   sameConnection,
   writeConnection,
+  writeSession,
   type CachedConfig,
   type Connection,
   type ExtensionState,
-  writeSession,
 } from "./state.ts";
 
 const CONFIG_ALARM = "cubby-config";
@@ -137,11 +137,13 @@ async function startup() {
   connectNativeHost();
 }
 
-async function refreshConfig() {
+async function refreshConfig(): Promise<boolean> {
   const { connection } = await readState();
-  if (!connection || connection.refusedAt) return;
+  if (!connection || connection.refusedAt) return false;
   const sync = await syncConfig(connection, { force: true });
-  if (sync.status === "ok") await sendHeartbeat(connection);
+  if (sync.status !== "ok") return false;
+  await sendHeartbeat(connection);
+  return true;
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -167,7 +169,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === CONFIG_ALARM) await refreshConfig();
     if (alarm.name === TASKS_ALARM) {
       await runAgentCommands();
-      await runBackgroundTasks();
     }
   })().catch(() => {});
 });
@@ -201,17 +202,45 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   })().catch(() => {});
 });
 
-/** The local-only first-visit checkout badge. Sends nothing anywhere. */
-async function checkoutBadge(tabId: number, url: string) {
+/**
+ * Instant 0ms offline badge check against the ETag-synced SHA-256 `knownIndex`.
+ * Sends zero network requests; returns true when the tab matched a known record.
+ */
+async function refreshOfflineBadge(
+  tabId: number,
+  url: string | undefined,
+): Promise<boolean> {
   const state = await readState();
   const config = state.config?.config;
   if (
-    !config?.settings.checkoutBadgeDetection ||
+    !url ||
+    state.paused ||
+    !state.connection ||
+    state.connection.refusedAt ||
+    !config ||
+    isDenied(url, state) ||
+    onCubby(url, state.connection.origin)
+  ) {
+    await applyTabBadge(tabId, "clear");
+    return false;
+  }
+  const known = await isKnownUrlOffline(config, url);
+  if (known) {
+    await applyTabBadge(tabId, "known", "In Cubby");
+    return true;
+  }
+  await applyTabBadge(tabId, "clear");
+  return false;
+}
+
+/** Local-only checkout badge when a page looks like a checkout flow. */
+async function checkoutBadge(tabId: number, url: string) {
+  const state = await readState();
+  if (
     state.paused ||
     !state.connection ||
     state.connection.refusedAt ||
     isDenied(url, state) ||
-    domainApproved(config, url) ||
     !(await hasBroadAccess())
   )
     return;
@@ -219,13 +248,7 @@ async function checkoutBadge(tabId: number, url: string) {
     .executeScript({ target: { tabId }, func: looksLikeCheckout })
     .catch(() => []);
   if (!result?.result) return;
-  await chrome.action.setBadgeText({ tabId, text: "+" }).catch(() => {});
-  await chrome.action
-    .setBadgeBackgroundColor({ tabId, color: "#2563eb" })
-    .catch(() => {});
-  await chrome.action
-    .setTitle({ tabId, title: "Looks like an order — save it to Cubby" })
-    .catch(() => {});
+  await applyTabBadge(tabId, "order", "Looks like an order — save it to Cubby");
 }
 
 async function setBadge(tabId: number, ok: boolean) {
@@ -306,32 +329,22 @@ async function passiveBinding(
   return sameConnection(live, connection) ? { connection, grantId } : null;
 }
 
-/**
- * The effective capture policy for `url` from `state`, or null when nothing
- * may read it: paused, not connected, denied, or its store not approved.
- */
-function passivePolicy(state: ExtensionState, url: string) {
-  const config = state.config?.config;
-  if (
-    state.paused ||
-    !state.connection ||
-    state.connection.refusedAt ||
-    !config ||
-    isDenied(url, state) ||
-    !domainApproved(config, url)
-  )
-    return null;
-  return {
-    passiveCapture: config.settings.passiveOrderCapture,
-    quietBackfill: config.settings.quietOrderListBackfill,
-  };
+/** Whether passive capture is permitted on `url` under `state`. */
+function passiveAllowed(state: ExtensionState, url: string): boolean {
+  return Boolean(
+    !state.paused &&
+    state.connection &&
+    !state.connection.refusedAt &&
+    state.config?.config &&
+    !isDenied(url, state) &&
+    !onCubby(url, state.connection.origin),
+  );
 }
 
 /**
  * Why a passive capture may no longer send, or null when it may: the same
- * connection and grant, not paused, the page not denied, its store still
- * approved with passive capture on, and the tab still on `url` showing
- * `orderId` alone.
+ * connection and grant, not paused, the page not denied, and the tab still
+ * on `url` showing `orderId` alone.
  */
 async function passiveStillValid(
   binding: PassiveBinding,
@@ -339,8 +352,6 @@ async function passiveStillValid(
   url: string,
   orderId: string,
 ): Promise<string | null> {
-  // Always revalidate consent against Cubby (using If-None-Match ETag) so a
-  // store turned off or unapproved in the last 60s never uses stale consent.
   const sync = await syncConfig(binding.connection, { force: true }).catch(
     () => null,
   );
@@ -352,7 +363,7 @@ async function passiveStillValid(
     state.config?.config.grant.id !== binding.grantId
   )
     return "disconnected";
-  if (!passivePolicy(state, url)?.passiveCapture) return "disabled";
+  if (!passiveAllowed(state, url)) return "disabled";
   const live = await chrome.tabs.get(tabId).catch(() => null);
   if (live?.url !== url || live.pendingUrl) return "navigated";
   const bundle = await readBundle(tabId, true).catch(() => null);
@@ -363,15 +374,12 @@ async function passiveStillValid(
 }
 
 /**
- * Reads a settled page on an approved store and, when it is a finished
- * order (one unambiguous order number and receipt signals, never a list,
- * cart, checkout form, sign-in or challenge page), sends it once with
- * `trigger: "passive"`. An order list there runs quiet backfill instead.
- * Cubby's own pages are never read.
- *
- * Answers the URL to read once more when the page showed no order yet (an
- * app still hydrating), or null. `expectedUrl` is that retry's URL: a tab
- * that has moved on since is left alone.
+ * Evaluates a settled HTTPS tab locally first (zero network traffic on
+ * ordinary pages):
+ * - Updates the offline `✓` badge from `knownIndex`.
+ * - Runs the local deterministic pre-filter to spot finished order pages.
+ * - Only when a finished order is confirmed locally does it ETag-revalidate
+ *   config and send `POST /api/capture/clip` (`trigger: "passive"`).
  */
 async function onPageSettled(
   tabId: number,
@@ -381,51 +389,51 @@ async function onPageSettled(
   const url = tab?.url;
   if (!url || tab.status !== "complete" || tab.pendingUrl) return null;
   if (expectedUrl !== undefined && url !== expectedUrl) return null;
-  const { runner, backfill } = await readSession();
-  // The runner's and the order-list sync's own tabs are theirs to read.
-  if (runner?.tabId === tabId || backfill?.workerTabId === tabId) return null;
-  const cached = await readState();
-  if (!cached.config || isDenied(url, cached)) return null;
-  if (onCubby(url, cached.connection?.origin)) return null;
-  // A stale "not approved" only ever reads less; it shows the local badge.
-  if (!domainApproved(cached.config.config, url)) {
-    await checkoutBadge(tabId, url);
-    return null;
+  const { runner } = await readSession();
+  if (runner?.tabId === tabId) return null;
+
+  const isKnown = await refreshOfflineBadge(tabId, url);
+  let cached = await readState();
+  if (
+    !cached.paused &&
+    cached.connection &&
+    !cached.connection.refusedAt &&
+    !isDeniedUrl(url) &&
+    !onCubby(url, cached.connection.origin) &&
+    !isConfigFresh(cached.config)
+  ) {
+    // Cached config is stale; refresh via ETag BEFORE reading the DOM so
+    // newly denied sites are never read locally and un-denied sites recover.
+    const live = await usableConnection();
+    if (!live) return null;
+    cached = await readState();
   }
-  // Everything that allows a read is decided on config fresh from Cubby
-  // (ETag-revalidated, never a stale 60s cache), so a store paused, denied,
-  // unapproved or turned off there is never read.
-  const connection = await usableConnection({ force: true });
-  if (!connection || !(await hasHostPermission(url))) return null;
-  if (onCubby(url, connection.origin)) return null;
-  const binding = await passiveBinding(connection);
-  if (!binding) return null;
-  const policy = passivePolicy(await readState(), url);
-  if (!policy?.passiveCapture && !policy?.quietBackfill) return null;
+  if (!passiveAllowed(cached, url)) return null;
+  if (!(await hasHostPermission(url))) return null;
+
   const bundle = await readBundle(tabId).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
-  if (inspection.kind === "order_list") {
-    if (policy.quietBackfill) await quietBackfill(tabId, url);
-    return null;
-  }
+  if (inspection.kind === "order_list") return null;
   if (
     inspection.challenge ||
     inspection.checkoutForm ||
     inspection.conflictingOrderIds
-  )
+  ) {
+    if (!isKnown && inspection.checkoutForm) await checkoutBadge(tabId, url);
     return null;
+  }
   if (
-    !policy.passiveCapture ||
     inspection.kind !== "order" ||
     !inspection.orderId ||
     !inspection.receiptSignals
   ) {
+    if (!isKnown) await checkoutBadge(tabId, url);
     // Pages already classified as products, recipes or PDFs do not need SPA
     // hydration waiting; generic shells or incomplete order pages do.
     const mayHydrateOrder =
       inspection.kind === "page" || inspection.kind === "order";
-    return policy.passiveCapture && mayHydrateOrder
+    return mayHydrateOrder
       ? {
           url,
           ...(bundle.domSignature !== undefined
@@ -434,11 +442,19 @@ async function onPageSettled(
         }
       : null;
   }
+
+  // Confirmed finished order locally — now ETag-revalidate consent/deny-list
+  // fresh from Cubby before sending anything.
+  const connection = await usableConnection({ force: true });
+  if (!connection || onCubby(url, connection.origin)) return null;
+  const binding = await passiveBinding(connection);
+  if (!binding) return null;
+  if (!passiveAllowed(await readState(), url)) return null;
+
   const fingerprint = await receiptFingerprint(inspection);
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
   const orderId = inspection.orderId;
   try {
-    // The tab must still show the page that was read.
     const now = await chrome.tabs.get(tabId).catch(() => null);
     if (now?.url !== url) return null;
     const result = await clipBundle(connection, tabId, bundle, {
@@ -448,9 +464,6 @@ async function onPageSettled(
       connection,
       expectedHost: hostOf(url),
       expectedOrderId: orderId,
-      // Right after the read and again after the pictures are staged: the
-      // whole passive policy still holds, on the same connection and grant,
-      // and the tab still shows this page and this order alone.
       stillValid: () => passiveStillValid(binding, tabId, url, orderId),
     });
     if (result.ok) await recordFingerprint(fingerprint);
@@ -461,13 +474,6 @@ async function onPageSettled(
   return null;
 }
 
-/**
- * One settle pipeline per tab: the latest load, route change or title change
- * bumps the tab's generation and cancels any earlier timer or DOM wait. When
- * the initial read finds a hydrating SPA shell with no order yet, a bounded
- * `MutationObserver` wait (`DOM_MAX_WAIT_MS` max, resolving `DOM_QUIET_MS`
- * after mutations settle) triggers one clean re-read without polling.
- */
 const settling = new Map<number, ReturnType<typeof setTimeout>>();
 const tabGeneration = new Map<number, number>();
 
@@ -490,7 +496,7 @@ async function waitAndRetrySpa(
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab || tab.url !== current.url || tab.pendingUrl) return;
     const state = await readState();
-    if (!passivePolicy(state, current.url)?.passiveCapture) return;
+    if (!passiveAllowed(state, current.url)) return;
     const [res] = await chrome.scripting
       .executeScript({
         target: { tabId },
@@ -533,16 +539,22 @@ function scheduleSettled(tabId: number) {
   settling.set(tabId, timer);
 }
 
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void chrome.tabs
+    .get(tabId)
+    .then((tab) => refreshOfflineBadge(tabId, tab.url))
+    .catch(() => {});
+});
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  // A full load completes; an in-page route change (history.pushState)
-  // reports its new URL on an already complete tab, and an app that renders
-  // late often retitles it.
+  if (changeInfo.url !== undefined || changeInfo.status === "complete") {
+    void refreshOfflineBadge(tabId, changeInfo.url ?? tab.url).catch(() => {});
+  }
   const settled = tab.status === "complete";
   const routeChange = changeInfo.url !== undefined && settled;
   const retitled = changeInfo.title !== undefined && settled;
   if (changeInfo.status !== "complete" && !routeChange && !retitled) return;
   scheduleSettled(tabId);
-  if (changeInfo.status === "complete") nudgeRunner();
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -552,26 +564,27 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  // Un-pausing, or a policy that just turned capture on, reads the order page
-  // already open so the member need not reload it.
-  const capturing = (value: unknown) => {
+  const deniedSignature = (value: unknown) => {
     const config = (value as CachedConfig | undefined)?.config;
     if (!config) return "";
     return JSON.stringify([
-      config.settings.passiveOrderCapture,
-      config.approvedDomains,
+      config.settings.deniedDomains,
+      config.knownIndex.hashes.length,
     ]);
   };
   const policyChanged =
     Boolean(changes["config"]?.newValue) &&
-    capturing(changes["config"]?.oldValue) !==
-      capturing(changes["config"]?.newValue);
+    deniedSignature(changes["config"]?.oldValue) !==
+      deniedSignature(changes["config"]?.newValue);
   const resumed = changes["paused"]?.newValue === false;
   if (!policyChanged && !resumed) return;
   void chrome.tabs
     .query({ active: true, currentWindow: true })
     .then(([tab]) => {
-      if (tab?.id !== undefined) scheduleSettled(tab.id);
+      if (tab?.id !== undefined) {
+        void refreshOfflineBadge(tab.id, tab.url).catch(() => {});
+        scheduleSettled(tab.id);
+      }
     })
     .catch(() => {});
 });
@@ -591,6 +604,21 @@ async function detect(tabId: number): Promise<Detected | null> {
   const bundle = await readBundle(tabId, true).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
+  if (inspection.challenge) {
+    return {
+      kind: "page",
+      title: "",
+      pageUrl: bundle.pageUrl,
+      canonicalUrl: null,
+      identifiers: [],
+      image: null,
+      orderId: null,
+      candidateOrderIds: [],
+      orderLocatorUrl: null,
+      challenge: true,
+    };
+  }
+  const snippet = bundle.compactText.replace(/\s+/gu, " ").trim().slice(0, 600);
   return {
     kind: inspection.kind,
     title: bundle.title,
@@ -598,11 +626,10 @@ async function detect(tabId: number): Promise<Detected | null> {
     canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,
     identifiers: inspection.identifiers,
     image: bundle.candidateImageUrls[0] ?? null,
-    // Two different order numbers on one page name no single order.
     orderId: inspection.orderId,
     candidateOrderIds: inspection.candidateOrderIds,
     orderLocatorUrl: inspection.orderLocatorUrl,
-    visibleOrderCount: inspection.visibleOrders.length,
+    ...(snippet ? { snippet } : {}),
   };
 }
 
@@ -685,9 +712,6 @@ async function bridgeConnect(
     typeof data["connectionCode"] === "string" ? data["connectionCode"] : "";
   const parsed = parseConnectionCode(code);
   if (!parsed) return { ok: false, error: "Not a valid connection code." };
-  // Same-origin guard: a Cubby web tab can only pair the extension to its
-  // own origin and cannot silently overwrite an active connection to another
-  // Cubby deployment.
   if (senderOrigin && parsed.origin !== senderOrigin)
     return {
       ok: false,
@@ -707,7 +731,6 @@ async function bridgeConnect(
     refusedAt: null,
     refusal: null,
   };
-  // Verify the code against Cubby before replacing any existing connection.
   const probe = await cubby<{
     grant?: { deviceLabel?: string | null };
     member?: { name?: string | null };
@@ -843,7 +866,7 @@ async function handleBridgeCommand(
             deviceLabel: null,
             memberName: null,
             paused: false,
-            approvedDomains: [],
+            deniedDomains: [],
           },
         };
       }
@@ -858,34 +881,13 @@ async function handleBridgeCommand(
             state.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
           memberName: config?.member.name ?? null,
           paused: state.paused,
-          approvedDomains: config?.approvedDomains ?? [],
+          deniedDomains: config?.settings.deniedDomains ?? [],
         },
       };
     }
 
     case "connect":
       return bridgeConnect(data, senderOrigin, manifestVersion);
-
-    case "runTasks": {
-      const denied = await originMismatchError(senderOrigin);
-      if (denied) return denied;
-      const rawAccount = data["vendorAccountId"];
-      let vendorAccountId: string | undefined;
-      if (rawAccount !== undefined) {
-        if (
-          typeof rawAccount !== "string" ||
-          !/^VACCT-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4,8}$/u.test(rawAccount)
-        )
-          return { ok: false, error: "Invalid vendor account id." };
-        vendorAccountId = rawAccount;
-      }
-      const summary = await runBackgroundTasks({
-        ...(vendorAccountId ? { vendorAccountId } : {}),
-        force: true,
-        maxTasks: 5,
-      });
-      return { ok: true, data: summary };
-    }
 
     case "wakeAgentCommands": {
       const denied = await originMismatchError(senderOrigin);
@@ -901,7 +903,6 @@ async function handleBridgeCommand(
     }
 
     case "inspectActiveTab": {
-      // Only exposed over local nativeMessaging (never web pages).
       if (senderOrigin !== null)
         return { ok: false, error: "Not permitted from web pages." };
       const [tab] = await chrome.tabs.query({
@@ -919,7 +920,6 @@ async function handleBridgeCommand(
     }
 
     case "inspectUrl": {
-      // Strictly read-only, exposed only over local nativeMessaging (never web pages).
       if (senderOrigin !== null)
         return { ok: false, error: "Not permitted from web pages." };
       const url = typeof data["url"] === "string" ? data["url"] : "";
@@ -938,11 +938,6 @@ async function handleBridgeCommand(
 let nativePort: chrome.runtime.NativePort | null = null;
 let nativeHostMissing = false;
 
-/**
- * Optionally connects to the local `com.cubby.capture` native messaging host
- * so local scripts/agents can talk to the extension without Chrome CDP prompts.
- * Silent no-op when the host is not installed on this machine.
- */
 function connectNativeHost() {
   if (
     nativePort ||
@@ -992,6 +987,80 @@ function connectNativeHost() {
   }
 }
 
+function sanitizeInvestigateUrl(
+  rawUrl: string | undefined,
+  state: ExtensionState,
+  cubbyOrigin: string,
+): string | undefined {
+  if (!rawUrl || !isHttpsUrl(rawUrl)) return undefined;
+  if (isDenied(rawUrl, state) || onCubby(rawUrl, cubbyOrigin)) return undefined;
+  const parsed = new URL(rawUrl);
+  parsed.hash = "";
+  const denied = [
+    ...(state.config?.config.effectiveDeniedDomains ?? []),
+    ...(state.config?.config.settings.deniedDomains ?? []),
+  ];
+  if (safeOrderDetailUrl(parsed.href, parsed.href, denied)) {
+    return parsed.href;
+  }
+  return bareUrl(parsed.href) ?? undefined;
+}
+
+async function startPopupInvestigate(request: {
+  targetKind: "purchase" | "vendor_account" | "product";
+  shortcode: string;
+  url?: string;
+  targetLabel: string;
+}): Promise<
+  { ok: true; run: InvestigateResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection) return { ok: false, message: "Connect Cubby first." };
+  const state = await readState();
+  const safeUrl = sanitizeInvestigateUrl(request.url, state, connection.origin);
+  const body = {
+    targetKind: request.targetKind,
+    shortcode: request.shortcode,
+    ...(safeUrl ? { url: safeUrl } : {}),
+    mode: "repair",
+  } as InvestigateRequest;
+  const res = await cubby<InvestigateResponse>(connection, "investigate", {
+    method: "POST",
+    body,
+  }).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Couldn’t start investigation.",
+    };
+  await writeSession("activeRun", {
+    runShortcode: res.body.runShortcode,
+    runUrl: res.body.runUrl,
+    targetLabel: request.targetLabel,
+    startedAt: Date.now(),
+  });
+  wakeAgentCommandsBurst(90_000);
+  return { ok: true, run: res.body };
+}
+
+async function readPopupRunStatus(
+  runShortcode: string,
+): Promise<RunStatusResponse | null> {
+  const { connection, paused } = await readState();
+  if (!connection || connection.refusedAt) return null;
+  const res = await cubby<RunStatusResponse>(
+    connection,
+    `runs/${encodeURIComponent(runShortcode)}`,
+  ).catch(() => null);
+  if (!res?.ok) return null;
+  if (res.body.status === "running" && !paused) {
+    wakeAgentCommandsBurst(30_000);
+  }
+  return res.body;
+}
+
 async function handle(request: WorkerRequest): Promise<unknown> {
   switch (request.type) {
     case "clip":
@@ -1001,6 +1070,23 @@ async function handle(request: WorkerRequest): Promise<unknown> {
         trigger: "manual",
         ...(request.intent ? { intent: request.intent } : {}),
         ...(request.targets ? { targets: request.targets } : {}),
+        ...(request.expectedPageUrl
+          ? { expectedPageUrl: request.expectedPageUrl }
+          : {}),
+        ...(request.expectedTabUrl
+          ? {
+              stillValid: async () => {
+                const live = await chrome.tabs
+                  .get(request.tabId)
+                  .catch(() => null);
+                return live &&
+                  live.url === request.expectedTabUrl &&
+                  !live.pendingUrl
+                  ? null
+                  : "The page changed before saving.";
+              },
+            }
+          : {}),
       });
     case "detect":
       return detect(request.tabId);
@@ -1009,15 +1095,15 @@ async function handle(request: WorkerRequest): Promise<unknown> {
     case "set-tab-badge":
       await applyTabBadge(request.tabId, request.badge, request.title);
       return true;
-    case "missing-orders":
-      return findMissingOrders(request.tabId);
-    case "sync-orders":
-      // Only orders Cubby reports again for this very page, through the
-      // links the page itself carries.
-      return startOrderSync(request.tabId, request.mode, request.orderIds);
-    case "sync-config":
-      await refreshConfig();
+    case "investigate":
+      return startPopupInvestigate(request);
+    case "run-status":
+      return readPopupRunStatus(request.runShortcode);
+    case "dismiss-active-run":
+      await writeSession("activeRun", null);
       return true;
+    case "sync-config":
+      return refreshConfig();
   }
 }
 

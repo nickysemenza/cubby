@@ -12,7 +12,7 @@ export type ChromeBridgeStatus = {
   deviceLabel: string | null;
   memberName: string | null;
   paused: boolean;
-  approvedDomains: string[];
+  deniedDomains: string[];
 };
 
 export type ChromeCaptureUrlResult = {

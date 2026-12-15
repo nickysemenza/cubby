@@ -1,3 +1,8 @@
+import type {
+  BrowserInvestigateInput,
+  BrowserInvestigateOut,
+  BrowserRunStatusOut,
+} from "@cubby/schemas/browser-companion";
 import {
   BROWSER_COMMAND_LEASE_MS,
   BROWSER_COMMAND_MAX_OBSERVATIONS,
@@ -101,6 +106,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
   image as imageTable,
+  ledgerParty,
   product,
   purchase,
   run as runTable,
@@ -137,7 +143,7 @@ import {
 
 import {
   effectiveDeniedDomains,
-  isApprovedHost,
+  isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import { orderMemoryKey, recordOrderMemory } from "../repo/order-memory";
@@ -185,7 +191,7 @@ function isOriginAllowedForRun(
   if (isDeniedBrowserHost(normalized, effectiveDeniedDomains(settings))) {
     return false;
   }
-  if (!isApprovedHost(normalized, settings)) return false;
+  if (!isAllowedBrowserHost(normalized, settings)) return false;
   if (allowedOrigins.length === 0) return false;
   return allowedOrigins.some(
     (domain) => domain !== "*" && browserHostMatchesDomain(normalized, domain),
@@ -626,6 +632,7 @@ export async function startPurchaseRepairRun(
   },
   party: CurrentParty,
   rawInput: StartPurchaseRepairInput,
+  options?: { beforeWrite?: (tx: Database) => Promise<void> },
 ): Promise<StartPurchaseRepairOut> {
   const input = startPurchaseRepairInput.parse(rawInput);
   const member: CaptureMember = {
@@ -866,6 +873,9 @@ export async function startPurchaseRepairRun(
   }
 
   const created = await withTransaction(db, async (tx) => {
+    if (options?.beforeWrite) {
+      await options.beforeWrite(databaseForTransaction(tx));
+    }
     const id = runEntityId.parse(crypto.randomUUID());
     const eventId = crypto.randomUUID();
     const row = await insertWithShortcode(tx, "run", {
@@ -3188,11 +3198,11 @@ export async function respondBrowserIntervention(
     if (
       !host ||
       isDeniedBrowserHost(host, effectiveDeniedDomains(settings)) ||
-      !isApprovedHost(host, settings)
+      !isAllowedBrowserHost(host, settings)
     ) {
       throw createAppError(
         "FOREIGN_ORIGIN",
-        `Host ${validatedUrl.hostname} is denied or not approved in your Chrome Capture settings.`,
+        `Host ${validatedUrl.hostname} is denied in your Chrome Capture settings.`,
       );
     }
 
@@ -4951,6 +4961,172 @@ export async function closeOpenRepairWork(
       now,
     );
   }
+}
+
+export async function startBrowserInvestigateFromGrant(
+  db: Database,
+  grant: ActiveGrant,
+  rawInput: BrowserInvestigateInput,
+): Promise<BrowserInvestigateOut> {
+  const [partyRow] = await repositoryQueries(db)
+    .select({
+      id: ledgerParty.id,
+      shortcode: ledgerParty.shortcode,
+      name: ledgerParty.name,
+    })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.id, grant.member.ledgerPartyId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .limit(1);
+  if (!partyRow) {
+    throw createAppError("FOREIGN_ORIGIN", "Member party is not available.");
+  }
+  const party: CurrentParty = {
+    id: partyRow.id,
+    shortcode: parseShortcodeFor("ledgerParty", partyRow.shortcode),
+    name: partyRow.name,
+  };
+  const startInput: StartPurchaseRepairInput =
+    rawInput.targetKind === "purchase"
+      ? {
+          purchaseShortcode: rawInput.shortcode,
+          mode: rawInput.mode,
+          ...(rawInput.url ? { url: rawInput.url } : {}),
+        }
+      : rawInput.targetKind === "vendor_account"
+        ? {
+            vendorAccountShortcode: rawInput.shortcode,
+            mode: rawInput.mode,
+            ...(rawInput.url ? { url: rawInput.url } : {}),
+          }
+        : {
+            productShortcode: rawInput.shortcode,
+            mode: rawInput.mode,
+            ...(rawInput.url ? { url: rawInput.url } : {}),
+          };
+  const started = await startPurchaseRepairRun(
+    db,
+    {
+      userId: grant.member.userId,
+      name: grant.memberName || partyRow.name,
+      email: null,
+    },
+    party,
+    startInput,
+    { beforeWrite: (tx) => fenceGrant(tx, grant) },
+  );
+  return {
+    runId: started.runId,
+    runShortcode: started.runShortcode,
+    runUrl: `/runs/${started.runShortcode}`,
+  };
+}
+
+/** Lightweight bearer-authenticated Run status for the Chrome popup's live strip. */
+export async function readBrowserRunStatusForGrant(
+  db: Database,
+  grant: ActiveGrant,
+  runShortcodeValue: string,
+): Promise<BrowserRunStatusOut | null> {
+  const q = repositoryQueries(db);
+  const [row] = await q
+    .select({
+      id: runTable.id,
+      shortcode: runTable.shortcode,
+      status: runTable.status,
+      notes: runTable.notes,
+      actorUserId: runTable.actorUserId,
+      ledgerPartyId: runTable.ledgerPartyId,
+      purpose: runTable.purpose,
+    })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.shortcode, runShortcodeValue),
+        eq(runTable.purpose, runPurpose.enum.purchase_repair),
+        eq(runTable.actorUserId, grant.member.userId),
+        eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
+        isNull(runTable.deletedAt),
+        isNull(runTable.retiredAt),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+
+  const [latestProposal, pendingCommand, pendingIntervention] =
+    await Promise.all([
+      q
+        .select({
+          status: browserRepairProposal.status,
+          proposal: browserRepairProposal.proposal,
+        })
+        .from(browserRepairProposal)
+        .where(eq(browserRepairProposal.runId, row.id))
+        .orderBy(desc(browserRepairProposal.createdAt))
+        .limit(1)
+        .then((rows) => rows[0] ?? null),
+      q
+        .select({ status: browserAgentCommand.status })
+        .from(browserAgentCommand)
+        .where(
+          and(
+            eq(browserAgentCommand.runId, row.id),
+            inArray(browserAgentCommand.status, ["pending", "claimed"]),
+          ),
+        )
+        .limit(1)
+        .then((rows) => rows[0] ?? null),
+      row.status === "running"
+        ? readPendingInterventionFromAgent(row.id)
+        : Promise.resolve(null),
+    ]);
+
+  const stage =
+    row.status !== "running"
+      ? row.status
+      : pendingIntervention
+        ? "awaiting_member"
+        : latestProposal?.status === "proposed"
+          ? "awaiting_approval"
+          : pendingCommand
+            ? "waiting_for_chrome"
+            : "investigating";
+
+  const statusNormalized: BrowserRunStatusOut["status"] =
+    row.status === "running" ||
+    row.status === "completed" ||
+    row.status === "failed" ||
+    row.status === "cancelled"
+      ? row.status
+      : "running";
+
+  const sc = parseShortcodeFor("run", row.shortcode);
+  return {
+    runShortcode: sc,
+    status: statusNormalized,
+    stage,
+    summary: latestProposal?.proposal.summary ?? row.notes ?? null,
+    pendingIntervention: pendingIntervention
+      ? {
+          kind: pendingIntervention.kind,
+          prompt: "Open the Run in Cubby to continue this investigation.",
+          openUrl: null,
+        }
+      : null,
+    pendingProposal: latestProposal
+      ? {
+          status: latestProposal.status,
+          summary: latestProposal.proposal.summary,
+          actionCount: latestProposal.proposal.actions.length,
+          findingCount: latestProposal.proposal.findings.length,
+        }
+      : null,
+    runUrl: `/runs/${sc}`,
+  };
 }
 
 export const purchaseRepairLifecycle: RunPurposeLifecycle = {

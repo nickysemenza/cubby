@@ -21,38 +21,6 @@ const { definition, readSchemas } = defineEntityModel({
   key: "vendorAccount",
   edges: [
     fkEdge({
-      column: "BrowserCaptureCoordination.vendorAccountId",
-      from: "row:BrowserCaptureCoordination",
-      to: "vendorAccount",
-      ownership: {
-        kind: "excluded",
-        reason: "Ephemeral runner state, not a relationship between entities.",
-      },
-      toEnd: {
-        role: "history",
-        label: "browser capture coordination",
-        description:
-          "Background fetch claims, cooldowns and sign-in holds for this account.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason: "A deleted account issues no further claims.",
-        },
-      },
-      order: 90,
-      onDelete: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description:
-          "Keep ephemeral runner state; a deleted account issues no further claims.",
-      },
-      onMerge: {
-        code: "preserve-browser-companion",
-        effect: "preserve",
-        description:
-          "Runner state is never transferred to the surviving account.",
-      },
-    }),
-    fkEdge({
       column: "BrowserRepairProposal.vendorAccountId",
       from: "row:BrowserRepairProposal",
       to: "vendorAccount",
@@ -316,25 +284,6 @@ const { definition, readSchemas } = defineEntityModel({
         display: { list: false },
         validation: defaultVal(z.boolean(), false),
       },
-      // Legacy per-account override columns kept in storage for zero-DDL compatibility.
-      {
-        output: false,
-        key: "browserPassiveCaptureOverride",
-        kind: "boolean",
-        nullable: true,
-      },
-      {
-        output: false,
-        key: "browserQuietBackfillOverride",
-        kind: "boolean",
-        nullable: true,
-      },
-      {
-        output: false,
-        key: "browserBackgroundFetchOverride",
-        kind: "boolean",
-        nullable: true,
-      },
       {
         key: "lastRunAt",
         kind: "timestamp",
@@ -394,9 +343,6 @@ const { definition, readSchemas } = defineEntityModel({
         defaultValue: false,
       },
       { key: "standingMailPurchaser", defaultValue: false },
-      "browserPassiveCaptureOverride",
-      "browserQuietBackfillOverride",
-      "browserBackgroundFetchOverride",
       { key: "createdAt" },
       { key: "updatedAt", specialized: "updated-at" },
       "deletedAt",

@@ -1,7 +1,7 @@
 import {
   browserHostMatchesDomain,
+  isDeniedBrowserHost,
   normalizeBrowserDomain,
-  type BrowserCompanionSettings,
   type BrowserContextInput,
   type BrowserContextOut,
 } from "@cubby/schemas/browser-companion";
@@ -12,6 +12,8 @@ import {
   type ProductShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
+import { DECISION_MODEL } from "@cubby/shared/ai/models";
 import {
   and,
   asc,
@@ -24,18 +26,25 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
+import { runDecisionChoice } from "~/server/ai/decision-model";
+import { BROWSER_CONTEXT_MATCH_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
 import {
   entityExternalId,
   externalSource,
 } from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, mealRecipe } from "~/server/db/schema";
+import { expense, mealRecipe, recipe } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadVendorDomains } from "~/server/domains/purchase-money/repo/sibling-vendors";
-import { findLiveRecipesBySourceUrls } from "~/server/domains/recipe/repo/source-url";
+import {
+  findLiveRecipesBySourceUrls,
+  recipeHasDisplayableImageSql,
+} from "~/server/domains/recipe/repo/source-url";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   inventoryEntry,
@@ -45,8 +54,12 @@ import {
   purchase,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
+import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 
-import { isApprovedHost, vendorDomainsOf } from "../policy/browser-policy";
+import {
+  effectiveDeniedDomains,
+  vendorDomainsOf,
+} from "../policy/browser-policy";
 import { sameStoreOrigin } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
 import {
@@ -61,13 +74,19 @@ import {
 import { productsByEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { orderStatusOf, recommendedActionOf } from "../repo/purchase-state";
+import { readMemberSettings } from "../repo/settings";
 import {
   resolveStoreVendor,
-  storeApprovalScope,
   type StoreResolution,
 } from "../repo/store-resolver";
+import { ClipRefusal } from "./clip-handler";
 
 const RECENT_LIMIT = 8;
+const recipeSourceType = z.enum(recipeSourceValues);
+const bookRecipeSource = sqlEnumConstant(
+  recipeSourceType,
+  recipeSourceType.enum.Book,
+);
 
 /** A barcode spelled as the GTIN-14 Cubby stores. */
 const gtin14 = (value: string) => {
@@ -386,20 +405,17 @@ export async function findProductMatch(
   };
 }
 
-/**
- * The Product a page names, with the member's own history of it: purchase
- * count, last date and last price come only from Purchases the member owns.
- * Two candidate Products are ambiguous and match nothing.
- */
-export async function matchProduct(
+async function hydrateProductMemory(
   db: Database,
   member: CaptureMember,
-  input: ProductQuery,
-  scope: ProductMatchScope = NO_VENDOR,
-): Promise<BrowserContextOut["product"]> {
+  found: {
+    id: ProductId;
+    shortcode: ProductShortcode;
+    name: string;
+    hasCover: boolean;
+  },
+): Promise<NonNullable<BrowserContextOut["product"]>> {
   const q = repositoryQueries(db);
-  const found = await findProductMatch(db, member, input, scope);
-  if (found.kind !== "matched") return null;
   const productId = found.id;
   const ownedExpense = and(
     eq(expense.productId, productId as never),
@@ -472,6 +488,257 @@ export async function matchProduct(
     otherLocationCount: Math.max(0, distinctLocations.size - 1),
     hasCover: found.hasCover,
   };
+}
+
+/**
+ * The Product a page names, with the member's own history of it: purchase
+ * count, last date and last price come only from Purchases the member owns.
+ * Two candidate Products are ambiguous and match nothing.
+ */
+export async function matchProduct(
+  db: Database,
+  member: CaptureMember,
+  input: ProductQuery,
+  scope: ProductMatchScope = NO_VENDOR,
+): Promise<BrowserContextOut["product"]> {
+  const found = await findProductMatch(db, member, input, scope);
+  if (found.kind !== "matched") return null;
+  return hydrateProductMemory(db, member, found);
+}
+
+const FUZZY_PRODUCT_EXACT_MIN = 0.72;
+const FUZZY_PRODUCT_SIMILAR_MIN = 0.18;
+const FUZZY_RECIPE_EXACT_MIN = 0.75;
+
+/**
+ * Jev fuzzy Product lookup when exact ASIN/GTIN/URL/SKU matching finds nothing.
+ * Combines pg_trgm trigram similarity + existing semantic Product vector search,
+ * then asks `typesafe/jev` in one closed-set call. Fails silently to null/empty
+ * so popup open never stalls on transient AI or pg_trgm errors.
+ */
+async function matchFuzzyProducts(
+  db: Database,
+  member: CaptureMember,
+  input: BrowserContextInput,
+): Promise<{
+  fuzzyProduct: BrowserContextOut["fuzzyProduct"];
+  similarProducts: BrowserContextOut["similarProducts"];
+}> {
+  const title = input.title?.trim();
+  if (!title || title.length < 4) {
+    return { fuzzyProduct: null, similarProducts: [] };
+  }
+  const q = repositoryQueries(db);
+  const [trigramRows, semanticRows] = await Promise.all([
+    q
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+      })
+      .from(product)
+      .where(
+        and(
+          isNull(product.deletedAt),
+          sql`similarity(lower(${product.name}), lower(${title})) >= 0.2`,
+        ),
+      )
+      .orderBy(desc(sql`similarity(lower(${product.name}), lower(${title}))`))
+      .limit(10)
+      .catch(() => []),
+    semanticProductCandidates(db, title, 8).catch(() => []),
+  ]);
+
+  const seenIds = new Set<string>();
+  const candidates: Array<{
+    id: ProductId;
+    shortcode: ProductShortcode;
+    name: string;
+    hasCover: boolean;
+  }> = [];
+  for (const row of trigramRows) {
+    if (seenIds.has(row.id)) continue;
+    seenIds.add(row.id);
+    candidates.push({
+      id: parseEntityId("product", row.id),
+      shortcode: parseShortcodeFor("product", row.shortcode),
+      name: row.name,
+      hasCover: Boolean(row.hasCover),
+    });
+  }
+  const semanticList = Array.isArray(semanticRows) ? semanticRows : [];
+  const missingSemanticIds = semanticList
+    .map((row) => row.item.entityId)
+    .filter((id) => !seenIds.has(id))
+    .slice(0, Math.max(0, 12 - candidates.length));
+  if (missingSemanticIds.length > 0) {
+    const extraRows = await q
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+      })
+      .from(product)
+      .where(
+        and(
+          inArray(product.id, missingSemanticIds as never),
+          isNull(product.deletedAt),
+        ),
+      );
+    for (const row of extraRows) {
+      if (seenIds.has(row.id)) continue;
+      seenIds.add(row.id);
+      candidates.push({
+        id: parseEntityId("product", row.id),
+        shortcode: parseShortcodeFor("product", row.shortcode),
+        name: row.name,
+        hasCover: Boolean(row.hasCover),
+      });
+    }
+  }
+  if (candidates.length === 0) {
+    return { fuzzyProduct: null, similarProducts: [] };
+  }
+
+  try {
+    const subjectLines = [
+      `Page title: ${title}`,
+      `Page URL: ${input.url}`,
+      ...(input.snippet ? [`Page snippet: ${input.snippet}`] : []),
+    ];
+    const decision = await runDecisionChoice({
+      feature: BROWSER_CONTEXT_MATCH_FEATURE,
+      decisionModel: DECISION_MODEL,
+      subject: subjectLines.join("\n"),
+      rules:
+        "Choose the existing household catalog Product that is the EXACT same physical product shown on this webpage (allowing different store phrasing, retailer suffixes, or wording). If none is the same product — including different models, accessories, or merely related items — choose none.",
+      choices: candidates.map((c) => `${c.shortcode}: ${c.name}`),
+      allowNone: true,
+      usage: {
+        db,
+        operation: "browser_context.fuzzy_product",
+      },
+    });
+    const winner =
+      decision.selectedIndex !== null &&
+      decision.selectedIndex < candidates.length &&
+      decision.probability >= FUZZY_PRODUCT_EXACT_MIN
+        ? candidates[decision.selectedIndex]!
+        : null;
+    const fuzzyProduct = winner
+      ? {
+          ...(await hydrateProductMemory(db, member, winner)),
+          confidence: decision.probability,
+        }
+      : null;
+
+    const similarEntries = decision.ranked
+      .filter(
+        (entry) =>
+          entry.index < candidates.length &&
+          entry.probability >= FUZZY_PRODUCT_SIMILAR_MIN &&
+          candidates[entry.index]?.id !== winner?.id,
+      )
+      .slice(0, 3);
+    const similarProducts = await Promise.all(
+      similarEntries.map(async (entry) => {
+        const candidate = candidates[entry.index]!;
+        const mem = await hydrateProductMemory(db, member, candidate);
+        return {
+          shortcode: mem.shortcode,
+          name: mem.name,
+          purchaseCount: mem.purchaseCount,
+          lastPrice: mem.lastPrice,
+          hasCover: mem.hasCover,
+        };
+      }),
+    );
+    return { fuzzyProduct, similarProducts };
+  } catch {
+    return { fuzzyProduct: null, similarProducts: [] };
+  }
+}
+
+/** Jev fuzzy Recipe lookup when exact source-URL matching finds nothing. */
+async function matchFuzzyRecipe(
+  db: Database,
+  input: BrowserContextInput,
+): Promise<BrowserContextOut["fuzzyRecipe"]> {
+  const title = input.title?.trim();
+  if (!title || title.length < 4) return null;
+  const q = repositoryQueries(db);
+  const candidates = await q
+    .select({
+      id: recipe.id,
+      shortcode: recipe.shortcode,
+      name: recipe.name,
+      hasCover: recipeHasDisplayableImageSql(sql.raw('"Recipe"."id"')),
+    })
+    .from(recipe)
+    .where(
+      and(
+        isNull(recipe.deletedAt),
+        isNull(recipe.cookbookId),
+        sql`${recipe.sourceType} IS DISTINCT FROM ${bookRecipeSource}`,
+        sql`similarity(lower(${recipe.name}), lower(${title})) >= 0.25`,
+      ),
+    )
+    .orderBy(desc(sql`similarity(lower(${recipe.name}), lower(${title}))`))
+    .limit(10)
+    .catch(() => []);
+  if (candidates.length === 0) return null;
+
+  try {
+    const decision = await runDecisionChoice({
+      feature: BROWSER_CONTEXT_MATCH_FEATURE,
+      decisionModel: DECISION_MODEL,
+      subject: [`Page title: ${title}`, `Page URL: ${input.url}`].join("\n"),
+      rules:
+        "Choose the existing household Recipe that is the EXACT same recipe as this webpage (allowing site name suffixes or minor punctuation differences). Otherwise choose none.",
+      choices: candidates.map((c) => `${c.shortcode}: ${c.name}`),
+      allowNone: true,
+      usage: {
+        db,
+        operation: "browser_context.fuzzy_recipe",
+      },
+    });
+    if (
+      decision.selectedIndex === null ||
+      decision.selectedIndex >= candidates.length ||
+      decision.probability < FUZZY_RECIPE_EXACT_MIN
+    ) {
+      return null;
+    }
+    const winner = candidates[decision.selectedIndex]!;
+    const today = householdLocalDate();
+    const [cooked] = await q
+      .select({
+        cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
+        lastCookedAt: sql<string | null>`max(${meal.date})`,
+      })
+      .from(mealRecipe)
+      .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
+      .where(
+        and(
+          eq(mealRecipe.recipeId, winner.id as never),
+          isNull(mealRecipe.deletedAt),
+          isNull(meal.deletedAt),
+          lte(meal.date, today),
+        ),
+      );
+    return {
+      shortcode: parseShortcodeFor("recipe", winner.shortcode),
+      title: winner.name,
+      cookCount: cooked?.cookCount ?? 0,
+      lastCookedAt: cooked?.lastCookedAt ?? null,
+      hasCover: Boolean(winner.hasCover),
+      confidence: decision.probability,
+    };
+  } catch {
+    return null;
+  }
 }
 
 const purchaseOut = (
@@ -605,13 +872,30 @@ async function recentTargets(db: Database) {
 export async function lookupContext(
   db: Database,
   member: CaptureMember,
-  settings: BrowserCompanionSettings,
   input: BrowserContextInput,
 ): Promise<BrowserContextOut> {
+  const settings = await readMemberSettings(db, member);
+  const denied = effectiveDeniedDomains(settings);
   const host = normalizeBrowserDomain(input.url);
-  const store: StoreResolution = host
-    ? await resolveStoreVendor(db, member, host)
-    : { kind: "unknown" };
+  if (!host || isDeniedBrowserHost(host, denied)) {
+    throw new ClipRefusal(
+      "domain_denied",
+      "Cubby does not read pages on this site.",
+    );
+  }
+  const canonicalHost = input.canonicalUrl
+    ? normalizeBrowserDomain(input.canonicalUrl)
+    : null;
+  if (
+    input.canonicalUrl &&
+    (!canonicalHost || isDeniedBrowserHost(canonicalHost, denied))
+  ) {
+    throw new ClipRefusal(
+      "domain_denied",
+      "Cubby does not read pages on this site.",
+    );
+  }
+  const store: StoreResolution = await resolveStoreVendor(db, member, host);
   const resolved = store.kind === "resolved" ? store : null;
   const vendorIds = resolved?.vendor.vendorIds ?? [];
   const [order, productMatch, recipeMatch, recent] = await Promise.all([
@@ -623,23 +907,39 @@ export async function lookupContext(
     matchRecipe(db, input),
     recentTargets(db),
   ]);
-  const domainApproved = host ? isApprovedHost(host, settings) : false;
+
+  const shouldFuzzy = !order.purchase && !productMatch && !recipeMatch;
+  const [fuzzyProducts, fuzzyRecipe] = shouldFuzzy
+    ? await Promise.all([
+        matchFuzzyProducts(db, member, input),
+        matchFuzzyRecipe(db, input),
+      ])
+    : [{ fuzzyProduct: null, similarProducts: [] }, null];
+
   return {
     purchase: order.purchase ? purchaseOut(order.purchase) : null,
     orderStatus: order.status,
     product: productMatch,
+    fuzzyProduct: fuzzyProducts.fuzzyProduct,
+    similarProducts: fuzzyProducts.similarProducts,
     recipe: recipeMatch,
+    fuzzyRecipe,
     vendor: resolved
       ? {
           vendorId: resolved.vendor.vendorShortcode,
           vendorName: resolved.vendor.vendorName,
         }
       : null,
-    ...recent,
-    domainApproved,
-    suggestedApprovalDomain:
-      host && !domainApproved
-        ? storeApprovalScope(host, store, settings)
+    vendorAccount:
+      resolved && resolved.account
+        ? {
+            shortcode: parseShortcodeFor(
+              "vendorAccount",
+              resolved.account.vendorAccountShortcode,
+            ),
+            vendorName: resolved.vendor.vendorName,
+          }
         : null,
+    ...recent,
   };
 }

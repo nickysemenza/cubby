@@ -33,7 +33,7 @@ import {
 } from "./api.ts";
 import { compactPageBundle, type PageBundle } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
-import { displayDomain, hostMatches, hostOf } from "./deny-list.ts";
+import { displayDomain, hostOf } from "./deny-list.ts";
 import {
   inspectBundle,
   orderKey,
@@ -68,12 +68,8 @@ export type ClipTargets = {
   targetProjectId?: string;
   targetPurchaseId?: string;
   targetRecipeId?: string;
-  approveDomain?: boolean;
-  /**
-   * The exact store scope the popup showed next to "Remember"; required with
-   * `approveDomain`, and it must cover the page's host.
-   */
-  approveDomainScope?: string;
+  /** Explicit create-only intent ("Save as new" on a fuzzy match). */
+  forceCreate?: boolean;
   /** The member's variant or note, sent ahead of the page text. */
   note?: string;
 };
@@ -86,18 +82,17 @@ export type ClipRequest = {
   /** Sent only when named; a popup action names none (Cubby reads `manual`). */
   trigger?: ClipTrigger;
   targets?: ClipTargets;
-  /** The background task this clip answers. */
-  taskId?: string;
   /**
-   * The connection that started this clip (a backfill batch, a background
-   * task). Nothing is sent unless it is still the live connection, and the
-   * clip goes out under it, never under a replacement.
+   * The connection that started this clip. Nothing is sent unless it is still
+   * the live connection, and the clip goes out under it, never under a replacement.
    */
   connection?: Connection;
   /** The order number the page must show, alone; anything else is refused. */
   expectedOrderId?: string | null;
   /** The host the page must still be on. */
   expectedHost?: string | null;
+  /** The exact sanitized page URL the read bundle must still match. */
+  expectedPageUrl?: string | null;
   /**
    * Checked right after the page is read and again just before sending:
    * a reason stops the clip with nothing sent.
@@ -157,7 +152,7 @@ export async function readBundle(
     args: [
       light
         ? {
-            text: 0,
+            text: 600,
             recipeHtml: 0,
             sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
             jsonLdSchema,
@@ -211,26 +206,6 @@ const candidateUrls = (urls: readonly string[]) =>
     ),
   ].slice(0, 10);
 
-/**
- * `approveDomain` with the exact scope the member saw, or nothing: a scope
- * that is missing, carries a leading `www.`, or does not cover the page's
- * host approves nothing, and `approveDomain` is never sent without its exact
- * displayed scope (never silently widened).
- */
-function approvalFields(targets: ClipTargets, pageUrl: string) {
-  const raw = targets.approveDomainScope?.trim().toLowerCase();
-  const host = hostOf(pageUrl);
-  if (
-    !targets.approveDomain ||
-    !raw ||
-    raw.startsWith("www.") ||
-    !host ||
-    !hostMatches(host, raw)
-  )
-    return {};
-  return { approveDomain: true, approveDomainScope: raw };
-}
-
 /** Only the targets a clip names, each at most once. */
 function targetFields(targets: ClipTargets) {
   return {
@@ -246,6 +221,7 @@ function targetFields(targets: ClipTargets) {
     ...(targets.targetRecipeId
       ? { targetRecipeId: targets.targetRecipeId }
       : {}),
+    ...(targets.forceCreate ? { forceCreate: true } : {}),
   };
 }
 
@@ -397,8 +373,10 @@ async function clipPayload(
     ? await orderFields(connection, bundle, inspection, bundle.pageUrl)
     : null;
   // A line's photo is staged once, on its line, never again for the page.
-  // Stage at most one hero image per clip so fallback DOM candidates cannot
-  // attach unrelated banners or cross-sell thumbnails alongside the cover.
+  // For product/recipe/auto clips, stage up to 4 top candidate images so
+  // server-side Clef-flash picks the cleanest hero cover photo; for order
+  // save clips stage at most 1; for order enrich clips skip automatic staging.
+  const heroLimit = order ? 1 : 4;
   const stagedMediaKeys = request.stagedMediaKeys?.length
     ? request.stagedMediaKeys
     : order && request.intent === "enrich"
@@ -408,7 +386,7 @@ async function clipPayload(
           fetchableUrls(bundle.candidateImageUrls).filter(
             (url) => !orderPart?.lineImages.has(url),
           ),
-          1,
+          heroLimit,
         );
   // The page reader already bounded and allowlisted the page; the worker
   // applies the same `cubby-capture` JSON-LD / OpenGraph rules before sending.
@@ -431,7 +409,11 @@ async function clipPayload(
     : null;
   return {
     destination,
-    ...(order ? { intent: request.intent ?? "save" } : {}),
+    ...(order
+      ? { intent: request.intent ?? "save" }
+      : request.intent
+        ? { intent: request.intent }
+        : {}),
     // A popup action names no trigger; an order-list sync the member
     // clicked says `manual` explicitly.
     ...(request.trigger ? { trigger: request.trigger } : {}),
@@ -455,8 +437,6 @@ async function clipPayload(
     ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
     ...(images.length ? { candidateImageUrls: images } : {}),
     ...targetFields(targets),
-    ...(request.taskId ? { taskId: request.taskId } : {}),
-    ...approvalFields(targets, pageUrl),
   };
 }
 
@@ -548,7 +528,6 @@ function rebuildRecipeHtmlWithScrubbedLd(
 function activityFor(
   payload: ClipPayload,
   response: ClipResponse,
-  trigger: ClipTrigger,
 ): ActivityRecord {
   const order =
     payload.destination === "order" || response.destination === "order";
@@ -560,11 +539,7 @@ function activityFor(
       order && payload.orderId
         ? `order:${bareHost(host)}:${orderKey(payload.orderId)}`
         : "clip:" + crypto.randomUUID(),
-    kind: order
-      ? trigger === "background" || trigger === "backfill"
-        ? "background"
-        : "order"
-      : "clip",
+    kind: order ? "order" : "clip",
     at: new Date().toISOString(),
     title: response.entity?.title || payload.title,
     outcome: response.deduped ? "replayed" : "saved",
@@ -608,10 +583,7 @@ async function sendClip(
     if (revoked) return failure("refused", "Reconnect in Cubby.");
     if (!ok)
       return failure("refused", body.message ?? "Cubby refused this clip.");
-    await appendActivity(
-      connection,
-      activityFor(payload, body, payload.trigger ?? "manual"),
-    );
+    await appendActivity(connection, activityFor(payload, body));
     return { ok: true, response: body, inspection };
   } catch {
     return failure("unavailable", "Cubby unreachable. Try again when online.");
@@ -633,6 +605,9 @@ function identityProblem(
     for (const url of [bundle.pageUrl, liveUrl])
       if (url !== undefined && bareHost(hostOf(url)) !== expected)
         return "The page is on another site.";
+  }
+  if (request.expectedPageUrl && bundle.pageUrl !== request.expectedPageUrl) {
+    return "The page changed before saving.";
   }
   if (
     request.expectedOrderId &&
@@ -681,7 +656,8 @@ function looksLikeErrorPage(
 
 /**
  * Clips an already read page: checks identity and the caller's guard, stages
- * the pictures, checks again, and sends.
+ * the pictures, checks again, and sends. Subtle error/404 and ambiguous
+ * page-type classification also happen server-side (`typesafe/jev`).
  */
 export async function clipBundle(
   connection: Connection,

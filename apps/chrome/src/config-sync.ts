@@ -9,12 +9,17 @@
  * holds, so Cubby can show policy-versus-Chrome mismatches per browser.
  */
 import {
+  extractUrlAsin,
+  knownIndexHash,
+  normalizeKnownUrl,
+} from "@cubby/shared/browser-domains";
+import {
   cubby,
   CubbyUnavailable,
   type CaptureConfig,
   type HeartbeatRequest,
 } from "./api.ts";
-import { hostMatches, hostOf, isDeniedUrl } from "./deny-list.ts";
+import { isDeniedUrl } from "./deny-list.ts";
 import {
   isAllowedCaptureOrigin,
   isCurrentConfig,
@@ -29,6 +34,13 @@ import {
 
 /** Config younger than this is used as-is by a passive capture. */
 const FRESH_MS = 60_000;
+
+/** Whether `cached` is within the fresh window (`FRESH_MS`). */
+export function isConfigFresh(
+  cached: CachedConfig | null | undefined,
+): boolean {
+  return Boolean(cached && Date.now() - Date.parse(cached.syncedAt) < FRESH_MS);
+}
 
 export type SyncResult =
   | { status: "ok"; config: CachedConfig }
@@ -165,14 +177,6 @@ export function isDenied(url: string | undefined, state: ExtensionState) {
   );
 }
 
-/** Chrome host patterns covering an approved domain (or `*`) and its subdomains. */
-export function originPatternsForDomain(domain: string): string[] {
-  if (domain.trim() === "*") return BROAD_ORIGINS;
-  const clean = domain.toLowerCase().replace(/^\*?\./u, "");
-  if (!clean) return [];
-  return [`https://${clean}/*`, `https://*.${clean}/*`];
-}
-
 /** Whether Chrome lets this profile read pages at `url`. */
 export function hasHostPermission(url: string) {
   try {
@@ -189,16 +193,33 @@ export function hasBroadAccess() {
   return chrome.permissions.contains({ origins: BROAD_ORIGINS });
 }
 
+const knownSetCache = new WeakMap<CaptureConfig, Set<string>>();
+
+/** Cached O(1) lookup set of the member's 16-hex-char SHA-256 `knownIndex`. */
+function knownHashSet(config: CaptureConfig | null | undefined) {
+  if (!config) return null;
+  let set = knownSetCache.get(config);
+  if (!set) {
+    set = new Set(config.knownIndex.hashes);
+    knownSetCache.set(config, set);
+  }
+  return set;
+}
+
 /**
- * True when the member approved `url`'s store for capture: Cubby's
- * `approvedDomains` alone decide, as they do on the server.
+ * Offline 0ms check of whether `url` (or an embedded ASIN path) matches any
+ * SHA-256 prefix in the ETag-synced `knownIndex`. Sends zero network traffic.
  */
-export function domainApproved(config: CaptureConfig, url: string) {
-  const host = hostOf(url);
-  return Boolean(
-    host &&
-    config.approvedDomains.some(
-      (domain) => domain === "*" || hostMatches(host, domain),
-    ),
-  );
+export async function isKnownUrlOffline(
+  config: CaptureConfig | null | undefined,
+  url: string | undefined,
+): Promise<boolean> {
+  const hashes = knownHashSet(config);
+  if (!hashes || hashes.size === 0 || !url) return false;
+  const normalized = normalizeKnownUrl(url);
+  if (normalized && hashes.has(await knownIndexHash(`url:${normalized}`)))
+    return true;
+  const asin = extractUrlAsin(url);
+  if (asin && hashes.has(await knownIndexHash(`asin:${asin}`))) return true;
+  return false;
 }
