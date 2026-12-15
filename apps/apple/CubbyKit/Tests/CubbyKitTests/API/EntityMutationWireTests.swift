@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import zlib
 
 @testable import CubbyKit
 @testable import CubbyKitCore
@@ -28,6 +29,7 @@ struct EntityMutationWireTests {
         let path: String
         let body: [String: JSONValue]
         let contentLength: String?
+        let contentEncoding: String?
         let byteCount: Int
 
         /// The kernel command's `data`: the entity's own create/update body.
@@ -51,7 +53,9 @@ struct EntityMutationWireTests {
         JSONNullStub.handler.withLock { handler in
             handler = { request in
                 let data = (try? Self.requestBody(request)) ?? Data()
-                let envelope = (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
+                let encoding = request.value(forHTTPHeaderField: "Content-Encoding")
+                let json = encoding == "gzip" ? Self.gunzip(data) : data
+                let envelope = (try? JSONDecoder().decode(JSONValue.self, from: json)) ?? .null
                 let operation = request.url?.lastPathComponent
                 if envelope["operation"]?.stringValue != operation {
                     Issue.record("Operation envelope id did not match the request path")
@@ -62,6 +66,7 @@ struct EntityMutationWireTests {
                         Seen(
                             method: request.httpMethod, path: request.url?.path ?? "", body: fields,
                             contentLength: request.value(forHTTPHeaderField: "Content-Length"),
+                            contentEncoding: encoding,
                             byteCount: data.count))
                 }
                 return (400, Data(#"{"code":"VALIDATION","message":"rejected by stub"}"#.utf8))
@@ -85,6 +90,26 @@ struct EntityMutationWireTests {
             data.append(contentsOf: buffer.prefix(count))
         }
         return data
+    }
+
+    private static func gunzip(_ body: Data) -> Data {
+        var stream = z_stream()
+        guard
+            inflateInit2_(&stream, 15 + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
+        else { return Data() }
+        defer { inflateEnd(&stream) }
+        var output = Data(count: 4 << 20)
+        let status = body.withUnsafeBytes { input in
+            output.withUnsafeMutableBytes { buffer in
+                stream.next_in = UnsafeMutablePointer(
+                    mutating: input.bindMemory(to: Bytef.self).baseAddress)
+                stream.avail_in = uInt(input.count)
+                stream.next_out = buffer.bindMemory(to: Bytef.self).baseAddress
+                stream.avail_out = uInt(buffer.count)
+                return inflate(&stream, Z_FINISH)
+            }
+        }
+        return status == Z_STREAM_END ? output.prefix(Int(stream.total_out)) : Data()
     }
 
     /// The inventory create schema takes a `{value, unit}` amount; a bare count is its 400.
@@ -146,8 +171,8 @@ struct EntityMutationWireTests {
     }
 
     /// Regression: restoring nulls once buffered the body with a size limit; a large body with no
-    /// nulls must still travel whole.
-    @Test func aLargeBodyWithoutNullsIsSentUnchanged() async throws {
+    /// nulls must still travel whole. Large bodies go out gzipped.
+    @Test func aLargeBodyWithoutNullsArrivesWholeAndCompressed() async throws {
         let notes = String(repeating: "a", count: 2 << 20)
         let requests = try await capture { client in
             await #expect(throws: CubbyAPIError.self) {
@@ -156,7 +181,13 @@ struct EntityMutationWireTests {
                     patch: EntityPatch(values: ["notes": .string(notes)]))
             }
         }
-        #expect(requests.map(\.data) == [["notes": .string(notes)]])
+        let request = try #require(requests.first)
+        #expect(requests.count == 1)
+        #expect(request.contentEncoding == "gzip")
+        #expect(request.byteCount < notes.utf8.count / 10)
+        // Compared outside `#expect`: describing a 2 MB mismatch takes minutes.
+        let arrivedWhole = request.data == ["notes": .string(notes)]
+        #expect(arrivedWhole)
     }
 
     @Test func aNestedNullInACreateReachesTheWire() async throws {
