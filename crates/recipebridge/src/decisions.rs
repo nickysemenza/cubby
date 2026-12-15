@@ -2,7 +2,7 @@
 //!
 //! Precedence ladder (identical across costing, needs expansion, and the TS UI helper):
 //! 1. `decisions[line_path]` (explicit override: `excluded`, `substitute_ingredient_id`,
-//!    `option_index`, `amounts_override`, `sub_recipe_mode`).
+//!    `option_index`, `amounts_override`, `sub_recipe_mode`, `product_id`).
 //! 2. `Recipe.default_substitute_ingredient_id` when Option 0 is a sub-recipe (matching an
 //!    ingredient option on the line when present so option-specific amounts/modifiers win,
 //!    else substituting the default ingredient directly).
@@ -97,6 +97,12 @@ pub struct WRecipeLineDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub retained_fraction: Option<f64>,
+    /// Exact product used on this line for this batch. Costing considers no
+    /// other linked product. One not linked directly to the resolved ingredient
+    /// leaves the line unresolved, even when a derivation's source links it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub product_id: Option<String>,
 }
 
 /// Map of transitive line path keys to cook/plan decisions.
@@ -161,6 +167,8 @@ pub struct ResolvedLine {
     pub sub_recipe_mode: WSubRecipeDecisionMode,
     pub active_option_index: Option<u32>,
     pub decision_source: WDecisionSource,
+    /// Pinned product for an ingredient line (never set for a sub-recipe).
+    pub product_id: Option<String>,
 }
 
 impl ResolvedLine {
@@ -230,6 +238,7 @@ fn from_option(
         sub_recipe_mode,
         active_option_index: Some(active_option_index),
         decision_source,
+        product_id: None,
     }
 }
 
@@ -252,6 +261,7 @@ fn from_primary(
         sub_recipe_mode,
         active_option_index: Some(0),
         decision_source,
+        product_id: None,
     }
 }
 
@@ -293,6 +303,7 @@ pub fn resolve_line(
             sub_recipe_mode,
             active_option_index: None,
             decision_source: WDecisionSource::Decision,
+            product_id: None,
         }
     } else if let Some(idx) = decision.and_then(|d| d.option_index) {
         if idx == 0 {
@@ -362,6 +373,7 @@ pub fn resolve_line(
                 sub_recipe_mode,
                 active_option_index: None,
                 decision_source: WDecisionSource::RecipeDefault,
+                product_id: None,
             }
         }
     } else {
@@ -391,6 +403,13 @@ pub fn resolve_line(
         .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
     {
         resolved.retained_fraction = Some(retained);
+        resolved.decision_source = WDecisionSource::Decision;
+    }
+
+    if resolved.kind == WRowKind::Ingredient
+        && let Some(product_id) = decision.and_then(|d| non_empty_str(d.product_id.as_deref()))
+    {
+        resolved.product_id = Some(product_id.to_string());
         resolved.decision_source = WDecisionSource::Decision;
     }
 
@@ -472,6 +491,9 @@ pub struct WResolvedLineChoice {
     pub sub_recipe_mode: WSubRecipeDecisionMode,
     pub active_option_index: Option<u32>,
     pub decision_source: WDecisionSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub product_id: Option<String>,
 }
 
 impl From<ResolvedLine> for WResolvedLineChoice {
@@ -488,6 +510,7 @@ impl From<ResolvedLine> for WResolvedLineChoice {
             sub_recipe_mode: r.sub_recipe_mode,
             active_option_index: r.active_option_index,
             decision_source: r.decision_source,
+            product_id: r.product_id,
         }
     }
 }

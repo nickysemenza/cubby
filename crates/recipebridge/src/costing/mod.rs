@@ -4,6 +4,7 @@
 //! wrapper over the `cost_recipes` export in lib.rs. Pure serde + `ingredient`
 //! code (no JsValue) so the parity suite runs under native `cargo test`.
 
+mod alternatives;
 mod consumption;
 mod engine;
 mod graphs;

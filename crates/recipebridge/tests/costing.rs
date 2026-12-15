@@ -42,6 +42,7 @@ fn ingredient(id: &str, mappings: Vec<WUnitMapping>) -> WCostingIngredient {
         products: vec![WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: format!("prod-{id}"),
             price: None,
             unit_mappings: mappings,
@@ -63,6 +64,7 @@ fn priced_ingredient(id: &str, price: f64, mappings: Vec<WUnitMapping>) -> WCost
         products: vec![WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: format!("prod-{id}"),
             price: Some(price),
             unit_mappings: mappings,
@@ -889,6 +891,7 @@ fn stored_money_edge_wins_when_cheaper_than_the_scalar_price() {
             WProductInput {
                 name: None,
                 package_form: None,
+                formulation_id: None,
                 id: "prod-bottle".to_string(),
                 price: Some(15.29),
                 unit_mappings: vec![
@@ -901,9 +904,13 @@ fn stored_money_edge_wins_when_cheaper_than_the_scalar_price() {
             WProductInput {
                 name: None,
                 package_form: None,
+                formulation_id: None,
                 id: "prod-per-ml".to_string(),
                 price: None,
-                unit_mappings: vec![mapping((499.79, "ml"), (7.79, "dollar"))],
+                unit_mappings: vec![
+                    mapping((499.79, "ml"), (7.79, "dollar")),
+                    mapping((1.0, "ml"), (0.92, "g")),
+                ],
                 food: None,
             },
         ],
@@ -934,6 +941,7 @@ fn scalar_price_wins_when_cheaper_than_the_stored_money_edge() {
         products: vec![WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: "prod-both".to_string(),
             price: Some(1.0),
             unit_mappings: vec![
@@ -1001,6 +1009,7 @@ fn packaged(id: &str, price: Option<f64>, mappings: Vec<WUnitMapping>) -> WProdu
     WProductInput {
         name: None,
         package_form: None,
+        formulation_id: None,
         id: id.to_string(),
         price,
         unit_mappings: mappings,
@@ -1047,8 +1056,11 @@ fn each_resolves_through_the_priced_products_own_package() {
     }
 }
 
+/// Each product answers `1 cup` and `1 each` from its own edges. The nutrition
+/// record has no cup of its own, so it cannot supply protein for one by way of
+/// the cup pack's weight.
 #[test]
-fn physical_routes_keep_package_identities_and_disclose_ambiguity() {
+fn physical_routes_stay_inside_one_product_and_span_package_sizes() {
     let cup_pack = || {
         packaged(
             "cup-pack",
@@ -1087,12 +1099,17 @@ fn physical_routes_keep_package_identities_and_disclose_ambiguity() {
             true,
         );
         assert_measure_close(&r.rows[0].gram, 100.0, 1e-9, "cup package weight");
-        assert_close(nutrient(&r, "203"), 10.0, 1e-9, "shared nutrition");
-        assert!(matches!(r.rows[1].gram, WMeasureResult::Err(_)));
-        assert!(r.rows[1].missing.nutrients);
+        assert!(r.rows[0].missing.nutrients);
         let path = r.rows[0].paths.as_ref().unwrap().weight.as_ref().unwrap();
         let grams = path.iter().fold(48.0, |value, step| value * step.factor);
         assert_close(grams, 100.0, 1e-4, "isolated physical path");
+
+        assert_measure_close(&r.rows[1].gram, 100.0, 1e-9, "smaller package");
+        let WMeasureResult::Ok(each) = &r.rows[1].gram else {
+            panic!("each resolves");
+        };
+        assert_eq!(each.upper_value, Some(200.0));
+        assert!(r.rows[1].missing.nutrients);
     }
 }
 
@@ -1129,28 +1146,31 @@ fn unmapped_priced_product_does_not_borrow_a_siblings_package() {
     );
 }
 
-/// Only package edges are isolated per product; a sibling's density (or any
-/// other non-count edge) still completes the priced product's graph.
+/// A bottle that states only its volume has no gram price, even when a sibling
+/// states a density: that density describes the sibling's food.
 #[test]
-fn shared_non_package_edges_still_complete_the_price_graph() {
-    let oil = multi_product(
-        "oil",
-        vec![
-            packaged(
-                "bottle",
-                Some(15.29),
-                vec![mapping((1.0, "each"), (750.0, "ml"))],
-            ),
-            packaged("generic", None, vec![mapping((1.0, "ml"), (0.92, "g"))]),
-        ],
-    );
-    let r = cost(
-        vec![row("oil", "olive oil", Some((30.0, "g")), None, None)],
-        vec![oil],
-        vec![],
-    );
+fn a_siblings_density_does_not_complete_the_price_graph() {
+    let bottle = |mut own: Vec<WUnitMapping>| {
+        own.push(mapping((1.0, "each"), (750.0, "ml")));
+        packaged("bottle", Some(15.29), own)
+    };
+    let generic = || packaged("generic", None, vec![mapping((1.0, "ml"), (0.92, "g"))]);
+    let price = |products| {
+        cost(
+            vec![row("oil", "olive oil", Some((30.0, "g")), None, None)],
+            vec![multi_product("oil", products)],
+            vec![],
+        )
+    };
+    let borrowed = price(vec![bottle(vec![]), generic()]);
+    assert!(!borrowed.missing_by_type.price.is_empty());
+
+    let own = price(vec![
+        bottle(vec![mapping((1.0, "ml"), (0.92, "g"))]),
+        generic(),
+    ]);
     // 30 g ÷ 0.92 g/ml ÷ 750 ml/each × $15.29
-    assert_close(r.price, 30.0 / 0.92 / 750.0 * 15.29, 1e-4, "price");
+    assert_close(own.price, 30.0 / 0.92 / 750.0 * 15.29, 1e-4, "price");
 }
 
 /// A product that declares its own package but can't reach `each` from the

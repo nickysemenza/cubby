@@ -129,9 +129,9 @@ fn known(lower: f64, upper: Option<f64>) -> WMeasureEstimate {
         lower,
         upper: upper.filter(|value| value.is_finite() && *value > lower),
         coverage: WEstimateCoverage {
-            inferred_zero: 0,
             covered: 1,
             total: 1,
+            ..Default::default()
         },
     }
 }
@@ -589,6 +589,23 @@ mod tests {
         known(value, None)
     }
 
+    fn from_sole_product(value: f64, product_id: &str) -> WMeasureEstimate {
+        WMeasureEstimate::Complete {
+            lower: value,
+            upper: None,
+            coverage: WEstimateCoverage {
+                covered: 1,
+                total: 1,
+                alternatives_covered: Some(1),
+                alternatives_total: Some(1),
+                mean: Some(value),
+                lower_product_id: Some(product_id.to_string()),
+                upper_product_id: Some(product_id.to_string()),
+                ..Default::default()
+            },
+        }
+    }
+
     fn batch() -> WNutritionTotals {
         WNutritionTotals {
             cost: complete(20.0),
@@ -648,6 +665,7 @@ mod tests {
                 products: vec![WProductInput {
                     name: None,
                     package_form: None,
+                    formulation_id: None,
                     id: "product".to_string(),
                     price: Some(4.0),
                     unit_mappings: vec![
@@ -683,7 +701,10 @@ mod tests {
         assert_eq!(result.grams, Some(50.0));
         assert_eq!(result.weight, complete(50.0));
         assert_eq!(result.totals.cost, complete(1.0));
-        assert_eq!(result.totals.nutrition[0].estimate, complete(150.0));
+        assert_eq!(
+            result.totals.nutrition[0].estimate,
+            from_sole_product(150.0, "product")
+        );
     }
 
     #[test]
@@ -696,6 +717,7 @@ mod tests {
                 products: vec![WProductInput {
                     name: None,
                     package_form: None,
+                    formulation_id: None,
                     id: "product".to_string(),
                     price: None,
                     unit_mappings: vec![
@@ -733,7 +755,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result.grams, Some(30.0));
-        assert_eq!(result.totals.nutrition[0].estimate, complete(120.0));
+        assert_eq!(
+            result.totals.nutrition[0].estimate,
+            from_sole_product(120.0, "product")
+        );
     }
 
     #[test]

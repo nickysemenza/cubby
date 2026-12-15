@@ -136,6 +136,22 @@ pub struct WProductInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub package_form: Option<String>,
+    /// Verified formulation this package contains. Products sharing one count
+    /// once as a nutrition alternative and may complete each other's nutrient
+    /// evidence; their package, serving, and price facts stay separate. Absent
+    /// means the product is its own formulation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub formulation_id: Option<String>,
+}
+
+impl WProductInput {
+    pub(crate) fn formulation_key(&self) -> &str {
+        self.formulation_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&self.id)
+    }
 }
 
 /// Provenance of a mapping (mirrors the TS `sourceMetadata` discriminated union
@@ -434,20 +450,9 @@ pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
         .collect()
 }
 
-/// One product's non-price conversion edges, split by what they describe.
-///
-/// Costing merges these across every product linked to an ingredient so
-/// products can complete each other's unit, food, and nutrition mappings,
-/// without letting several synthetic price edges collide on the shared `each`
-/// node. The split exists because `each` is *also* where package sizes
-/// collide: every product's `1 each = <size>` normalizes onto the one
-/// `whole ↔ g` edge, and the graph keeps only the last one written. So
-/// `package` edges stay per-product for price and physical conversion, while
-/// `shared` edges are ingredient-level and always merged.
-/// Precedence rank for a product's canonical nutrition source across sibling
-/// products of the same ingredient:
-/// explicit package label (5) > USDA SR Legacy (4) > Foundation (3) >
-/// Survey FNDDS (2) > unlabelled non-branded reference food (1) > Branded (0).
+/// How complete and reliable a USDA dataset is as nutrition evidence:
+/// SR Legacy (4) > Foundation (3) > Survey FNDDS (2) > unlabelled non-branded
+/// reference food (1) > Branded (0).
 pub(crate) fn usda_food_rank(food: &WFoodInput) -> u8 {
     match food.data_type.as_deref().map(str::trim) {
         Some("sr_legacy_food") => 4,
@@ -458,24 +463,30 @@ pub(crate) fn usda_food_rank(food: &WFoodInput) -> u8 {
     }
 }
 
+/// One product's non-price conversion edges, split by what they describe.
+///
+/// Costing evaluates each product alone (`ProductAlternatives`). Shopping plans
+/// one need across products and merges `shared` (`ProductGraphs::new`), where
+/// the `package` split matters: every product's `1 each = <size>` normalizes
+/// onto the one `whole ↔ g` edge, and a graph keeps only the last one written.
 pub(crate) struct ProductPairs {
     /// Stored rows that mention a bare count (`each`/`whole`): the product's
     /// own package. Never food-derived — a USDA `1 whole = 50 g` portion
-    /// describes the ingredient, and `serving_mapping` relabels bare counts —
-    /// so the cross-product `large → whole` egg bridge stays in `shared`.
+    /// describes the ingredient, and `serving_mapping` relabels bare counts.
     pub package: Vec<(Measure, Measure)>,
-    /// Physical unit/density/portion/serving/money edges (plus any manual
-    /// non-label, non-USDA nutrient rows): always merged across products.
+    /// Physical unit/density/portion/serving/money edges, plus any manual
+    /// non-label, non-USDA nutrient rows.
     pub shared: Vec<(Measure, Measure)>,
-    /// Measured nutrition edges from this product's package label or USDA food.
-    /// Kept separate from `shared` so `ProductGraphs` selects ONE canonical
-    /// nutrition product per ingredient instead of last-write-wins blending.
-    pub nutrition: Vec<(Measure, Measure)>,
-    /// Label-inferred zero nutrition edges from this product's package label.
+    /// Nutrition printed on this product's package label.
+    pub label: Vec<(Measure, Measure)>,
+    /// Zeros inferred from what the label omits.
     pub inferred: Vec<(Measure, Measure)>,
-    /// Richness tier of `nutrition` / `inferred`: 4 = label nutrition,
-    /// 3 = SR Legacy, 2 = Foundation, 1 = Survey, 0 = Branded / unknown.
-    pub nutrition_tier: u8,
+    /// Nutrition from the linked USDA food. Beside a label it only fills
+    /// nutrients the label does not print, so a caller must withhold
+    /// `nutrients_per_100` when that food is not the labelled formulation.
+    pub usda: Vec<(Measure, Measure)>,
+    /// [`usda_food_rank`] of the linked food.
+    pub usda_rank: u8,
 }
 
 fn mentions_package_unit(pair: &(Measure, Measure)) -> bool {
@@ -488,7 +499,7 @@ fn is_label_nutrition_mapping(mapping: &WUnitMapping) -> bool {
 
 pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> ProductPairs {
     let mut inferred = Vec::new();
-    let mut label_nutrition = Vec::new();
+    let mut label = Vec::new();
     let mut package = Vec::new();
     let mut shared = Vec::new();
 
@@ -505,7 +516,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             continue;
         }
         if is_label_nutrition_mapping(mapping) {
-            label_nutrition.push(mapping.to_pair());
+            label.push(mapping.to_pair());
             continue;
         }
         let pair = mapping.to_pair();
@@ -525,7 +536,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
         package.push(single_each.to_pair());
     }
 
-    let mut usda_nutrition = Vec::new();
+    let mut usda = Vec::new();
     if let Some(food) = product.food.as_ref() {
         for p in &food.portions {
             shared.push(portion_mapping(p, food.fdc_id).to_pair());
@@ -540,7 +551,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
         {
             shared.push(serving.to_pair());
         }
-        usda_nutrition.extend(nutrition_mappings(food).map(|m| m.to_pair()));
+        usda.extend(nutrition_mappings(food).map(|m| m.to_pair()));
     }
 
     // Meal food calculation adds the package label's explicit serving weight
@@ -555,22 +566,13 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             .map(WUnitMapping::to_pair),
     );
 
-    let has_label = !label_nutrition.is_empty() || !inferred.is_empty();
-    let (nutrition, nutrition_tier) = if has_label {
-        (label_nutrition, 5)
-    } else if !usda_nutrition.is_empty() {
-        let tier = product.food.as_ref().map_or(0, usda_food_rank);
-        (usda_nutrition, tier)
-    } else {
-        (Vec::new(), 0)
-    };
-
     ProductPairs {
         package,
         shared,
-        nutrition,
+        label,
         inferred,
-        nutrition_tier,
+        usda,
+        usda_rank: product.food.as_ref().map_or(0, usda_food_rank),
     }
 }
 
@@ -798,6 +800,7 @@ mod tests {
         WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: "prod-promix".to_string(),
             price: Some(39.99),
             unit_mappings: vec![],
@@ -1014,6 +1017,7 @@ mod tests {
         let product = WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: "prod-1".to_string(),
             price: Some(3.5),
             unit_mappings: vec![],
@@ -1181,6 +1185,7 @@ mod tests {
         let product = WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: "prod-1".to_string(),
             price: None,
             unit_mappings: vec![stored],
@@ -1245,6 +1250,7 @@ mod tests {
             id: "prod-eggs".to_string(),
             name: None,
             package_form: Some("carton".to_string()),
+            formulation_id: None,
             price: Some(4.99),
             unit_mappings: vec![WUnitMapping {
                 a: amount(1.0, "whole"),
@@ -1280,6 +1286,7 @@ mod tests {
             id: "prod-1".to_string(),
             name: name.map(str::to_string),
             package_form: package_form.map(str::to_string),
+            formulation_id: None,
             price: Some(1.25),
             unit_mappings: vec![],
             food: None,

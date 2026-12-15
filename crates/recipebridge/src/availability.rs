@@ -1526,6 +1526,7 @@ mod tests {
             product: WProductInput {
                 name: None,
                 package_form: None,
+                formulation_id: None,
                 id: id.to_string(),
                 price: None,
                 unit_mappings: mappings,
@@ -1593,6 +1594,7 @@ mod tests {
             product: WProductInput {
                 name: Some(name.to_string()),
                 package_form: None,
+                formulation_id: None,
                 id: id.to_string(),
                 price,
                 unit_mappings: mappings,
@@ -2812,6 +2814,7 @@ mod tests {
         let cooked_cup_product = WProductInput {
             name: None,
             package_form: None,
+            formulation_id: None,
             id: "p-cooked-rice".to_string(),
             price: None,
             unit_mappings: vec![mapping(1.0, "cup", 158.0, "g")],
@@ -2860,6 +2863,7 @@ mod tests {
             product: WProductInput {
                 name: None,
                 package_form: None,
+                formulation_id: None,
                 id: "p-bag".into(),
                 price: Some(10.0),
                 unit_mappings: vec![mapping(1.0, "each", 500.0, "g")],
@@ -2871,6 +2875,7 @@ mod tests {
             product: WProductInput {
                 name: None,
                 package_form: None,
+                formulation_id: None,
                 id: "p-density".into(),
                 price: None,
                 unit_mappings: vec![mapping(1.0, "cup", 200.0, "g")],
