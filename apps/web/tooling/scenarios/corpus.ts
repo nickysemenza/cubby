@@ -396,6 +396,7 @@ async function seedConnectedHousehold(
       await create("project", {
         name,
         emoji: index % 2 ? null : "🧰",
+        ...(index === 1 ? { costEstimate: 120, costEstimateUpper: 160 } : {}),
         status: (
           [
             "in_progress",
@@ -422,6 +423,21 @@ async function seedConnectedHousehold(
         ][index],
       }),
     );
+
+  for (const [name, costEstimate, estimateMode] of [
+    ["Sow lettuce and carrots", 25, "included"],
+    ["Add a drip line", 40, "extra"],
+  ] as const) {
+    await create("project", {
+      name,
+      parentProjectId: projects[1]!.id,
+      status: "in_progress",
+      locations: [garden.id],
+      dates: { start: day(-7), end: day(14) },
+      costEstimate,
+      estimateMode,
+    });
+  }
 
   const vendors: CreatedEntity[] = [];
   const vendorAccounts: CreatedEntity[] = [];

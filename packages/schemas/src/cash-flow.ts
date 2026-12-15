@@ -107,6 +107,7 @@ const projectRef = {
   /** Net spend priced from an estimated exchange rate, inside `actual` and `committed`. */
   rateEstimatedSpend: money,
   endDate: plainDate.nullable(),
+  dateConflict: z.boolean().optional(),
 };
 
 const cashFlowEnvelope = z.object({

@@ -638,7 +638,10 @@ function CashFlowProjection({
         <ProjectTable
           rows={data.unscheduled.map((row) => ({
             ...row,
-            note: projectNote(row),
+            note: projectNote(
+              row,
+              row.dateConflict ? "Start falls after the end date" : null,
+            ),
           }))}
         />
       ),
@@ -719,7 +722,7 @@ function CashFlowProjection({
         its sub-projects unless one is marked extra. Remaining scheduled costs
         and commitments are included once.
         {data.totals.upperEstimateExtra > 0
-          ? ` The plan uses cost estimates; reaching every upper estimate would add ${money(data.totals.upperEstimateExtra)}.`
+          ? ` Across all projects, including unscheduled work and later months, upper estimates add up to ${money(data.totals.upperEstimateExtra)} in additional costs.`
           : null}
       </Description>
 
@@ -816,18 +819,12 @@ const observedMonth = (
 const projectNote = (
   row: Pick<
     CashFlowProjectionOut["unscheduled"][number],
-    | "estimateUpper"
-    | "remainingUpper"
-    | "unpricedExpenseCount"
-    | "rateEstimatedSpend"
+    "unpricedExpenseCount" | "rateEstimatedSpend"
   >,
   schedule: string | null = null,
 ): string | null =>
   [
     schedule,
-    row.estimateUpper === null || row.remainingUpper === null
-      ? null
-      : `Up to ${money(row.estimateUpper)}, ${money(row.remainingUpper)} still schedulable`,
     row.unpricedExpenseCount > 0
       ? `${countLabel(row.unpricedExpenseCount, "unpriced expense")} not counted`
       : null,
@@ -1045,6 +1042,12 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
   );
 }
 
+function projectRange(lower: number, upper: number | null) {
+  const low = formatCurrency(lower, 2, { fixedCents: true });
+  return upper == null || upper === lower
+    ? low
+    : low + "–" + formatCurrency(upper, 2, { fixedCents: true });
+}
 function ProjectTable({
   rows,
 }: {
@@ -1053,6 +1056,9 @@ function ProjectTable({
     name: string;
     emoji: string | null;
     estimate: number;
+    estimateUpper: number | null;
+    remainingUpper: number | null;
+    unpricedExpenseCount: number;
     actual: number;
     committed: number;
     remaining: number;
@@ -1098,7 +1104,7 @@ function ProjectTable({
           header: "Inclusive estimate",
           headClassName: numeric,
           cellClassName: numeric,
-          cell: (row) => formatCurrency(row.estimate, 2, { fixedCents: true }),
+          cell: (row) => projectRange(row.estimate, row.estimateUpper),
         },
         {
           id: "column-3",
@@ -1119,7 +1125,7 @@ function ProjectTable({
           header: "Still schedulable",
           headClassName: numeric,
           cellClassName: `${numeric} font-medium`,
-          cell: (row) => formatCurrency(row.remaining, 2, { fixedCents: true }),
+          cell: (row) => projectRange(row.remaining, row.remainingUpper),
         },
         {
           id: "budget-balance",
@@ -1127,7 +1133,14 @@ function ProjectTable({
           headClassName: numeric,
           cellClassName: numeric,
           cell: (row) =>
-            formatCurrency(row.budgetBalance, 2, { fixedCents: true }),
+            row.unpricedExpenseCount > 0
+              ? "Unknown"
+              : projectRange(
+                  row.budgetBalance,
+                  row.estimateUpper == null
+                    ? null
+                    : row.budgetBalance + (row.estimateUpper - row.estimate),
+                ),
         },
       ]}
     />

@@ -212,6 +212,22 @@ describe("cashFlowProjection", () => {
     });
   });
 
+  it("keeps conflicting explicit and derived dates out of the schedule", async () => {
+    const parent = await projectRow("conflicting dates", {
+      costEstimate: 100,
+      endDate: "2027-01-01",
+    });
+    await projectRow("later child", {
+      parentProjectId: parent.id,
+      startDate: "2027-02-01",
+    });
+    const out = await project6();
+    expect(out.envelopes).toHaveLength(0);
+    expect(out.unscheduled).toMatchObject([
+      { id: parent.shortcode, dateConflict: true, remaining: 100 },
+    ]);
+  });
+
   it("plans an extra sub-project beside its parent and draws each down once", async () => {
     const parent = await projectRow("inclusive parent", {
       costEstimate: 1000,

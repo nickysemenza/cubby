@@ -432,7 +432,12 @@ export async function cashFlowProjection(
       upperCents === null ? null : Math.max(0, upperCents - spentCents);
     if (remainingUpperCents !== null)
       upperEstimateExtraCents += remainingUpperCents - remainingCents;
-    const endDate = dateWindows.get(row.id)?.effectiveEnd ?? null;
+    const window = dateWindows.get(row.id);
+    const endDate = window?.effectiveEnd ?? null;
+    const dateConflict =
+      !!window?.effectiveStart &&
+      endDate !== null &&
+      window.effectiveStart > endDate;
     const base = {
       id: projectShortcode.parse(row.shortcode),
       name: row.name,
@@ -450,8 +455,9 @@ export async function cashFlowProjection(
         sumBy(memberIds, (id) => rateEstimated.get(id) ?? 0),
       ),
       endDate,
+      dateConflict,
     };
-    if (endDate === null || endDate <= today) {
+    if (dateConflict || endDate === null || endDate <= today) {
       unscheduled.push(base);
       continue;
     }
