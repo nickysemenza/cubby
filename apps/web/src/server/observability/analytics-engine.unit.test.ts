@@ -203,6 +203,7 @@ describe("Analytics Engine telemetry", () => {
         surface: "in_app_agent",
         userId: "user_1",
         clientId: "cubby-agent",
+        forwardedClient: "claude-code/2.1",
         entity: "product",
         action: "commands",
         runId: "11111111-1111-4111-8111-111111111111",
@@ -229,6 +230,7 @@ describe("Analytics Engine telemetry", () => {
         "abc1234",
         "11111111-1111-4111-8111-111111111111",
         "IMAGE_PRECONDITION_FAILED",
+        "claude-code/2.1",
       ],
       doubles: [1, 48, 1024, 4, 0],
     });
