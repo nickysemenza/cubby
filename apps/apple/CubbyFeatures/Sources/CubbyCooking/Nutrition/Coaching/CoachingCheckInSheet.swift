@@ -12,6 +12,7 @@ package struct CoachingCheckInSheet: View {
     package let memberName: String
     package let isOwner: Bool
     package let checkInDate: PlainDate?
+    private let recordedCheckIn: CoachingCheckInOut?
     package let calorieFloorKcal: Int
     package let weightUnit: CoachingWeightUnit
     package let onChanged: @MainActor () async -> Void
@@ -47,6 +48,7 @@ package struct CoachingCheckInSheet: View {
         memberName: String,
         isOwner: Bool,
         checkInDate: PlainDate?,
+        recordedCheckIn: CoachingCheckInOut? = nil,
         calorieFloorKcal: Int,
         weightUnit: CoachingWeightUnit,
         onChanged: @escaping @MainActor () async -> Void
@@ -55,6 +57,7 @@ package struct CoachingCheckInSheet: View {
         self.memberName = memberName
         self.isOwner = isOwner
         self.checkInDate = checkInDate
+        self.recordedCheckIn = recordedCheckIn
         self.calorieFloorKcal = max(calorieFloorKcal, CoachingFormat.minCalorieFloorKcal)
         self.weightUnit = weightUnit
         self.onChanged = onChanged
@@ -63,14 +66,17 @@ package struct CoachingCheckInSheet: View {
     package var body: some View {
         NavigationStack {
             Group {
-                if isLoading, preview == nil {
+                if let recordedCheckIn {
+                    checkInForm(proposal: recordedCheckIn.proposal, existing: recordedCheckIn)
+                } else if isLoading, preview == nil {
                     LoadingIndicator.screen(label: "Loading check-in")
                 } else if let loadError, preview == nil {
                     LoadFailureView(title: "Couldn’t load check-in", message: loadError) {
                         await loadPreview()
                     }
                 } else if let preview {
-                    checkInForm(preview)
+                    let decision = recordedDecision(in: preview)
+                    checkInForm(proposal: decision?.proposal ?? preview.liveProposal, existing: decision)
                 }
             }
             .navigationTitle("Weekly check-in")
@@ -85,7 +91,7 @@ package struct CoachingCheckInSheet: View {
                 }
             }
             .task {
-                await loadPreview()
+                if recordedCheckIn == nil { await loadPreview() }
             }
         }
         .nativeSheet(.editor)
@@ -93,9 +99,10 @@ package struct CoachingCheckInSheet: View {
 
     // MARK: - Main Form
 
-    private func checkInForm(_ preview: CoachingCheckInPreviewOut) -> some View {
-        let proposal = preview.liveProposal
-        return Form {
+    private func checkInForm(
+        proposal: CheckInProposalSnapshot, existing: CoachingCheckInOut?
+    ) -> some View {
+        Form {
             if !isOwner {
                 Section {
                     Label(
@@ -107,16 +114,28 @@ package struct CoachingCheckInSheet: View {
                 }
             }
 
-            if let existing = preview.existingDecision {
-                existingDecisionSection(existing, differs: preview.recomputedDiffersFromDecision)
+            if let existing {
+                existingDecisionSection(existing)
+                if !proposal.uncertainDays.isEmpty {
+                    Section("Uncertain days at decision") {
+                        ForEach(proposal.uncertainDays, id: \.date.rawValue) { day in
+                            uncertainDayRow(day, editable: false)
+                        }
+                    }
+                }
+                if !windowDays.isEmpty {
+                    Section("Day completeness") {
+                        windowDaysDisclosure
+                    }
+                }
+            } else {
+                uncertainDaysSection(proposal)
             }
-
-            uncertainDaysSection(proposal)
             proposalSummarySection(proposal)
             explanationSection(proposal)
 
-            if isOwner {
-                ownerDecisionSection(proposal, checkInDate: preview.checkInDate)
+            if isOwner, existing == nil {
+                ownerDecisionSection(proposal, checkInDate: proposal.checkInDate)
             }
 
             Section {
@@ -134,12 +153,11 @@ package struct CoachingCheckInSheet: View {
 
     // MARK: - Existing Decision Notice
 
-    private func existingDecisionSection(_ existing: CoachingCheckInOut, differs: Bool) -> some View {
+    private func existingDecisionSection(_ existing: CoachingCheckInOut) -> some View {
         Section("Recorded decision") {
-            HStack {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text(CoachingFormat.fullDate(existing.checkInDate))
                     .font(.cubbyTitle)
-                Spacer()
                 StatusPill(
                     text: CoachingFormat.checkInStatusLabel(existing.status),
                     tone: CoachingFormat.checkInStatusTone(existing.status)
@@ -151,16 +169,9 @@ package struct CoachingCheckInSheet: View {
             if let reason = existing.editedReason, !reason.isEmpty {
                 LabeledContent("Reason", value: reason)
             }
-            if differs {
-                WellInset {
-                    Label(
-                        "Historical updates changed the live estimate below. Your accepted target stays preserved unless you record a new decision.",
-                        icon: .info
-                    )
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.foregroundSecondary)
-                }
-            }
+            Text("The proposal below is the snapshot recorded with this decision.")
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
         }
     }
 
@@ -178,19 +189,12 @@ package struct CoachingCheckInSheet: View {
                     .foregroundStyle(CubbyTokens.positive)
             } else {
                 ForEach(proposal.uncertainDays, id: \.date.rawValue) { day in
-                    uncertainDayRow(day)
+                    uncertainDayRow(day, editable: isOwner)
                 }
             }
 
             if !windowDays.isEmpty {
-                DisclosureGroup(
-                    "Inspect all \(windowDays.count) days in window",
-                    isExpanded: $showAllWindowDays
-                ) {
-                    ForEach(windowDays, id: \.date.rawValue) { day in
-                        windowDayRow(day)
-                    }
-                }
+                windowDaysDisclosure
             }
         } header: {
             Text(
@@ -205,7 +209,18 @@ package struct CoachingCheckInSheet: View {
         }
     }
 
-    private func uncertainDayRow(_ day: CoachingUncertainDay) -> some View {
+    private var windowDaysDisclosure: some View {
+        DisclosureGroup(
+            "Inspect all \(windowDays.count) days in window",
+            isExpanded: $showAllWindowDays
+        ) {
+            ForEach(windowDays, id: \.date.rawValue) { day in
+                windowDayRow(day)
+            }
+        }
+    }
+
+    private func uncertainDayRow(_ day: CoachingUncertainDay, editable: Bool) -> some View {
         let key = day.date.rawValue
         let isBusy = savingDayDate == key
         let noteOpen = expandedNoteDates.contains(key)
@@ -222,10 +237,9 @@ package struct CoachingCheckInSheet: View {
         }()
 
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text(CoachingFormat.weekdayDay(day.date))
                     .font(.cubbyTitle)
-                Spacer(minLength: CubbyTokens.Space.xs)
                 Text(day.loggedKcal.map(CoachingFormat.kcal) ?? "No kcal")
                     .font(.cubbyData)
                     .foregroundStyle(CubbyTokens.foreground)
@@ -242,7 +256,7 @@ package struct CoachingCheckInSheet: View {
                 .foregroundStyle(CubbyTokens.foregroundSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if isOwner {
+            if editable {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     ForEach(DayCompletenessReview.allCases, id: \.self) { option in
                         Button {
@@ -671,12 +685,16 @@ package struct CoachingCheckInSheet: View {
             )
             guard !Task.isCancelled else { return }
             preview = result
-            seedDecisionFieldsIfNeeded(from: result)
+            let existing = recordedDecision(in: result)
+            if existing == nil {
+                seedDecisionFieldsIfNeeded(from: result)
+            }
+            let proposal = existing?.proposal ?? result.liveProposal
             let reviewList = try? await appModel.client.coachingDayReviews(
                 ListCoachingDayReviewsInput(
                     memberId: memberId,
-                    from: result.liveProposal.windowFrom,
-                    to: result.liveProposal.windowTo
+                    from: proposal.windowFrom,
+                    to: proposal.windowTo
                 )
             )
             if !Task.isCancelled, let reviewList {
@@ -687,6 +705,11 @@ package struct CoachingCheckInSheet: View {
                 loadError = error.userMessage
             }
         }
+    }
+
+    private func recordedDecision(in preview: CoachingCheckInPreviewOut) -> CoachingCheckInOut? {
+        guard let existing = preview.existingDecision, existing.status != .proposed else { return nil }
+        return existing
     }
 
     private func seedDecisionFieldsIfNeeded(from result: CoachingCheckInPreviewOut) {

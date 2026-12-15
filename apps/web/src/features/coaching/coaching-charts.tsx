@@ -1,4 +1,9 @@
-import type { CoachingDailyStateOut } from "@cubby/schemas/coaching";
+import type {
+  CoachingDailyStateOut,
+  CoachingOverviewOut,
+  CoachingUpdateBreakdown,
+  CoachingProjectedPoint,
+} from "@cubby/schemas/coaching";
 import type {
   LineCustomSvgLayer,
   LineCustomSvgLayerProps,
@@ -7,6 +12,7 @@ import type {
 import { useMemo } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
+import { shiftPlainDate } from "~/lib/household-date";
 import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
 import { formatCount } from "~/lib/number-format";
 import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
@@ -21,18 +27,20 @@ import { PausedIcon } from "~/ui/icons/paused.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
   COMPLETENESS_LABELS,
   CONFIDENCE_DETAILS,
   CONFIDENCE_LABELS,
-  HOLD_REASON_DETAILS,
+  EXPENDITURE_STATUS_LABELS,
   HOLD_REASON_LABELS,
   INTAKE_SOURCE_LABELS,
   WEIGHT_SOURCE_LABELS,
   type WeightUnit,
   confidenceBadgeVariant,
   formatKcal,
+  formatResumeCriterion,
   formatSignedWeightDelta,
   formatWeight,
   formatWeightVelocity,
@@ -42,6 +50,8 @@ import {
 const TREND_COLOR = "var(--chart-1)";
 const SCALE_COLOR = "var(--chart-4)";
 const INTAKE_COLOR = "var(--chart-3)";
+const MUTED_LINE_COLOR = "var(--muted-foreground)";
+const GOAL_PACE_SERIES_ID = "Goal pace (projected)";
 const BENCHMARK_COLOR = "var(--chart-5)";
 
 export const WEIGHT_TREND_SERIES_ID = "Trend weight";
@@ -119,10 +129,14 @@ export function createTrendLinesLayer({
   primarySeriesId,
   benchmarkSeriesId,
   dashedDates,
+  dotted = false,
+  dashedColor,
 }: {
   primarySeriesId: string;
-  benchmarkSeriesId: string;
+  benchmarkSeriesId?: string;
   dashedDates?: ReadonlySet<string>;
+  dotted?: boolean;
+  dashedColor?: string;
 }): LineCustomSvgLayer<CoachingChartSeries> {
   return function CoachingTrendLinesLayer({
     series,
@@ -182,27 +196,25 @@ export function createTrendLinesLayer({
       dashed: boolean;
       points: Array<{ x: number; y: number }>;
     }> = [];
-    if (primaryDefined.length >= 2) {
-      for (const point of primaryDefined) {
-        const previous = primaryRuns[primaryRuns.length - 1];
-        if (!previous) {
-          primaryRuns.push({
-            startDate: point.date,
-            dashed: point.dashed,
-            points: [{ x: point.x, y: point.y }],
-          });
-        } else if (previous.dashed === point.dashed) {
-          previous.points.push({ x: point.x, y: point.y });
-        } else {
-          // Bridge from the last point of the prior run so solid↔dashed
-          // transitions stay continuous without white gaps.
-          const bridge = previous.points[previous.points.length - 1]!;
-          primaryRuns.push({
-            startDate: point.date,
-            dashed: point.dashed,
-            points: [bridge, { x: point.x, y: point.y }],
-          });
-        }
+    for (const point of primaryDefined) {
+      const previous = primaryRuns[primaryRuns.length - 1];
+      if (!previous) {
+        primaryRuns.push({
+          startDate: point.date,
+          dashed: point.dashed,
+          points: [{ x: point.x, y: point.y }],
+        });
+      } else if (previous.dashed === point.dashed) {
+        previous.points.push({ x: point.x, y: point.y });
+      } else {
+        // Bridge from the last point of the prior run so solid↔dashed
+        // transitions stay continuous without white gaps.
+        const bridge = previous.points[previous.points.length - 1]!;
+        primaryRuns.push({
+          startDate: point.date,
+          dashed: point.dashed,
+          points: [bridge, { x: point.x, y: point.y }],
+        });
       }
     }
 
@@ -221,6 +233,7 @@ export function createTrendLinesLayer({
                   fill="var(--card)"
                   stroke={benchmarkSerie.color}
                   strokeWidth={1.75}
+                  data-series={String(benchmarkSerie.id)}
                 />
               );
             }
@@ -242,35 +255,37 @@ export function createTrendLinesLayer({
           })}
 
         {primarySerie &&
-          primaryDefined.length === 1 &&
-          (() => {
-            const pt = primaryDefined[0]!;
-            return (
-              <circle
-                cx={pt.x}
-                cy={pt.y}
-                r={4.5}
-                fill={pt.dashed ? "var(--card)" : primarySerie.color}
-                stroke={primarySerie.color}
-                strokeWidth={2}
-                strokeDasharray={pt.dashed ? "2 1.5" : undefined}
-                data-series={String(primarySerie.id)}
-              />
-            );
-          })()}
-
-        {primarySerie &&
           primaryRuns.map((run) => {
-            if (run.points.length < 2) return null;
+            const color = run.dashed
+              ? (dashedColor ?? primarySerie.color)
+              : primarySerie.color;
+            if (run.points.length === 1) {
+              const pt = run.points[0]!;
+              return (
+                <circle
+                  key={run.startDate}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={3.5}
+                  fill={run.dashed ? "var(--card)" : color}
+                  stroke={color}
+                  strokeWidth={1.75}
+                  strokeDasharray={run.dashed ? "2 1.5" : undefined}
+                  data-series={String(primarySerie.id)}
+                />
+              );
+            }
             const d = lineGenerator(run.points);
             return d ? (
               <path
                 key={`primary-run-${run.startDate}-${run.dashed ? "paused" : "active"}`}
                 d={d}
                 fill="none"
-                stroke={primarySerie.color}
-                strokeWidth={2.5}
-                strokeDasharray={run.dashed ? "5 4" : undefined}
+                stroke={color}
+                strokeWidth={dotted ? 1.75 : 2.5}
+                strokeDasharray={
+                  dotted ? "1 4" : run.dashed ? "5 4" : undefined
+                }
                 strokeOpacity={run.dashed ? 0.78 : 1}
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -345,7 +360,20 @@ export function createUncertaintyBandLayer({
     return (
       <g aria-hidden="true" data-uncertainty-band="true">
         {runs.map((run) => {
-          if (run.top.length < 2) return null;
+          if (run.top.length === 1) {
+            return (
+              <line
+                key={run.startDate}
+                x1={run.top[0]!.x}
+                x2={run.top[0]!.x}
+                y1={run.top[0]!.y}
+                y2={run.bottom[0]!.y}
+                stroke={primarySerie.color}
+                strokeOpacity={0.2}
+                strokeWidth={5}
+              />
+            );
+          }
           const upper = run.top
             .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x},${pt.y}`)
             .join(" ");
@@ -525,24 +553,20 @@ function DiamondSwatch({ color }: { color: string }) {
 function LineSwatch({
   color,
   dashed = false,
+  dotted = false,
 }: {
   color: string;
   dashed?: boolean;
+  dotted?: boolean;
 }) {
-  if (dashed) {
-    return (
-      <span
-        aria-hidden="true"
-        className="inline-block h-0 w-3.5 shrink-0 border-t-2 border-dashed"
-        style={{ borderColor: color }}
-      />
-    );
-  }
   return (
     <span
       aria-hidden="true"
-      className="inline-block h-0.5 w-3.5 shrink-0 rounded-full"
-      style={{ backgroundColor: color }}
+      className="inline-block w-3.5 shrink-0 border-t-2"
+      style={{
+        borderColor: color,
+        borderTopStyle: dotted ? "dotted" : dashed ? "dashed" : "solid",
+      }}
     />
   );
 }
@@ -552,11 +576,13 @@ export function WeightTrendChart({
   unit,
   targetWeightKg,
   hasHistoricalData = false,
+  projectedWeightPoints,
 }: {
   series: readonly CoachingDailyStateOut[];
   unit: WeightUnit;
   targetWeightKg: number | null;
   hasHistoricalData?: boolean;
+  projectedWeightPoints: readonly CoachingProjectedPoint[];
 }) {
   const {
     lineData,
@@ -568,6 +594,9 @@ export function WeightTrendChart({
     hasAnyWeight,
     dayByDate,
     latestTrendDay,
+    carriedDates,
+    hasProjection,
+    hasSolidTrend,
   } = useMemo(() => {
     const dates = series.map((d) => d.date);
     const byDate = new Map<string, CoachingDailyStateOut>();
@@ -579,6 +608,8 @@ export function WeightTrendChart({
     let hasBench = false;
     let weighIns = 0;
     let latestTrend: CoachingDailyStateOut | null = null;
+    let lastWeighIn: string | null = null;
+    const carried = new Set<string>();
 
     for (const day of series) {
       byDate.set(day.date, day);
@@ -596,7 +627,13 @@ export function WeightTrendChart({
           ? Math.round(kgToUnit(day.benchmarks.trendWeightKg, unit) * 100) / 100
           : null;
 
-      if (trend != null) numericValues.push(trend);
+      if (scale != null) lastWeighIn = day.date;
+      if (trend != null) {
+        numericValues.push(trend);
+        if (lastWeighIn == null || day.date > shiftPlainDate(lastWeighIn, 2)) {
+          carried.add(day.date);
+        }
+      }
       if (scale != null) {
         numericValues.push(scale);
         weighIns++;
@@ -614,6 +651,17 @@ export function WeightTrendChart({
     if (targetWeightKg != null && numericValues.length > 0) {
       numericValues.push(kgToUnit(targetWeightKg, unit));
     }
+
+    const anchor = trendPoints.findLast((point) => point.y != null);
+    const futurePoints = projectedWeightPoints
+      .filter((point) => anchor && point.date > anchor.x)
+      .map((point) => ({
+        x: point.date,
+        y: kgToUnit(point.projectedWeightKg, unit),
+      }));
+    const hasProjection = anchor != null && futurePoints.length > 0;
+    const projection = hasProjection ? [anchor, ...futurePoints] : [];
+    for (const point of futurePoints) numericValues.push(point.y);
 
     const builtSeries: CoachingChartSeries[] = [
       ...(hasBench
@@ -635,6 +683,9 @@ export function WeightTrendChart({
         color: TREND_COLOR,
         data: trendPoints,
       },
+      ...(hasProjection
+        ? [{ id: GOAL_PACE_SERIES_ID, color: TREND_COLOR, data: projection }]
+        : []),
     ];
 
     const tableRows: ChartRowsDatum[] = [...series]
@@ -654,7 +705,7 @@ export function WeightTrendChart({
           parts.push(
             `Measured ${formatWeight(day.scaleWeightKg, unit, 1)}${src ? ` (${src})` : ""}`,
           );
-        } else {
+        } else if (day.trendWeightKg != null) {
           parts.push("No weigh-in · Carried trend");
         }
         if (day.benchmarks?.trendWeightKg != null) {
@@ -687,15 +738,23 @@ export function WeightTrendChart({
     return {
       lineData: builtSeries,
       rows: tableRows,
-      xTicks: selectSparseDateTicks(dates, 5),
+      xTicks: selectSparseDateTicks(
+        [...dates, ...futurePoints.map((point) => point.x)],
+        4,
+      ),
       yBounds: paddedBounds(numericValues, unit === "lb" ? 4 : 2),
       hasBenchmark: hasBench,
       weighInCount: weighIns,
       hasAnyWeight: numericValues.length > 0,
       dayByDate: byDate,
       latestTrendDay: latestTrend,
+      carriedDates: carried,
+      hasProjection,
+      hasSolidTrend: trendPoints.some(
+        (point) => point.y != null && !carried.has(point.x),
+      ),
     };
-  }, [series, targetWeightKg, unit]);
+  }, [projectedWeightPoints, series, targetWeightKg, unit]);
 
   const layers = useMemo<readonly LineSvgLayer<CoachingChartSeries>[]>(
     () => [
@@ -706,6 +765,11 @@ export function WeightTrendChart({
       createTrendLinesLayer({
         primarySeriesId: WEIGHT_TREND_SERIES_ID,
         benchmarkSeriesId: IMPORTED_TREND_SERIES_ID,
+        dashedDates: carriedDates,
+      }),
+      createTrendLinesLayer({
+        primarySeriesId: GOAL_PACE_SERIES_ID,
+        dotted: true,
       }),
       createMeasurementDotsLayer({
         dotSeriesId: SCALE_WEIGHT_SERIES_ID,
@@ -714,7 +778,7 @@ export function WeightTrendChart({
       "mesh",
       "legends",
     ],
-    [],
+    [carriedDates],
   );
 
   const targetInUnit =
@@ -748,17 +812,33 @@ export function WeightTrendChart({
       legend={
         hasAnyWeight ? (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <LineSwatch color={TREND_COLOR} />
-              Trend estimate
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch
-                color={SCALE_COLOR}
-                className="size-2 rounded-full"
-              />
-              Measured weigh-in
-            </span>
+            {hasSolidTrend && (
+              <span className="inline-flex items-center gap-1.5">
+                <LineSwatch color={TREND_COLOR} />
+                Trend estimate
+              </span>
+            )}
+            {weighInCount > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <ChartSwatch
+                  color={SCALE_COLOR}
+                  className="size-2 rounded-full"
+                />
+                Measured weigh-in
+              </span>
+            )}
+            {carriedDates.size > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <LineSwatch color={TREND_COLOR} dashed />
+                Carried trend
+              </span>
+            )}
+            {hasProjection && (
+              <span className="inline-flex items-center gap-1.5">
+                <LineSwatch color={TREND_COLOR} dotted />
+                {GOAL_PACE_SERIES_ID}
+              </span>
+            )}
             {hasBenchmark && (
               <span className="inline-flex items-center gap-1.5">
                 <LineSwatch color={BENCHMARK_COLOR} dashed />
@@ -854,38 +934,53 @@ export function WeightTrendChart({
                   <div className="mb-1 font-medium">
                     {formatCalendarDay(rawDate, "dateShort")}
                   </div>
-                  {slice.points.map((point) => (
-                    <div key={point.id} className="flex items-center gap-2">
-                      {point.seriesId === SCALE_WEIGHT_SERIES_ID ? (
-                        <ChartSwatch
-                          color={point.seriesColor}
-                          className="size-2 rounded-full"
-                        />
-                      ) : (
-                        <LineSwatch
-                          color={point.seriesColor}
-                          dashed={point.seriesId === IMPORTED_TREND_SERIES_ID}
-                        />
-                      )}
-                      <span>
-                        {point.seriesId === SCALE_WEIGHT_SERIES_ID
-                          ? "Measured scale"
-                          : point.seriesId === WEIGHT_TREND_SERIES_ID
-                            ? "Trend estimate"
-                            : String(point.seriesId)}
-                      </span>
-                      <strong className="ml-auto pl-3">
-                        {formatCount(Number(point.data.y), 1)} {unit}
-                      </strong>
-                    </div>
-                  ))}
+                  {slice.points
+                    .filter(
+                      (point) =>
+                        point.seriesId !== GOAL_PACE_SERIES_ID ||
+                        rawDate !== latestTrendDay?.date,
+                    )
+                    .map((point) => (
+                      <div key={point.id} className="flex items-center gap-2">
+                        {point.seriesId === SCALE_WEIGHT_SERIES_ID ? (
+                          <ChartSwatch
+                            color={point.seriesColor}
+                            className="size-2 rounded-full"
+                          />
+                        ) : (
+                          <LineSwatch
+                            color={point.seriesColor}
+                            dotted={point.seriesId === GOAL_PACE_SERIES_ID}
+                            dashed={
+                              point.seriesId === IMPORTED_TREND_SERIES_ID ||
+                              (point.seriesId === WEIGHT_TREND_SERIES_ID &&
+                                carriedDates.has(rawDate))
+                            }
+                          />
+                        )}
+                        <span>
+                          {point.seriesId === SCALE_WEIGHT_SERIES_ID
+                            ? "Measured scale"
+                            : point.seriesId === WEIGHT_TREND_SERIES_ID
+                              ? carriedDates.has(rawDate)
+                                ? "Carried trend"
+                                : "Trend estimate"
+                              : String(point.seriesId)}
+                        </span>
+                        <strong className="ml-auto pl-3">
+                          {formatCount(Number(point.data.y), 1)} {unit}
+                        </strong>
+                      </div>
+                    ))}
                   {day && (
                     <div className="mt-1 border-t border-border pt-1 text-2xs text-muted-foreground">
                       {day.scaleWeightKg != null
                         ? day.weightSource
                           ? WEIGHT_SOURCE_LABELS[day.weightSource]
                           : "Measured reading"
-                        : "No weigh-in · Carried trend"}
+                        : day.trendWeightKg != null
+                          ? "No weigh-in · Carried trend"
+                          : "No weigh-in"}
                       {day.weightVelocityKgPerWeek != null
                         ? ` · ${formatWeightVelocity(day.weightVelocityKgPerWeek, unit)}`
                         : ""}
@@ -902,15 +997,153 @@ export function WeightTrendChart({
   );
 }
 
-export function ExpenditureIntakeChart({
-  series,
-  activeTargetKcal,
-  latestState,
+type ExpenditureOverview = Pick<
+  CoachingOverviewOut,
+  | "series"
+  | "latestState"
+  | "expenditureStatus"
+  | "lastExpenditureUpdateDate"
+  | "resumeCriteria"
+  | "latestUpdateBreakdown"
+>;
+
+export function ResumeProgress({
+  overview,
 }: {
-  series: readonly CoachingDailyStateOut[];
-  activeTargetKcal: number | null;
-  latestState: CoachingDailyStateOut | null;
+  overview: Pick<
+    ExpenditureOverview,
+    "resumeCriteria" | "lastExpenditureUpdateDate"
+  >;
 }) {
+  const unmet = overview.resumeCriteria.filter(
+    (criterion) => !criterion.satisfied,
+  );
+  const lastUpdate = overview.lastExpenditureUpdateDate;
+  return (
+    <div className="space-y-1">
+      {unmet.length > 0 && (
+        <ul className="space-y-0.5">
+          {unmet.map((criterion) => (
+            <li key={criterion.code}>{formatResumeCriterion(criterion)}</li>
+          ))}
+        </ul>
+      )}
+      <p>
+        {lastUpdate
+          ? `Last actual update: ${formatCalendarDay(lastUpdate, "monthDay")}`
+          : "No adaptive update yet — showing starting baseline"}
+      </p>
+    </div>
+  );
+}
+
+function ExpenditureUpdateExplanation({
+  update,
+  unit,
+  held,
+}: {
+  update: CoachingUpdateBreakdown;
+  unit: WeightUnit;
+  held: boolean;
+}) {
+  const date = formatCalendarDay(update.date, "monthDay");
+  const weightChange = formatWeight(
+    Math.abs(update.trendWeightDeltaKg),
+    unit,
+    2,
+  );
+  const movement =
+    update.trendWeightDeltaKg === 0
+      ? "held steady"
+      : `moved ${update.trendWeightDeltaKg < 0 ? "down" : "up"} by ${weightChange}`;
+  const step = update.appliedDeltaKcal;
+  const stepSize =
+    Math.abs(step) < 1 ? "less than 1 kcal" : formatKcal(Math.abs(step));
+  const adjustment =
+    step === 0
+      ? "held its smoothed estimate steady"
+      : `${step < 0 ? "lowered" : "raised"} its smoothed estimate by ${stepSize}/day`;
+  const kcalPerDay = (value: number) => `${formatCount(value, 1)} kcal/day`;
+
+  return (
+    <Disclosure
+      summary="Why did this change?"
+      className="mt-2 border-t border-border pt-2 text-sm text-foreground-secondary"
+    >
+      <p>
+        {held && (
+          <span className="block font-medium">
+            Last actual update on {date}
+          </span>
+        )}
+        On {date}, complete or fasting days averaged{" "}
+        {formatKcal(update.meanValidIntakeKcal)}/day and trend weight {movement}{" "}
+        over {update.windowDays} days. That pointed to about{" "}
+        {formatKcal(update.observedTdeeKcal)}/day in expenditure. Cubby{" "}
+        {adjustment}.
+      </p>
+      <Disclosure
+        summary={<span className="text-xs">Update arithmetic</span>}
+        trace
+        className="mt-2 text-xs"
+      >
+        <dl className="mt-1 space-y-1">
+          <div>
+            <dt className="font-medium">Mean intake</dt>
+            <dd>
+              {kcalPerDay(update.meanValidIntakeKcal)} across{" "}
+              {update.validIntakeDays} days
+            </dd>
+          </div>
+          <div>
+            <dt className="font-medium">
+              Trend weight change → implied daily storage
+            </dt>
+            <dd>
+              {formatWeight(update.trendWeightStartKg, unit, 4)} →{" "}
+              {formatWeight(update.trendWeightEndKg, unit, 4)} (
+              {formatSignedWeightDelta(update.trendWeightDeltaKg, unit, 4)}) ·{" "}
+              {kcalPerDay(update.impliedDailyStorageKcal)}
+            </dd>
+          </div>
+          <div>
+            <dt className="font-medium">Observed energy balance</dt>
+            <dd>
+              Mean intake minus daily storage ={" "}
+              {kcalPerDay(update.observedTdeeKcal)}
+            </dd>
+          </div>
+          <div>
+            <dt className="font-medium">Smoothed step (gain)</dt>
+            <dd>
+              {kcalPerDay(update.previousExpenditureKcal)} →{" "}
+              {kcalPerDay(update.nextExpenditureKcal)} (
+              {formatCount(update.appliedDeltaKcal, 1)} kcal/day · gain{" "}
+              {formatCount(update.kalmanGain, 4)})
+            </dd>
+          </div>
+        </dl>
+        {update.innovationClipped && (
+          <p className="mt-1">
+            Cubby damped a large jump in the observed estimate.
+          </p>
+        )}
+      </Disclosure>
+    </Disclosure>
+  );
+}
+
+export function ExpenditureIntakeChart({
+  overview,
+  unit,
+  activeTargetKcal,
+}: {
+  overview: ExpenditureOverview;
+  unit: WeightUnit;
+  activeTargetKcal: number | null;
+}) {
+  const { series, latestState, expenditureStatus, lastExpenditureUpdateDate } =
+    overview;
   const {
     lineData,
     rows,
@@ -919,10 +1152,13 @@ export function ExpenditureIntakeChart({
     hasBenchmark,
     hasAnyEnergy,
     validIntakeDays,
+    measuredDaysCount,
+    expenditureStatuses,
+    updateDateByHeldDay,
     estimatedDaysCount,
     partialDaysCount,
     fastingDaysCount,
-    heldDates,
+    dashedDates,
     estimatedDates,
     partialDates,
     fastingDates,
@@ -936,7 +1172,11 @@ export function ExpenditureIntakeChart({
     const intakePoints: Array<{ x: string; y: number | null }> = [];
     const benchmarkPoints: Array<{ x: string; y: number | null }> = [];
     const numericValues: number[] = [];
-    const pausedDateSet = new Set<string>();
+    const dashedDateSet = new Set<string>();
+    const statuses = new Set<CoachingDailyStateOut["expenditureStatus"]>();
+    const heldUpdateDates = new Map<string, string>();
+    let actualUpdateDate: string | null = null;
+    let measuredDays = 0;
     const estimatedDateSet = new Set<string>();
     const partialDateSet = new Set<string>();
     const fastingDateSet = new Set<string>();
@@ -962,6 +1202,7 @@ export function ExpenditureIntakeChart({
         intake = Math.round(day.intakeKcal!);
         validDays++;
         if (day.hasEstimates) estimatedDateSet.add(day.date);
+        else measuredDays++;
       } else if (isFasting) {
         intake = 0;
         validDays++;
@@ -976,13 +1217,25 @@ export function ExpenditureIntakeChart({
           ? Math.round(day.benchmarks.expenditureKcal)
           : null;
 
+      actualUpdateDate = day.updateBreakdown?.date ?? actualUpdateDate;
+      if (lastExpenditureUpdateDate && lastExpenditureUpdateDate <= day.date) {
+        actualUpdateDate = lastExpenditureUpdateDate;
+      }
       if (exp != null) {
         numericValues.push(exp);
+        statuses.add(day.expenditureStatus);
+        if (day.expenditureStatus !== "active") {
+          dashedDateSet.add(day.date);
+        }
+        if (day.expenditureStatus === "held" && actualUpdateDate) {
+          heldUpdateDates.set(day.date, actualUpdateDate);
+        }
         if (
+          day.expenditureStatus === "active" &&
           day.expenditureUncertaintyKcal != null &&
           day.expenditureUncertaintyKcal > 0
         ) {
-          const unc = Math.min(day.expenditureUncertaintyKcal, 600);
+          const unc = day.expenditureUncertaintyKcal;
           const low = Math.max(0, Math.round(exp - unc));
           const high = Math.round(exp + unc);
           bandMap.set(day.date, { low, high });
@@ -996,7 +1249,6 @@ export function ExpenditureIntakeChart({
         numericValues.push(bench);
         hasBench = true;
       }
-      if (day.isHeld) pausedDateSet.add(day.date);
 
       expenditurePoints.push({ x: day.date, y: exp });
       intakePoints.push({ x: day.date, y: intake });
@@ -1029,18 +1281,14 @@ export function ExpenditureIntakeChart({
       },
     ];
 
-    const tableRows: ChartRowsDatum[] = [...series]
-      .reverse()
-      .filter(
-        (day) =>
-          day.expenditureKcal != null ||
-          day.intakeKcal != null ||
-          day.benchmarks?.expenditureKcal != null ||
-          day.dayCompleteness !== "untracked",
-      )
-      .map((day) => {
+    const tableRows: ChartRowsDatum[] = series
+      .flatMap<ChartRowsDatum>((day, index) => {
+        const intake = intakePoints[index]!.y;
+        const benchmark = benchmarkPoints[index]!.y;
+        const value = expenditurePoints[index]!.y ?? intake ?? benchmark;
+        if (value == null) return [];
         const parts: string[] = [];
-        if (day.intakeKcal != null) {
+        if (intake != null) {
           const src = day.intakeSource
             ? INTAKE_SOURCE_LABELS[day.intakeSource]
             : null;
@@ -1051,43 +1299,50 @@ export function ExpenditureIntakeChart({
                 : "Measured"
               : COMPLETENESS_LABELS[day.dayCompleteness];
           parts.push(
-            `Intake ${formatKcal(day.intakeKcal)} (${quality}${src ? ` · ${src}` : ""})`,
+            `Intake ${formatKcal(intake)} (${quality}${src ? ` · ${src}` : ""})`,
           );
         } else {
           parts.push(COMPLETENESS_LABELS[day.dayCompleteness]);
         }
-        if (day.expenditureUncertaintyKcal != null) {
-          parts.push(
-            `±${formatCount(Math.round(day.expenditureUncertaintyKcal))} kcal`,
-          );
+        if (day.expenditureKcal != null) {
+          parts.push(EXPENDITURE_STATUS_LABELS[day.expenditureStatus]);
+          if (
+            day.expenditureStatus === "active" &&
+            day.expenditureUncertaintyKcal != null
+          ) {
+            parts.push(
+              `±${formatKcal(day.expenditureUncertaintyKcal)}`,
+              CONFIDENCE_LABELS[day.confidence],
+            );
+          }
+          const updated = heldUpdateDates.get(day.date);
+          if (updated)
+            parts.push(
+              `Last updated ${formatCalendarDay(updated, "monthDay")}`,
+            );
         }
-        if (day.isHeld && day.holdReason) {
-          parts.push(`Paused: ${HOLD_REASON_LABELS[day.holdReason]}`);
-        } else {
-          parts.push(CONFIDENCE_LABELS[day.confidence]);
-        }
-        if (day.benchmarks?.expenditureKcal != null) {
-          parts.push(`Imported ${formatKcal(day.benchmarks.expenditureKcal)}`);
-        }
-        return {
-          key: day.date,
-          label: formatCalendarDay(day.date, "dateShort"),
-          value: Math.round(
-            day.expenditureKcal ??
-              day.intakeKcal ??
-              day.benchmarks?.expenditureKcal ??
-              0,
-          ),
-          color: day.expenditureKcal != null ? TREND_COLOR : INTAKE_COLOR,
-          pattern: day.isHeld ? "hatch" : day.hasEstimates ? "dots" : undefined,
-          detail: parts.join(" · "),
-        };
-      });
+        if (benchmark != null) parts.push(`Imported ${formatKcal(benchmark)}`);
+        return [
+          {
+            key: day.date,
+            label: formatCalendarDay(day.date, "dateShort"),
+            value,
+            color: day.expenditureKcal != null ? TREND_COLOR : INTAKE_COLOR,
+            pattern: dashedDateSet.has(day.date)
+              ? "hatch"
+              : day.hasEstimates
+                ? "dots"
+                : undefined,
+            detail: parts.join(" · "),
+          },
+        ];
+      })
+      .reverse();
 
     return {
       lineData: builtSeries,
       rows: tableRows,
-      xTicks: selectSparseDateTicks(dates, 5),
+      xTicks: selectSparseDateTicks(dates, 4),
       yBounds: paddedBounds(numericValues, 400, 0.14),
       hasBenchmark: hasBench,
       hasAnyEnergy: numericValues.length > 0,
@@ -1095,15 +1350,18 @@ export function ExpenditureIntakeChart({
       estimatedDaysCount: estimatedDateSet.size,
       partialDaysCount: partialDateSet.size,
       fastingDaysCount: fastingDateSet.size,
-      heldDates: pausedDateSet,
+      dashedDates: dashedDateSet,
+      measuredDaysCount: measuredDays,
+      expenditureStatuses: statuses,
+      updateDateByHeldDay: heldUpdateDates,
       estimatedDates: estimatedDateSet,
       partialDates: partialDateSet,
       fastingDates: fastingDateSet,
       uncertaintyBandByDate: bandMap,
-      hasUncertaintyBand: bandMap.size >= 2,
+      hasUncertaintyBand: bandMap.size > 0,
       dayByDate: byDate,
     };
-  }, [activeTargetKcal, series]);
+  }, [activeTargetKcal, lastExpenditureUpdateDate, series]);
 
   const layers = useMemo<readonly LineSvgLayer<CoachingChartSeries>[]>(
     () => [
@@ -1118,7 +1376,8 @@ export function ExpenditureIntakeChart({
       createTrendLinesLayer({
         primarySeriesId: EXPENDITURE_SERIES_ID,
         benchmarkSeriesId: IMPORTED_EXPENDITURE_SERIES_ID,
-        dashedDates: heldDates,
+        dashedDates,
+        dashedColor: MUTED_LINE_COLOR,
       }),
       createMeasurementDotsLayer({
         dotSeriesId: LOGGED_INTAKE_SERIES_ID,
@@ -1133,43 +1392,44 @@ export function ExpenditureIntakeChart({
     [
       estimatedDates,
       fastingDates,
-      heldDates,
+      dashedDates,
       partialDates,
       uncertaintyBandByDate,
     ],
   );
 
+  const paused = expenditureStatus === "held";
   const metaContent =
-    latestState?.expenditureKcal != null ? (
+    expenditureStatus !== "none" && latestState?.expenditureKcal != null ? (
       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-        {latestState.isHeld && latestState.holdReason && (
-          <Badge variant="warning" size="xs">
-            <PausedIcon className="size-2.5" />
-            Paused · {HOLD_REASON_LABELS[latestState.holdReason]}
+        {expenditureStatus === "active" ? (
+          <Badge
+            variant={confidenceBadgeVariant(latestState.confidence)}
+            size="xs"
+            title={CONFIDENCE_DETAILS[latestState.confidence]}
+          >
+            {CONFIDENCE_LABELS[latestState.confidence]}
+          </Badge>
+        ) : (
+          <Badge variant={paused ? "warning" : "secondary"} size="xs">
+            {EXPENDITURE_STATUS_LABELS[expenditureStatus]}
           </Badge>
         )}
-        <Badge
-          variant={confidenceBadgeVariant(latestState.confidence)}
-          size="xs"
-          title={CONFIDENCE_DETAILS[latestState.confidence]}
-        >
-          {CONFIDENCE_LABELS[latestState.confidence]}
-        </Badge>
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          {latestState.expenditureUncertaintyKcal != null
-            ? `±${formatCount(Math.round(latestState.expenditureUncertaintyKcal))} kcal · `
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {expenditureStatus === "active" &&
+          latestState.expenditureUncertaintyKcal != null
+            ? `±${formatKcal(latestState.expenditureUncertaintyKcal)} · `
             : ""}
-          {formatCount(validIntakeDays)} valid{" "}
-          {validIntakeDays === 1 ? "day" : "days"}
+          {formatCount(validIntakeDays)} complete or fasting in this view
         </span>
       </div>
     ) : (
-      "Needs 7+ days of intake and weigh-ins"
+      EXPENDITURE_STATUS_LABELS.none
     );
 
   const chartAriaLabel = !hasAnyEnergy
     ? "Adaptive expenditure and logged intake chart: no data in this window"
-    : `Adaptive expenditure and logged intake chart: ${latestState?.expenditureKcal != null ? `latest expenditure ${formatKcal(latestState.expenditureKcal)}` : "no expenditure estimate yet"}, ${latestState ? CONFIDENCE_LABELS[latestState.confidence] : "no estimate"}${latestState?.expenditureKcal != null && latestState.isHeld && latestState.holdReason ? `, paused because ${HOLD_REASON_LABELS[latestState.holdReason]}` : ""}, ${formatCount(validIntakeDays)} valid logged days`;
+    : `Adaptive expenditure and logged intake chart: ${EXPENDITURE_STATUS_LABELS[expenditureStatus]}${latestState?.expenditureKcal != null ? `, ${formatKcal(latestState.expenditureKcal)}` : ""}, ${formatCount(validIntakeDays)} complete or fasting days in this view`;
 
   return (
     <NivoChartCard
@@ -1182,24 +1442,31 @@ export function ExpenditureIntakeChart({
       legend={
         hasAnyEnergy ? (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <LineSwatch
-                color={TREND_COLOR}
-                dashed={Boolean(latestState?.isHeld)}
-              />
-              {latestState?.isHeld
-                ? "Expenditure (paused)"
-                : hasUncertaintyBand
-                  ? "Expenditure (± band)"
-                  : "Adaptive expenditure"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch
-                color={INTAKE_COLOR}
-                className="size-2 rounded-full"
-              />
-              Measured intake
-            </span>
+            {expenditureStatuses.has("active") && (
+              <span className="inline-flex items-center gap-1.5">
+                <LineSwatch color={TREND_COLOR} />
+                {hasUncertaintyBand
+                  ? "Adaptive expenditure (± band)"
+                  : EXPENDITURE_STATUS_LABELS.active}
+              </span>
+            )}
+            {(["initial_baseline", "held"] as const)
+              .filter((status) => expenditureStatuses.has(status))
+              .map((status) => (
+                <span key={status} className="inline-flex items-center gap-1.5">
+                  <LineSwatch color={MUTED_LINE_COLOR} dashed />
+                  {EXPENDITURE_STATUS_LABELS[status]}
+                </span>
+              ))}
+            {measuredDaysCount > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <ChartSwatch
+                  color={INTAKE_COLOR}
+                  className="size-2 rounded-full"
+                />
+                Measured intake
+              </span>
+            )}
             {estimatedDaysCount > 0 && (
               <span className="inline-flex items-center gap-1.5">
                 <RingSwatch color={INTAKE_COLOR} />
@@ -1230,27 +1497,21 @@ export function ExpenditureIntakeChart({
                 Imported benchmark
               </span>
             )}
-            {heldDates.size > 0 && !latestState?.isHeld && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color={TREND_COLOR} dashed />
-                Paused days
-              </span>
-            )}
           </p>
         ) : null
       }
     >
-      {latestState?.expenditureKcal != null &&
-        latestState.isHeld &&
-        latestState.holdReason && (
-          <p className="mb-2 flex items-start gap-1.5 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
+      {(paused || expenditureStatus === "initial_baseline") && (
+        <div className="mb-2 flex items-start gap-1.5 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
+          {paused && (
             <PausedIcon
               aria-hidden="true"
               className="mt-0.5 size-3.5 shrink-0"
             />
-            <span>{HOLD_REASON_DETAILS[latestState.holdReason]}</span>
-          </p>
-        )}
+          )}
+          <ResumeProgress overview={overview} />
+        </div>
+      )}
       {!hasAnyEnergy ? (
         <EmptyState
           size="page"
@@ -1334,9 +1595,9 @@ export function ExpenditureIntakeChart({
                             ? "Intake (est.)"
                             : "Measured intake"
                       : point.seriesId === EXPENDITURE_SERIES_ID
-                        ? day?.isHeld
-                          ? "Expenditure (paused)"
-                          : "Expenditure estimate"
+                        ? EXPENDITURE_STATUS_LABELS[
+                            day?.expenditureStatus ?? "none"
+                          ]
                         : String(point.seriesId);
                     return (
                       <div key={point.id} className="flex items-center gap-2">
@@ -1355,12 +1616,17 @@ export function ExpenditureIntakeChart({
                           )
                         ) : (
                           <LineSwatch
-                            color={point.seriesColor}
+                            color={
+                              point.seriesId === EXPENDITURE_SERIES_ID &&
+                              dashedDates.has(rawDate)
+                                ? MUTED_LINE_COLOR
+                                : point.seriesColor
+                            }
                             dashed={
                               point.seriesId ===
                                 IMPORTED_EXPENDITURE_SERIES_ID ||
                               (point.seriesId === EXPENDITURE_SERIES_ID &&
-                                Boolean(day?.isHeld))
+                                dashedDates.has(rawDate))
                             }
                           />
                         )}
@@ -1374,12 +1640,19 @@ export function ExpenditureIntakeChart({
                   {day && (
                     <div className="mt-1 border-t border-border pt-1 text-2xs text-muted-foreground">
                       {COMPLETENESS_LABELS[day.dayCompleteness]}
-                      {day.expenditureUncertaintyKcal != null
-                        ? ` · ±${formatCount(Math.round(day.expenditureUncertaintyKcal))} kcal`
-                        : ""}
-                      {day.isHeld && day.holdReason
-                        ? ` · Paused (${HOLD_REASON_LABELS[day.holdReason]})`
-                        : ` · ${CONFIDENCE_LABELS[day.confidence]}`}
+                      {day.expenditureStatus === "active" && (
+                        <>
+                          {" "}
+                          · {CONFIDENCE_LABELS[day.confidence]}
+                          {day.expenditureUncertaintyKcal != null &&
+                            ` · ±${formatKcal(day.expenditureUncertaintyKcal)}`}
+                        </>
+                      )}
+                      {day.expenditureStatus === "held" &&
+                        day.holdReason &&
+                        ` · ${HOLD_REASON_LABELS[day.holdReason]}`}
+                      {updateDateByHeldDay.has(rawDate) &&
+                        ` · Last updated ${formatCalendarDay(updateDateByHeldDay.get(rawDate)!, "monthDay")}`}
                     </div>
                   )}
                 </ChartTooltip>
@@ -1388,6 +1661,13 @@ export function ExpenditureIntakeChart({
             theme={nivoChartTheme}
           />
         </figure>
+      )}
+      {overview.latestUpdateBreakdown && (
+        <ExpenditureUpdateExplanation
+          update={overview.latestUpdateBreakdown}
+          unit={unit}
+          held={paused}
+        />
       )}
     </NivoChartCard>
   );

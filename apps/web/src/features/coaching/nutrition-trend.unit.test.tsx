@@ -5,6 +5,7 @@ import {
   type CoachingOverviewOut,
 } from "@cubby/schemas/coaching";
 import { testShortcode } from "@cubby/schemas/testing";
+import { Line } from "@nivo/line";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -26,6 +27,33 @@ import {
   selectSparseDateTicks,
 } from "./coaching-charts";
 import { NutritionTrend } from "./nutrition-trend";
+
+/** Server diagnostics for a member whose estimate is updating. */
+const DIAGNOSTICS = {
+  expenditureStatus: "active",
+  lastExpenditureUpdateDate: "2026-04-13",
+  latestUpdateBreakdown: null,
+  coverageSummary: {
+    asOfClosedDate: "2026-04-13",
+    windowDays: 14,
+    historyAgeDays: 13,
+    validIntakeDays: 13,
+    minValidIntakeDays: 8,
+    fastingDays: 0,
+    partialOrUncertainDays: 0,
+    maxPartialOrUncertainDays: 3,
+    weighInDays: 13,
+    minWeighInDays: 3,
+    earlyHalfWeighIns: 6,
+    recentHalfWeighIns: 7,
+    daysSinceValidIntake: 0,
+    maxDaysSinceValidIntake: 4,
+    daysSinceWeighIn: 0,
+    maxDaysSinceWeighIn: 7,
+  },
+  resumeCriteria: [],
+  projectedWeightPoints: [],
+} satisfies Partial<CoachingOverviewOut>;
 
 function makeDailyRow(
   date: string,
@@ -52,6 +80,7 @@ function makeDailyRow(
     isHeld: false,
     holdReason: null,
     confidence: "high",
+    expenditureStatus: "active",
     benchmarks: null,
     ...overrides,
   };
@@ -68,9 +97,9 @@ describe("NutritionTrend", () => {
         });
         return (
           <ExpenditureIntakeChart
-            series={[day]}
+            overview={{ ...DIAGNOSTICS, series: [day], latestState: day }}
             activeTargetKcal={2100}
-            latestState={day}
+            unit="kg"
           />
         );
       };
@@ -85,6 +114,40 @@ describe("NutritionTrend", () => {
     } finally {
       line.mockRestore();
     }
+  });
+
+  it("omits marks and legend entries without plotted evidence", () => {
+    const day = makeDailyRow("2026-04-14", {
+      dayCompleteness: "untracked",
+      intakeKcal: 400,
+      expenditureKcal: null,
+      expenditureStatus: "none",
+    });
+    const chart = (row: CoachingDailyStateOut) => (
+      <ExpenditureIntakeChart
+        overview={{
+          ...DIAGNOSTICS,
+          series: [row],
+          latestState: row,
+          expenditureStatus: "none",
+          lastExpenditureUpdateDate: null,
+        }}
+        activeTargetKcal={2100}
+        unit="kg"
+      />
+    );
+
+    const view = render(chart(day));
+    expect(
+      screen.getByText("No expenditure or intake history yet"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Current weekly average/)).toBeNull();
+
+    view.rerender(chart({ ...day, dayCompleteness: "partial" }));
+    expect(screen.getByText("Partial / uncertain")).toBeTruthy();
+    expect(screen.queryByText("Measured intake")).toBeNull();
+    expect(screen.queryByText("Adaptive expenditure")).toBeNull();
+    expect(screen.queryByText("Held (paused)")).toBeNull();
   });
 
   it("renders owner trends, weekly review, replay benchmarks, and switches cleanly to a shared held member", () => {
@@ -115,6 +178,7 @@ describe("NutritionTrend", () => {
                   historicalTargetSource: "prior_tracker_quick",
                 }
               : null,
+          ...(idx === 13 ? { dayCompleteness: "uncertain" } : {}),
         });
       },
     );
@@ -167,6 +231,33 @@ describe("NutritionTrend", () => {
       todayTarget: { kcal: 2000, proteinG: 135, carbsG: 212, fatG: 62 },
       latestState: ownerSeries[ownerSeries.length - 1]!,
       series: ownerSeries,
+      ...DIAGNOSTICS,
+      coverageSummary: {
+        ...DIAGNOSTICS.coverageSummary,
+        partialOrUncertainDays: 3,
+        fastingDays: 1,
+      },
+      projectedWeightPoints: [
+        { date: "2026-04-15", projectedWeightKg: 75.25 },
+        { date: "2026-04-16", projectedWeightKg: 75.2 },
+      ],
+      latestUpdateBreakdown: {
+        date: "2026-04-13",
+        windowDays: 14,
+        validIntakeDays: 10,
+        weighInDays: 8,
+        meanValidIntakeKcal: 2100,
+        trendWeightStartKg: 76,
+        trendWeightEndKg: 75.3,
+        trendWeightDeltaKg: -0.7,
+        impliedDailyStorageKcal: -385,
+        observedTdeeKcal: 2485,
+        previousExpenditureKcal: 2430,
+        nextExpenditureKcal: 2450,
+        appliedDeltaKcal: 20,
+        kalmanGain: 0.4,
+        innovationClipped: true,
+      },
       pendingCheckIn: {
         algorithmVersion: COACHING_ALGORITHM_VERSION,
         checkInDate: "2026-04-13",
@@ -251,6 +342,37 @@ describe("NutritionTrend", () => {
       disclaimer: COACHING_DISCLAIMER,
     };
 
+    const storedProposal = {
+      ...ownerOverview.pendingCheckIn!,
+      checkInDate: "2026-04-06",
+      windowFrom: "2026-03-31",
+      windowTo: "2026-04-06",
+      algorithmVersion: "cubby-adaptive-v2",
+      proposedTargetKcal: 2250,
+      explanationSteps: [
+        {
+          key: "adaptive_expenditure",
+          title: "Saved explanation",
+          detail: "Recorded with the original proposal.",
+          value: 2250,
+          unit: "kcal/day",
+        },
+      ],
+    };
+    ownerOverview.recentCheckIns.push({
+      memberId: first,
+      checkInDate: storedProposal.checkInDate,
+      windowFrom: storedProposal.windowFrom,
+      windowTo: storedProposal.windowTo,
+      algorithmVersion: storedProposal.algorithmVersion,
+      status: "accepted",
+      proposal: storedProposal,
+      acceptedTargetKcal: 2250,
+      acceptedMacroTargets: storedProposal.proposedMacroTargets,
+      editedReason: null,
+      decidedAt: new Date("2026-04-06T10:00:00Z"),
+    });
+
     const sharedHeldDay = makeDailyRow("2026-04-14", {
       scaleWeightKg: null,
       weightSource: null,
@@ -262,6 +384,7 @@ describe("NutritionTrend", () => {
       expenditureKcal: 1980,
       expenditureUncertaintyKcal: 290,
       isHeld: true,
+      expenditureStatus: "held",
       holdReason: "sparse_intake",
       confidence: "low",
     });
@@ -273,6 +396,31 @@ describe("NutritionTrend", () => {
       todayTarget: null,
       latestState: sharedHeldDay,
       series: [sharedHeldDay],
+      ...DIAGNOSTICS,
+      expenditureStatus: "held",
+      lastExpenditureUpdateDate: "2026-03-01",
+      latestUpdateBreakdown: {
+        ...ownerOverview.latestUpdateBreakdown!,
+        date: "2026-03-01",
+      },
+      resumeCriteria: [
+        {
+          code: "history_days",
+          current: 20,
+          required: 7,
+          satisfied: true,
+          label: "Full days of history",
+          actionHint: "Keep logging.",
+        },
+        {
+          code: "weigh_in_count",
+          current: 2,
+          required: 3,
+          satisfied: false,
+          label: "Weigh-ins",
+          actionHint: "Record 1 more scale weigh-in",
+        },
+      ],
       pendingCheckIn: null,
       uncertainDays: [],
       historySummary: {
@@ -319,6 +467,26 @@ describe("NutritionTrend", () => {
       sharedOverview,
     );
 
+    const baselineDay = {
+      ...sharedHeldDay,
+      holdReason: "insufficient_history",
+      expenditureStatus: "initial_baseline",
+      intakeKcal: 400,
+      dayCompleteness: "uncertain",
+    } as const;
+    client.setQueryData(
+      coaching.getOverview.queryKey({ memberId: second, rangeDays: 14 }),
+      {
+        ...sharedOverview,
+        expenditureStatus: "initial_baseline",
+        lastExpenditureUpdateDate: null,
+        latestState: baselineDay,
+        series: [baselineDay],
+        latestUpdateBreakdown: null,
+      } satisfies CoachingOverviewOut,
+    );
+
+    const line = vi.spyOn(nivo, "ResponsiveLine");
     const view = render(
       <QueryClientProvider client={client}>
         <NutritionTrend />
@@ -331,7 +499,65 @@ describe("NutritionTrend", () => {
     });
     expect(within(summaryRegion).getByText("75.3 kg")).toBeTruthy();
     expect(within(summaryRegion).getByText("2,450 kcal")).toBeTruthy();
+    expect(
+      within(summaryRegion).getByText(
+        "High confidence · ±105 kcal · Updated Apr 13",
+      ),
+    ).toBeTruthy();
     expect(within(summaryRegion).getByText("2,000 kcal")).toBeTruthy();
+    expect(within(summaryRegion).getByText("13/14d")).toBeTruthy();
+    expect(
+      within(summaryRegion).getByText(
+        "13 weigh-ins · 3 partial/uncertain · 1 fasting",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(summaryRegion).queryByText(/4 partial\/uncertain/),
+    ).toBeNull();
+
+    const why = screen.getByRole("button", { name: "Why did this change?" });
+    expect(why.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(why);
+    expect(why.getAttribute("aria-expanded")).toBe("true");
+    const explanation = document.getElementById(
+      why.getAttribute("aria-controls")!,
+    )!;
+    expect(
+      within(explanation).getByText(
+        /2,100 kcal\/day and trend weight moved down by 0.7 kg over 14 days/,
+      ),
+    ).toBeTruthy();
+    expect(
+      within(explanation).getByText(
+        /raised its smoothed estimate by 20 kcal\/day/,
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(explanation).getByText("Update arithmetic"));
+    expect(within(explanation).getByText(/-385 kcal\/day/)).toBeTruthy();
+    expect(within(explanation).getByText(/gain 0.4/)).toBeTruthy();
+
+    expect(screen.getByText("Goal pace (projected)")).toBeTruthy();
+    const weightChartProps = line.mock.calls.find(([props]) =>
+      props.data.some(({ id }) => id === WEIGHT_TREND_SERIES_ID),
+    )![0];
+    expect(
+      weightChartProps.data.find(({ id }) => id === "Goal pace (projected)")
+        ?.data,
+    ).toEqual([
+      { x: "2026-04-14", y: 75.3 },
+      { x: "2026-04-15", y: 75.25 },
+      { x: "2026-04-16", y: 75.2 },
+    ]);
+    const chart = render(
+      <Line {...weightChartProps} width={350} height={232} />,
+    );
+    expect(
+      chart.container
+        .querySelector('path[data-series="Goal pace (projected)"]')
+        ?.getAttribute("stroke-dasharray"),
+    ).toBe("1 4");
+    chart.unmount();
+    line.mockRestore();
     expect(screen.getByText("Uncertain days review")).toBeTruthy();
     expect(screen.queryByText(/Huber/i)).toBeNull();
     // Optional note inputs are collapsed by default in uncertain days & accept check-in
@@ -369,9 +595,18 @@ describe("NutritionTrend", () => {
       screen.queryByRole("button", { name: /switch now|migrate/i }),
     ).toBeNull();
 
+    fireEvent.click(screen.getByRole("button", { name: /Apr 6, 2026/ }));
+    expect(
+      screen.getByText("Recorded with the original proposal."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/Checking for historical recompute drift/),
+    ).toBeNull();
+
     // Unit toggle updates displayed weight to lb
     fireEvent.click(screen.getByRole("button", { name: "lb" }));
     expect(within(summaryRegion).getByText("166 lb")).toBeTruthy();
+    expect(localStorage.getItem("cubby.coaching.weight-unit")).toBe("lb");
 
     // Switch check-in mode to Edit target and verify validation/reason fields appear
     fireEvent.click(screen.getByRole("button", { name: "Edit target" }));
@@ -383,12 +618,29 @@ describe("NutritionTrend", () => {
     fireEvent.click(editButtons[0]!);
     expect(screen.getByText("Edit Member One’s program")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Save program" })).toBeTruthy();
+    expect(screen.getByLabelText("Optional starting expenditure")).toBeTruthy();
+    expect(
+      screen.getByText(/Learned expenditure carries forward/),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     // Switch to shared Diary-only member: read-only, paused state visible, owner buttons hidden,
     // and migration-specific replay/readiness clutter omitted
     fireEvent.click(screen.getByRole("button", { name: "Member Two" }));
     expect(screen.getByText("Shared · Read-only")).toBeTruthy();
+    expect(
+      screen.getByText(/Paused · Not enough logged days · Last updated Mar 1/),
+    ).toBeTruthy();
+    expect(screen.getAllByText("Last actual update: Mar 1")).toHaveLength(2);
+    expect(
+      screen.getAllByText("2/3 · Weigh-ins · Record 1 more scale weigh-in"),
+    ).toHaveLength(2);
+    expect(screen.queryByText(/20\/7 · Full days of history/)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Why did this change?" }),
+    );
+    expect(screen.getByText("Last actual update on Mar 1")).toBeTruthy();
+
     expect(
       screen.getByText(/Expenditure updates paused · Not enough logged days/),
     ).toBeTruthy();
@@ -399,7 +651,30 @@ describe("NutritionTrend", () => {
     ).toBeNull();
     expect(screen.queryByText("Independent switch readiness")).toBeNull();
 
+    fireEvent.click(screen.getByRole("button", { name: "14d" }));
+    const baselineSummary = screen.getByRole("region", {
+      name: "Member Two nutrition trend summary",
+    });
+    expect(
+      within(baselineSummary).getByText(/Initial baseline · 2\/3/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("No adaptive update yet — showing starting baseline"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Last updated Mar 1/)).toBeNull();
+    expect(screen.queryByText("Why did this change?")).toBeNull();
+
     view.unmount();
+    const remount = render(
+      <QueryClientProvider client={client}>
+        <NutritionTrend />
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: "lb" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    remount.unmount();
+    localStorage.removeItem("cubby.coaching.weight-unit");
     client.clear();
   });
 
@@ -410,6 +685,7 @@ describe("NutritionTrend", () => {
     const memberId = testShortcode("ledgerParty", "LPY-4444");
     const day = makeDailyRow("2026-04-14", {
       isHeld: true,
+      expenditureStatus: "held",
       holdReason: "sparse_intake",
       confidence: "low",
     });
@@ -435,6 +711,8 @@ describe("NutritionTrend", () => {
         todayTarget: null,
         latestState: day,
         series: [day],
+        ...DIAGNOSTICS,
+        expenditureStatus: "held",
         pendingCheckIn: null,
         recentCheckIns: [],
         uncertainDays: [

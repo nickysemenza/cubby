@@ -100,11 +100,10 @@ package struct CoachingReplayComparisonView: View {
                         .cubbyIconSlot(width: 18, relativeTo: .subheadline)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                             Text(item.title)
                                 .font(.cubbyTitle)
                                 .foregroundStyle(CubbyTokens.foreground)
-                            Spacer(minLength: CubbyTokens.Space.xs)
                             StatusPill(text: item.status.label, tone: item.status.tone)
                         }
                         Text(item.detail)
@@ -118,9 +117,8 @@ package struct CoachingReplayComparisonView: View {
                 .sunroomRowOnPhone()
             }
         } header: {
-            HStack {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text("Switch readiness")
-                Spacer()
                 Text("\(readiness.readyCount) of \(readiness.requiredCount) core ready")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -212,10 +210,9 @@ package struct CoachingReplayComparisonView: View {
             )
         }
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            HStack(alignment: .firstTextBaseline) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text("Trend weight")
                     .font(.cubbyTitle)
-                Spacer()
                 Text("\(metric.overlapDays) overlapping day\(metric.overlapDays == 1 ? "" : "s")")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -300,10 +297,9 @@ package struct CoachingReplayComparisonView: View {
             return (day.date.rawValue, date, computed, imported)
         }
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            HStack(alignment: .firstTextBaseline) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text("Adaptive expenditure")
                     .font(.cubbyTitle)
-                Spacer()
                 Text("\(metric.overlapDays) overlapping day\(metric.overlapDays == 1 ? "" : "s")")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)

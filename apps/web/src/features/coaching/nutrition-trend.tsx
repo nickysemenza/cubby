@@ -8,7 +8,7 @@ import {
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
@@ -38,13 +38,17 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { ExpenditureIntakeChart, WeightTrendChart } from "./coaching-charts";
+import {
+  ExpenditureIntakeChart,
+  ResumeProgress,
+  WeightTrendChart,
+} from "./coaching-charts";
 import {
   COACHING_MODE_LABELS,
   CONFIDENCE_LABELS,
   DAY_OF_WEEK_LABELS,
   GOAL_KIND_LABELS,
-  HOLD_REASON_DETAILS,
+  EXPENDITURE_STATUS_LABELS,
   HOLD_REASON_LABELS,
   INTAKE_SOURCE_LABELS,
   type WeightUnit,
@@ -53,7 +57,7 @@ import {
   formatWeight,
   formatWeightVelocity,
   hasImportedHistoryContext,
-  summarizeWindowCoverage,
+  formatResumeCriterion,
   weekdayLabelFromIndex,
 } from "./coaching-model";
 import { CoachingProgramEditor } from "./coaching-program-editor";
@@ -73,6 +77,8 @@ const EPHEMERAL_QUERY = {
   retry: false,
   refetchOnReconnect: "always",
 } as const;
+
+const WEIGHT_UNIT_KEY = "cubby.coaching.weight-unit";
 
 const RANGE_OPTIONS = [
   { days: 14, label: "14d" },
@@ -290,10 +296,7 @@ function OverviewSummaryNumbers({
   unit: WeightUnit;
   latestScale: CoachingOverviewOut["series"][number] | null;
 }) {
-  const coverage = useMemo(
-    () => summarizeWindowCoverage(overview.series, 14),
-    [overview.series],
-  );
+  const coverage = overview.coverageSummary;
   const latest = overview.latestState;
   const program = overview.program;
 
@@ -311,23 +314,35 @@ function OverviewSummaryNumbers({
           .join(" · ")
       : "No scale readings yet";
 
-  const paused = latest?.expenditureKcal != null && latest.isHeld;
-  const expenditureUncertainty =
-    latest?.expenditureUncertaintyKcal != null
-      ? `±${formatCount(Math.round(latest.expenditureUncertaintyKcal))} kcal`
-      : null;
+  const status = overview.expenditureStatus;
+  const paused = status === "held";
+  const nextStep = overview.resumeCriteria.find(
+    (criterion) => !criterion.satisfied,
+  );
+  const updateDate = overview.lastExpenditureUpdateDate;
+  const uncertainty = latest?.expenditureUncertaintyKcal;
+  const statusLabel = paused
+    ? latest?.holdReason
+      ? `Paused · ${HOLD_REASON_LABELS[latest.holdReason]}`
+      : "Paused"
+    : status === "active" && latest
+      ? CONFIDENCE_LABELS[latest.confidence]
+      : EXPENDITURE_STATUS_LABELS[status];
 
-  const expenditureContext =
-    latest?.expenditureKcal != null
-      ? [
-          latest.isHeld && latest.holdReason
-            ? `Paused · ${HOLD_REASON_LABELS[latest.holdReason]}`
-            : CONFIDENCE_LABELS[latest.confidence],
-          expenditureUncertainty,
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : "Waiting for intake and weigh-ins";
+  const expenditureContext = [
+    statusLabel,
+    status === "active" && uncertainty != null
+      ? `±${formatKcal(uncertainty)}`
+      : null,
+    updateDate && (paused || status === "active")
+      ? `${paused ? "Last updated" : "Updated"} ${formatCalendarDay(updateDate, "monthDay")}`
+      : null,
+    (paused || status === "initial_baseline") && nextStep
+      ? formatResumeCriterion(nextStep)
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const targetValue = overview.todayTarget
     ? formatKcal(overview.todayTarget.kcal)
@@ -342,9 +357,9 @@ function OverviewSummaryNumbers({
       : "No program configured";
 
   const coverageTone =
-    overview.uncertainDays.length > 0 ||
-    coverage.validIntakeDays < 8 ||
-    coverage.weighInDays < 3
+    coverage.partialOrUncertainDays > coverage.maxPartialOrUncertainDays ||
+    coverage.validIntakeDays < coverage.minValidIntakeDays ||
+    coverage.weighInDays < coverage.minWeighInDays
       ? ("warning" as const)
       : undefined;
 
@@ -355,11 +370,6 @@ function OverviewSummaryNumbers({
       : null,
     coverage.fastingDays > 0
       ? `${formatCount(coverage.fastingDays)} fasting`
-      : null,
-    paused &&
-    coverage.validIntakeDays < 8 &&
-    coverage.partialOrUncertainDays === 0
-      ? "needs 8+ logged days"
       : null,
   ]
     .filter(Boolean)
@@ -377,7 +387,7 @@ function OverviewSummaryNumbers({
         },
         {
           label: "Adaptive expenditure",
-          value: formatKcal(latest?.expenditureKcal),
+          value: formatKcal(status === "none" ? null : latest?.expenditureKcal),
           tone: paused ? "warning" : undefined,
           context: expenditureContext,
         },
@@ -387,8 +397,8 @@ function OverviewSummaryNumbers({
           context: targetContext,
         },
         {
-          label: "14-day coverage",
-          value: `${formatCount(coverage.validIntakeDays)}/14d`,
+          label: `${coverage.windowDays}-day coverage`,
+          value: `${formatCount(coverage.validIntakeDays)}/${coverage.windowDays}d`,
           tone: coverageTone,
           context: coverageContext,
         },
@@ -421,7 +431,10 @@ function CoachingMemberContent({
   );
 
   const latest = overview.latestState;
-  const paused = latest?.expenditureKcal != null && latest.isHeld;
+  const paused = overview.expenditureStatus === "held";
+  const pauseReason = latest?.holdReason
+    ? HOLD_REASON_LABELS[latest.holdReason]
+    : null;
   const program = overview.program;
   const isOwner = overview.member.isOwner;
   const latestScale = useMemo(() => {
@@ -493,13 +506,13 @@ function CoachingMemberContent({
         </Alert>
       )}
 
-      {!needsOwnerAttention && paused && latest.holdReason && (
+      {!needsOwnerAttention && paused && (
         <Alert variant="warning">
           <AlertTitle>
-            Expenditure updates paused · {HOLD_REASON_LABELS[latest.holdReason]}
+            Expenditure updates paused{pauseReason ? ` · ${pauseReason}` : ""}
           </AlertTitle>
           <AlertDescription>
-            {HOLD_REASON_DETAILS[latest.holdReason]}
+            <ResumeProgress overview={overview} />
           </AlertDescription>
         </Alert>
       )}
@@ -513,10 +526,10 @@ function CoachingMemberContent({
                   ? "Weekly check-in ready"
                   : `${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day needs" : "days need"} review`}
               </span>
-              {paused && latest.holdReason && (
+              {paused && (
                 <Badge variant="warning" size="xs">
                   <PausedIcon className="size-2.5" />
-                  Paused · {HOLD_REASON_LABELS[latest.holdReason]}
+                  Paused{pauseReason ? ` · ${pauseReason}` : ""}
                 </Badge>
               )}
             </Row>
@@ -537,6 +550,7 @@ function CoachingMemberContent({
                 Jump to review
               </a>
             </Row>
+            {paused && <ResumeProgress overview={overview} />}
           </AlertDescription>
         </Alert>
       )}
@@ -553,11 +567,12 @@ function CoachingMemberContent({
           unit={unit}
           targetWeightKg={program?.targetWeightKg ?? null}
           hasHistoricalData={showMigrationTools}
+          projectedWeightPoints={overview.projectedWeightPoints}
         />
         <ExpenditureIntakeChart
-          series={overview.series}
+          overview={overview}
+          unit={unit}
           activeTargetKcal={program?.activeTargetKcal ?? null}
-          latestState={latest}
         />
       </div>
 
@@ -601,11 +616,7 @@ function CoachingMemberContent({
         </div>
       )}
 
-      <CheckInHistory
-        memberId={overview.member.id}
-        checkIns={overview.recentCheckIns}
-        unit={unit}
-      />
+      <CheckInHistory checkIns={overview.recentCheckIns} unit={unit} />
 
       <footer className="border-t border-border pt-3">
         <Description size="xs">
@@ -628,6 +639,7 @@ function CoachingMemberContent({
             latest?.trendWeightKg ?? latestScale?.scaleWeightKg ?? null
           }
           latestExpenditureKcal={latest?.expenditureKcal ?? null}
+          lastExpenditureUpdateDate={overview.lastExpenditureUpdateDate}
           unit={unit}
           hasHistoricalData={showMigrationTools}
           onSaved={onRefresh}
@@ -645,6 +657,23 @@ export function NutritionTrend() {
   const [selectedMember, setSelectedMember] = useState<LedgerPartyShortcode>();
   const [rangeDays, setRangeDays] = useState<RangeDays>(30);
   const [unit, setUnit] = useState<WeightUnit>("kg");
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(WEIGHT_UNIT_KEY) === "lb") setUnit("lb");
+    } catch {
+      // SILENT: The default remains usable when storage is unavailable.
+    }
+  }, []);
+
+  function selectWeightUnit(next: WeightUnit) {
+    setUnit(next);
+    try {
+      window.localStorage.setItem(WEIGHT_UNIT_KEY, next);
+    } catch {
+      // SILENT: The selection still applies for this screen.
+    }
+  }
 
   const healthStatus = useQuery({
     ...health.status.queryOptions({ member: selectedMember }),
@@ -729,7 +758,7 @@ export function NutritionTrend() {
                 variant={unit === candidate ? "outline" : "ghost"}
                 aria-pressed={unit === candidate}
                 title={candidate === "kg" ? "Kilograms" : "Pounds"}
-                onClick={() => setUnit(candidate)}
+                onClick={() => selectWeightUnit(candidate)}
               >
                 {candidate}
               </Button>

@@ -57,6 +57,7 @@ enum CoachingFormat {
     static let maxCalorieCeilingKcal = 6000
     static let maxLossRatePct = 1.5
     static let maxGainRatePct = 1.0
+    static let defaultWeekendDays: [DayCalorieDistributionWeekendDaysItem] = [.sat, .sun]
 
     static func weight(_ kg: Double?, unit: CoachingWeightUnit) -> String {
         guard let kg else { return "—" }
@@ -211,7 +212,8 @@ enum CoachingFormat {
         case .weekdayWeekend:
             let shift = distribution.weekendShiftPct ?? 0
             let sign = shift > 0 ? "+" : ""
-            let days = (distribution.weekendDays ?? [.fri, .sat]).map(shortWeekday).joined(separator: ", ")
+            let days = (distribution.weekendDays ?? defaultWeekendDays).map(shortWeekday).joined(
+                separator: ", ")
             return "\(sign)\(ValueFormat.count(shift.rounded(), maxFractionDigits: 0))% on \(days)"
         case .custom:
             return "Custom daily split"
@@ -227,6 +229,59 @@ enum CoachingFormat {
             guard let b = day.benchmarks else { return false }
             return b.trendWeightKg != nil || b.expenditureKcal != nil || b.historicalTargetKcal != nil
         }
+    }
+
+    static func lastUpdated(_ date: PlainDate?) -> String? {
+        date.map { "Last updated \(fullDate($0))" }
+    }
+
+    static func expenditureCaption(
+        status: CoachingExpenditureStatus, updatedOn: PlainDate?, state: CoachingDailyStateOut?
+    ) -> String {
+        switch status {
+        case .none:
+            return "No estimate yet"
+        case .initialBaseline:
+            return "Initial baseline"
+        case .held:
+            return ["Paused", lastUpdated(updatedOn)].compactMap { $0 }.joined(separator: " · ")
+        case .active:
+            let updated = updatedOn.map { "Updated \(fullDate($0))" } ?? "Active"
+            guard let state else { return updated }
+            let uncertainty = state.expenditureUncertaintyKcal.map { " ±\(kcal($0))" } ?? ""
+            return "\(updated) · \(confidenceLabel(state.confidence))\(uncertainty)"
+        case .unrecognized:
+            return "Expenditure estimate"
+        }
+    }
+
+    static func resumeCriterionCounts(_ criterion: CoachingResumeCriterion) -> String {
+        switch criterion.code {
+        case .partialDays, .intakeRecency, .weighInRecency:
+            "\(criterion.current) / \(criterion.required) maximum"
+        case .historyDays, .validIntakeDays, .weighInCount, .weighInDistribution, .manualMode:
+            "\(criterion.current) / \(criterion.required) minimum"
+        case .unrecognized:
+            "\(criterion.current) current · \(criterion.required) required"
+        }
+    }
+
+    static func updateExplanation(_ update: CoachingUpdateBreakdown, unit: CoachingWeightUnit) -> String {
+        let change = signedWeightDelta(update.trendWeightDeltaKg, unit: unit)
+        let dayCount = update.windowDays == 1 ? "1 day" : "\(update.windowDays) days"
+        let storage = update.impliedDailyStorageKcal
+        let storageDetail =
+            if storage > 0 {
+                "the body stored about \(kcal(storage))/day"
+            } else if storage < 0 {
+                "the body drew about \(kcal(-storage))/day from stored energy"
+            } else {
+                "there was no estimated change in stored energy"
+            }
+        return "Intake averaged \(kcal(update.meanValidIntakeKcal))/day on complete or fasting days. "
+            + "Trend weight changed by \(change) over \(dayCount), suggesting \(storageDetail). "
+            + "That put estimated energy use at \(kcal(update.observedTdeeKcal))/day. "
+            + "After smoothing, the expenditure estimate changed by \(signedKcal(update.appliedDeltaKcal))/day."
     }
 
     static func confidenceLabel(_ confidence: CoachingConfidence) -> String {
@@ -640,11 +695,15 @@ struct CoachingSwitchReadiness: Equatable, Sendable {
         replay: CoachingReplayComparison,
         weightUnit: CoachingWeightUnit
     ) -> Self {
-        let last14 = Array(overview.series.suffix(14))
-        let validIntakeDays = last14.filter {
-            $0.dayCompleteness == .complete || $0.dayCompleteness == .fasting
-        }.count
-        let weighInDays = last14.filter { $0.scaleWeightKg != nil }.count
+        let coverage = overview.coverageSummary
+        let unmet = overview.resumeCriteria.filter { !$0.satisfied }
+        let hasWeightGap = unmet.contains {
+            switch $0.code {
+            case .weighInCount, .weighInRecency, .weighInDistribution: true
+            default: false
+            }
+        }
+        let hasIntakeGap = unmet.contains { $0.code == .validIntakeDays || $0.code == .intakeRecency }
         let weightCoverage = healthStatus?.coverage.first {
             $0.type.localizedCaseInsensitiveContains("BodyMass")
         }
@@ -671,109 +730,75 @@ struct CoachingSwitchReadiness: Equatable, Sendable {
                 ))
         }
 
-        // 2. Scale weight feed (explicitly independent of full archive backfill)
-        if weighInDays >= 3 {
-            let backfillNote =
-                weightCoverage?.complete == false
-                ? " Full Health archive backfill is still running, which does not block switching."
-                : ""
-            items.append(
-                CheckItem(
-                    id: "weight",
-                    title: "Recent scale weight feed",
-                    detail: "\(weighInDays) weigh-ins in the last 14 days.\(backfillNote)",
-                    status: .ready
-                ))
-        } else if let status = healthStatus, status.connected {
-            items.append(
-                CheckItem(
-                    id: "weight",
-                    title: "Recent scale weight feed",
-                    detail:
-                        "Apple Health is connected, with \(weighInDays) weigh-in\(weighInDays == 1 ? "" : "s") in the last 14 days (3+ recommended).",
-                    status: .attention
-                ))
-        } else {
-            items.append(
-                CheckItem(
-                    id: "weight",
-                    title: "Recent scale weight feed",
-                    detail:
-                        "\(weighInDays) weigh-in\(weighInDays == 1 ? "" : "s") in the last 14 days. Connect Apple Health on iPhone for automatic scale weights.",
-                    status: .notReady
-                ))
-        }
+        // 2. Scale weight feed (independent of archive backfill).
+        let weightReady = coverage.weighInDays >= coverage.minWeighInDays && !hasWeightGap
+        let weightDetail =
+            "\(coverage.weighInDays) weigh-ins in the last \(coverage.windowDays) closed days "
+            + "(\(coverage.minWeighInDays) minimum)."
+        let weightHint = unmet.first {
+            $0.code == .weighInCount || $0.code == .weighInRecency || $0.code == .weighInDistribution
+        }?.actionHint
+        let backfillNote =
+            weightCoverage?.complete == false ? " Full Health archive backfill can continue." : ""
+        items.append(
+            CheckItem(
+                id: "weight",
+                title: "Recent scale weight feed",
+                detail: weightDetail + (weightReady ? backfillNote : weightHint.map { " \($0)" } ?? ""),
+                status: weightReady ? .ready : (healthStatus?.connected == true ? .attention : .notReady)
+            ))
 
-        // 3. Recent intake completeness
-        if validIntakeDays >= 8 {
-            items.append(
-                CheckItem(
-                    id: "intake",
-                    title: "14-day intake logging coverage",
-                    detail: "\(validIntakeDays) of 14 recent days marked complete or intentional fasting.",
-                    status: .ready
-                ))
-        } else {
-            items.append(
-                CheckItem(
-                    id: "intake",
-                    title: "14-day intake logging coverage",
-                    detail: "\(validIntakeDays) of 8 minimum valid intake days in the last 14 days.",
-                    status: validIntakeDays > 0 ? .attention : .notReady
-                ))
-        }
+        // 3. Recent intake completeness.
+        let intakeReady = coverage.validIntakeDays >= coverage.minValidIntakeDays && !hasIntakeGap
+        let intakeDetail =
+            "\(coverage.validIntakeDays) of \(coverage.windowDays) closed days complete or fasting "
+            + "(\(coverage.minValidIntakeDays) minimum, \(coverage.fastingDays) fasting)."
+        let intakeHint = unmet.first {
+            $0.code == .validIntakeDays || $0.code == .intakeRecency
+        }?.actionHint
+        items.append(
+            CheckItem(
+                id: "intake",
+                title: "\(coverage.windowDays)-day intake logging coverage",
+                detail: intakeDetail + (intakeHint.map { " \($0)" } ?? ""),
+                status: intakeReady ? .ready : (coverage.validIntakeDays > 0 ? .attention : .notReady)
+            ))
 
-        // 4. Uncertain days
-        if overview.uncertainDays.isEmpty {
-            items.append(
-                CheckItem(
-                    id: "uncertain",
-                    title: "Uncertain days reviewed",
-                    detail: "No unresolved uncertain days in the active review window.",
-                    status: .ready
-                ))
-        } else {
-            let count = overview.uncertainDays.count
-            items.append(
-                CheckItem(
-                    id: "uncertain",
-                    title: "Uncertain days reviewed",
-                    detail:
-                        "\(count) day\(count == 1 ? "" : "s") flagged for owner completeness confirmation.",
-                    status: .attention
-                ))
-        }
+        // 4. Partial or uncertain days within the closed-day window.
+        let partialReady =
+            coverage.partialOrUncertainDays <= coverage.maxPartialOrUncertainDays
+            && !unmet.contains { $0.code == .partialDays }
+        let partialHint = unmet.first { $0.code == .partialDays }?.actionHint
+        items.append(
+            CheckItem(
+                id: "uncertain",
+                title: "Partial or uncertain days",
+                detail: "\(coverage.partialOrUncertainDays) in the last \(coverage.windowDays) closed days "
+                    + "(\(coverage.maxPartialOrUncertainDays) maximum)."
+                    + (partialHint.map { " \($0)" } ?? ""),
+                status: partialReady ? .ready : .attention
+            ))
 
-        // 5. Adaptive expenditure estimate
-        if let latest = overview.latestState, !latest.isHeld,
-            latest.expenditureKcal != nil,
-            latest.confidence == .high || latest.confidence == .medium
-        {
-            items.append(
-                CheckItem(
-                    id: "expenditure",
-                    title: "Adaptive expenditure settled",
-                    detail:
-                        "\(CoachingFormat.kcal(latest.expenditureKcal)) (\(CoachingFormat.confidenceLabel(latest.confidence))).",
-                    status: .ready
-                ))
-        } else if let latest = overview.latestState, latest.isHeld {
-            items.append(
-                CheckItem(
-                    id: "expenditure",
-                    title: "Adaptive expenditure settled",
-                    detail: CoachingFormat.holdReasonLabel(latest.holdReason),
-                    status: .attention
-                ))
-        } else {
-            items.append(
-                CheckItem(
-                    id: "expenditure",
-                    title: "Adaptive expenditure settled",
-                    detail: "Waiting for enough paired intake and weigh-in days to estimate expenditure.",
-                    status: .notReady
-                ))
-        }
+        // 5. Adaptive expenditure estimate and any remaining criteria.
+        let latest = overview.latestState
+        let expenditureReady =
+            overview.expenditureStatus == .active && latest?.expenditureKcal != nil
+            && (latest?.confidence == .high || latest?.confidence == .medium) && unmet.isEmpty
+        let statusCaption = CoachingFormat.expenditureCaption(
+            status: overview.expenditureStatus, updatedOn: overview.lastExpenditureUpdateDate, state: latest
+        )
+        let expenditureDetail =
+            [statusCaption]
+            + unmet.map {
+                "\($0.label) (\(CoachingFormat.resumeCriterionCounts($0))). \($0.actionHint)"
+            }
+        items.append(
+            CheckItem(
+                id: "expenditure",
+                title: "Adaptive expenditure settled",
+                detail: expenditureDetail.joined(separator: "\n"),
+                status: expenditureReady ? .ready : (latest?.expenditureKcal == nil ? .notReady : .attention)
+            ))
 
         // 6. Optional replay benchmark comparison
         if replay.hasAnyComparison {

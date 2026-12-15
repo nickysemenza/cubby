@@ -14,8 +14,36 @@ import {
   formatWeight,
   hasImportedHistoryContext,
   summarizeReplayComparison,
-  summarizeWindowCoverage,
+  formatResumeCriterion,
+  EXPENDITURE_STATUS_LABELS,
 } from "./coaching-model";
+
+/** Server diagnostics for a member whose estimate is updating. */
+const DIAGNOSTICS = {
+  expenditureStatus: "active",
+  lastExpenditureUpdateDate: "2026-04-13",
+  latestUpdateBreakdown: null,
+  coverageSummary: {
+    asOfClosedDate: "2026-04-13",
+    windowDays: 14,
+    historyAgeDays: 13,
+    validIntakeDays: 13,
+    minValidIntakeDays: 8,
+    fastingDays: 0,
+    partialOrUncertainDays: 0,
+    maxPartialOrUncertainDays: 3,
+    weighInDays: 13,
+    minWeighInDays: 3,
+    earlyHalfWeighIns: 6,
+    recentHalfWeighIns: 7,
+    daysSinceValidIntake: 0,
+    maxDaysSinceValidIntake: 4,
+    daysSinceWeighIn: 0,
+    maxDaysSinceWeighIn: 7,
+  },
+  resumeCriteria: [],
+  projectedWeightPoints: [],
+} satisfies Partial<CoachingOverviewOut>;
 
 function makeDay(
   date: string,
@@ -42,6 +70,7 @@ function makeDay(
     isHeld: false,
     holdReason: null,
     confidence: "high",
+    expenditureStatus: "active",
     benchmarks: null,
     ...overrides,
   };
@@ -92,6 +121,7 @@ function makeOverview(
     todayTarget: { kcal: 2050, proteinG: 140, carbsG: 215, fatG: 64 },
     latestState: series[series.length - 1]!,
     series,
+    ...DIAGNOSTICS,
     pendingCheckIn: null,
     recentCheckIns: [],
     uncertainDays: [],
@@ -121,33 +151,58 @@ describe("coaching-model", () => {
     expect(formatSignedWeightDelta(0, "lb", 2)).toBe("0 lb");
   });
 
-  it("summarizes 14-day coverage without equating untracked days to valid zero intake", () => {
-    const series: CoachingDailyStateOut[] = [
-      makeDay("2026-04-01"),
-      makeDay("2026-04-02", {
-        dayCompleteness: "fasting",
-        intakeKcal: 0,
-        intakeSource: "fasting",
-      }),
-      makeDay("2026-04-03", {
-        dayCompleteness: "untracked",
-        intakeKcal: null,
-        intakeSource: null,
-        scaleWeightKg: null,
-        weightSource: null,
-      }),
-      makeDay("2026-04-04", {
-        dayCompleteness: "uncertain",
-        intakeKcal: 450,
-      }),
-    ];
+  it("uses closed-day coverage independently of chart rows and honors server resume criteria", () => {
+    const openDay = makeDay("2026-04-14", {
+      dayCompleteness: "uncertain",
+      scaleWeightKg: null,
+    });
+    const overview = makeOverview({
+      series: [openDay],
+      coverageSummary: {
+        ...DIAGNOSTICS.coverageSummary,
+        partialOrUncertainDays: 3,
+      },
+    });
 
-    const coverage = summarizeWindowCoverage(series, 14);
-    expect(coverage.validIntakeDays).toBe(2);
-    expect(coverage.fastingDays).toBe(1);
-    expect(coverage.untrackedDays).toBe(1);
-    expect(coverage.partialOrUncertainDays).toBe(1);
-    expect(coverage.weighInDays).toBe(3);
+    expect(evaluateSwitchReadiness(overview).overall).toBe("ready");
+
+    const criterion = {
+      code: "partial_days",
+      satisfied: false,
+      label: "Partial or uncertain days",
+      current: 4,
+      required: 3,
+      actionHint: "Review uncertain days and leave incomplete days partial.",
+    } as const;
+    const held = evaluateSwitchReadiness({
+      ...overview,
+      expenditureStatus: "held",
+      resumeCriteria: [criterion],
+    });
+    const detail =
+      "4/3 · Partial or uncertain days · Review uncertain days and leave incomplete days partial.";
+    expect(formatResumeCriterion(criterion)).toBe(detail);
+    expect(held.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: "intake_stream",
+          status: "attention",
+          detail,
+        }),
+        expect.objectContaining({
+          key: "expenditure_stability",
+          status: "attention",
+          detail,
+        }),
+      ]),
+    );
+    expect(
+      evaluateSwitchReadiness({
+        ...overview,
+        expenditureStatus: "initial_baseline",
+      }).overall,
+    ).toBe("in_progress");
+    expect(EXPENDITURE_STATUS_LABELS.initial_baseline).toBe("Initial baseline");
   });
 
   it("computes replay benchmark deltas without blending benchmarks into computed series", () => {

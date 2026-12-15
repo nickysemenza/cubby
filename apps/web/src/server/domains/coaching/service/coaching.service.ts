@@ -57,6 +57,7 @@ import {
   mealSlotsForMealType,
   mostRecentCheckInDate,
   plainDateDayOfWeek,
+  summarizeCoachingDiagnostics,
   type CoachingMealSlot,
   type CoachingProgramConfig,
   type ComputedDayState,
@@ -464,6 +465,8 @@ function toDailyStateOut(
     isHeld: state.isHeld,
     holdReason: state.holdReason,
     confidence: state.confidence,
+    expenditureStatus: state.expenditureStatus,
+    updateBreakdown: state.updateBreakdown,
     benchmarks: includeBenchmarks ? state.benchmarks : null,
   };
 }
@@ -677,6 +680,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     toDate: string;
     forceDiaryFrom?: string;
   }): Promise<{
+    today: string;
     allStates: ComputedDayState[];
     requestedStates: ComputedDayState[];
     rawPrograms: readonly CoachingProgramRow[];
@@ -688,6 +692,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
   }> {
     const memberId = params.member.id;
     const asOf = getNow();
+    const today = householdLocalDate(asOf);
     const revision = params.member.isOwner
       ? await deps.repo.getReplayRevision(memberId)
       : null;
@@ -736,7 +741,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     const seriesInputs = {
       from: computeFrom,
       to: params.toDate,
-      asOfToday: householdLocalDate(asOf),
+      asOfToday: today,
       programs: programs.map(toProgramConfig),
       healthWeightsByDate,
       diaryByDate,
@@ -771,6 +776,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       ),
     );
     return {
+      today,
       allStates,
       requestedStates,
       rawPrograms,
@@ -934,6 +940,12 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         }
       }
 
+      const diagnostics = summarizeCoachingDiagnostics({
+        states: computed.allStates,
+        asOfToday: computed.today,
+        program: activeProgramRow ? toProgramConfig(activeProgramRow) : null,
+      });
+
       const todayWeekday = plainDateDayOfWeek(asOfDate);
       const todayTarget =
         activeProgramRow?.activeMacroTargets?.byDay[todayWeekday] ?? null;
@@ -952,6 +964,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         todayTarget,
         latestState: latestState ? toDailyStateOut(latestState, true) : null,
         series: computed.requestedStates.map((s) => toDailyStateOut(s, true)),
+        ...diagnostics,
         pendingCheckIn,
         recentCheckIns: recentCheckIns.map((c) =>
           toCheckInOut(member.shortcode, c),
@@ -1431,6 +1444,11 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const activeProgram = programRowOn(computed.programs, to);
       const latest =
         computed.requestedStates[computed.requestedStates.length - 1] ?? null;
+      const diagnostics = summarizeCoachingDiagnostics({
+        states: computed.allStates,
+        asOfToday: computed.today,
+        program: activeProgram ? toProgramConfig(activeProgram) : null,
+      });
 
       return {
         memberId: member.shortcode,
@@ -1443,9 +1461,14 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         latestState: latest
           ? toDailyStateOut(latest, input.includeBenchmarks)
           : null,
-        dailyStates: computed.requestedStates.map((s) =>
-          toDailyStateOut(s, input.includeBenchmarks),
-        ),
+        // Agents read the latest breakdown; one per day would bloat the result.
+        dailyStates: computed.requestedStates.map((s) => ({
+          ...toDailyStateOut(s, input.includeBenchmarks),
+          updateBreakdown: undefined,
+        })),
+        expenditureStatus: diagnostics.expenditureStatus,
+        lastExpenditureUpdateDate: diagnostics.lastExpenditureUpdateDate,
+        resumeCriteria: diagnostics.resumeCriteria,
         recentCheckIns: recentCheckIns.map((c) =>
           toCheckInOut(member.shortcode, c),
         ),

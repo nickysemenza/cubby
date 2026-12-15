@@ -4,10 +4,12 @@ import {
   type CheckInRecommendation,
   type CoachingConfidence,
   type CoachingDailyStateOut,
+  type CoachingExpenditureStatus,
   type CoachingGoalKind,
   type CoachingHoldReason,
   type CoachingMode,
   type CoachingOverviewOut,
+  type CoachingResumeCriterion,
   type DayCompletenessKind,
   type DayCompletenessReview,
   type DayOfWeek,
@@ -153,24 +155,11 @@ export function confidenceBadgeVariant(
 }
 
 export const HOLD_REASON_LABELS: Record<CoachingHoldReason, string> = {
-  insufficient_history: "Building 7-day baseline",
+  insufficient_history: "Building baseline",
   sparse_intake: "Not enough logged days",
   sparse_weight: "Not enough weigh-ins",
   excessive_partial_days: "Partial days need review",
   manual_mode: "Manual targets active",
-};
-
-export const HOLD_REASON_DETAILS: Record<CoachingHoldReason, string> = {
-  insufficient_history:
-    "Keeping your current estimate steady until at least 7 days of intake and weigh-ins are logged.",
-  sparse_intake:
-    "Keeping your current estimate steady until at least 8 complete or fasting days are logged in the last 14 days (including one within 4 days).",
-  sparse_weight:
-    "Keeping your current estimate steady until at least 3 weigh-ins span the last 14 days (including one within 7 days).",
-  excessive_partial_days:
-    "Four or more recent days are marked partial or uncertain. Classify them below to resume automatic updates.",
-  manual_mode:
-    "Manual mode is on, so daily targets stay fixed until you edit them.",
 };
 
 export const COMPLETENESS_LABELS: Record<DayCompletenessKind, string> = {
@@ -256,78 +245,20 @@ export function hasImportedHistoryContext(
   );
 }
 
-export interface WindowCoverageSummary {
-  windowDays: number;
-  validIntakeDays: number;
-  fastingDays: number;
-  partialOrUncertainDays: number;
-  untrackedDays: number;
-  weighInDays: number;
-  earlyHalfWeighIns: number;
-  recentHalfWeighIns: number;
-  diaryDays: number;
-  historicalIntakeDays: number;
-  healthWeightDays: number;
-  historicalWeightDays: number;
-}
+export const EXPENDITURE_STATUS_LABELS: Record<
+  CoachingExpenditureStatus,
+  string
+> = {
+  none: "Waiting for intake and weigh-ins",
+  initial_baseline: "Initial baseline",
+  active: "Adaptive expenditure",
+  held: "Held (paused)",
+};
 
-export function summarizeWindowCoverage(
-  series: readonly CoachingDailyStateOut[],
-  windowLength = 14,
-): WindowCoverageSummary {
-  const slice = series.slice(-windowLength);
-  const split = Math.floor(slice.length / 2);
-  const summary: WindowCoverageSummary = {
-    windowDays: slice.length,
-    validIntakeDays: 0,
-    fastingDays: 0,
-    partialOrUncertainDays: 0,
-    untrackedDays: 0,
-    weighInDays: 0,
-    earlyHalfWeighIns: 0,
-    recentHalfWeighIns: 0,
-    diaryDays: 0,
-    historicalIntakeDays: 0,
-    healthWeightDays: 0,
-    historicalWeightDays: 0,
-  };
-
-  for (let i = 0; i < slice.length; i++) {
-    const day = slice[i]!;
-    if (
-      (day.dayCompleteness === "complete" ||
-        day.dayCompleteness === "fasting") &&
-      day.intakeKcal != null
-    ) {
-      summary.validIntakeDays++;
-    }
-    if (day.dayCompleteness === "fasting") summary.fastingDays++;
-    else if (
-      day.dayCompleteness === "partial" ||
-      day.dayCompleteness === "uncertain"
-    ) {
-      summary.partialOrUncertainDays++;
-    } else if (day.dayCompleteness === "untracked") {
-      summary.untrackedDays++;
-    }
-
-    if (day.intakeSource === "cubby_diary") summary.diaryDays++;
-    else if (day.intakeSource === "historical_import") {
-      summary.historicalIntakeDays++;
-    }
-
-    if (day.scaleWeightKg != null) {
-      summary.weighInDays++;
-      if (i < split) summary.earlyHalfWeighIns++;
-      else summary.recentHalfWeighIns++;
-      if (day.weightSource === "health_archive") summary.healthWeightDays++;
-      else if (day.weightSource === "historical_import") {
-        summary.historicalWeightDays++;
-      }
-    }
-  }
-
-  return summary;
+export function formatResumeCriterion(
+  criterion: CoachingResumeCriterion,
+): string {
+  return `${criterion.current}/${criterion.required} · ${criterion.label} · ${criterion.actionHint}`;
 }
 
 interface ReplayComparisonRow {
@@ -469,24 +400,43 @@ export function evaluateSwitchReadiness(
   options: { healthConnected?: boolean | null; unit?: WeightUnit } = {},
 ): SwitchReadinessAssessment {
   const unit = options.unit ?? "kg";
-  const coverage = summarizeWindowCoverage(overview.series, 14);
+  const coverage = overview.coverageSummary;
+  const unmet = overview.resumeCriteria.filter(
+    (criterion) => !criterion.satisfied,
+  );
+  const weightCriterion = unmet.find((criterion) =>
+    criterion.code.startsWith("weigh_in_"),
+  );
+  const intakeCriterion = unmet.find(
+    (criterion) =>
+      criterion.code === "valid_intake_days" ||
+      criterion.code === "intake_recency" ||
+      criterion.code === "partial_days",
+  );
   const replay = summarizeReplayComparison(overview.series);
   const latest = overview.latestState;
   const program = overview.program;
 
   const hasProgram = program != null;
   const weightReady =
-    coverage.weighInDays >= 3 &&
+    !weightCriterion &&
+    coverage.weighInDays >= coverage.minWeighInDays &&
+    coverage.daysSinceWeighIn != null &&
+    coverage.daysSinceWeighIn <= coverage.maxDaysSinceWeighIn &&
     coverage.earlyHalfWeighIns > 0 &&
     coverage.recentHalfWeighIns > 0;
   const intakeReady =
-    coverage.validIntakeDays >= 8 && coverage.partialOrUncertainDays < 4;
+    !intakeCriterion &&
+    coverage.validIntakeDays >= coverage.minValidIntakeDays &&
+    coverage.partialOrUncertainDays <= coverage.maxPartialOrUncertainDays &&
+    coverage.daysSinceValidIntake != null &&
+    coverage.daysSinceValidIntake <= coverage.maxDaysSinceValidIntake;
   const reviewsClear = overview.uncertainDays.length === 0;
   const adaptiveStable =
     program?.coachingMode === "manual"
       ? true
       : latest != null &&
-        !latest.isHeld &&
+        overview.expenditureStatus === "active" &&
         (latest.confidence === "medium" || latest.confidence === "high");
 
   const items: SwitchReadinessItem[] = [
@@ -502,17 +452,19 @@ export function evaluateSwitchReadiness(
       key: "weight_stream",
       label: "Recent scale weight cadence",
       status: weightReady ? "ready" : "attention",
-      detail: weightReady
-        ? `${coverage.weighInDays} weigh-ins across the last 14 days (${coverage.healthWeightDays} Apple Health, ${coverage.historicalWeightDays} imported). Does not wait for full archive backfill.`
-        : `${coverage.weighInDays}/3 recent weigh-ins spanning both halves of the last 14 days.${options.healthConnected === false ? " Connect Apple Health on iPhone for automatic InBody scale reads." : ""}`,
+      detail: weightCriterion
+        ? formatResumeCriterion(weightCriterion)
+        : weightReady
+          ? `${coverage.weighInDays} weigh-ins across the last ${coverage.windowDays} closed days.`
+          : `${coverage.weighInDays}/${coverage.minWeighInDays} recent weigh-ins spanning both halves of the last ${coverage.windowDays} closed days.${options.healthConnected === false ? " Connect Apple Health on iPhone for automatic scale readings." : ""}`,
     },
     {
       key: "intake_stream",
       label: "Recent complete intake logging",
       status: intakeReady ? "ready" : "attention",
-      detail: intakeReady
-        ? `${coverage.validIntakeDays}/14 complete or fasting days (${coverage.diaryDays} Cubby diary, ${coverage.historicalIntakeDays} imported).`
-        : `${coverage.validIntakeDays}/8 required complete or fasting intake days in the last 14 days (${coverage.partialOrUncertainDays} partial/uncertain).`,
+      detail: intakeCriterion
+        ? formatResumeCriterion(intakeCriterion)
+        : `${coverage.validIntakeDays}/${coverage.windowDays} complete or fasting days · ${coverage.partialOrUncertainDays} partial/uncertain.`,
     },
     {
       key: "uncertain_days",
@@ -534,8 +486,8 @@ export function evaluateSwitchReadiness(
           ? "Manual mode is selected; adaptive updates stay paused by choice."
           : adaptiveStable && latest?.expenditureKcal != null
             ? `${formatKcal(latest.expenditureKcal)}/day (±${formatCount(Math.round(latest.expenditureUncertaintyKcal ?? 0))} kcal · ${CONFIDENCE_LABELS[latest.confidence]}).`
-            : latest?.holdReason
-              ? HOLD_REASON_DETAILS[latest.holdReason]
+            : unmet[0]
+              ? formatResumeCriterion(unmet[0])
               : "Waiting for enough recent intake and scale weight to establish an adaptive estimate.",
     },
     {

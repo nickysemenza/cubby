@@ -13,6 +13,7 @@ package struct CoachingProgramEditorSheet: View {
     package let latestWeightKg: Double?
     package let weightUnit: CoachingWeightUnit
     package let hasHistoricalData: Bool
+    private let hasAdaptiveExpenditureHistory: Bool
     package let onSaved: @MainActor () async -> Void
 
     @Environment(AppModel.self) private var appModel
@@ -33,6 +34,7 @@ package struct CoachingProgramEditorSheet: View {
         latestWeightKg: Double?,
         weightUnit: CoachingWeightUnit,
         hasHistoricalData: Bool = false,
+        hasAdaptiveExpenditureHistory: Bool = false,
         onSaved: @escaping @MainActor () async -> Void
     ) {
         self.memberId = memberId
@@ -42,6 +44,7 @@ package struct CoachingProgramEditorSheet: View {
         self.latestWeightKg = latestWeightKg
         self.weightUnit = weightUnit
         self.hasHistoricalData = hasHistoricalData
+        self.hasAdaptiveExpenditureHistory = hasAdaptiveExpenditureHistory
         self.onSaved = onSaved
     }
 
@@ -280,14 +283,26 @@ package struct CoachingProgramEditorSheet: View {
                     .frame(maxWidth: 130)
                 }
 
-                LabeledContent("Initial expenditure") {
-                    TextField("Optional kcal", text: $draft.initialExpenditureText)
-                        .multilineTextAlignment(.trailing)
-                        .monospacedDigit()
-                        #if os(iOS)
-                            .keyboardType(.numberPad)
-                        #endif
-                        .frame(maxWidth: 130)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text("Optional starting expenditure")
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityHidden(true)
+                    TextField(
+                        "Optional starting expenditure", text: $draft.initialExpenditureText,
+                        prompt: Text("kcal")
+                    )
+                    .monospacedDigit()
+                    #if os(iOS)
+                        .keyboardType(.decimalPad)
+                    #endif
+                    Text(
+                        hasAdaptiveExpenditureHistory
+                            ? "Changing the starting expenditure on a later program version preserves your learned expenditure history."
+                            : "If provided, this estimate is the starting baseline until adaptive updates begin."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 LabeledContent(
@@ -674,7 +689,7 @@ private struct ProgramDraft {
     var manualTargetKcalText = ""
     var distributionMode: DayCalorieDistributionMode = .even
     var weekendShiftPct: Double = 10
-    var weekendDays: Set<DayCalorieDistributionWeekendDaysItem> = [.fri, .sat]
+    var weekendDays = Set(CoachingFormat.defaultWeekendDays)
     var customWeights: [DayCalorieDistributionWeekendDaysItem: Double] = Dictionary(
         uniqueKeysWithValues: DayCalorieDistributionWeekendDaysItem.allCases.map { ($0, 1.0) }
     )

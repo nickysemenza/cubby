@@ -41,7 +41,6 @@ import {
   CONFIDENCE_DETAILS,
   CONFIDENCE_LABELS,
   DAY_REVIEW_REASON_LABELS,
-  HOLD_REASON_DETAILS,
   HOLD_REASON_LABELS,
   INTAKE_SOURCE_LABELS,
   REVIEW_CHOICE_HINTS,
@@ -489,13 +488,6 @@ function ProposalBreakdown({
         </span>
       </Row>
 
-      {proposal.isHeld && proposal.holdReason && (
-        <p className="flex items-start gap-1.5 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
-          <PausedIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          <span>{HOLD_REASON_DETAILS[proposal.holdReason]}</span>
-        </p>
-      )}
-
       <div className="grid gap-3 border-y border-border py-3 sm:grid-cols-3">
         <div>
           <Description size="xs">Prior daily target</Description>
@@ -780,23 +772,13 @@ export function WeeklyCheckInSection({
               )}
               {previewQuery.data && (
                 <SunroomSheet className="p-3">
-                  <Stack gap="sm">
-                    {previewQuery.data.recomputedDiffersFromDecision && (
-                      <Alert variant="info">
-                        <AlertTitle>
-                          Historical corrections updated the live estimate
-                        </AlertTitle>
-                        <AlertDescription>
-                          Your previously accepted target stays preserved until
-                          you explicitly decide again.
-                        </AlertDescription>
-                      </Alert>
-                    )}
-                    <ProposalBreakdown
-                      proposal={previewQuery.data.liveProposal}
-                      unit={unit}
-                    />
-                  </Stack>
+                  <ProposalBreakdown
+                    proposal={
+                      previewQuery.data.existingDecision?.proposal ??
+                      previewQuery.data.liveProposal
+                    }
+                    unit={unit}
+                  />
                 </SunroomSheet>
               )}
             </Stack>
@@ -1036,59 +1018,10 @@ export function WeeklyCheckInSection({
   );
 }
 
-function PastCheckInReplayNote({
-  memberId,
-  checkInDate,
-}: {
-  memberId: LedgerPartyShortcode;
-  checkInDate: string;
-}) {
-  const preview = useQuery({
-    ...coaching.previewCheckIn.queryOptions({ memberId, checkInDate }),
-    ...EPHEMERAL_QUERY,
-  });
-
-  if (preview.isLoading) {
-    return (
-      <Description size="xs">
-        Checking for historical recompute drift…
-      </Description>
-    );
-  }
-  if (preview.isError || !preview.data) return null;
-
-  if (!preview.data.recomputedDiffersFromDecision) {
-    return (
-      <Description size="xs">
-        Live replay matches the saved proposal from decision time.
-      </Description>
-    );
-  }
-
-  return (
-    <Alert variant="info">
-      <AlertTitle>Recomputed estimate differs from saved decision</AlertTitle>
-      <AlertDescription>
-        Later history edits moved the live estimate to{" "}
-        <span className="font-mono tabular-nums">
-          {formatKcal(preview.data.liveProposal.proposedTargetKcal)}
-        </span>{" "}
-        (expenditure{" "}
-        <span className="font-mono tabular-nums">
-          {formatKcal(preview.data.liveProposal.expenditureKcal)}
-        </span>
-        ). Your accepted target was preserved automatically.
-      </AlertDescription>
-    </Alert>
-  );
-}
-
 export function CheckInHistory({
-  memberId,
   checkIns,
   unit,
 }: {
-  memberId: LedgerPartyShortcode;
   checkIns: readonly CoachingCheckInOut[];
   unit: WeightUnit;
 }) {
@@ -1151,12 +1084,6 @@ export function CheckInHistory({
                       )}
                     </Row>
                     <ProposalBreakdown proposal={item.proposal} unit={unit} />
-                    {isOpen && (
-                      <PastCheckInReplayNote
-                        memberId={memberId}
-                        checkInDate={item.checkInDate}
-                      />
-                    )}
                   </Stack>
                 </Disclosure>
               </div>
