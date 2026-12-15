@@ -732,6 +732,8 @@ fn no_silent_underbuy_invariant_holds_for_package_rounding_and_checkout_cost() {
             on_hand: vec![],
         }],
         alternates: vec![],
+        pinned: false,
+        stock_scope: None,
     }];
 
     let out = evaluate_availability(recipebridge::WAvailabilityInput { groups });

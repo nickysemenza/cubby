@@ -52,6 +52,7 @@ import {
   buildShoppingColumns,
   buildShoppingRows,
   partitionShoppingRows,
+  shoppingCostInputs,
 } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -214,14 +215,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
 
   const mealCostSummary = useMemo(() => {
     if (!matrixModel) return null;
-    return computeDualCost(
-      matrixModel.buyRows.map((row) => ({
-        estimatedCost: row.item.estimatedCost,
-        checkoutCost: row.item.checkoutCost,
-        shortfall: row.shortfall,
-        presentation: row.item.presentation,
-      })),
-    );
+    return computeDualCost(shoppingCostInputs(matrixModel.buyRows));
   }, [matrixModel]);
 
   const leftoverPreparations = useMemo(

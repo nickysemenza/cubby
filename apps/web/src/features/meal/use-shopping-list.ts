@@ -20,6 +20,7 @@ import {
   buildShoppingRows,
   partitionShoppingRows,
   SHOPPING_CHECKED_STORAGE_KEY,
+  shoppingCostInputs,
   type ShoppingRow,
 } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
@@ -137,15 +138,7 @@ export function useShoppingRows(
     [rows],
   );
   const costSummary = useMemo(
-    () =>
-      computeDualCost(
-        buyRows.map((row) => ({
-          estimatedCost: row.item.estimatedCost,
-          checkoutCost: row.item.checkoutCost,
-          shortfall: row.shortfall,
-          presentation: row.item.presentation,
-        })),
-      ),
+    () => computeDualCost(shoppingCostInputs(buyRows)),
     [buyRows],
   );
   return {

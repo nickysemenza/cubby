@@ -25,15 +25,20 @@ export function DualCostSummaryInline({
   const checkoutText = `~${formatCurrency(summary.checkoutTotal)}`;
   const overageText = `${summary.overageDelta >= 0 ? "+" : "-"}${formatCurrency(Math.abs(summary.overageDelta))}`;
 
+  // A partial checkout total is shown beside the used total, with what it omits.
+  const anyCheckout = summary.checkoutUnknownCount < summary.pricedCount;
+  const showCheckout =
+    anyCheckout && (summary.hasOverages || summary.checkoutUnknownCount > 0);
+
   const label = (
     <span
       className={cn(
         "inline-flex flex-wrap items-baseline gap-x-1.5 font-mono tabular-nums",
-        summary.hasOverages && "cursor-help",
+        showCheckout && "cursor-help",
         className,
       )}
     >
-      {summary.hasOverages ? (
+      {showCheckout ? (
         <>
           <span className="font-medium text-foreground">
             {checkoutText}{" "}
@@ -54,10 +59,17 @@ export function DualCostSummaryInline({
           ({summary.unpricedCount} unpriced)
         </span>
       ) : null}
+      {showCoverage && summary.checkoutUnknownCount > 0 ? (
+        <span className="font-sans text-2xs text-muted-foreground">
+          {anyCheckout
+            ? `(${summary.checkoutUnknownCount} without a package price)`
+            : "(checkout unknown)"}
+        </span>
+      ) : null}
     </span>
   );
 
-  if (!summary.hasOverages && summary.unpricedCount === 0) return label;
+  if (!showCheckout && summary.unpricedCount === 0) return label;
 
   return (
     <LazyTooltip
@@ -68,7 +80,7 @@ export function DualCostSummaryInline({
             <span className="text-right font-mono tabular-nums">
               {usedText}
             </span>
-            {summary.hasOverages ? (
+            {showCheckout ? (
               <>
                 <span className="text-muted-foreground">
                   Whole packages at checkout
@@ -99,7 +111,8 @@ export function DualCostSummaryInline({
 /**
  * Compact per-row dual-cost cell for tables: renders fractional used cost and,
  * when whole-package checkout cost differs meaningfully (by >= $0.05), shows
- * the checkout cost beside it cleanly.
+ * the checkout cost beside it cleanly. An unknown checkout is never filled in
+ * with the used cost: the cell shows what it has, labelled "used".
  */
 export function DualCostCell({
   usedCost,
@@ -114,7 +127,22 @@ export function DualCostCell({
   className?: string;
 }) {
   if (usedCost == null && checkoutCost == null) return null;
+  if (usedCost != null && checkoutCost == null && emphasize === "checkout") {
+    return (
+      <span
+        title="No package price, so the checkout cost is unknown"
+        className={cn(
+          "inline-flex items-baseline gap-1 font-mono tabular-nums",
+          className,
+        )}
+      >
+        <span>~{formatCurrency(usedCost)}</span>
+        <span className="font-sans text-2xs text-muted-foreground">used</span>
+      </span>
+    );
+  }
 
+  // One known figure shows alone, with no overage to compare.
   const effectiveUsed = usedCost ?? checkoutCost ?? 0;
   const effectiveCheckout = checkoutCost ?? effectiveUsed;
   const delta = effectiveCheckout - effectiveUsed;

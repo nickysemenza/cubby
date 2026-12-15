@@ -124,4 +124,15 @@ describe("computeDualCost", () => {
     expect(summary.hasOverages).toBe(true);
     expect(summary.overageDelta).toBeCloseTo(-5.0);
   });
+
+  it("never fills an unknown checkout with the used cost", () => {
+    const summary = computeDualCost([
+      { estimatedCost: 1.5, checkoutCost: null },
+      { estimatedCost: 0.8, checkoutCost: 2 },
+    ]);
+    expect(summary.usedTotal).toBeCloseTo(2.3);
+    expect(summary.checkoutTotal).toBeCloseTo(2);
+    expect(summary.overageDelta).toBeCloseTo(1.2);
+    expect(summary.checkoutUnknownCount).toBe(1);
+  });
 });

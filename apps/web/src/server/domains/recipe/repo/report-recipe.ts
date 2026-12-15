@@ -1,6 +1,7 @@
 import {
   AVAILABILITY_STATUS_LABELS,
   type IngredientAvailability,
+  needRowLabel,
 } from "@cubby/schemas/availability";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { recipeShortcode, type RecipeId } from "@cubby/schemas/identifiers";
@@ -83,11 +84,19 @@ export async function recipeAvailabilityReport(
       availability.ingredients,
       availability.unexpandedSubRecipes,
     );
+  const shortfallOf = (entry: IngredientAvailability): number | null =>
+    entry.needValue == null
+      ? null
+      : Math.max(
+          0,
+          (entry.needUpperValue ?? entry.needValue) - (entry.haveValue ?? 0),
+        );
   const formatQuantity = (
     value: number,
     entry: IngredientAvailability,
+    upperValue?: number | null,
   ): string => {
-    if (!entry.presentation) {
+    if (!entry.presentation && upperValue == null) {
       return formatAmount({ value, unit: entry.basisUnit || "whole" });
     }
     const resolved = resolveQuantityDisplay(
@@ -95,6 +104,7 @@ export async function recipeAvailabilityReport(
       entry.basisUnit,
       entry.presentation,
       "auto",
+      upperValue,
     );
     return resolved.secondary
       ? `${resolved.primary} (${resolved.secondary})`
@@ -104,18 +114,13 @@ export async function recipeAvailabilityReport(
     shortfalls.map((entry) => ({
       estimatedCost: entry.estimatedCost,
       checkoutCost: entry.checkoutCost,
-      shortfall:
-        entry.needValue != null
-          ? Math.max(0, entry.needValue - (entry.haveValue ?? 0))
-          : null,
+      shortfall: shortfallOf(entry),
       presentation: entry.presentation,
     })),
   );
+  const checkoutKnown = shortfallDualCost.checkoutUnknownCount === 0;
   const row = (entry: IngredientAvailability): Records["rows"][number] => {
-    const shortfall =
-      !entry.covered && entry.needValue != null
-        ? Math.max(0, entry.needValue - (entry.haveValue ?? 0))
-        : 0;
+    const shortfall = entry.covered ? 0 : (shortfallOf(entry) ?? 0);
     const buy =
       shortfall > 0 && entry.presentation?.package
         ? resolvePackageBuy(
@@ -128,7 +133,7 @@ export async function recipeAvailabilityReport(
     return {
       entity: entry.ingredientId ? "ingredient" : null,
       id: entry.ingredientId,
-      title: entry.name,
+      title: needRowLabel(entry),
       lines: [
         {
           text:
@@ -136,7 +141,7 @@ export async function recipeAvailabilityReport(
               ? "Quantity unresolved"
               : [
                   ...(buy?.hasPackage ? [`Buy ${buy.plainText}`] : []),
-                  `Need ${formatQuantity(entry.needValue, entry)}`,
+                  `Need ${formatQuantity(entry.needValue, entry, entry.needUpperValue)}`,
                   ...(entry.haveValue != null && entry.haveValue > 0
                     ? [`Recorded ${formatQuantity(entry.haveValue, entry)}`]
                     : []),
@@ -174,11 +179,15 @@ export async function recipeAvailabilityReport(
           ? [
               {
                 label: "Est. to buy",
-                value: shortfallDualCost.checkoutTotal,
+                value: checkoutKnown
+                  ? shortfallDualCost.checkoutTotal
+                  : shortfallDualCost.usedTotal,
                 format: "text" as const,
-                text: shortfallDualCost.hasOverages
-                  ? `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy · ~${formatCurrency(shortfallDualCost.usedTotal)} used`
-                  : `~${formatCurrency(shortfallDualCost.usedTotal)} est.`,
+                text: !checkoutKnown
+                  ? `~${formatCurrency(shortfallDualCost.usedTotal)} used · checkout unknown`
+                  : shortfallDualCost.hasOverages
+                    ? `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy · ~${formatCurrency(shortfallDualCost.usedTotal)} used`
+                    : `~${formatCurrency(shortfallDualCost.usedTotal)} est.`,
                 tone: "muted" as const,
               },
             ]

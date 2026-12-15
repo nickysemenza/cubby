@@ -1,3 +1,4 @@
+import { needRowLabel } from "@cubby/schemas/availability";
 import type { UnexpandedSubRecipe } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/shared/pluralize";
 import { cn } from "cn";
@@ -26,6 +27,7 @@ import {
   statusClass,
 } from "./meal-format";
 import {
+  isOptionalPurchase,
   type ShoppingLineColumn,
   type ShoppingMealGroup,
   type ShoppingRow,
@@ -129,6 +131,8 @@ export function ShoppingMatrix({
       string,
       {
         values: Map<string, number | null>;
+        /** High ends, for the cells whose need is a range. */
+        uppers: Map<string, number>;
         /** Sub-recipe chains the cell's value came through, if any. */
         via: Map<string, string[]>;
         max: number;
@@ -136,10 +140,20 @@ export function ShoppingMatrix({
     >();
     for (const row of rows) {
       const values = new Map<string, number | null>();
+      const uppers = new Map<string, number>();
       const via = new Map<string, string[]>();
       let max = 0;
       for (const c of visibleContributions(row.item, excluded)) {
         const key = String(c.lineIndex);
+        if (
+          c.needValue != null &&
+          (uppers.has(key) || c.needUpperValue != null)
+        )
+          uppers.set(
+            key,
+            (uppers.get(key) ?? values.get(key) ?? 0) +
+              (c.needUpperValue ?? c.needValue),
+          );
         values.set(
           key,
           c.needValue == null || (values.has(key) && values.get(key) == null)
@@ -155,7 +169,7 @@ export function ShoppingMatrix({
         }
       }
       for (const v of values.values()) if (v != null && v > max) max = v;
-      byRow.set(row.key, { values, via, max });
+      byRow.set(row.key, { values, uppers, via, max });
     }
     return byRow;
   }, [rows, excluded]);
@@ -250,23 +264,23 @@ export function ShoppingMatrix({
                 checked={row.isChecked}
                 onCheckedChange={() => onToggleCheck(row.key)}
                 className="shrink-0"
-                aria-label={`Check ${row.item.name}`}
+                aria-label={`Check ${needRowLabel(row.item)}`}
               />
             )}
             {row.item.ingredientId ? (
               <EntityRefLink
                 entity="ingredient"
                 id={row.item.ingredientId}
-                name={row.item.name}
+                name={needRowLabel(row.item)}
                 bare
                 className={cn("truncate", row.isChecked && "line-through")}
               />
             ) : (
               <span
-                title={row.item.name}
+                title={needRowLabel(row.item)}
                 className={cn("truncate", row.isChecked && "line-through")}
               >
-                {row.item.name}
+                {needRowLabel(row.item)}
               </span>
             )}
             <span
@@ -309,6 +323,7 @@ export function ShoppingMatrix({
           const display = (
             <QuantityDisplay
               value={value}
+              upperValue={cell?.uppers.get(column.key)}
               basisUnit={row.item.basisUnit}
               presentation={row.item.presentation}
               preference={preference}
@@ -335,6 +350,7 @@ export function ShoppingMatrix({
               return (
                 <QuantityDisplay
                   value={row.need}
+                  upperValue={row.item.needUpperValue}
                   basisUnit={row.item.basisUnit}
                   presentation={row.item.presentation}
                   preference={preference}
@@ -350,11 +366,13 @@ export function ShoppingMatrix({
             row.item.membership === "buy" &&
             row.item.quantityIssues.length === 0 &&
             row.shortfall != null &&
-            row.shortfall > 0
+            (row.item.shortfallUpper ?? row.shortfall) > 0
           ) {
             return (
               <PackageBuyDisplay
                 shortfall={row.shortfall}
+                shortfallUpper={row.item.shortfallUpper}
+                optional={isOptionalPurchase(row.item)}
                 basisUnit={row.item.basisUnit}
                 presentation={row.item.presentation}
                 preference={preference}

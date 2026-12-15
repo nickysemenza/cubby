@@ -1,3 +1,4 @@
+import { needRowLabel } from "@cubby/schemas/availability";
 import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type {
   ShoppingListContribution,
@@ -45,6 +46,8 @@ import {
 import {
   buildDecisionUpdateForSubRecipeOnHand,
   findSubRecipeDecisionNodesForContribution,
+  isOptionalPurchase,
+  shoppingCostInputs,
   type ShoppingRow,
   visibleContributions,
 } from "./shopping-model";
@@ -82,7 +85,7 @@ const search = {
   text: (row: ShoppingIngredientTreeRow) => {
     if (row.kind === "category") return row.categoryName;
     if (row.kind === "ingredient") {
-      return `${row.row.item.name} ${row.row.item.categoryName ?? ""}`;
+      return `${needRowLabel(row.row.item)} ${row.row.item.categoryName ?? ""}`;
     }
     return `${row.parent.item.name} ${row.contribution.recipeName} ${row.contribution.mealName ?? ""}`;
   },
@@ -260,7 +263,7 @@ export function ShoppingTable({
                       leading={
                         row.item.membership === "buy" ? (
                           <Checkbox
-                            aria-label={`Check ${row.item.name}`}
+                            aria-label={`Check ${needRowLabel(row.item)}`}
                             checked={row.isChecked}
                             onCheckedChange={() => onToggleCheck(row.key)}
                             className="shrink-0"
@@ -290,7 +293,7 @@ export function ShoppingTable({
                           <EntityRefLink
                             entity="ingredient"
                             id={row.item.ingredientId}
-                            name={row.item.name}
+                            name={needRowLabel(row.item)}
                             bare
                             className={cn(
                               "min-w-0 truncate",
@@ -299,13 +302,13 @@ export function ShoppingTable({
                           />
                         ) : (
                           <span
-                            title={row.item.name}
+                            title={needRowLabel(row.item)}
                             className={cn(
                               "min-w-0 truncate",
                               row.isChecked && "line-through",
                             )}
                           >
-                            {row.item.name}
+                            {needRowLabel(row.item)}
                           </span>
                         )}
                         {!groupByCategory && row.item.categoryName ? (
@@ -415,7 +418,10 @@ export function ShoppingTable({
 
         add(
           helper.accessor(
-            (item) => (item.kind === "ingredient" ? item.row.shortfall : null),
+            (item) =>
+              item.kind === "ingredient"
+                ? (item.row.item.shortfallUpper ?? item.row.shortfall)
+                : null,
             {
               id: "buy",
               header: "Buy",
@@ -432,11 +438,13 @@ export function ShoppingTable({
                   row.item.membership === "buy" &&
                   row.item.quantityIssues.length === 0 &&
                   row.shortfall != null &&
-                  row.shortfall > 0
+                  (row.item.shortfallUpper ?? row.shortfall) > 0
                 ) {
                   return (
                     <PackageBuyDisplay
                       shortfall={row.shortfall}
+                      shortfallUpper={row.item.shortfallUpper}
+                      optional={isOptionalPurchase(row.item)}
                       basisUnit={row.item.basisUnit}
                       presentation={row.item.presentation}
                       preference={preference}
@@ -489,6 +497,7 @@ export function ShoppingTable({
                     return (
                       <QuantityDisplay
                         value={row.need}
+                        upperValue={row.item.needUpperValue}
                         basisUnit={row.item.basisUnit}
                         presentation={row.item.presentation}
                         preference={preference}
@@ -507,6 +516,7 @@ export function ShoppingTable({
                   return (
                     <QuantityDisplay
                       value={c.needValue}
+                      upperValue={c.needUpperValue}
                       basisUnit={item.parent.item.basisUnit}
                       presentation={item.parent.item.presentation}
                       preference={preference}
@@ -562,22 +572,14 @@ export function ShoppingTable({
           add(
             helper.accessor(
               (item) => {
+                // Sorts by consumption cost: the one figure every priced row has.
                 if (item.kind === "category") {
-                  return computeDualCost(
-                    item.rows.map((r) => ({
-                      estimatedCost: r.item.estimatedCost,
-                      checkoutCost: r.item.checkoutCost,
-                      shortfall: r.shortfall,
-                      presentation: r.item.presentation,
-                    })),
-                  ).checkoutTotal;
+                  return computeDualCost(shoppingCostInputs(item.rows))
+                    .usedTotal;
                 }
-                if (item.kind === "ingredient") {
-                  return (
-                    item.row.item.checkoutCost ?? item.row.item.estimatedCost
-                  );
-                }
-                return null;
+                return item.kind === "ingredient"
+                  ? item.row.item.estimatedCost
+                  : null;
               },
               {
                 id: "cost",
@@ -591,18 +593,17 @@ export function ShoppingTable({
                 cell: ({ row: { original: item } }) => {
                   if (item.kind === "category") {
                     const summary = computeDualCost(
-                      item.rows.map((r) => ({
-                        estimatedCost: r.item.estimatedCost,
-                        checkoutCost: r.item.checkoutCost,
-                        shortfall: r.shortfall,
-                        presentation: r.item.presentation,
-                      })),
+                      shoppingCostInputs(item.rows),
                     );
                     if (summary.pricedCount === 0) return <NoneValue />;
                     return (
                       <DualCostCell
                         usedCost={summary.usedTotal}
-                        checkoutCost={summary.checkoutTotal}
+                        checkoutCost={
+                          summary.checkoutUnknownCount === 0
+                            ? summary.checkoutTotal
+                            : null
+                        }
                         emphasize="checkout"
                         className="text-xs font-medium"
                       />

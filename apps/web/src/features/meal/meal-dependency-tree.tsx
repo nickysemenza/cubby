@@ -878,11 +878,13 @@ export function MealDependencyTree({
                 row.membership === "buy" &&
                 !row.isTapWater &&
                 row.shortfall != null &&
-                row.shortfall > 0
+                (row.shortfallUpper ?? row.shortfall) > 0
               ) {
                 return (
                   <PackageBuyDisplay
                     shortfall={row.shortfall}
+                    shortfallUpper={row.shortfallUpper}
+                    optional={row.status === "ok"}
                     basisUnit={row.basisUnit}
                     presentation={row.presentation}
                     preference={preference}

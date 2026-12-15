@@ -1,3 +1,4 @@
+import { needRowLabel } from "@cubby/schemas/availability";
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -12,7 +13,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { haveText, needText, shortClass, shortText } from "./meal-format";
-import type { ShoppingRow } from "./shopping-model";
+import { isOptionalPurchase, type ShoppingRow } from "./shopping-model";
 
 /** Mobile check-off card — big tap target, package-aware Buy + multi-unit Need. */
 export function ShoppingCard({
@@ -29,7 +30,7 @@ export function ShoppingCard({
     item.membership === "buy" &&
     item.quantityIssues.length === 0 &&
     row.shortfall != null &&
-    row.shortfall > 0;
+    (item.shortfallUpper ?? row.shortfall) > 0;
   return (
     <Row
       as="div"
@@ -42,7 +43,7 @@ export function ShoppingCard({
     >
       {item.membership === "buy" && (
         <Checkbox
-          aria-label={`Check ${item.name}`}
+          aria-label={`Check ${needRowLabel(item)}`}
           checked={isChecked}
           onCheckedChange={onToggleCheck}
           className="size-11 shrink-0"
@@ -59,12 +60,12 @@ export function ShoppingCard({
             <EntityRefLink
               entity="ingredient"
               id={item.ingredientId}
-              name={item.name}
+              name={needRowLabel(item)}
               bare
               className="min-h-11"
             />
           ) : (
-            item.name
+            needRowLabel(item)
           )}
         </span>
         <span className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground tabular-nums">
@@ -73,6 +74,7 @@ export function ShoppingCard({
             {row.need != null && item.quantityIssues.length === 0 ? (
               <QuantityDisplay
                 value={row.need}
+                upperValue={item.needUpperValue}
                 basisUnit={item.basisUnit}
                 presentation={item.presentation}
                 preference={preference}
@@ -108,6 +110,8 @@ export function ShoppingCard({
         {hasBuyShortfall && row.shortfall != null ? (
           <PackageBuyDisplay
             shortfall={row.shortfall}
+            shortfallUpper={item.shortfallUpper}
+            optional={isOptionalPurchase(item)}
             basisUnit={item.basisUnit}
             presentation={item.presentation}
             preference={preference}

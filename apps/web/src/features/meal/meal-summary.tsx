@@ -57,6 +57,7 @@ import {
   buildShoppingColumns,
   buildShoppingRows,
   partitionShoppingRows,
+  shoppingCostInputs,
 } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -294,14 +295,7 @@ function MealMatrixMode({ meal }: { meal: MealDetail }) {
     return {
       toBuy: toBuy.length,
       onHand: matrixModel.buyRows.length - toBuy.length,
-      summary: computeDualCost(
-        toBuy.map((row) => ({
-          estimatedCost: row.item.estimatedCost,
-          checkoutCost: row.item.checkoutCost,
-          shortfall: row.shortfall,
-          presentation: row.item.presentation,
-        })),
-      ),
+      summary: computeDualCost(shoppingCostInputs(toBuy)),
     };
   }, [matrixModel]);
 

@@ -77,6 +77,19 @@ export function formatDisplayQuantity(
   }
 }
 
+/** `100–200 g`: one unit, spelled once, after the high end. */
+function formatDisplayRange(
+  low: number,
+  high: number,
+  unit: string | null | undefined,
+): string {
+  const lowLabel = formatDisplayQuantity(low, unit);
+  const highLabel = formatDisplayQuantity(high, unit);
+  return lowLabel === highLabel
+    ? highLabel
+    : `${lowLabel.replace(/\s+[a-z].*$/i, "")}–${highLabel}`;
+}
+
 function packageCountForShortfall(
   shortfall: number,
   basisPerPackage: number,
@@ -197,16 +210,22 @@ const SYSTEM_GROUP_ORDER: Record<DisplayUnit["system"], number> = {
 
 /**
  * Resolve a basis-unit numeric value into primary, secondary, inline-extra,
- * and full cross-system equivalent strings according to `preference`.
+ * and full cross-system equivalent strings according to `preference`. With an
+ * `upperValue` every label is the range; `value` stays the low end.
  */
 export function resolveQuantityDisplay(
   basisValue: number,
   basisUnit: string | null,
   presentation: QuantityPresentation | null | undefined,
   preference: UnitSystemPreference = "auto",
+  upperValue?: number | null,
 ): ResolvedQuantityDisplay {
+  const labelFor = (perBasis: number, unit: string | null) =>
+    upperValue == null
+      ? formatDisplayQuantity(basisValue * perBasis, unit)
+      : formatDisplayRange(basisValue * perBasis, upperValue * perBasis, unit);
   if (!presentation) {
-    const label = formatDisplayQuantity(basisValue, basisUnit);
+    const label = labelFor(1, basisUnit);
     return {
       primary: label,
       primaryUnit: basisUnit ?? "whole",
@@ -231,7 +250,7 @@ export function resolveQuantityDisplay(
       system: u.system,
       family: u.family,
       value: converted,
-      label: formatDisplayQuantity(converted, u.unit),
+      label: labelFor(u.perBasis, u.unit),
     };
   };
 
@@ -450,10 +469,46 @@ export function resolvePackageBuy(
   };
 }
 
+/**
+ * A shortfall whose need is a range: `0–80 g short`, and what covers all of it.
+ * The purchase is optional when the low end is already covered.
+ */
+export function resolveRangedShort(
+  shortfall: number,
+  shortfallUpper: number,
+  optional: boolean,
+  basisUnit: string | null,
+  presentation: QuantityPresentation | null | undefined,
+  preference: UnitSystemPreference = "auto",
+): { short: string; action: string | null } {
+  const range = resolveQuantityDisplay(
+    shortfall,
+    basisUnit,
+    presentation,
+    preference,
+    shortfallUpper,
+  ).primary;
+  const buy = resolvePackageBuy(
+    shortfallUpper,
+    basisUnit,
+    presentation,
+    preference,
+  );
+  const verb = optional ? "optional" : "buy";
+  return {
+    short: `${range} short`,
+    action: buy.hasPackage
+      ? `${verb} ${buy.plainText}`
+      : optional
+        ? verb
+        : null,
+  };
+}
+
 export type DualCostItemInput = {
   /** Exact fractional consumption cost of the needed/shortfall quantity. */
   estimatedCost: number | null | undefined;
-  /** Whole-package checkout cost (with overages); falls back to `estimatedCost` when absent. */
+  /** Whole-package checkout cost (with overages). Unknown when absent, never `estimatedCost`. */
   checkoutCost?: number | null | undefined;
   /** Optional shortfall + package metadata so client-filtered subsets recompute checkout cost dynamically. */
   shortfall?: number | null | undefined;
@@ -461,30 +516,36 @@ export type DualCostItemInput = {
 };
 
 export type DualCostSummary = {
-  /** Sum of fractional consumption cost across priced items. */
+  /** Sum of fractional consumption cost across items that have one. */
   usedTotal: number;
-  /** Sum of whole-package checkout cost (with overages) across priced items. */
+  /** Sum of whole-package checkout cost (with overages) across items that have one. */
   checkoutTotal: number;
-  /** `checkoutTotal - usedTotal` (non-negative). */
+  /** Checkout minus used, across the items where both are known. */
   overageDelta: number;
-  /** True when `overageDelta >= $0.05` (or real pantry stock reduction beyond 5% slack). */
+  /** True when `overageDelta` is at least $0.05 either way. */
   hasOverages: boolean;
+  /** Items with either cost. */
   pricedCount: number;
   totalCount: number;
   unpricedCount: number;
+  /** Priced items with no known package price: `checkoutTotal` leaves them out. */
+  checkoutUnknownCount: number;
 };
 
 /**
  * Shared cost helper across Shopping List, Meal detail, and Recipe detail:
  * computes BOTH actual fractional consumption cost ("used") AND whole-package
- * checkout cost ("to buy", including leftover package overages).
+ * checkout cost ("to buy", including leftover package overages). Neither stands
+ * in for the other.
  */
 export function computeDualCost(
   items: readonly DualCostItemInput[],
 ): DualCostSummary {
   let usedTotal = 0;
   let checkoutTotal = 0;
+  let overageDelta = 0;
   let pricedCount = 0;
+  let checkoutUnknownCount = 0;
 
   for (const item of items) {
     const used =
@@ -511,27 +572,25 @@ export function computeDualCost(
       checkout = count * item.presentation.package.packagePrice;
     }
 
-    if (used != null || checkout != null) {
-      pricedCount += 1;
-      const effectiveUsed = used ?? checkout ?? 0;
-      const effectiveCheckout = checkout ?? effectiveUsed;
-      usedTotal += effectiveUsed;
-      checkoutTotal += effectiveCheckout;
-    }
+    if (used == null && checkout == null) continue;
+    pricedCount += 1;
+    usedTotal += used ?? 0;
+    checkoutTotal += checkout ?? 0;
+    if (checkout == null) checkoutUnknownCount += 1;
+    else if (used != null) overageDelta += checkout - used;
   }
 
-  const overageDelta = checkoutTotal - usedTotal;
   const totalCount = items.length;
-  // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
-  // stock meaningfully reduces checkout below used cost.
-  const hasOverages = overageDelta >= 0.05 || overageDelta <= -0.05;
   return {
     usedTotal,
     checkoutTotal,
     overageDelta,
-    hasOverages,
+    // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
+    // stock meaningfully reduces checkout below used cost.
+    hasOverages: Math.abs(overageDelta) >= 0.05,
     pricedCount,
     totalCount,
     unpricedCount: Math.max(0, totalCount - pricedCount),
+    checkoutUnknownCount,
   };
 }

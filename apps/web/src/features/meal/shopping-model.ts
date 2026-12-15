@@ -1,6 +1,7 @@
-import type {
-  IngredientAvailabilityStatus,
-  NeedVia,
+import {
+  type IngredientAvailabilityStatus,
+  needRowLabel,
+  type NeedVia,
 } from "@cubby/schemas/availability";
 import type {
   MealRecipeId,
@@ -15,6 +16,7 @@ import type {
 } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 
+import type { DualCostItemInput } from "~/lib/quantity-presentation";
 import {
   applySubRecipeDecision,
   type RecipeLineDecisionPatch,
@@ -42,6 +44,29 @@ export type ShoppingRow = {
   status: IngredientAvailabilityStatus;
   isChecked: boolean;
 };
+
+/** The row's check-off key: the ingredient, or one of its separate rows. */
+export const shoppingItemKey = (
+  item: Pick<ShoppingListItem, "key" | "ingredientId" | "name">,
+): string => item.key ?? item.ingredientId ?? item.name;
+
+/** True when stock covers the low end of a range but not the high end. */
+export const isOptionalPurchase = (
+  item: Pick<ShoppingListItem, "status" | "shortfallUpper">,
+): boolean => item.status === "ok" && item.shortfallUpper != null;
+
+/** Cost inputs for a set of rows, leaving out purchases that are optional. */
+export const shoppingCostInputs = (
+  rows: readonly ShoppingRow[],
+): DualCostItemInput[] =>
+  rows
+    .filter((row) => !isOptionalPurchase(row.item))
+    .map(({ item, shortfall }) => ({
+      estimatedCost: item.estimatedCost,
+      checkoutCost: item.checkoutCost,
+      shortfall: item.shortfallUpper ?? shortfall,
+      presentation: item.presentation,
+    }));
 
 /** An item's contributions from meals that are still switched on. */
 export const visibleContributions = (
@@ -98,7 +123,7 @@ export const buildShoppingRows = (
 ): ShoppingRow[] =>
   items
     .map((item) => {
-      const key = item.ingredientId ?? item.name;
+      const key = shoppingItemKey(item);
       return {
         key,
         item,
@@ -422,8 +447,8 @@ export const findSubRecipeDecisionNodesForContribution = (
  *
  * It used to be `…:${from}:${to}`, which meant nudging either end of the range
  * mid-shop silently swapped in an empty set and lost every tick — the one
- * moment the list is actually in use. Row keys are `ingredientId ?? name`
- * (`shoppingRowKey`), which don't depend on the range at all, so a single
+ * moment the list is actually in use. Row keys are `shoppingItemKey`
+ * (the ingredient), which don't depend on the range at all, so a single
  * bucket restores the ticks whatever window you land on. Ticks persist until
  * cleared explicitly; that's what `clear checked` is for.
  */
@@ -463,7 +488,7 @@ export const shoppingRowsToText = (
           ? ` (${needText(row, preference)})`
           : "";
       lines.push(
-        `${box}${row.item.name} — ${quantity}${exactNeed}${membership === "usuallyOnHand" ? " required (assumed available)" : ""}`,
+        `${box}${needRowLabel(row.item)} — ${quantity}${exactNeed}${membership === "usuallyOnHand" ? " required (assumed available)" : ""}`,
       );
       if (row.item.quantityIssues.length > 0)
         lines.push(`  Quantity unresolved: ${needText(row, preference)}`);

@@ -1,3 +1,4 @@
+import { needRowLabel } from "@cubby/schemas/availability";
 import type {
   ShoppingListContribution,
   ShoppingListDecisionNode,
@@ -13,6 +14,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { shortText } from "./meal-format";
 import {
   activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,
@@ -25,6 +27,7 @@ import {
   isAssumedTapWater,
   isDecisionNodeOptionActive,
   partitionShoppingRows,
+  shoppingCostInputs,
   shoppingRowsToText,
   siblingSubRecipeLinePaths,
 } from "./shopping-model";
@@ -92,6 +95,83 @@ const item = (over: ItemOverrides = {}): ShoppingListItem => {
   }
   return shoppingListItem.parse(input);
 };
+
+describe("ranged and separate rows", () => {
+  const pack = {
+    family: "weight" as const,
+    primary: {
+      unit: "g",
+      perBasis: 1,
+      system: "metric" as const,
+      family: "weight" as const,
+    },
+    secondary: null,
+    equivalents: [],
+    package: {
+      size: { value: 200, unit: "g" },
+      basisPerPackage: 200,
+      noun: null,
+      productId: null,
+      packagePrice: 2,
+      otherSizes: [],
+    },
+  };
+
+  it("shows both ends of a shortfall and keeps an optional pack out of the cost", () => {
+    const rows = buildShoppingRows(
+      [
+        item({
+          name: "tomatoes",
+          needValue: 100,
+          needUpperValue: 200,
+          haveValue: 120,
+          shortfall: 0,
+          shortfallUpper: 80,
+          estimatedCost: 0.8,
+          checkoutCost: 2,
+          presentation: pack,
+        }),
+      ],
+      NONE,
+    );
+    expect(
+      shoppingRowsToText(rows, { from: "2026-06-15", to: "2026-06-15" }),
+    ).toContain("tomatoes — 0–80 g short · optional 1 × 200 g (100–200 g)");
+    expect(shoppingCostInputs(rows)).toEqual([]);
+  });
+
+  it("says buy when the low end is short too", () => {
+    const [row] = buildShoppingRows(
+      [
+        item({
+          needUpperValue: 200,
+          haveValue: 40,
+          shortfall: 60,
+          shortfallUpper: 160,
+          status: "short",
+          presentation: pack,
+        }),
+      ],
+      NONE,
+    );
+    expect(shortText(row!)).toBe("60–160 g short · buy 1 × 200 g");
+    expect(shoppingCostInputs([row!])[0]?.shortfall).toBe(160);
+  });
+
+  it("checks off an exact product apart from the flexible row", () => {
+    const productId = testShortcode("product", "PRD-1");
+    const chosen = item({
+      key: `flour|${productId}`,
+      product: { id: productId, name: "Brand A" },
+    });
+    const rows = buildShoppingRows(
+      [item({ shortfall: 100, status: "missing" }), chosen],
+      new Set([`flour|${productId}`]),
+    );
+    expect(rows.map((row) => row.isChecked)).toEqual([false, true]);
+    expect(needRowLabel(chosen)).toBe("flour · Brand A");
+  });
+});
 
 describe("buildShoppingRows", () => {
   it("preserves server quantities and stock verdict instead of recomputing from display contributions", () => {

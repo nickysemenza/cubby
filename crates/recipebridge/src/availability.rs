@@ -15,6 +15,7 @@
 //! instead of silently summing into a meaningless total, and non-finite values
 //! are dropped before they can poison a sum.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use ingredient::unit::{
@@ -27,10 +28,10 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::WAmount;
 use crate::costing::ProductGraphs;
 use crate::food_mappings::WProductInput;
 use crate::reconcile::finite;
+use crate::{WAmount, WUnitMapping};
 
 /// Tiny tolerance so float rounding doesn't flip an exact match to "short".
 /// The only copy: the shopping list re-verdicts through
@@ -91,6 +92,12 @@ pub struct WAvailabilityAlternate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub needs: Option<Vec<WAvailabilityNeed>>,
+    /// Which of the group's needs (by position) offer this alternate, 1:1 with
+    /// `needs` when both are set. The others never move to it. Absent means
+    /// every need offers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub need_indices: Option<Vec<u32>>,
 }
 
 /// One ingredient's needs against its inventory. `key` is opaque — echoed back so
@@ -112,6 +119,16 @@ pub struct WAvailabilityGroup {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub alternates: Vec<WAvailabilityAlternate>,
+    /// The needs name one exact product (the only entry in `products`). Pinned
+    /// groups take stock before flexible ones in the same `stock_scope`.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub pinned: bool,
+    /// Groups naming the same scope draw on one shelf, so a product's stock is
+    /// counted once between them. Absent: the group sees the whole shelf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub stock_scope: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -149,6 +166,10 @@ pub struct WAvailabilitySource {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub need_value: Option<f64>,
+    /// High bound of a ranged need. Absent when the need is exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub need_upper_value: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +193,11 @@ pub struct WAvailabilityGroupResult {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub need_value: Option<f64>,
+    /// High bound of the group's need when any line is a range. `status`,
+    /// `covered`, and `shortfall` all read the low bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub need_upper_value: Option<f64>,
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub have_value: Option<f64>,
@@ -187,15 +213,21 @@ pub struct WAvailabilityGroupResult {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub shortfall: Option<f64>,
-    /// Cheapest estimated cost to buy `shortfall` across priced products for this
-    /// group, or `None` when `shortfall` is zero/unknown or no price path exists.
+    /// The most the group could be short, when its need is a range and stock
+    /// does not cover the high bound. With `shortfall` at zero, buying is optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub shortfall_upper: Option<f64>,
+    /// What the shortfall costs to consume, at the cheapest priced route. Prices
+    /// `shortfall_upper` when present, so a range is never under-quoted. `None`
+    /// when nothing is short or no price path exists.
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub estimated_cost: Option<f64>,
-    /// What covering `shortfall` costs at the till: whole packages of
-    /// `presentation.package` at its `package_price`, overage included. Equal to
-    /// `estimated_cost` when nothing is sold by the package (meat by the pound)
-    /// or the package has no price.
+    /// What covering the same quantity costs at the till: whole packages of
+    /// `presentation.package` at its `package_price`, overage included. `None`
+    /// when no package has a known price. A per-gram rate is not a package
+    /// price, so this never falls back to `estimated_cost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "number | null"))]
     pub checkout_cost: Option<f64>,
@@ -217,6 +249,22 @@ pub struct WAvailabilityGroupResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub satisfied_by_option_index: Option<u32>,
+    /// Needs an alternate covers while the rest of the group stays on the
+    /// primary. This result's own figures leave them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternate_splits: Vec<WAlternateSplit>,
+}
+
+/// The part of a group that moved to an alternate.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WAlternateSplit {
+    /// Positions in the group's `needs`.
+    pub need_indices: Vec<u32>,
+    /// `sources` stays 1:1 with the whole group's needs.
+    #[cfg_attr(feature = "wasm", tsify(type = "WAvailabilityGroupResult"))]
+    pub result: Box<WAvailabilityGroupResult>,
 }
 
 /// What a shopper reads a quantity as: a weight, a volume, or a count of things.
@@ -414,8 +462,7 @@ fn is_better_candidate(
 /// Floating-point precision epsilon for whole-package counting (matches
 /// `LADDER_SLACK`): absorbs 6-sig-fig unit conversion noise (e.g. `4.000001`
 /// cans -> `4`) while enforcing a strict no-silent-underbuy policy so real
-/// shortfalls like `5.03` cans or `1.04` bottles always round up and
-/// `checkout_cost >= estimated_cost` holds universally.
+/// shortfalls like `5.03` cans or `1.04` bottles always round up.
 const PACKAGE_COUNT_EPSILON: f64 = 1e-5;
 
 /// Two labels are the same package when their sizes sit this close (800 g and
@@ -794,26 +841,47 @@ fn basis_per_package(
     by_weight().or_else(by_volume).and_then(positive)
 }
 
-/// What one package of a product costs: its scalar price, or a stored money
-/// edge on its size, whichever is less.
-fn package_price(
-    graphs: &ProductGraphs,
-    product: &WProductInput,
-    label: &ProductLabel,
-) -> Option<f64> {
-    let scalar = product.price.filter(|price| price.is_finite());
-    let edge = graphs.product_money(label.index, &label.size.to_measure());
-    match (scalar, edge) {
-        (Some(scalar), Some(edge)) => Some(scalar.min(edge)),
-        (scalar, edge) => scalar.or(edge),
-    }
+/// Dollars a stored row puts on one whole package: `1 each = $2`, or a price on
+/// exactly the label size. A per-gram rate prices consumption, not a package.
+fn stored_package_price(mapping: &WUnitMapping, label: &ProductLabel) -> Option<f64> {
+    let (a, b) = mapping.to_pair();
+    let size = label.size.to_measure();
+    [(&a, &b), (&b, &a)].into_iter().find_map(|(money, per)| {
+        if money.unit().kind() != MeasureKind::Money {
+            return None;
+        }
+        let dollars =
+            convert_measure_with_graph(money, MeasureKind::Money, &VOLUME_BRIDGE)?.value();
+        let unit = per.unit().normalize();
+        let packages = if unit == Unit::Each || container_noun(&unit).is_some() {
+            per.value()
+        } else if unit == size.unit().normalize()
+            && (per.value() - size.value()).abs() <= size.value() * PACKAGE_COUNT_EPSILON
+        {
+            1.0
+        } else {
+            return None;
+        };
+        finite(dollars / positive(packages)?)
+    })
+}
+
+/// What one package of a product costs: its scalar price, or a price stored on
+/// the package, whichever is less.
+fn package_price(product: &WProductInput, label: &ProductLabel) -> Option<f64> {
+    product
+        .unit_mappings
+        .iter()
+        .filter_map(|mapping| stored_package_price(mapping, label))
+        .chain(product.price.and_then(finite))
+        .min_by(f64::total_cmp)
 }
 
 /// The package this group is bought in, and its label's unit system.
 ///
-/// Products are grouped by size; the size most products are sold in wins, then
-/// a priced size over an unpriced one, then the cheaper way to cover
-/// `quantity`, then the larger package.
+/// Products are grouped by size. The cheapest known checkout for `quantity`
+/// wins, so a priced size beats an unpriced one; then the least left over, then
+/// the size most products are sold in, then the larger package.
 fn choose_package(
     graphs: &ProductGraphs,
     scale: &BasisScale,
@@ -829,7 +897,7 @@ fn choose_package(
             Some(Shelf {
                 label,
                 basis_per_package: basis_per_package(graphs, scale, label)?,
-                price: package_price(graphs, &products.get(label.index)?.product, label),
+                price: package_price(&products.get(label.index)?.product, label),
             })
         })
         .collect();
@@ -852,13 +920,16 @@ fn choose_package(
         }
     }
     let size_of = |cluster: &Cluster<'_>| cluster.lead().map_or(0.0, |lead| lead.basis_per_package);
-    let chosen = clusters.iter().max_by(|left, right| {
-        left.shelves
-            .len()
-            .cmp(&right.shelves.len())
-            .then_with(|| left.price().is_some().cmp(&right.price().is_some()))
-            .then_with(|| right.checkout(quantity).total_cmp(&left.checkout(quantity)))
-            .then_with(|| size_of(left).total_cmp(&size_of(right)))
+    let surplus = |cluster: &Cluster<'_>| {
+        let size = size_of(cluster);
+        (package_count_for(quantity, size) * size - quantity).max(0.0)
+    };
+    let chosen = clusters.iter().min_by(|left, right| {
+        left.checkout(quantity)
+            .total_cmp(&right.checkout(quantity))
+            .then_with(|| surplus(left).total_cmp(&surplus(right)))
+            .then_with(|| right.shelves.len().cmp(&left.shelves.len()))
+            .then_with(|| size_of(right).total_cmp(&size_of(left)))
     })?;
     let lead = chosen.lead()?;
     // The lead's own evidence first, then the rest of its size.
@@ -1085,12 +1156,15 @@ fn co_product_part(need: &WAvailabilityNeed) -> Option<&str> {
 /// `whole_sum + max over parts(part_sum)`
 ///
 /// With no co-product parts this is the plain sum.
-fn combine_co_products(needs: &[&WAvailabilityNeed], sources: &[WAvailabilitySource]) -> f64 {
+fn combine_co_products(
+    needs: &[&WAvailabilityNeed],
+    values: impl Iterator<Item = Option<f64>>,
+) -> f64 {
     let mut whole_sum = 0.0_f64;
     // A handful of parts at most; first-appearance order keeps the fold stable.
     let mut part_sums: Vec<(&str, f64)> = Vec::new();
-    for (need, source) in needs.iter().zip(sources) {
-        let Some(value) = source.need_value else {
+    for (need, value) in needs.iter().zip(values) {
+        let Some(value) = value else {
             continue;
         };
         match co_product_part(need) {
@@ -1113,6 +1187,60 @@ fn combine_co_products(needs: &[&WAvailabilityNeed], sources: &[WAvailabilitySou
     whole_sum + parts_max
 }
 
+/// One on-hand entry's share of a group's stock, in the basis unit.
+struct StockEntry {
+    product: usize,
+    entry: usize,
+    value: f64,
+}
+
+/// What is left of each product's on-hand entries after earlier groups drew on
+/// them, as a fraction so it holds in whatever unit the next group reads.
+#[derive(Default)]
+struct StockLedger {
+    left: HashMap<(String, usize), f64>,
+}
+
+impl StockLedger {
+    fn left(&self, product_id: &str, entry: usize) -> f64 {
+        self.left
+            .get(&(product_id.to_string(), entry))
+            .copied()
+            .unwrap_or(1.0)
+    }
+
+    /// Take the evaluated need out of the stock it was scored against. A range
+    /// takes its high bound, so stock it may use is not promised twice.
+    fn draw(&mut self, products: &[WAvailabilityProduct], evaluation: &Evaluation) {
+        let result = &evaluation.result;
+        let mut wanted = result.need_upper_value.or(result.need_value).unwrap_or(0.0);
+        for stock in &evaluation.stock {
+            if wanted <= 0.0 {
+                break;
+            }
+            let Some(product) = products.get(stock.product) else {
+                continue;
+            };
+            // Without an id there is nothing to recognize the product by.
+            if stock.value <= 0.0 || product.product.id.is_empty() {
+                continue;
+            }
+            let taken = stock.value.min(wanted);
+            wanted -= taken;
+            let left = self.left(&product.product.id, stock.entry);
+            self.left.insert(
+                (product.product.id.clone(), stock.entry),
+                left * (1.0 - taken / stock.value),
+            );
+        }
+    }
+}
+
+struct Evaluation {
+    result: WAvailabilityGroupResult,
+    stock: Vec<StockEntry>,
+}
+
 fn evaluate_against(
     key: &str,
     needs: &[&WAvailabilityNeed],
@@ -1120,7 +1248,8 @@ fn evaluate_against(
     usually_on_hand: bool,
     satisfied_by_alternate_id: Option<String>,
     satisfied_by_option_index: Option<u32>,
-) -> WAvailabilityGroupResult {
+    ledger: &StockLedger,
+) -> Evaluation {
     // Needs may use shared density/food edges, but may not stitch together
     // package edges belonging to different products. Inventory retains its
     // known product identity through the same graph owner.
@@ -1164,23 +1293,32 @@ fn evaluate_against(
         .iter()
         .zip(&weights)
         .map(|(n, weight)| {
-            let need_value = match &basis {
-                Basis::Weight(_) => weight.as_ref().map_or(n.amount.value, Measure::value),
-                _ => n.amount.value,
+            let (low, high) = match (&basis, weight) {
+                (Basis::Weight(_), Some(weight)) => (weight.value(), weight.upper_value()),
+                _ => (n.amount.value, n.amount.upper_value),
             };
+            let need_value = finite(low);
             WAvailabilitySource {
                 line_index: n.line_index,
-                need_value: finite(need_value),
+                need_value,
+                need_upper_value: high
+                    .and_then(finite)
+                    .filter(|high| need_value.is_some_and(|low| *high > low)),
             }
         })
         .collect();
-    let need_total = combine_co_products(needs, &sources);
+    let need_total = combine_co_products(needs, sources.iter().map(|s| s.need_value));
+    let need_upper_total = combine_co_products(
+        needs,
+        sources.iter().map(|s| s.need_upper_value.or(s.need_value)),
+    );
 
     let any_entries = products.iter().any(|p| !p.on_hand.is_empty());
     let mut have_total = 0.0_f64;
     let mut any_convertible = false;
+    let mut stock = Vec::new();
     for (i, p) in products.iter().enumerate() {
-        for on_hand in &p.on_hand {
+        for (entry, on_hand) in p.on_hand.iter().enumerate() {
             let value = match &basis {
                 Basis::Weight(_) => graphs
                     .product_weight(i, &on_hand.to_measure())
@@ -1189,8 +1327,14 @@ fn evaluate_against(
                 Basis::Incoherent => None,
             };
             if let Some(v) = value.and_then(finite) {
-                have_total += v;
+                let value = v * ledger.left(&p.product.id, entry);
+                have_total += value;
                 any_convertible = true;
+                stock.push(StockEntry {
+                    product: i,
+                    entry,
+                    value,
+                });
             }
         }
     }
@@ -1200,6 +1344,7 @@ fn evaluate_against(
         Basis::Incoherent => {
             for s in &mut sources {
                 s.need_value = None;
+                s.need_upper_value = None;
             }
             (
                 WAvailabilityStatus::Unconvertible,
@@ -1222,8 +1367,15 @@ fn evaluate_against(
     let covered_by_inventory = status == WAvailabilityStatus::Ok;
     let covered = covered_by_inventory || usually_on_hand;
     let shortfall = need_value.and_then(|need| shortfall_for(need, have_value, status));
+    let need_upper_value = need_value
+        .filter(|need| need_upper_total > need + COVERAGE_EPSILON)
+        .map(|_| need_upper_total);
+    let shortfall_upper = need_upper_value
+        .and_then(|need| shortfall_for(need, have_value, status))
+        .filter(|most| shortfall.is_some_and(|least| *most > least + COVERAGE_EPSILON));
+    let to_buy = shortfall_upper.or(shortfall);
     let prices: Vec<Option<f64>> = products.iter().map(|p| p.product.price).collect();
-    let estimated_cost = shortfall
+    let estimated_cost = to_buy
         .filter(|sf| *sf > 0.0 && !basis_unit.is_empty())
         .and_then(|sf| {
             let target = [Measure::new(&basis_unit, sf)];
@@ -1233,21 +1385,18 @@ fn evaluate_against(
                 .and_then(finite)
         });
     let presentation = need_value.and_then(|need| {
-        compute_quantity_presentation(&graphs, needs, products, &basis_unit, need, shortfall)
+        compute_quantity_presentation(&graphs, needs, products, &basis_unit, need, to_buy)
     });
-    // Whole packages at the package's price. Sold by weight, or unpriced: there
-    // is no overage to charge, and checkout is the consumption cost.
-    let checkout_cost = shortfall
-        .filter(|sf| *sf > 0.0)
-        .and_then(|sf| {
-            let package = presentation.as_ref()?.package.as_ref()?;
-            finite(package_count_for(sf, package.basis_per_package) * package.package_price?)
-        })
-        .or(estimated_cost);
-    WAvailabilityGroupResult {
+    // Whole packages at the package's price, or unknown.
+    let checkout_cost = to_buy.filter(|sf| *sf > 0.0).and_then(|sf| {
+        let package = presentation.as_ref()?.package.as_ref()?;
+        finite(package_count_for(sf, package.basis_per_package) * package.package_price?)
+    });
+    let result = WAvailabilityGroupResult {
         key: key.to_string(),
         basis_unit,
         need_value,
+        need_upper_value,
         have_value,
         status,
         covered,
@@ -1259,13 +1408,16 @@ fn evaluate_against(
             None
         },
         shortfall,
+        shortfall_upper,
         estimated_cost,
         checkout_cost,
         presentation,
         sources,
         satisfied_by_alternate_id,
         satisfied_by_option_index,
-    }
+        alternate_splits: Vec::new(),
+    };
+    Evaluation { result, stock }
 }
 
 fn is_required_need(n: &WAvailabilityNeed) -> bool {
@@ -1280,115 +1432,191 @@ fn is_required_need(n: &WAvailabilityNeed) -> bool {
     true
 }
 
-fn filter_required_needs(needs: &[WAvailabilityNeed]) -> Vec<&WAvailabilityNeed> {
-    needs.iter().filter(|n| is_required_need(n)).collect()
-}
+/// A need and its position in the group.
+type IndexedNeed<'a> = (usize, &'a WAvailabilityNeed);
 
-/// Align `evaluated_sources` (one per required need in `source_needs`) back to
-/// `source_needs` 1:1 so filtered-out optional or zero-seasoning needs keep a
-/// `None` entry at their exact original index instead of shifting later
-/// required needs.
-fn align_sources_to_needs(
-    source_needs: &[WAvailabilityNeed],
-    evaluated_sources: Vec<WAvailabilitySource>,
+/// Put evaluated sources back at their needs' positions, so the result stays
+/// 1:1 with the group's needs and the ones left out keep an empty entry.
+fn align_sources(
+    group: &WAvailabilityGroup,
+    evaluated: &[IndexedNeed<'_>],
+    sources: Vec<WAvailabilitySource>,
 ) -> Vec<WAvailabilitySource> {
-    let mut iter = evaluated_sources.into_iter();
-    source_needs
+    let mut by_index: HashMap<usize, WAvailabilitySource> = evaluated
         .iter()
-        .map(|n| {
-            if is_required_need(n) {
-                iter.next().unwrap_or(WAvailabilitySource {
-                    line_index: n.line_index,
-                    need_value: None,
-                })
-            } else {
-                WAvailabilitySource {
-                    line_index: n.line_index,
-                    need_value: None,
-                }
-            }
+        .map(|(index, _)| *index)
+        .zip(sources)
+        .collect();
+    group
+        .needs
+        .iter()
+        .enumerate()
+        .map(|(index, need)| {
+            by_index.remove(&index).unwrap_or(WAvailabilitySource {
+                line_index: need.line_index,
+                need_value: None,
+                need_upper_value: None,
+            })
         })
         .collect()
 }
 
-fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
+/// The still-unassigned needs whose lines offer this alternate, each in the
+/// alternate's own quantity.
+fn eligible_needs<'a>(
+    group: &'a WAvailabilityGroup,
+    alternate: &'a WAvailabilityAlternate,
+    remaining: &[IndexedNeed<'_>],
+) -> Vec<IndexedNeed<'a>> {
+    let offered: Vec<IndexedNeed<'a>> = match (&alternate.needs, &alternate.need_indices) {
+        (needs, Some(indices)) => indices
+            .iter()
+            .enumerate()
+            .filter_map(|(position, index)| {
+                let index = usize::try_from(*index).ok()?;
+                let need = match needs {
+                    Some(needs) => needs.get(position)?,
+                    None => group.needs.get(index)?,
+                };
+                Some((index, need))
+            })
+            .collect(),
+        (Some(needs), None) => needs.iter().enumerate().collect(),
+        (None, None) => group.needs.iter().enumerate().collect(),
+    };
+    offered
+        .into_iter()
+        .filter(|(index, need)| {
+            is_required_need(need) && remaining.iter().any(|(left, _)| left == index)
+        })
+        .collect()
+}
+
+fn evaluate_group(
+    group: &WAvailabilityGroup,
+    ledger: &mut StockLedger,
+) -> WAvailabilityGroupResult {
     // Optional lines never trigger required shortfalls, and unmeasured
     // seasonings (`usage = Seasoning` with non-positive amount) must not poison
     // salt groups.
-    let required_needs = filter_required_needs(&group.needs);
+    let mut remaining: Vec<IndexedNeed<'_>> = group
+        .needs
+        .iter()
+        .enumerate()
+        .filter(|(_, need)| is_required_need(need))
+        .collect();
 
-    if required_needs.is_empty() {
+    if remaining.is_empty() {
         return WAvailabilityGroupResult {
             key: group.key.clone(),
             basis_unit: String::new(),
             need_value: Some(0.0),
+            need_upper_value: None,
             have_value: None,
             status: WAvailabilityStatus::Ok,
             covered: true,
             availability_source: None,
             shortfall: None,
+            shortfall_upper: None,
             estimated_cost: None,
             checkout_cost: None,
             presentation: None,
-            sources: group
-                .needs
-                .iter()
-                .map(|n| WAvailabilitySource {
-                    line_index: n.line_index,
-                    need_value: None,
-                })
-                .collect(),
+            sources: align_sources(group, &[], Vec::new()),
             satisfied_by_alternate_id: None,
             satisfied_by_option_index: None,
+            alternate_splits: Vec::new(),
         };
     }
 
-    let mut best = evaluate_against(
-        &group.key,
-        &required_needs,
-        &group.products,
-        group.usually_on_hand,
-        None,
-        None,
-    );
-    best.sources = align_sources_to_needs(&group.needs, best.sources);
+    let evaluate = |needs: &[IndexedNeed<'_>],
+                    alternate: Option<&WAvailabilityAlternate>,
+                    ledger: &StockLedger| {
+        let only: Vec<&WAvailabilityNeed> = needs.iter().map(|(_, need)| *need).collect();
+        let mut evaluation = evaluate_against(
+            &group.key,
+            &only,
+            alternate.map_or(&group.products, |alt| &alt.products),
+            alternate.map_or(group.usually_on_hand, |alt| alt.usually_on_hand),
+            alternate.map(|alt| alt.ingredient_id.clone()),
+            alternate.map(|alt| alt.option_index),
+            ledger,
+        );
+        let sources = std::mem::take(&mut evaluation.result.sources);
+        evaluation.result.sources = align_sources(group, needs, sources);
+        evaluation
+    };
 
-    if best.status != WAvailabilityStatus::Ok {
-        for alt in &group.alternates {
-            let alt_filtered = alt.needs.as_deref().map(filter_required_needs);
-            let (alt_source_needs, alt_needs) =
-                match (alt.needs.as_deref(), alt_filtered.as_deref()) {
-                    (Some(raw), Some(filtered)) if !filtered.is_empty() => (raw, filtered),
-                    _ => (group.needs.as_slice(), required_needs.as_slice()),
-                };
-            let mut candidate = evaluate_against(
-                &group.key,
-                alt_needs,
-                &alt.products,
-                alt.usually_on_hand,
-                Some(alt.ingredient_id.clone()),
-                Some(alt.option_index),
-            );
-            candidate.sources = align_sources_to_needs(alt_source_needs, candidate.sources);
-            if is_better_candidate(&candidate, &best) {
+    let mut best = evaluate(&remaining, None, ledger);
+    let mut best_products = &group.products;
+    let mut splits: Vec<WAlternateSplit> = Vec::new();
+    for alternate in &group.alternates {
+        if best.result.status == WAvailabilityStatus::Ok {
+            break;
+        }
+        let eligible = eligible_needs(group, alternate, &remaining);
+        if eligible.is_empty() {
+            continue;
+        }
+        let candidate = evaluate(&eligible, Some(alternate), ledger);
+        if eligible.len() == remaining.len() {
+            if is_better_candidate(&candidate.result, &best.result) {
                 best = candidate;
-                if best.status == WAvailabilityStatus::Ok {
-                    break;
-                }
+                best_products = &alternate.products;
             }
+            continue;
+        }
+        // Only some lines offer it. Move them when it covers them outright, so
+        // a purchase is never split across two partly short ingredients.
+        let covers = candidate.result.status == WAvailabilityStatus::Ok
+            || (candidate.result.covered && !best.result.covered);
+        if covers && best.result.satisfied_by_alternate_id.is_none() {
+            ledger.draw(&alternate.products, &candidate);
+            remaining.retain(|(index, _)| !eligible.iter().any(|(moved, _)| moved == index));
+            splits.push(WAlternateSplit {
+                need_indices: eligible
+                    .iter()
+                    .filter_map(|(index, _)| u32::try_from(*index).ok())
+                    .collect(),
+                result: Box::new(candidate.result),
+            });
+            best = evaluate(&remaining, None, ledger);
         }
     }
-
-    best
+    ledger.draw(best_products, &best);
+    best.result.alternate_splits = splits;
+    best.result
 }
 
-/// Evaluate availability for a batch of ingredient groups in one call. Each
-/// group is resolved independently; the caller shapes the results into
-/// `IngredientAvailability` / `AggregatedNeed`.
+/// Evaluate availability for a batch of ingredient groups in one call. The
+/// caller shapes the results into `IngredientAvailability` / `AggregatedNeed`.
+///
+/// Groups in one `stock_scope` draw on the same shelf in this order: exact
+/// product choices, then groups with a single ingredient, then groups that can
+/// fall back to an alternate. Results keep the input order.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn evaluate_availability(input: WAvailabilityInput) -> WAvailabilityResult {
+    let mut order: Vec<(usize, &WAvailabilityGroup)> = input.groups.iter().enumerate().collect();
+    order.sort_by_key(
+        |(_, group)| match (group.pinned, group.alternates.is_empty()) {
+            (true, _) => 0_u8,
+            (false, true) => 1,
+            (false, false) => 2,
+        },
+    );
+    let mut shelves: HashMap<&str, StockLedger> = HashMap::new();
+    let mut results: Vec<(usize, WAvailabilityGroupResult)> = order
+        .into_iter()
+        .map(|(index, group)| {
+            let result = match group.stock_scope.as_deref() {
+                Some(scope) => evaluate_group(group, shelves.entry(scope).or_default()),
+                None => evaluate_group(group, &mut StockLedger::default()),
+            };
+            (index, result)
+        })
+        .collect();
+    results.sort_by_key(|(index, _)| *index);
     WAvailabilityResult {
-        groups: input.groups.iter().map(evaluate_group).collect(),
+        groups: results.into_iter().map(|(_, result)| result).collect(),
     }
 }
 
@@ -1460,7 +1688,6 @@ pub fn convert_derived_needs(input: WDerivedNeedsInput) -> WDerivedNeedsResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WUnitMapping;
     use rstest::rstest;
 
     #[test]
@@ -1576,11 +1803,13 @@ mod tests {
             needs,
             products,
             alternates: vec![],
+            pinned: false,
+            stock_scope: None,
         }
     }
 
     fn eval(group: WAvailabilityGroup) -> WAvailabilityGroupResult {
-        evaluate_group(&group)
+        evaluate_group(&group, &mut StockLedger::default())
     }
 
     /// A product as a store lists it: a title, a price, and its stored rows.
@@ -1945,7 +2174,7 @@ mod tests {
     }
 
     /// `1 each = 1 lb` is a price per pound, not a package: nothing to round up
-    /// to, so checkout is the consumption cost. Naming a container makes it one.
+    /// to, so checkout is unknown. Naming a container makes it one.
     #[test]
     fn chicken_thighs_by_the_pound_have_no_package() {
         let thighs = |package_form: Option<&str>| {
@@ -1978,7 +2207,8 @@ mod tests {
             "3254 g"
         );
         assert!(close(g.estimated_cost, 3254.0 / 453.592 * 3.99));
-        assert_eq!(g.checkout_cost, g.estimated_cost);
+        assert!(g.estimated_cost.is_some());
+        assert_eq!(g.checkout_cost, None);
 
         let g = thighs(Some("tray"));
         assert_eq!(package(&g).noun.as_deref(), Some("tray"));
@@ -2585,19 +2815,19 @@ mod tests {
         let b = || product("b", vec![mapping(1.0, "each", 200.0, "g")], vec![]);
         for products in [vec![a(), b()], vec![b(), a()]] {
             let mut group = group("food", false, vec![need(1.0, "cup", 0)], products);
-            let result = evaluate_group(&group);
+            let result = evaluate_group(&group, &mut StockLedger::default());
             assert_eq!(result.need_value, Some(100.0));
             assert_eq!(result.have_value, Some(100.0));
             assert_eq!(result.status, WAvailabilityStatus::Ok);
 
             // No ingredient-level interpretation of one package is justified.
             group.needs = vec![need(2.0, "each", 0)];
-            let result = evaluate_group(&group);
+            let result = evaluate_group(&group, &mut StockLedger::default());
             assert_eq!(result.need_value, None);
             assert_eq!(result.status, WAvailabilityStatus::Unconvertible);
 
             group.needs = vec![need(1.0, "each", 0), need(100.0, "g", 1)];
-            let result = evaluate_group(&group);
+            let result = evaluate_group(&group, &mut StockLedger::default());
             assert_eq!(result.need_value, None);
             assert_eq!(result.status, WAvailabilityStatus::Unconvertible);
         }
@@ -2798,7 +3028,10 @@ mod tests {
                 usually_on_hand: false,
                 products: vec![product("yogurt", vec![], vec![amt(2.0, "cup")])],
                 needs: None,
+                need_indices: None,
             }],
+            pinned: false,
+            stock_scope: None,
         });
         assert_eq!(alt_satisfied.status, WAvailabilityStatus::Ok);
         assert!(alt_satisfied.covered);
@@ -2883,17 +3116,254 @@ mod tests {
             },
             on_hand: vec![],
         };
-        let result = evaluate_group(&WAvailabilityGroup {
+        let result = eval(WAvailabilityGroup {
             key: "flour".into(),
             usually_on_hand: false,
             products: vec![priced_bag, density_sibling],
             needs: vec![need(1.0, "cup", 0)],
             alternates: vec![],
+            pinned: false,
+            stock_scope: None,
         });
         assert_eq!(result.status, WAvailabilityStatus::Missing);
         let cost = result
             .estimated_cost
             .expect("shortfall cost bridged via sibling density");
         assert!((cost - 4.0).abs() < 1e-6, "expected $4.00, got {cost}");
+    }
+
+    fn ranged(low: f64, high: f64, unit: &str, line_index: u32) -> WAvailabilityNeed {
+        WAvailabilityNeed {
+            amount: WAmount {
+                upper_value: Some(high),
+                ..amt(low, unit)
+            },
+            ..need(low, unit, line_index)
+        }
+    }
+
+    fn alternate(
+        ingredient_id: &str,
+        products: Vec<WAvailabilityProduct>,
+        needs: Vec<WAvailabilityNeed>,
+        need_indices: Vec<u32>,
+    ) -> WAvailabilityAlternate {
+        WAvailabilityAlternate {
+            ingredient_id: ingredient_id.into(),
+            option_index: 1,
+            usually_on_hand: false,
+            products,
+            needs: Some(needs),
+            need_indices: Some(need_indices),
+        }
+    }
+
+    /// 200 g packs at $2, or the same pack known only by a $0.01/g rate.
+    fn tomato_pack(price: Option<f64>, on_hand: f64) -> WAvailabilityProduct {
+        WAvailabilityProduct {
+            on_hand: vec![amt(on_hand, "g")],
+            ..listed(
+                "p-tomato",
+                "Tomatoes",
+                price,
+                vec![
+                    mapping(1.0, "each", 200.0, "g"),
+                    mapping(0.01, "dollar", 1.0, "g"),
+                ],
+            )
+        }
+    }
+
+    #[test]
+    fn a_ranged_need_keeps_both_bounds_of_the_shortfall() {
+        let tomatoes = |on_hand: f64| {
+            eval(group(
+                "tomatoes",
+                false,
+                vec![ranged(100.0, 200.0, "g", 0)],
+                vec![tomato_pack(Some(2.0), on_hand)],
+            ))
+        };
+        // The low bound is covered, so the pack is optional.
+        let g = tomatoes(120.0);
+        assert_eq!(g.status, WAvailabilityStatus::Ok);
+        assert!(g.covered);
+        assert_eq!(
+            (g.need_value, g.need_upper_value),
+            (Some(100.0), Some(200.0))
+        );
+        assert_eq!((g.shortfall, g.shortfall_upper), (Some(0.0), Some(80.0)));
+        assert!(close(g.estimated_cost, 0.8));
+        assert_eq!(g.checkout_cost, Some(2.0));
+
+        let g = tomatoes(40.0);
+        assert_eq!(g.status, WAvailabilityStatus::Short);
+        assert_eq!((g.shortfall, g.shortfall_upper), (Some(60.0), Some(160.0)));
+
+        let g = tomatoes(200.0);
+        assert_eq!((g.shortfall, g.shortfall_upper), (Some(0.0), None));
+        assert_eq!(g.estimated_cost, None);
+    }
+
+    #[test]
+    fn checkout_needs_a_price_for_the_package() {
+        let short_150 = |price: Option<f64>| {
+            eval(group(
+                "tomatoes",
+                false,
+                vec![need(150.0, "g", 0)],
+                vec![tomato_pack(price, 0.0)],
+            ))
+        };
+        let rate_only = short_150(None);
+        assert!(close(rate_only.estimated_cost, 1.5));
+        assert_eq!(package(&rate_only).package_price, None);
+        assert_eq!(rate_only.checkout_cost, None);
+
+        assert_eq!(short_150(Some(2.0)).checkout_cost, Some(2.0));
+
+        // A price stored on the package itself is a package price too.
+        for priced in [
+            mapping(2.0, "dollar", 1.0, "each"),
+            mapping(2.0, "dollar", 200.0, "g"),
+        ] {
+            let mut pack = tomato_pack(None, 0.0);
+            pack.product.unit_mappings[1] = priced;
+            let g = eval(group(
+                "tomatoes",
+                false,
+                vec![need(150.0, "g", 0)],
+                vec![pack],
+            ));
+            assert!(close(g.checkout_cost, 2.0));
+        }
+    }
+
+    #[test]
+    fn package_choice_is_cheapest_checkout_then_least_surplus() {
+        let pack = |id: &str, grams: f64, price: f64| {
+            listed(id, id, Some(price), vec![mapping(1.0, "each", grams, "g")])
+        };
+        let chosen = |products| {
+            let g = eval(group("rice", false, vec![need(450.0, "g", 0)], products));
+            package(&g).product_id.clone().expect("product")
+        };
+        // Two products come in 200 g, but three of those cost more than one 500 g.
+        let products = vec![
+            pack("a", 200.0, 2.0),
+            pack("b", 200.0, 2.1),
+            pack("c", 500.0, 4.0),
+        ];
+        assert_eq!(chosen(products), "c");
+        // $4 either way: 500 g leaves less behind than 1000 g.
+        let products = vec![pack("big", 1000.0, 4.0), pack("small", 500.0, 4.0)];
+        assert_eq!(chosen(products), "small");
+    }
+
+    fn scoped(group: WAvailabilityGroup) -> WAvailabilityGroup {
+        WAvailabilityGroup {
+            stock_scope: Some("plan".into()),
+            ..group
+        }
+    }
+
+    #[test]
+    fn an_exact_product_takes_its_stock_before_flexible_needs() {
+        let flour = |id: &str, on_hand: f64| product(id, vec![], vec![amt(on_hand, "g")]);
+        let out = evaluate_availability(WAvailabilityInput {
+            groups: vec![
+                scoped(group(
+                    "flour",
+                    false,
+                    vec![need(100.0, "g", 0)],
+                    vec![flour("brand-a", 100.0), flour("brand-b", 30.0)],
+                )),
+                WAvailabilityGroup {
+                    pinned: true,
+                    ..scoped(group(
+                        "flour|brand-a",
+                        false,
+                        vec![need(80.0, "g", 1)],
+                        vec![flour("brand-a", 100.0)],
+                    ))
+                },
+            ],
+        });
+        let [flexible, pinned] = out.groups.as_slice() else {
+            panic!("two groups in input order");
+        };
+        assert_eq!(pinned.key, "flour|brand-a");
+        assert_eq!(pinned.status, WAvailabilityStatus::Ok);
+        assert!(close(flexible.have_value, 50.0));
+        assert!(close(flexible.shortfall, 50.0));
+    }
+
+    #[test]
+    fn only_lines_offering_an_alternate_move_to_it() {
+        // Line 0 takes butter or margarine; line 1 takes butter only.
+        let out = eval(WAvailabilityGroup {
+            alternates: vec![alternate(
+                "margarine",
+                vec![product("margarine", vec![], vec![amt(500.0, "g")])],
+                vec![need(90.0, "g", 0)],
+                vec![0],
+            )],
+            ..group(
+                "butter",
+                false,
+                vec![need(100.0, "g", 0), need(100.0, "g", 1)],
+                vec![product("butter", vec![], vec![amt(60.0, "g")])],
+            )
+        });
+        assert_eq!(out.satisfied_by_alternate_id, None);
+        assert_eq!(out.need_value, Some(100.0));
+        assert_eq!(out.shortfall, Some(40.0));
+        assert_eq!(out.sources[0].need_value, None);
+        assert_eq!(out.sources[1].need_value, Some(100.0));
+        let split = &out.alternate_splits[0];
+        assert_eq!(split.need_indices, vec![0]);
+        assert_eq!(split.result.status, WAvailabilityStatus::Ok);
+        assert_eq!(split.result.need_value, Some(90.0));
+        assert_eq!(
+            split.result.satisfied_by_alternate_id.as_deref(),
+            Some("margarine")
+        );
+    }
+
+    #[test]
+    fn an_alternate_cannot_use_stock_another_row_needs() {
+        let margarine = || product("margarine", vec![], vec![amt(100.0, "g")]);
+        let groups = |scope: fn(WAvailabilityGroup) -> WAvailabilityGroup| {
+            evaluate_availability(WAvailabilityInput {
+                groups: vec![
+                    scope(WAvailabilityGroup {
+                        alternates: vec![alternate(
+                            "margarine",
+                            vec![margarine()],
+                            vec![need(80.0, "g", 0)],
+                            vec![0],
+                        )],
+                        ..group("butter", false, vec![need(80.0, "g", 0)], vec![])
+                    }),
+                    scope(group(
+                        "margarine",
+                        false,
+                        vec![need(80.0, "g", 1)],
+                        vec![margarine()],
+                    )),
+                ],
+            })
+            .groups
+        };
+        let shared = groups(scoped);
+        assert_ne!(shared[0].status, WAvailabilityStatus::Ok);
+        assert_eq!(shared[1].status, WAvailabilityStatus::Ok);
+        // Independent recipes each see the whole shelf.
+        let independent = groups(|group| group);
+        assert!(
+            independent
+                .iter()
+                .all(|g| g.status == WAvailabilityStatus::Ok)
+        );
     }
 }

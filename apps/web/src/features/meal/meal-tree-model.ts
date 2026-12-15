@@ -1,7 +1,8 @@
-import type {
-  IngredientAvailabilityStatus,
-  QuantityPresentation,
-  SubRecipeBlockReason,
+import {
+  type IngredientAvailabilityStatus,
+  needRowLabel,
+  type QuantityPresentation,
+  type SubRecipeBlockReason,
 } from "@cubby/schemas/availability";
 import type {
   IngredientShortcode,
@@ -21,10 +22,14 @@ import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { sumBy } from "es-toolkit";
 
+import { resolveQuantityDisplay } from "~/lib/quantity-presentation";
+
 import { formatAmount, haveText, shortText } from "./meal-format";
 import {
   activeDecisionNodeOption,
   isAssumedTapWater,
+  isOptionalPurchase,
+  shoppingItemKey,
   type ShoppingRow,
 } from "./shopping-model";
 
@@ -101,9 +106,11 @@ export type MealTreeRow =
       membership: "buy" | "usuallyOnHand" | "covered";
       isTapWater: boolean;
       shortfall: number | null;
+      /** High end of the shortfall when the need is a range. */
+      shortfallUpper: number | null;
       /** Prorated fractional consumption cost for this specific recipe line. */
       estimatedCost: number | null;
-      /** Whole-package checkout cost for this ingredient (populated when single-source or rolled up). */
+      /** Prorated whole-package checkout cost. Null when no package price is known. */
       checkoutCost: number | null;
       presentation: QuantityPresentation | null;
       shoppingKey: string;
@@ -124,7 +131,13 @@ const formatContributionAmount = (
   contribution: ShoppingListContribution,
 ): string => {
   if (contribution.needValue != null) {
-    return formatAmount(contribution.needValue, item.basisUnit);
+    return resolveQuantityDisplay(
+      contribution.needValue,
+      item.basisUnit,
+      null,
+      "auto",
+      contribution.needUpperValue,
+    ).primary;
   }
   if (contribution.amount != null) {
     return formatAmount(contribution.amount.value, contribution.amount.unit);
@@ -165,7 +178,7 @@ function rollupBranch(branch: MealTreeRow): {
       ingredientCount: 1,
       buyCount: isActionableBuy ? 1 : 0,
       usedCost: branch.estimatedCost,
-      checkoutCost: branch.checkoutCost ?? branch.estimatedCost,
+      checkoutCost: branch.checkoutCost,
     };
   }
   let ingredientCount = 0;
@@ -174,6 +187,7 @@ function rollupBranch(branch: MealTreeRow): {
   let checkoutSum = 0;
   let hasUsed = false;
   let hasCheckout = false;
+  let checkoutComplete = true;
   for (const child of branch.subRows) {
     const counts = rollupBranch(child);
     ingredientCount += counts.ingredientCount;
@@ -185,10 +199,13 @@ function rollupBranch(branch: MealTreeRow): {
     if (counts.checkoutCost != null) {
       checkoutSum += counts.checkoutCost;
       hasCheckout = true;
+    } else if (counts.usedCost != null) {
+      // One priced ingredient without a package price leaves the sum unknown.
+      checkoutComplete = false;
     }
   }
   const usedCost = hasUsed ? usedSum : null;
-  const checkoutCost = hasCheckout ? checkoutSum : usedCost;
+  const checkoutCost = hasCheckout && checkoutComplete ? checkoutSum : null;
   if (
     branch.kind === "meal" ||
     branch.kind === "recipe" ||
@@ -285,7 +302,8 @@ function populateRecipeSubRows({
   //    exact `via` sub-recipe chain.
   let leafIndex = 0;
   for (const item of items) {
-    const shoppingKey = item.ingredientId ?? item.name;
+    const shoppingKey = shoppingItemKey(item);
+    const optional = isOptionalPurchase(item);
     const syntheticRow: ShoppingRow = {
       key: shoppingKey,
       item,
@@ -318,19 +336,19 @@ function populateRecipeSubRows({
             ? 1
             : null;
       const proratedUsedCost =
-        item.estimatedCost != null && share != null
+        item.estimatedCost != null && share != null && !optional
           ? item.estimatedCost * share
           : null;
       const proratedCheckoutCost =
-        item.checkoutCost != null && share != null
+        item.checkoutCost != null && share != null && !optional
           ? item.checkoutCost * share
-          : proratedUsedCost;
+          : null;
 
       const leaf: Extract<MealTreeRow, { kind: "ingredient" }> = {
         id: `ing:${mealRecipeId}:${shoppingKey}:${contribution.lineIndex}:${leafIndex++}`,
         kind: "ingredient",
         ingredientId: item.ingredientId,
-        name: item.name,
+        name: needRowLabel(item),
         basisUnit: item.basisUnit,
         contributionNeedValue: contribution.needValue,
         contributionAmount: formatContributionAmount(item, contribution),
@@ -341,6 +359,7 @@ function populateRecipeSubRows({
         membership: isTapWater ? "usuallyOnHand" : item.membership,
         isTapWater,
         shortfall: item.shortfall,
+        shortfallUpper: item.shortfallUpper ?? null,
         estimatedCost: proratedUsedCost,
         checkoutCost: proratedCheckoutCost,
         presentation: item.presentation,
