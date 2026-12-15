@@ -167,6 +167,10 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason: "derived trends are private coaching state",
   },
+  "CoachingDiaryDay.memberId": {
+    classification: "ownership",
+    reason: "cached Diary summaries are private coaching state",
+  },
   "CoachingHistoryRecord.memberId": {
     classification: "ownership",
     reason: "historical inputs belong to the importing member",

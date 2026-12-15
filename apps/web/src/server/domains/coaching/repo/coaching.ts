@@ -24,7 +24,7 @@ import {
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 
-import type { ComputedDayState } from "~/lib/coaching-algorithm";
+import type { ComputedDayState, DiaryDayInput } from "~/lib/coaching-algorithm";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -36,12 +36,14 @@ import {
   coachingCheckIn,
   coachingDailyState,
   coachingDayReview,
+  coachingDiaryDay,
   coachingHistoryBatch,
   coachingHistoryRecord,
   coachingProgram,
   type CoachingCheckInRow,
   type CoachingDailyStateRow,
   type CoachingDayReviewRow,
+  type CoachingDiaryDayRow,
   type CoachingHistoryBatchRow,
   type CoachingHistoryRecordRow,
   type CoachingProgramRow,
@@ -51,6 +53,7 @@ export type {
   CoachingCheckInRow,
   CoachingDailyStateRow,
   CoachingDayReviewRow,
+  CoachingDiaryDayRow,
   CoachingHistoryBatchRow,
   CoachingHistoryRecordRow,
   CoachingProgramRow,
@@ -153,6 +156,14 @@ interface ReadHistoryQuery {
   } | null;
 }
 
+export interface DiaryDayCacheWrite {
+  date: string;
+  stamp: string;
+  payload: DiaryDayInput | null;
+  settlesAt: Date | null;
+  expiresAt: Date;
+}
+
 export interface CoachingRepository {
   resolveMember(
     actor: ActorContext,
@@ -199,6 +210,21 @@ export interface CoachingRepository {
   upsertDailyStates(
     memberId: LedgerPartyId,
     states: readonly ComputedDayState[],
+  ): Promise<void>;
+
+  listDiaryDayCache(
+    memberId: LedgerPartyId,
+    from: string,
+    to: string,
+  ): Promise<CoachingDiaryDayRow[]>;
+  upsertDiaryDayCache(
+    memberId: LedgerPartyId,
+    rows: readonly DiaryDayCacheWrite[],
+  ): Promise<void>;
+  /** Drop cached Diary days; with no dates, drop the range `[from, to]`. */
+  deleteDiaryDayCache(
+    memberId: LedgerPartyId,
+    target: { dates: readonly string[] } | { from: string; to: string },
   ): Promise<void>;
 
   getHistoryBatch(
@@ -677,6 +703,66 @@ export function createPostgresCoachingRepository(
             });
         }
       });
+    },
+
+    async listDiaryDayCache(memberId, from, to) {
+      return repositoryQueries(db)
+        .select()
+        .from(coachingDiaryDay)
+        .where(
+          and(
+            eq(coachingDiaryDay.memberId, memberId),
+            gte(coachingDiaryDay.date, from),
+            lte(coachingDiaryDay.date, to),
+          ),
+        );
+    },
+
+    async upsertDiaryDayCache(memberId, rows) {
+      if (rows.length === 0) return;
+      const now = new Date();
+      const CHUNK_SIZE = 200;
+      for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+        await repositoryQueries(db)
+          .insert(coachingDiaryDay)
+          .values(
+            rows.slice(i, i + CHUNK_SIZE).map((row) => ({
+              memberId,
+              date: row.date,
+              stamp: row.stamp,
+              payload: row.payload,
+              settlesAt: row.settlesAt,
+              expiresAt: row.expiresAt,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: [coachingDiaryDay.memberId, coachingDiaryDay.date],
+            set: {
+              stamp: sql`excluded."stamp"`,
+              payload: sql`excluded."payload"`,
+              settlesAt: sql`excluded."settlesAt"`,
+              expiresAt: sql`excluded."expiresAt"`,
+              updatedAt: now,
+            },
+          });
+      }
+    },
+
+    async deleteDiaryDayCache(memberId, target) {
+      if ("dates" in target && target.dates.length === 0) return;
+      await repositoryQueries(db)
+        .delete(coachingDiaryDay)
+        .where(
+          and(
+            eq(coachingDiaryDay.memberId, memberId),
+            "dates" in target
+              ? inArray(coachingDiaryDay.date, [...target.dates])
+              : and(
+                  gte(coachingDiaryDay.date, target.from),
+                  lte(coachingDiaryDay.date, target.to),
+                ),
+          ),
+        );
     },
 
     async getHistoryBatch(memberId, batchKey) {

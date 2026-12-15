@@ -13,6 +13,7 @@ import {
   type CoachingHistoryBatchReceiptOut,
   type CoachingHistoryRecordKind,
   type CoachingHistoryRecordOut,
+  type CoachingHistorySummaryOut,
   type CoachingOverviewOut,
   type CoachingProgramOut,
   type DecideCoachingCheckInInput,
@@ -38,6 +39,7 @@ import {
   type UpsertCoachingHistoryBatchInput,
 } from "@cubby/schemas/coaching";
 import type { ActorContext } from "@cubby/schemas/context";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   LedgerPartyId,
   LedgerPartyShortcode,
@@ -51,27 +53,40 @@ import {
   buildWeeklyMacroTargets,
   computeCoachingSeries,
   DEFAULT_SOURCE_PRECEDENCE,
+  enumeratePlainDates,
+  mealSlotsForMealType,
   mostRecentCheckInDate,
   plainDateDayOfWeek,
-  selectProgramForDate,
+  type CoachingMealSlot,
   type CoachingProgramConfig,
   type ComputedDayState,
   type DiaryDayInput,
-  type HistoricalRecordInput,
 } from "~/lib/coaching-algorithm";
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdLocalDate,
+  plainDateDaysBetween,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
   createPostgresCoachingRepository,
   type CoachingCheckInRow,
+  type CoachingDailyStateRow,
   type CoachingDayReviewRow,
+  type CoachingDiaryDayRow,
   type CoachingHistoryRecordRow,
   type CoachingProgramRow,
   type CoachingRepository,
+  type DiaryDayCacheWrite,
   type HistoryRecordIdentity,
   type ResolvedCoachingMember,
   type UpsertHistoryRowInput,
 } from "~/server/domains/coaching/repo/coaching";
+import {
+  getDiaryAndWeightEvidenceStart,
+  getDiaryDayStamps,
+  type DiaryDayStamp,
+} from "~/server/domains/coaching/repo/diary-evidence";
 import {
   getHealthWeights,
   requireHealthAccess,
@@ -98,6 +113,17 @@ export interface CoachingServiceDeps {
     from: string,
     to: string,
   ) => Promise<Map<string, MealNutritionRangeOut>>;
+  /**
+   * Per-day evidence stamps for the member's Diary. When absent, every read
+   * hydrates the whole range and nothing is cached.
+   */
+  getDiaryDayStamps?: (
+    memberId: LedgerPartyId,
+    from: string,
+    to: string,
+  ) => Promise<Map<string, DiaryDayStamp>>;
+  /** Earliest Diary food or Health weigh-in date for the member. */
+  getEvidenceStart?: (memberId: LedgerPartyId) => Promise<string | null>;
   now?: () => Date;
 }
 
@@ -183,62 +209,153 @@ function extractEstimateValue(estimate: MeasureEstimate): number | null {
   return null;
 }
 
-function extractDiaryByDate(
-  nutritionByDate: ReadonlyMap<string, MealNutritionRangeOut>,
+/** Bumped whenever `extractDiaryDay` output changes shape or meaning. */
+const DIARY_EXTRACT_VERSION = "d2";
+const DIARY_CACHE_TTL_MS = 21 * 24 * 60 * 60 * 1000;
+const DIARY_CACHE_JITTER_DAYS = 7;
+/** Dirty days closer than this are hydrated in one range read. */
+const DIARY_HYDRATE_MERGE_GAP_DAYS = 3;
+
+/**
+ * Summarize one member's Diary day from the household nutrition read. Eaten
+ * foods (`logged` and `assumed_eaten`) count once; planned and skipped foods
+ * only inform review prompts.
+ */
+function extractDiaryDay(
+  summary: MealNutritionRangeOut,
+  date: string,
   memberShortcode: LedgerPartyShortcode,
-): Map<string, DiaryDayInput> {
-  const out = new Map<string, DiaryDayInput>();
-  for (const [date, summary] of nutritionByDate.entries()) {
-    const person = summary.people.find((p) => p.eater.id === memberShortcode);
-    if (!person) continue;
+): { input: DiaryDayInput | null; settlesAt: Date | null } {
+  const person = summary.people.find((p) => p.eater.id === memberShortcode);
+  if (!person) return { input: null, settlesAt: null };
 
-    let eatenFoodCount = 0;
-    let plannedFoodCount = 0;
-    let skippedFoodCount = 0;
-    let eatenHasEstimates = person.hasEstimates;
+  let eatenFoodCount = 0;
+  let plannedFoodCount = 0;
+  let skippedFoodCount = 0;
+  let eatenHasEstimates = person.hasEstimates;
+  const slots = new Set<CoachingMealSlot>();
 
-    for (const food of person.foods) {
-      const state = food.intakeState;
-      if (state === "logged" || state === "assumed_eaten") {
-        eatenFoodCount++;
-        if (food.isEstimate) eatenHasEstimates = true;
-      } else if (state === "planned") {
-        plannedFoodCount++;
-      } else if (state === "skipped") {
-        skippedFoodCount++;
-      }
+  for (const food of person.foods) {
+    const state = food.intakeState;
+    if (state === "logged" || state === "assumed_eaten") {
+      eatenFoodCount++;
+      if (food.isEstimate) eatenHasEstimates = true;
+      const mealType = fieldValueOf(food.meal.fields.mealType);
+      for (const slot of mealSlotsForMealType(mealType)) slots.add(slot);
+    } else if (state === "planned") {
+      plannedFoodCount++;
+    } else if (state === "skipped") {
+      skippedFoodCount++;
     }
+  }
 
-    const kcalEst = person.totals.nutrition.kcal;
-    const kcalStatus = eatenFoodCount === 0 ? "empty" : kcalEst.status;
+  const kcalEst = person.totals.nutrition.kcal;
+  const kcalStatus = eatenFoodCount === 0 ? "empty" : kcalEst.status;
+  const eaten = eatenFoodCount > 0;
+  const macro = (estimate: MeasureEstimate) =>
+    eaten ? extractEstimateValue(estimate) : null;
 
-    out.set(date, {
+  return {
+    input: {
       date,
-      kcal: eatenFoodCount === 0 ? null : extractEstimateValue(kcalEst),
+      kcal: macro(kcalEst),
       kcalStatus,
-      proteinG:
-        eatenFoodCount === 0
-          ? null
-          : extractEstimateValue(person.totals.nutrition.protein),
-      carbsG:
-        eatenFoodCount === 0
-          ? null
-          : extractEstimateValue(person.totals.nutrition.carbs),
-      fatG:
-        eatenFoodCount === 0
-          ? null
-          : extractEstimateValue(person.totals.nutrition.fat),
-      fiberG:
-        eatenFoodCount === 0
-          ? null
-          : extractEstimateValue(person.totals.nutrition.fiber),
+      proteinG: macro(person.totals.nutrition.protein),
+      carbsG: macro(person.totals.nutrition.carbs),
+      fatG: macro(person.totals.nutrition.fat),
+      fiberG: macro(person.totals.nutrition.fiber),
       eatenFoodCount,
       plannedFoodCount,
       skippedFoodCount,
       hasEstimates: eatenHasEstimates,
-    });
+      mealSlots: [...slots].sort(),
+      kcalCoverage:
+        eaten && kcalEst.status === "partial"
+          ? {
+              covered: kcalEst.coverage.covered,
+              total: kcalEst.coverage.total,
+            }
+          : null,
+    },
+    settlesAt: person.nextTransitionAt ?? null,
+  };
+}
+
+/** Group sorted dates into contiguous read ranges, merging short gaps. */
+function groupDateRuns(
+  dates: readonly string[],
+  maxGapDays: number,
+): Array<{ from: string; to: string }> {
+  const runs: Array<{ from: string; to: string }> = [];
+  for (const date of dates) {
+    const last = runs[runs.length - 1];
+    if (last && plainDateDaysBetween(last.to, date) <= maxGapDays) {
+      last.to = date;
+    } else {
+      runs.push({ from: date, to: date });
+    }
   }
-  return out;
+  return runs;
+}
+
+function diaryCacheExpiry(now: Date, date: string): Date {
+  // Spread expiries so a first full fill does not expire all at once.
+  let h = 0;
+  for (let i = 0; i < date.length; i++) h = (h * 31 + date.charCodeAt(i)) | 0;
+  const jitterDays = Math.abs(h) % DIARY_CACHE_JITTER_DAYS;
+  return new Date(
+    now.getTime() + DIARY_CACHE_TTL_MS + jitterDays * 24 * 60 * 60 * 1000,
+  );
+}
+
+/** Persisted columns of a daily state, used to skip unchanged rows. */
+function persistedStateKey(
+  state: Pick<
+    CoachingDailyStateRow,
+    | "algorithmVersion"
+    | "scaleWeightKg"
+    | "weightSource"
+    | "trendWeightKg"
+    | "weightVelocityKgPerWeek"
+    | "intakeKcal"
+    | "intakeProteinG"
+    | "intakeCarbsG"
+    | "intakeFatG"
+    | "intakeFiberG"
+    | "intakeSource"
+    | "dayCompleteness"
+    | "completenessSource"
+    | "hasEstimates"
+    | "expenditureKcal"
+    | "expenditureUncertaintyKcal"
+    | "isHeld"
+    | "holdReason"
+    | "confidence"
+    | "inputFingerprint"
+  >,
+): string {
+  return JSON.stringify([
+    state.algorithmVersion,
+    state.scaleWeightKg,
+    state.weightSource,
+    state.trendWeightKg,
+    state.weightVelocityKgPerWeek,
+    state.intakeKcal,
+    state.intakeProteinG,
+    state.intakeCarbsG,
+    state.intakeFatG,
+    state.intakeFiberG,
+    state.intakeSource,
+    state.dayCompleteness,
+    state.completenessSource,
+    state.hasEstimates,
+    state.expenditureKcal,
+    state.expenditureUncertaintyKcal,
+    state.isHeld,
+    state.holdReason,
+    state.confidence,
+    state.inputFingerprint,
+  ]);
 }
 
 function toProgramConfig(row: CoachingProgramRow): CoachingProgramConfig {
@@ -393,17 +510,12 @@ export function createCoachingService(deps: CoachingServiceDeps) {
   const getNow = () => deps.now?.() ?? new Date();
   const getToday = () => householdLocalDate(getNow());
 
-  /**
-   * Compute strictly causal series up to `toDate` with full warmup from the
-   * member's earliest evidence so incremental recomputes match full replays.
-   */
   // Keep program baselines immutable. Each accepted target applies from the
   // check-in date until the next decision or the next version of that program.
-  async function targetTimeline(
-    memberId: LedgerPartyId,
+  function targetTimeline(
     programs: readonly CoachingProgramRow[],
+    decisions: readonly CoachingCheckInRow[],
   ) {
-    const decisions = await deps.repo.listCheckIns(memberId);
     return programs.flatMap((program) => {
       const periods: CoachingProgramRow[] = [];
       let end = program.effectiveTo;
@@ -433,72 +545,170 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     });
   }
 
-  async function computeCausalRange(params: {
+  /**
+   * Load one member's Diary inputs for `[from, to]`, reusing cached day
+   * summaries whose evidence stamp still matches and hydrating only the
+   * changed days. Cache writes are best effort: a failed write never fails
+   * the read, and the next read simply hydrates again.
+   */
+  async function loadDiaryInputs(
+    member: ResolvedCoachingMember,
+    from: string,
+    to: string,
+    options: { force?: boolean } = {},
+  ): Promise<Map<string, DiaryDayInput>> {
+    const diaryByDate = new Map<string, DiaryDayInput>();
+    if (from > to) return diaryByDate;
+    if (!deps.getDiaryDayStamps) {
+      const nutrition = await deps.getNutritionRange(from, to);
+      for (const [date, summary] of nutrition) {
+        const { input } = extractDiaryDay(summary, date, member.shortcode);
+        if (input) diaryByDate.set(date, input);
+      }
+      return diaryByDate;
+    }
+
+    const [stamps, cachedRows] = await Promise.all([
+      deps.getDiaryDayStamps(member.id, from, to),
+      options.force
+        ? Promise.resolve([] as CoachingDiaryDayRow[])
+        : deps.repo.listDiaryDayCache(member.id, from, to),
+    ]);
+    const now = getNow();
+    const cached = new Map(cachedRows.map((row) => [row.date, row]));
+    const dirty: string[] = [];
+    for (const [date, evidence] of stamps) {
+      const row = cached.get(date);
+      const stamp = `${DIARY_EXTRACT_VERSION}:${evidence.stamp}`;
+      if (
+        evidence.cacheable &&
+        row != null &&
+        row.stamp === stamp &&
+        row.expiresAt > now &&
+        (row.settlesAt == null || row.settlesAt > now)
+      ) {
+        if (row.payload) diaryByDate.set(date, row.payload);
+      } else {
+        dirty.push(date);
+      }
+    }
+    const orphaned = cachedRows
+      .filter((row) => !stamps.has(row.date))
+      .map((row) => row.date);
+
+    dirty.sort();
+    const writes: DiaryDayCacheWrite[] = [];
+    for (const run of groupDateRuns(dirty, DIARY_HYDRATE_MERGE_GAP_DAYS)) {
+      const nutrition = await deps.getNutritionRange(run.from, run.to);
+      for (const date of enumeratePlainDates(run.from, run.to)) {
+        const evidence = stamps.get(date);
+        if (!evidence) continue;
+        const summary = nutrition.get(date);
+        const { input, settlesAt } = summary
+          ? extractDiaryDay(summary, date, member.shortcode)
+          : { input: null, settlesAt: null };
+        if (input) diaryByDate.set(date, input);
+        if (evidence.cacheable && input?.kcalStatus !== "pending") {
+          writes.push({
+            date,
+            stamp: `${DIARY_EXTRACT_VERSION}:${evidence.stamp}`,
+            payload: input,
+            settlesAt,
+            expiresAt: diaryCacheExpiry(now, date),
+          });
+        }
+      }
+    }
+
+    try {
+      await deps.repo.upsertDiaryDayCache(member.id, writes);
+      await deps.repo.deleteDiaryDayCache(member.id, { dates: orphaned });
+    } catch {
+      // SILENT: the cache is rebuildable; a failed write only means the next
+      // read hydrates these days again, and must not fail this read.
+    }
+    return diaryByDate;
+  }
+
+  /**
+   * Earliest date with any evidence that can influence this member's replay.
+   * Starting every replay here makes a day's state independent of which
+   * range was requested.
+   */
+  function replayAnchor(params: {
+    evidenceStart: string | null;
+    historyEarliest: string | null;
+    programs: readonly CoachingProgramRow[];
+    reviews: readonly CoachingDayReviewRow[];
+  }): string | null {
+    let anchor: string | null = null;
+    const consider = (date: string | null | undefined) => {
+      if (date != null && (anchor == null || date < anchor)) anchor = date;
+    };
+    consider(params.evidenceStart);
+    consider(params.historyEarliest);
+    for (const p of params.programs) consider(p.effectiveFrom);
+    for (const r of params.reviews) consider(r.date);
+    return anchor;
+  }
+
+  /**
+   * Replay the member's strictly causal series from their earliest evidence
+   * through `toDate`. Only the Diary read is expensive, and it is cached per
+   * day; the energy-balance filter itself is cheap enough to replay fully.
+   */
+  async function replay(params: {
     member: ResolvedCoachingMember;
     requestedFrom: string;
     toDate: string;
-    persistFrom?: string;
-    programs?: readonly CoachingProgramRow[];
+    forceDiaryFrom?: string;
   }): Promise<{
     allStates: ComputedDayState[];
     requestedStates: ComputedDayState[];
+    rawPrograms: readonly CoachingProgramRow[];
     programs: readonly CoachingProgramRow[];
+    checkIns: readonly CoachingCheckInRow[];
     reviewsByDate: Map<string, CoachingDayReviewRow>;
+    historySummary: CoachingHistorySummaryOut;
   }> {
-    const programs = await targetTimeline(
-      params.member.id,
-      params.programs ?? (await deps.repo.listPrograms(params.member.id)),
-    );
-    const historySummary = await deps.repo.getHistorySummary(params.member.id);
-
-    const earliestProgramDate = programs.reduce<string | null>(
-      (min, p) =>
-        min == null || p.effectiveFrom < min ? p.effectiveFrom : min,
-      null,
-    );
-    const warmupFallback = shiftPlainDate(params.requestedFrom, -60);
-    let computeFrom = warmupFallback;
-    if (
-      historySummary.earliestDate != null &&
-      historySummary.earliestDate < computeFrom
-    ) {
-      computeFrom = historySummary.earliestDate;
-    }
-    if (earliestProgramDate != null && earliestProgramDate < computeFrom) {
-      computeFrom = earliestProgramDate;
-    }
-    if (computeFrom > params.toDate) {
-      computeFrom = params.toDate;
-    }
-
-    const [healthWeightsByDate, nutritionRange, historicalRows, reviewRows] =
+    const memberId = params.member.id;
+    const [rawPrograms, checkIns, reviews, historySummary, evidenceStart] =
       await Promise.all([
-        deps.getHealthWeights(params.member.id, computeFrom, params.toDate),
-        deps.getNutritionRange(computeFrom, params.toDate),
-        deps.repo.listLiveHistoryForRange(
-          params.member.id,
-          computeFrom,
-          params.toDate,
-        ),
-        deps.repo.listDayReviews(params.member.id, computeFrom, params.toDate),
+        deps.repo.listPrograms(memberId),
+        deps.repo.listCheckIns(memberId),
+        deps.repo.listDayReviews(memberId),
+        deps.repo.getHistorySummary(memberId),
+        deps.getEvidenceStart?.(memberId) ?? Promise.resolve(null),
+      ]);
+    const programs = targetTimeline(rawPrograms, checkIns);
+
+    const anchor = replayAnchor({
+      evidenceStart,
+      historyEarliest: historySummary.earliestDate,
+      programs: rawPrograms,
+      reviews,
+    });
+    let computeFrom =
+      anchor != null && anchor < params.requestedFrom
+        ? anchor
+        : params.requestedFrom;
+    if (computeFrom > params.toDate) computeFrom = params.toDate;
+
+    if (params.forceDiaryFrom != null) {
+      await deps.repo.deleteDiaryDayCache(memberId, {
+        from: params.forceDiaryFrom,
+        to: params.toDate,
+      });
+    }
+
+    const [healthWeightsByDate, diaryByDate, historicalRows] =
+      await Promise.all([
+        deps.getHealthWeights(memberId, computeFrom, params.toDate),
+        loadDiaryInputs(params.member, computeFrom, params.toDate),
+        deps.repo.listLiveHistoryForRange(memberId, computeFrom, params.toDate),
       ]);
 
-    const diaryByDate = extractDiaryByDate(
-      nutritionRange,
-      params.member.shortcode,
-    );
-    const reviewsByDate = new Map(reviewRows.map((r) => [r.date, r]));
-    const historicalInputs: HistoricalRecordInput[] = historicalRows.map(
-      (r) => ({
-        recordKind: r.recordKind,
-        date: r.date,
-        source: r.source,
-        externalKey: r.externalKey,
-        sourcePrecedenceRank: r.sourcePrecedenceRank,
-        payload: r.payload,
-      }),
-    );
-
+    const reviewsByDate = new Map(reviews.map((r) => [r.date, r]));
     const allStates = computeCoachingSeries({
       from: computeFrom,
       to: params.toDate,
@@ -506,25 +716,102 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       programs: programs.map(toProgramConfig),
       healthWeightsByDate,
       diaryByDate,
-      historicalRecords: historicalInputs,
+      historicalRecords: historicalRows.map((r) => ({
+        recordKind: r.recordKind,
+        date: r.date,
+        source: r.source,
+        externalKey: r.externalKey,
+        sourcePrecedenceRank: r.sourcePrecedenceRank,
+        payload: r.payload,
+      })),
       dayReviewsByDate: new Map(
-        reviewRows.map((r) => [
+        reviews.map((r) => [
           r.date,
           { date: r.date, completeness: r.completeness, note: r.note },
         ]),
       ),
     });
 
-    if (params.persistFrom != null) {
-      const toPersist = allStates.filter((s) => s.date >= params.persistFrom!);
-      await deps.repo.upsertDailyStates(params.member.id, toPersist);
-    }
-
     const requestedStates = allStates.filter(
       (s) => s.date >= params.requestedFrom && s.date <= params.toDate,
     );
+    return {
+      allStates,
+      requestedStates,
+      rawPrograms,
+      programs,
+      checkIns,
+      reviewsByDate,
+      historySummary,
+    };
+  }
 
-    return { allStates, requestedStates, programs, reviewsByDate };
+  /**
+   * Persist the replayed snapshot after an owner write. Rows whose persisted
+   * columns are unchanged are skipped, so a correction rewrites only the days
+   * it actually moved. Returns the number of days checked from `from`.
+   */
+  async function persistReplay(
+    member: ResolvedCoachingMember,
+    from: string,
+    options: { forceDiaryFrom?: string } = {},
+  ): Promise<number> {
+    const today = getToday();
+    const to = today >= from ? today : from;
+    const computed = await replay({
+      member,
+      requestedFrom: from,
+      toDate: to,
+      forceDiaryFrom: options.forceDiaryFrom,
+    });
+    const first = computed.allStates[0]?.date ?? from;
+    const existing = await deps.repo.listDailyStates(member.id, first, to);
+    const existingKey = new Map(
+      existing.map((row) => [row.date, persistedStateKey(row)]),
+    );
+    const changed = computed.allStates.filter(
+      (state) => existingKey.get(state.date) !== persistedStateKey(state),
+    );
+    await deps.repo.upsertDailyStates(member.id, changed);
+    return computed.requestedStates.length;
+  }
+
+  /**
+   * One proposal path for the overview, preview and decision so the same
+   * check-in date always yields the same proposal. Uses the stored program
+   * version; earlier accepted targets enter only as `previousTargetKcal`.
+   */
+  function proposalFor(params: {
+    checkInDate: string;
+    programRow: CoachingProgramRow;
+    allStates: readonly ComputedDayState[];
+    checkIns: readonly CoachingCheckInRow[];
+  }) {
+    return buildCheckInProposal({
+      checkInDate: params.checkInDate,
+      program: toProgramConfig(params.programRow),
+      seriesUpToCheckIn: params.allStates.filter(
+        (s) => s.date <= params.checkInDate,
+      ),
+      previousTargetKcal: findPreviousTargetKcal(
+        params.programRow,
+        params.checkIns,
+        params.checkInDate,
+      ),
+    });
+  }
+
+  function programRowOn(
+    programs: readonly CoachingProgramRow[],
+    date: string,
+  ): CoachingProgramRow | null {
+    return (
+      programs.find(
+        (p) =>
+          p.effectiveFrom <= date &&
+          (p.effectiveTo == null || p.effectiveTo >= date),
+      ) ?? null
+    );
   }
 
   function findPreviousTargetKcal(
@@ -559,22 +846,14 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const asOfDate = input.asOfDate ?? getToday();
       const from = shiftPlainDate(asOfDate, -(input.rangeDays - 1));
 
-      const [computed, recentCheckIns, historySummary] = await Promise.all([
-        computeCausalRange({
-          member,
-          requestedFrom: from,
-          toDate: asOfDate,
-        }),
-        deps.repo.listCheckIns(member.id, 12),
-        deps.repo.getHistorySummary(member.id),
-      ]);
+      const computed = await replay({
+        member,
+        requestedFrom: from,
+        toDate: asOfDate,
+      });
+      const recentCheckIns = computed.checkIns.slice(0, 12);
 
-      const activeProgramRow =
-        computed.programs.find(
-          (p) =>
-            p.effectiveFrom <= asOfDate &&
-            (p.effectiveTo == null || p.effectiveTo >= asOfDate),
-        ) ?? null;
+      const activeProgramRow = programRowOn(computed.programs, asOfDate);
 
       const latestState =
         computed.requestedStates[computed.requestedStates.length - 1] ?? null;
@@ -600,21 +879,20 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           asOfDate,
           activeProgramRow.checkInWeekday,
         );
-        const alreadyDecided = recentCheckIns.some(
+        const alreadyDecided = computed.checkIns.some(
           (c) => c.checkInDate === dueDate && c.status !== "proposed",
         );
-        if (!alreadyDecided && dueDate >= activeProgramRow.effectiveFrom) {
-          const proposal = buildCheckInProposal({
+        const dueProgramRow = programRowOn(computed.rawPrograms, dueDate);
+        if (
+          !alreadyDecided &&
+          dueProgramRow &&
+          dueDate >= activeProgramRow.effectiveFrom
+        ) {
+          const proposal = proposalFor({
             checkInDate: dueDate,
-            program: toProgramConfig(activeProgramRow),
-            seriesUpToCheckIn: computed.allStates.filter(
-              (s) => s.date <= dueDate,
-            ),
-            previousTargetKcal: findPreviousTargetKcal(
-              activeProgramRow,
-              recentCheckIns,
-              dueDate,
-            ),
+            programRow: dueProgramRow,
+            allStates: computed.allStates,
+            checkIns: computed.checkIns,
           });
           pendingCheckIn = proposal;
           uncertainDays = proposal.uncertainDays;
@@ -644,7 +922,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           toCheckInOut(member.shortcode, c),
         ),
         uncertainDays,
-        historySummary,
+        historySummary: computed.historySummary,
         disclaimer: COACHING_DISCLAIMER,
       };
     },
@@ -656,17 +934,12 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const member = await deps.repo.resolveMember(actor, input.memberId);
       await deps.requireHealthAccess(actor, member.id, "read");
 
-      const programs = await targetTimeline(
-        member.id,
-        await deps.repo.listPrograms(member.id),
-      );
-      const today = getToday();
-      const active =
-        programs.find(
-          (p) =>
-            p.effectiveFrom <= today &&
-            (p.effectiveTo == null || p.effectiveTo >= today),
-        ) ?? null;
+      const [rawPrograms, checkIns] = await Promise.all([
+        deps.repo.listPrograms(member.id),
+        deps.repo.listCheckIns(member.id),
+      ]);
+      const programs = targetTimeline(rawPrograms, checkIns);
+      const active = programRowOn(programs, getToday());
 
       return {
         memberId: member.shortcode,
@@ -687,10 +960,11 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
       const today = getToday();
       const effectiveFrom = input.effectiveFrom ?? today;
-      const existingPrograms = await targetTimeline(
-        member.id,
-        await deps.repo.listPrograms(member.id),
-      );
+      const [rawPrograms, checkIns] = await Promise.all([
+        deps.repo.listPrograms(member.id),
+        deps.repo.listCheckIns(member.id),
+      ]);
+      const existingPrograms = targetTimeline(rawPrograms, checkIns);
       const sameDateProgram = existingPrograms.find(
         (p) => p.effectiveFrom === effectiveFrom,
       );
@@ -776,8 +1050,9 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         latestPrior ? shiftPlainDate(effectiveFrom, -1) : null,
       );
 
-      // Recompute affected daily states without mutating accepted check-in decisions
-      // Moving or clearing the switch can change any day with overlapping inputs.
+      // Replay without mutating accepted check-in decisions. The member's
+      // current intake policy applies to every past day, so moving or
+      // clearing the switch can change any day with overlapping inputs.
       const earliestImport = (await deps.repo.getHistorySummary(member.id))
         .earliestDate;
       const recomputeFrom =
@@ -786,17 +1061,11 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         earliestImport < effectiveFrom
           ? earliestImport
           : effectiveFrom;
-      const recomputeTo = today >= recomputeFrom ? today : recomputeFrom;
-      const computed = await computeCausalRange({
-        member,
-        requestedFrom: recomputeFrom,
-        toDate: recomputeTo,
-        persistFrom: recomputeFrom,
-      });
+      const recomputedDays = await persistReplay(member, recomputeFrom);
 
       return {
         program: toProgramOut(member.shortcode, saved),
-        recomputedDays: computed.requestedStates.length,
+        recomputedDays,
       };
     },
 
@@ -807,7 +1076,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const member = await deps.repo.resolveMember(actor, input.memberId);
       await deps.requireHealthAccess(actor, member.id, "read");
 
-      const computed = await computeCausalRange({
+      const computed = await replay({
         member,
         requestedFrom: input.from,
         toDate: input.to,
@@ -853,18 +1122,9 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         reviewedAt: getNow(),
       });
 
-      const today = getToday();
-      const recomputeTo = today >= input.date ? today : input.date;
-      const computed = await computeCausalRange({
-        member,
-        requestedFrom: input.date,
-        toDate: recomputeTo,
-        persistFrom: input.date,
-      });
-
       return {
         review: toDayReviewOut(member.shortcode, saved),
-        recomputedDays: computed.requestedStates.length,
+        recomputedDays: await persistReplay(member, input.date),
       };
     },
 
@@ -878,17 +1138,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
       const cleared = await deps.repo.clearDayReview(member.id, input.date);
       let recomputedDays = 0;
-      if (cleared) {
-        const today = getToday();
-        const recomputeTo = today >= input.date ? today : input.date;
-        const computed = await computeCausalRange({
-          member,
-          requestedFrom: input.date,
-          toDate: recomputeTo,
-          persistFrom: input.date,
-        });
-        recomputedDays = computed.requestedStates.length;
-      }
+      if (cleared) recomputedDays = await persistReplay(member, input.date);
 
       return {
         cleared,
@@ -913,18 +1163,8 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           ? mostRecentCheckInDate(today, latestProgram.checkInWeekday)
           : today);
 
-      const programForDate = selectProgramForDate(
-        programs.map(toProgramConfig),
-        checkInDate,
-      );
-      const programRowForDate =
-        programs.find(
-          (p) =>
-            p.effectiveFrom <= checkInDate &&
-            (p.effectiveTo == null || p.effectiveTo >= checkInDate),
-        ) ?? null;
-
-      if (!programForDate || !programRowForDate) {
+      const programRowForDate = programRowOn(programs, checkInDate);
+      if (!programRowForDate) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           "Configure a coaching program before previewing a check-in.",
@@ -932,28 +1172,18 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       }
 
       // Strictly causal: compute ONLY up to `checkInDate` (no lookahead!)
-      const [computed, existingDecision, recentCheckIns] = await Promise.all([
-        computeCausalRange({
-          member,
-          requestedFrom: shiftPlainDate(checkInDate, -13),
-          toDate: checkInDate,
-          programs,
-        }),
-        deps.repo.getCheckInByDate(member.id, checkInDate),
-        deps.repo.listCheckIns(member.id),
-      ]);
-
-      const previousTargetKcal = findPreviousTargetKcal(
-        programRowForDate,
-        recentCheckIns,
+      const computed = await replay({
+        member,
+        requestedFrom: shiftPlainDate(checkInDate, -13),
+        toDate: checkInDate,
+      });
+      const existingDecision =
+        computed.checkIns.find((c) => c.checkInDate === checkInDate) ?? null;
+      const liveProposal = proposalFor({
         checkInDate,
-      );
-
-      const liveProposal = buildCheckInProposal({
-        checkInDate,
-        program: programForDate,
-        seriesUpToCheckIn: computed.allStates,
-        previousTargetKcal,
+        programRow: programRowForDate,
+        allStates: computed.allStates,
+        checkIns: computed.checkIns,
       });
 
       const recomputedDiffersFromDecision =
@@ -997,12 +1227,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       if (existing && existing.status !== "proposed")
         return toCheckInOut(member.shortcode, existing);
       const programs = await deps.repo.listPrograms(member.id);
-      const programRow =
-        programs.find(
-          (p) =>
-            p.effectiveFrom <= input.checkInDate &&
-            (p.effectiveTo == null || p.effectiveTo >= input.checkInDate),
-        ) ?? null;
+      const programRow = programRowOn(programs, input.checkInDate);
       if (!programRow) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -1020,27 +1245,16 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         );
       }
 
-      const [computed, recentCheckIns] = await Promise.all([
-        computeCausalRange({
-          member,
-          requestedFrom: shiftPlainDate(input.checkInDate, -13),
-          toDate: input.checkInDate,
-          persistFrom: shiftPlainDate(input.checkInDate, -13),
-          programs,
-        }),
-        deps.repo.listCheckIns(member.id),
-      ]);
-
-      const previousTargetKcal = findPreviousTargetKcal(
-        programRow,
-        recentCheckIns,
-        input.checkInDate,
-      );
-      const proposal = buildCheckInProposal({
+      const computed = await replay({
+        member,
+        requestedFrom: shiftPlainDate(input.checkInDate, -13),
+        toDate: input.checkInDate,
+      });
+      const proposal = proposalFor({
         checkInDate: input.checkInDate,
-        program: toProgramConfig(programRow),
-        seriesUpToCheckIn: computed.allStates,
-        previousTargetKcal,
+        programRow,
+        allStates: computed.allStates,
+        checkIns: computed.checkIns,
       });
 
       let status: CoachingCheckInOut["status"];
@@ -1100,6 +1314,8 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         decidedByUserId: actor.userId,
         decidedAt: getNow(),
       });
+      // An accepted target can seed later days' expenditure prior.
+      await persistReplay(member, input.checkInDate);
 
       return toCheckInOut(member.shortcode, saved);
     },
@@ -1132,11 +1348,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const from =
         input.from ?? historySummary.earliestDate ?? shiftPlainDate(to, -29);
 
-      const computed = await computeCausalRange({
-        member,
-        requestedFrom: from,
-        toDate: to,
-        persistFrom: from,
+      // An explicit recompute also rebuilds cached Diary days in the range,
+      // covering any catalog dependency the evidence stamp cannot see.
+      const recomputedDays = await persistReplay(member, from, {
+        forceDiaryFrom: from,
       });
 
       return {
@@ -1144,7 +1359,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         algorithmVersion: COACHING_ALGORITHM_VERSION,
         from,
         to,
-        recomputedDays: computed.requestedStates.length,
+        recomputedDays: Math.min(
+          recomputedDays,
+          enumeratePlainDates(from, to).length,
+        ),
       };
     },
 
@@ -1162,22 +1380,14 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const to = input.to ?? getToday();
       const from = input.from ?? shiftPlainDate(to, -29);
 
-      const [computed, recentCheckIns, historySummary] = await Promise.all([
-        computeCausalRange({
-          member,
-          requestedFrom: from,
-          toDate: to,
-        }),
-        deps.repo.listCheckIns(member.id, 8),
-        deps.repo.getHistorySummary(member.id),
-      ]);
-
-      const activeProgram =
-        computed.programs.find(
-          (p) =>
-            p.effectiveFrom <= to &&
-            (p.effectiveTo == null || p.effectiveTo >= to),
-        ) ?? null;
+      const computed = await replay({
+        member,
+        requestedFrom: from,
+        toDate: to,
+      });
+      const recentCheckIns = computed.checkIns.slice(0, 8);
+      const historySummary = computed.historySummary;
+      const activeProgram = programRowOn(computed.programs, to);
       const latest =
         computed.requestedStates[computed.requestedStates.length - 1] ?? null;
 
@@ -1426,15 +1636,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
       let recomputedDays = 0;
       if (input.recompute && affectedFrom != null && affectedTo != null) {
-        const today = getToday();
-        const recomputeTo = today > affectedTo ? today : affectedTo;
-        const computed = await computeCausalRange({
-          member,
-          requestedFrom: affectedFrom,
-          toDate: recomputeTo,
-          persistFrom: affectedFrom,
-        });
-        recomputedDays = computed.requestedStates.length;
+        recomputedDays = await persistReplay(member, affectedFrom);
         await deps.repo.updateHistoryBatchRecomputedDays(
           member.id,
           input.batchKey,
@@ -1575,15 +1777,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
       let recomputedDays = 0;
       if (input.recompute && affectedFrom != null && affectedTo != null) {
-        const today = getToday();
-        const recomputeTo = today > affectedTo ? today : affectedTo;
-        const computed = await computeCausalRange({
-          member,
-          requestedFrom: affectedFrom,
-          toDate: recomputeTo,
-          persistFrom: affectedFrom,
-        });
-        recomputedDays = computed.requestedStates.length;
+        recomputedDays = await persistReplay(member, affectedFrom);
         await deps.repo.updateHistoryBatchRecomputedDays(
           member.id,
           input.batchKey,
@@ -1618,5 +1812,9 @@ export function createDefaultCoachingService(
       requireHealthAccess(db, actor, memberId, scope),
     getNutritionRange: (from, to) =>
       getNutritionRange(db, usdaClient, from, to),
+    getDiaryDayStamps: (memberId, from, to) =>
+      getDiaryDayStamps(db, memberId, from, to),
+    getEvidenceStart: (memberId) =>
+      getDiaryAndWeightEvidenceStart(db, memberId),
   });
 }

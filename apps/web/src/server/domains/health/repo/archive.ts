@@ -42,6 +42,7 @@ import {
   deviceInstall,
   coachingCheckIn,
   coachingDailyState,
+  coachingDiaryDay,
   healthConnection as connection,
   healthSample as sample,
   healthCoverage as coverage,
@@ -270,6 +271,9 @@ export function disconnectHealth(
       await client
         .delete(coachingDailyState)
         .where(eq(coachingDailyState.memberId, id));
+      await client
+        .delete(coachingDiaryDay)
+        .where(eq(coachingDiaryDay.memberId, id));
       await client.delete(part).where(eq(part.memberId, id));
       await client.delete(sample).where(eq(sample.memberId, id));
       await client.delete(coverage).where(eq(coverage.memberId, id));

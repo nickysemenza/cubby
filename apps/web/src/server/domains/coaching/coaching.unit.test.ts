@@ -21,6 +21,7 @@ import type {
   CoachingCheckInRow,
   CoachingDailyStateRow,
   CoachingDayReviewRow,
+  CoachingDiaryDayRow,
   CoachingHistoryBatchRow,
   CoachingHistoryRecordRow,
   CoachingProgramRow,
@@ -74,6 +75,8 @@ function makeInMemoryCoachingRepo() {
   const dailyStates = new Map<string, CoachingDailyStateRow>();
   const historyRecords = new Map<string, CoachingHistoryRecordRow>();
   const historyBatches = new Map<string, CoachingHistoryBatchRow>();
+  const diaryCache = new Map<string, CoachingDiaryDayRow>();
+  const dailyStateWrites: string[] = [];
   let seq = 1;
   const nextId = () =>
     `00000000-0000-4000-8000-${String(seq++).padStart(12, "0")}`;
@@ -254,10 +257,43 @@ function makeInMemoryCoachingRepo() {
         .sort((a, b) => a.date.localeCompare(b.date));
     },
 
+    async listDiaryDayCache(memberId, from, to) {
+      return [...diaryCache.values()].filter(
+        (r) => r.memberId === memberId && r.date >= from && r.date <= to,
+      );
+    },
+
+    async upsertDiaryDayCache(memberId, rows) {
+      const now = new Date();
+      for (const row of rows) {
+        const key = `${memberId}|${row.date}`;
+        const existing = diaryCache.get(key);
+        diaryCache.set(key, {
+          id: existing?.id ?? nextId(),
+          memberId,
+          ...row,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        });
+      }
+    },
+
+    async deleteDiaryDayCache(memberId, target) {
+      for (const [key, row] of diaryCache) {
+        if (row.memberId !== memberId) continue;
+        const hit =
+          "dates" in target
+            ? target.dates.includes(row.date)
+            : row.date >= target.from && row.date <= target.to;
+        if (hit) diaryCache.delete(key);
+      }
+    },
+
     async upsertDailyStates(memberId, states) {
       const now = new Date();
       for (const s of states) {
         const key = `${memberId}|${s.date}`;
+        dailyStateWrites.push(s.date);
         const existing = dailyStates.get(key);
         dailyStates.set(key, {
           id: existing?.id ?? nextId(),
@@ -486,6 +522,8 @@ function makeInMemoryCoachingRepo() {
 
   return {
     repo,
+    diaryCache,
+    dailyStateWrites,
     dailyStates,
     checkIns,
     historyRecords,
@@ -532,14 +570,8 @@ function makeNutritionDay(
     date,
     name: "Dinner",
     mealType: "dinner" as const,
-    fields: {
-      mealType: {
-        value: "dinner" as const,
-        origin: "member" as const,
-        editable: true,
-        state: "resolved" as const,
-      },
-    },
+    // No envelope decision: the stored meal type applies.
+    fields: { mealType: { result: { kind: "missing" as const } } },
   };
 
   return {
@@ -1107,5 +1139,208 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     });
     expect(restored.counts.updated).toBe(1);
     expect(restored.counts.skippedTombstoned).toBe(0);
+  });
+});
+
+describe("coaching incremental replay", () => {
+  /** Synthetic Diary whose per-day version stands in for the evidence stamp. */
+  function makeReplayFixture(options: { from: string; to: string }) {
+    const store = makeInMemoryCoachingRepo();
+    const versions = new Map<string, number>();
+    const kcalByDate = new Map<string, number>();
+    const weights = new Map<string, number>();
+    const hydrations: Array<{ from: string; to: string }> = [];
+    const dates = enumeratePlainDates(options.from, options.to);
+    dates.forEach((date, i) => {
+      versions.set(date, 1);
+      kcalByDate.set(date, 2100 + ((i * 53) % 300));
+      if (i % 2 === 0) weights.set(date, 82 - i * 0.02);
+    });
+    const service = createCoachingService({
+      repo: store.repo,
+      now: () => new Date("2026-06-01T18:00:00Z"),
+      requireHealthAccess: async () => {},
+      getHealthWeights: async (_memberId, from, to) =>
+        new Map([...weights].filter(([d]) => d >= from && d <= to)),
+      getNutritionRange: async (from, to) => {
+        hydrations.push({ from, to });
+        const out = new Map<string, MealNutritionRangeOut>();
+        for (const date of enumeratePlainDates(from, to)) {
+          const kcal = kcalByDate.get(date);
+          if (kcal == null) continue;
+          out.set(
+            date,
+            makeNutritionDay(MEMBER_A_CODE, "Alex", date, kcal, [
+              { name: "Oats", state: "logged" },
+              { name: "Soup", state: "logged" },
+              { name: "Rice bowl", state: "logged" },
+            ]),
+          );
+        }
+        return out;
+      },
+      getDiaryDayStamps: async (_memberId, from, to) =>
+        new Map(
+          [...versions]
+            .filter(([d]) => d >= from && d <= to)
+            .map(([d, v]) => [d, { stamp: `v${v}`, cacheable: true }]),
+        ),
+      getEvidenceStart: async () => {
+        const all = [...versions.keys(), ...weights.keys()].sort();
+        return all[0] ?? null;
+      },
+    });
+    const owner = buildActorContext(USER_A_ID, "web");
+    const hydratedDays = () =>
+      hydrations.reduce(
+        (sum, run) => sum + enumeratePlainDates(run.from, run.to).length,
+        0,
+      );
+    return {
+      store,
+      service,
+      owner,
+      versions,
+      kcalByDate,
+      weights,
+      hydrations,
+      hydratedDays,
+    };
+  }
+
+  it("returns the same state for a day whatever chart range asked for it", async () => {
+    const fx = makeReplayFixture({ from: "2026-01-01", to: "2026-05-31" });
+    const asOfDate = "2026-05-31";
+    const byRange = new Map<number, Map<string, unknown>>();
+    for (const rangeDays of [7, 30, 90, 365]) {
+      const overview = await fx.service.getOverview(fx.owner, {
+        asOfDate,
+        rangeDays,
+      });
+      byRange.set(rangeDays, new Map(overview.series.map((s) => [s.date, s])));
+    }
+    const week = byRange.get(7)!;
+    expect(week.size).toBe(7);
+    for (const [date, state] of week) {
+      for (const rangeDays of [30, 90, 365]) {
+        expect(byRange.get(rangeDays)!.get(date)).toEqual(state);
+      }
+    }
+    const reviews = await fx.service.listDayReviews(fx.owner, {
+      from: "2026-05-25",
+      to: "2026-05-31",
+    });
+    for (const day of reviews.days) {
+      const state = week.get(day.date) as { intakeKcal: number | null };
+      expect(day.intakeKcal).toBe(state.intakeKcal);
+    }
+  });
+
+  it("hydrates only changed Diary days and reflects edits and deletions", async () => {
+    const fx = makeReplayFixture({ from: "2026-02-01", to: "2026-05-31" });
+    const read = () =>
+      fx.service.getOverview(fx.owner, {
+        asOfDate: "2026-05-31",
+        rangeDays: 30,
+      });
+
+    await read();
+    const coldDays = fx.hydratedDays();
+    expect(coldDays).toBe(
+      enumeratePlainDates("2026-02-01", "2026-05-31").length,
+    );
+    expect(fx.store.diaryCache.size).toBe(coldDays);
+
+    fx.hydrations.length = 0;
+    const warm = await read();
+    expect(fx.hydrations).toEqual([]);
+
+    // Edit one day: only that day is read again.
+    fx.kcalByDate.set("2026-05-20", 900);
+    fx.versions.set("2026-05-20", 2);
+    const edited = await read();
+    expect(fx.hydrations).toEqual([{ from: "2026-05-20", to: "2026-05-20" }]);
+    const editedDay = edited.series.find((s) => s.date === "2026-05-20")!;
+    expect(editedDay.intakeKcal).toBe(900);
+    expect(editedDay.dayCompleteness).toBe("uncertain");
+
+    // Delete a day's foods: no hydration, the cached day is dropped.
+    fx.hydrations.length = 0;
+    fx.versions.delete("2026-05-21");
+    fx.kcalByDate.delete("2026-05-21");
+    const deleted = await read();
+    expect(fx.hydrations).toEqual([]);
+    expect(fx.store.diaryCache.has(`${MEMBER_A_ID}|2026-05-21`)).toBe(false);
+    const deletedDay = deleted.series.find((s) => s.date === "2026-05-21")!;
+    expect(deletedDay.intakeKcal).toBeNull();
+    expect(deletedDay.dayCompleteness).toBe("untracked");
+
+    // Health changes need no Diary work but still move later estimates.
+    fx.hydrations.length = 0;
+    fx.weights.set("2026-05-28", 70);
+    const reweighed = await read();
+    expect(fx.hydrations).toEqual([]);
+    const before = warm.series.find((s) => s.date === "2026-05-29")!;
+    const after = reweighed.series.find((s) => s.date === "2026-05-29")!;
+    expect(after.trendWeightKg).not.toBe(before.trendWeightKg);
+  });
+
+  it("rebuilds cached days on an explicit recompute and writes only changed states", async () => {
+    const fx = makeReplayFixture({ from: "2026-04-01", to: "2026-05-31" });
+    await fx.service.saveProgram(fx.owner, {
+      effectiveFrom: "2026-04-01",
+      goalKind: "maintain",
+      weeklyRatePct: 0,
+      calorieFloorKcal: 1200,
+      proteinTargetMode: "g_per_kg",
+      proteinTargetValue: 1.6,
+      fatSharePct: 28,
+      dayDistribution: { mode: "even" },
+      checkInWeekday: 1,
+      coachingMode: "adaptive",
+    });
+    const firstWrites = fx.store.dailyStateWrites.length;
+    expect(firstWrites).toBeGreaterThan(0);
+
+    fx.store.dailyStateWrites.length = 0;
+    fx.hydrations.length = 0;
+    const receipt = await fx.service.recompute(fx.owner, {
+      from: "2026-05-01",
+    });
+    // 2026-05-01 through today (2026-06-01).
+    expect(receipt.recomputedDays).toBe(32);
+    // The cache is bypassed from `from`, but nothing changed so no rows move.
+    expect(fx.hydratedDays()).toBe(31);
+    expect(fx.store.dailyStateWrites).toEqual([]);
+
+    // A review moves that day and the later estimates only.
+    await fx.service.saveDayReview(fx.owner, {
+      date: "2026-05-10",
+      completeness: "fasting",
+    });
+    expect(fx.store.dailyStateWrites.length).toBeGreaterThan(0);
+    expect(
+      fx.store.dailyStateWrites.every((date) => date >= "2026-05-10"),
+    ).toBe(true);
+  });
+
+  it("serves a multi-year overview from the cache without hydrating", async () => {
+    const fx = makeReplayFixture({ from: "2024-01-01", to: "2026-05-31" });
+    await fx.service.getOverview(fx.owner, {
+      asOfDate: "2026-05-31",
+      rangeDays: 365,
+    });
+    fx.hydrations.length = 0;
+    const started = performance.now();
+    for (const rangeDays of [7, 30, 90]) {
+      await fx.service.getOverview(fx.owner, {
+        asOfDate: "2026-05-31",
+        rangeDays,
+      });
+    }
+    const elapsed = performance.now() - started;
+    expect(fx.hydrations).toEqual([]);
+    // Three warm multi-year replays; generous ceiling for CI.
+    expect(elapsed).toBeLessThan(3000);
   });
 });

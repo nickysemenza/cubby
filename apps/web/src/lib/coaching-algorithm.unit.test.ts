@@ -597,3 +597,191 @@ describe("coaching-algorithm", () => {
     expect(mostRecentCheckInDate("2026-01-28", 5)).toBe("2026-01-23"); // Previous Friday
   });
 });
+
+describe("coaching-algorithm meal coverage and replay cost", () => {
+  const ALL_SLOTS = ["breakfast", "dinner", "lunch"] as const;
+
+  function runSeries(
+    diary: Map<string, DiaryDayInput>,
+    options: {
+      from?: string;
+      to?: string;
+      reviews?: Map<
+        string,
+        { date: string; completeness: "complete"; note: null }
+      >;
+      historical?: HistoricalRecordInput[];
+    } = {},
+  ) {
+    return computeCoachingSeries({
+      from: options.from ?? "2026-03-01",
+      to: options.to ?? "2026-03-20",
+      asOfToday: "2026-04-01",
+      programs: [makeProgram({ effectiveFrom: "2026-03-01" })],
+      healthWeightsByDate: new Map(),
+      diaryByDate: diary,
+      historicalRecords: options.historical ?? [],
+      dayReviewsByDate: options.reviews ?? new Map(),
+    });
+  }
+
+  function patternedDiary() {
+    const diary = new Map<string, DiaryDayInput>();
+    for (const date of enumeratePlainDates("2026-03-01", "2026-03-14")) {
+      diary.set(date, makeDiaryDay(date, 2300, { mealSlots: ALL_SLOTS }));
+    }
+    return diary;
+  }
+
+  it("flags a past day missing a usually logged meal once a pattern exists", () => {
+    const diary = patternedDiary();
+    diary.set(
+      "2026-03-15",
+      makeDiaryDay("2026-03-15", 1500, { mealSlots: ["breakfast", "lunch"] }),
+    );
+    const day = runSeries(diary).find((d) => d.date === "2026-03-15")!;
+    expect(day.dayCompleteness).toBe("uncertain");
+    expect(day.reviewReason).toBe("missing_usual_meal");
+    expect(day.needsReview).toBe(true);
+  });
+
+  it("keeps a full-calorie day complete even when a usual meal slot is absent", () => {
+    const diary = patternedDiary();
+    diary.set(
+      "2026-03-15",
+      makeDiaryDay("2026-03-15", 2400, { mealSlots: ["breakfast", "lunch"] }),
+    );
+    const day = runSeries(diary).find((d) => d.date === "2026-03-15")!;
+    expect(day.dayCompleteness).toBe("complete");
+  });
+
+  it("needs several reference days before judging meal coverage", () => {
+    const diary = new Map<string, DiaryDayInput>();
+    for (const date of enumeratePlainDates("2026-03-01", "2026-03-03")) {
+      diary.set(date, makeDiaryDay(date, 2300, { mealSlots: ALL_SLOTS }));
+    }
+    diary.set(
+      "2026-03-04",
+      makeDiaryDay("2026-03-04", 1500, { mealSlots: ["lunch"] }),
+    );
+    const day = runSeries(diary).find((d) => d.date === "2026-03-04")!;
+    expect(day.reviewReason).not.toBe("missing_usual_meal");
+  });
+
+  it("lets the member's review override an inferred missing meal", () => {
+    const diary = patternedDiary();
+    diary.set(
+      "2026-03-15",
+      makeDiaryDay("2026-03-15", 1500, { mealSlots: ["breakfast", "lunch"] }),
+    );
+    const day = runSeries(diary, {
+      reviews: new Map([
+        [
+          "2026-03-15",
+          { date: "2026-03-15", completeness: "complete", note: null },
+        ],
+      ]),
+    }).find((d) => d.date === "2026-03-15")!;
+    expect(day.dayCompleteness).toBe("complete");
+    expect(day.completenessSource).toBe("member_review");
+    expect(day.needsReview).toBe(false);
+    expect(day.intakeKcal).toBe(1500);
+  });
+
+  it("accepts one uncounted item on an otherwise whole day as an estimate", () => {
+    const diary = patternedDiary();
+    diary.set(
+      "2026-03-15",
+      makeDiaryDay("2026-03-15", 2250, {
+        kcalStatus: "partial",
+        mealSlots: ALL_SLOTS,
+        kcalCoverage: { covered: 6, total: 7 },
+      }),
+    );
+    diary.set(
+      "2026-03-16",
+      makeDiaryDay("2026-03-16", 2250, {
+        kcalStatus: "partial",
+        mealSlots: ALL_SLOTS,
+        kcalCoverage: { covered: 4, total: 7 },
+      }),
+    );
+    const series = runSeries(diary);
+    const upgraded = series.find((d) => d.date === "2026-03-15")!;
+    expect(upgraded.dayCompleteness).toBe("complete");
+    expect(upgraded.hasEstimates).toBe(true);
+    const stillPartial = series.find((d) => d.date === "2026-03-16")!;
+    expect(stillPartial.dayCompleteness).toBe("partial");
+    expect(stillPartial.reviewReason).toBe("incomplete_food_nutrition");
+  });
+
+  it("counts a day once when Diary and an imported mirror both cover it", () => {
+    const diary = new Map([["2026-03-05", makeDiaryDay("2026-03-05", 2100)]]);
+    const historical: HistoricalRecordInput[] = [
+      {
+        recordKind: "daily_intake",
+        date: "2026-03-05",
+        source: "synthetic_app",
+        externalKey: "day-1",
+        sourcePrecedenceRank: 10,
+        payload: {
+          kind: "daily_intake",
+          kcal: 2100,
+          completeness: "complete",
+          isEstimate: false,
+        },
+      },
+      {
+        recordKind: "food_entry",
+        date: "2026-03-05",
+        source: "synthetic_app",
+        externalKey: "food-1",
+        sourcePrecedenceRank: 10,
+        payload: {
+          kind: "food_entry",
+          name: "Synthetic oats",
+          kcal: 900,
+          isEstimate: false,
+        },
+      },
+    ];
+    const day = runSeries(diary, {
+      historical,
+      to: "2026-03-05",
+    }).find((d) => d.date === "2026-03-05")!;
+    expect(day.intakeKcal).toBe(2100);
+    expect(day.intakeSource).toBe("cubby_diary");
+  });
+
+  it("replays three years of daily evidence quickly and deterministically", () => {
+    const from = "2024-01-01";
+    const to = "2026-12-31";
+    const dates = enumeratePlainDates(from, to);
+    const diary = new Map<string, DiaryDayInput>();
+    const weights = new Map<string, number>();
+    dates.forEach((date, i) => {
+      diary.set(
+        date,
+        makeDiaryDay(date, 2100 + ((i * 37) % 400), { mealSlots: ALL_SLOTS }),
+      );
+      if (i % 2 === 0) weights.set(date, 85 - i * 0.01 + ((i * 7) % 5) * 0.1);
+    });
+    const params = {
+      from,
+      to,
+      asOfToday: "2027-01-01",
+      programs: [makeProgram({ effectiveFrom: from })],
+      healthWeightsByDate: weights,
+      diaryByDate: diary,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+    };
+    const started = performance.now();
+    const first = computeCoachingSeries(params);
+    const elapsed = performance.now() - started;
+    expect(first).toHaveLength(dates.length);
+    // Generous ceiling for CI; a full replay is a few milliseconds locally.
+    expect(elapsed).toBeLessThan(1500);
+    expect(computeCoachingSeries(params)).toEqual(first);
+  });
+});

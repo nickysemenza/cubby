@@ -332,6 +332,8 @@ enum CoachingFormat {
             return "Foods were logged without calorie totals."
         case .noEatenFoodsWithPlansOrSkips:
             return "Meals were planned or skipped with no eaten foods logged."
+        case .missingUsualMeal:
+            return "A meal you usually log is missing and the day's total is below your usual intake."
         case .unrecognized(let value):
             return value.replacingOccurrences(of: "_", with: " ").capitalized
         }
@@ -350,6 +352,8 @@ enum CoachingFormat {
             return "Missing calorie data"
         case .noEatenFoodsWithPlansOrSkips:
             return "Planned or skipped meals with no eaten logs"
+        case .missingUsualMeal:
+            return "Usual meal missing"
         case .unrecognized(let value):
             return value.replacingOccurrences(of: "_", with: " ").capitalized
         }

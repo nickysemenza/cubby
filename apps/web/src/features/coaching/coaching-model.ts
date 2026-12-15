@@ -170,6 +170,7 @@ export const DAY_REVIEW_REASON_LABELS: Record<DayReviewReason, string> = {
   incomplete_food_nutrition: "Some items missing calories",
   missing_kcal_data: "Logged items missing calories",
   no_eaten_foods_with_plans_or_skips: "Only planned or skipped items",
+  missing_usual_meal: "A usual meal is missing",
 };
 
 export const CHECK_IN_STATUS_LABELS: Record<CheckInDecisionStatus, string> = {
