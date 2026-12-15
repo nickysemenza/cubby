@@ -1,10 +1,12 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { resolveRecipeServingValue } from "@cubby/schemas/recipe-shared";
+import { resolveRecipeServingBounds } from "@cubby/schemas/recipe-shared";
 import { sql, and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { recipeYieldGrams } from "~/lib/preparation-yield";
+import { scaleEstimate } from "~/lib/nutrition-estimates";
+import { formatEstimate } from "~/lib/nutrition-format";
+import { recipeYieldGramRange } from "~/lib/preparation-yield";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -15,7 +17,6 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
-import { kcalFact } from "~/server/domains/product/repo/nutrition-facts";
 import { buildRecipeEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
   EmbeddingLoadOptions,
@@ -102,27 +103,37 @@ const loadRecipeFacts: SearchFactLoader = async (db, refs) => {
     );
   return new Map(
     rows.map((row) => {
-      const grams = recipeYieldGrams(row.yield);
-      const servings = resolveRecipeServingValue(row);
+      const grams = recipeYieldGramRange(row.yield);
+      const servings = resolveRecipeServingBounds(row);
       const kcal = row.totals?.nutrition.kcal;
-      const known = kcal?.status === "complete" || kcal?.status === "partial";
-      return [
-        row.id,
-        [
-          ...(grams == null
-            ? []
-            : [`${wasmServerFormat.format_number(Math.round(grams))} g batch`]),
-          // A partial sum is a floor, never the dish's calories.
-          ...(known
-            ? [
-                `${kcal.status === "partial" ? "at least " : ""}${kcalFact(
-                  kcal.lower / (servings ?? 1),
-                  servings ? "serving" : "batch",
-                )}`,
-              ]
-            : []),
-        ],
-      ];
+      const energy =
+        kcal && servings
+          ? scaleEstimate(
+              kcal,
+              1 / (servings.upper ?? servings.lower),
+              servings.upper == null ? undefined : 1 / servings.lower,
+            )
+          : kcal;
+      const facts: string[] = [];
+      if (grams) {
+        const low = wasmServerFormat.format_number(Math.round(grams.lower));
+        const high =
+          grams.upper == null
+            ? null
+            : wasmServerFormat.format_number(Math.round(grams.upper));
+        facts.push(
+          `${high == null ? low : low === high ? "≈" + low : low + "–" + high} g batch`,
+        );
+      }
+      if (energy?.status === "complete" || energy?.status === "partial")
+        facts.push(
+          formatEstimate(
+            energy,
+            "kcal",
+            servings ? "kcal/serving" : "kcal/batch",
+          ),
+        );
+      return [row.id, facts];
     }),
   );
 };

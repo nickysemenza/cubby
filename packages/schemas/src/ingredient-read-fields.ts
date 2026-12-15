@@ -48,7 +48,13 @@ export function ingredientReadSchemas<S extends z.ZodRawShape>(
         unit: z.union([z.literal("g"), z.literal("ml")]),
         per100: nutritionEstimate,
         products: z.array(
-          ingredientNutritionProductOut.extend({ stocked: z.boolean() }),
+          ingredientNutritionProductOut.extend({
+            stocked: z.boolean(),
+            formulationKey: z.string().optional(),
+            lowerFor: z.array(z.string()).optional(),
+            upperFor: z.array(z.string()).optional(),
+            referenceFdcId: z.number().int().optional(),
+          }),
         ),
       })
       .optional(),

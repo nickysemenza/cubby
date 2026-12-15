@@ -108,6 +108,15 @@ export function productEvidence(
   };
 }
 
+export function genericReferenceId(food: FoodSummary | null) {
+  return food &&
+    !food.brandedFoodInfo &&
+    (food.foodInfo.data_type === "sr_legacy_food" ||
+      food.foodInfo.data_type === "foundation_food")
+    ? food.fdc_id
+    : undefined;
+}
+
 /** Package size is irrelevant only after verification of the same recipe.
  * With no manufacturer reference, require the full normalized label signature
  * as well as an explicitly identified variant and ingredient list. */
@@ -115,6 +124,10 @@ export function formulationId(
   label: ProductLabelNutrition | null,
   food: FoodSummary | null,
 ) {
+  // Only an explicit link to the very same USDA reference is shared.
+  // A similar name, another preparation or a package label is independent.
+  if (!label && genericReferenceId(food) != null)
+    return JSON.stringify(["reference", food?.fdc_id]);
   const proof = label?.formulation;
   if (proof?.manufacturerReference)
     return JSON.stringify(["manufacturer", proof.manufacturerReference]);

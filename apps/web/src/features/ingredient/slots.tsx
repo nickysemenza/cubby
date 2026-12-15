@@ -16,6 +16,7 @@ import { NutritionLabel } from "~/features/nutrition/nutrition-label";
 import { ProductNutritionLabel } from "~/features/nutrition/product-nutrition-label";
 import { RecipeUsagesTable } from "~/features/recipe/recipe-usages-table";
 import { useReparseUsage } from "~/features/recipe/use-reparse-usage";
+import { ingredientSources } from "~/lib/ingredient-sources";
 import { productEvidence } from "~/lib/label-nutrition";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { formatCurrency } from "~/lib/number-format";
@@ -25,6 +26,7 @@ import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { NestedSheet } from "~/ui/surfaces/nested-sheet";
 import { Stack } from "~/ui/surfaces/stack";
 
 function ratioText(
@@ -48,6 +50,7 @@ function ratioText(
 export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
   record: ingredient,
 }) => {
+  const [selected, setSelected] = useState<NutrientKey | null>(null);
   const [view, setView] = useState("recipe");
   const products = ingredient.product.map((p) => ({
     id: p.id,
@@ -119,47 +122,131 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         : meta.unit === "UG"
           ? "µg"
           : meta.unit.toLowerCase();
-    if (!hasKnownEstimate(estimate)) return null;
-    const { lower, upper, coverage } = estimate;
-    const source = (id?: string) => products.find((p) => p.id === id);
-    const low = source(coverage.lowerProductId);
-    const high = source(coverage.upperProductId);
+    const groups = ingredientSources(products, amount, nutrition);
+    const rank = (group: (typeof groups)[number]) => {
+      if (group.lowerFor.includes(key)) return 0;
+      if (group.upperFor.includes(key)) return 1;
+      return hasKnownEstimate(group.nutrition[key]) ? 2 : 3;
+    };
+    groups.sort((a, b) => rank(a) - rank(b));
+    const known = hasKnownEstimate(estimate);
+    const coverage = "coverage" in estimate ? estimate.coverage : undefined;
+    const precision = (n: number) => Number(n.toPrecision(7));
     return (
-      <>
-        <Description>
-          {Number(lower.toPrecision(6))} {suffix}
-          {low && (
-            <>
-              {" "}
-              · <EntityRefLink entity="product" data={low} />
-            </>
-          )}
-        </Description>
-        {upper != null && upper !== lower && (
-          <Description>
-            {Number(upper.toPrecision(6))} {suffix}
-            {high && (
-              <>
-                {" "}
-                · <EntityRefLink entity="product" data={high} />
-              </>
+      <NestedSheet
+        open
+        title={meta.displayName}
+        onClose={() => setSelected(null)}
+      >
+        <div className="space-y-3 p-5">
+          <h3 className="pr-10 text-lg font-semibold">
+            {meta.displayName} · {amount.value} {unit}
+          </h3>
+          <p className="text-2xl font-semibold tabular-nums">
+            {formatEstimate(
+              estimate,
+              key === "kcal" ? "kcal" : "macro",
+              suffix,
             )}
-          </Description>
-        )}
-        {coverage.alternativesTotal != null && (
-          <Description>
-            {coverage.alternativesTotal === 1
-              ? "One formulation reports this nutrient."
-              : `${coverage.alternativesCovered} of ${coverage.alternativesTotal} formulations report this nutrient.`}
-          </Description>
-        )}
-        {coverage.mean != null && upper != null && (
-          <Description>
-            Mean of distinct formulations ·{" "}
-            {Number(coverage.mean.toPrecision(5))} {suffix}
-          </Description>
-        )}
-      </>
+          </p>
+          {coverage?.alternativesTotal != null && (
+            <Description>
+              {coverage.alternativesTotal === 1 &&
+              coverage.alternativesCovered === 1
+                ? "One formulation reports this nutrient."
+                : `${coverage.alternativesCovered} of ${coverage.alternativesTotal} formulations report this nutrient.`}
+            </Description>
+          )}
+          {known && coverage?.mean != null && estimate.upper != null && (
+            <Description>
+              Mean of distinct formulations · {trimAmount(coverage.mean)}{" "}
+              {suffix}
+            </Description>
+          )}
+          <div className="divide-y border-t">
+            {groups.map((group) => {
+              const value = group.nutrition[key];
+              const low = group.lowerFor.includes(key),
+                high = group.upperFor.includes(key);
+              const first = group.packages[0]!;
+              const evidence = "coverage" in value ? value.coverage : undefined;
+              const supplier =
+                group.packages.find((p) => p.id === evidence?.lowerProductId) ??
+                first;
+              const { labelNutrition, food } = supplier;
+              const printed = labelNutrition?.nutrients[key];
+              const source = group.referenceFdcId
+                ? "USDA reference"
+                : printed != null
+                  ? "Package label"
+                  : evidence?.inferredZero
+                    ? "Inferred zero"
+                    : food
+                      ? "USDA"
+                      : "Product mapping";
+              const label =
+                known && estimate.upper != null
+                  ? low
+                    ? "Low"
+                    : high
+                      ? "High"
+                      : null
+                  : null;
+              const included =
+                known &&
+                hasKnownEstimate(value) &&
+                !(
+                  value.coverage.inferredZero &&
+                  (estimate.upper ?? estimate.lower) > 0
+                );
+              return (
+                <div key={group.formulationKey} className="space-y-1 py-3">
+                  <div className="flex flex-wrap justify-between gap-2 font-medium">
+                    <span>{first.brandName || first.name}</span>
+                    <span className="tabular-nums">
+                      {label && `${label} · `}
+                      {included
+                        ? `${precision(value.lower)} ${suffix}`
+                        : "Not counted"}
+                    </span>
+                  </div>
+                  {included ? (
+                    <Description>
+                      {source} ·{" "}
+                      {printed != null && labelNutrition && unit === "g"
+                        ? `${printed} ${suffix} × ${amount.value} g ÷ ${labelNutrition.servingGrams} g`
+                        : food && source.startsWith("USDA")
+                          ? food.foodInfo.description
+                          : supplier.name}
+                    </Description>
+                  ) : (
+                    <Description>
+                      {evidence?.inferredZero
+                        ? "A reported value takes precedence over an inferred zero."
+                        : "No supported value for this amount."}
+                    </Description>
+                  )}
+                  <Disclosure
+                    keepFolded
+                    summary={
+                      group.packages.length === 1
+                        ? "View package"
+                        : `${group.packages.length} packages`
+                    }
+                  >
+                    {group.packages.map((p) => (
+                      <div key={p.id}>
+                        <EntityRefLink entity="product" data={p} />
+                        {p.stocked && " · In stock"}
+                      </div>
+                    ))}
+                  </Disclosure>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </NestedSheet>
     );
   };
   return (
@@ -191,8 +278,9 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
           <NutritionLabel
             estimates={nutrition}
             servingLabel={`Per ${amount.value} ${unit} · ${products.length} ${products.length === 1 ? "product" : "products"}`}
-            explain={detail}
+            explain={setSelected}
           />
+          {selected && detail(selected)}
           {density.length > 0 && (
             <Description>
               {ratioText(density, products.length, trimAmount)} g protein / 100

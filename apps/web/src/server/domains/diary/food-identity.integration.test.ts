@@ -258,6 +258,13 @@ describe("diary food identity reads", () => {
       totals: batchKcal(1200),
       totalsComputedAt: new Date(),
     });
+    const facts = await recipeSearch.facts(ctx.db, [
+      { entityKind: "recipe", entityId: dish.id },
+    ]);
+    expect(facts.get(dish.id)).toEqual([
+      "800–1000 g batch",
+      "200–300 kcal/serving",
+    ]);
     const cooked = await insertFieldsFixture(ctx.db, "meal", {
       date: daysAgo(1),
       mealType: "dinner",
