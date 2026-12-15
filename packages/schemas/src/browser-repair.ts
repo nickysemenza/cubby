@@ -291,6 +291,10 @@ export const browserRepairProposalStatus = z.enum([
   "approved",
   "rejected",
   "applied",
+  "partially_applied",
+  "failed",
+  "findings_only",
+  "reverted",
   "expired",
 ]);
 export type BrowserRepairProposalStatus = z.infer<
@@ -335,12 +339,58 @@ export type BrowserRepairProposalPayload = z.infer<
   typeof browserRepairProposalPayload
 >;
 
+const browserRepairUndoRecord = z.object({
+  reversible: z.boolean(),
+  undoneAt: z.string().optional(),
+  kind: z.enum([
+    "link_expense_product",
+    "attach_product_cover",
+    "update_product_metadata",
+    "update_purchase_metadata",
+    "record_browser_evidence",
+    "note_financial_discrepancy",
+  ]),
+  expenseShortcode: z.string().optional(),
+  productShortcode: z.string().optional(),
+  createdProductShortcode: z.string().optional(),
+  attachedImageShortcode: z.string().optional(),
+  purchaseShortcode: z.string().optional(),
+  vendorId: z.string().optional(),
+  orderKey: z.string().optional(),
+  before: z
+    .object({
+      productId: z.string().nullable().optional(),
+      name: z.string().nullable().optional(),
+      brandId: z.string().nullable().optional(),
+      notes: z.string().nullable().optional(),
+      orderId: z.string().nullable().optional(),
+      locatorDetailUrl: z.string().nullable().optional(),
+      locatorExisted: z.boolean().optional(),
+    })
+    .optional(),
+  after: z
+    .object({
+      productId: z.string().nullable().optional(),
+      name: z.string().nullable().optional(),
+      brandId: z.string().nullable().optional(),
+      notes: z.string().nullable().optional(),
+      orderId: z.string().nullable().optional(),
+      locatorDetailUrl: z.string().nullable().optional(),
+    })
+    .optional(),
+});
+export type BrowserRepairUndoRecord = z.infer<typeof browserRepairUndoRecord>;
+
 const browserRepairActionOutcome = z.object({
   actionId: z.string(),
   kind: z.string(),
-  status: z.enum(["applied", "skipped", "failed"]),
+  status: z.enum(["applied", "skipped", "failed", "undone"]),
   detail: z.string(),
   entityShortcode: z.string().optional(),
+  decisionSource: z.enum(["auto", "member"]).optional(),
+  tier: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
+  landedCostAttribution: z.boolean().optional(),
+  undo: browserRepairUndoRecord.optional(),
 });
 export type BrowserRepairActionOutcome = z.infer<
   typeof browserRepairActionOutcome
@@ -350,6 +400,12 @@ export const browserRepairApplySummary = z.object({
   appliedCount: z.number().int().nonnegative(),
   skippedCount: z.number().int().nonnegative(),
   failedCount: z.number().int().nonnegative(),
+  undoneCount: z.number().int().nonnegative().optional(),
+  decisionSource: z.enum(["auto", "member", "mixed"]).optional(),
+  readbackVerified: z.boolean().optional(),
+  readbackNote: z.string().optional(),
+  autoApprovedActionIds: z.array(z.string()).optional(),
+  pendingReviewActionIds: z.array(z.string()).optional(),
   outcomes: z.array(browserRepairActionOutcome),
 });
 export type BrowserRepairApplySummary = z.infer<
@@ -435,6 +491,8 @@ export const browserLiveStateSchema = z.object({
       url: z.string(),
       title: z.string(),
       kind: z.string(),
+      capturedAt: z.string().optional(),
+      quote: z.string().optional(),
     }),
   ),
   /** Preview metadata for staged media keys observed in this Run (for approval UI). */
@@ -445,6 +503,22 @@ export const browserLiveStateSchema = z.object({
         src: z.string(),
         alt: z.string(),
         pageUrl: z.string(),
+        width: z.number().int().nonnegative().optional(),
+        height: z.number().int().nonnegative().optional(),
+        clefVerified: z.boolean().optional(),
+        clefConfidence: z.number().nullable().optional(),
+      }),
+    )
+    .optional(),
+  /** Member-confirmed opt-in screenshots attached to this Run as visual evidence. */
+  screenshots: z
+    .array(
+      z.object({
+        imageShortcode: imageShortcode,
+        pageUrl: z.string(),
+        title: z.string(),
+        capturedAt: z.string(),
+        note: z.string().optional(),
       }),
     )
     .optional(),
@@ -544,4 +618,26 @@ export const browserApprovalDecisionInput = z
   });
 export type BrowserApprovalDecisionInput = z.infer<
   typeof browserApprovalDecisionInput
+>;
+
+export const browserUndoDecisionInput = z.object({
+  proposalId: z.uuid(),
+  /** Specific action IDs to undo; omit to undo every reversible applied action. */
+  actionIds: z.array(z.string().trim().min(1).max(64)).max(25).optional(),
+});
+export type BrowserUndoDecisionInput = z.infer<typeof browserUndoDecisionInput>;
+
+export const browserAttachScreenshotInput = z.object({
+  /** PNG, JPEG, or WebP data URL (capped at ~4 MB encoded). */
+  dataUrl: z
+    .string()
+    .min(32)
+    .max(5_500_000)
+    .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/u),
+  pageUrl: z.string().url().max(2_048),
+  title: z.string().trim().max(240).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+export type BrowserAttachScreenshotInput = z.infer<
+  typeof browserAttachScreenshotInput
 >;

@@ -124,12 +124,14 @@ import { readMemberSettings } from "../repo/settings";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor, type StoreVendor } from "../repo/store-resolver";
 import {
+  attachBrowserRunScreenshotForGrant,
   claimNextBrowserCommand,
   decideBrowserRunProposalForGrant,
   readBrowserRunStatusForGrant,
   reportBrowserCommandResult,
   respondBrowserInterventionForGrant,
   startBrowserInvestigateFromGrant,
+  undoBrowserRunProposalForGrant,
 } from "./browser-repair";
 import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
 import {
@@ -1166,6 +1168,10 @@ export function captureDepsForDatabase(
       decideBrowserRunProposalForGrant(db, grant, shortcode, input),
     runIntervention: (grant, shortcode, input) =>
       respondBrowserInterventionForGrant(db, grant, shortcode, input),
+    runUndo: (grant, shortcode, input) =>
+      undoBrowserRunProposalForGrant(db, grant, shortcode, input),
+    runScreenshot: (grant, shortcode, input) =>
+      attachBrowserRunScreenshotForGrant(db, grant, shortcode, input),
     search: async (grant, input) => {
       const pattern = `%${input.query.replace(/[%_\\]/gu, "\\$&")}%`;
       const [householdHits, ownedPurchases] = await Promise.all([

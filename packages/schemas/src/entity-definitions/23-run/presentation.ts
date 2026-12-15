@@ -87,6 +87,13 @@ export const runPresentation = defineEntityPresentation({
     sections: [
       {
         kind: "slot",
+        id: "browser-repair",
+        group: "standalone",
+        title: "Browser repair",
+        leadsRunConsole: true,
+      },
+      {
+        kind: "slot",
         id: "diagnostics",
         group: "standalone",
         title: "Work",
@@ -305,6 +312,7 @@ export const runPresentation = defineEntityPresentation({
               "purchase_validation",
               "product_enrichment",
               "photo_inventory",
+              "purchase_repair",
               "mail_search",
               "mail_discovery",
             ],

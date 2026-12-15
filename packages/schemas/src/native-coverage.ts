@@ -485,6 +485,10 @@ export const nativeCoverage = {
       { section: "photo-batch", label: "Review photo groups on web" },
       "Comparing candidates, editing proposed Products and ownership, and approving or discarding photo groups are reviewed on web.",
     ),
+    "run.browser-repair": handoff(
+      { section: "browser-repair", label: "Review browser repair on web" },
+      "Reviewing held browser repair actions, undoing changes, and inspecting captured page evidence happen on web or in the Chrome Side Panel.",
+    ),
     // Reconciliation is web's: attaching expenses and products, splitting, and the totals they
     // change are reviewed beside the line evidence web draws.
     "purchase.reconciliation": handoff(

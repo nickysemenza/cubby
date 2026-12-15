@@ -1023,10 +1023,45 @@ export function browserRepairExtension(input: {
         },
       }),
 
-      defineTool({
-        name: "propose_purchase_repair",
-        description:
-          "Record your cited investigation findings and concrete, safe repair actions for the target Purchase. In 'investigate' mode or when there are 0 repair actions, this completes the run. In 'repair' mode with actions, this parks durably until the member approves or rejects your proposal, then unlocks apply_purchase_repair on approval.",
+          defineTool({
+            name: "search_product_candidates",
+            description:
+              "Search Cubby's full Product catalog by item name, brand, and vendor SKU using bulk candidate matching and external-ID collision checks. ALWAYS call this before proposing createProduct so you reuse existing Products and avoid duplicates.",
+            parameters: Type.Object({
+              items: Type.Array(
+                Type.Object({
+                  name: Type.String(),
+                  brand: Type.Optional(Type.String()),
+                  sku: Type.Optional(Type.String()),
+                }),
+                { minItems: 1, maxItems: 20 },
+              ),
+            }),
+            replay: "safe",
+            execute: async (rawArgs) => {
+              const parsed = z
+                .object({
+                  items: z
+                    .array(
+                      z.object({
+                        name: z.string().trim().min(1).max(300),
+                        brand: z.string().trim().max(120).optional(),
+                        sku: z.string().trim().max(120).optional(),
+                      }),
+                    )
+                    .min(1)
+                    .max(20),
+                })
+                .parse(rawArgs);
+              const out = await services().searchRepairProductCandidates(parsed);
+              return jsonResult(out);
+            },
+          }),
+
+          defineTool({
+            name: "propose_purchase_repair",
+            description:
+              "Record your cited investigation findings and concrete, safe repair actions for the target Purchase. Safe reversible Tier 1-2 repairs (verified order URLs, missing Clef-verified covers, exact Product links/creates after catalog lookup) apply automatically with instant Undo. Ambiguous, overwrite, or financial items stay held for member approval.",
         parameters: proposeRepairSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
@@ -1119,6 +1154,8 @@ export function browserRepairExtension(input: {
           });
 
           const needsApproval = saved.status === "proposed";
+          const autoAppliedCount = saved.applyResult?.appliedCount ?? 0;
+          const pendingReviewCount = saved.pendingReviewActionIds?.length ?? 0;
 
           await api.commit(async (tx) => {
             const doc = await tx.doc(
@@ -1131,12 +1168,16 @@ export function browserRepairExtension(input: {
               status: saved.status,
               proposal,
               approvedActionIds: saved.approvedActionIds,
-              applyResult: null,
+              applyResult: saved.applyResult ?? null,
             };
             doc.stage = needsApproval ? "awaiting_approval" : "completed";
             doc.stageLabel = needsApproval
-              ? `Ready for approval (${proposal.actions.length} proposed repair${proposal.actions.length === 1 ? "" : "s"})`
-              : "Investigation complete";
+              ? autoAppliedCount > 0
+                ? `Applied ${autoAppliedCount} · Review ${pendingReviewCount} remaining`
+                : `Review ${pendingReviewCount || proposal.actions.length} change${(pendingReviewCount || proposal.actions.length) === 1 ? "" : "s"}`
+              : autoAppliedCount > 0
+                ? `Applied ${autoAppliedCount} change${autoAppliedCount === 1 ? "" : "s"}`
+                : "Investigation complete";
           }, context);
 
           await api.details(
@@ -1144,6 +1185,8 @@ export function browserRepairExtension(input: {
               stage: needsApproval ? "awaiting_approval" : "completed",
               proposalId,
               actionCount: proposal.actions.length,
+              autoAppliedCount,
+              pendingReviewCount,
               findingCount: proposal.findings.length,
             },
             context,
@@ -1165,7 +1208,9 @@ export function browserRepairExtension(input: {
                 proposalId,
                 status: saved.status,
                 summary: proposal.summary,
+                autoAppliedCount,
                 findingCount: proposal.findings.length,
+                ...(saved.applyResult ? { applyResult: saved.applyResult } : {}),
               },
               { control: { terminate: true } },
             );
