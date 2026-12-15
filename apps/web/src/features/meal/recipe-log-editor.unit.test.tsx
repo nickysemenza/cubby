@@ -5,6 +5,12 @@ import type {
 import { mealRecipeId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -17,10 +23,6 @@ import { manualFoodTotals } from "~/lib/meal-food-nutrition";
 
 import { RecipeLogEditor } from "./recipe-log-editor";
 
-vi.mock("@tanstack/react-router", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  Link: () => <a href="/fix">Fix nutrition</a>,
-}));
 vi.mock("./use-meal-mutations", () => ({ useInvalidateMeals: () => vi.fn() }));
 
 const recipeId = testShortcode("recipe", "RCP-2AAA");
@@ -37,7 +39,7 @@ const batch: DiaryRecentPreparation = {
 };
 const subject = { kind: "recipe", recipeId } as const;
 
-function setup(options?: { closedAt?: Date | null }) {
+async function setup(options?: { closedAt?: Date | null }) {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, enabled: false } },
   });
@@ -96,21 +98,30 @@ function setup(options?: { closedAt?: Date | null }) {
     { computed: {} },
   );
   const saved = vi.fn();
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routeTree: createRootRoute({
+      component: () => (
+        <RecipeLogEditor
+          recipeId={recipeId}
+          name="Lentil stew"
+          date="2026-12-14"
+          mealType="dinner"
+          eaters={[
+            { id: first, name: "Alex" },
+            { id: second, name: "Sam" },
+          ]}
+          recentPreparation={batch}
+          onSaved={saved}
+          onCancel={vi.fn()}
+        />
+      ),
+    }),
+  });
+  await router.load();
   render(
     <QueryClientProvider client={client}>
-      <RecipeLogEditor
-        recipeId={recipeId}
-        name="Lentil stew"
-        date="2026-12-14"
-        mealType="dinner"
-        eaters={[
-          { id: first, name: "Alex" },
-          { id: second, name: "Sam" },
-        ]}
-        recentPreparation={batch}
-        onSaved={saved}
-        onCancel={vi.fn()}
-      />
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
   return { saved, client };
@@ -139,7 +150,7 @@ describe("Recipe logging", () => {
         ...options,
         mutationFn,
       });
-      const { saved } = setup();
+      const { saved } = await setup();
 
       expect(screen.getByRole("button", { name: "Leftovers" })).toHaveAttribute(
         "aria-pressed",
@@ -175,8 +186,8 @@ describe("Recipe logging", () => {
     },
   );
 
-  it("falls back to new batch when a suggested preparation is already finished", () => {
-    setup({ closedAt: new Date("2026-12-14T12:00:00Z") });
+  it("falls back to new batch when a suggested preparation is already finished", async () => {
+    await setup({ closedAt: new Date("2026-12-14T12:00:00Z") });
     expect(screen.queryByRole("button", { name: "Leftovers" })).toBeNull();
     expect(
       screen.getByLabelText("Actual cooked yield (g, optional)"),
@@ -184,7 +195,7 @@ describe("Recipe logging", () => {
   });
 
   it("shows new-batch controls and notice when a live refresh closes the leftover", async () => {
-    const { client } = setup();
+    const { client } = await setup();
     expect(screen.getByRole("button", { name: "Leftovers" })).toBeVisible();
     expect(
       screen.queryByLabelText("Actual cooked yield (g, optional)"),
