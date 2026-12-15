@@ -4,7 +4,18 @@ import CubbyKit
 import SwiftUI
 
 enum FoodIdentityPresentation {
-    static func usdaFacts(_ raw: JSONValue, kcalPer100g: Double?) -> [String] {
+    static func usdaBasisUnit(_ raw: JSONValue) -> String {
+        if let basis = raw["inferredUnitMappings"]?.arrayValue?.first(where: {
+            $0["source"]?.stringValue == "USDA nutrition"
+        })?["a"]?["unit"]?.stringValue {
+            return basis
+        }
+        let servingUnit = raw["brandedFoodInfo"]?["serving"]?["serving_size_unit"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["ml", "mlt", "mc"].contains(servingUnit ?? "") ? "ml" : "g"
+    }
+
+    static func usdaFacts(_ raw: JSONValue, kcalPer100: Double?) -> [String] {
         let brand = raw["brandedFoodInfo"]
         let info = raw["foodInfo"]
         let serving = brand?["serving"]
@@ -30,7 +41,7 @@ enum FoodIdentityPresentation {
         return [
             brandName.flatMap { $0.isEmpty ? nil : $0 } ?? brandOwner,
             dataTypeLabel,
-            kcalPer100g.map { "\(NutritionFormat.kcal($0)) kcal / 100 g" },
+            kcalPer100.map { "\(NutritionFormat.kcal($0)) kcal / 100 \(usdaBasisUnit(raw))" },
             servingLabel,
         ].compactMap { $0 }.filter { !$0.isEmpty }
     }

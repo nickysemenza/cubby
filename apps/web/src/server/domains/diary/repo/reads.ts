@@ -118,6 +118,7 @@ export async function readPersonFoodRows(
     .limit(MAX_DIARY_ROWS);
   return rows.flatMap((row): DiaryFoodRow[] => {
     const { entry } = row;
+    const { usda: _usda, ...nutrients } = entry.nutrients ?? {};
     if (entry.sourceKind === "product" && !row.productShortcode) return [];
     if (entry.sourceKind === "ingredient" && !row.ingredientShortcode)
       return [];
@@ -146,7 +147,12 @@ export async function readPersonFoodRows(
             : entry.sourceKind === "ingredient"
               ? (row.ingredientName ?? "")
               : (entry.name ?? ""),
-        nutrients: entry.sourceKind === "manual" ? entry.nutrients : null,
+        nutrients:
+          entry.sourceKind === "manual" &&
+          entry.nutrients &&
+          Object.keys(nutrients).length
+            ? nutrients
+            : null,
         amount: optionalAmountFromColumns(entry),
         isEstimate: entry.isEstimate,
         intakeState: resolved.state,

@@ -26,7 +26,7 @@ import {
   saveMealRecipePreparationOut,
 } from "./meal";
 import { mealTypeSchema } from "./meal-classification";
-import { mealFoodNutrients } from "./meal-fields";
+import { mealFoodNutrients, mealUsdaFoodSelection } from "./meal-fields";
 import {
   mealFoodAmount,
   mealIntakeIntent,
@@ -303,7 +303,19 @@ export type DiaryFoodDraft = z.infer<typeof diaryFoodDraft>;
 export const diaryLogInput = diaryMoveInput
   .omit({ entry: true })
   .extend({
-    entries: z.array(diaryFoodDraft).min(1).max(64),
+    entries: z
+      .array(
+        z.discriminatedUnion("sourceKind", [
+          ...diaryFoodDraft.options,
+          z.object({
+            ...mealUsdaFoodSelection,
+            ledgerPartyId: ledgerPartyShortcode,
+            isEstimate: z.boolean(),
+          }),
+        ]),
+      )
+      .min(1)
+      .max(64),
     intakeIntent: mealIntakeIntent.optional(),
   })
   .meta({ id: "DiaryLogInput" });

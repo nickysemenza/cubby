@@ -7,7 +7,13 @@ import {
 } from "./generated/entity-field-envelope-fields.meal.gen";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
 import { mealFoodAmount } from "./meal-amount";
-import { mealFoodNutrients, type MealFoodNutrients } from "./meal-fields";
+import {
+  mealFoodNutrients,
+  mealFoodNutrientValues,
+  mealUsdaFoodSelection,
+  mealUsdaFoodSnapshot,
+  type MealFoodNutrients,
+} from "./meal-fields";
 import {
   ledgerPartyShortcode,
   ingredientShortcode,
@@ -73,6 +79,7 @@ export const saveMealFoodInput = z.discriminatedUnion("sourceKind", [
     nutrients: mealFoodNutrients,
     amount: mealFoodAmount.nullable().optional(),
   }),
+  z.object({ ...foodEntryCommon, ...mealUsdaFoodSelection }),
 ]);
 export type SaveMealFoodInput = z.infer<typeof saveMealFoodInput>;
 export const removeMealFoodInput = z.object({
@@ -173,7 +180,8 @@ export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
     ...foodCommon,
     sourceKind: z.literal("manual"),
     id: mealFoodEntryId,
-    nutrients: mealFoodNutrients,
+    nutrients: mealFoodNutrientValues,
+    usda: mealUsdaFoodSnapshot.optional(),
   }),
 ]);
 export type MealNutritionFood = z.infer<typeof mealNutritionFood>;

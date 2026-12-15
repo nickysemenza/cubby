@@ -416,7 +416,12 @@ export const diaryHandlers = implementOperationDomain(diaryContract, {
   week: (context, input) => diaryWeek(context, input),
   log: (context, input) =>
     withTransaction(context.db, async (tx) => {
-      const result = await logDiaryFoodsTx(tx, input, context.actorContext);
+      const result = await logDiaryFoodsTx(
+        tx,
+        input,
+        context.actorContext,
+        context.usdaClient,
+      );
       await recordChange(tx, { kind: "source", categories: ["meal"] });
       return result;
     }),

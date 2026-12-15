@@ -431,9 +431,14 @@ export const mealHandlers = implementOperationDomain(mealContract, {
       context.services.recipeCosting,
     ),
   saveFoods: (context, input) =>
-    saveMealFoods(context.db, input.entries, context.actorContext),
+    saveMealFoods(
+      context.db,
+      input.entries,
+      context.actorContext,
+      context.usdaClient,
+    ),
   saveFood: (context, input) =>
-    saveMealFood(context.db, input, context.actorContext),
+    saveMealFood(context.db, input, context.actorContext, context.usdaClient),
   removeFood: (context, input) =>
     removeMealFood(context.db, input, context.actorContext),
   setIntakeIntent: (context, input) =>

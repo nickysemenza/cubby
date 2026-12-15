@@ -13,14 +13,21 @@ struct FoodIdentityTests {
                 "serving": ["serving_size": 30, "serving_size_unit": "g"],
             ],
         ]
-        let namedFacts = FoodIdentityPresentation.usdaFacts(nameAndOwner, kcalPer100g: 200)
+        let namedFacts = FoodIdentityPresentation.usdaFacts(nameAndOwner, kcalPer100: 200)
         #expect(namedFacts.first == "Example Mill")
         #expect(namedFacts.contains("Branded"))
         #expect(namedFacts.contains("200 kcal / 100 g"))
         #expect(namedFacts.last?.contains("30 g") == true)
 
         let ownerOnly: JSONValue = ["brandedFoodInfo": ["brand_name": .null, "brand_owner": "Example Foods"]]
-        #expect(FoodIdentityPresentation.usdaFacts(ownerOnly, kcalPer100g: nil) == ["Example Foods"])
+        #expect(FoodIdentityPresentation.usdaFacts(ownerOnly, kcalPer100: nil) == ["Example Foods"])
+    }
+
+    @Test func usdaUsesTheVolumeBasisForLiquidFoods() {
+        let raw: JSONValue = [
+            "brandedFoodInfo": ["serving": ["serving_size_unit": "MLT"]]
+        ]
+        #expect(FoodIdentityPresentation.usdaFacts(raw, kcalPer100: 45).contains("45 kcal / 100 ml"))
     }
 
     @Test func recipePortionsDefaultToLeftoversWhenAPreparationExists() {

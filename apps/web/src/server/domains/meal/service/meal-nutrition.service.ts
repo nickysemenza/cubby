@@ -498,6 +498,7 @@ export function assembleMealNutrition(
         }),
       );
     } else if (e.sourceKind === "manual" && e.nutrients && e.name) {
+      const { usda, ...nutrients } = e.nutrients;
       append(
         row.eaterId,
         row.eaterName,
@@ -505,11 +506,18 @@ export function assembleMealNutrition(
           ...common,
           sourceKind: "manual",
           name: e.name,
-          nutrients: e.nutrients,
-          nutritionProvenance: { source: "manual", detail: null, usda: null },
+          nutrients,
+          usda,
+          nutritionProvenance: usda
+            ? {
+                source: "usda",
+                detail: usda.food.dataTypeLabel,
+                usda: usda.food,
+              }
+            : { source: "manual", detail: null, usda: null },
           ...calculateFoodAmount(amount, {
             kind: "manual",
-            nutrients: e.nutrients,
+            nutrients,
           }),
         }),
       );

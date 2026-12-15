@@ -22,8 +22,8 @@ final class NutritionDiaryModel {
             case ingredient(id: String)
             case recipe(id: String)
             case usdaFood(
-                fdcID: String, kcalPer100g: Double?, proteinPer100g: Double?, carbsPer100g: Double?,
-                fatPer100g: Double?)
+                fdcID: Int, basisUnit: String, kcalPer100: Double?, proteinPer100: Double?,
+                carbsPer100: Double?, fatPer100: Double?)
         }
 
         let id: String
@@ -443,6 +443,34 @@ final class NutritionDiaryModel {
 
     // MARK: - Mutations (Existing Operations Only)
 
+    func saveUsdaFoodEntries(
+        slot: DiaryMealSlot,
+        existingMealID: String?,
+        editingID: String?,
+        fdcID: Int,
+        assignments: [(personID: String, amount: (value: Double, unit: String)?, scale: Double)],
+        isEstimate: Bool
+    ) async throws {
+        isMutating = true
+        defer { isMutating = false }
+
+        let entries = assignments.compactMap { assignment -> JSONValue? in
+            guard let amount = assignment.amount else { return nil }
+            var body: [String: JSONValue] = [
+                "sourceKind": .string("usda"),
+                "fdcId": .number(Double(fdcID)),
+                "ledgerPartyId": .string(assignment.personID),
+                "amount": .object(["value": .number(amount.value), "unit": .string(amount.unit)]),
+                "isEstimate": .bool(isEstimate),
+            ]
+            if let editingID, assignments.count == 1 {
+                body["id"] = .string(editingID)
+            }
+            return .object(body)
+        }
+        try await saveBatch(entries, slot: slot, mealID: existingMealID)
+    }
+
     /// Saves a product, ingredient, or manual food entry for one or multiple people in one flow.
     func saveFoodEntries(
         slot: DiaryMealSlot,
@@ -724,20 +752,21 @@ final class NutritionDiaryModel {
         }
 
         for row in usda?.items ?? [] {
+            guard let fdcID = Int(row.id), fdcID > 0 else { continue }
             let nutrients = row.raw["nutritionInfo"]?["nutrientsPer100"]
             let kcal = nutrients?["208"]?.doubleValue
             let protein = nutrients?["203"]?.doubleValue
             let carbs = nutrients?["205"]?.doubleValue
             let fat = nutrients?["204"]?.doubleValue
-            let subtitleParts = FoodIdentityPresentation.usdaFacts(row.raw, kcalPer100g: kcal)
+            let subtitleParts = FoodIdentityPresentation.usdaFacts(row.raw, kcalPer100: kcal)
             results.append(
                 FoodSearchHit(
                     id: "usda:\(row.id)", title: row.title,
                     subtitle: subtitleParts.isEmpty
                         ? "USDA FoodData Central" : subtitleParts.joined(separator: " · "),
                     kind: .usdaFood(
-                        fdcID: row.id, kcalPer100g: kcal, proteinPer100g: protein,
-                        carbsPer100g: carbs, fatPer100g: fat)))
+                        fdcID: fdcID, basisUnit: FoodIdentityPresentation.usdaBasisUnit(row.raw),
+                        kcalPer100: kcal, proteinPer100: protein, carbsPer100: carbs, fatPer100: fat)))
         }
         return results
     }
