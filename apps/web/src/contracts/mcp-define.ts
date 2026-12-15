@@ -22,6 +22,7 @@ export const kernelActionName = z.enum([
   "list",
   "search",
   "preview",
+  "renderCards",
   "resolve",
   "resolveOrCreate",
   "create",

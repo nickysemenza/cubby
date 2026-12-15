@@ -157,6 +157,11 @@ export function installToolCallTelemetryHandler(server: McpServer): void {
           "rpc.method": "tools/call",
           "mcp.tool.name": callName ?? "unknown",
           "mcp.tool.registered": registeredAtCall,
+          ...(telemetry.success && telemetry.data.identity.forwardedClient
+            ? {
+                "mcp.client.forwarded": telemetry.data.identity.forwardedClient,
+              }
+            : {}),
         });
 
         let outcome: "success" | "error" = "error";

@@ -27,6 +27,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { MCP_TOOL_DESCRIPTIONS } from "~/contracts/mcp-tools";
+import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import { mock } from "~/lib/test/mock-schema";
 import type { Database } from "~/server/db";
 import { entityMcpReadCommandSchema } from "~/server/entity-kernel/contracts";
@@ -37,6 +38,7 @@ import {
   mcpTestPrincipal,
   observedMcpRuntime,
 } from "../testing/mcp-test-utils";
+import { readForwardedMcpClient } from "./http-handler";
 import type { McpEntityExecutor } from "./kernel-actions";
 import {
   handleMcpRequest,
@@ -270,6 +272,47 @@ describe("MCP protocol smoke", () => {
     }
   });
 
+  it("serves the Orchard entity_preview MCP App resource and sanitizes X-Forwarded-User-Agent", async () => {
+    const { client, connect } = httpClient({ mode: { pin: "2026-07-28" } });
+    try {
+      await connect();
+      const { contents } = await client.readResource({
+        uri: ENTITY_PREVIEW_RESOURCE,
+      });
+      expect(contents[0]).toMatchObject({
+        uri: ENTITY_PREVIEW_RESOURCE,
+        mimeType: "text/html;profile=mcp-app",
+        text: expect.stringContaining("ui/notifications/tool-result"),
+        _meta: {
+          ui: {
+            prefersBorder: false,
+            csp: {
+              connectDomains: [],
+              resourceDomains: [expect.stringMatching(/^https?:\/\//u)],
+            },
+          },
+        },
+      });
+    } finally {
+      await client.close();
+    }
+
+    expect(
+      readForwardedMcpClient(
+        new Headers({ "x-forwarded-user-agent": "  claude-code\t /2.1  " }),
+      ),
+    ).toBe("claude-code /2.1");
+    expect(
+      readForwardedMcpClient(
+        new Headers({ "x-forwarded-user-agent": "x".repeat(120) }),
+      ),
+    ).toHaveLength(96);
+    expect(
+      readForwardedMcpClient(new Headers({ "x-forwarded-user-agent": "   " })),
+    ).toBeUndefined();
+    expect(readForwardedMcpClient(new Headers())).toBeUndefined();
+  });
+
   it("publishes command and read-only entity capabilities with a discoverable catalog", async () => {
     const [{ tools }, { resources }] = await Promise.all([
       listMcpToolCatalog(),
@@ -284,6 +327,11 @@ describe("MCP protocol smoke", () => {
 
     expect(names).toContain("entity");
     expect(names).toContain("entity_read");
+    expect(names).toContain("entity_preview");
+    expect(tools.find((tool) => tool.name === "entity_preview")).toMatchObject({
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: ENTITY_PREVIEW_RESOURCE } },
+    });
     expect(
       tools.find((tool) => tool.name === "entity_read")?.annotations
         ?.readOnlyHint,
@@ -291,6 +339,7 @@ describe("MCP protocol smoke", () => {
     expect(resources.map((resource) => resource.uri)).toEqual(
       expect.arrayContaining([
         "entities://catalog",
+        ENTITY_PREVIEW_RESOURCE,
         "skill://purchase-import/SKILL.md",
         "skill://purchase-import/references/audit.md",
       ]),

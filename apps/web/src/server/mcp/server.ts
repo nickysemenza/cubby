@@ -8,8 +8,11 @@ import {
 } from "@modelcontextprotocol/server";
 import { type JSONType, z } from "zod";
 
+import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
+import { env } from "~/env";
 import { getRuntimeInfo } from "~/server/cf-env";
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
+import entityPreviewHtml from "~/server/mcp/entity-preview.html?raw";
 import { MCP_TOOL_SOURCES } from "~/server/mcp/tool-binding";
 
 import { cubbySkillsExtension } from "./playbooks";
@@ -42,6 +45,7 @@ Public outputs omit storage-only child-row and diagnostic ids when no shortcode 
 
 Workflow tips:
 - For household workflows, use the MCP Skills extension (\`skills/list\`, \`skills/get\`, \`skill://\` resources) or call playbook.list and playbook.get on clients without Skills support.
+- For visual record cards in MCP Apps clients, call entity_preview.show with 1–20 shortcodes; ordinary data reads stay on entity_read.
 - Reads go through entity_read ({action:"list", input:{entity:"product"}} or {action:"get", input:{entity:"product", id:"PRD-…"}}), writes through entity ({action:"create", input:{entity:"product", data:{…}}}); consult entity({action:"describe", input:{actions:["create"], entity:"recipe"}}) or entity_read({action:"describe", input:{actions:["list"], entity:"product"}}) when an entity/action schema is unclear. search_read.global searches every indexed entity at once. Project, task, and expense records use the same two tools; a project's markdown notes come back from entity_read.get(project).
 - For known shortcodes of one kind, use entity_read.list with \`filters: { ids: [...] }\` (up to 500 ids) and follow nextCursor. This batches the reads into pages.
 - Ingredients and plants: batch-resolve names with entity.resolve ({entity:"ingredient", names} or {entity:"plant", plants}) instead of one search+create per name. A Planting names its Plant, never free-text variety. entity_read.resolve {entity:"vendor", names} reads a merchant name's Vendor by name or alias, reports a name Vendors share as ambiguous, and never creates one.
@@ -133,6 +137,36 @@ function registerEntityCatalog(server: McpServer) {
   );
 }
 
+function registerEntityPreviewResource(server: McpServer) {
+  server.registerResource(
+    "entity_preview",
+    ENTITY_PREVIEW_RESOURCE,
+    {
+      description:
+        "Compact, read-only Orchard inline previews of Cubby records.",
+      mimeType: "text/html;profile=mcp-app",
+    },
+    async () => ({
+      contents: [
+        {
+          uri: ENTITY_PREVIEW_RESOURCE,
+          mimeType: "text/html;profile=mcp-app",
+          text: entityPreviewHtml,
+          _meta: {
+            ui: {
+              prefersBorder: false,
+              csp: {
+                connectDomains: [],
+                resourceDomains: [new URL(env.R2_PUBLIC_URL).origin],
+              },
+            },
+          },
+        },
+      ],
+    }),
+  );
+}
+
 /** Production reports its deployed commit; every other environment marks itself `dev-`. */
 function mcpServerVersion(): string {
   const { release, worker } = getRuntimeInfo();
@@ -154,6 +188,7 @@ export function createMcpServer() {
   );
   registerMcpTools(server, MCP_TOOL_SOURCES, MCP_TOOL_DECLARATIONS);
   registerEntityCatalog(server);
+  registerEntityPreviewResource(server);
   cubbySkillsExtension.attach(server);
   installToolCallTelemetryHandler(server);
   installMockStrippedListToolsHandler(server);
