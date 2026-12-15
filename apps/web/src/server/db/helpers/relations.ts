@@ -251,41 +251,27 @@ export const recipeSourceRelations = {
   cookbook: { columns: { shortcode: true, name: true } },
 } as const;
 
+/** A line's or option's target: a plain Ingredient or a sub-recipe. */
+const recipeLineTargetRelations = {
+  ingredient: true,
+  subRecipe: {
+    with: {
+      ...recipeSourceRelations,
+      defaultSubstituteIngredient: {
+        columns: { shortcode: true, name: true },
+      },
+    },
+  },
+} as const;
+
 const recipeSectionsRelation = {
   orderBy: sectionOrder,
   with: {
     ingredients: {
       orderBy: sectionOrder,
       with: {
-        ingredient: {
-          with: {
-            recipe: {
-              with: {
-                ...recipeSourceRelations,
-                defaultSubstituteIngredient: {
-                  columns: { shortcode: true, name: true },
-                },
-              },
-            },
-          },
-        },
-        options: {
-          orderBy: sectionOrder,
-          with: {
-            ingredient: {
-              with: {
-                recipe: {
-                  with: {
-                    ...recipeSourceRelations,
-                    defaultSubstituteIngredient: {
-                      columns: { shortcode: true, name: true },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
+        ...recipeLineTargetRelations,
+        options: { orderBy: sectionOrder, with: recipeLineTargetRelations },
       },
     },
   },
@@ -308,7 +294,6 @@ export const relations = {
             },
           },
         },
-        recipe: { with: recipeSourceRelations },
         recipeSectionIngredient: {
           with: {
             recipeSection: {
@@ -477,8 +462,8 @@ export const relations = {
       },
     },
     // Lean variant for the recipe LIST: same nested ingredient graph as `full`
-    // (the `ingredient.recipe` join is load-bearing — it drives the
-    // "ingredient" vs "recipe" discriminator in sectionIngredientToAPI), but
+    // (the `subRecipe` join is load-bearing — it drives the "ingredient" vs
+    // "recipe" discriminator in sectionIngredientToAPI), but
     // omits `images`, which the list table never renders. Keeps the wire
     // payload and one per-recipe lateral join off the hot list query.
     list: {

@@ -5,7 +5,7 @@ import type {
 } from "@cubby/schemas/recipe";
 import { foodSummary } from "@cubby/usda";
 import { and, asc, inArray, sql } from "drizzle-orm";
-import { groupBy, keyBy } from "es-toolkit";
+import { groupBy, keyBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import {
@@ -34,6 +34,14 @@ import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 
 import { reportRows } from "./query";
 
+const costingRecipeColumns = {
+  id: recipe.id,
+  shortcode: recipe.shortcode,
+  name: recipe.name,
+  yield: recipe.yield,
+  defaultSubstituteIngredientId: recipe.defaultSubstituteIngredientId,
+};
+
 /** Only retained food publications enter the same unit and costing engine as Recipe detail. */
 export async function readRecipeWaterfall(db: Database) {
   const result = {
@@ -48,13 +56,7 @@ export async function readRecipeWaterfall(db: Database) {
   // Load only the calculation columns that `computeRecipeCosting` consumes,
   // skipping instructions, cookbooks, display images, and full Product/AI projections.
   const recipeRows = await getDb(db)
-    .select({
-      id: recipe.id,
-      shortcode: recipe.shortcode,
-      name: recipe.name,
-      yield: recipe.yield,
-      defaultSubstituteIngredientId: recipe.defaultSubstituteIngredientId,
-    })
+    .select(costingRecipeColumns)
     .from(recipe)
     .where(notDeleted(recipe));
   if (!recipeRows.length) return result;
@@ -83,6 +85,7 @@ export async function readRecipeWaterfall(db: Database) {
           id: recipeSectionIngredient.id,
           recipeSectionId: recipeSectionIngredient.recipeSectionId,
           ingredientId: recipeSectionIngredient.ingredientId,
+          subRecipeId: recipeSectionIngredient.subRecipeId,
           amounts: recipeSectionIngredient.amounts,
           rawLine: recipeSectionIngredient.rawLine,
           modifier: recipeSectionIngredient.modifier,
@@ -119,6 +122,7 @@ export async function readRecipeWaterfall(db: Database) {
             recipeSectionIngredientOption.recipeSectionIngredientId,
           sortOrder: recipeSectionIngredientOption.sortOrder,
           ingredientId: recipeSectionIngredientOption.ingredientId,
+          subRecipeId: recipeSectionIngredientOption.subRecipeId,
           amounts: recipeSectionIngredientOption.amounts,
           quantity: recipeSectionIngredientOption.quantity,
           modifier: recipeSectionIngredientOption.modifier,
@@ -139,44 +143,71 @@ export async function readRecipeWaterfall(db: Database) {
         )
     : [];
 
-  const ingredientIdSet = new Set(lineRows.map((l) => l.ingredientId));
-  for (const o of optionRows) ingredientIdSet.add(o.ingredientId);
-  for (const r of recipeRows) {
+  // A deleted sub-recipe still resolves, so its lines stay sub-recipe lines.
+  const recipeIdSet = new Set(recipeIds);
+  const deletedSubRecipeIds = uniq(
+    [...lineRows, ...optionRows].flatMap((row) =>
+      row.subRecipeId && !recipeIdSet.has(row.subRecipeId)
+        ? [row.subRecipeId]
+        : [],
+    ),
+  );
+  const deletedSubRecipeRows = deletedSubRecipeIds.length
+    ? await getDb(db)
+        .select(costingRecipeColumns)
+        .from(recipe)
+        .where(inArray(recipe.id, deletedSubRecipeIds))
+    : [];
+
+  const ingredientIdSet = new Set(
+    [...lineRows, ...optionRows].flatMap((row) =>
+      row.ingredientId ? [row.ingredientId] : [],
+    ),
+  );
+  for (const r of [...recipeRows, ...deletedSubRecipeRows]) {
     if (r.defaultSubstituteIngredientId) {
       ingredientIdSet.add(r.defaultSubstituteIngredientId);
     }
   }
   const ingredientIds = [...ingredientIdSet];
-  if (!ingredientIds.length) return result;
 
-  const ingredientRows = await getDb(db)
-    .select({
-      id: ingredient.id,
-      shortcode: ingredient.shortcode,
-      name: ingredient.name,
-      aliases: ingredient.aliases,
-      naKinds: ingredient.naKinds,
-      recipeId: ingredient.recipeId,
-      createdAt: ingredient.createdAt,
-      updatedAt: ingredient.updatedAt,
-    })
-    .from(ingredient)
-    .where(and(notDeleted(ingredient), inArray(ingredient.id, ingredientIds)));
+  // Sub-recipe-only recipes name no Ingredient; their lines still count.
+  const ingredientRows = ingredientIds.length
+    ? await getDb(db)
+        .select({
+          id: ingredient.id,
+          shortcode: ingredient.shortcode,
+          name: ingredient.name,
+          aliases: ingredient.aliases,
+          naKinds: ingredient.naKinds,
+          createdAt: ingredient.createdAt,
+          updatedAt: ingredient.updatedAt,
+        })
+        .from(ingredient)
+        .where(
+          and(notDeleted(ingredient), inArray(ingredient.id, ingredientIds)),
+        )
+    : [];
 
-  const productRows = await getDb(db)
-    .select({
-      id: product.id,
-      shortcode: product.shortcode,
-      ingredientId: product.ingredientId,
-      categoryId: product.categoryId,
-      price: product.price,
-      labelNutrition: product.labelNutrition,
-      fdc_id: product.fdc_id,
-    })
-    .from(product)
-    .where(
-      and(notDeleted(product), inArray(product.ingredientId, ingredientIds)),
-    );
+  const productRows = ingredientIds.length
+    ? await getDb(db)
+        .select({
+          id: product.id,
+          shortcode: product.shortcode,
+          ingredientId: product.ingredientId,
+          categoryId: product.categoryId,
+          price: product.price,
+          labelNutrition: product.labelNutrition,
+          fdc_id: product.fdc_id,
+        })
+        .from(product)
+        .where(
+          and(
+            notDeleted(product),
+            inArray(product.ingredientId, ingredientIds),
+          ),
+        )
+    : [];
   const productIds = productRows.map((p) => p.id);
   const productCodes = productRows.map((p) => p.shortcode);
   const categories = productIds.length
@@ -218,7 +249,9 @@ export async function readRecipeWaterfall(db: Database) {
       )
     : [];
 
-  const recipeById = new Map(recipeRows.map((r) => [r.id, r]));
+  const recipeById = new Map(
+    [...recipeRows, ...deletedSubRecipeRows].map((r) => [r.id, r]),
+  );
   const ingredientById = new Map(ingredientRows.map((i) => [i.id, i]));
   const sectionsByRecipe = groupBy(sectionRows, (s) => s.recipeId);
   const linesBySection = groupBy(lineRows, (l) => l.recipeSectionId);
@@ -240,17 +273,12 @@ export async function readRecipeWaterfall(db: Database) {
         ingredients: (
           linesBySection[s.id] ?? []
         ).flatMap<RecipeSectionLineRead>((l) => {
-          const ing = ingredientById.get(l.ingredientId);
-          if (!ing) return [];
           const options = (
             optionsByLine[l.id] ?? []
           ).flatMap<RecipeLineOptionOut>((o) => {
-            const oIng = ingredientById.get(o.ingredientId);
-            if (!oIng) return [];
-            const oSubRecipe = oIng.recipeId
-              ? recipeById.get(oIng.recipeId)
-              : undefined;
-            if (oSubRecipe) {
+            if (o.subRecipeId) {
+              const oSubRecipe = recipeById.get(o.subRecipeId);
+              if (!oSubRecipe) return [];
               const oSub = oSubRecipe.defaultSubstituteIngredientId
                 ? ingredientById.get(oSubRecipe.defaultSubstituteIngredientId)
                 : undefined;
@@ -274,6 +302,10 @@ export async function readRecipeWaterfall(db: Database) {
                 },
               ];
             }
+            const oIng = o.ingredientId
+              ? ingredientById.get(o.ingredientId)
+              : undefined;
+            if (!oIng) return [];
             return [
               {
                 id: o.id,
@@ -310,10 +342,9 @@ export async function readRecipeWaterfall(db: Database) {
             createdAt: l.createdAt,
             updatedAt: l.updatedAt,
           };
-          const subRecipe = ing.recipeId
-            ? recipeById.get(ing.recipeId)
-            : undefined;
-          if (subRecipe) {
+          if (l.subRecipeId) {
+            const subRecipe = recipeById.get(l.subRecipeId);
+            if (!subRecipe) return [];
             return [
               {
                 ...shared,
@@ -327,6 +358,10 @@ export async function readRecipeWaterfall(db: Database) {
               },
             ];
           }
+          const ing = l.ingredientId
+            ? ingredientById.get(l.ingredientId)
+            : undefined;
+          if (!ing) return [];
           return [
             {
               ...shared,

@@ -17,6 +17,9 @@ import {
   entityExternalId,
   entityLink,
   imageDerivative,
+  recipeSection,
+  recipeSectionIngredient,
+  recipeSectionIngredientOption,
 } from "~/server/db/schema";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -344,15 +347,40 @@ describe("findReferentialLivenessViolations", () => {
     expect(await countReferentialLivenessViolations(ctx.db)).toBe(2);
   });
 
-  it("exempts sub-recipe pointers to a deleted recipe", async () => {
-    const recipe = await insertWithShortcode(ctx.db, "recipe", {
+  it("exempts lines and options that use a deleted sub-recipe", async () => {
+    const parent = await insertWithShortcode(ctx.db, "recipe", {
       name: uniq("Recipe"),
     });
-    await insertWithShortcode(ctx.db, "ingredient", {
-      name: uniq("Ingredient"),
-      recipeId: parseEntityId("recipe", recipe.id),
+    const subRecipe = await insertWithShortcode(ctx.db, "recipe", {
+      name: uniq("Recipe"),
     });
-    await softDelete(ctx.db, "Recipe", recipe.id);
+    const ingredient = await insertWithShortcode(ctx.db, "ingredient", {
+      name: uniq("Ingredient"),
+    });
+    const section = await insertAndReturn(ctx.db, recipeSection, {
+      recipeId: parseEntityId("recipe", parent.id),
+    });
+    await insertAndReturn(ctx.db, recipeSectionIngredient, {
+      recipeSectionId: section.id,
+      subRecipeId: parseEntityId("recipe", subRecipe.id),
+      amounts: [],
+    });
+    const ingredientLine = await insertAndReturn(
+      ctx.db,
+      recipeSectionIngredient,
+      {
+        recipeSectionId: section.id,
+        ingredientId: parseEntityId("ingredient", ingredient.id),
+        amounts: [],
+      },
+    );
+    await insertAndReturn(ctx.db, recipeSectionIngredientOption, {
+      recipeSectionIngredientId: ingredientLine.id,
+      sortOrder: 0,
+      subRecipeId: parseEntityId("recipe", subRecipe.id),
+      amounts: [],
+    });
+    await softDelete(ctx.db, "Recipe", subRecipe.id);
 
     expect(await findReferentialLivenessViolations(ctx.db)).toEqual([]);
     expect(await countReferentialLivenessViolations(ctx.db)).toBe(0);

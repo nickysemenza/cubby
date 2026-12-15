@@ -21,7 +21,7 @@ import {
   type StoredParseQuality,
   storedParseQualitySchema,
 } from "@cubby/schemas/recipe-shared";
-import { and, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { ReadonlyDeep } from "type-fest";
 
 import {
@@ -138,7 +138,6 @@ export const findStaleIngredientParses = async (
         notDeleted(recipeSectionIngredient),
         isNotNull(recipeSectionIngredient.rawLine),
         parserVersionStaleSql(currentVersion),
-        isNull(ingredient.recipeId),
         notDeleted(recipe),
       ),
     )
@@ -211,7 +210,7 @@ export const findStaleIngredientParses = async (
 };
 
 // Cheap DB-only count of lines eligible for incremental reparse (`rawLine IS NOT NULL`
-// and `parserVersion IS DISTINCT FROM wasm.parser_version()`, excluding recipe-link rows).
+// and `parserVersion IS DISTINCT FROM wasm.parser_version()`, sub-recipe lines have no Ingredient to join).
 export const countReparseableLines = async (db: Database): Promise<number> => {
   const currentVersion = wasm.parser_version();
   const [row] = await getDb(db)
@@ -231,7 +230,6 @@ export const countReparseableLines = async (db: Database): Promise<number> => {
         notDeleted(recipeSectionIngredient),
         isNotNull(recipeSectionIngredient.rawLine),
         parserVersionStaleSql(currentVersion),
-        isNull(ingredient.recipeId),
         notDeleted(recipe),
       ),
     );

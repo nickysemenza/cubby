@@ -567,6 +567,11 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     reason:
       "alternative option rows belong to their parent RecipeSectionIngredient line rather than exposing a separate navigable relationship",
   },
+  "RecipeSectionIngredientOption.subRecipeId": {
+    classification: "metadata",
+    reason:
+      "alternative option rows belong to their parent RecipeSectionIngredient line rather than exposing a separate navigable relationship",
+  },
 } as const satisfies Record<
   string,
   { classification: "metadata" | "ownership"; reason: string }

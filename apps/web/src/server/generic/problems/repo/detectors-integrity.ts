@@ -22,14 +22,16 @@ import { entityRefKey, type Entity } from "@cubby/schemas/entity";
  *
  * **This is a REGRESSION GUARD, not a hypothetical.** Run against production
  * data, it returns zero violations: the only live rows pointing at
- * soft-deleted targets anywhere in the schema are `Ingredient.recipeId`
- * tombstones — see below — and every one of those is on the sole edge that is
+ * soft-deleted targets anywhere in the schema are sub-recipe references to a
+ * deleted recipe — see below — and every one of those is on an edge that is
  * deliberately exempt. A non-empty result from this detector is a real bug,
  * not noise to tune away.
  *
- * **Why `Ingredient.recipeId` is exempt.** It is the one edge marked
+ * **Why the `subRecipeId` edges are exempt.**
+ * `RecipeSectionIngredient.subRecipeId` and
+ * `RecipeSectionIngredientOption.subRecipeId` are the edges marked
  * `allow-target-deleted` in `ENTITY_EDGE_SEMANTICS`: deleting a recipe
- * deliberately preserves the recipe-as-ingredient pointer
+ * deliberately preserves the lines that use it as a sub-recipe
  * (`preserve-sub-recipe-pointer` in `DECLARED_EDGE_DELETE_POLICIES.recipe`,
  * `apps/web/src/server/domains/recipe/repo/crud.ts`) so parent recipes that used the
  * deleted recipe as a sub-recipe can still resolve the tombstone for
@@ -547,7 +549,7 @@ export const findViolatingTargetIdsForEdges = async (
  * Every live row whose FK points at a soft-deleted target, across every
  * `must-target-live` incoming edge. See the file-level doc comment for the
  * invariant, why it's a regression guard, and the audit exemption
- * (`Ingredient.recipeId` skipped entirely).
+ * (the two `subRecipeId` edges are skipped entirely).
  *
  * One round trip: each edge's first {@link ROW_CAP} violations, each carrying
  * that edge's exact total. When the total exceeds what was returned, that

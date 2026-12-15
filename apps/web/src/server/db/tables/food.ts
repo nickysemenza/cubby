@@ -162,7 +162,9 @@ export const recipeSectionIngredient = pgTable(
   {
     id: pkUuid(),
     recipeSectionId: uuid("recipeSectionId").notNull(),
-    ingredientId: uuid("ingredientId").notNull().$type<IngredientId>(),
+    // A line or option names exactly one target: an Ingredient or a sub-recipe.
+    ingredientId: uuid("ingredientId").$type<IngredientId>(),
+    subRecipeId: uuid("subRecipeId").$type<RecipeId>(),
     amounts: jsonb("amounts")
       .notNull()
       .$type<Amount[]>()
@@ -213,10 +215,28 @@ export const recipeSectionIngredient = pgTable(
       columns: [table.ingredientId],
       foreignColumns: [ingredient.id],
     }),
+    foreignKey({
+      name: [
+        "RecipeSectionIngredient",
+        "subRecipeId",
+        getTableName(recipe),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.subRecipeId],
+      foreignColumns: [recipe.id],
+    }),
+    check(
+      "RecipeSectionIngredient_target_xor_check",
+      sql`(${table.ingredientId} IS NULL) <> (${table.subRecipeId} IS NULL)`,
+    ),
     index("RecipeSectionIngredient_recipeSectionId_idx").on(
       table.recipeSectionId,
     ),
     index("RecipeSectionIngredient_ingredientId_idx").on(table.ingredientId),
+    index("RecipeSectionIngredient_subRecipeId_idx").on(table.subRecipeId),
     index("RecipeSectionIngredient_parserVersion_idx").on(table.parserVersion),
   ],
 );
@@ -227,7 +247,9 @@ export const recipeSectionIngredientOption = pgTable(
     id: pkUuid(),
     recipeSectionIngredientId: uuid("recipeSectionIngredientId").notNull(),
     sortOrder: integer("sortOrder").notNull().default(0),
-    ingredientId: uuid("ingredientId").notNull().$type<IngredientId>(),
+    // A line or option names exactly one target: an Ingredient or a sub-recipe.
+    ingredientId: uuid("ingredientId").$type<IngredientId>(),
+    subRecipeId: uuid("subRecipeId").$type<RecipeId>(),
     amounts: jsonb("amounts")
       .notNull()
       .$type<Amount[]>()
@@ -264,15 +286,40 @@ export const recipeSectionIngredientOption = pgTable(
       columns: [table.ingredientId],
       foreignColumns: [ingredient.id],
     }),
+    foreignKey({
+      name: [
+        "RecipeSectionIngredientOption",
+        "subRecipeId",
+        getTableName(recipe),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.subRecipeId],
+      foreignColumns: [recipe.id],
+    }),
+    check(
+      "RecipeSectionIngredientOption_target_xor_check",
+      sql`(${table.ingredientId} IS NULL) <> (${table.subRecipeId} IS NULL)`,
+    ),
     index("RecipeSectionIngredientOption_lineId_idx").on(
       table.recipeSectionIngredientId,
     ),
     index("RecipeSectionIngredientOption_ingredientId_idx").on(
       table.ingredientId,
     ),
+    index("RecipeSectionIngredientOption_subRecipeId_idx").on(
+      table.subRecipeId,
+    ),
     uniqueIndex("RecipeSectionIngredientOption_line_ingredient_key")
       .on(table.recipeSectionIngredientId, table.ingredientId)
       .where(sql`${table.deletedAt} IS NULL`),
+    uniqueIndex("RecipeSectionIngredientOption_line_subRecipe_key")
+      .on(table.recipeSectionIngredientId, table.subRecipeId)
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${table.subRecipeId} IS NOT NULL`,
+      ),
   ],
 );
 

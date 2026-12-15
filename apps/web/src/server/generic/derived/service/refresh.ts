@@ -144,17 +144,35 @@ export async function refreshDerivedForWrite(
           if (ids.size > REFRESH_TARGET_LIMIT)
             throw new BroadDerivedWrite(declaration.target);
         }
-      for (const { source, dependency } of dependencies)
-        if (source === declaration && ids.size)
-          for (const id of await resolveDependentTargets(
-            db,
-            declaration,
-            declaration,
-            dependency,
-            [...ids],
-            REFRESH_TARGET_LIMIT,
-          ))
-            ids.add(id);
+      const selfDependencies = dependencies
+        .filter(({ source }) => source === declaration)
+        .map(({ dependency }) => dependency);
+      if (selfDependencies.length && ids.size) {
+        // Fixed point across every self-dependency path so alternating edges
+        // (e.g. option sub-recipe -> primary sub-recipe) reach transitive parents.
+        let frontier = [...ids];
+        while (frontier.length) {
+          const next = new Set<string>();
+          for (const dependency of selfDependencies) {
+            for (const id of await resolveDependentTargets(
+              db,
+              declaration,
+              declaration,
+              dependency,
+              frontier,
+              REFRESH_TARGET_LIMIT,
+            )) {
+              if (!ids.has(id)) {
+                ids.add(id);
+                next.add(id);
+                if (ids.size > REFRESH_TARGET_LIMIT)
+                  throw new BroadDerivedWrite(declaration.target);
+              }
+            }
+          }
+          frontier = [...next];
+        }
+      }
     } catch (error) {
       if (!(error instanceof BroadDerivedWrite)) throw error;
       outcome.broad.push(declaration.target);

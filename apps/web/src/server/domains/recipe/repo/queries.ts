@@ -61,7 +61,7 @@ export const getIngredientCooccurrence = async (
         // include ingredients that were removed from these (live) recipes.
         with: {
           ingredients: {
-            // Only the nested ingredient's id/name/recipeId is read below — never
+            // Only the nested ingredient's id/name is read below — never
             // a line-level column (rawLine, amounts). Drop all RSI columns so the
             // ~thousands of joined lines don't marshal the heavy rawLine/amounts
             // back through Hyperdrive; Drizzle still pulls the FK to hydrate the
@@ -73,7 +73,6 @@ export const getIngredientCooccurrence = async (
                   id: true,
                   shortcode: true,
                   name: true,
-                  recipeId: true,
                 },
               },
             },
@@ -92,7 +91,7 @@ export const getIngredientCooccurrence = async (
     const ingredientIds = new Set<string>();
     for (const section of r.sections) {
       for (const si of section.ingredients) {
-        if (si.ingredient && !si.ingredient.recipeId) {
+        if (si.ingredient) {
           ingredientIds.add(si.ingredient.id);
           ingredientNames.set(si.ingredient.id, si.ingredient.name);
           ingredientShortcodes.set(si.ingredient.id, si.ingredient.shortcode);
@@ -226,8 +225,8 @@ const getCookbookNameMap = async (
 
 /**
  * Build the recipe-as-ingredient dependency graph. Each edge is parent → sub
- * ("uses / depends on"): a recipe that contains an ingredient whose `recipeId`
- * points at another recipe. Optionally scoped to one cookbook — sub-recipes that
+ * ("uses / depends on"): a recipe with a line whose `subRecipeId` names
+ * another recipe. Optionally scoped to one cookbook — sub-recipes that
  * fall outside that cookbook are still emitted as `external` nodes so their
  * inbound edge isn't dangling.
  */
@@ -261,12 +260,9 @@ export const getRecipeDependencyGraph = async (
         // don't produce phantom edges (matches getIngredientCooccurrence).
         with: {
           ingredients: {
-            // Only si.ingredient is read — drop the heavy RSI line columns
-            // (rawLine, amounts) from the marshalled payload.
-            columns: {},
-            with: {
-              ingredient: { columns: { recipeId: true, deletedAt: true } },
-            },
+            // Only the sub-recipe link is read — drop the heavy RSI line
+            // columns (rawLine, amounts) from the marshalled payload.
+            columns: { subRecipeId: true },
           },
         },
       },
@@ -290,11 +286,8 @@ export const getRecipeDependencyGraph = async (
     const seen = new Set<string>();
     for (const section of r.sections) {
       for (const si of section.ingredients) {
-        const ing = si.ingredient;
-        const subId = ing?.recipeId;
-        // Skip soft-deleted pointer rows so they don't create phantom edges
-        // (mirrors getIngredientUsage's deletedAt guard).
-        if (!subId || ing?.deletedAt || seen.has(subId)) continue;
+        const subId = si.subRecipeId;
+        if (!subId || seen.has(subId)) continue;
         seen.add(subId);
         edges.push({ source: r.id, target: subId });
         if (!nodes.has(subId)) externalSubIds.add(subId);
@@ -342,9 +335,9 @@ export const getRecipeDependencyGraph = async (
 };
 
 /**
- * Count how many distinct recipes use each real ingredient, optionally scoped to
- * one cookbook. Excludes sub-recipe pointers (ingredient.recipeId set) and
- * soft-deleted ingredients. Rows are sorted most-used first.
+ * Count how many distinct recipes use each ingredient, optionally scoped to
+ * one cookbook. Excludes sub-recipe lines and soft-deleted ingredients. Rows
+ * are sorted most-used first.
  */
 export const getIngredientUsage = async (
   db: Database,
@@ -377,7 +370,6 @@ export const getIngredientUsage = async (
                   id: true,
                   shortcode: true,
                   name: true,
-                  recipeId: true,
                   deletedAt: true,
                 },
               },
@@ -396,8 +388,8 @@ export const getIngredientUsage = async (
     for (const section of r.sections) {
       for (const si of section.ingredients) {
         const ing = si.ingredient;
-        // Real, live ingredients only — skip sub-recipe pointers + deleted rows.
-        if (ing && !ing.recipeId && !ing.deletedAt) {
+        // Live ingredients only — skip sub-recipe lines + deleted rows.
+        if (ing && !ing.deletedAt) {
           ids.add(ing.id);
           names.set(ing.id, ing.name);
           shortcodes.set(ing.id, ing.shortcode);

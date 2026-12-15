@@ -1,4 +1,3 @@
-import { rawRecipeMcpReference } from "./recipe-raw-read";
 /** Repository/compiler projections. Public Ingredient reads use generated envelopes. */
 import { readSchemas as definitionSchemas } from "./entity-definitions/02-ingredient.entity";
 import { z } from "zod";
@@ -8,7 +7,7 @@ import {
   rawProductMcpWithMappings,
   rawProductMcpWithMappingsAndFood,
 } from "./product-raw-read";
-import { rawRecipeTopLevel, recipeRefOut } from "./recipe-shared";
+import { recipeRefOut } from "./recipe-shared";
 import { recipeUsageOut, recipeUsageMcpEntityOut } from "./recipe-fields";
 
 export const rawIngredientOutput = definitionSchemas.output;
@@ -18,12 +17,10 @@ export const rawIngredientMcpList = rawIngredientList.extend({
   product: z.array(rawProductMcpWithMappings),
 });
 export const rawIngredientMcpDetail = rawIngredientDetail.extend({
-  recipe: rawRecipeMcpReference.nullable(),
   recipeUsages: z.array(recipeUsageMcpEntityOut),
   product: z.array(rawProductMcpWithMappingsAndFood),
 });
 export const rawIngredientWithRecipesAndProduct = rawIngredientOutput.extend({
-  recipe: rawRecipeTopLevel.nullable(),
   recipeUsages: z.array(recipeUsageOut),
   appearsInRecipes: z.array(recipeRefOut),
   product: z.array(rawProductWithMappings),

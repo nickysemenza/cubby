@@ -109,17 +109,12 @@ async function writeFood(
       : null;
   if (ingredientId) {
     const [source] = await tx
-      .select({ id: ingredient.id, recipeId: ingredient.recipeId })
+      .select({ id: ingredient.id })
       .from(ingredient)
       .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
       .for("key share");
     if (!source)
       throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
-    if (source.recipeId)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Use a recipe portion for this ingredient.",
-      );
   }
   const now = new Date();
   const baseValues = {

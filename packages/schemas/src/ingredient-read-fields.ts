@@ -6,7 +6,7 @@ import {
   rawProductWithMappings as productWithMappingsOut,
   rawProductWithMappingsAndFood as productWithMappingsAndFoodOut,
 } from "./product-raw-read";
-import { rawRecipeTopLevel, recipeRefOut } from "./recipe-shared";
+import { recipeRefOut } from "./recipe-shared";
 import { productShortcode } from "./identifier-fields";
 const ingredientProductSummary = productWithMappingsOut.pick({
   id: true,
@@ -38,7 +38,6 @@ export function ingredientReadSchemas<S extends z.ZodRawShape>(
     ownRecipeCount: z.number().int(),
   });
   const detail = base.extend({
-    recipe: rawRecipeTopLevel.nullable(),
     recipeUsages: z.array(recipeUsageOut),
     appearsInRecipes: z.array(recipeRefOut),
     product: z.array(productWithMappingsAndFoodOut),

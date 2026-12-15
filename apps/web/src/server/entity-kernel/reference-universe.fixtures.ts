@@ -168,6 +168,7 @@ async function seedPostPipelineCoverage(
     ) => Promise<{ id: string } | null>;
     record: (shortcode: string) => void;
     recipe: { id: string } | null;
+    ingredient: { id: string } | null;
     storageLocation: { id: string } | null;
     planting: { id: string };
     financialAccount: { id: string } | null;
@@ -178,6 +179,7 @@ async function seedPostPipelineCoverage(
     seed,
     record,
     recipe,
+    ingredient,
     storageLocation,
     planting,
     financialAccount,
@@ -187,11 +189,34 @@ async function seedPostPipelineCoverage(
   // A second recipe forking the first covers the self-edge
   // `Recipe.forkedFromRecipeId` (the fork survives as the live target). An
   // explicit name avoids the name collision `mock()`'s deterministic default
-  // sample produces for a second, unseeded call against the same schema.
-  if (recipe)
+  // sample produces for a second, unseeded call against the same schema. Its
+  // lines use the first recipe as a sub-recipe, once as a line and once as an
+  // option: a row holds exactly one target, so the two `subRecipeId` edges need
+  // rows of their own.
+  if (recipe && ingredient)
     await seed("recipe", {
       forkedFromRecipeId: recipe.id,
       name: "Delete policy forked recipe",
+      sections: [
+        {
+          instructions: [{ instruction: "Combine" }],
+          ingredients: [
+            {
+              type: "recipe",
+              recipeId: recipe.id,
+              ingredientId: null,
+              amounts: [{ value: 1, unit: "cup" }],
+            },
+            {
+              type: "ingredient",
+              ingredientId: ingredient.id,
+              recipeId: null,
+              amounts: [{ value: 1, unit: "cup" }],
+              options: [{ type: "recipe", recipeId: recipe.id }],
+            },
+          ],
+        },
+      ],
     });
 
   // A location nested under `storageLocation` (itself non-root) covers the
@@ -390,6 +415,7 @@ export async function seedReferenceUniverse(
     seed,
     record,
     recipe,
+    ingredient,
     storageLocation,
     planting,
     financialAccount,

@@ -33,13 +33,6 @@ export const rawRecipeGraph = rawRecipeTopLevel.extend({
   displayImage: imageUrlSummary.nullable(),
   totals: recipeTotals.nullish(),
 });
-export const rawRecipeMcpReference = rawRecipeTopLevel.pick({
-  id: true,
-  name: true,
-  yield: true,
-  servings: true,
-  tags: true,
-});
 export type RawRecipeOutput = z.output<typeof rawRecipeOutput>;
 export type RawRecipeList = z.output<typeof rawRecipeList>;
 export type RawRecipeGraph = z.output<typeof rawRecipeGraph>;

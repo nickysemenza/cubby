@@ -134,7 +134,10 @@ const childTableRelations = (
     ingredient: r.one.ingredient({
       from: [r.recipeSectionIngredient.ingredientId],
       to: [r.ingredient.id],
-      optional: false,
+    }),
+    subRecipe: r.one.recipe({
+      from: [r.recipeSectionIngredient.subRecipeId],
+      to: [r.recipe.id],
     }),
     options: r.many.recipeSectionIngredientOption({
       where: { deletedAt: { isNull: true } },
@@ -149,7 +152,10 @@ const childTableRelations = (
     ingredient: r.one.ingredient({
       from: [r.recipeSectionIngredientOption.ingredientId],
       to: [r.ingredient.id],
-      optional: false,
+    }),
+    subRecipe: r.one.recipe({
+      from: [r.recipeSectionIngredientOption.subRecipeId],
+      to: [r.recipe.id],
     }),
   },
   mealRecipe: {

@@ -62,18 +62,24 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       }),
       fkEdge({
-        column: "Ingredient.recipeId",
-        from: "ingredient",
+        column: "RecipeSectionIngredient.subRecipeId",
+        from: "row:RecipeSectionIngredient",
         to: "recipe",
+        ownership: {
+          kind: "via",
+          column: "RecipeSectionIngredient.recipeSectionId",
+          table: "RecipeSection",
+          owner: "RecipeSection.recipeId",
+        },
         toEnd: {
           role: "reference",
-          label: "sub-recipe ingredient lines",
+          label: "sub-recipe lines",
           description:
-            "An ingredient line in another recipe's section that uses this recipe as a sub-recipe (composition) rather than a plain ingredient.",
+            "A line in another recipe's section that uses this recipe as a sub-recipe (composition) rather than a plain ingredient.",
           liveness: {
             kind: "allow-target-deleted",
             reason:
-              "Deleting a recipe deliberately preserves the recipe-as-ingredient pointer (`preserve-sub-recipe-pointer` in RECIPE_DELETE_EDGE_POLICY, apps/web/src/server/domains/recipe/repo/crud.ts) so parent recipes still resolve the tombstone for staleness detection and recompute, instead of silently losing a line.",
+              "Deleting a recipe deliberately preserves the lines that use it as a sub-recipe (`preserve-sub-recipe-pointer`) so parent recipes still resolve the tombstone for staleness detection and recompute, instead of silently losing a line.",
           },
         },
         order: 1,
@@ -81,7 +87,35 @@ export const { definition, readSchemas } = defineEntityModel(
           code: "preserve-sub-recipe-pointer",
           effect: "preserve",
           description:
-            "A deleted recipe's sub-recipe pointer is left untouched — parent recipes are recomputed and re-resolved rather than having this edge cascaded or guarded.",
+            "Lines that use a deleted recipe as a sub-recipe are left untouched — parent recipes are recomputed and re-resolved rather than having this edge cascaded or guarded.",
+        },
+      }),
+      fkEdge({
+        column: "RecipeSectionIngredientOption.subRecipeId",
+        from: "row:RecipeSectionIngredientOption",
+        to: "recipe",
+        ownership: {
+          kind: "excluded",
+          reason:
+            "Option rows belong to their parent RecipeSectionIngredient line.",
+        },
+        toEnd: {
+          role: "reference",
+          label: "sub-recipe line options",
+          description:
+            "An alternative on another recipe's line that uses this recipe as a sub-recipe.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Meal decisions name an option by its position (`optionIndex`), so deleting a recipe keeps its option rows: removing one would shift every later option onto a different choice.",
+          },
+        },
+        order: 2,
+        onDelete: {
+          code: "preserve-sub-recipe-pointer",
+          effect: "preserve",
+          description:
+            "Options that use a deleted recipe are left untouched, so recorded meal decisions keep naming the same option.",
         },
       }),
       fkEdge({
@@ -95,7 +129,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             'A named section (e.g. "For the crust") that structures this recipe\'s ingredient list; meaningless outside the recipe it belongs to.',
         },
-        order: 2,
+        order: 3,
         onDelete: {
           code: "soft-delete-owned-row",
           effect: "soft-delete",
@@ -118,7 +152,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A join row placing this recipe on the meal calendar; the meal and the recipe each exist independently of the pairing.",
         },
-        order: 3,
+        order: 4,
         onDelete: {
           code: "soft-delete-association",
           effect: "soft-delete",
@@ -136,7 +170,7 @@ export const { definition, readSchemas } = defineEntityModel(
           label: "recipe photos",
           description: "A photo attached to this recipe.",
         },
-        order: 4,
+        order: 5,
         onDelete: {
           code: "soft-delete-association",
           effect: "soft-delete",
@@ -957,10 +991,33 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "defaultSubstituteIngredientId",
                   to: "id",
                 },
-                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
-                  from: "ingredientId",
+                  from: "subRecipeId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+              where: { entityKind: "product" },
+            },
+            {
+              table: "EntityExternalId",
+              match: { entityId: "id" },
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredientOption",
+                  from: "subRecipeId",
+                  to: "recipeSectionIngredientId",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
                   to: "recipeSectionId",
                 },
                 { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1005,10 +1062,31 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "defaultSubstituteIngredientId",
                   to: "id",
                 },
-                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
-                  from: "ingredientId",
+                  from: "subRecipeId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "Ingredient",
+              match: { id: "id" },
+              path: [
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredientOption",
+                  from: "subRecipeId",
+                  to: "recipeSectionIngredientId",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
                   to: "recipeSectionId",
                 },
                 { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1085,10 +1163,42 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "defaultSubstituteIngredientId",
                   to: "id",
                 },
-                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
-                  from: "ingredientId",
+                  from: "subRecipeId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "Product",
+              match: { ingredientId: "id" },
+              columns: [
+                "name",
+                "shortcode",
+                "ingredientId",
+                "categoryId",
+                "fdc_id",
+                "labelNutrition",
+                "usdaUnavailable",
+                "price",
+                "deletedAt",
+              ],
+              path: [
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredientOption",
+                  from: "subRecipeId",
+                  to: "recipeSectionIngredientId",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
                   to: "recipeSectionId",
                 },
                 { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1109,10 +1219,27 @@ export const { definition, readSchemas } = defineEntityModel(
               match: { id: "id" },
               columns: ["deletedAt", "defaultSubstituteIngredientId"],
               path: [
-                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
-                  from: "ingredientId",
+                  from: "subRecipeId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "Recipe",
+              match: { id: "id" },
+              columns: ["deletedAt", "defaultSubstituteIngredientId"],
+              path: [
+                {
+                  table: "RecipeSectionIngredientOption",
+                  from: "subRecipeId",
+                  to: "recipeSectionIngredientId",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
                   to: "recipeSectionId",
                 },
                 { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1177,10 +1304,32 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "defaultSubstituteIngredientId",
                   to: "id",
                 },
-                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
-                  from: "ingredientId",
+                  from: "subRecipeId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "ProductUnitMapping",
+              match: { productId: "id" },
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredientOption",
+                  from: "subRecipeId",
+                  to: "recipeSectionIngredientId",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
                   to: "recipeSectionId",
                 },
                 { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1229,10 +1378,32 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "defaultSubstituteIngredientId",
                   to: "id",
                 },
-                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
-                  from: "ingredientId",
+                  from: "subRecipeId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              entity: "product",
+              key: "price",
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredientOption",
+                  from: "subRecipeId",
+                  to: "recipeSectionIngredientId",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
                   to: "recipeSectionId",
                 },
                 { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1242,10 +1413,26 @@ export const { definition, readSchemas } = defineEntityModel(
               entity: "recipe",
               key: "totals",
               path: [
-                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
-                  from: "ingredientId",
+                  from: "subRecipeId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              entity: "recipe",
+              key: "totals",
+              path: [
+                {
+                  table: "RecipeSectionIngredientOption",
+                  from: "subRecipeId",
+                  to: "recipeSectionIngredientId",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
                   to: "recipeSectionId",
                 },
                 { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1382,11 +1569,6 @@ export const { definition, readSchemas } = defineEntityModel(
       ],
       relations: {
         sections: { many: "recipeSection" },
-        pointerIngredient: {
-          one: "ingredient",
-          field: "id",
-          references: "recipeId",
-        },
         cookbook: "cookbookId",
         forkedFrom: {
           field: "forkedFromRecipeId",
@@ -1611,6 +1793,19 @@ export const { definition, readSchemas } = defineEntityModel(
             { table: "RecipeSection", from: "id", to: "recipeId" },
           ],
         },
+        {
+          table: "Recipe",
+          match: { id: "id" },
+          columns: ["name", "deletedAt"],
+          path: [
+            {
+              table: "RecipeSectionIngredient",
+              from: "subRecipeId",
+              to: "recipeSectionId",
+            },
+            { table: "RecipeSection", from: "id", to: "recipeId" },
+          ],
+        },
       ],
     },
     capabilities: {
@@ -1708,6 +1903,19 @@ export const { definition, readSchemas } = defineEntityModel(
               {
                 table: "RecipeSectionIngredient",
                 from: "ingredientId",
+                to: "recipeSectionId",
+              },
+              { table: "RecipeSection", from: "id", to: "recipeId" },
+            ],
+          },
+          {
+            table: "Recipe",
+            match: { id: "id" },
+            columns: ["name", "deletedAt"],
+            path: [
+              {
+                table: "RecipeSectionIngredient",
+                from: "subRecipeId",
                 to: "recipeSectionId",
               },
               { table: "RecipeSection", from: "id", to: "recipeId" },
@@ -1822,10 +2030,9 @@ export default defineEntity(
               direction: "incoming",
             },
             {
-              edge: "RecipeSectionIngredient.ingredientId",
+              edge: "RecipeSectionIngredient.subRecipeId",
               direction: "outgoing",
             },
-            { edge: "Ingredient.recipeId", direction: "outgoing" },
           ])
           .named("sub-recipes", "Sub-recipes"),
         "recipe.recipe.sub-recipes",

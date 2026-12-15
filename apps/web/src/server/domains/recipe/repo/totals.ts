@@ -111,9 +111,14 @@ const updateRecipeTotalsBatch = async (
       kind: "projection",
       categories: ["recipe"],
     });
-    // Planned occurrences with decisions derive from these totals.
-    await markDecisionTotalsStaleForRecipes(db, changedIds);
   }
+  // Decisions can pick an option the recipe's own totals never read, so a
+  // recomputed recipe owes its planned occurrences a refresh even when its
+  // totals came out equal.
+  await markDecisionTotalsStaleForRecipes(
+    db,
+    entries.map((entry) => entry.id),
+  );
   return changedIds;
 };
 
