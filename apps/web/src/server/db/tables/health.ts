@@ -1,4 +1,4 @@
-import type { HealthProgress } from "@cubby/schemas/health";
+import type { HealthProgress, HealthRun } from "@cubby/schemas/health";
 import type {
   LedgerPartyId,
   DeviceInstallId,
@@ -44,6 +44,8 @@ export const healthConnection = pgTable(
     generation: uuid("generation").notNull(),
     types: text("types").array().notNull(),
     checks: jsonb("checks").$type<HealthProgress["checks"]>(),
+    run: jsonb("run").$type<HealthRun>(),
+    reportedAt: timestamp("reportedAt"),
     connectedAt: timestamp("connectedAt").notNull().defaultNow(),
     revokedAt: timestamp("revokedAt"),
   },

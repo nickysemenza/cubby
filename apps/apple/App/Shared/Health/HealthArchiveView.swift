@@ -142,29 +142,9 @@ struct HealthArchiveView: View {
             }
             .sunroomRowOnPhone()
 
-            if let fraction = summary.progressFraction, let headline = summary.progressHeadline {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    ProgressMeter(fraction: fraction, label: headline)
-                    if summary.isSyncing, let activeTitle = summary.activeTypeTitle {
-                        HStack(spacing: CubbyTokens.Space.xs) {
-                            ProgressView().controlSize(.mini).accessibilityHidden(true)
-                            Text("Updating \(activeTitle)…")
-                                .font(.caption)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        }
-                    }
-                    if let attention = summary.attentionSummary {
-                        Text(attention)
-                            .font(.caption)
-                            .foregroundStyle(
-                                summary.hasIssues || summary.incompleteTypes > 0
-                                    ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
-                            )
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.vertical, 2)
-                .sunroomRowOnPhone()
+            if summary.connected {
+                HealthSyncStatusBlock(summary: summary)
+                    .sunroomRowOnPhone()
             }
 
             HealthMetricsStrip(summary: summary)
@@ -351,6 +331,65 @@ struct HealthArchiveView: View {
             await refresh(silent: false)
         } catch {
             refreshFailed = true
+        }
+    }
+}
+
+/// What the sync is doing now, how far the history import has come, how long is left, what
+/// comes next, and how fresh the archive is.
+private struct HealthSyncStatusBlock: View {
+    let summary: HealthArchiveSummary
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let story = HealthSyncNarrative(summary: summary, now: context.date)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(story.title)
+                    .font(.cubbyTitle)
+                    .foregroundStyle(CubbyTokens.foreground)
+                if let fraction = summary.progressFraction, let headline = summary.progressHeadline {
+                    ProgressMeter(fraction: fraction, label: headline)
+                }
+                if let runLine = story.runLine {
+                    Text(runLine)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(
+                            summary.isSyncing ? CubbyTokens.foregroundSecondary : CubbyTokens.warningInk
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let etaLine = story.etaLine, !etaLine.isEmpty {
+                    Text(etaLine)
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foreground)
+                }
+                if let nowLine = story.nowLine {
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                        Text(nowLine)
+                            .lineLimit(2)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                ForEach([story.nextLine, story.freshnessLine].compactMap { $0 }, id: \.self) { line in
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let attention = summary.attentionSummary {
+                    Text(attention)
+                        .font(.caption)
+                        .foregroundStyle(
+                            summary.hasIssues || summary.incompleteTypes > 0
+                                ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
         }
     }
 }

@@ -54,6 +54,7 @@ struct HealthLiveSyncProgress: Equatable, Sendable {
     let isRunning: Bool
     let isRefreshing: Bool
     let pausedReason: String?
+    let run: HealthRun
     let totalUploadedSamples: Int
     let types: [HealthLiveTypeSnapshot]
 
@@ -61,50 +62,43 @@ struct HealthLiveSyncProgress: Equatable, Sendable {
         Dictionary(uniqueKeysWithValues: types.map { ($0.identifier, $0) })
     }
 
-    var activeTypeTitle: String? {
-        let syncing = types.filter { $0.state == .syncing }
-        guard !syncing.isEmpty else { return nil }
-        let current =
-            syncing
-            .filter { $0.lastAttemptAt != nil }
-            .max { ($0.lastAttemptAt ?? .distantPast) < ($1.lastAttemptAt ?? .distantPast) }
-            ?? syncing.first
-        return current.map { HealthPresentation.measurementTitle($0.identifier) }
-    }
-
     var progressSignature: Int {
         var hasher = Hasher()
         hasher.combine(isRefreshing)
         hasher.combine(totalUploadedSamples)
-        hasher.combine(
-            types.filter { $0.backfillComplete && $0.lastSuccessAt != nil && $0.state != .syncing }.count)
-        hasher.combine(types.filter { $0.recentPassComplete }.count)
+        hasher.combine(run.historyComplete)
+        hasher.combine(run.typesDone)
         return hasher.finalize()
     }
 }
 
-/// Honest archive overview synthesized from server coverage and optional live iPhone sync progress.
-/// Never reports completeness while syncing, when any tracked type is unchecked or backfilling,
-/// or when failures/lock/permission/interactive gaps exist.
+/// Archive overview from server coverage plus the iPhone's run, live on iOS or as last
+/// reported on macOS. History coverage is durable backfill only: a refresh re-checking a type
+/// never lowers it. The run describes what is happening now.
 struct HealthArchiveSummary: Equatable, Sendable {
+    /// A run report older than this, while not idle, means the iPhone stopped working on it.
+    static let staleRunAfter: TimeInterval = 90
+
     let connected: Bool
     let isSyncing: Bool
     let isUsingLiveSession: Bool
     let totalTypes: Int
     let checkedTypes: Int
-    let recentOnlyTypes: Int
     let incompleteTypes: Int
     let failedTypes: Int
     let waitingForUnlockTypes: Int
     let needsAuthorizationTypes: Int
     let unavailableTypes: Int
     let limitedHistoryTypes: Int
-    let activeTypeTitle: String?
     let totalSamples: Int
     let measurementsWithSamples: Int
     let oldestSample: Date?
     let newestSample: Date?
     let pausedReason: String?
+    let run: HealthRun?
+    /// When the run was last reported; nil for the live session on this iPhone.
+    let runReportedAt: Date?
+    let lastCheckedAt: Date?
 
     init(status: HealthStatus, live: HealthLiveSyncProgress?) {
         let matchedLive =
@@ -114,7 +108,6 @@ struct HealthArchiveSummary: Equatable, Sendable {
             }
         self.connected = status.connected
         self.isUsingLiveSession = matchedLive != nil
-        self.pausedReason = matchedLive?.pausedReason
 
         let coverageByType = Dictionary(uniqueKeysWithValues: status.coverage.map { ($0.type, $0) })
         let checksByType = Dictionary(uniqueKeysWithValues: status.checks.map { ($0.type, $0) })
@@ -125,142 +118,78 @@ struct HealthArchiveSummary: Equatable, Sendable {
         self.measurementsWithSamples = status.coverage.filter { $0.count > 0 }.count
         self.oldestSample = status.coverage.compactMap(\.earliest).min()
         self.newestSample = status.coverage.compactMap(\.latest).max()
+        self.lastCheckedAt = status.coverage.map(\.checkedAt).max()
+
+        var total = 0
+        var checked = 0
+        var failed = 0
+        var waiting = 0
+        var needsAuth = 0
+        var unavailable = 0
+        var limited = 0
 
         if let matchedLive {
+            self.run = matchedLive.run
+            self.runReportedAt = nil
             self.isSyncing = matchedLive.isRefreshing
-            self.activeTypeTitle = matchedLive.isRefreshing ? matchedLive.activeTypeTitle : nil
-            var automaticTotal = 0
-            var checked = 0
-            var recentOnly = 0
-            var incomplete = 0
-            var failed = 0
-            var waiting = 0
-            var needsAuth = 0
-            var unavailable = 0
-            var limited = 0
-
+            self.pausedReason = matchedLive.pausedReason
             for row in matchedLive.types {
                 if row.earliestAuthorizedDate != nil { limited += 1 }
                 if row.requiresInteractiveSelection && row.lastSuccessAt == nil && row.state != .syncing {
                     continue
                 }
-                automaticTotal += 1
+                total += 1
                 switch row.state {
-                case .failed:
-                    failed += 1
-                case .waitingForUnlock:
-                    waiting += 1
-                case .needsAuthorization:
-                    needsAuth += 1
-                case .unavailable:
-                    unavailable += 1
-                case .syncing:
-                    if !row.backfillComplete && row.recentPassComplete {
-                        recentOnly += 1
-                    }
-                case .pausedForConsent:
-                    if !row.backfillComplete { incomplete += 1 }
-                case .idle, .upToDate, .possiblyStale:
-                    if row.backfillComplete && row.lastSuccessAt != nil {
-                        checked += 1
-                    } else if row.recentPassComplete {
-                        recentOnly += 1
-                        incomplete += 1
-                    } else {
-                        incomplete += 1
-                    }
+                case .failed: failed += 1
+                case .waitingForUnlock: waiting += 1
+                case .needsAuthorization: needsAuth += 1
+                case .unavailable: unavailable += 1
+                case .idle, .syncing, .upToDate, .possiblyStale, .pausedForConsent: break
+                }
+                if row.state != .unavailable && row.backfillComplete && row.lastSuccessAt != nil {
+                    checked += 1
                 }
             }
-
-            self.totalTypes = automaticTotal
-            self.checkedTypes = checked
-            self.recentOnlyTypes = recentOnly
-            self.incompleteTypes = incomplete
-            self.failedTypes = failed
-            self.waitingForUnlockTypes = waiting
-            self.needsAuthorizationTypes = needsAuth
-            self.unavailableTypes = unavailable
-            self.limitedHistoryTypes = limited
         } else {
-            let trackedTypes = Array(Set(status.types))
-            let remoteSyncing = status.connected && status.checks.contains { $0.state == .syncing }
-            self.isSyncing = remoteSyncing
-            self.activeTypeTitle =
-                remoteSyncing
-                ? status.checks.first { $0.state == .syncing }.map {
-                    HealthPresentation.measurementTitle($0.type)
-                }
-                : nil
-
-            var automaticTotal = 0
-            var checked = 0
-            var incomplete = 0
-            var failed = 0
-            var waiting = 0
-            var needsAuth = 0
-            var unavailable = 0
-            var limited = 0
-
+            self.run = status.connected ? status.run : nil
+            self.runReportedAt = status.connected ? status.reportedAt : nil
+            self.pausedReason = status.run?.pausedReason
+            let reportedRecently =
+                status.reportedAt.map { Date.now.timeIntervalSince($0) < Self.staleRunAfter } ?? false
+            self.isSyncing =
+                status.connected && reportedRecently
+                && [HealthRunPhase.recent, .history, .catchUp].contains(status.run?.phase ?? .idle)
             if status.connected {
-                for type in trackedTypes {
+                for type in Set(status.types) {
                     let row = coverageByType[type]
                     let check = checksByType[type]
                     if check?.earliestAuthorized != nil { limited += 1 }
-
                     if type == HealthPresentation.cdaDocumentIdentifier && row == nil
                         && check?.state != .syncing
                     {
                         continue
                     }
-
-                    automaticTotal += 1
-
-                    if let state = check?.state {
-                        switch state {
-                        case .failed:
-                            failed += 1
-                            continue
-                        case .waitingForUnlock:
-                            waiting += 1
-                            continue
-                        case .needsAuthorization:
-                            needsAuth += 1
-                            continue
-                        case .unavailable:
-                            unavailable += 1
-                            continue
-                        case .syncing:
-                            continue
-                        case .pausedForConsent, .unrecognized:
-                            incomplete += 1
-                            continue
-                        case .idle, .upToDate, .possiblyStale:
-                            break
-                        }
+                    total += 1
+                    switch check?.state {
+                    case .failed: failed += 1
+                    case .waitingForUnlock: waiting += 1
+                    case .needsAuthorization: needsAuth += 1
+                    case .unavailable: unavailable += 1
+                    default: break
                     }
-
-                    if let row {
-                        if row.complete {
-                            checked += 1
-                        } else {
-                            incomplete += 1
-                        }
-                    } else {
-                        incomplete += 1
-                    }
+                    if check?.state != .unavailable, row?.complete == true { checked += 1 }
                 }
             }
-
-            self.totalTypes = automaticTotal
-            self.checkedTypes = checked
-            self.recentOnlyTypes = 0
-            self.incompleteTypes = incomplete
-            self.failedTypes = failed
-            self.waitingForUnlockTypes = waiting
-            self.needsAuthorizationTypes = needsAuth
-            self.unavailableTypes = unavailable
-            self.limitedHistoryTypes = limited
         }
+
+        self.totalTypes = total
+        self.checkedTypes = checked
+        self.incompleteTypes = max(0, total - checked - unavailable)
+        self.failedTypes = failed
+        self.waitingForUnlockTypes = waiting
+        self.needsAuthorizationTypes = needsAuth
+        self.unavailableTypes = unavailable
+        self.limitedHistoryTypes = limited
     }
 
     var hasIssues: Bool {
@@ -271,68 +200,62 @@ struct HealthArchiveSummary: Equatable, Sendable {
         totalTypes > 0 && checkedTypes < totalTypes
     }
 
-    /// True only when not syncing, every automatic type completed backfill with no errors, locks,
-    /// missing permissions, or unavailable types. Interactive-only document types (such as CDA) are
-    /// tracked separately so they never falsely mark routine sync incomplete or complete.
+    /// True only when not syncing and every automatic type has its full history with no errors,
+    /// locks, missing permissions, or unavailable types.
     var isAllChecked: Bool {
         connected && !isSyncing && totalTypes > 0 && checkedTypes == totalTypes && !hasIssues
             && incompleteTypes == 0 && unavailableTypes == 0
+    }
+
+    /// The run stopped reporting while it still had work: the iPhone app was closed or suspended.
+    func isRunStale(now: Date = .now) -> Bool {
+        guard let run, let runReportedAt, run.phase != .idle, run.phase != .paused else { return false }
+        return now.timeIntervalSince(runReportedAt) > Self.staleRunAfter
     }
 
     var statusBadge: (text: String, tone: StatusPill.Tone, icon: CubbyIcon) {
         if !connected {
             return ("Disconnected", .neutral, .offline)
         }
+        if isRunStale() {
+            return ("Waiting for iPhone", .warning, .offline)
+        }
         if isSyncing {
             return ("Syncing", .neutral, .sync)
         }
-        if waitingForUnlockTypes > 0 {
+        if waitingForUnlockTypes > 0 || run?.phase == .paused {
             return ("Paused", .warning, .lock)
         }
         if hasIssues {
             return ("Needs attention", .warning, .warning)
         }
         if hasUncheckedTypes || incompleteTypes > 0 || unavailableTypes > 0 {
-            return ("Partial coverage", .warning, .inProgress)
+            return ("Partial history", .warning, .inProgress)
         }
         if isAllChecked {
-            return ("Connected", .positive, .check)
+            return ("Up to date", .positive, .check)
         }
         return ("Connected", .neutral, .health)
     }
 
-    /// Determinate progress fraction. Never reaches 1.0 while syncing or when unchecked types remain.
+    /// Durable history coverage. Never reaches 1.0 while unchecked types remain.
     var progressFraction: Double? {
         guard connected, totalTypes > 0 else { return nil }
-        if isSyncing && checkedTypes == 0 && recentOnlyTypes > 0 {
-            return Double(recentOnlyTypes) / Double(totalTypes)
-        }
         let raw = Double(checkedTypes) / Double(totalTypes)
-        if isSyncing || !isAllChecked {
-            return min(raw, 0.99)
-        }
-        return min(max(raw, 0), 1)
+        return isAllChecked || checkedTypes == totalTypes ? min(raw, 1) : min(raw, 0.99)
     }
 
     var progressHeadline: String? {
         guard connected, totalTypes > 0 else { return nil }
-        if isSyncing {
-            if checkedTypes == 0 && recentOnlyTypes > 0 {
-                return "Checking recent readings · \(recentOnlyTypes) of \(totalTypes)"
-            }
-            return "\(checkedTypes) of \(totalTypes) checked"
-        }
-        return "\(checkedTypes) of \(totalTypes) checked"
+        return "History imported · \(checkedTypes) of \(totalTypes) types"
+    }
+
+    var narrative: HealthSyncNarrative? {
+        connected ? HealthSyncNarrative(summary: self, now: .now) : nil
     }
 
     var attentionSummary: String? {
         var parts: [String] = []
-        if let pausedReason, !pausedReason.isEmpty {
-            parts.append("Sync paused")
-        }
-        if waitingForUnlockTypes > 0 {
-            parts.append("\(waitingForUnlockTypes) waiting for iPhone unlock. Open Cubby to resume.")
-        }
         if failedTypes > 0 {
             parts.append("\(failedTypes) couldn’t sync")
         }
@@ -340,12 +263,99 @@ struct HealthArchiveSummary: Equatable, Sendable {
             parts.append("\(needsAuthorizationTypes) need permission")
         }
         if !isSyncing && incompleteTypes > 0 {
-            parts.append("\(incompleteTypes) backfill incomplete")
+            parts.append("\(incompleteTypes) still missing older history")
         }
         if limitedHistoryTypes > 0 {
             parts.append("\(limitedHistoryTypes) with limited history access")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// Plain-language lines for the sync header: what is happening, how far along, how long,
+/// what comes next, and how fresh the data is. Mirrors `syncNarrative` on the web.
+struct HealthSyncNarrative: Equatable, Sendable {
+    let title: String
+    let runLine: String?
+    let etaLine: String?
+    let nowLine: String?
+    let nextLine: String?
+    let freshnessLine: String?
+
+    init(summary: HealthArchiveSummary, now: Date) {
+        let run = summary.run
+        let freshness = (run?.lastSuccessAt ?? summary.lastCheckedAt).map {
+            "Last checked \(HealthPresentation.relativeCheckedText($0, now: now))"
+        }
+        if summary.isRunStale(now: now), let reportedAt = summary.runReportedAt {
+            title = "Waiting for iPhone"
+            runLine =
+                "Last progress \(HealthPresentation.relativeCheckedText(reportedAt, now: now)). Open Cubby on your iPhone to continue."
+            etaLine = nil
+            nowLine = nil
+            nextLine = nil
+            freshnessLine = freshness
+            return
+        }
+        guard let run, summary.isSyncing else {
+            let paused = run?.phase == .paused || summary.waitingForUnlockTypes > 0
+            title =
+                paused
+                ? "Paused"
+                : summary.isAllChecked
+                    ? "Up to date"
+                    : summary.checkedTypes < summary.totalTypes ? "Partly imported" : "Connected"
+            runLine = paused ? Self.pauseText(run?.pausedReason ?? "deviceLocked") : nil
+            etaLine = nil
+            nowLine = nil
+            if let retry = run?.nextRetryAt, retry > now {
+                nextLine = "Retrying at \(DatePresentation.format(retry, as: .clock))"
+            } else if paused {
+                nextLine = nil
+            } else {
+                nextLine = "Next check: when Apple Health has new data, or when you open Cubby on iPhone"
+            }
+            freshnessLine = freshness
+            return
+        }
+
+        switch run.phase {
+        case .recent: title = "Getting the last 30 days first"
+        case .history: title = "Importing older history"
+        case .catchUp: title = "Checking for new readings"
+        case .paused: title = "Paused"
+        case .idle, .unrecognized: title = "Syncing"
+        }
+        var parts = ["This check: \(run.typesDone) of \(run.typesPlanned) types"]
+        if run.samples > 0 {
+            parts.append("\(run.samples.formatted(.number)) samples")
+        }
+        if let rate = run.samplesPerSecond, rate >= 1 {
+            parts.append("\(Int(rate.rounded()).formatted(.number))/s")
+        }
+        runLine =
+            run.phase == .paused ? Self.pauseText(run.pausedReason ?? "") : parts.joined(separator: " · ")
+        etaLine = HealthPresentation.etaText(
+            low: run.etaLowSeconds, high: run.etaHighSeconds, isLowerBound: run.etaIsLowerBound,
+            phase: run.phase)
+        let active = run.active.map(HealthPresentation.measurementTitle)
+        nowLine =
+            active.isEmpty
+            ? nil
+            : "Now: " + active.prefix(3).joined(separator: ", ")
+                + (active.count > 3 ? " +\(active.count - 3)" : "")
+        nextLine = run.next.map { "Next: \(HealthPresentation.measurementTitle($0))" }
+        freshnessLine = freshness
+    }
+
+    static func pauseText(_ reason: String) -> String {
+        switch reason {
+        case "deviceLocked": "Unlock your iPhone to continue. Health data is locked while it’s locked."
+        case "consentRevoked": "Health sharing was turned off. Reconnect on iPhone to resume."
+        case "unauthorized": "Sign in again on iPhone to resume."
+        case "scopeSuperseded": "Another connection took over. Reconnect on this iPhone to resume."
+        default: "Sync is paused."
+        }
     }
 }
 
@@ -766,6 +776,30 @@ nonisolated enum HealthPresentation {
             return "\(hours)h"
         }
         return "\(hours)h \(remainingMinutes)m"
+    }
+
+    /// "About 3 min left", "2–6 min left", or "At least 4 min left". The engine's bounds
+    /// come from extrapolated history size, so they stay a range rather than a point.
+    static func etaText(low: Double?, high: Double?, isLowerBound: Bool, phase: HealthRunPhase) -> String {
+        guard let low, let high else {
+            return phase == .history || phase == .recent ? "Estimating time left…" : ""
+        }
+        func minutes(_ seconds: Double) -> Int { max(1, Int((seconds / 60).rounded())) }
+        func text(_ seconds: Double) -> String {
+            let value = minutes(seconds)
+            if value < 90 { return "\(value) min" }
+            let hours = (Double(value) / 60 * 2).rounded() / 2
+            return "\(HealthPresentation.formatNumber(hours)) h"
+        }
+        if isLowerBound { return "At least \(text(low)) left" }
+        if high < 45 { return "Less than a minute left" }
+        let lowText = text(low)
+        let highText = text(high)
+        if lowText == highText { return "About \(lowText) left" }
+        if lowText.hasSuffix(" min") && highText.hasSuffix(" min") {
+            return "\(minutes(low))–\(highText) left"
+        }
+        return "\(lowText) – \(highText) left"
     }
 
     static func relativeCheckedText(_ date: Date, now: Date = .now) -> String {

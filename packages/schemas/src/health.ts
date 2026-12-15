@@ -41,10 +41,13 @@ export const healthPart = identity.extend({
   index: z.number().int().min(0).max(8191),
   data: z.string().min(1).max(128000),
 });
+// Large pages keep a multi-year backfill to a few hundred requests. The client also
+// caps inline detail bytes per page, so the request body stays well under a few MB.
+const healthBatchSampleLimit = 2000;
 export const healthBatch = connection.extend({
   type,
-  samples: z.array(healthSample).max(200),
-  deleted: z.array(z.uuid()).max(500),
+  samples: z.array(healthSample).max(healthBatchSampleLimit),
+  deleted: z.array(z.uuid()).max(healthBatchSampleLimit),
   complete: z.boolean(),
 });
 const healthCheck = z.object({
@@ -63,8 +66,38 @@ const healthCheck = z.object({
     "failed",
   ]),
 });
+const count = z.number().int().min(0);
+const seconds = z.number().min(0).nullable();
+/**
+ * Non-PHI summary of the iPhone's current sync run. `historyComplete` is durable
+ * backfill coverage and never drops while a refresh re-checks types; `typesDone`
+ * counts only this run's work.
+ */
+const healthRun = z
+  .object({
+    phase: z.enum(["recent", "history", "catchUp", "idle", "paused"]),
+    startedAt: instant.nullable(),
+    typesPlanned: count,
+    typesDone: count,
+    historyComplete: count,
+    historyTotal: count,
+    samples: count,
+    deletions: count,
+    samplesPerSecond: seconds,
+    etaLowSeconds: seconds,
+    etaHighSeconds: seconds,
+    etaIsLowerBound: z.boolean(),
+    active: z.array(type).max(16),
+    next: type.nullable(),
+    pausedReason: z.string().max(64).nullable(),
+    nextRetryAt: instant.nullable(),
+    lastSuccessAt: instant.nullable(),
+  })
+  .meta({ id: "HealthRun" });
+export type HealthRun = z.infer<typeof healthRun>;
 export const healthProgress = connection.extend({
   checks: z.array(healthCheck).max(512),
+  run: healthRun.nullable().optional(),
 });
 export type HealthProgress = z.infer<typeof healthProgress>;
 export const healthStatus = z.object({
@@ -76,6 +109,8 @@ export const healthStatus = z.object({
   types: z.array(type),
   grants: z.array(healthGrant),
   checks: z.array(healthCheck),
+  run: healthRun.nullable(),
+  reportedAt: instant.nullable(),
   coverage: z.array(
     z.object({
       type,

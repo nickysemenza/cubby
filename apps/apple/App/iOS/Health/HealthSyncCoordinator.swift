@@ -13,6 +13,9 @@ final class HealthSyncCoordinator {
     private var active = UUID()
     private var launch: Task<Void, Never>?
     private var lastReport: Date = .distantPast
+    private var lastPhase: HealthSyncRunPhase?
+    private var progressReport: Task<Void, Never>?
+    private var pendingProgress: (token: UUID, progress: HealthProgress, client: CubbyClient)?
 
     // Health delivery can launch the app without presenting a SwiftUI scene.
     func prepareBackgroundLaunch(_ model: AppModel) {
@@ -134,10 +137,15 @@ final class HealthSyncCoordinator {
                     snapshot.types.contains(where: { $0.lastAttemptAt != nil })
                 else { return }
                 Task { @MainActor in
+                    // Report phase changes and run ends at once; otherwise every 10 s so the
+                    // web view's rate, ETA and freshness stay current.
+                    let phase = snapshot.run.phase
                     guard token == self.active,
-                        !snapshot.isRefreshing || Date.now.timeIntervalSince(self.lastReport) > 15
+                        !snapshot.isRefreshing || phase != self.lastPhase
+                            || Date.now.timeIntervalSince(self.lastReport) > 10
                     else { return }
                     self.lastReport = .now
+                    self.lastPhase = phase
                     let checks = snapshot.types.map { row in
                         HealthProgressChecksItem(
                             type: row.identifier, checkedAt: row.lastSuccessAt,
@@ -146,8 +154,9 @@ final class HealthSyncCoordinator {
                                 $0.rawValue == row.state.rawValue
                             } ?? .idle)
                     }
-                    _ = try? await client.reportHealthProgress(
-                        .init(generation: scope.generation, checks: checks))
+                    let progress = HealthProgress(
+                        generation: scope.generation, checks: checks, run: .value(HealthRun(snapshot.run)))
+                    self.queueProgress(progress, token: token, client: client)
                 }
             }), runInitialSync: false)
         guard token == active else { return }
@@ -172,12 +181,42 @@ final class HealthSyncCoordinator {
             }, deleted: batch.deleted, complete: batch.complete)
     }
 
+    /// One report in flight and only the newest waiting, so a slow older report cannot land last
+    /// and a stalled network cannot build a backlog. Reports for a stopped scope are dropped.
+    private func queueProgress(_ progress: HealthProgress, token: UUID, client: CubbyClient) {
+        pendingProgress = (token, progress, client)
+        guard progressReport == nil else { return }
+        progressReport = Task {
+            while let next = pendingProgress {
+                pendingProgress = nil
+                guard next.token == active else { continue }
+                _ = try? await next.client.reportHealthProgress(next.progress)
+            }
+            progressReport = nil
+        }
+    }
+
     func stop() async {
         attempt = UUID()
         active = UUID()
+        pendingProgress = nil
         UserDefaults.standard.removeObject(forKey: key)
         await engine.stop(disableBackgroundDelivery: true)
         await engine.clearAllLocalState()
+    }
+}
+
+extension HealthRun {
+    init(_ run: HealthSyncRunProgress) {
+        self.init(
+            phase: HealthRunPhase.allCases.first { $0.rawValue == run.phase.rawValue } ?? .idle,
+            startedAt: run.startedAt, typesPlanned: run.typesPlanned, typesDone: run.typesDone,
+            historyComplete: run.historyComplete, historyTotal: run.historyTotal, samples: run.samples,
+            deletions: run.deletions, samplesPerSecond: run.samplesPerSecond,
+            etaLowSeconds: run.etaLowSeconds,
+            etaHighSeconds: run.etaHighSeconds, etaIsLowerBound: run.etaIsLowerBound, active: run.active,
+            next: run.next, pausedReason: run.pausedReason, nextRetryAt: run.nextRetryAt,
+            lastSuccessAt: run.lastSuccessAt)
     }
 }
 
@@ -187,6 +226,7 @@ extension HealthLiveSyncProgress {
         self.isRunning = snapshot.isRunning
         self.isRefreshing = snapshot.isRefreshing
         self.pausedReason = snapshot.pausedReason
+        self.run = HealthRun(snapshot.run)
         self.totalUploadedSamples = snapshot.types.reduce(0) { $0 + $1.totalUploadedSampleCount }
         self.types = snapshot.types.map { row in
             HealthLiveTypeSnapshot(
@@ -265,21 +305,6 @@ struct HealthConnectionControls: View {
                 if status.connected, let snapshot, snapshot.scope?.generation == status.generation,
                     snapshot.isRunning
                 {
-                    if snapshot.waitingForUnlockCount > 0 {
-                        Label("Unlock your iPhone to resume syncing.", icon: .lock)
-                            .font(.subheadline)
-                            .foregroundStyle(CubbyTokens.warningInk)
-                            .sunroomRowOnPhone()
-                    } else if snapshot.failedCount > 0 {
-                        Label(
-                            "Some measurements couldn’t sync. Saved readings may be stale.",
-                            icon: .warning
-                        )
-                        .font(.subheadline)
-                        .foregroundStyle(CubbyTokens.warningInk)
-                        .sunroomRowOnPhone()
-                    }
-
                     if !perObjectRecords.isEmpty || canAddClinicalRecords {
                         Menu("Additional records") {
                             ForEach(perObjectRecords) { record in

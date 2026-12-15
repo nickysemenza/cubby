@@ -34,6 +34,7 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import type { Database } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { oauthConsent } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -118,9 +119,13 @@ export async function archiveMember(
   return { id: owner.id, shortcode: owner.shortcode, owner: true };
 }
 
+// Connection changes take the member row exclusively. Uploads share it, so a
+// disconnect or erase still waits for in-flight pages, while pages for different
+// types commit in parallel.
 async function ownerWrite<T>(
   context: AuthenticatedOperationContext,
   run: (db: Database, id: LedgerPartyId) => Promise<T>,
+  lock: "update" | "share" = "update",
 ) {
   const actor = context.actorContext;
   if (!direct(actor) || !context.auth.sessionId) denied();
@@ -135,7 +140,7 @@ async function ownerWrite<T>(
           notDeleted(ledgerParty),
         ),
       )
-      .for("update");
+      .for(lock);
     if (!owner) denied();
     return run(db, owner.id);
   });
@@ -215,7 +220,7 @@ export function connectHealth(
     }
     await client
       .update(connection)
-      .set({ revokedAt: new Date(), types: [], checks: null })
+      .set({ revokedAt: new Date(), types: [], checks: null, run: null })
       .where(
         and(eq(connection.memberId, memberId), isNull(connection.revokedAt)),
       );
@@ -274,7 +279,7 @@ export function disconnectHealth(
     const client = getDb(db);
     await client
       .update(connection)
-      .set({ revokedAt: new Date(), types: [], checks: null })
+      .set({ revokedAt: new Date(), types: [], checks: null, run: null })
       .where(eq(connection.memberId, id));
     await client.delete(grant).where(eq(grant.memberId, id));
     if (!erase) await discardStagedParts(db, id);
@@ -328,206 +333,224 @@ export function uploadHealth(
   context: AuthenticatedOperationContext,
   input: HealthBatch | HealthPart | HealthProgress,
 ) {
-  return ownerWrite(context, async (db, memberId) => {
-    const actor = context.actorContext;
-    const installId = await checkInstall(db, actor, memberId);
-    const client = getDb(db);
-    const [active] = await client
-      .select()
-      .from(connection)
-      .where(
-        and(
-          eq(connection.memberId, memberId),
-          eq(connection.installId, installId),
-          eq(connection.userId, actor.userId),
-          eq(connection.generation, input.generation),
-          isNull(connection.revokedAt),
-        ),
-      );
-    if (!active) denied();
-    if ("checks" in input) {
-      if (input.checks.some((check) => !active.types.includes(check.type)))
-        denied();
-      await client
-        .update(connection)
-        .set({ checks: input.checks })
+  return ownerWrite(
+    context,
+    async (db, memberId) => {
+      const actor = context.actorContext;
+      const installId = await checkInstall(db, actor, memberId);
+      const client = getDb(db);
+      const [active] = await client
+        .select()
+        .from(connection)
         .where(
           and(
             eq(connection.memberId, memberId),
+            eq(connection.installId, installId),
+            eq(connection.userId, actor.userId),
             eq(connection.generation, input.generation),
+            isNull(connection.revokedAt),
           ),
         );
-      return;
-    }
-    const { type } = input;
-    if (!active?.types.includes(type)) denied();
-    const scope = and(eq(sample.memberId, memberId), eq(sample.type, type));
-    const parts = and(eq(part.memberId, memberId), eq(part.type, type));
-    if ("data" in input) {
-      const [existing] = await client
-        .select({ uuid: sample.uuid })
-        .from(sample)
-        .where(and(scope, eq(sample.uuid, input.uuid)));
-      if (!existing) {
-        if (input.index === 0)
-          await client
-            .delete(part)
-            .where(and(parts, eq(part.uuid, input.uuid)));
-        await client
-          .insert(part)
-          .values({
-            memberId,
-            type,
-            uuid: input.uuid,
-            index: input.index,
-            data: input.data,
-          })
-          .onConflictDoUpdate({
-            target: [part.memberId, part.type, part.uuid, part.index],
-            set: { data: input.data },
-          });
-      }
-      return;
-    }
-    const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
-    // Owner writes hold the member row lock. Count transitions for the affected keys
-    // only, so opening Health never scans an entire multi-year archive.
-    const incoming = new Set(
-      input.samples.map((row) => row.uuid.toLowerCase()),
-    );
-    const keys = [...new Set([...incoming, ...deleted])];
-    const prior = keys.length
-      ? await client
-          .select({ uuid: sample.uuid, start: sample.start })
-          .from(sample)
-          .where(and(scope, inArray(sample.uuid, keys)))
-      : [];
-    let delta = 0;
-    for (const row of prior) {
-      incoming.delete(row.uuid);
-      if (row.start && deleted.has(row.uuid)) delta--;
-    }
-    for (const uuid of incoming) if (!deleted.has(uuid)) delta++;
-    if (type === "HKQuantityTypeIdentifierBodyMass" && keys.length) {
-      const removed = prior
-        .flatMap((row) =>
-          row.start && deleted.has(row.uuid)
-            ? [householdLocalDate(row.start)]
-            : [],
+      if (!active) denied();
+      if ("checks" in input) {
+        if (
+          input.checks.some((check) => !active.types.includes(check.type)) ||
+          input.run?.active.some((type) => !active.types.includes(type)) ||
+          (input.run?.next && !active.types.includes(input.run.next))
         )
-        .sort();
-      if (removed[0]) await forgetWeightEvidence(db, memberId, removed[0]);
-      // A changed weigh-in can affect every later adaptive estimate.
-      await invalidateCoachingReplay(db, memberId);
-    }
-    if (deleted.size) {
-      await client
-        .insert(sample)
-        .values([...deleted].map((uuid) => ({ memberId, type, uuid })))
-        .onConflictDoUpdate({
-          target: identity,
-          set: {
-            start: null,
-            end: null,
-            source: null,
-            label: null,
-            unit: null,
-            value: null,
-            detail: null,
-            parts: 0,
-          },
-        });
-      await client
-        .delete(part)
-        .where(and(parts, inArray(part.uuid, [...deleted])));
-    }
-    const rows = [
-      ...new Map(
-        input.samples.map((row) => [row.uuid.toLowerCase(), row]),
-      ).values(),
-    ]
-      .filter((row) => !deleted.has(row.uuid.toLowerCase()))
-      .map((row) => ({
-        ...row,
-        memberId,
-        type,
-        start: new Date(row.start),
-        end: new Date(row.end),
-      }));
-    if (rows.length) {
-      for (const row of rows) {
-        if (row.end < row.start || row.parts > 0 !== (row.detail === null))
-          throw createAppError(
-            "HEALTH_UPLOAD_INVALID",
-            "Invalid Health sample envelope.",
-          );
-      }
-      // Snapshot queries (activity summaries, characteristics, medications) return revised
-      // values under a stable key. An explicit deletion always wins, even on a replay.
-      const inserted = await client
-        .insert(sample)
-        .values(rows)
-        .onConflictDoUpdate({
-          target: identity,
-          set: {
-            start: sql`excluded."start"`,
-            end: sql`excluded."end"`,
-            source: sql`excluded."source"`,
-            label: sql`excluded."label"`,
-            unit: sql`excluded."unit"`,
-            value: sql`excluded."value"`,
-            detail: sql`excluded."detail"`,
-          },
-          setWhere: and(
-            isNotNull(sample.start),
-            eq(sample.parts, 0),
-            sql`excluded."parts" = 0`,
-            sql`(${sample.label},${sample.detail},${sample.value},${sample.unit},${sample.source},${sample.start},${sample.end})
-              IS DISTINCT FROM (excluded."label",excluded."detail",excluded."value",excluded."unit",excluded."source",excluded."start",excluded."end")`,
-          ),
-        })
-        .returning({ uuid: sample.uuid, parts: sample.parts });
-      const segmented = inserted.filter((row) => row.parts > 0);
-      if (segmented.length) {
-        const sums = await client
-          .select({ uuid: part.uuid, n: count(), last: max(part.index) })
-          .from(part)
+          denied();
+        await client
+          .update(connection)
+          .set({
+            checks: input.checks,
+            reportedAt: new Date(),
+            // Builds without run reporting clear any run an earlier build left.
+            run: input.run ?? null,
+          })
           .where(
             and(
-              parts,
-              inArray(
-                part.uuid,
-                segmented.map((row) => row.uuid),
-              ),
+              eq(connection.memberId, memberId),
+              eq(connection.generation, input.generation),
             ),
-          )
-          .groupBy(part.uuid);
-        if (
-          segmented.some(
-            (row) =>
-              !sums.some(
-                (sum) =>
-                  sum.uuid === row.uuid &&
-                  sum.n === row.parts &&
-                  sum.last === row.parts - 1,
-              ),
-          )
-        )
-          throw createAppError(
-            "HEALTH_UPLOAD_INVALID",
-            "Incomplete Health sample. Retry all parts.",
           );
+        return;
       }
-    }
-    const status = { checkedAt: new Date(), complete: input.complete };
-    await client
-      .insert(coverage)
-      .values({ memberId, type, ...status, count: delta })
-      .onConflictDoUpdate({
-        target: [coverage.memberId, coverage.type],
-        set: { ...status, count: sql`${coverage.count} + ${delta}` },
-      });
-  });
+      const { type } = input;
+      if (!active?.types.includes(type)) denied();
+      // Coverage counts are read-modify-write per type.
+      await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
+      const scope = and(eq(sample.memberId, memberId), eq(sample.type, type));
+      const parts = and(eq(part.memberId, memberId), eq(part.type, type));
+      if ("data" in input) {
+        const [existing] = await client
+          .select({ uuid: sample.uuid })
+          .from(sample)
+          .where(and(scope, eq(sample.uuid, input.uuid)));
+        if (!existing) {
+          if (input.index === 0)
+            await client
+              .delete(part)
+              .where(and(parts, eq(part.uuid, input.uuid)));
+          await client
+            .insert(part)
+            .values({
+              memberId,
+              type,
+              uuid: input.uuid,
+              index: input.index,
+              data: input.data,
+            })
+            .onConflictDoUpdate({
+              target: [part.memberId, part.type, part.uuid, part.index],
+              set: { data: input.data },
+            });
+        }
+        return;
+      }
+      const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
+      // Owner writes hold the member row lock. Count transitions for the affected keys
+      // only, so opening Health never scans an entire multi-year archive.
+      const incoming = new Set(
+        input.samples.map((row) => row.uuid.toLowerCase()),
+      );
+      const keys = [...new Set([...incoming, ...deleted])];
+      const prior = keys.length
+        ? await client
+            .select({ uuid: sample.uuid, start: sample.start })
+            .from(sample)
+            .where(and(scope, inArray(sample.uuid, keys)))
+        : [];
+      let delta = 0;
+      for (const row of prior) {
+        incoming.delete(row.uuid);
+        if (row.start && deleted.has(row.uuid)) delta--;
+      }
+      for (const uuid of incoming) if (!deleted.has(uuid)) delta++;
+      if (type === "HKQuantityTypeIdentifierBodyMass" && keys.length) {
+        const removed = prior
+          .flatMap((row) =>
+            row.start && deleted.has(row.uuid)
+              ? [householdLocalDate(row.start)]
+              : [],
+          )
+          .sort();
+        if (removed[0]) await forgetWeightEvidence(db, memberId, removed[0]);
+        // A changed weigh-in can affect every later adaptive estimate.
+        await invalidateCoachingReplay(db, memberId);
+      }
+      if (deleted.size) {
+        await client
+          .insert(sample)
+          .values([...deleted].map((uuid) => ({ memberId, type, uuid })))
+          .onConflictDoUpdate({
+            target: identity,
+            set: {
+              start: null,
+              end: null,
+              source: null,
+              label: null,
+              unit: null,
+              value: null,
+              detail: null,
+              parts: 0,
+            },
+          });
+        await client
+          .delete(part)
+          .where(and(parts, inArray(part.uuid, [...deleted])));
+      }
+      const rows = [
+        ...new Map(
+          input.samples.map((row) => [row.uuid.toLowerCase(), row]),
+        ).values(),
+      ]
+        .filter((row) => !deleted.has(row.uuid.toLowerCase()))
+        .map((row) => ({
+          ...row,
+          memberId,
+          type,
+          start: new Date(row.start),
+          end: new Date(row.end),
+        }));
+      if (rows.length) {
+        for (const row of rows) {
+          if (row.end < row.start || row.parts > 0 !== (row.detail === null))
+            throw createAppError(
+              "HEALTH_UPLOAD_INVALID",
+              "Invalid Health sample envelope.",
+            );
+        }
+        // Snapshot queries (activity summaries, characteristics, medications) return revised
+        // values under a stable key. An explicit deletion always wins, even on a replay.
+        const inserted = await client
+          .insert(sample)
+          .values(rows)
+          .onConflictDoUpdate({
+            target: identity,
+            set: {
+              start: sql`excluded."start"`,
+              end: sql`excluded."end"`,
+              source: sql`excluded."source"`,
+              label: sql`excluded."label"`,
+              unit: sql`excluded."unit"`,
+              value: sql`excluded."value"`,
+              detail: sql`excluded."detail"`,
+            },
+            setWhere: and(
+              isNotNull(sample.start),
+              eq(sample.parts, 0),
+              sql`excluded."parts" = 0`,
+              sql`(${sample.label},${sample.detail},${sample.value},${sample.unit},${sample.source},${sample.start},${sample.end})
+              IS DISTINCT FROM (excluded."label",excluded."detail",excluded."value",excluded."unit",excluded."source",excluded."start",excluded."end")`,
+            ),
+          })
+          .returning({ uuid: sample.uuid, parts: sample.parts });
+        const segmented = inserted.filter((row) => row.parts > 0);
+        if (segmented.length) {
+          const sums = await client
+            .select({ uuid: part.uuid, n: count(), last: max(part.index) })
+            .from(part)
+            .where(
+              and(
+                parts,
+                inArray(
+                  part.uuid,
+                  segmented.map((row) => row.uuid),
+                ),
+              ),
+            )
+            .groupBy(part.uuid);
+          if (
+            segmented.some(
+              (row) =>
+                !sums.some(
+                  (sum) =>
+                    sum.uuid === row.uuid &&
+                    sum.n === row.parts &&
+                    sum.last === row.parts - 1,
+                ),
+            )
+          )
+            throw createAppError(
+              "HEALTH_UPLOAD_INVALID",
+              "Incomplete Health sample. Retry all parts.",
+            );
+        }
+      }
+      const status = { checkedAt: new Date(), complete: input.complete };
+      await client
+        .insert(coverage)
+        .values({ memberId, type, ...status, count: delta })
+        .onConflictDoUpdate({
+          target: [coverage.memberId, coverage.type],
+          set: { ...status, count: sql`${coverage.count} + ${delta}` },
+        });
+    },
+    // Weigh-ins advance the member row's revision, which needs the exclusive lock.
+    "type" in input && input.type === "HKQuantityTypeIdentifierBodyMass"
+      ? "update"
+      : "share",
+  );
 }
 
 export async function healthStatus(
@@ -595,6 +618,8 @@ export async function healthStatus(
         : null,
     types: active?.types ?? [],
     checks: active?.checks ?? [],
+    run: active?.run ?? null,
+    reportedAt: active?.reportedAt?.toISOString() ?? null,
     grants,
     coverage: rows.map((row) => ({
       ...row,

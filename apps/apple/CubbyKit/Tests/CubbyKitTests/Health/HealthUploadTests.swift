@@ -8,7 +8,7 @@ import Testing
 struct HealthUploadTests {
     private func page() -> HealthBatch {
         let instant = Date(timeIntervalSince1970: 1700000000)
-        let samples = (0...4).map { index in
+        let samples = (0...40).map { index in
             HealthBatchSamplesItem(
                 uuid: UUID().uuidString, start: instant, end: instant, source: "Fixture", unit: nil,
                 value: nil,

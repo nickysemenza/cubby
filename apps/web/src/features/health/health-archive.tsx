@@ -1,6 +1,6 @@
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
@@ -12,6 +12,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { Input } from "~/ui/primitives/input";
+import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -19,6 +20,11 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { MeasurementChart } from "./measurement-chart";
 import { displayValue, displayUnit } from "./measurement-units";
+import {
+  STALE_RUN_MS,
+  type SyncNarrative,
+  syncNarrative,
+} from "./sync-narrative";
 
 function title(type: string) {
   if (type === "HKQuantityTypeIdentifierStepCount") return "Steps";
@@ -51,16 +57,17 @@ function useHealthStatus(member?: LedgerPartyShortcode) {
   return useQuery({
     ...health.status.queryOptions({ member }),
     ...ephemeral,
-    refetchInterval: (query) =>
-      query.state.data?.connected
-        ? !query.state.data.coverage.length ||
-          query.state.data.checks.some((c) => c.state === "syncing") ||
-          query.state.data.coverage.some(
-            (r) => !r.complete && Date.now() - Date.parse(r.checkedAt) < 60000,
-          )
-          ? 8000
-          : 60000
-        : false,
+    // The iPhone reports a running sync every 10 s; follow it closely while it works.
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data?.connected) return false;
+      const working =
+        data.run &&
+        ["recent", "history", "catchUp"].includes(data.run.phase) &&
+        data.reportedAt &&
+        Date.now() - Date.parse(data.reportedAt) < STALE_RUN_MS;
+      return working || !data.coverage.length ? 5000 : 60000;
+    },
   });
 }
 export function HealthArchive() {
@@ -121,31 +128,8 @@ function ArchiveForMember({
     .flatMap((r) => (r.earliest ? [r.earliest] : []))
     .sort()
     .at(0);
-  const last = coverage
-    .map((r) => r.checkedAt)
-    .sort()
-    .at(-1);
-  const waitingForUnlock =
-    connected &&
-    checks.some((c) => c.state === "waitingForUnlock") &&
-    !checks.some((c) => c.state === "syncing");
-  const active =
-    connected &&
-    !waitingForUnlock &&
-    (!last || Date.now() - Date.parse(last) < 90000) &&
-    (checks.some((c) => c.state === "syncing") ||
-      coverage.some((r) => !r.complete));
-  // CDA requires a separate interactive picker. It never completes on a routine sync.
-  const automatic = types.filter((t) => t !== "HKDocumentTypeIdentifierCDA");
-  const checked = automatic.filter(
-    (t) =>
-      coverage.some((r) => r.type === t && r.complete) &&
-      !checks.some(
-        (c) =>
-          c.type === t &&
-          !["upToDate", "possiblyStale", "idle"].includes(c.state),
-      ),
-  ).length;
+  const story = syncNarrative(status.data, title);
+  const active = story.syncing;
   const total = coverage.reduce((a, r) => a + r.count, 0);
   const known = new Map(coverage.map((row) => [row.type, row]));
   const all = [...new Set([...known.keys(), ...types])];
@@ -170,42 +154,16 @@ function ArchiveForMember({
     visible.find((t) => known.get(t)?.count);
   return (
     <Stack gap="lg">
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-y border-border py-3 text-sm">
-        <div>
-          <div className="font-semibold">
-            {waitingForUnlock
-              ? "Sync paused · Unlock iPhone to resume"
-              : active
-                ? "Syncing from iPhone"
-                : connected
-                  ? "Apple Health connected"
-                  : "No iPhone connected"}
-          </div>
-          <Description>
-            {connected ? "Read-only" : "Disconnected"}
-            {last && " · Last update " + formatRelative(last)}
-          </Description>
-        </div>
-        <output className="flex flex-wrap gap-x-6 gap-y-2 tabular-nums">
+      <SyncHeader story={story} connected={connected}>
+        <span>
+          <strong>{formatCount(total)}</strong> samples
+        </span>
+        {oldest && (
           <span>
-            <strong>{formatCount(total)}</strong> samples
+            Oldest <strong>{formatInstant(oldest, "dateShort")}</strong>
           </span>
-          {automatic.length > 0 && (
-            <span>
-              <strong>
-                {checked} of {automatic.length}
-              </strong>{" "}
-              types checked
-            </span>
-          )}
-          {oldest && (
-            <span>
-              Oldest sample{" "}
-              <strong>{formatInstant(oldest, "dateShort")}</strong>
-            </span>
-          )}
-        </output>
-      </div>
+        )}
+      </SyncHeader>
       {!coverage.length && !types.length ? (
         <EmptyState size="inline">
           {owner
@@ -380,6 +338,89 @@ function ArchiveForMember({
     </Stack>
   );
 }
+function SyncHeader({
+  story,
+  connected,
+  children,
+}: {
+  story: SyncNarrative;
+  connected: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-label="Apple Health sync"
+      className="space-y-2 border-y border-border py-3 text-sm"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+        <div className="min-w-0">
+          <h2
+            className={
+              "font-semibold" +
+              (story.tone === "warning" ? " text-warning-ink" : "")
+            }
+          >
+            {story.title}
+          </h2>
+          <Description>
+            {connected ? "Read-only from iPhone" : "Disconnected"}
+            {story.lastCheckedAt &&
+              " · Last checked " + formatRelative(story.lastCheckedAt)}
+          </Description>
+        </div>
+        <output className="flex flex-wrap gap-x-6 gap-y-1 tabular-nums">
+          {children}
+        </output>
+      </div>
+      {connected && story.historyTotal > 0 && (
+        <ProgressMeter
+          value={countedProgress({
+            done: story.historyDone,
+            total: story.historyTotal,
+            unit: "types",
+          })}
+          label={`History imported · ${story.historyDone} of ${story.historyTotal} types`}
+          paused={story.tone === "warning" && !story.syncing}
+        />
+      )}
+      {(story.runLine ||
+        story.etaLine ||
+        story.nowLine ||
+        story.nextLine ||
+        story.retryAt ||
+        story.stalledSince) && (
+        <div aria-live="polite" className="space-y-0.5">
+          {story.etaLine && (
+            <div className="font-medium tabular-nums">{story.etaLine}</div>
+          )}
+          {story.runLine && (
+            <Description
+              className={
+                "tabular-nums" +
+                (story.tone === "warning" ? " text-warning-ink" : "")
+              }
+            >
+              {story.runLine}
+            </Description>
+          )}
+          {story.stalledSince && (
+            <Description>
+              Last progress {formatRelative(story.stalledSince)}
+            </Description>
+          )}
+          {story.nowLine && <Description>{story.nowLine}</Description>}
+          {story.nextLine && <Description>{story.nextLine}</Description>}
+          {story.retryAt && (
+            <Description>
+              Server busy. Retrying at {formatInstant(story.retryAt, "clock")}
+            </Description>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Measurement({
   member,
   type,
