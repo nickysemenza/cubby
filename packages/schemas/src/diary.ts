@@ -8,7 +8,7 @@
  */
 import { z } from "zod";
 
-import { plainDate } from "./base-entity";
+import { plainDate, uniqueBy } from "./base-entity";
 import { dateTime } from "./codec";
 import { dayCompletenessReviewSchema } from "./coaching";
 import {
@@ -21,6 +21,7 @@ import {
   recipeShortcode,
 } from "./identifiers";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
+import { saveMealRecipePreparationInput } from "./meal";
 import { mealTypeSchema } from "./meal-classification";
 import { mealFoodNutrients } from "./meal-fields";
 import {
@@ -290,6 +291,32 @@ export type DiaryLogInput = z.infer<typeof diaryLogInput>;
 export const diaryLogOut = z
   .object({ mealId: mealShortcode, saved: z.number().int() })
   .meta({ id: "DiaryLogOut" });
+
+export const diarySavePreparationInput = saveMealRecipePreparationInput
+  .omit({ changes: true })
+  .extend({
+    date: plainDate,
+    mealType: mealTypeSchema,
+    portions: z
+      .array(
+        z.object({
+          ledgerPartyId: ledgerPartyShortcode,
+          amount: mealFoodAmount,
+          intakeIntent: mealIntakeIntent.optional(),
+          confirmed: z.boolean().optional(),
+        }),
+      )
+      .refine(
+        ...uniqueBy<{ ledgerPartyId: string }>(
+          (portion) => portion.ledgerPartyId,
+          "portions must not repeat a ledger party",
+        ),
+      ),
+  })
+  .meta({ id: "DiarySavePreparationInput" });
+export type DiarySavePreparationInput = z.infer<
+  typeof diarySavePreparationInput
+>;
 
 /** Product stock signal; ingredients count stock of their linked products. */
 const diaryInventorySignal = z

@@ -325,6 +325,7 @@ export const saveMealRecipePreparation = async (
   db: Database,
   input: SaveMealRecipePreparationInput,
   actor: ActorContext,
+  options?: { insertOnly: boolean },
 ): Promise<SaveMealRecipePreparationOut> =>
   withTransaction(db, async (tx) => {
     const [candidateOccurrence] = await tx
@@ -430,6 +431,11 @@ export const saveMealRecipePreparation = async (
       const targetId = targetIds[index]!;
       const party = parties[index]!;
       const prior = existingByTargetEater.get(`${targetId}:${party.id}`);
+      if (prior && options?.insertOnly)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This serving already exists. Open the meal to edit it.",
+        );
       const mealDate = mealDateById.get(targetId)!;
       return resolvePortionWriteIntent({
         explicitIntent: change.intakeIntent,

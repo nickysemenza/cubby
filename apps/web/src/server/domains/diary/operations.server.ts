@@ -13,6 +13,7 @@ import { createDefaultCoachingService } from "~/server/domains/coaching/service/
 import {
   logDiaryFoodsTx,
   moveDiaryEntryTx,
+  saveDiaryPreparationTx,
 } from "~/server/domains/diary/repo/move";
 import {
   readFoodHistoryRows,
@@ -264,6 +265,16 @@ export const diaryHandlers = implementOperationDomain(diaryContract, {
   log: (context, input) =>
     withTransaction(context.db, async (tx) => {
       const result = await logDiaryFoodsTx(tx, input, context.actorContext);
+      await recordChange(tx, { kind: "source", categories: ["meal"] });
+      return result;
+    }),
+  savePreparation: (context, input) =>
+    withTransaction(context.db, async (tx) => {
+      const result = await saveDiaryPreparationTx(
+        tx,
+        input,
+        context.actorContext,
+      );
       await recordChange(tx, { kind: "source", categories: ["meal"] });
       return result;
     }),

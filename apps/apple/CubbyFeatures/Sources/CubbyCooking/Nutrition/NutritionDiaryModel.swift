@@ -643,28 +643,33 @@ final class NutritionDiaryModel {
         isMutating = true
         defer { isMutating = false }
 
-        let resolvedTargetMealID: String
+        let slotType = targetMealID == nil ? targetSlot.wireMealType : nil
+        let resolvedTargetMealID: String?
         if let targetMealID {
             resolvedTargetMealID = targetMealID
-        } else {
+        } else if slotType == nil && portions.contains(where: { ($0.amount?.value ?? 0) > 0 }) {
             resolvedTargetMealID = try await ensureMealID(for: targetSlot, mealKind: "leftovers")
+        } else {
+            resolvedTargetMealID = nil
         }
 
         var changes: [JSONValue] = []
         for entry in portions {
             if let amount = entry.amount, amount.value > 0 {
                 var change: [String: JSONValue] = [
-                    "action": .string("set"),
-                    "mealId": .string(resolvedTargetMealID),
                     "ledgerPartyId": .string(entry.personID),
                     "amount": .object([
                         "value": .number(amount.value),
                         "unit": .string(amount.unit),
                     ]),
                 ]
+                if let resolvedTargetMealID {
+                    change["action"] = .string("set")
+                    change["mealId"] = .string(resolvedTargetMealID)
+                }
                 if let confirmed = entry.confirmed { change["confirmed"] = .bool(confirmed) }
                 changes.append(.object(change))
-            } else {
+            } else if let resolvedTargetMealID {
                 changes.append(
                     .object([
                         "action": .string("remove"),
@@ -676,9 +681,18 @@ final class NutritionDiaryModel {
         }
 
         var body: [String: JSONValue] = [
-            "mealRecipeId": .string(mealRecipeID),
-            "changes": .array(changes),
+            "mealRecipeId": .string(mealRecipeID)
         ]
+        let operation: String
+        if let slotType {
+            operation = "diary.savePreparation"
+            body["date"] = .string(day)
+            body["mealType"] = .string(slotType)
+            body["portions"] = .array(changes)
+        } else {
+            operation = "meal.savePreparation"
+            body["changes"] = .array(changes)
+        }
         if let actualYieldGrams, actualYieldGrams > 0 {
             body["actualYieldGrams"] = .number(Double(actualYieldGrams))
         }
@@ -691,7 +705,7 @@ final class NutritionDiaryModel {
         if let closed {
             body["closed"] = .bool(closed)
         }
-        _ = try await client.executeCommand(operation: "meal.savePreparation", body: .object(body))
+        _ = try await client.executeCommand(operation: operation, body: .object(body))
         onMealMutation()
         await load(forceHistory: true)
     }

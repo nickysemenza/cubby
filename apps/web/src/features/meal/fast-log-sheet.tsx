@@ -95,6 +95,7 @@ import {
 } from "./diary-model";
 import { DiarySuggestions } from "./diary-suggestions";
 import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
+import type { DiaryPreparationTarget } from "./shared-portion-balancer";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 export type FastLogMode =
@@ -189,11 +190,7 @@ export function FastLogSheet({
   budgets: readonly DiaryPersonBudget[];
   onClose: () => void;
   onSelectRecipe: (mealId: MealShortcode, recipeId: RecipeShortcode) => void;
-  onOpenBalancer: (target: {
-    targetMealId: MealShortcode;
-    sourceMealId: MealShortcode;
-    mealRecipeId: MealRecipeId;
-  }) => void;
+  onOpenBalancer: (target: DiaryPreparationTarget) => void;
 }) {
   if (!open) return null;
   return (
@@ -780,27 +777,12 @@ function FastLogSheetContent({
             isSubmitting={isSubmitting}
             onOpenBalancer={(choice) => {
               if (pendingSave.current) return;
-              pendingSave.current = true;
-              setIsSubmitting(true);
-              void ensureMealId()
-                .then((targetMealId) => {
-                  onClose();
-                  onOpenBalancer({
-                    targetMealId,
-                    sourceMealId: choice.sourceMealId,
-                    mealRecipeId: choice.mealRecipeId,
-                  });
-                })
-                .catch((error) => {
-                  toast.error(
-                    getErrorMessage(error) ||
-                      "Could not open leftover portions",
-                  );
-                })
-                .finally(() => {
-                  pendingSave.current = false;
-                  setIsSubmitting(false);
-                });
+              const destination =
+                selectedMealId === "new"
+                  ? { targetSlot: { date, mealType: newSlotType } }
+                  : { targetMealId: selectedMealId };
+              onClose();
+              onOpenBalancer({ ...choice, ...destination });
             }}
           />
         ) : null}

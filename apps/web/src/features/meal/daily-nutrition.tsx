@@ -2,7 +2,6 @@ import type { DiaryWeekOut } from "@cubby/schemas/diary";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   LedgerPartyShortcode,
-  MealRecipeId,
   MealShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
@@ -87,7 +86,10 @@ import { NutritionSummary } from "./meal-nutrition-summary";
 import { mealTypeIcon } from "./meal-options";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { RepeatDiaryDialog } from "./repeat-diary-dialog";
-import { SharedPortionBalancer } from "./shared-portion-balancer";
+import {
+  SharedPortionBalancer,
+  type DiaryPreparationTarget,
+} from "./shared-portion-balancer";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 const QUICK_SLOTS: readonly MealType[] = [
@@ -337,11 +339,8 @@ function Diary({
     mealId: MealShortcode;
     recipeId: RecipeShortcode;
   } | null>(null);
-  const [balancerTarget, setBalancerTarget] = useState<{
-    targetMealId: MealShortcode;
-    sourceMealId: MealShortcode;
-    mealRecipeId: MealRecipeId;
-  } | null>(null);
+  const [balancerTarget, setBalancerTarget] =
+    useState<DiaryPreparationTarget | null>(null);
 
   const removeFood = useMutation(
     meal.removeFood.mutationOptions({
@@ -742,9 +741,7 @@ function Diary({
       {balancerTarget ? (
         <SharedPortionBalancer
           open
-          targetMealId={balancerTarget.targetMealId}
-          sourceMealId={balancerTarget.sourceMealId}
-          mealRecipeId={balancerTarget.mealRecipeId}
+          {...balancerTarget}
           budgets={budgets}
           onClose={() => setBalancerTarget(null)}
         />

@@ -1,3 +1,4 @@
+import type { DiarySavePreparationInput } from "@cubby/schemas/diary";
 import type { MealRecipeId, MealShortcode } from "@cubby/schemas/identifiers";
 import type {
   MealRecipePreparationChange,
@@ -9,6 +10,7 @@ import { cn } from "cn";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { formatCount } from "~/lib/number-format";
@@ -85,52 +87,46 @@ function subtractExistingFromBudget(
   };
 }
 
-export function SharedPortionBalancer({
-  open,
-  targetMealId,
-  sourceMealId,
-  mealRecipeId,
-  budgets,
-  onClose,
-  onOpenFullSheet,
-}: {
-  open: boolean;
-  targetMealId: MealShortcode;
-  sourceMealId?: MealShortcode;
+export type DiaryPreparationTarget = {
+  sourceMealId: MealShortcode;
   mealRecipeId: MealRecipeId;
+} & (
+  | { targetMealId: MealShortcode; targetSlot?: never }
+  | {
+      targetMealId?: never;
+      targetSlot: Pick<DiarySavePreparationInput, "date" | "mealType">;
+    }
+);
+
+type BalancerProps = DiaryPreparationTarget & {
   budgets: readonly DiaryPersonBudget[];
   onClose: () => void;
   onOpenFullSheet?: () => void;
-}) {
+};
+
+export function SharedPortionBalancer({
+  open,
+  ...props
+}: BalancerProps & { open: boolean }) {
   if (!open) return null;
+  const { targetMealId, targetSlot, mealRecipeId } = props;
   return (
     <SharedPortionBalancerContent
-      key={`${targetMealId}:${mealRecipeId}`}
-      targetMealId={targetMealId}
-      sourceMealId={sourceMealId ?? targetMealId}
-      mealRecipeId={mealRecipeId}
-      budgets={budgets}
-      onClose={onClose}
-      onOpenFullSheet={onOpenFullSheet}
+      key={`${targetMealId ?? `${targetSlot?.date}:${targetSlot?.mealType}`}:${mealRecipeId}`}
+      {...props}
     />
   );
 }
 
 function SharedPortionBalancerContent({
   targetMealId,
+  targetSlot,
   sourceMealId,
   mealRecipeId,
   budgets,
   onClose,
   onOpenFullSheet,
-}: {
-  targetMealId: MealShortcode;
-  sourceMealId: MealShortcode;
-  mealRecipeId: MealRecipeId;
-  budgets: readonly DiaryPersonBudget[];
-  onClose: () => void;
-  onOpenFullSheet?: () => void;
-}) {
+}: BalancerProps) {
   const invalidate = useInvalidateMeals();
   const prepQuery = useQuery(
     meal.getPreparations.queryOptions({ mealId: sourceMealId }),
@@ -244,18 +240,21 @@ function SharedPortionBalancerContent({
       ? availableBatchGrams - Math.round(currentAssignedHere)
       : null;
 
-  const save = useMutation(
-    meal.savePreparation.mutationOptions({
-      onSuccess: () => {
-        invalidate();
-        toast.success("Shared portions updated");
-        onClose();
-      },
-      onError: (error) => {
-        toast.error(getErrorMessage(error) || "Failed to save portions");
-      },
-    }),
+  const saveOptions = {
+    onSuccess: () => {
+      invalidate();
+      toast.success("Shared portions updated");
+      onClose();
+    },
+    onError: (error: unknown) => {
+      toast.error(getErrorMessage(error) || "Failed to save portions");
+    },
+  };
+  const save = useMutation(meal.savePreparation.mutationOptions(saveOptions));
+  const saveToSlot = useMutation(
+    diary.savePreparation.mutationOptions(saveOptions),
   );
+  const isSaving = save.isPending || saveToSlot.isPending;
 
   const handleAutoBalance = () => {
     if (!usesGrams) return;
@@ -302,6 +301,30 @@ function SharedPortionBalancerContent({
 
   const handleSubmit = () => {
     if (!preparation) return;
+    const parsedShared =
+      sharedGramsText.trim() === ""
+        ? 0
+        : Math.max(0, Math.round(Number(sharedGramsText)));
+    const input = {
+      mealRecipeId: preparation.mealRecipeId,
+      ...(preparation.preparedHere && Number.isFinite(parsedShared)
+        ? { sharedGrams: parsedShared }
+        : {}),
+    };
+    if (targetSlot) {
+      saveToSlot.mutate({
+        ...input,
+        ...targetSlot,
+        portions: previews
+          .filter((row) => row.value > 0)
+          .map((row) => ({
+            ledgerPartyId: row.eater.id,
+            amount: { value: row.value, unit: defaultUnit },
+            intakeIntent: "planned",
+          })),
+      });
+      return;
+    }
     const changes: MealRecipePreparationChange[] = [];
     for (const row of previews) {
       const hadExisting = preparation.portions.some(
@@ -325,17 +348,7 @@ function SharedPortionBalancerContent({
         });
       }
     }
-    const parsedShared =
-      sharedGramsText.trim() === ""
-        ? 0
-        : Math.max(0, Math.round(Number(sharedGramsText)));
-    save.mutate({
-      mealRecipeId: preparation.mealRecipeId,
-      ...(preparation.preparedHere && Number.isFinite(parsedShared)
-        ? { sharedGrams: parsedShared }
-        : {}),
-      changes,
-    });
+    save.mutate({ ...input, changes });
   };
 
   const stepAmount = usesGrams ? 25 : 0.25;
@@ -344,7 +357,7 @@ function SharedPortionBalancerContent({
     <Overlay
       open
       onOpenChange={(next) => {
-        if (!next && !save.isPending) onClose();
+        if (!next && !isSaving) onClose();
       }}
       size="lg"
       title={
@@ -356,7 +369,7 @@ function SharedPortionBalancerContent({
       onCancel={onClose}
       primary={{
         label: "Save portions",
-        pending: save.isPending,
+        pending: isSaving,
         disabled: !preparation,
         onClick: handleSubmit,
       }}
