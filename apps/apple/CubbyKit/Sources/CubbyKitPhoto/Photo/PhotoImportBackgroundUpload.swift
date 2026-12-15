@@ -2,8 +2,10 @@ import CubbyKitCore
 import Foundation
 import Synchronization
 
-/// OS-owned file transfers continue while the iOS process is suspended. Task descriptions use
-/// the journal-owned file path, so reopening attaches to the same transfer instead of duplicating it.
+/// OS-owned file transfers continue while the iOS process is suspended. Each transfer is keyed by
+/// its upload id (the presigned object path) plus the journal-owned file path, so reopening
+/// attaches to the same transfer instead of duplicating it, and two waiters uploading the same
+/// file to different staged images never consume each other's completion.
 /// Delegate state is mutex protected; URLSession calls delegates on its own queue.
 public final class PhotoImportBackgroundUpload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     public static let shared = PhotoImportBackgroundUpload()
@@ -45,9 +47,17 @@ public final class PhotoImportBackgroundUpload: NSObject, URLSessionDataDelegate
         if finished { completion() }
     }
 
-    public func put(file: URL, to url: URL, contentType: String) async throws {
+    /// The stable identity of one transfer: the presigned URL's path (its object key, without the
+    /// expiring signature query) plus the local file path.
+    public static func transferKey(file: URL, uploadURL: URL) -> String {
+        "\(uploadURL.path)|\(file.path)"
+    }
+
+    public func put(
+        file: URL, to url: URL, contentType: String, policy: PhotoImportConditions.Policy = .background
+    ) async throws {
         try Task.checkCancellation()
-        let key = file.path
+        let key = Self.transferKey(file: file, uploadURL: url)
         if let completed = state.withLock({ $0.completed.removeValue(forKey: key) }) {
             return try completed.get()
         }
@@ -55,7 +65,7 @@ public final class PhotoImportBackgroundUpload: NSObject, URLSessionDataDelegate
         if let completed = state.withLock({ $0.completed.removeValue(forKey: key) }) {
             return try completed.get()
         }
-        if existing == nil { try await PhotoImportConditions.shared.wait() }
+        if existing == nil { try await PhotoImportConditions.shared.wait(policy: policy) }
         try Task.checkCancellation()
         let request = PresignedUpload.makeRequest(url: url, contentType: contentType)
         let task = existing ?? session.uploadTask(with: request, fromFile: file)
@@ -83,9 +93,24 @@ public final class PhotoImportBackgroundUpload: NSObject, URLSessionDataDelegate
 
     public func cancel(files: [URL]) async {
         let paths = Set(files.map(\.path))
-        for task in await session.allTasks where task.taskDescription.map(paths.contains) == true {
+        for task in await session.allTasks {
+            guard let key = task.taskDescription, let path = Self.filePath(fromTransferKey: key),
+                paths.contains(path)
+            else { continue }
             task.cancel()
         }
+        // Drop completions nobody will wait for, so a later transfer cannot consume them.
+        state.withLock { state in
+            state.completed = state.completed.filter { key, _ in
+                Self.filePath(fromTransferKey: key).map { !paths.contains($0) } ?? true
+            }
+        }
+    }
+
+    /// The file path half of a transfer key (or a legacy bare file path description).
+    static func filePath(fromTransferKey key: String) -> String? {
+        guard let separator = key.firstIndex(of: "|") else { return key }
+        return String(key[key.index(after: separator)...])
     }
 
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {

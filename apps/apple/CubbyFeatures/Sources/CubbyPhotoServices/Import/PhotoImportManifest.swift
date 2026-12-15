@@ -46,6 +46,24 @@ package final class PhotoImportManifest {
     /// evidence pass, kept alongside its `PhotoEvidenceScorer.Score` breakdown rather than only the
     /// combined value the routing decision already used.
     package private(set) var suggestionScores: [String: PhotoEvidenceScorer.Score] = [:]
+    /// Every destination with evidence, best first across types, each with its reason label.
+    package private(set) var rankedSuggestions: [RankedPhotoSuggestion] = []
+    /// Bumped whenever analysis republishes suggestions (types, ranked destinations, automatic
+    /// assignments), so a view can key re-reads of derived state off one value.
+    package private(set) var analysisRevision = 0
+    /// Camera-supplied context. It only biases suggestions; it never assigns on its own.
+    package var captureContext = PhotoCaptureContext()
+    /// Photos whose commit the server confirmed. Locked from further edits.
+    package private(set) var committedPhotoIDs: Set<String> = []
+    /// Photos frozen into a `PendingPhotoCommitQueue` job (`makePendingCommit`). Locked until the
+    /// queue confirms (`markCommitted`) or the member undoes (`restoreHandedOff`).
+    package private(set) var handedOffPhotoIDs: Set<String> = []
+    private var photoEvidence: [String: PhotoSuggestionEngine.PhotoEvidence] = [:]
+    private var staging: PhotoStagingSession?
+    private var eagerStagingTask: Task<Void, Never>?
+    private var preparation: Task<Void, any Error>?
+    /// The photo ids of the commit `checkCommitStatus` reconciles.
+    private var lastCommitScope: Set<String> = []
     private var duplicateDecisions: [String: PhotoDuplicateDecision] = [:]
     private var analysisGeneration = UUID()
     private var undoSnapshot: [PhotoUndoAssignment] = []
@@ -95,7 +113,7 @@ package final class PhotoImportManifest {
 
     package func selectPhotos(_ ids: [String]) {
         guard !isCommitting else { return }
-        selectedIDs = Set(ids).intersection(items.map(\.id))
+        selectedIDs = editable(Set(ids).intersection(items.map(\.id)))
         focusedItemID = items.first(where: { selectedIDs.contains($0.id) })?.id
     }
 
@@ -150,10 +168,21 @@ package final class PhotoImportManifest {
         let routes = destinationOptions.reduce(into: [EntityKey: [PhotoDestinationOption]]()) {
             $0[$1.route.source, default: []].append($1)
         }
+        // The suggested type, then types in order of their best ranked destination, then Product
+        // as the everyday default, then the rest alphabetically. Product never outranks evidence.
         let suggested = selectedSuggestedSourceType
+        var evidenceRank: [EntityKey: Int] = [:]
+        for suggestion in rankedSuggestions where evidenceRank[suggestion.source] == nil {
+            evidenceRank[suggestion.source] = evidenceRank.count
+        }
+        func rank(_ key: EntityKey) -> (Int, Int) {
+            if key == suggested { return (0, 0) }
+            if let index = evidenceRank[key] { return (1, index) }
+            return key == .product ? (2, 0) : (3, 0)
+        }
         return routes.keys.sorted {
-            let left = $0 == suggested ? 0 : $0 == .product ? 1 : 2
-            let right = $1 == suggested ? 0 : $1 == .product ? 1 : 2
+            let left = rank($0)
+            let right = rank($1)
             return left == right
                 ? EntityCatalog[$0].plural < EntityCatalog[$1].plural : left < right
         }.compactMap {
@@ -237,10 +266,10 @@ package final class PhotoImportManifest {
     /// Created ids are available only from a confirmed commit response; reconciliation must not
     /// turn the source of a related draft into a fabricated destination link.
     package var committedDestinations: [(entity: EntityKey, id: String?, title: String, photoCount: Int)] {
-        guard hasCommitted else { return [] }
+        guard !committedPhotoIDs.isEmpty else { return [] }
         var keys: [String] = []
         var destinations: [(entity: EntityKey, id: String?, title: String, photoCount: Int)] = []
-        for item in items {
+        for item in items where committedPhotoIDs.contains(item.id) {
             guard let assignment = assignments[item.id] else { continue }
             if assignment.isUnattached {
                 let imageID = committedImageIDs[item.id]?.rawValue
@@ -272,9 +301,24 @@ package final class PhotoImportManifest {
         return keys
     }
 
+    /// Duplicate matches never block: an undecided duplicate commits as `.automatic` (the
+    /// server reuses an exact-SHA image and adds anything else as new).
     package var canCommit: Bool {
-        !items.isEmpty && needsDestination.isEmpty && unresolvedDuplicateIDs.isEmpty
+        !pendingPhotoIDs.isEmpty && needsDestination.isEmpty
             && !isCommitting && !hasCommitted && !commitRequiresReview
+    }
+
+    /// Photos still to commit: neither committed nor handed to the pending commit queue.
+    package var pendingPhotoIDs: [String] {
+        items.map(\.id).filter { !isLocked($0) }
+    }
+
+    package func isLocked(_ photoID: String) -> Bool {
+        committedPhotoIDs.contains(photoID) || handedOffPhotoIDs.contains(photoID)
+    }
+
+    private func editable(_ ids: Set<String>) -> Set<String> {
+        ids.filter { !isLocked($0) }
     }
 
     package var commitActionTitle: String {
@@ -312,9 +356,6 @@ package final class PhotoImportManifest {
         if !needsDestination.isEmpty {
             return
                 "Assign a destination to \(needsDestination.count) photo\(needsDestination.count == 1 ? "" : "s")."
-        }
-        if !unresolvedDuplicateIDs.isEmpty {
-            return "Review the duplicate match decision before adding photos."
         }
         if commitRequiresReview {
             return
@@ -381,6 +422,40 @@ package final class PhotoImportManifest {
         return try await client.list(
             descriptor, page: page, pageSize: pageSize,
             sort: semanticDateKey.map { "-\($0)" } ?? "-updatedAt", filters: filters)
+    }
+
+    /// What sending photos of this type somewhere needs from the member before it can commit, so
+    /// a caller asks up front instead of discovering it at commit time.
+    package func ingressRequirements(for type: PhotoSourceTypeOption) -> [PhotoIngressRequirement] {
+        var requirements: [PhotoIngressRequirement] = []
+        if type.options.contains(where: { $0.route.choice == .prompt }) { requirements.append(.chooseRoute) }
+        // Ingredient, Financial transaction: no storage of their own, only a related record's.
+        let enabled = type.options.filter(\.route.enabled)
+        if !enabled.isEmpty, enabled.allSatisfy({ $0.route.kind == .existingRelated }) {
+            requirements.append(.relatedOnly)
+        }
+        return requirements
+    }
+
+    /// What one route needs for `photoIDs` (default: the scoped photos) and the picked `row`.
+    package func ingressRequirements(
+        for option: PhotoDestinationOption, row: EntityRow?, photoIDs: Set<String>? = nil
+    ) -> [PhotoIngressRequirement] {
+        let scope = photoIDs.map { ids in items.filter { ids.contains($0.id) } } ?? scopedHeroItems
+        var requirements: [PhotoIngressRequirement] = []
+        if option.route.choice == .prompt { requirements.append(.chooseRoute) }
+        if !option.route.append {
+            // A cover or logo holds exactly one image.
+            if scope.count > 1 { requirements.append(.singleImageOnly(selected: scope.count)) }
+            if option.route.requiresReplaceConfirmation, row?.imageURL != nil {
+                requirements.append(.confirmReplacement)
+            }
+        }
+        if option.route.bindings.contains(where: { $0.source == .captureDate }) {
+            let undated = scope.filter { $0.capturedAt == nil }.map(\.id)
+            if !undated.isEmpty { requirements.append(.captureDate(photoIDs: undated)) }
+        }
+        return requirements
     }
 
     /// Routes a tapped source record to its destination. A source type with a `.prompt` route
@@ -582,6 +657,7 @@ package final class PhotoImportManifest {
                         kind: .abstention)
                 }
             }
+            analysisRevision += 1
             analysisState = .running("Checking for duplicates…")
             do {
                 try await matches.check(
@@ -617,12 +693,14 @@ package final class PhotoImportManifest {
             } catch {
                 Diagnostics.report(error, context: "photos.manifest.identity")
             }
-            analysisState = .running("Searching Cubby records from recognized text…")
-            let candidates = await loadCandidates(client: client)
+            analysisState = .running("Searching Cubby records…")
+            var candidates = await loadCandidates(client: client, matches: matches)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             guard !candidates.isEmpty else {
+                rankedSuggestions = []
+                analysisRevision += 1
                 appendAnalysisLog(
-                    "No Cubby records matched recognized text",
+                    "No Cubby records matched this batch",
                     detail: "On-device Vision results are preserved; choose a destination manually.",
                     kind: .abstention)
                 analysisState = .complete
@@ -634,38 +712,53 @@ package final class PhotoImportManifest {
                 .joined(separator: " · ")
             appendAnalysisLog(
                 "Loaded Cubby record candidates", detail: candidateCounts, kind: .progress)
+
+            // Score without visual evidence first: related-record lookups and the visual matcher
+            // both spend network on the best-scored candidates only, never insertion order.
+            var scores = scoreCandidates(candidates)
+            var order = PhotoSuggestionEngine.rank(scores, candidates: candidates).map(\.candidate)
+            if await addRelatedEvidence(to: &candidates, order: order, client: client) {
+                guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
+                scores = scoreCandidates(candidates)
+                order = PhotoSuggestionEngine.rank(scores, candidates: candidates).map(\.candidate)
+            }
             analysisState = .running("Comparing with existing photos…")
-            let visualMatches = await PhotoVisualEvidenceMatcher().matches(
+            let visual = await PhotoVisualEvidenceMatcher().evaluate(
                 analyses: prepared.mapValues(\.1),
-                candidates: candidates.compactMap { candidate in
+                candidates: order.compactMap { candidate in
                     guard let source = candidate.routing.sourceEntity,
                         let sourceID = candidate.routing.sourceID
                     else { return nil }
                     return PhotoVisualEvidenceCandidate(
-                        id: candidate.routing.id, source: source, sourceID: sourceID)
+                        id: candidate.routing.id, source: source, sourceID: sourceID, row: candidate.row)
                 },
                 client: client)
             guard analysisGeneration == generation, !Task.isCancelled else {
                 throw CancellationError()
             }
+            for photoID in photoEvidence.keys {
+                photoEvidence[photoID]?.visual = visual.similarities[photoID] ?? [:]
+                photoEvidence[photoID]?.visualWinner = visual.winners[photoID]?.candidateID
+            }
+            scores = scoreCandidates(candidates)
+            publishSuggestions(scores, candidates: candidates)
+
+            let byID = Dictionary(candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
             let evidence = items.compactMap { item -> PhotoRoutingEvidence? in
-                guard let analysis = prepared[item.id]?.1 else { return nil }
-                let owners = matches.strongDirectOwnerShortcodes(for: item.id)
-                let candidateIDs = deterministicCandidateIDs(
-                    for: analysis, photoID: item.id, authoritativeOwners: Set(owners),
-                    visualMatch: visualMatches[item.id], among: candidates)
-                return PhotoRoutingEvidence(
+                guard let analysis = prepared[item.id]?.1, let photoScores = scores[item.id] else { return nil }
+                return PhotoSuggestionEngine.routing(
                     photoID: item.id,
                     summary: evidenceSummary(
-                        analysis, authoritativeOwners: owners,
-                        visualMatch: visualMatches[item.id], candidates: candidates),
-                    deterministicCandidateIDs: candidateIDs)
+                        analysis, authoritativeOwners: photoEvidence[item.id]?.strongOwners.sorted() ?? [],
+                        visualMatch: visual.winners[item.id], candidates: candidates),
+                    scores: photoScores, candidates: byID)
             }
-            let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.routing.id, $0) })
+            // Foundation Models only ever sees each ambiguous photo's own top-5 allowlist.
+            let allowedIDs = Set(evidence.flatMap(\.allowedCandidateIDs))
+            let routingCandidates = candidates.filter { allowedIDs.contains($0.routing.id) }.map(\.routing)
             let reranker = PhotoSemanticReranker()
             // Publish deterministic decisions before optional Foundation Models work begins.
-            let deterministic = reranker.deterministic(
-                evidence: evidence, candidates: candidates.map(\.routing))
+            let deterministic = reranker.deterministic(evidence: evidence, candidates: routingCandidates)
             appendDecisionLog(
                 deterministic.decisions, candidates: byID, stage: "Deterministic routing")
             await apply(
@@ -673,16 +766,16 @@ package final class PhotoImportManifest {
             analysisState = .running("Refining suggestions on this device…")
             appendAnalysisLog(
                 "Foundation Models refinement started",
-                detail: "\(evidence.count) photos · \(candidates.count) allowed candidates",
+                detail:
+                    "\(evidence.filter(\.isAmbiguous).count) ambiguous photos · \(routingCandidates.count) allowed candidates",
                 kind: .progress)
-            let result = try await reranker.rerank(
-                evidence: evidence, candidates: candidates.map(\.routing))
+            let result = try await reranker.rerank(evidence: evidence, candidates: routingCandidates)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             foundationModelSummary = Self.foundationModelSummary(result.modelStatus)
             appendAnalysisLog(
                 foundationModelSummary ?? "Foundation Models refinement finished",
                 detail: Self.foundationModelLogDetail(result.modelStatus),
-                kind: result.modelStatus == .used ? .decision : .fallback)
+                kind: [.used, .notNeeded].contains(result.modelStatus) ? .decision : .fallback)
             appendDecisionLog(
                 result.decisions, candidates: byID, stage: "Final routing")
             await apply(decisions: result.decisions, candidates: byID, generation: generation, client: client)
@@ -725,6 +818,7 @@ package final class PhotoImportManifest {
                 candidate, photoID: decision.photoID, explanation: decision.explanation,
                 generation: generation, client: client)
         }
+        analysisRevision += 1
     }
 
     private func stageAutomaticSuggestion(
@@ -771,10 +865,11 @@ package final class PhotoImportManifest {
             }
         }
         // Every await may admit a member edit, cancellation or commit. Never replace those choices
-        // or mutate a batch whose transaction has already captured its assignments.
-        guard analysisGeneration == generation, !Task.isCancelled, transaction == nil,
+        // or touch a photo a commit or queued commit has already captured (`isLocked`); photos
+        // still being assigned after an earlier group committed keep receiving suggestions.
+        guard analysisGeneration == generation, !Task.isCancelled,
             !isResolvingSourceRecord, !isCommitting, !hasCommitted, !commitRequiresReview,
-            assignments[photoID] == nil, !manuallyAssignedIDs.contains(photoID)
+            assignments[photoID] == nil, !manuallyAssignedIDs.contains(photoID), !isLocked(photoID)
         else { return }
         let decision = Self.automaticDecision(route: primary.route, row: row)
         switch option.route.kind {
@@ -861,7 +956,7 @@ package final class PhotoImportManifest {
             createDraft: nil,
             decision: .unattached,
             isUnattached: true)
-        for id in scope { assignments[id] = assignment }
+        for id in editable(scope) { assignments[id] = assignment }
         advanceFocusAfterAssignment()
     }
 
@@ -876,7 +971,7 @@ package final class PhotoImportManifest {
             sourceRow: row, recordID: row.id, title: row.title,
             shortcode: row.id, replaceConfirmed: replace, evidence: "Assigned manually",
             decision: decision)
-        for id in selectedIDs { assignments[id] = assignment }
+        for id in editable(selectedIDs) { assignments[id] = assignment }
         advanceFocusAfterAssignment()
     }
 
@@ -901,7 +996,7 @@ package final class PhotoImportManifest {
             replaceConfirmed: false,
             evidence: evidence,
             decision: decision)
-        for id in scope { assignments[id] = assignment }
+        for id in editable(scope) { assignments[id] = assignment }
         if recordUndo { advanceFocusAfterAssignment() }
     }
 
@@ -914,7 +1009,9 @@ package final class PhotoImportManifest {
         // an actual staging target — belt-and-suspenders alongside the UI disabling its row.
         guard option.route.enabled, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
         if !automatic { rememberMove(photoIDs: photoIDs) }
-        let itemsToStage = items.filter { photoIDs?.contains($0.id) ?? selectedIDs.contains($0.id) }
+        let itemsToStage = items.filter {
+            !isLocked($0.id) && (photoIDs?.contains($0.id) ?? selectedIDs.contains($0.id))
+        }
         guard let source else {
             stageCreateSelf(option: option, body: body, items: itemsToStage, decision: decision)
             return
@@ -1013,17 +1110,17 @@ package final class PhotoImportManifest {
         guard !undoSnapshot.isEmpty, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
         assignmentRevision += 1
         let snapshot = undoSnapshot
-        for item in snapshot { assignments[item.photoID] = item.assignment }
+        for item in snapshot where !isLocked(item.photoID) { assignments[item.photoID] = item.assignment }
         selectedIDs = Set(snapshot.map(\.photoID))
         undoSnapshot = []
         undoManager?.removeAllActions(withTarget: self)
     }
 
-    /// The wire batch for every selected item, from its resolved assignment and prepared
-    /// (materialized + analyzed) file. Shared by `commit(client:)` and `checkCommitStatus(client:)`
-    /// so both submit/reconcile the same items the same way.
-    private func makeBatch() throws -> [PhotoImportBatchItem] {
-        try items.map { item -> PhotoImportBatchItem in
+    /// The wire batch for `photoIDs` (default: every photo), from each resolved assignment and
+    /// prepared (materialized + analyzed) file. Shared by every commit path so they all submit
+    /// and reconcile items the same way.
+    private func makeBatch(for photoIDs: Set<String>? = nil) throws -> [PhotoImportBatchItem] {
+        try items.filter { photoIDs?.contains($0.id) ?? true }.map { item -> PhotoImportBatchItem in
             guard let assignment = assignments[item.id],
                 let (file, analysis) = prepared[item.id]
             else { throw PhotoImportManifestError.incompleteAssignment }
@@ -1063,13 +1160,73 @@ package final class PhotoImportManifest {
         }
     }
 
+    private static var deviceID: String { AppInstallationID.current.uuidString.lowercased() }
+
+    /// One staging session per manifest: eager staging, per-group commits and queue handoffs all
+    /// share its uploads, so a photo is uploaded at most once.
+    private func stagingSession(client: CubbyClient) -> PhotoStagingSession {
+        if let staging { return staging }
+        let session = PhotoStagingSession(client: client)
+        staging = session
+        return session
+    }
+
+    private func stagingItems(_ batch: [PhotoImportBatchItem]) -> [PhotoStagingSession.Item] {
+        batch.map {
+            PhotoStagingSession.Item(
+                clientID: $0.clientID, file: $0.file, analysis: $0.analysis, duplicateChoice: $0.duplicateChoice)
+        }
+    }
+
+    /// Starts uploading every photo now, while the member is still assigning, so a later commit
+    /// or queue handoff only waits for what is still in flight. Called by the Assign/Library batch
+    /// flow only; camera and single-record captures commit what they stage immediately anyway.
+    /// Failures are silent here: the commit restages anything missing and reports it there.
+    package func beginEagerStaging(client: CubbyClient) {
+        guard eagerStagingTask == nil, !hasCommitted, !commitRequiresReview else { return }
+        let session = stagingSession(client: client)
+        eagerStagingTask = Task { [weak self] in
+            defer { self?.eagerStagingTask = nil }
+            do {
+                guard let self else { return }
+                try await self.prepareIfNeeded()
+                let pending = self.items.compactMap { item -> PhotoStagingSession.Item? in
+                    guard !self.isLocked(item.id), let (file, analysis) = self.prepared[item.id] else { return nil }
+                    return PhotoStagingSession.Item(
+                        clientID: item.id, file: file, analysis: analysis,
+                        duplicateChoice: self.duplicateChoice(for: item.id))
+                }
+                try await session.stageIfNeeded(pending)
+            } catch is CancellationError {
+                return
+            } catch {
+                Diagnostics.report(error, context: "photos.manifest.eagerStaging")
+            }
+        }
+    }
+
+    package var isEagerStaging: Bool { eagerStagingTask != nil }
+
+    /// Commits every photo not yet committed.
     package func commit(client: CubbyClient) async -> [String]? {
-        guard canCommit else { return nil }
-        cancelAnalysis()
+        await commit(photoIDs: nil, client: client)
+    }
+
+    /// Commits `photoIDs` (default: every photo not yet committed) right away as its own
+    /// transaction. Groups committed earlier stay committed whatever happens to this one, and a
+    /// failure here leaves the remaining photos editable and committable.
+    package func commit(photoIDs: Set<String>?, client: CubbyClient) async -> [String]? {
+        let scope = pendingPhotoIDs.filter { photoIDs?.contains($0) ?? true }
+        guard !scope.isEmpty, scope.allSatisfy({ assignments[$0] != nil }), !isCommitting, !hasCommitted,
+            !commitRequiresReview
+        else { return nil }
+        // A partial commit leaves analysis running for the photos still being assigned.
+        if scope.count == pendingPhotoIDs.count { cancelAnalysis() }
         isCommitting = true
         errorMessage = nil
         commitRequiresReview = false
         progress = "Adding photos…"
+        lastCommitScope = Set(scope)
         beginUploadActivity()
         defer {
             isCommitting = false
@@ -1077,16 +1234,16 @@ package final class PhotoImportManifest {
         }
         do {
             try await prepareIfNeeded()
-            let batch = try makeBatch()
+            let batch = try makeBatch(for: Set(scope))
             let transaction =
                 transaction
                 ?? PhotoImportTransaction(
-                    client: client, deviceID: AppInstallationID.current.uuidString.lowercased())
+                    client: client, deviceID: Self.deviceID, staging: stagingSession(client: client))
             self.transaction = transaction
             let committedClientIDs = try await transaction.commit(batch) { [weak self] state in
                 Task { @MainActor in self?.updateProgress(state) }
             }
-            await finishCommit(transaction)
+            await finishCommit(transaction, committed: committedClientIDs)
             return committedClientIDs
         } catch let failure as PhotoImportTransaction.Failure {
             switch failure {
@@ -1101,6 +1258,7 @@ package final class PhotoImportManifest {
             default:
                 progress = "Try again"
             }
+            if let transaction { await recordPartialCommit(transaction) }
             errorMessage = failure.localizedDescription
             appendAnalysisLog(
                 "Commit stopped",
@@ -1130,8 +1288,8 @@ package final class PhotoImportManifest {
         beginUploadActivity()
         defer { activityCenter?.end(id: uploadActivityID) }
         do {
-            let committedIDs = try await activeTransaction.reconcile(try makeBatch())
-            await finishCommit(activeTransaction)
+            let committedIDs = try await activeTransaction.reconcile(try makeBatch(for: lastCommitScope))
+            await finishCommit(activeTransaction, committed: committedIDs)
             return committedIDs
         } catch let failure as PhotoImportTransaction.Failure {
             switch failure {
@@ -1166,15 +1324,91 @@ package final class PhotoImportManifest {
         }
     }
 
-    private func finishCommit(_ transaction: PhotoImportTransaction) async {
+    private func finishCommit(_ transaction: PhotoImportTransaction, committed: [String]) async {
         createdDestinationIDs = await transaction.createdDestinations
         committedImageIDs = await transaction.committedImageIDs
-        hasCommitted = true
+        committedPhotoIDs.formUnion(committed)
+        selectedIDs.subtract(committed)
+        hasCommitted = pendingPhotoIDs.isEmpty && handedOffPhotoIDs.isEmpty
         commitRequiresReview = false
-        progress = "Added"
+        progress = hasCommitted ? "Added" : "Added \(committed.count) photo\(committed.count == 1 ? "" : "s")"
+        analysisRevision += 1
     }
 
+    /// Chunks that did commit before a failure stay committed and locked.
+    private func recordPartialCommit(_ transaction: PhotoImportTransaction) async {
+        let images = await transaction.committedImageIDs
+        createdDestinationIDs = await transaction.createdDestinations
+        committedImageIDs = images
+        committedPhotoIDs.formUnion(images.keys)
+        selectedIDs.subtract(images.keys)
+    }
+
+    /// Freezes `photoIDs` (default: every pending photo) into a payload for
+    /// `PendingPhotoCommitQueue`, staging whatever eager staging has not finished. The photos are
+    /// locked first, so a member edit during the upload can never diverge from what commits.
+    /// Call `restoreHandedOff` when the member undoes and `markCommitted` when the queue confirms.
+    package func makePendingCommit(
+        photoIDs: Set<String>? = nil, client: CubbyClient,
+        progress: (@Sendable (PhotoImportTransactionProgress) -> Void)? = nil
+    ) async throws -> PhotoImportCommitPayload {
+        let scope = Set(pendingPhotoIDs.filter { photoIDs?.contains($0) ?? true })
+        guard !scope.isEmpty, scope.allSatisfy({ assignments[$0] != nil }), !isCommitting,
+            !commitRequiresReview
+        else { throw PhotoImportManifestError.incompleteAssignment }
+        handedOffPhotoIDs.formUnion(scope)
+        selectedIDs.subtract(scope)
+        do {
+            try await prepareIfNeeded()
+            let batch = try makeBatch(for: scope)
+            let staged = try await stagingSession(client: client).stageIfNeeded(
+                stagingItems(batch), progress: progress)
+            let payload = try PhotoImportCommitPayload.freeze(batch, staged: staged, deviceID: Self.deviceID)
+            analysisRevision += 1
+            return payload
+        } catch {
+            handedOffPhotoIDs.subtract(scope)
+            throw error
+        }
+    }
+
+    /// The member undid a queued commit: its photos become editable and committable again.
+    package func restoreHandedOff(_ photoIDs: some Sequence<String>) {
+        handedOffPhotoIDs.subtract(photoIDs)
+        analysisRevision += 1
+    }
+
+    /// The pending queue confirmed a commit this manifest handed off.
+    package func markCommitted(_ result: PhotoImportCommitResult) {
+        handedOffPhotoIDs.subtract(result.committedClientIDs)
+        committedPhotoIDs.formUnion(result.committedClientIDs)
+        createdDestinationIDs.merge(result.createdDestinations) { _, new in new }
+        committedImageIDs.merge(result.committedImageIDs) { _, new in new }
+        analysisRevision += 1
+    }
+
+    /// Materializes and analyzes every photo not yet prepared. Concurrent callers (analysis,
+    /// eager staging, commit) join one shared pass instead of each re-reading the files.
     private func prepareIfNeeded() async throws {
+        while items.contains(where: { prepared[$0.id] == nil }) {
+            let task: Task<Void, any Error>
+            if let preparation {
+                task = preparation
+            } else {
+                task = Task { [weak self] in try await self?.prepareMissing() }
+                preparation = task
+            }
+            defer { if preparation == task { preparation = nil } }
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            try Task.checkCancellation()
+        }
+    }
+
+    private func prepareMissing() async throws {
         let missing = items.filter { prepared[$0.id] == nil }
         guard !missing.isEmpty else { return }
         var files: [PhotoFile] = []
@@ -1206,6 +1440,17 @@ package final class PhotoImportManifest {
             // Cache decoded analysis for diagnostics and the classification sweep.
             try? await analysisStore.cacheFullAnalysis(analysis, for: item.id)
         }
+    }
+
+    /// The prepared file and analysis for each photo prepared so far, for a bulk run that takes
+    /// over this selection (`PhotoImportRunFlow`) without re-reading or re-analyzing it.
+    package var preparedPhotos: [String: (file: PhotoFile, analysis: PhotoLocalAnalysis)] {
+        prepared.mapValues { (file: $0.0, analysis: $0.1) }
+    }
+
+    /// Images already staged for this selection, for a bulk run that takes it over.
+    package func stagedImages() async -> [String: PhotoStagedImage] {
+        await staging?.stagedImages ?? [:]
     }
 
     /// One `cloudIdentifierMappings` call for every library-sourced item in `items` (never one per
@@ -1341,25 +1586,14 @@ package final class PhotoImportManifest {
         return candidates.filter { seen.insert($0.id).inserted }
     }
 
+    /// The deterministic type suggestion: the grid's category bar (exact label, confidence ≥ 0.3)
+    /// with ties broken by entity key, among types this sheet can route to.
     private func suggestedSource(
         for analysis: PhotoLocalAnalysis
     ) -> (source: EntityKey, label: String)? {
-        let optionsByKey = Dictionary(
-            sourceTypeOptions.compactMap { type -> (EntityKey, PhotoDestinationOption)? in
-                let option =
-                    type.options.first(where: { $0.route.choice == .primary })
-                    ?? type.options.sorted { $0.id < $1.id }.first
-                return option.map { (type.source, $0) }
-            }, uniquingKeysWith: { first, _ in first })
-        let matches = PhotoEvidenceScorer.policyMatches(analysis)
-        let candidates = optionsByKey.keys.compactMap { key -> (EntityKey, Double, String)? in
-            guard let match = matches[key], match.meetsMinimumScore,
-                let identifier = match.classifierIdentifier, let confidence = match.classifierConfidence
-            else { return nil }
-            return (key, confidence, identifier)
-        }
-        guard let best = candidates.max(by: { $0.1 < $1.1 }) else { return nil }
-        return (best.0, "Suggested: \(EntityCatalog[best.0].plural) · \(best.2)")
+        let allowed = Set(sourceTypeOptions.map(\.source))
+        guard let best = PhotoEvidenceScorer.suggestedType(for: analysis, allowed: allowed) else { return nil }
+        return (best.entity, "Suggested: \(EntityCatalog[best.entity].plural) · \(best.identifier)")
     }
 
     /// Internal (not `private`) so `applyRoutingDecisions` can build one from a test target.
@@ -1367,6 +1601,11 @@ package final class PhotoImportManifest {
         package let option: PhotoDestinationOption
         package let row: EntityRow
         package let routing: PhotoRoutingCandidate
+        /// The strongest server search hit for this row across the batch's queries.
+        package var serverText: PhotoEvidenceScorer.ServerTextHit? = nil
+        /// Related-record evidence in `0...1`: already used in this batch, or a same-day related
+        /// record exists (`findRelated`).
+        package var related: Double = 0
     }
 
     private var preparedHashQueries: [String: HashQuery] {
@@ -1387,56 +1626,268 @@ package final class PhotoImportManifest {
             })
     }
 
-    private func loadCandidates(client: CubbyClient) async -> [Candidate] {
-        let optionsBySource = Dictionary(
-            uniqueKeysWithValues: sourceTypeOptions.compactMap {
-                type -> (EntityKey, PhotoDestinationOption)? in
+    /// Each natural source type's primary option: the route a picked record of that type uses.
+    private var primaryOptionsBySource: [EntityKey: PhotoDestinationOption] {
+        Dictionary(
+            sourceTypeOptions.compactMap { type -> (EntityKey, PhotoDestinationOption)? in
                 let option =
                     type.options.first(where: { $0.route.choice == .primary })
                     ?? type.options.sorted { $0.id < $1.id }.first
                 return option.map { (type.source, $0) }
-            })
-        let allowedSources = Set(optionsBySource.keys)
-        var candidates: [Candidate] = []
-        var candidateIDs = Set<String>()
+            }, uniquingKeysWith: { first, _ in first })
+    }
 
+    /// Gathers every record the batch could plausibly belong to, from independent lanes run in
+    /// parallel: image-hash owners (strong and possible), dated records in each type's capture
+    /// window, destinations already assigned in this batch, and the server's search over every
+    /// photo's OCR and barcode queries. No lane depends on OCR, so a photo with no text still
+    /// gets candidates. Also records each photo's per-candidate signals in `photoEvidence`.
+    private func loadCandidates(client: CubbyClient, matches: PhotoMatchStore) async -> [Candidate] {
+        let optionsBySource = primaryOptionsBySource
+        let allowedSources = Set(optionsBySource.keys)
+        var evidence: [String: PhotoSuggestionEngine.PhotoEvidence] = [:]
         for item in items {
             guard let analysis = prepared[item.id]?.1 else { continue }
+            evidence[item.id] = PhotoSuggestionEngine.PhotoEvidence(analysis: analysis)
+        }
+
+        // Hash owners.
+        var ownerKeys: [String: EntityKey] = [:]
+        for id in evidence.keys {
+            let strong = Set(matches.strongDirectOwnerShortcodes(for: id))
+            let possible = Set(matches.possibleDirectOwnerShortcodes(for: id)).subtracting(strong)
+            evidence[id]?.strongOwners = strong
+            evidence[id]?.possibleOwners = possible
+            for code in strong.union(possible) {
+                guard let key = EntityCatalog.descriptor(forShortcode: code)?.key, allowedSources.contains(key)
+                else { continue }
+                ownerKeys[code] = key
+            }
+        }
+
+        // Destinations already assigned in this batch, and capture times for burst proximity.
+        var assigned: [(source: EntityKey, row: EntityRow, capturedAt: Date?)] = []
+        var hydrated: [String: EntityRow] = [:]
+        for item in items {
+            guard let assignment = assignments[item.id], let source = assignment.source?.entity,
+                let row = assignment.sourceRow, allowedSources.contains(source)
+            else { continue }
+            assigned.append((source, row, item.capturedAt))
+            hydrated["\(source.rawValue):\(row.id)"] = row
+        }
+
+        // Dated-record windows, one list per dated type.
+        let dates = items.filter { evidence[$0.id] != nil }.compactMap(\.capturedAt)
+        var windows: [(EntityKey, EntityFilterState, String)] = []
+        if let first = dates.min(), let last = dates.max(),
+            last.timeIntervalSince(first) <= 14 * 86_400
+        {
+            for source in allowedSources.sorted(by: { $0.rawValue < $1.rawValue }) {
+                let descriptor = EntityCatalog[source]
+                guard let key = PhotoEntityChooserModel.semanticDateKey(for: descriptor) else { continue }
+                let window = PhotoSuggestionEngine.captureWindow(for: source)
+                let filters = PhotoEntityChooserModel.captureWindowFilters(
+                    descriptor: descriptor, key: key, first: first, last: last, before: window.before,
+                    after: window.after)
+                guard !filters.names.isEmpty else { continue }
+                windows.append((source, filters, key))
+            }
+        }
+
+        // OCR and barcode queries, remembering which photos asked each one.
+        var queryPhotos: [String: Set<String>] = [:]
+        var queries: [String] = []
+        for item in items {
+            guard let analysis = evidence[item.id]?.analysis else { continue }
             for query in PhotoRecordSearch.queries(for: analysis) {
-                do {
-                    let matches = try await PhotoRecordSearch.matches(
-                        query: query, allowedSources: allowedSources, client: client)
-                    for match in matches {
-                        guard let option = optionsBySource[match.key] else { continue }
-                        let policy = PhotoImportCatalog.routingPolicies[option.route.source]
-                        guard Self.matchesLifecycle(match.row, policy: policy),
-                            !(option.route.requiresReplaceConfirmation && match.row.imageURL != nil)
-                        else { continue }
-                        let candidateID = "\(option.id):\(match.row.id)"
-                        guard candidateIDs.insert(candidateID).inserted else { continue }
-                        let description =
-                            ([match.row.title, match.row.id]
-                            + PhotoEvidenceScorer.candidateFieldValues(match.row, policy: policy))
-                            .joined(separator: " · ")
-                        candidates.append(
-                            Candidate(
-                                option: option,
-                                row: match.row,
-                                routing: PhotoRoutingCandidate(
-                                    id: candidateID, routeID: option.id, description: description,
-                                    sourceEntity: option.route.source, sourceID: match.row.id)))
-                    }
-                } catch is CancellationError {
-                    return []
-                } catch {
-                    Diagnostics.report(error, context: "photos.manifest.recordSearch")
-                    appendAnalysisLog(
-                        "Cubby record search failed", detail: error.localizedDescription,
-                        photoID: item.id, kind: .fallback)
+                if queryPhotos[query] == nil { queries.append(query) }
+                queryPhotos[query, default: []].insert(item.id)
+            }
+        }
+
+        async let ownerRows = Self.rows(Array(ownerKeys), client: client)
+        async let windowRows = Self.windowRows(windows, client: client)
+        let searchMatches: [PhotoRecordSearch.Match]
+        do {
+            searchMatches = try await PhotoRecordSearch.matches(
+                queries: queries, allowedSources: allowedSources, client: client, hydrated: hydrated)
+        } catch is CancellationError {
+            _ = await (ownerRows, windowRows)
+            return []
+        } catch {
+            searchMatches = []
+            Diagnostics.report(error, context: "photos.manifest.recordSearch")
+            appendAnalysisLog("Cubby record search failed", detail: error.localizedDescription, kind: .fallback)
+        }
+        let (owners, windowed) = await (ownerRows, windowRows)
+        guard !Task.isCancelled else { return [] }
+
+        var candidates: [String: Candidate] = [:]
+        var order: [String] = []
+        @discardableResult
+        func add(
+            _ row: EntityRow, source: EntityKey, server: PhotoEvidenceScorer.ServerTextHit? = nil,
+            related: Double = 0
+        ) -> String? {
+            guard let option = optionsBySource[source] else { return nil }
+            let policy = PhotoImportCatalog.routingPolicies[source]
+            guard Self.matchesLifecycle(row, policy: policy),
+                !(option.route.requiresReplaceConfirmation && row.imageURL != nil)
+            else { return nil }
+            let id = "\(option.id):\(row.id)"
+            if var existing = candidates[id] {
+                if let server, (existing.serverText?.normalized ?? 0) < server.normalized {
+                    existing.serverText = server
+                }
+                existing.related = max(existing.related, related)
+                candidates[id] = existing
+                return id
+            }
+            let description =
+                ([row.title, row.id] + PhotoEvidenceScorer.candidateFieldValues(row, policy: policy))
+                .joined(separator: " · ")
+            candidates[id] = Candidate(
+                option: option, row: row,
+                routing: PhotoRoutingCandidate(
+                    id: id, routeID: option.id, description: description, sourceEntity: source,
+                    sourceID: row.id),
+                serverText: server, related: related)
+            order.append(id)
+            return id
+        }
+
+        for (key, row) in owners { add(row, source: key) }
+        for entry in assigned {
+            guard let id = add(entry.row, source: entry.source, related: 0.4) else { continue }
+            for item in items where assignments[item.id] == nil {
+                let proximity = PhotoSuggestionEngine.burstProximity(item.capturedAt, entry.capturedAt)
+                guard proximity > 0 else { continue }
+                let current = evidence[item.id]?.batch[id] ?? 0
+                evidence[item.id]?.batch[id] = max(current, proximity)
+            }
+        }
+        for match in searchMatches {
+            guard let id = add(match.row, source: match.key, server: match.serverText) else { continue }
+            for query in match.queries {
+                for photoID in queryPhotos[query] ?? [] {
+                    let current = evidence[photoID]?.serverHits[id]?.normalized ?? 0
+                    if match.serverText.normalized > current { evidence[photoID]?.serverHits[id] = match.serverText }
                 }
             }
         }
-        return Array(candidates.prefix(FoundationModelsPhotoSemanticModel.maximumCandidates))
+        for (key, row) in windowed { add(row, source: key) }
+
+        photoEvidence = evidence
+        return order.compactMap { candidates[$0] }
+    }
+
+    /// Fetches each `(shortcode, type)` row, skipping failures.
+    private nonisolated static func rows(
+        _ keys: [(String, EntityKey)], client: CubbyClient
+    ) async -> [(EntityKey, EntityRow)] {
+        await withTaskGroup(of: (EntityKey, EntityRow)?.self) { group in
+            for (code, key) in keys.prefix(24) {
+                group.addTask {
+                    do {
+                        return try await client.row(EntityCatalog[key], id: code).map { (key, $0) }
+                    } catch is CancellationError {
+                        return nil
+                    } catch {
+                        Diagnostics.report(error, context: "photos.manifest.hashOwner")
+                        return nil
+                    }
+                }
+            }
+            var result: [(EntityKey, EntityRow)] = []
+            for await row in group { if let row { result.append(row) } }
+            return result.sorted { $0.1.id < $1.1.id }
+        }
+    }
+
+    /// The first page of each dated type's capture window, newest first.
+    private nonisolated static func windowRows(
+        _ windows: [(EntityKey, EntityFilterState, String)], client: CubbyClient
+    ) async -> [(EntityKey, EntityRow)] {
+        await withTaskGroup(of: (Int, [(EntityKey, EntityRow)]).self) { group in
+            for (index, (key, filters, dateKey)) in windows.enumerated() {
+                group.addTask {
+                    do {
+                        let page = try await client.list(
+                            EntityCatalog[key], page: 1, pageSize: 25, sort: "-\(dateKey)", filters: filters)
+                        return (index, page.items.map { (key, $0) })
+                    } catch is CancellationError {
+                        return (index, [])
+                    } catch {
+                        Diagnostics.report(error, context: "photos.manifest.dateWindow")
+                        return (index, [])
+                    }
+                }
+            }
+            var pages: [(Int, [(EntityKey, EntityRow)])] = []
+            for await page in group { pages.append(page) }
+            return pages.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
+    }
+
+    /// For the best-scored candidates whose primary route pairs an existing and a create route,
+    /// a related record on the photos' capture day (`findRelated`) is evidence the source is
+    /// right. Returns whether any candidate changed.
+    private func addRelatedEvidence(
+        to candidates: inout [Candidate], order: [Candidate], client: CubbyClient
+    ) async -> Bool {
+        guard let captureDate = items.filter({ prepared[$0.id] != nil }).compactMap(\.capturedAt).min()
+        else { return false }
+        var changed = false
+        for candidate in order.prefix(6) {
+            guard let pair = relatedPair(for: candidate.option) else { continue }
+            do {
+                guard
+                    let page = try await Self.findRelated(
+                        option: pair.existing, source: candidate.row, captureDate: captureDate,
+                        client: client, pageSize: 1),
+                    !page.items.isEmpty,
+                    let index = candidates.firstIndex(where: { $0.routing.id == candidate.routing.id })
+                else { continue }
+                candidates[index].related = max(candidates[index].related, 0.8)
+                changed = true
+            } catch is CancellationError {
+                return changed
+            } catch {
+                Diagnostics.report(error, context: "photos.manifest.relatedEvidence")
+            }
+        }
+        return changed
+    }
+
+    private func scoreCandidates(_ candidates: [Candidate]) -> [String: [String: PhotoEvidenceScorer.Score]] {
+        let context = PhotoEvidenceScorer.Context(
+            corpus: PhotoTextCorpus(
+                rows: candidates.map { ($0.row, PhotoImportCatalog.routingPolicies[$0.option.route.source]) }))
+        let captureContext = captureContext
+        return PhotoSuggestionEngine.scores(photos: photoEvidence, candidates: candidates, context: context) {
+            captureContext.bias(for: $0.option.route.source, row: $0.row)
+        }
+    }
+
+    private func publishSuggestions(
+        _ scores: [String: [String: PhotoEvidenceScorer.Score]], candidates: [Candidate]
+    ) {
+        rankedSuggestions = PhotoSuggestionEngine.rank(scores, candidates: candidates)
+        let byID = Dictionary(candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (photoID, photoScores) in scores {
+            // Developer overlays: the photo's best candidate's full breakdown.
+            if let best = PhotoSuggestionEngine.ordered(photoScores, candidates: byID).first {
+                suggestionScores[photoID] = best.score
+            }
+        }
+        analysisRevision += 1
+        if let top = rankedSuggestions.first {
+            appendAnalysisLog(
+                "Top suggestion: \(top.row.title) · \(top.row.id)",
+                detail: [top.reasonLabel, String(format: "%.2f", top.score.combined)].compactMap(\.self)
+                    .joined(separator: " · "),
+                kind: .decision)
+        }
     }
 
     /// One ranked row plus the evidence score that placed it there (developer overlays:
@@ -1453,67 +1904,67 @@ package final class PhotoImportManifest {
     package func rankRows(
         for source: EntityKey, rows: [EntityRow], client: CubbyClient
     ) async throws -> [RankedRow] {
-        guard !rows.isEmpty, !prepared.isEmpty else { return rows.map { RankedRow(row: $0, score: .zero) } }
+        // Only the photos this pick applies to: ranking against the whole batch would let another
+        // photo's label text reorder this chooser.
+        let photos = scopedHeroItems.compactMap { item in prepared[item.id].map { (item.id, $0.1) } }
+        guard !rows.isEmpty, !photos.isEmpty else { return rows.map { RankedRow(row: $0, score: .zero) } }
         try Task.checkCancellation()
-        let analyses = prepared.mapValues(\.1)
-        let visualMatches = await PhotoVisualEvidenceMatcher().matches(
-            analyses: analyses,
-            candidates: rows.map {
+        let policy = PhotoImportCatalog.routingPolicies[source]
+        let context = PhotoEvidenceScorer.Context(corpus: PhotoTextCorpus(rows: rows.map { ($0, policy) }))
+        let optionID = primaryOptionsBySource[source]?.id
+        let captureContext = captureContext
+
+        func score(_ visual: PhotoVisualEvidenceResult) -> [(RankedRow, Int)] {
+            rows.enumerated().map { index, row in
+                let visualID = "\(source.rawValue):\(row.id)"
+                let candidateID = optionID.map { "\($0):\(row.id)" }
+                let perPhoto = photos.map { photoID, analysis in
+                    let known = photoEvidence[photoID]
+                    let signals = PhotoEvidenceScorer.Signals(
+                        strongHashOwner: known?.strongOwners.contains(row.id) ?? false,
+                        possibleHashOwner: known?.possibleOwners.contains(row.id) ?? false,
+                        visualSimilarity: visual.similarities[photoID]?[visualID] ?? 0,
+                        strongVisualMatch: visual.winners[photoID]?.candidateID == visualID,
+                        server: candidateID.flatMap { known?.serverHits[$0] },
+                        related: min(1, captureContext.bias(for: source, row: row) * 2))
+                    return PhotoEvidenceScorer.score(
+                        analysis: analysis, row: row, entity: source, policy: policy, signals: signals,
+                        context: context)
+                }
+                return (RankedRow(row: row, score: PhotoEvidenceScorer.aggregate(perPhoto)), index)
+            }
+        }
+        func sorted(_ ranked: [(RankedRow, Int)]) -> [(RankedRow, Int)] {
+            ranked.sorted { lhs, rhs in
+                // Rows with no evidence keep the caller's (server) order.
+                if lhs.0.score.combined == 0, rhs.0.score.combined == 0 { return lhs.1 < rhs.1 }
+                return PhotoSuggestionRankKey.precedes(
+                    PhotoSuggestionRankKey(
+                        score: lhs.0.score, recentAttachmentAt: nil, serverTier: nil,
+                        updatedAt: PhotoSuggestionEngine.updatedAt(lhs.0.row), shortcode: lhs.0.row.id),
+                    PhotoSuggestionRankKey(
+                        score: rhs.0.score, recentAttachmentAt: nil, serverTier: nil,
+                        updatedAt: PhotoSuggestionEngine.updatedAt(rhs.0.row), shortcode: rhs.0.row.id))
+            }
+        }
+
+        // Compare imagery only for the dozen rows the other evidence already ranks highest.
+        let first = sorted(score(PhotoVisualEvidenceResult()))
+        let visual = await PhotoVisualEvidenceMatcher().evaluate(
+            analyses: Dictionary(photos, uniquingKeysWith: { first, _ in first }),
+            candidates: first.map {
                 PhotoVisualEvidenceCandidate(
-                    id: "\(source.rawValue):\($0.id)", source: source, sourceID: $0.id)
+                    id: "\(source.rawValue):\($0.0.row.id)", source: source, sourceID: $0.0.row.id, row: $0.0.row)
             },
             client: client)
         try Task.checkCancellation()
-        let policy = PhotoImportCatalog.routingPolicies[source]
-        let ranked = rows.enumerated().map { index, row -> (RankedRow, Int) in
-            let identity: Double =
-                visualMatches.values.contains { $0.candidateID == "\(source.rawValue):\(row.id)" } ? 1 : 0
-            // Component-wise max across every prepared analysis, then the shared combine formula —
-            // identity is per-row (not per-analysis), so it is unchanged by the reduce.
-            let evidence = analyses.values.reduce(
-                PhotoEvidenceScorer.Score(text: 0, classifier: 0, date: 0, identity: identity)
-            ) { acc, analysis in
-                let next = PhotoEvidenceScorer.score(
-                    analysis: analysis, row: row, policy: policy, identity: identity)
-                return PhotoEvidenceScorer.Score(
-                    text: max(acc.text, next.text), classifier: max(acc.classifier, next.classifier),
-                    date: max(acc.date, next.date), identity: identity)
-            }
-            return (RankedRow(row: row, score: evidence), index)
-        }
-        return ranked.sorted { lhs, rhs in
-            lhs.0.score.combined == rhs.0.score.combined
-                ? lhs.1 < rhs.1 : lhs.0.score.combined > rhs.0.score.combined
-        }.map(\.0)
+        return sorted(score(visual)).map(\.0)
     }
 
-    private func deterministicCandidateIDs(
-        for analysis: PhotoLocalAnalysis,
-        photoID: String,
-        authoritativeOwners: Set<String>,
-        visualMatch: PhotoVisualEvidenceMatch?,
-        among candidates: [Candidate]
-    ) -> [String] {
-        let scored = candidates.compactMap { candidate -> (String, PhotoEvidenceScorer.Score, Double)? in
-            guard let policy = PhotoImportCatalog.routingPolicies[candidate.option.route.source]
-            else { return nil }
-            let identity: Double =
-                authoritativeOwners.contains(candidate.row.id)
-                    || visualMatch?.candidateID == candidate.routing.id ? 1 : 0
-            let score = PhotoEvidenceScorer.score(
-                analysis: analysis, row: candidate.row, policy: policy, identity: identity)
-            return (candidate.routing.id, score, policy.minimumScore)
-        }.sorted { $0.1.combined > $1.1.combined }
-        // Developer overlays: keep the winning candidate's full breakdown (text/date/
-        // identity/classifier), not only the `combined` value the routing decision below uses.
-        if let best = scored.first { suggestionScores[photoID] = best.1 }
-        guard let first = scored.first, first.1.combined >= first.2 else { return [] }
-        let policy = candidates.first(where: { $0.routing.id == first.0 }).flatMap {
-            PhotoImportCatalog.routingPolicies[$0.option.route.source]
-        }
-        let runnerUp = scored.dropFirst().first?.1.combined ?? 0
-        guard first.1.combined - runnerUp >= (policy?.minimumMargin ?? 1) else { return [] }
-        return scored.prefix(5).filter { $0.1.combined >= $0.2 }.map(\.0)
+    /// The rows the chooser's "Suggested" section shows for `source`: this analysis's ranked
+    /// destinations of that type, best first.
+    package func suggestedRows(for source: EntityKey, limit: Int = 5) -> [EntityRow] {
+        Array(rankedSuggestions.filter { $0.source == source }.prefix(limit).map(\.row))
     }
 
     private func evidenceSummary(
@@ -1594,6 +2045,7 @@ package final class PhotoImportManifest {
     private static func foundationModelSummary(_ status: PhotoSemanticModelStatus) -> String {
         switch status {
         case .used: "Foundation Models semantic reranking"
+        case .notNeeded: "Deterministic routing was decisive"
         case .unavailable(let reason): "Foundation Models unavailable: \(String(describing: reason))"
         case .failed(let reason): "Foundation Models fallback: \(reason.rawValue)"
         }
@@ -1603,12 +2055,29 @@ package final class PhotoImportManifest {
         switch status {
         case .used:
             "Structured semantic reranking completed on this device."
+        case .notNeeded:
+            "Every photo had a clear deterministic match or no candidates; the model was not asked."
         case .unavailable:
             "Deterministic Vision, OCR, metadata, and visual matching results remain active."
         case .failed:
             "The model failed safely; deterministic results remain active and no cloud fallback ran."
         }
     }
+}
+
+/// One thing a destination needs from the member before photos can go there.
+package enum PhotoIngressRequirement: Sendable, Hashable {
+    /// The type's routes are `.prompt`: the member chooses which route every time.
+    case chooseRoute
+    /// The type only receives photos through a related record (an Ingredient's Product, a
+    /// Financial transaction's Purchase).
+    case relatedOnly
+    /// The route replaces the record's existing single image.
+    case confirmReplacement
+    /// The route holds one image; more than one photo is selected and must be narrowed to one.
+    case singleImageOnly(selected: Int)
+    /// These photos carry no capture date; the route's date field needs a member-supplied one.
+    case captureDate(photoIDs: [String])
 }
 
 private enum PhotoImportManifestError: LocalizedError {

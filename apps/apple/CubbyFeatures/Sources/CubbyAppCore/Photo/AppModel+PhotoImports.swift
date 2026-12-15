@@ -9,6 +9,22 @@ package extension AppModel {
             .appendingPathComponent(baseURL.absoluteString.data(using: .utf8)!.sha256Hex, isDirectory: true)
     }
 
+    /// The app-owned queue of photo commits waiting out their Undo window or still sending.
+    /// It outlives any review sheet, persists under the photo-import directory, and recovers on
+    /// first access without resending anything whose outcome is unknown.
+    var pendingPhotoCommits: PendingPhotoCommitQueue {
+        let key = PendingPhotoCommitQueueRegistry.Key(model: ObjectIdentifier(self), baseURL: baseURL)
+        if let queue = PendingPhotoCommitQueueRegistry.queues[key] { return queue }
+        let queue = PendingPhotoCommitQueue(
+            client: client,
+            store: PendingPhotoCommitStore(
+                directory: photoImportDirectory.appendingPathComponent("pending-commits", isDirectory: true)),
+            reportError: { error, context in Diagnostics.report(error, context: context) })
+        queue.recover()
+        PendingPhotoCommitQueueRegistry.queues[key] = queue
+        return queue
+    }
+
     var latestPhotoImportFlows: [PhotoImportRunFlow] {
         photoImportFlows.filter { flow in
             guard let runID = flow.session.runID else { return true }
@@ -118,4 +134,16 @@ package extension AppModel {
     func interruptPhotoImports() {
         for flow in photoImportFlows { flow.interrupt() }
     }
+}
+
+/// Stored storage for `AppModel.pendingPhotoCommits`, which an extension cannot hold itself.
+/// Keyed by model and server so a sign-out to another server never shares a queue.
+@MainActor
+private enum PendingPhotoCommitQueueRegistry {
+    struct Key: Hashable {
+        let model: ObjectIdentifier
+        let baseURL: URL
+    }
+
+    static var queues: [Key: PendingPhotoCommitQueue] = [:]
 }

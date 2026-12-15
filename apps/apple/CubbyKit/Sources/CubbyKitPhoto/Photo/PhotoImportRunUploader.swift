@@ -7,19 +7,37 @@ import Observation
 /// the uploader derives each photo's `position` from its index in the array passed to
 /// `upload(_:runID:createRun:progress:)`, so callers never assign positions themselves.
 public struct PhotoImportRunPhoto: Sendable {
+    /// An image the review sheet already staged (and uploaded) for this photo, so the run
+    /// finalizes it instead of staging and uploading the same bytes again.
+    public struct Staged: Sendable, Hashable {
+        public let imageID: ImageCode
+        public let sha256: String
+
+        public init(imageID: ImageCode, sha256: String) {
+            self.imageID = imageID
+            self.sha256 = sha256
+        }
+    }
+
     public let id: String
     public let file: PhotoFile
     public let provenance: PhotoAnalysisProvenance
     public let library: ImageSightingReportFields?
+    /// On-device analysis the review sheet already ran; recorded as is instead of re-running
+    /// Vision on the background lane.
+    public let analysis: PhotoLocalAnalysis?
+    public let staged: Staged?
 
     public init(
         id: String, file: PhotoFile, provenance: PhotoAnalysisProvenance,
-        library: ImageSightingReportFields? = nil
+        library: ImageSightingReportFields? = nil, analysis: PhotoLocalAnalysis? = nil, staged: Staged? = nil
     ) {
         self.id = id
         self.file = file
         self.provenance = provenance
         self.library = library
+        self.analysis = analysis
+        self.staged = staged
     }
 }
 
@@ -234,8 +252,10 @@ public actor PhotoImportRunUploader {
         }
         if let runID, admitted, !sealed {
             let ready = photos.filter { staged[$0.id] != nil && !finalizedIDs.contains($0.id) }
-            if !ready.isEmpty {
-                let images = try ready.map { photo -> PhotoImportFinalizeImage in
+            // `finalize` accepts at most 100 images per request, so a large cancelled run settles
+            // chunk by chunk; each confirmed chunk is checkpointed before the next is sent.
+            for chunk in ready.chunked(into: Self.chunkSize) {
+                let images = try chunk.map { photo -> PhotoImportFinalizeImage in
                     guard let upload = staged[photo.id], let position = positions[photo.id] else {
                         throw Failure.invalidStageResponse(photo.id)
                     }
@@ -247,7 +267,7 @@ public actor PhotoImportRunUploader {
                 var input = PhotoImportFinalizeInput(runId: runID, images: images)
                 input.clientBatchId = legacy ? nil : activeBatchID
                 _ = try await client.finalizePhotoRun(input)
-                finalizedIDs.formUnion(ready.map(\.id))
+                finalizedIDs.formUnion(chunk.map(\.id))
                 try saveCheckpoint()
             }
             _ = try await client.sealPhotoImportBatch(
@@ -387,10 +407,17 @@ public actor PhotoImportRunUploader {
                 try FileManager.default.removeItem(at: selectionFiles)
             }
         }
-        self.photos =
-            try checkpointURL.flatMap { url in
-                try checkpoint?.materializedPhotos(at: url)
-            } ?? photos
+        let restored = try checkpointURL.flatMap { url in try checkpoint?.materializedPhotos(at: url) } ?? photos
+        // The checkpoint restores files but not the review sheet's cached analysis or staged
+        // images; carry those over from the caller's photos by id.
+        let supplied = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.photos = restored.map { photo in
+            guard let source = supplied[photo.id], source.analysis != nil || source.staged != nil else { return photo }
+            return PhotoImportRunPhoto(
+                id: photo.id, file: photo.file, provenance: photo.provenance, library: photo.library,
+                analysis: source.analysis, staged: source.staged)
+        }
+        seedPreparedStaging()
         positions = Dictionary(
             uniqueKeysWithValues: self.photos.enumerated().map { ($1.id, positionOffset + $0) })
         let resolvedRunID = try await resolveRun(runID: runID, createRun: createRun ?? checkpoint?.createRun)
@@ -421,6 +448,20 @@ public actor PhotoImportRunUploader {
             try discardSettledCheckpoint()
         }
         return resolvedRunID
+    }
+
+    /// Records images the review sheet already staged as this run's uploads, so they are
+    /// finalized without another stage or PUT, and checkpoints them before any network call.
+    private func seedPreparedStaging() {
+        var seeded = false
+        for photo in photos {
+            guard let prepared = photo.staged, staged[photo.id] == nil, !finalizedIDs.contains(photo.id)
+            else { continue }
+            staged[photo.id] = StagedUpload(imageID: prepared.imageID, sha256: prepared.sha256)
+            pendingUploads.removeValue(forKey: photo.id)
+            seeded = true
+        }
+        if seeded { try? saveCheckpoint() }
     }
 
     private func resolveRun(
@@ -696,8 +737,13 @@ public actor PhotoImportRunUploader {
                     }) { reason in await self.reportWaitingReason(reason, report: report) }
             }
             try Task.checkCancellation()
-            let analysis = try await analyze(
-                PhotoAnalysisInput(id: photo.id, file: photo.file, provenance: photo.provenance))
+            let analysis: PhotoLocalAnalysis
+            if let cached = photo.analysis {
+                analysis = cached
+            } else {
+                analysis = try await analyze(
+                    PhotoAnalysisInput(id: photo.id, file: photo.file, provenance: photo.provenance))
+            }
             _ = try await client.recordImageAnalysis(
                 entry.imageID, ImageAnalysisOutputValue(analysis))
             analyzedIDs.insert(photo.id)

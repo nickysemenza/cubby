@@ -37,4 +37,22 @@ struct PhotoRecordSearchTests {
 
         #expect(PhotoRecordSearch.queries(for: analysis).isEmpty)
     }
+
+    @Test func barcodesAreSearchedFirstAndWithoutAnyRecognizedText() {
+        func analysis(text: [String], barcodes: [String]) -> PhotoLocalAnalysis {
+            PhotoLocalAnalysis(
+                id: "photo", analyzedAt: .now, sha256: "hash", capturedAt: nil,
+                contentType: "image/jpeg", width: 1, height: 1, classifications: [],
+                recognizedText: text.map { PhotoRecognizedText(text: $0, confidence: 0.9) },
+                barcodes: barcodes, featurePrint: PhotoFeaturePrint(revision: "test", data: Data()),
+                provenance: PhotoAnalysisProvenance(source: .files, filename: "photo.jpg"))
+        }
+
+        #expect(PhotoRecordSearch.queries(for: analysis(text: [], barcodes: ["0012345678905"])) == ["0012345678905"])
+        let mixed = PhotoRecordSearch.queries(
+            for: analysis(text: ["Sample Oat Bar"], barcodes: ["0012345678905", "12345"]))
+        #expect(mixed.first == "0012345678905")
+        #expect(!mixed.contains("12345"))
+        #expect(mixed.contains("Sample Oat Bar"))
+    }
 }

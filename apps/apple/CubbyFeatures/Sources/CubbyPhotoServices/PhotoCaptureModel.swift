@@ -36,6 +36,8 @@ package final class PhotoCaptureModel {
     }
     private let background = SubjectLift.Background.transparent
     package var makeCover: Bool
+    /// Where and why the camera took this photo; handed to any review manifest built from it.
+    package var captureContext = PhotoCaptureContext()
 
     private let uploader: PhotoUploader
     private let client: CubbyClient

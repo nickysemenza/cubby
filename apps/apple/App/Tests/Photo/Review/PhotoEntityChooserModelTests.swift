@@ -38,6 +38,35 @@ struct PhotoEntityChooserModelTests {
         #expect(model.recentError == nil)
     }
 
+    /// Suggested rows lead the chooser; neither lane repeats them.
+    @Test func suggestedRowsAreShownOnceAboveBothLanes() async throws {
+        let model = PhotoEntityChooserModel(
+            descriptor: EntityCatalog[.meal], client: try makeClient(),
+            captureDates: [Self.day("2026-09-10")],
+            calendar: Self.utcCalendar,
+            now: Self.day("2026-09-17"),
+            loader: { filters, _, page, _ in
+                if filters["from"] != nil {
+                    return Self.page(
+                        [Self.row("MEA-same-day", date: "2026-09-10"), Self.row("MEA-suggested", date: "2026-09-10")],
+                        page: page, total: 2)
+                }
+                return Self.page(
+                    [Self.row("MEA-recent", date: "2026-09-01"), Self.row("MEA-also", date: "2026-09-02")],
+                    page: page, total: 2)
+            })
+        await model.loadInitial()
+
+        model.setSuggested([
+            Self.row("MEA-suggested", date: "2026-09-10"), Self.row("MEA-also", date: "2026-09-02"),
+            Self.row("MEA-suggested", date: "2026-09-10"),
+        ])
+
+        #expect(model.suggestedRows.map(\.id) == ["MEA-suggested", "MEA-also"])
+        #expect(model.dateMatches.map(\.id) == ["MEA-same-day"])
+        #expect(model.recentRows.map(\.id) == ["MEA-recent"])
+    }
+
     /// A query still in flight neither empties nor merges the lanes: both lanes page on (recents
     /// over a capture-day-only page) and keep their own rows, and the query lands only in search.
     /// Capture-date scopes changed A→B→C while a query is pending, with C's date page resolving

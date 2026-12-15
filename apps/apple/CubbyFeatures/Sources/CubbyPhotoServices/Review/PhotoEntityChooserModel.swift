@@ -43,9 +43,14 @@ package final class PhotoEntityChooserModel {
     package var search: EntityListSearchModel? { recentLane.searchModel }
     package var isSearching: Bool { recentLane.isSearching }
     package var searchRows: [EntityRow] { search?.rows ?? [] }
+    /// The manifest's ranked suggestions for this type, scored against only the scoped photos.
+    /// Shown above both lanes, which skip these rows so a record never appears twice.
+    package private(set) var suggestedRows: [EntityRow] = []
+    private var suggestedIDs: Set<String> { Set(suggestedRows.map(\.id)) }
     package var dateMatches: [EntityRow] {
         guard hasDateMatches, let captureDate else { return [] }
-        let rows = dateLane.rows
+        let suggested = suggestedIDs
+        let rows = dateLane.rows.filter { !suggested.contains($0.id) }
         guard Self.isIntervalCaptureDayFilter(for: descriptor) else { return rows }
         let captureDay = Self.plainDate(captureDate, calendar: calendar)
         var sameDay: [EntityRow] = []
@@ -60,9 +65,12 @@ package final class PhotoEntityChooserModel {
         return sameDay + activeOnly
     }
     package var recentRows: [EntityRow] {
-        guard let captureDate, let key = semanticDateKey else { return recentLane.rows }
+        guard let captureDate, let key = semanticDateKey else {
+            let suggested = suggestedIDs
+            return recentLane.rows.filter { !suggested.contains($0.id) }
+        }
         let captureDay = Self.plainDate(captureDate, calendar: calendar)
-        let dateMatchIDs = Set(dateLane.rows.map(\.id))
+        let dateMatchIDs = Set(dateLane.rows.map(\.id)).union(suggestedIDs)
         return recentLane.rows.filter { row in
             if dateMatchIDs.contains(row.id) { return false }
             return !Self.isSameSemanticDay(
@@ -166,6 +174,13 @@ package final class PhotoEntityChooserModel {
                 calendar: calendar, loader: loader))
         guard generation == scopeGeneration, lifecycle == lifecycleGeneration else { return }
         await drainRecents(toVisible: 1, .retarget)
+    }
+
+    /// Replaces the Suggested section (best first). The lanes keep their pages; they only hide
+    /// rows now shown as suggestions.
+    package func setSuggested(_ rows: [EntityRow]) {
+        var seen = Set<String>()
+        suggestedRows = rows.filter { seen.insert($0.id).inserted }
     }
 
     package func setSearchQuery(_ query: String) {
@@ -335,6 +350,32 @@ package final class PhotoEntityChooserModel {
             let day = plainDate(captureDate, calendar: calendar)
             result.set([day], for: from)
             result.set([day], for: to)
+        }
+        return result
+    }
+
+    /// A date-window range filter for `key`: every day from `first` back `before` days through
+    /// `last` plus `after` days (a `.timestamp` key spans those days' full extent). Empty when the
+    /// descriptor has no matching `.range` filter.
+    package static func captureWindowFilters(
+        descriptor: EntityDescriptor, key: String?, first: Date, last: Date, before: Int, after: Int,
+        calendar: Calendar = .current
+    ) -> EntityFilterState {
+        guard let key, let dateFilter = descriptor.filter(key),
+            case .range(let from, let to, _) = dateFilter.wire
+        else { return EntityFilterState() }
+        let start = calendar.date(byAdding: .day, value: -before, to: calendar.startOfDay(for: first)) ?? first
+        let endDay = calendar.date(byAdding: .day, value: after, to: calendar.startOfDay(for: last)) ?? last
+        var result = EntityFilterState()
+        if descriptor.field(key)?.kind == .timestamp {
+            let end = calendar.date(byAdding: .day, value: 1, to: endDay)?.addingTimeInterval(-1) ?? endDay
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            result.set([formatter.string(from: start)], for: from)
+            result.set([formatter.string(from: end)], for: to)
+        } else {
+            result.set([plainDate(start, calendar: calendar)], for: from)
+            result.set([plainDate(endDay, calendar: calendar)], for: to)
         }
         return result
     }

@@ -437,12 +437,12 @@ struct PhotoDiagnosticsTests {
     }
 
     /// `PhotoDiagnostics.report` is what both `suggestedSource`'s "Suggested: …" chip and the CLI's
-    /// `routing` dump are built from (this folds the former standalone `policyMatches` table test
-    /// in, so there's one table test, not two): a match at/above a policy's `minimumScore` must
-    /// flag its uniquely-labelled entity — and win `suggestedSource` — while dropping just below
-    /// must un-flag it without touching any other entity's verdict, and the report always carries
-    /// exactly one verdict per routing policy.
-    @Test("routing verdict tracks minimumScore", arguments: [true, false])
+    /// `routing` dump are built from: a classification whose identifier *is* a uniquely-labelled
+    /// entity's label (the grid's exact-label semantics) at/above the shared classifier bar must
+    /// flag that entity — and win `suggestedSource` — while dropping just below must un-flag it
+    /// without touching any other entity's verdict, and the report always carries exactly one
+    /// verdict per routing policy.
+    @Test("routing verdict tracks the classifier bar", arguments: [true, false])
     func routingVerdictTracksMinimumScore(above: Bool) async throws {
         let candidate = PhotoImportCatalog.routingPolicies
             .sorted { $0.key.rawValue < $1.key.rawValue }
@@ -454,9 +454,10 @@ struct PhotoDiagnosticsTests {
                 }.map { (key, policy, $0) }
             }
             .first
-        let (key, policy, label) = try #require(candidate)
-        let identifier = "\(label)-detected"
-        let confidence = above ? min(1, policy.minimumScore + 0.1) : max(0, policy.minimumScore - 0.1)
+        let (key, _, label) = try #require(candidate)
+        let identifier = label
+        let bar = PhotoEvidenceScorer.classifierMinimumConfidence
+        let confidence = above ? min(1, bar + 0.1) : max(0, bar - 0.1)
 
         let report = await PhotoDiagnostics.report(
             analysis: Self.analysis(classifierIdentifier: identifier, confidence: confidence),

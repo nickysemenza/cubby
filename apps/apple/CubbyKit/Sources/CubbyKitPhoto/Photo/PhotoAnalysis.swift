@@ -70,6 +70,11 @@ public struct PhotoLocalAnalysis: Codable, Hashable, Sendable, Identifiable {
     public let height: Int
     public let classifications: [PhotoClassification]
     public let recognizedText: [PhotoRecognizedText]
+    /// Barcode payloads Vision read from the photo (GTIN/UPC/EAN digits, QR text), deduplicated
+    /// and in detection order. An exact match against a record identifier is identity evidence
+    /// (`PhotoEvidenceScorer`). Analyses cached before barcode detection existed decode as `[]`,
+    /// so the payload stays on `currentVersion` and never invalidates a cached analysis.
+    public let barcodes: [String]
     public let featurePrint: PhotoFeaturePrint
     public let provenance: PhotoAnalysisProvenance
     /// This asset's PhotoKit facts, when the source is the library — the photo-import commit
@@ -91,6 +96,7 @@ public struct PhotoLocalAnalysis: Codable, Hashable, Sendable, Identifiable {
         height: Int,
         classifications: [PhotoClassification],
         recognizedText: [PhotoRecognizedText],
+        barcodes: [String] = [],
         featurePrint: PhotoFeaturePrint,
         provenance: PhotoAnalysisProvenance,
         library: LibraryAssetMetadata? = nil
@@ -107,9 +113,36 @@ public struct PhotoLocalAnalysis: Codable, Hashable, Sendable, Identifiable {
         self.height = height
         self.classifications = classifications
         self.recognizedText = recognizedText
+        self.barcodes = barcodes
         self.featurePrint = featurePrint
         self.provenance = provenance
         self.library = library
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, analysisVersion, analyzedAt, sha256, perceptualHash, sourceFingerprint, capturedAt
+        case contentType, width, height, classifications, recognizedText, barcodes, featurePrint
+        case provenance, library
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        analysisVersion = try container.decode(Int.self, forKey: .analysisVersion)
+        analyzedAt = try container.decode(Date.self, forKey: .analyzedAt)
+        sha256 = try container.decode(String.self, forKey: .sha256)
+        perceptualHash = try container.decodeIfPresent(PerceptualHash64.self, forKey: .perceptualHash)
+        sourceFingerprint = try container.decodeIfPresent(SourceFingerprint.self, forKey: .sourceFingerprint)
+        capturedAt = try container.decodeIfPresent(Date.self, forKey: .capturedAt)
+        contentType = try container.decode(String.self, forKey: .contentType)
+        width = try container.decode(Int.self, forKey: .width)
+        height = try container.decode(Int.self, forKey: .height)
+        classifications = try container.decode([PhotoClassification].self, forKey: .classifications)
+        recognizedText = try container.decode([PhotoRecognizedText].self, forKey: .recognizedText)
+        barcodes = try container.decodeIfPresent([String].self, forKey: .barcodes) ?? []
+        featurePrint = try container.decode(PhotoFeaturePrint.self, forKey: .featurePrint)
+        provenance = try container.decode(PhotoAnalysisProvenance.self, forKey: .provenance)
+        library = try container.decodeIfPresent(LibraryAssetMetadata.self, forKey: .library)
     }
 }
 
@@ -180,6 +213,7 @@ public struct LocalPhotoAnalyzer: Sendable {
         let image = try input.file.thumbnail(maxPixelSize: limits.maximumAnalysisPixels)
         async let classifications = classifyIfAvailable(image)
         async let recognizedText = recognizeTextIfAvailable(image)
+        async let barcodes = detectBarcodesIfAvailable(image)
         async let featurePrint = makeFeaturePrintIfAvailable(image)
         async let sha256 = hash(input.file)
         async let perceptualHashTask = try? PerceptualHash64.compute(fileURL: input.file.url)
@@ -198,6 +232,7 @@ public struct LocalPhotoAnalyzer: Sendable {
             height: input.file.height,
             classifications: classifications,
             recognizedText: recognizedText,
+            barcodes: barcodes,
             featurePrint: featurePrint,
             provenance: input.provenance,
             library: input.library)
@@ -279,6 +314,26 @@ public struct LocalPhotoAnalyzer: Sendable {
     {
         do {
             return try await recognizeText(image)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return []
+        }
+    }
+
+    @concurrent private func detectBarcodes(_ image: CGImage) async throws -> [String] {
+        let request = DetectBarcodesRequest()
+        let payloads = try await request.perform(on: image).compactMap { observation -> String? in
+            let payload = observation.payloadString?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return payload.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        var seen = Set<String>()
+        return payloads.filter { seen.insert($0).inserted }
+    }
+
+    @concurrent private func detectBarcodesIfAvailable(_ image: CGImage) async throws -> [String] {
+        do {
+            return try await detectBarcodes(image)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
