@@ -242,18 +242,27 @@ it("keeps direct image filenames visible while visual suggestions are collapsed"
     title: "unknown.jpg",
     scores: undefined,
   };
+  // The mixed page omits the image even though the image-scoped query finds it.
   client.setQueryData(search.grouped.queryKey({ query, limit: 50 }), {
-    groups: [
-      {
-        kind: "entity",
-        key: "image-one",
-        linkedProduct: null,
-        primary: direct,
-      },
-    ],
+    groups: [product],
     diagnostics,
-    countsByKind: { image: 1 },
+    countsByKind: { image: 1, product: 1 },
   });
+  client.setQueryData(
+    search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
+    {
+      groups: [
+        {
+          kind: "entity",
+          key: "image-one",
+          linkedProduct: null,
+          primary: direct,
+        },
+      ],
+      diagnostics,
+      countsByKind: { image: 2 },
+    },
+  );
   client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 24 }), {
     status: "ready",
     groups: [],
@@ -278,8 +287,11 @@ it("keeps direct image filenames visible while visual suggestions are collapsed"
     </QueryClientProvider>,
   );
   try {
-    await screen.findByText("sample-photo.jpg");
+    await screen.findByText("Sample wrench");
     fireEvent.click(screen.getByRole("button", { name: /Photos/ }));
+    expect(
+      screen.getByText("Showing 1 of 2 direct photos · 3 similar suggestions"),
+    ).toBeVisible();
     expect(
       screen.getByRole("link", { name: /sample-photo\.jpg/ }),
     ).toBeVisible();
@@ -335,6 +347,76 @@ it("hides a previous command result immediately when the query changes", () => {
     expect(hook.result.current.isLoading).toBe(true);
   } finally {
     hook.unmount();
+    client.clear();
+  }
+});
+
+it("loads image-scoped matches when Photos overrides another type scope", async () => {
+  const client = new QueryClient();
+  const direct = {
+    ...hit,
+    id: testShortcode("image", "IMG-6666"),
+    entityKind: "image" as const,
+    title: "scoped-photo.jpg",
+  };
+  client.setQueryData(
+    search.grouped.queryKey({ query, entityKinds: ["product"], limit: 50 }),
+    { groups: [product], diagnostics, countsByKind: { product: 1 } },
+  );
+  client.setQueryData(
+    search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
+    {
+      groups: [
+        {
+          kind: "entity",
+          key: "image-six",
+          linkedProduct: null,
+          primary: direct,
+        },
+      ],
+      diagnostics,
+      countsByKind: { image: 1 },
+    },
+  );
+  client.setQueryData(
+    search.relatedGrouped.queryKey({
+      query,
+      entityKinds: ["product"],
+      limit: 24,
+    }),
+    { status: "ready", groups: [] },
+  );
+  client.setQueryData(search.photos.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [direct, direct],
+  });
+  client.setQueryData(search.documents.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [],
+  });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routeTree: createRootRoute({
+      component: () => <SearchPage query={query} type="product" />,
+    }),
+  });
+  const ui = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  try {
+    await screen.findByText("Sample wrench");
+    fireEvent.click(screen.getByRole("button", { name: /Photos/ }));
+    expect(
+      await screen.findByRole("link", { name: /scoped-photo\.jpg/ }),
+    ).toBeVisible();
+    expect(screen.getByText("1 photo")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Explore similar images/ }),
+    ).toBeNull();
+  } finally {
+    ui.unmount();
     client.clear();
   }
 });

@@ -25,13 +25,11 @@ import {
   SearchFacts,
   SearchShortcode,
 } from "~/entity/presentation/search-facts";
-import { SearchServiceNotice } from "~/features/search/search-service-notice";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { EqualsIcon } from "~/ui/icons/equals.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
-import { SettingsIcon } from "~/ui/icons/settings.gen";
 import { Badge } from "~/ui/primitives/badge";
 import {
   CommandDialog,
@@ -41,7 +39,6 @@ import {
   CommandList,
   CommandSeparator,
 } from "~/ui/primitives/command";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
 
@@ -76,6 +73,7 @@ import {
   EntityPaletteActionsHost,
   type PaletteAction,
 } from "./entity-palette-actions";
+import { PaletteSearchNotice } from "./palette-search-notice";
 import { parsePastedShortcode } from "./pasted-shortcode";
 import { quickActions } from "./quick-actions";
 import type { QuickAction } from "./quick-actions";
@@ -111,7 +109,6 @@ const goToLeaves = uniqueCommandPages(
     (leaf): leaf is RoutedNavItem =>
       hasRoutedPath(leaf) &&
       leaf.to !== "/settings" &&
-      leaf.to !== "/settings/account" &&
       !quickActionPaths.has(leaf.to),
   ),
 );
@@ -614,8 +611,7 @@ export function GlobalCommandMenu({
 
                 {(relatedError || relatedStatus === "unavailable") && (
                   <div className="px-2 py-1.5">
-                    <SearchServiceNotice
-                      visible
+                    <PaletteSearchNotice
                       title="Related matches"
                       error={relatedError}
                       status={relatedStatus}
@@ -625,8 +621,7 @@ export function GlobalCommandMenu({
                 )}
                 {media.photosError || media.photosStatus === "unavailable" ? (
                   <div className="px-2 py-1.5">
-                    <SearchServiceNotice
-                      visible
+                    <PaletteSearchNotice
                       title="Photo search"
                       error={media.photosError}
                       status={media.photosStatus}
@@ -669,8 +664,7 @@ export function GlobalCommandMenu({
                 {media.documentsError ||
                 media.documentsStatus === "unavailable" ? (
                   <div className="px-2 py-1.5">
-                    <SearchServiceNotice
-                      visible
+                    <PaletteSearchNotice
                       title="PDF document search"
                       error={media.documentsError}
                       status={media.documentsStatus}
@@ -715,8 +709,6 @@ export function GlobalCommandMenu({
                   filteredActions={filteredActions}
                   hasSearch={hasSearch}
                   isLoading={isLoading}
-                  navigate={navigate}
-                  onClose={() => setOpen(false)}
                   onGoToPage={goToPage}
                   searchScope={searchScope}
                 />
@@ -907,11 +899,11 @@ function SearchResultsList({
 }) {
   if (error && !isLoading) {
     return (
-      <CommandGroup heading="Search unavailable">
-        <div className="px-2 py-1.5">
-          <ErrorDisplay error={error} title="search results" onRetry={retry} />
-        </div>
-      </CommandGroup>
+      <PaletteSearchNotice
+        title="Search results"
+        error={error}
+        onRetry={retry}
+      />
     );
   }
   if (!hasResults || isLoading || !results) return null;
@@ -1011,8 +1003,6 @@ function DefaultCommandMenu({
   filteredActions,
   hasSearch,
   isLoading,
-  navigate,
-  onClose,
   onGoToPage,
   recentPages,
   searchScope,
@@ -1020,8 +1010,6 @@ function DefaultCommandMenu({
   filteredActions: QuickAction[];
   hasSearch: boolean;
   isLoading: boolean;
-  navigate: ReturnType<typeof useNavigate>;
-  onClose: () => void;
   onFill: (text: string) => void;
   onGoToPage: GoToPage;
   recentPages: readonly string[];
@@ -1067,19 +1055,6 @@ function DefaultCommandMenu({
               <span>{commandPageLabel(leaf, goToLeaves)}</span>
             </CommandItem>
           ))}
-      </CommandGroup>
-      <CommandSeparator />
-      <CommandGroup heading="Settings">
-        <CommandItem
-          value="page:/settings/account"
-          onSelect={() => {
-            void navigate({ to: "/settings/account" });
-            onClose();
-          }}
-        >
-          <SettingsIcon className="size-4" />
-          <span>Settings</span>
-        </CommandItem>
       </CommandGroup>
     </>
   );

@@ -8,6 +8,7 @@ import {
 import type { Database } from "~/server/db";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
+import { withOptionalSearchDeadline } from "~/server/generic/search/service/optional-search-deadline";
 import { searchPhotos } from "~/server/generic/search/service/photo-search";
 import {
   findGroupedSearchHits,
@@ -48,11 +49,6 @@ export async function requestEmbeddingRefreshWorkflow(
 }
 
 const GLOBAL_RELATED_SEARCH_TIMEOUT_MS = 6_000;
-const optionalSearchSignal = (request: AbortSignal) =>
-  AbortSignal.any([
-    request,
-    AbortSignal.timeout(GLOBAL_RELATED_SEARCH_TIMEOUT_MS),
-  ]);
 
 /**
  * Pure lexical, product-family, similarity, and PDF search reads ride the
@@ -74,10 +70,14 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     ),
   related: (context, input) => findRelatedSearchHits(context.db, input),
   relatedGrouped: (context, input) =>
-    findRelatedSearchGroups(
-      context.db,
-      input,
-      optionalSearchSignal(context.signal),
+    withOptionalSearchDeadline(
+      context.signal,
+      (signal) => findRelatedSearchGroups(context.db, input, signal),
+      {
+        status: "unavailable" as const,
+        groups: [],
+        detail: "Search timed out.",
+      },
     ),
   debug: async (context, input) => {
     const [lexical, related] = await Promise.all([
@@ -130,13 +130,24 @@ export const searchHandlers = implementOperationDomain(searchContract, {
   },
   similar: (context, input) => findSimilarEntitiesWorkflow(context.db, input),
   photos: (context, input) =>
-    searchPhotos(context.db, input, optionalSearchSignal(context.signal)),
+    withOptionalSearchDeadline(
+      context.signal,
+      (signal) => searchPhotos(context.db, input, signal),
+      {
+        status: "unavailable" as const,
+        results: [],
+        detail: "Search timed out.",
+      },
+    ),
   documents: (context, input) =>
-    searchDocumentPdfs(
-      context.db,
-      input,
-      undefined,
-      optionalSearchSignal(context.signal),
+    withOptionalSearchDeadline(
+      context.signal,
+      (signal) => searchDocumentPdfs(context.db, input, undefined, signal),
+      {
+        status: "unavailable" as const,
+        results: [],
+        detail: "Search timed out.",
+      },
     ),
 });
 

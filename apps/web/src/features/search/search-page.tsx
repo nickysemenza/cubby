@@ -1,11 +1,13 @@
 import type {
   DocumentSearchHit,
+  groupedSearchOutSchema,
   SearchableEntity,
   SearchDestination,
   SearchResultGroup,
   SearchType,
 } from "@cubby/schemas/search";
 import { useDebouncedValue } from "@tanstack/react-pacer";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
@@ -130,9 +132,11 @@ function searchCountText(
   shown: number,
   countsByKind: Record<string, number> | undefined,
   refreshing: boolean,
+  photoCountNote?: string,
 ) {
   if (refreshing)
     return mode === "all" ? "Updating direct matches…" : "Searching…";
+  if (mode === "photos" && photoCountNote) return photoCountNote;
   if (mode === "all") {
     const total = Object.values(countsByKind ?? {}).reduce(
       (sum, count) => sum + count,
@@ -225,6 +229,89 @@ function countIsPending(
   return direct;
 }
 
+function mediaSearchInScope(type: SearchType, mode: SearchMode) {
+  return (
+    type === "all" ||
+    type === "image" ||
+    mode === "photos" ||
+    mode === "documents"
+  );
+}
+
+/** Mixed results are capped across kinds; Photos must query its own scope. */
+function useDirectPhotoResults({
+  draft,
+  debouncedDraft,
+  type,
+  mode,
+  primary,
+  primaryResults,
+  media,
+}: {
+  draft: string;
+  debouncedDraft: string;
+  type: SearchType;
+  mode: SearchMode;
+  primary: UseQueryResult<z.infer<typeof groupedSearchOutSchema>, Error>;
+  primaryResults: SearchResultGroup[];
+  media: ReturnType<typeof useMediaSearch>;
+}) {
+  const hasQuery = draft.trim().length > 0;
+  const waiting = draft !== debouncedDraft;
+  const photoLexicalEnabled =
+    hasQuery &&
+    !waiting &&
+    type !== "image" &&
+    (type === "all" || mode === "photos");
+  const photoLexical = useQuery({
+    ...search.grouped.queryOptions({
+      query: currentLexicalInput(draft, debouncedDraft),
+      entityKinds: ["image"],
+      limit: 50,
+    }),
+    enabled: photoLexicalEnabled,
+    staleTime: 60_000,
+  });
+  const photoQuery = type === "image" ? primary : photoLexical;
+  const active = type === "image" || photoLexicalEnabled;
+  const photoGroups =
+    hasQuery && !waiting && active && !photoQuery.isPlaceholderData
+      ? (photoQuery.data?.groups ?? [])
+      : [];
+  const photosFromGroups = (groups: SearchResultGroup[]) =>
+    groups
+      .filter((group) => group.primary.entityKind === "image")
+      .map((group) => group.primary);
+  const scopedPhotos = photosFromGroups(photoGroups);
+  const directPhotos =
+    mode === "photos" ? scopedPhotos : photosFromGroups(primaryResults);
+  const uniqueSuggestions = (direct: SearchDestination[]) => {
+    const seen = new Set(direct.map((photo) => photo.id));
+    return media.photos.filter((photo) => {
+      if (seen.has(photo.id)) return false;
+      seen.add(photo.id);
+      return true;
+    });
+  };
+  const suggestions = uniqueSuggestions(scopedPhotos);
+  const totalDirect = photoQuery.data?.countsByKind.image ?? 0;
+  const photoCountNote =
+    active && totalDirect > scopedPhotos.length
+      ? `Showing ${scopedPhotos.length} of ${totalDirect} direct photos${suggestions.length ? ` · ${suggestions.length} similar suggestions` : ""}`
+      : undefined;
+  return {
+    directPhotos,
+    similarPhotos: uniqueSuggestions(directPhotos),
+    photoCount: scopedPhotos.length + suggestions.length,
+    photoCountNote,
+    photoLoading:
+      hasQuery &&
+      (waiting || (active && (photoQuery.isPending || photoQuery.isFetching))),
+    photoError: !waiting && active ? photoQuery.error : null,
+    retryPhotos: () => void photoQuery.refetch(),
+  };
+}
+
 export function SearchPage({ query = "", type }: SearchPageProps) {
   const navigate = useNavigate();
   const { onRowClick, onRowHover, onRowHoverEnd, PreviewSheet } =
@@ -311,11 +398,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
       staleTime: 60_000,
     },
   );
-  const mediaInScope =
-    type === "all" ||
-    type === "image" ||
-    mode === "photos" ||
-    mode === "documents";
+  const mediaInScope = mediaSearchInScope(type, mode);
   const media = useMediaSearch(
     relatedDraft,
     mediaInScope && relatedShouldSearch
@@ -416,20 +499,35 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     !waitingForDraft && !primary.isPlaceholderData
       ? primary.data?.countsByKind
       : undefined;
-  const directPhotos = primaryResults
-    .filter((group) => group.primary.entityKind === "image")
-    .map((group) => group.primary);
-  const directPhotoIds = new Set(directPhotos.map((photo) => photo.id));
-  const similarPhotos = media.photos.filter(
-    (photo) => !directPhotoIds.has(photo.id),
-  );
+  const {
+    directPhotos,
+    similarPhotos,
+    photoCount,
+    photoCountNote,
+    photoLoading,
+    photoError,
+    retryPhotos,
+  } = useDirectPhotoResults({
+    draft,
+    debouncedDraft,
+    type,
+    mode,
+    primary,
+    primaryResults,
+    media,
+  });
   const resultCounts = {
     all: filteredPrimary.length,
     related: filteredRelated.length,
-    photos: directPhotos.length,
+    photos: photoCount,
     documents: media.documents.length,
   };
-  const incomplete = searchIncomplete(mode, related, media, primary.error);
+  const incomplete = searchIncomplete(
+    mode,
+    related,
+    media,
+    mode === "photos" ? photoError : primary.error,
+  );
   const countText = incomplete
     ? "Results incomplete"
     : searchCountText(
@@ -438,11 +536,12 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
         type === "all" ? countsByKind : undefined,
         countIsPending(
           mode,
-          isInitialLoading || isRefreshing,
+          mode === "photos" ? photoLoading : isInitialLoading || isRefreshing,
           isRelatedLoading,
           media,
           relatedDraft !== draft,
         ),
+        photoCountNote,
       );
 
   const activeGroup = useMemo(() => {
@@ -567,8 +666,8 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
               directCount={primaryResults.length}
               relatedCount={relatedResults.length}
               relatedLoading={isRelatedLoading}
-              photoCount={directPhotos.length}
-              photosLoading={media.photosPending}
+              photoCount={photoCount}
+              photosLoading={photoLoading || media.photosPending}
               documentCount={media.documents.length}
               documentsLoading={media.documentsPending}
             />
@@ -638,6 +737,9 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
             isRelatedLoading={isRelatedLoading}
             primaryError={waitingForDraft ? null : primary.error}
             onRetryPrimary={() => void primary.refetch()}
+            photoError={photoError}
+            photoLoading={photoLoading}
+            onRetryPhotos={retryPhotos}
             relatedError={relatedShouldSearch ? related.error : null}
             relatedData={relatedShouldSearch ? related.data : undefined}
             showRelatedStatus={relatedDraft === draft}
@@ -758,6 +860,9 @@ function SearchPageMainContent({
   isRelatedLoading,
   primaryError,
   onRetryPrimary,
+  photoError,
+  photoLoading,
+  onRetryPhotos,
   relatedError,
   relatedData,
   showRelatedStatus,
@@ -785,6 +890,9 @@ function SearchPageMainContent({
   isRelatedLoading: boolean;
   primaryError: unknown;
   onRetryPrimary: () => void;
+  photoError: unknown;
+  photoLoading: boolean;
+  onRetryPhotos: () => void;
   relatedError: unknown;
   relatedData:
     | { status: "ready" }
@@ -857,12 +965,12 @@ function SearchPageMainContent({
   if (mode === "photos") {
     return (
       <Stack gap="md" className="min-w-0">
-        {primaryError ? (
+        {photoError ? (
           <SearchServiceNotice
             visible
             title="Direct photo search"
-            error={primaryError}
-            onRetry={onRetryPrimary}
+            error={photoError}
+            onRetry={onRetryPhotos}
           />
         ) : null}
         {directPhotos.length > 0 && (
@@ -872,7 +980,7 @@ function SearchPageMainContent({
           <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
             Type at least 3 characters for similar images.
           </div>
-        ) : (isInitialLoading || mediaDebouncing || media.photosPending) &&
+        ) : (photoLoading || mediaDebouncing || media.photosPending) &&
           media.photos.length === 0 ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
             {SKELETON_ROW_KEYS.map((key) => (
@@ -902,7 +1010,7 @@ function SearchPageMainContent({
             queryTerms={queryTerms}
             expanded
           />
-        ) : directPhotos.length > 0 ? null : (
+        ) : directPhotos.length > 0 || photoError ? null : (
           <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
             No matching photos for &ldquo;{draft.trim()}&rdquo;.
           </div>
