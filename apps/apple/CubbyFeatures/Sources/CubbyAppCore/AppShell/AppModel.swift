@@ -151,7 +151,8 @@ package final class AppModel {
         await preparePhotoSubsystem()
         guard phase == .signedIn, participation.automaticWork, !Task.isCancelled else { return }
         automaticPhotoSessionActive = true
-        await photoLibrary.activate(automaticPhotoSession, matches: photoMatches, client: client)
+        await photoLibrary.activate(
+            automaticPhotoSession, matches: photoMatches, client: client, access: .readWrite)
         updatePhotoMatchingPending()
         automaticPhotoMonitor?.cancel()
         automaticPhotoMonitor = Task { [weak self] in
@@ -303,6 +304,7 @@ package final class AppModel {
             Diagnostics.setBaseURL(baseURL)
             rebindClients()
             ImageCaches.reset()
+            retirePhotoCommits()
             Task {
                 await PhotoImportNotificationCoordinator.shared.stop(client: previousClient)
                 await spotlight.wipe()
@@ -424,7 +426,9 @@ package final class AppModel {
         guard credentials === provider, !Task.isCancelled else { return }
         credential = current
         phase = current == nil ? .signedOut : .signedIn
+        retirePhotoCommits()
         if current != nil {
+            _ = photoCommits
             warmBrowseCounts()
             recoverPhotoImports()
             await companionImageWorker?.start()
@@ -519,6 +523,10 @@ package final class AppModel {
         dismissLastError()
         self.credential = credential
         phase = .signedIn
+        // Recover this account's pending photo commits (a coordinator made while signed out
+        // belongs to no one).
+        retirePhotoCommits()
+        _ = photoCommits
         warmBrowseCounts()
         recoverPhotoImports()
         await companionImageWorker?.start()
@@ -557,6 +565,7 @@ package final class AppModel {
         await AppHooks.stopHealth()
         dismissLastError()
         await PhotoImportNotificationCoordinator.shared.stop(client: client)
+        retirePhotoCommits()
         for flow in photoImportFlows { flow.interrupt() }
         photoImportFlows.removeAll()
         nativeWorkspaces.reset()

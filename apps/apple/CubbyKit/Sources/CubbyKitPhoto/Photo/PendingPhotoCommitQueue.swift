@@ -53,6 +53,32 @@ public struct PhotoRecordAttachPayload: Codable, Sendable, Hashable {
     }
 }
 
+/// A local copy of one unconfirmed photo, kept beside its job so a Retry after the server
+/// expired the staged upload can stage it again — even after relaunch. The path is relative to
+/// the store directory because an iOS app container moves between launches.
+public struct PhotoImportRestageSource: Codable, Sendable, Hashable {
+    public let relativePath: String
+    public let filename: String
+    public let contentType: String
+    public let size: Int
+    public let width: Int
+    public let height: Int
+    public let capturedAt: Date?
+
+    public init(
+        relativePath: String, filename: String, contentType: String, size: Int, width: Int, height: Int,
+        capturedAt: Date?
+    ) {
+        self.relativePath = relativePath
+        self.filename = filename
+        self.contentType = contentType
+        self.size = size
+        self.width = width
+        self.height = height
+        self.capturedAt = capturedAt
+    }
+}
+
 /// One queued commit's durable record: its frozen work, the commit journal (which chunks the
 /// server confirmed, which drafts it created, whether a chunk is ambiguous) and its phase.
 public struct PendingPhotoCommitRecord: Codable, Sendable, Hashable, Identifiable {
@@ -62,6 +88,8 @@ public struct PendingPhotoCommitRecord: Codable, Sendable, Hashable, Identifiabl
         /// A commit request was sent; the journal says whether its outcome is known.
         case sent
         case failed
+        /// Some chunks are confirmed and the rest were never sent; Continue sends only the rest.
+        case partial
     }
 
     public let id: String
@@ -71,19 +99,28 @@ public struct PendingPhotoCommitRecord: Codable, Sendable, Hashable, Identifiabl
     public var journal: PhotoImportCommitTransaction.Journal
     public var phase: StoredPhase
     public var failureMessage: String?
+    /// Local copies of the photos, by client id, for restaging expired uploads.
+    public var sources: [String: PhotoImportRestageSource]
+    /// Staged images the server reported expired; the next Retry stages fresh copies first.
+    public var expiredImageIDs: [ImageCode]?
 
-    public init(id: String, title: String, createdAt: Date, work: PendingPhotoCommitWork) {
+    public init(
+        id: String, title: String, createdAt: Date, work: PendingPhotoCommitWork,
+        sources: [String: PhotoImportRestageSource] = [:]
+    ) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.work = work
         self.journal = PhotoImportCommitTransaction.Journal(payload: work.payload)
         self.phase = .pending
+        self.sources = sources
     }
 }
 
-/// Journals queued commits as one JSON file per job. Writes are atomic; a job's file is removed
-/// only once its commit is confirmed or the member undid or discarded it.
+/// Journals queued commits as one JSON file per job. Writes are atomic; a job's file (and its
+/// local photo copies) is removed only once its commit is confirmed or the member undid or
+/// discarded it.
 public struct PendingPhotoCommitStore: Sendable {
     public let directory: URL
 
@@ -95,6 +132,11 @@ public struct PendingPhotoCommitStore: Sendable {
         directory.appendingPathComponent("\(id).json")
     }
 
+    private func filesDirectory(for id: String) -> URL {
+        directory.appendingPathComponent("files", isDirectory: true).appendingPathComponent(
+            id, isDirectory: true)
+    }
+
     public func save(_ record: PendingPhotoCommitRecord) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder.cubby().encode(record).write(to: url(for: record.id), options: .atomic)
@@ -102,6 +144,39 @@ public struct PendingPhotoCommitStore: Sendable {
 
     public func remove(_ id: String) {
         try? FileManager.default.removeItem(at: url(for: id))
+        try? FileManager.default.removeItem(at: filesDirectory(for: id))
+    }
+
+    /// Keeps a local copy of each photo beside job `id` (a hard link when possible).
+    public func retain(_ files: [String: PhotoFile], for id: String) throws -> [String:
+        PhotoImportRestageSource]
+    {
+        guard !files.isEmpty else { return [:] }
+        let folder = filesDirectory(for: id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var sources: [String: PhotoImportRestageSource] = [:]
+        for (index, entry) in files.sorted(by: { $0.key < $1.key }).enumerated() {
+            let name = "\(index)"
+            let destination = folder.appendingPathComponent(name)
+            try? FileManager.default.removeItem(at: destination)
+            do {
+                try FileManager.default.linkItem(at: entry.value.url, to: destination)
+            } catch {
+                try FileManager.default.copyItem(at: entry.value.url, to: destination)
+            }
+            let file = entry.value
+            sources[entry.key] = PhotoImportRestageSource(
+                relativePath: "files/\(id)/\(name)", filename: file.filename, contentType: file.contentType,
+                size: file.size, width: file.width, height: file.height, capturedAt: file.capturedAt)
+        }
+        return sources
+    }
+
+    public func file(for source: PhotoImportRestageSource) throws -> PhotoFile {
+        try PhotoFile(
+            url: directory.appendingPathComponent(source.relativePath), filename: source.filename,
+            contentType: source.contentType, size: source.size, width: source.width, height: source.height,
+            capturedAt: source.capturedAt)
     }
 
     public func loadAll() -> [PendingPhotoCommitRecord] {
@@ -122,15 +197,23 @@ public struct PendingPhotoCommitStore: Sendable {
 /// dismissing the sheet never cancels the commit. Every job is journaled on disk before anything
 /// is sent; an ambiguous outcome is kept as `.needsReconciliation` and only ever settled by an
 /// explicit `reconcile(jobID:)`, never by re-sending.
+///
+/// Two jobs that would create the same draft (the same source record and capture day, handed off
+/// in separate taps) never both create it: the later job waits for the earlier one, then attaches
+/// to the record it created. If the earlier job is undone or discarded the later one creates it.
 @MainActor
 @Observable
 public final class PendingPhotoCommitQueue {
     public enum Phase: Sendable, Equatable {
         case undoWindow(deadline: Date)
+        /// Waiting for an earlier job that creates the same record to settle.
+        case waiting(onJobID: String)
         case committing
         case committed(PhotoImportCommitResult)
         /// The server may have applied the commit; only `reconcile(jobID:)` may settle it.
         case needsReconciliation(String)
+        /// Some photos are confirmed; the rest were never sent. `retry(jobID:)` continues.
+        case partiallyCommitted(committed: Int, total: Int)
         /// A definite failure; `retry(jobID:)` sends it again, `discard(jobID:)` drops it.
         case failed(String)
         /// Recovered after relaunch without ever being sent: waits for an explicit `retry`.
@@ -138,7 +221,7 @@ public final class PendingPhotoCommitQueue {
 
         public var isActive: Bool {
             switch self {
-            case .undoWindow, .committing: true
+            case .undoWindow, .committing, .waiting: true
             default: false
             }
         }
@@ -157,12 +240,17 @@ public final class PendingPhotoCommitQueue {
         case reconcile
     }
 
-    /// Runs one commit or reconciliation for a journal, reporting every journal change.
+    /// Runs one commit or reconciliation for a journal, reporting every journal change. The sink
+    /// throws when the journal could not be written durably.
     public typealias Perform =
         @Sendable (
             _ journal: PhotoImportCommitTransaction.Journal, _ mode: Mode,
-            _ onJournal: @escaping @Sendable (PhotoImportCommitTransaction.Journal) -> Void
+            _ onJournal: @escaping @Sendable (PhotoImportCommitTransaction.Journal) throws -> Void
         ) async throws -> PhotoImportCommitResult
+
+    /// Stages fresh copies of photos whose staged uploads expired.
+    public typealias Restage =
+        @Sendable ([PhotoStagingSession.Item]) async throws -> [String: PhotoStagedImage]
 
     /// Applies an attach job's follow-up (cover, subject lift) after its images are committed.
     public typealias AttachFollowUp =
@@ -172,23 +260,31 @@ public final class PendingPhotoCommitQueue {
 
     public private(set) var jobs: [Job] = []
     public let undoWindow: Duration
-    /// Called on the main actor after each job's commit is confirmed (refresh affected records).
+    /// Called on the main actor after each job's whole commit is confirmed.
     public var onCommitted: (@MainActor (Job, PhotoImportCommitResult) -> Void)?
+    /// Called when part of a job is confirmed and the rest waits for Continue.
+    public var onPartiallyCommitted: (@MainActor (Job, PhotoImportCommitResult) -> Void)?
 
     private let store: PendingPhotoCommitStore?
     private let sleep: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> Date
     private let perform: Perform
+    private let restage: Restage?
     private let attachFollowUp: AttachFollowUp?
     private let reportError: @Sendable (any Error, String) -> Void
     private var tasks: [String: Task<Void, Never>] = [:]
     private var records: [String: PendingPhotoCommitRecord] = [:]
+    private var suspended = false
+    /// Records this queue's jobs created, by draft, kept after their jobs finish so a later tap
+    /// on the same source and day attaches to the record instead of creating another.
+    private var createdDrafts: [DraftKey: String] = [:]
 
     public init(
         store: PendingPhotoCommitStore?,
         undoWindow: Duration = PendingPhotoCommitQueue.defaultUndoWindow,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         now: @escaping @Sendable () -> Date = { Date() },
+        restage: Restage? = nil,
         attachFollowUp: AttachFollowUp? = nil,
         reportError: @escaping @Sendable (any Error, String) -> Void = { _, _ in },
         perform: @escaping Perform
@@ -198,6 +294,7 @@ public final class PendingPhotoCommitQueue {
         self.undoWindow = undoWindow
         self.sleep = sleep
         self.now = now
+        self.restage = restage
         self.attachFollowUp = attachFollowUp
         self.perform = perform
     }
@@ -210,7 +307,9 @@ public final class PendingPhotoCommitQueue {
         reportError: @escaping @Sendable (any Error, String) -> Void = { _, _ in }
     ) {
         self.init(
-            store: store, undoWindow: undoWindow, attachFollowUp: attachFollowUp, reportError: reportError
+            store: store, undoWindow: undoWindow,
+            restage: { items in try await PhotoStagingSession(client: client).stageIfNeeded(items) },
+            attachFollowUp: attachFollowUp, reportError: reportError
         ) { journal, mode, onJournal in
             let transaction = PhotoImportCommitTransaction(
                 journal: journal, client: client, onJournal: onJournal)
@@ -230,7 +329,7 @@ public final class PendingPhotoCommitQueue {
     public var jobsNeedingAttention: [Job] {
         jobs.filter {
             switch $0.phase {
-            case .needsReconciliation, .failed, .interrupted: true
+            case .needsReconciliation, .failed, .interrupted, .partiallyCommitted: true
             default: false
             }
         }
@@ -238,12 +337,40 @@ public final class PendingPhotoCommitQueue {
 
     public func job(_ id: String) -> Job? { jobs.first { $0.id == id } }
 
+    /// The confirmed client ids of an unfinished job (a partial commit), for returning only the
+    /// unconfirmed photos to editing when it is discarded.
+    public func confirmedClientIDs(of jobID: String) -> Set<String> {
+        records[jobID]?.journal.committedClientIDs ?? []
+    }
+
+    /// The record each confirmed create draft of an unfinished job made, by draft id.
+    public func createdDestinations(of jobID: String) -> [String: String] {
+        records[jobID]?.journal.createdDestinations ?? [:]
+    }
+
     /// Queues `work` behind the Undo window and returns its job id. The journal is on disk before
-    /// this returns.
+    /// this returns. `files` are the photos' local files, kept so an expired upload can be staged
+    /// again on Retry.
     @discardableResult
-    public func enqueue(_ work: PendingPhotoCommitWork, title: String, id: String? = nil) -> String {
+    public func enqueue(
+        _ work: PendingPhotoCommitWork, title: String, id: String? = nil, files: [String: PhotoFile] = [:]
+    ) -> String {
         let id = id ?? work.payload.id
-        let record = PendingPhotoCommitRecord(id: id, title: title, createdAt: now(), work: work)
+        var sources: [String: PhotoImportRestageSource] = [:]
+        if let store, !files.isEmpty {
+            do {
+                sources = try store.retain(files, for: id)
+            } catch {
+                reportError(error, "photos.commitQueue.retainFiles")
+            }
+        }
+        var record = PendingPhotoCommitRecord(
+            id: id, title: title, createdAt: now(), work: work, sources: sources)
+        // A record another job already created (an earlier tap on the same source and day)
+        // is attached to instead of created again.
+        record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
+            current
+        }
         records[id] = record
         persist(record)
         let deadline = now().addingTimeInterval(Self.seconds(undoWindow))
@@ -267,9 +394,8 @@ public final class PendingPhotoCommitQueue {
     public func undo(jobID: String) -> Bool {
         guard let job = job(jobID), case .undoWindow = job.phase else { return false }
         tasks.removeValue(forKey: jobID)?.cancel()
-        jobs.removeAll { $0.id == jobID }
-        records.removeValue(forKey: jobID)
-        store?.remove(jobID)
+        remove(jobID)
+        resumeWaiters()
         return true
     }
 
@@ -286,26 +412,26 @@ public final class PendingPhotoCommitQueue {
         tasks[jobID] = Task { [weak self] in await self?.run(jobID, mode: .reconcile) }
     }
 
-    /// Sends a definitely failed or interrupted job again. Never applies to an ambiguous job.
+    /// Sends a definitely failed, interrupted or partly confirmed job again — only the photos
+    /// the server has not confirmed. Never applies to an ambiguous job.
     public func retry(jobID: String) {
         guard let job = job(jobID), tasks[jobID] == nil else { return }
         switch job.phase {
-        case .failed, .interrupted:
+        case .failed, .interrupted, .partiallyCommitted:
             tasks[jobID] = Task { [weak self] in await self?.run(jobID, mode: .commit) }
         default:
             return
         }
     }
 
-    /// Drops a finished, failed or interrupted job and its journal. An ambiguous job is kept:
-    /// discarding it would forget a commit that may have applied.
+    /// Drops a finished, failed, interrupted or partly confirmed job and its journal. An
+    /// ambiguous job is kept: discarding it would forget a commit that may have applied.
     public func discard(jobID: String) {
         guard let job = job(jobID), tasks[jobID] == nil else { return }
         if case .needsReconciliation = job.phase { return }
         if job.phase.isActive { return }
-        jobs.removeAll { $0.id == jobID }
-        records.removeValue(forKey: jobID)
-        store?.remove(jobID)
+        remove(jobID)
+        resumeWaiters()
     }
 
     /// Restores journaled jobs after relaunch. A job whose request was sent with an unknown
@@ -313,6 +439,7 @@ public final class PendingPhotoCommitQueue {
     /// (the member may have meant to undo it), and nothing is resent automatically.
     public func recover() {
         guard let store else { return }
+        suspended = false
         for record in store.loadAll() where records[record.id] == nil {
             records[record.id] = record
             let phase: Phase
@@ -324,11 +451,26 @@ public final class PendingPhotoCommitQueue {
                 phase = .needsReconciliation("Cubby could not confirm whether these photos were added.")
             } else if record.phase == .failed {
                 phase = .failed(record.failureMessage ?? "These photos were not added.")
+            } else if !record.journal.committedClientIDs.isEmpty {
+                phase = .partiallyCommitted(
+                    committed: record.journal.committedClientIDs.count,
+                    total: record.journal.payload.items.count)
             } else {
                 phase = .interrupted
             }
             upsert(Job(id: record.id, title: record.title, work: record.work, phase: phase))
         }
+    }
+
+    /// Stops every job without sending more (sign-out, account or server switch). Journals stay
+    /// on disk for `recover()` by the same account; nothing is resent automatically.
+    public func suspend() {
+        suspended = true
+        for task in tasks.values { task.cancel() }
+        tasks = [:]
+        jobs = []
+        records = [:]
+        createdDrafts = [:]
     }
 
     /// Waits for every running job to settle (tests, app suspension).
@@ -342,30 +484,85 @@ public final class PendingPhotoCommitQueue {
     // MARK: Running
 
     private func run(_ id: String, mode: Mode) async {
-        guard var record = records[id] else {
+        guard !suspended, var record = records[id] else {
             tasks.removeValue(forKey: id)
+            return
+        }
+        if mode == .commit, let blocker = blockingJob(for: id) {
+            tasks.removeValue(forKey: id)
+            setPhase(.waiting(onJobID: blocker), for: id)
             return
         }
         setPhase(.committing, for: id)
         record.phase = .sent
         record.failureMessage = nil
+        if mode == .commit, let expired = record.expiredImageIDs, !expired.isEmpty {
+            do {
+                record.journal = try await restaged(record, expired: Set(expired))
+                record.expiredImageIDs = nil
+            } catch {
+                records[id] = record
+                fail(id, record: &record, message: Self.message(for: error))
+                return
+            }
+        }
         records[id] = record
-        persist(record)
+        do {
+            // Fail closed: nothing is sent until the record is durable.
+            try store?.save(record)
+        } catch {
+            reportError(error, "photos.commitQueue.persist")
+            fail(
+                id, record: &record,
+                message: PhotoImportCommitFailure.journalNotPersisted("").localizedDescription)
+            return
+        }
         let store = store
+        let report = reportError
         let snapshot = record
         let latest = Mutex<PhotoImportCommitTransaction.Journal?>(nil)
-        let onJournal: @Sendable (PhotoImportCommitTransaction.Journal) -> Void = { journal in
-            latest.withLock { $0 = journal }
+        let onJournal: @Sendable (PhotoImportCommitTransaction.Journal) throws -> Void = { journal in
             var updated = snapshot
             updated.journal = journal
             updated.phase = .sent
-            try? store?.save(updated)
+            do {
+                try store?.save(updated)
+            } catch {
+                report(error, "photos.commitQueue.persist")
+                throw error
+            }
+            // Only a durable journal becomes the queue's view, so a failed pre-send write never
+            // looks like an ambiguous send.
+            latest.withLock { $0 = journal }
         }
         do {
             let result = try await perform(record.journal, mode, onJournal)
+            guard !suspended else { return }
+            if let journal = latest.withLock({ $0 }) { record.journal = journal }
+            record.journal.committedClientIDs.formUnion(result.committedClientIDs)
+            record.journal.createdDestinations.merge(result.createdDestinations) { current, _ in current }
+            record.journal.ambiguousClientIDs = nil
+            propagateCreatedDestinations(from: record)
+            guard record.journal.isComplete else {
+                tasks.removeValue(forKey: id)
+                // Only part of the group is confirmed (a reconciled chunk of a larger group): keep
+                // the journal so Continue sends just the photos that were never submitted.
+                record.phase = .partial
+                records[id] = record
+                persist(record)
+                setPhase(
+                    .partiallyCommitted(
+                        committed: record.journal.committedClientIDs.count,
+                        total: record.journal.payload.items.count),
+                    for: id)
+                if let job = job(id) { onPartiallyCommitted?(job, record.journal.result) }
+                resumeWaiters()
+                return
+            }
+            let complete = record.journal.result
             if case .attach(let attach) = record.work, let attachFollowUp {
                 do {
-                    try await attachFollowUp(attach, result)
+                    try await attachFollowUp(attach, complete)
                 } catch {
                     reportError(error, "photos.commitQueue.attachFollowUp")
                 }
@@ -373,32 +570,167 @@ public final class PendingPhotoCommitQueue {
             tasks.removeValue(forKey: id)
             records.removeValue(forKey: id)
             store?.remove(id)
-            setPhase(.committed(result), for: id)
-            if let job = job(id) { onCommitted?(job, result) }
-        } catch let failure as PhotoImportCommitFailure where failure.needsReconciliation {
-            tasks.removeValue(forKey: id)
-            if let journal = latest.withLock({ $0 }) { record.journal = journal }
-            if record.journal.ambiguousClientIDs == nil {
-                // The chunk that stopped was settled as definitely not applied or mixed.
-                record.journal.ambiguousClientIDs = record.journal.payload.items
-                    .map(\.clientID)
-                    .filter { !record.journal.committedClientIDs.contains($0) }
-            }
-            record.phase = .sent
-            record.failureMessage = failure.localizedDescription
-            records[id] = record
-            persist(record)
-            setPhase(.needsReconciliation(failure.localizedDescription), for: id)
+            setPhase(.committed(complete), for: id)
+            if let job = job(id) { onCommitted?(job, complete) }
+            resumeWaiters()
         } catch {
+            guard !suspended else { return }
             tasks.removeValue(forKey: id)
             if let journal = latest.withLock({ $0 }) { record.journal = journal }
-            record.journal.ambiguousClientIDs = nil
-            record.phase = .failed
-            record.failureMessage = Self.message(for: error)
-            records[id] = record
-            persist(record)
-            setPhase(.failed(Self.message(for: error)), for: id)
+            propagateCreatedDestinations(from: record)
+            if let expired = error as? PhotoImportCommitFailure,
+                case .stagedImagesExpired(let missing) = expired
+            {
+                record.expiredImageIDs = missing
+                record.journal.ambiguousClientIDs = nil
+            }
+            if record.journal.ambiguousClientIDs != nil {
+                // A chunk is durably marked in flight: only reconciliation may settle it.
+                let message = Self.message(for: error)
+                record.phase = .sent
+                record.failureMessage = message
+                records[id] = record
+                persist(record)
+                setPhase(.needsReconciliation(message), for: id)
+            } else {
+                // Nothing is in flight (refused before sending, or definitely not applied).
+                fail(id, record: &record, message: Self.message(for: error))
+            }
+            resumeWaiters()
         }
+    }
+
+    private func fail(_ id: String, record: inout PendingPhotoCommitRecord, message: String) {
+        tasks.removeValue(forKey: id)
+        record.phase = .failed
+        record.failureMessage = message
+        records[id] = record
+        persist(record)
+        setPhase(.failed(message), for: id)
+    }
+
+    /// Stages fresh copies of the job's expired, unconfirmed photos from its local copies.
+    private func restaged(
+        _ record: PendingPhotoCommitRecord, expired: Set<ImageCode>
+    ) async throws -> PhotoImportCommitTransaction.Journal {
+        let stale = record.journal.payload.items.filter {
+            expired.contains($0.staged.imageID) && !record.journal.committedClientIDs.contains($0.clientID)
+        }
+        guard !stale.isEmpty else { return record.journal }
+        guard let restage, let store else {
+            throw PhotoImportCommitFailure.stagedImagesExpired(Array(expired))
+        }
+        let items = try stale.map { item -> PhotoStagingSession.Item in
+            guard let source = record.sources[item.clientID] else {
+                throw PhotoImportCommitFailure.stagedImagesExpired(Array(expired))
+            }
+            return PhotoStagingSession.Item(
+                clientID: item.clientID, file: try store.file(for: source), analysis: item.analysis,
+                duplicateChoice: item.reuseExisting ? .automatic : .keepBoth)
+        }
+        let fresh = try await restage(items)
+        return record.journal.replacingStaged(fresh)
+    }
+
+    // MARK: Shared create drafts
+
+    private struct DraftKey: Hashable {
+        let draftID: String
+        let routeID: String
+    }
+
+    /// Drafts of `record` that still have unconfirmed photos and no created record yet.
+    private func unresolvedDrafts(_ record: PendingPhotoCommitRecord) -> Set<DraftKey> {
+        let pendingDrafts = Set(
+            record.journal.payload.items
+                .filter { !record.journal.committedClientIDs.contains($0.clientID) }
+                .compactMap(\.createDraftID))
+        return Set(
+            record.journal.payload.drafts
+                .filter {
+                    pendingDrafts.contains($0.draftID)
+                        && record.journal.createdDestinations[$0.draftID] == nil
+                }
+                .map { DraftKey(draftID: $0.draftID, routeID: $0.routeID) })
+    }
+
+    /// The earliest unfinished job that would create one of `id`'s drafts too.
+    private func blockingJob(for id: String) -> String? {
+        guard let record = records[id], let index = jobs.firstIndex(where: { $0.id == id }) else {
+            return nil
+        }
+        let drafts = unresolvedDrafts(record)
+        guard !drafts.isEmpty else { return nil }
+        for earlier in jobs[..<index] {
+            guard let other = records[earlier.id] else { continue }
+            if !drafts.isDisjoint(with: unresolvedDrafts(other)) { return earlier.id }
+        }
+        return nil
+    }
+
+    /// Records other unfinished jobs already created for `record`'s drafts.
+    private func knownCreatedDestinations(for record: PendingPhotoCommitRecord) -> [String: String] {
+        let drafts = Set(
+            record.journal.payload.drafts.map { DraftKey(draftID: $0.draftID, routeID: $0.routeID) })
+        var known: [String: String] = [:]
+        for (key, created) in createdDrafts where drafts.contains(key) { known[key.draftID] = created }
+        for other in records.values {
+            for draft in other.journal.payload.drafts
+            where drafts.contains(DraftKey(draftID: draft.draftID, routeID: draft.routeID)) {
+                if let created = other.journal.createdDestinations[draft.draftID] {
+                    known[draft.draftID] = created
+                }
+            }
+        }
+        return known
+    }
+
+    /// Hands every record `record` created to other unfinished jobs sharing that draft, durably,
+    /// so they attach to it instead of creating it again (also after relaunch).
+    private func propagateCreatedDestinations(from record: PendingPhotoCommitRecord) {
+        let created = record.journal.payload.drafts.compactMap { draft -> (DraftKey, String)? in
+            record.journal.createdDestinations[draft.draftID].map {
+                (DraftKey(draftID: draft.draftID, routeID: draft.routeID), $0)
+            }
+        }
+        guard !created.isEmpty else { return }
+        for (key, createdID) in created where createdDrafts[key] == nil { createdDrafts[key] = createdID }
+        for (otherID, var other) in records where otherID != record.id {
+            var changed = false
+            for (key, createdID) in created
+            where other.journal.createdDestinations[key.draftID] == nil
+                && other.journal.payload.drafts.contains(where: {
+                    $0.draftID == key.draftID && $0.routeID == key.routeID
+                })
+            {
+                other.journal.createdDestinations[key.draftID] = createdID
+                changed = true
+            }
+            guard changed else { continue }
+            records[otherID] = other
+            persist(other)
+        }
+    }
+
+    /// Starts every waiting job whose blocker has settled.
+    private func resumeWaiters() {
+        guard !suspended else { return }
+        for job in jobs {
+            guard case .waiting = job.phase, tasks[job.id] == nil, records[job.id] != nil else { continue }
+            if let blocker = blockingJob(for: job.id) {
+                setPhase(.waiting(onJobID: blocker), for: job.id)
+                continue
+            }
+            let id = job.id
+            setPhase(.committing, for: id)
+            tasks[id] = Task { [weak self] in await self?.run(id, mode: .commit) }
+        }
+    }
+
+    private func remove(_ id: String) {
+        jobs.removeAll { $0.id == id }
+        records.removeValue(forKey: id)
+        store?.remove(id)
     }
 
     private func setPhase(_ phase: Phase, for id: String) {

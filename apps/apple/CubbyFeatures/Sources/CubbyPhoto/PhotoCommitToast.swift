@@ -5,9 +5,11 @@ import CubbyPhotoServices
 import SwiftUI
 
 extension View {
-    /// The app-wide photo commit status: a quiet bar while assigned photos upload, then Undo for
-    /// the newest commit still inside its Undo window, then Retry or Check status for one that
-    /// needs attention. Applied once at the app root so it outlives the sheet that started it.
+    /// The app-wide photo commit status: Undo for the newest commit still inside its Undo
+    /// window, then a failure or a job that needs attention (Retry, Continue, Check status),
+    /// then a quiet bar while assigned photos upload. Mount it at the app root and inside every
+    /// full-screen cover or sheet that hands photos off: only the frontmost mounted host draws
+    /// it, so Undo is never hidden behind a presentation and never shows twice.
     package func photoCommitToast() -> some View {
         modifier(PhotoCommitToastModifier())
     }
@@ -16,15 +18,16 @@ extension View {
 private struct PhotoCommitToastModifier: ViewModifier {
     @Environment(AppModel.self) private var appModel
     @State private var detection: LocationDetectionModel?
+    @State private var hostID = UUID()
 
     func body(content: Content) -> some View {
+        let coordinator = appModel.photoCommits
         content
+            .onAppear { coordinator.registerToastHost(hostID) }
+            .onDisappear { coordinator.unregisterToastHost(hostID) }
             .overlay(alignment: .top) {
-                PhotoCommitToast(coordinator: appModel.photoCommits) { attached in
-                    guard let imageID = attached.imageID else { return }
-                    detection = LocationDetectionModel(
-                        client: appModel.client, locationID: LocationCode(rawValue: attached.recordID),
-                        locationTitle: attached.title, imageID: imageID)
+                if coordinator.toastHosts.last == hostID {
+                    toast(coordinator)
                 }
             }
             .sheet(item: $detection) { model in
@@ -36,6 +39,15 @@ private struct PhotoCommitToastModifier: ViewModifier {
                 }
                 .nativeSheet(.editor)
             }
+    }
+
+    private func toast(_ coordinator: PhotoCommitCoordinator) -> some View {
+        PhotoCommitToast(coordinator: coordinator) { attached in
+            guard let imageID = attached.imageID else { return }
+            detection = LocationDetectionModel(
+                client: appModel.client, locationID: LocationCode(rawValue: attached.recordID),
+                locationTitle: attached.title, imageID: imageID)
+        }
     }
 }
 
@@ -54,10 +66,12 @@ private struct PhotoCommitToast: View {
         case attached(PhotoCommitCoordinator.Attached)
     }
 
+    /// An expiring Undo always wins: older failures and attention notices wait until its window
+    /// closes, so Undo is never masked.
     private var content: Content? {
+        if let job = coordinator.queue.activeUndo { return .undo(job) }
         if let failure = coordinator.failure { return .failure(failure) }
         if let job = coordinator.queue.jobsNeedingAttention.last { return .attention(job) }
-        if let job = coordinator.queue.activeUndo { return .undo(job) }
         if let upload = coordinator.uploads.last { return .uploading(upload) }
         if let attached = coordinator.lastAttached, attached.entity == .location, attached.imageID != nil {
             return .attached(attached)
@@ -89,6 +103,8 @@ private struct PhotoCommitToast: View {
                 }
                 Text(upload.title).lineLimit(1)
                 Spacer(minLength: 0)
+                Button("Cancel") { coordinator.cancelUpload(upload.id) }
+                    .accessibilityIdentifier("photos.toast.cancelUpload")
             case .undo(let job):
                 Image(.success).foregroundStyle(CubbyTokens.positive)
                 Text(job.title).lineLimit(1)
@@ -142,6 +158,8 @@ private struct PhotoCommitToast: View {
         case .needsReconciliation(let message): "Cubby may have saved these. \(message)"
         case .failed(let message): message
         case .interrupted: "Interrupted before sending"
+        case .partiallyCommitted(let committed, let total):
+            "\(committed) of \(total) added. The rest weren't sent yet."
         default: ""
         }
     }
@@ -152,7 +170,10 @@ private struct PhotoCommitToast: View {
             Button("Check status") { coordinator.queue.reconcile(jobID: job.id) }
         case .failed, .interrupted:
             Button("Retry") { coordinator.queue.retry(jobID: job.id) }
-            Button("Discard", role: .destructive) { coordinator.queue.discard(jobID: job.id) }
+            Button("Discard", role: .destructive) { coordinator.discard(jobID: job.id) }
+        case .partiallyCommitted:
+            Button("Continue") { coordinator.queue.retry(jobID: job.id) }
+            Button("Discard", role: .destructive) { coordinator.discard(jobID: job.id) }
         default:
             EmptyView()
         }

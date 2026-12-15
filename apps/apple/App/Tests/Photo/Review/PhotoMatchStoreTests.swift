@@ -191,13 +191,14 @@ struct PhotoMatchStoreTests {
                 id: "possible", modificationStamp: 0, creationDate: reference.addingTimeInterval(-20 * 86_400)
             ),
         ]
-        #expect(
-            store.suggestedAssetIDs(forTargetShortcode: "TSK-2", referenceDate: reference, in: items)
-                == ["possible", "near"])
-        #expect(
-            store.suggestedAssetIDs(forTargetShortcode: "MEL-9", referenceDate: reference, in: items) == [
-                "near"
-            ])
+        let months = [PhotoMonthSectionSnapshot(id: reference, items: items)]
+        func suggested(_ shortcode: String) -> [String] {
+            store.membershipSnapshot.suggestions(
+                for: PhotoAttachTarget(shortcode: shortcode, referenceDate: reference), in: months, limit: 24
+            ).map(\.id)
+        }
+        #expect(suggested("TSK-2") == ["possible", "near"])
+        #expect(suggested("MEL-9") == ["near"])
         store.reset()
     }
 
@@ -384,6 +385,37 @@ struct PhotoMatchStoreTests {
         #expect(snapshot.checked)
         #expect(snapshot.serverError == nil)
         #expect(snapshot.coverage.contains("More matches may appear"))
+    }
+
+    /// A select-only picker's read-only session reads the index and matches, but the index's
+    /// repair rows (images the server could not hash) never start a repair: no downloads and no
+    /// `setPerceptualHashes` write. They wait for a read-write session instead.
+    @Test func readOnlySessionNeverStartsHashRepair() async throws {
+        let client = try client(
+            index: """
+                {"algorithmRevision":1,"items":[{"id":"IMG-2345","perceptualHash":null,"sourceFingerprint":null,"width":null,"height":null,"directOwnerShortcodes":[]},{"id":"IMG-6789","perceptualHash":"0123456789abcdef","sourceFingerprint":null,"width":2,"height":2,"directOwnerShortcodes":[]}],"repair":[{"id":"IMG-2345","originalUrl":"https://example.invalid/photo.jpg"}]}
+                """)
+        let store = PhotoMatchStore()
+        let session = UUID()
+        store.acquire(session, access: .readOnly)
+        await store.refresh(client: client)
+        // Explicit selection checks refresh too; still no repair.
+        let item = try selection(hash: "0123456789abcdef")
+        try await store.check([item], client: client)
+        for _ in 0..<10 { await Task.yield() }
+        #expect(store.hasIndex)
+        #expect(store.storedCandidates(for: item.id).map(\.id) == [ImageCode("IMG-6789")])
+        #expect(!store.isRepairing)
+        #expect(store.repairStartedAt == nil)
+        #expect(store.repairFailures == 0)
+        #expect(store.hasDeferredRepair)
+        #expect(store.remainingCount == 1)
+        // A second read-only session does not unlock writes either.
+        store.acquire(UUID(), access: .readOnly)
+        #expect(store.hasDeferredRepair)
+        store.release(session)
+        store.reset()
+        #expect(!store.hasDeferredRepair)
     }
 
     @Test func ownerBadgeRequiresAStrongDirectImageMatch() async throws {

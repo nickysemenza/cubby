@@ -120,7 +120,7 @@ struct PhotoAccessEmptyState: View {
         } description: {
             Text(
                 library.authorization == .notDetermined
-                    ? "With full Photos access, Cubby marks photos it already has so you never add one twice. Nothing uploads until you choose where a photo goes."
+                    ? "With full Photos access, Cubby marks photos it already has so you never add one twice. Photos you pick start uploading while you choose where they go, and are only added once you choose."
                     : "Cubby needs full Photos access to browse your library. You can still take a photo or choose image files."
             )
         } actions: {

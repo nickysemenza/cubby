@@ -4,6 +4,7 @@ import CubbyKit
 import CubbyPhotoServices
 import CubbyRecordUI
 import SwiftUI
+import Synchronization
 
 /// Wraps a selection's manifest for `.sheet(item:)`, so each presentation gets a fresh manifest
 /// instead of reusing a previous batch's state.
@@ -42,30 +43,37 @@ package struct PhotoImportRunBatch: Identifiable {
 package struct PhotoAssignSheet: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @State private var tasks = PhotoAssignTasks()
     let manifest: PhotoImportManifest
     let onAssigned: (Set<String>) -> Void
-    let onUndo: (Set<String>) -> Void
+    let onReturned: (Set<String>) -> Void
+    let onConfirmed: (Set<String>) -> Void
     let onSortWithCubby: ((PhotoImportRunBatch) -> Void)?
 
+    /// `onAssigned` runs when photos are handed to the commit queue, `onReturned` when they come
+    /// back uncommitted (Undo, Discard, a failed or cancelled upload) and `onConfirmed` once the
+    /// server confirms them.
     package init(
         manifest: PhotoImportManifest, onAssigned: @escaping (Set<String>) -> Void = { _ in },
-        onUndo: @escaping (Set<String>) -> Void = { _ in },
+        onReturned: @escaping (Set<String>) -> Void = { _ in },
+        onConfirmed: @escaping (Set<String>) -> Void = { _ in },
         onSortWithCubby: ((PhotoImportRunBatch) -> Void)? = nil
     ) {
         self.manifest = manifest
         self.onAssigned = onAssigned
-        self.onUndo = onUndo
+        self.onReturned = onReturned
+        self.onConfirmed = onConfirmed
         self.onSortWithCubby = onSortWithCubby
     }
 
     package var body: some View {
         NavigationStack {
             PhotoAssignContent(
-                manifest: manifest, seed: nil,
+                manifest: manifest, seed: nil, tasks: tasks,
                 onAssigned: { ids, title in
                     appModel.photoCommits.handOff(
                         manifest: manifest, photoIDs: ids, title: "Added to \(title)",
-                        onUndo: { onUndo(ids) })
+                        onReturned: { onReturned($0) }, onConfirmed: { onConfirmed($0.photoIDs) })
                     onAssigned(ids)
                 },
                 onFinished: { dismiss() },
@@ -83,7 +91,46 @@ package struct PhotoAssignSheet: View {
                 }
             }
         }
+        // Undo for a group committed while the sheet stays open shows above the sheet.
+        .photoCommitToast()
+        .onDisappear {
+            // Nothing the member didn't hand off keeps resolving or uploading after the sheet goes.
+            tasks.cancel()
+            manifest.cancelEagerStaging()
+        }
         .nativeSheet(.photoReview)
+    }
+}
+
+/// The Assign content's in-flight routing lookup, owned by whoever presents the content so it is
+/// cancelled when that presentation goes away (a pushed screen alone must not cancel it). When
+/// it owns a manifest, releasing it also stops that manifest's unowned background staging.
+nonisolated final class PhotoAssignTasks: Sendable {
+    private let resolution = Mutex<Task<Void, Never>?>(nil)
+    private let manifest: PhotoImportManifest?
+
+    init(manifest: PhotoImportManifest? = nil) {
+        self.manifest = manifest
+    }
+
+    /// Cancels the previous lookup and tracks `task` instead.
+    func replace(with task: Task<Void, Never>) {
+        resolution.withLock { current in
+            current?.cancel()
+            current = task
+        }
+    }
+
+    func cancel() {
+        resolution.withLock { current in
+            current?.cancel()
+            current = nil
+        }
+    }
+
+    deinit {
+        cancel()
+        if let manifest { Task { @MainActor in manifest.cancelEagerStaging() } }
     }
 }
 
@@ -119,6 +166,7 @@ struct PhotoAssignContent: View {
     @Environment(\.developerOverlays) private var developerOverlays
     @Bindable var manifest: PhotoImportManifest
     let seed: PhotoAssignSeed?
+    let tasks: PhotoAssignTasks
     let onAssigned: (Set<String>, String) -> Void
     let onFinished: () -> Void
     var onSortWithCubby: ((PhotoImportRunBatch) -> Void)?
@@ -386,7 +434,7 @@ struct PhotoAssignContent: View {
         guard let seed, !appliedSeed else { return }
         appliedSeed = true
         pendingTitle = seed.row.title
-        handle(seed.resolution, type: seed.type, row: seed.row)
+        handle(seed.resolution, type: seed.type, row: seed.row, targeted: scope)
     }
 
     private func assign(source: EntityKey, row: EntityRow) {
@@ -415,18 +463,28 @@ struct PhotoAssignContent: View {
             }
         }
         pendingTitle = row.title
-        Task {
-            let resolution = await manifest.chooseSourceRecord(type, row: row, client: appModel.client)
-            handle(resolution, type: type, row: row)
-        }
+        // The photos this tap targets are frozen now: a strip edit while the lookup runs makes it
+        // stale rather than committing other photos under this destination's name.
+        let targeted = scope
+        tasks.replace(
+            with: Task {
+                let resolution = await manifest.chooseSourceRecord(type, row: row, client: appModel.client)
+                guard !Task.isCancelled else { return }
+                handle(resolution, type: type, row: row, targeted: targeted)
+            })
     }
 
     private func handle(
-        _ resolution: PhotoSourceRecordResolution, type: PhotoSourceTypeOption, row: EntityRow
+        _ resolution: PhotoSourceRecordResolution, type: PhotoSourceTypeOption, row: EntityRow,
+        targeted: Set<String>
     ) {
         switch resolution {
         case .resolved:
-            finish(title: row.title)
+            finish(title: row.title, targeted: targeted)
+        case .busy:
+            notice = "Cubby is still placing the last photos. Try again in a moment."
+        case .stale:
+            notice = "The selection changed. Tap a destination again."
         case .routePicker:
             push = nil
             routeChoice = RouteChoice(type: type, row: row)
@@ -510,9 +568,10 @@ struct PhotoAssignContent: View {
     }
 
     /// Hands the photos this tap assigned to the commit queue, then closes once nothing is left
-    /// or narrows the strip to what still needs a destination.
-    private func finish(title: String) {
-        let assigned = manifest.assignedPendingIDs(in: scope)
+    /// or narrows the strip to what still needs a destination. `targeted` is the scope frozen
+    /// when an asynchronous lookup started (default: the current scope).
+    private func finish(title: String, targeted: Set<String>? = nil) {
+        let assigned = manifest.assignedPendingIDs(in: targeted ?? scope)
         push = nil
         routeChoice = nil
         guard !assigned.isEmpty else { return }
@@ -526,12 +585,19 @@ struct PhotoAssignContent: View {
         }
     }
 
-    private func sortWithCubby(_ handler: (PhotoImportRunBatch) -> Void) {
+    /// Hands the scope to a photo run with everything already prepared and staged, so the run
+    /// never re-reads, re-analyzes or re-uploads a photo (staged images carry no network cost).
+    private func sortWithCubby(_ handler: @escaping (PhotoImportRunBatch) -> Void) {
         manifest.cancelAnalysis()
-        let items = manifest.items.filter { scope.contains($0.id) }
+        let ids = scope
+        let items = manifest.items.filter { ids.contains($0.id) }
+        let prepared = manifest.preparedPhotos.filter { ids.contains($0.key) }
         let flow = appModel.makePhotoImportFlow()
-        flow.seed(prepared: manifest.preparedPhotos)
-        handler(PhotoImportRunBatch(items: items, flow: flow))
+        Task {
+            let staged = await manifest.stagedImages().filter { ids.contains($0.key) }
+            flow.seed(prepared: prepared, staged: staged)
+            handler(PhotoImportRunBatch(items: items, flow: flow))
+        }
     }
 
     private func search() async {

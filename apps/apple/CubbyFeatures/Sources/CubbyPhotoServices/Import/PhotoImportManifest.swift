@@ -467,7 +467,7 @@ package final class PhotoImportManifest {
         _ type: PhotoSourceTypeOption, row: EntityRow, client: CubbyClient
     ) async -> PhotoSourceRecordResolution {
         guard !isResolvingSourceRecord, !isCommitting, !hasCommitted, !commitRequiresReview else {
-            return .resolved
+            return .busy
         }
         if type.options.contains(where: { $0.route.choice == .prompt }) {
             return .routePicker
@@ -510,9 +510,12 @@ package final class PhotoImportManifest {
                     let page = try await Self.findRelated(
                         option: pair.existing, source: row, captureDate: date, client: client)
                     guard assignmentRevision == revision, !isCommitting, !hasCommitted,
-                        !commitRequiresReview
-                    else { return .resolved }
-                    if let page, page.items.count == 1 {
+                        !commitRequiresReview, !Task.isCancelled
+                    else { return .stale }
+                    if date == nil, let page, !page.items.isEmpty {
+                        // No capture day: a lone related record is not same-day evidence.
+                        pending.append((ids, .relatedChooser(option: pair.existing, page: page)))
+                    } else if let page, page.items.count == 1 {
                         resolved.append((ids, date, page.items[0]))
                     } else if page == nil || page?.items.isEmpty == true {
                         if PhotoCreateForm.hasOnlyOptionalFields(
@@ -527,8 +530,8 @@ package final class PhotoImportManifest {
                     }
                 } catch {
                     guard assignmentRevision == revision, !isCommitting, !hasCommitted,
-                        !commitRequiresReview
-                    else { return .resolved }
+                        !commitRequiresReview, !Task.isCancelled
+                    else { return .stale }
                     Diagnostics.report(error, context: "photos.manifest.findRelated")
                     pending.append((ids, .relatedChooser(option: pair.existing, page: nil)))
                 }
@@ -600,6 +603,36 @@ package final class PhotoImportManifest {
         _ option: PhotoDestinationOption, source: EntityRow, captureDate: Date?,
         decision: PhotoRouteDecision
     ) -> PhotoSourceRecordResolution {
+        // Undated photos never borrow a dated photo's day for a capture-date binding. When the
+        // date is required, the dated ones go ahead on their own days and the undated ones are
+        // left selected for the editor, where (no capture date in scope) the member enters it.
+        // An optional date just stays empty for them (`stageCreate` drops a borrowed day).
+        if option.route.bindings.contains(where: { $0.source == .captureDate }),
+            !PhotoCreateForm.hasOnlyOptionalFields(option: option, source: source, captureDate: nil)
+        {
+            let scope = selectedItems.filter { !isLocked($0.id) }
+            let undated = scope.filter { $0.capturedAt == nil }.map(\.id)
+            let dated = scope.filter { $0.capturedAt != nil }
+            if !undated.isEmpty, !dated.isEmpty {
+                for id in undated {
+                    suggestions[id] =
+                        "Enter a date for this photo's \(option.descriptor.singular.lowercased())"
+                }
+                guard
+                    PhotoCreateForm.hasOnlyOptionalFields(
+                        option: option, source: source, captureDate: dated.compactMap(\.capturedAt).min())
+                else {
+                    selectPhotos(dated.map(\.id))
+                    return .createEditor(option: option)
+                }
+                stageCreate(
+                    option: option, source: source,
+                    body: PhotoCreateForm.createPrefill(option: option, source: source, captureDate: nil),
+                    photoIDs: Set(dated.map(\.id)), decision: decision)
+                selectPhotos(undated)
+                return .createEditor(option: option)
+            }
+        }
         if PhotoCreateForm.hasOnlyOptionalFields(
             option: option, source: source, captureDate: captureDate)
         {
@@ -697,8 +730,7 @@ package final class PhotoImportManifest {
             var candidates = await loadCandidates(client: client, matches: matches)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             guard !candidates.isEmpty else {
-                rankedSuggestions = []
-                analysisRevision += 1
+                publishSuggestions([:], candidates: [])
                 appendAnalysisLog(
                     "No Cubby records matched this batch",
                     detail: "On-device Vision results are preserved; choose a destination manually.",
@@ -900,6 +932,8 @@ package final class PhotoImportManifest {
     package func toggle(_ id: String) {
         guard !isCommitting else { return }
         focusedItemID = id
+        // A scope change makes any routing lookup still in flight for the old scope stale.
+        assignmentRevision += 1
         if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
     }
 
@@ -1022,11 +1056,22 @@ package final class PhotoImportManifest {
         let grouped = Dictionary(grouping: itemsToStage) { item in
             item.capturedAt.map { PlainDate($0).rawValue } ?? "undated"
         }
+        // Days a caller could have prefilled from dated photos (`scopedCaptureDate`). The editor
+        // hides a capture-date field whenever one exists, so such a day in the body was never
+        // entered by the member for the undated photos.
+        let borrowedDays = Set(
+            (itemsToStage + scopedHeroItems).compactMap(\.capturedAt).map { PlainDate($0).rawValue })
         for (day, group) in grouped {
             var dayBody = body
             let dateField = option.route.bindings.first(where: { $0.source == .captureDate })?.field
-            // Capture metadata owns dated groups; an undated photo keeps the date the member entered.
+            // Capture metadata owns dated groups; an undated photo keeps only a date the member
+            // entered, never another group's day (it stays "date needed" instead).
             if day != "undated", let dateField { dayBody[dateField] = .string(day) }
+            if day == "undated", let dateField, let entered = dayBody[dateField]?.stringValue,
+                borrowedDays.contains(entered)
+            {
+                dayBody[dateField] = nil
+            }
             let draftDay = day == "undated" ? dateField.flatMap { dayBody[$0]?.stringValue } ?? day : day
             // Keyed by route + source record + capture day: picking the same source record twice
             // on the same day merges into one draft; two different source records always give two.
@@ -1213,6 +1258,14 @@ package final class PhotoImportManifest {
 
     package var isEagerStaging: Bool { eagerStagingTask != nil }
 
+    /// Stops background staging nobody owns yet (the Assign sheet closed without handing these
+    /// photos off). Staging a hand-off already joined keeps running inside that hand-off.
+    package func cancelEagerStaging() {
+        guard handedOffPhotoIDs.isEmpty, !isCommitting else { return }
+        eagerStagingTask?.cancel()
+        eagerStagingTask = nil
+    }
+
     /// Commits every photo not yet committed.
     package func commit(client: CubbyClient) async -> [String]? {
         await commit(photoIDs: nil, client: client)
@@ -1353,43 +1406,57 @@ package final class PhotoImportManifest {
     /// Freezes `photoIDs` (default: every pending photo) into a payload for
     /// `PendingPhotoCommitQueue`, staging whatever eager staging has not finished. The photos are
     /// locked first, so a member edit during the upload can never diverge from what commits.
-    /// Call `restoreHandedOff` when the member undoes and `markCommitted` when the queue confirms.
+    /// Returns the payload with each photo's local file, which the queue keeps so an expired
+    /// upload can be staged again on Retry. A group whose chunks can't be sent safely is refused
+    /// here, before anything is queued, and its photos stay editable.
+    /// Call `restoreHandedOff` when the job ends uncommitted and `markCommitted` when it confirms.
     package func makePendingCommit(
         photoIDs: Set<String>? = nil, client: CubbyClient,
         progress: (@Sendable (PhotoImportTransactionProgress) -> Void)? = nil
-    ) async throws -> PhotoImportCommitPayload {
+    ) async throws -> PhotoPendingCommit {
         let scope = Set(pendingPhotoIDs.filter { photoIDs?.contains($0) ?? true })
         guard !scope.isEmpty, scope.allSatisfy({ assignments[$0] != nil }), !isCommitting,
             !commitRequiresReview
         else { throw PhotoImportManifestError.incompleteAssignment }
         handedOffPhotoIDs.formUnion(scope)
         selectedIDs.subtract(scope)
+        refreshRankedSuggestions()
         do {
             try await prepareIfNeeded()
             let batch = try makeBatch(for: scope)
             let staged = try await stagingSession(client: client).stageIfNeeded(
                 stagingItems(batch), progress: progress)
             let payload = try PhotoImportCommitPayload.freeze(batch, staged: staged, deviceID: Self.deviceID)
+            try PhotoImportCommitTransaction.validate(payload)
             analysisRevision += 1
-            return payload
+            return PhotoPendingCommit(
+                payload: payload,
+                files: Dictionary(
+                    batch.map { ($0.clientID, $0.file) }, uniquingKeysWith: { first, _ in first }))
         } catch {
-            handedOffPhotoIDs.subtract(scope)
+            restoreHandedOff(scope)
             throw error
         }
     }
 
-    /// The member undid a queued commit: its photos become editable and committable again.
+    /// A queued job ended without committing these photos (Undo, Discard, a staging failure or
+    /// cancellation): they become editable and committable again.
     package func restoreHandedOff(_ photoIDs: some Sequence<String>) {
-        handedOffPhotoIDs.subtract(photoIDs)
+        let restored = Set(photoIDs).intersection(handedOffPhotoIDs)
+        handedOffPhotoIDs.subtract(restored)
+        selectedIDs.formUnion(restored)
+        refreshRankedSuggestions()
         analysisRevision += 1
     }
 
-    /// The pending queue confirmed a commit this manifest handed off.
+    /// The pending queue confirmed (all or part of) a commit this manifest handed off.
     package func markCommitted(_ result: PhotoImportCommitResult) {
         handedOffPhotoIDs.subtract(result.committedClientIDs)
         committedPhotoIDs.formUnion(result.committedClientIDs)
+        selectedIDs.subtract(result.committedClientIDs)
         createdDestinationIDs.merge(result.createdDestinations) { _, new in new }
         committedImageIDs.merge(result.committedImageIDs) { _, new in new }
+        refreshRankedSuggestions()
         analysisRevision += 1
     }
 
@@ -1703,14 +1770,16 @@ package final class PhotoImportManifest {
             }
         }
 
-        // OCR and barcode queries, remembering which photos asked each one.
+        // OCR and barcode queries, remembering which photos asked each one (by normalized query,
+        // the key `PhotoRecordSearch.Match.hitsByQuery` attributes hits by).
         var queryPhotos: [String: Set<String>] = [:]
         var queries: [String] = []
         for item in items {
             guard let analysis = evidence[item.id]?.analysis else { continue }
             for query in PhotoRecordSearch.queries(for: analysis) {
-                if queryPhotos[query] == nil { queries.append(query) }
-                queryPhotos[query, default: []].insert(item.id)
+                let normalized = PhotoRecordSearch.normalizedQuery(query)
+                if queryPhotos[normalized] == nil { queries.append(query) }
+                queryPhotos[normalized, default: []].insert(item.id)
             }
         }
 
@@ -1778,19 +1847,27 @@ package final class PhotoImportManifest {
         }
         for match in searchMatches {
             guard let id = add(match.row, source: match.key, server: match.serverText) else { continue }
-            for query in match.queries {
-                for photoID in queryPhotos[query] ?? [] {
-                    let current = evidence[photoID]?.serverHits[id]?.normalized ?? 0
-                    if match.serverText.normalized > current {
-                        evidence[photoID]?.serverHits[id] = match.serverText
-                    }
-                }
-            }
+            Self.attributeServerHits(match, candidateID: id, queryPhotos: queryPhotos, to: &evidence)
         }
         for (key, row) in windowed { add(row, source: key) }
 
         photoEvidence = evidence
         return order.compactMap { candidates[$0] }
+    }
+
+    /// Credits each photo with only the hits its own queries produced: a strong hit from another
+    /// photo's query in the same batch must not leak onto this photo's candidate.
+    package static func attributeServerHits(
+        _ match: PhotoRecordSearch.Match, candidateID id: String, queryPhotos: [String: Set<String>],
+        to evidence: inout [String: PhotoSuggestionEngine.PhotoEvidence]
+    ) {
+        for (query, photoIDs) in queryPhotos {
+            guard let hit = match.serverText(forQuery: query) else { continue }
+            for photoID in photoIDs {
+                let current = evidence[photoID]?.serverHits[id]?.normalized ?? 0
+                if hit.normalized > current { evidence[photoID]?.serverHits[id] = hit }
+            }
+        }
     }
 
     /// Fetches each `(shortcode, type)` row, skipping failures.
@@ -1882,10 +1959,34 @@ package final class PhotoImportManifest {
         }
     }
 
+    /// The last published per-photo scores and candidates, over every analyzed photo.
+    /// `rankedSuggestions` is ranked from the pending photos' share of these
+    /// (`refreshRankedSuggestions`).
+    @ObservationIgnored private var publishedScores: [String: [String: PhotoEvidenceScorer.Score]] = [:]
+    @ObservationIgnored private var publishedCandidates: [Candidate] = []
+
+    /// Re-ranks the published suggestions over pending photos only: a photo handed off or
+    /// committed no longer votes, and one restored by Undo votes again. Call whenever the
+    /// pending set changes (handoff, restore, commit) — `publishSuggestions` calls it too.
+    package func refreshRankedSuggestions() {
+        let pending = Set(pendingPhotoIDs)
+        rankedSuggestions = PhotoSuggestionEngine.rank(
+            publishedScores.filter { pending.contains($0.key) }, candidates: publishedCandidates)
+    }
+
+    /// The pending photos a chooser pick applies to: `scopedHeroItems` minus locked photos. The
+    /// chooser keys its re-rank off these (with `analysisRevision`).
+    package var scopedPendingPhotoIDs: [String] {
+        scopedHeroItems.map(\.id).filter { !isLocked($0) }
+    }
+
+    /// Pass `[:]`/`[]` to clear the ranking (an analysis pass with no candidates).
     private func publishSuggestions(
         _ scores: [String: [String: PhotoEvidenceScorer.Score]], candidates: [Candidate]
     ) {
-        rankedSuggestions = PhotoSuggestionEngine.rank(scores, candidates: candidates)
+        publishedScores = scores
+        publishedCandidates = candidates
+        refreshRankedSuggestions()
         let byID = Dictionary(candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (photoID, photoScores) in scores {
             // Developer overlays: the photo's best candidate's full breakdown.
@@ -1917,9 +2018,9 @@ package final class PhotoImportManifest {
     package func rankRows(
         for source: EntityKey, rows: [EntityRow], client: CubbyClient
     ) async throws -> [RankedRow] {
-        // Only the photos this pick applies to: ranking against the whole batch would let another
-        // photo's label text reorder this chooser.
-        let photos = scopedHeroItems.compactMap { item in prepared[item.id].map { (item.id, $0.1) } }
+        // Only the pending photos this pick applies to: ranking against the whole batch (or photos
+        // already handed off or committed) would let another photo's label text reorder this chooser.
+        let photos = scopedPendingPhotoIDs.compactMap { id in prepared[id].map { (id, $0.1) } }
         guard !rows.isEmpty, !photos.isEmpty else { return rows.map { RankedRow(row: $0, score: .zero) } }
         try Task.checkCancellation()
         let policy = PhotoImportCatalog.routingPolicies[source]
@@ -2080,6 +2181,12 @@ package final class PhotoImportManifest {
 }
 
 /// One thing a destination needs from the member before photos can go there.
+/// One hand-off frozen for `PendingPhotoCommitQueue`: the commit and each photo's local file.
+package struct PhotoPendingCommit: Sendable {
+    package let payload: PhotoImportCommitPayload
+    package let files: [String: PhotoFile]
+}
+
 package enum PhotoIngressRequirement: Sendable, Hashable {
     /// The type's routes are `.prompt`: the member chooses which route every time.
     case chooseRoute

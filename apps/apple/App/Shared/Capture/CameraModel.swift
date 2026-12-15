@@ -70,10 +70,13 @@ final class CameraModel {
     /// Where and why each still was taken, snapshotted at the shutter so changing the Location
     /// or tag afterwards never rewrites an earlier shot's context.
     private(set) var shotContexts: [String: PhotoCaptureContext] = [:]
-    /// Shots handed to a commit from the current review, kept so Undo puts them back in the tray.
+    /// Shots handed to a commit and not yet confirmed, by shot id. Each belongs to exactly one
+    /// queued job; it stays here — across later reviews and even a cleared tray — until that job
+    /// confirms (`confirmAssigned`) or gives it back (`restoreAssigned`).
     private var assignedShots: [String: PhotoSelectionItem] = [:]
     /// Capture order by shot id, so restored shots return to their place in the tray.
     private var shotOrder: [String: Int] = [:]
+    private var nextShotOrder = 0
     /// The tag the next still is taken under.
     var captureTag: CaptureTag = .receipt
     private(set) var takingPhoto = false
@@ -240,7 +243,8 @@ final class CameraModel {
         shotContexts[shot.id] = PhotoCaptureContext(
             locationID: capture.location?.id.rawValue,
             captureHint: PhotoCaptureContext.Hint(rawValue: captureTag.rawValue))
-        shotOrder[shot.id] = shotOrder.count
+        shotOrder[shot.id] = nextShotOrder
+        nextShotOrder += 1
         shots.append(shot)
     }
 
@@ -260,19 +264,28 @@ final class CameraModel {
     }
 
     /// Opens a review of the tray. Shots stay in the tray until they are assigned, so closing
-    /// the review keeps every one of them.
+    /// the review keeps every one of them. Shots still committing from an earlier review are kept
+    /// apart, so a new review never loses them.
     func beginReview() -> [PhotoSelectionItem] {
-        assignedShots = [:]
-        return shots
+        shots
     }
 
-    /// Assigned shots leave the tray; Undo can still put them back until the next review.
+    /// Assigned shots leave the tray but are held until their job confirms.
     func markAssigned(_ ids: Set<String>) {
         for shot in shots where ids.contains(shot.id) { assignedShots[shot.id] = shot }
         shots.removeAll { ids.contains($0.id) }
     }
 
-    /// Undo returns the shots it took back to the tray, in their original order of capture.
+    /// The server confirmed these shots; nothing can give them back any more.
+    func confirmAssigned(_ ids: Set<String>) {
+        for id in ids {
+            assignedShots.removeValue(forKey: id)
+            shotTags.removeValue(forKey: id)
+            shotContexts.removeValue(forKey: id)
+        }
+    }
+
+    /// Undo, Discard or a failed upload returns the shots to the tray, in capture order.
     func restoreAssigned(_ ids: Set<String>) {
         let restored = ids.compactMap { assignedShots.removeValue(forKey: $0) }
         guard !restored.isEmpty else { return }
@@ -281,13 +294,14 @@ final class CameraModel {
         shots.sort { (shotOrder[$0.id] ?? 0) < (shotOrder[$1.id] ?? 0) }
     }
 
-    /// Clears the tray without assigning anything.
+    /// Clears the tray without assigning anything. Shots still committing are kept so their
+    /// job can still give them back.
     func discardShots() {
+        let held = Set(assignedShots.keys)
         shots = []
-        shotTags = [:]
-        shotContexts = [:]
-        assignedShots = [:]
-        shotOrder = [:]
+        shotTags = shotTags.filter { held.contains($0.key) }
+        shotContexts = shotContexts.filter { held.contains($0.key) }
+        shotOrder = shotOrder.filter { held.contains($0.key) }
     }
 
     func identifyStill() async {

@@ -119,7 +119,7 @@ share one field style; the typed field is always present.
 ## Photo capture and handoff
 
 Every photo choice in the app goes through one picker, `CubbyPhotoPicker`;
-there is no system `PhotosPicker`. It has three modes:
+the system photo picker is never used. It has three modes:
 
 - **Library** (the Photos tab, Camera's thumbnail): multi-select, then Assign.
 - **Attach** (a record's toolbar camera button, its empty hero tile, More › Add

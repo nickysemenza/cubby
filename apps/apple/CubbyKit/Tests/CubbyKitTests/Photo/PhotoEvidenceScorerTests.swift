@@ -123,6 +123,53 @@ struct PhotoEvidenceScorerTests {
         #expect(!Self.score(Self.analysis(barcodes: ["999"]), row).isIdentityTier)
     }
 
+    /// A Product row shaped like the generated `ProductOut`: `primaryGtin` is a field envelope under
+    /// `fields`, and GTINs also live in `externalIds` beside non-barcode kinds. Synthetic values.
+    private static func productRow(primaryGtin: String?, externalIds: [(kind: String, id: String)])
+        -> EntityRow
+    {
+        let envelope: JSONValue =
+            primaryGtin.map { gtin in
+                [
+                    "result": [
+                        "kind": "live",
+                        "decision": ["outcome": ["kind": "value", "value": .string(gtin)]],
+                    ]
+                ]
+            } ?? ["result": ["kind": "missing"]]
+        return row(
+            "PRD-0002", title: "Synthetic Crackers",
+            [
+                "externalIds": .array(
+                    externalIds.map {
+                        [
+                            "id": "EXT-1", "source": "synthetic", "kind": .string($0.kind),
+                            "externalId": .string($0.id), "url": .null, "isPrimary": false,
+                        ]
+                    }),
+                "fields": ["primaryGtin": envelope, "brandName": ["result": ["kind": "missing"]]],
+            ])
+    }
+
+    @Test func aBarcodeMatchesTheProductSchemaPrimaryGtinAndGtinExternalIDs() {
+        let scanned = Self.analysis(barcodes: ["012345678905"])
+        // `fields.primaryGtin` envelope.
+        let primary = Self.score(scanned, Self.productRow(primaryGtin: "00012345678905", externalIds: []))
+        #expect(primary.isIdentityTier)
+        #expect(primary.reason == .barcode)
+        // A `gtin14` external id, with no primary GTIN set.
+        let external = Self.score(
+            scanned,
+            Self.productRow(
+                primaryGtin: nil, externalIds: [("asin", "B0SYNTH001"), ("gtin14", "00012345678905")]))
+        #expect(external.isIdentityTier)
+        #expect(external.reason == .barcode)
+        // A numeric non-barcode id (a retailer item number) never counts as a barcode match.
+        let retailer = Self.score(
+            scanned, Self.productRow(primaryGtin: nil, externalIds: [("item_number", "012345678905")]))
+        #expect(!retailer.isIdentityTier)
+    }
+
     @Test func theIdentityTierOutranksStrongTextAndDate() {
         let identity = PhotoSuggestionRankKey(
             score: .init(text: 0, classifier: 0, date: 0, identity: 1), shortcode: "PRD-0002")

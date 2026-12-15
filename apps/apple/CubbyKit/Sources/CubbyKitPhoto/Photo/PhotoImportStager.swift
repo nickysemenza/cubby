@@ -132,6 +132,11 @@ public enum PhotoImportCommitFailure: Error, LocalizedError, Sendable, Equatable
     case commitOutcomeUncertain([ImageCode])
     case commitInvariant([ImageCode])
     case stagedImagesExpired([ImageCode])
+    /// The group cannot be split into server-sized chunks safely (a create draft spans chunks
+    /// with no route to attach the later chunks to the created record). Nothing was sent.
+    case invalidCommitPlan(String)
+    /// The commit journal could not be written before sending, so nothing was sent.
+    case journalNotPersisted(String)
 
     public var errorDescription: String? {
         switch self {
@@ -149,6 +154,10 @@ public enum PhotoImportCommitFailure: Error, LocalizedError, Sendable, Equatable
             "Cubby found a mixed photo-import state and stopped to avoid creating duplicates."
         case .stagedImagesExpired:
             "The staged photos expired before they were added. Try again to stage fresh copies."
+        case .invalidCommitPlan:
+            "These photos can't be added together in one go. Nothing was added; split them into smaller groups."
+        case .journalNotPersisted:
+            "Cubby couldn't save its progress on this device, so nothing was sent. Try again."
         }
     }
 
@@ -409,6 +418,16 @@ public struct PhotoImportCommitItem: Codable, Sendable, Hashable {
         self.analysis = analysis
     }
 
+    /// The same instruction against a freshly staged copy of the photo (the previous staged
+    /// image expired). `reuseExisting` follows the new stage unless the member chose keep-both.
+    public func restaged(_ image: PhotoStagedImage) -> Self {
+        Self(
+            clientID: clientID, staged: image, routeID: routeID, sourceEntity: sourceEntity,
+            sourceID: sourceID, destination: destination,
+            reuseExisting: reuseExisting && image.reusedExisting, replaceConfirmed: replaceConfirmed,
+            analysis: analysis)
+    }
+
     public var isUnattached: Bool { destination == .unattached }
     public var createDraftID: String? {
         if case .create(let id) = destination { return id }
@@ -539,8 +558,39 @@ public actor PhotoImportCommitTransaction {
             self.payload = payload
         }
 
+        public init(
+            payload: PhotoImportCommitPayload, committedClientIDs: Set<String>,
+            createdDestinations: [String: String], ambiguousClientIDs: [String]?
+        ) {
+            self.payload = payload
+            self.committedClientIDs = committedClientIDs
+            self.createdDestinations = createdDestinations
+            self.ambiguousClientIDs = ambiguousClientIDs
+        }
+
         public var isComplete: Bool {
             committedClientIDs.count == Set(payload.items.map(\.clientID)).count
+        }
+
+        /// Client ids the server has not confirmed yet.
+        public var unconfirmedClientIDs: [String] {
+            payload.items.map(\.clientID).filter { !committedClientIDs.contains($0) }
+        }
+
+        /// The same journal with expired staged images replaced by fresh ones. Confirmed items
+        /// and created destinations are kept, so a retry only sends what never landed.
+        public func replacingStaged(_ restaged: [String: PhotoStagedImage]) -> Self {
+            let items = payload.items.map { item in
+                guard !committedClientIDs.contains(item.clientID), let image = restaged[item.clientID] else {
+                    return item
+                }
+                return item.restaged(image)
+            }
+            return Self(
+                payload: PhotoImportCommitPayload(
+                    id: payload.id, deviceID: payload.deviceID, items: items, drafts: payload.drafts),
+                committedClientIDs: committedClientIDs, createdDestinations: createdDestinations,
+                ambiguousClientIDs: ambiguousClientIDs)
         }
 
         public var result: PhotoImportCommitResult {
@@ -564,12 +614,14 @@ public actor PhotoImportCommitTransaction {
     public private(set) var journal: Journal
     private let client: CubbyClient
     private let chunkSize: Int
-    private let onJournal: (@Sendable (Journal) -> Void)?
+    /// Writes the journal durably. Throwing before a chunk is sent stops the commit before
+    /// anything reaches the server.
+    private let onJournal: (@Sendable (Journal) throws -> Void)?
 
     public init(
         payload: PhotoImportCommitPayload, client: CubbyClient,
         chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest,
-        onJournal: (@Sendable (Journal) -> Void)? = nil
+        onJournal: (@Sendable (Journal) throws -> Void)? = nil
     ) {
         self.payload = payload
         self.journal = Journal(payload: payload)
@@ -581,7 +633,7 @@ public actor PhotoImportCommitTransaction {
     /// Resumes a journal recovered from disk; an ambiguous chunk stays ambiguous until reconciled.
     public init(
         journal: Journal, client: CubbyClient, chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest,
-        onJournal: (@Sendable (Journal) -> Void)? = nil
+        onJournal: (@Sendable (Journal) throws -> Void)? = nil
     ) {
         self.payload = journal.payload
         self.journal = journal
@@ -611,12 +663,13 @@ public actor PhotoImportCommitTransaction {
         if let ambiguous = journal.ambiguousClientIDs {
             throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs(for: ambiguous))
         }
-        try validateChunkPlan()
         let pending = Self.orderedItems(payload).filter { !journal.committedClientIDs.contains($0.clientID) }
-        for start in stride(from: 0, to: pending.count, by: chunkSize) {
+        // Plan and validate every chunk boundary before anything is sent.
+        let chunks = Self.planChunks(pending, chunkSize: chunkSize)
+        try Self.validate(chunks: chunks, payload: payload, createdDestinations: journal.createdDestinations)
+        for chunk in chunks {
             try Task.checkCancellation()
             progress?(.committing)
-            let chunk = Array(pending[start..<min(start + chunkSize, pending.count)])
             try await commitChunk(chunk)
         }
         return journal.result
@@ -629,12 +682,15 @@ public actor PhotoImportCommitTransaction {
     public func reconcile() async throws -> PhotoImportCommitResult {
         guard let ambiguous = journal.ambiguousClientIDs else {
             if journal.isComplete { return journal.result }
-            // Nothing was sent ambiguously: reconcile the remaining items read-only so a caller
-            // that lost its journal can still learn whether they landed.
+            // Nothing was sent ambiguously: reconcile the remaining items read-only, one
+            // server-sized chunk at a time, so a caller that lost its journal can still learn
+            // whether they landed.
             let remaining = Self.orderedItems(payload).filter {
                 !journal.committedClientIDs.contains($0.clientID)
             }
-            try await reconcileChunk(attachable(remaining))
+            for chunk in Self.planChunks(remaining, chunkSize: chunkSize) {
+                try await reconcileChunk(attachable(chunk))
+            }
             return journal.result
         }
         let items = Self.orderedItems(payload).filter { ambiguous.contains($0.clientID) }
@@ -642,7 +698,7 @@ public actor PhotoImportCommitTransaction {
             try await reconcileChunk(attachable(items))
         } catch PhotoImportCommitFailure.commitNotApplied(let ids) {
             journal.ambiguousClientIDs = nil
-            persist()
+            persistAfterSend()
             throw PhotoImportCommitFailure.commitNotApplied(ids)
         }
         return journal.result
@@ -650,34 +706,92 @@ public actor PhotoImportCommitTransaction {
 
     // MARK: Chunks
 
-    /// Every create draft that may span several chunks needs an existing counterpart route for its
-    /// later chunks; refuse before sending anything when one is missing.
-    private func validateChunkPlan() throws {
-        guard payload.items.count > chunkSize else { return }
-        for draft in payload.drafts {
-            let count = payload.items.filter { $0.createDraftID == draft.draftID }.count
-            guard count > 1 else { continue }
-            guard Self.existingCounterpart(forCreateRoute: draft.routeID) != nil else {
-                throw PhotoImportCommitFailure.commitInvariant(payload.imageIDs)
+    /// Splits `items` (in `orderedItems` order) into server-sized chunks, keeping each create
+    /// draft's photos together in one chunk whenever they fit. A draft larger than one chunk
+    /// starts a fresh chunk and spills into the next ones.
+    public static func planChunks(
+        _ items: [PhotoImportCommitItem], chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest
+    ) -> [[PhotoImportCommitItem]] {
+        let size = max(1, min(chunkSize, PhotoImportLimits.maximumItemsPerRequest))
+        var groups: [[PhotoImportCommitItem]] = []
+        for item in items {
+            if let draftID = item.createDraftID, let last = groups.last?.last, last.createDraftID == draftID {
+                groups[groups.count - 1].append(item)
+            } else {
+                groups.append([item])
+            }
+        }
+        var chunks: [[PhotoImportCommitItem]] = []
+        var current: [PhotoImportCommitItem] = []
+        for group in groups {
+            if current.count + group.count <= size {
+                current += group
+                continue
+            }
+            if !current.isEmpty { chunks.append(current) }
+            current = []
+            var rest = group[...]
+            while rest.count > size {
+                chunks.append(Array(rest.prefix(size)))
+                rest = rest.dropFirst(size)
+            }
+            current = Array(rest)
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+
+    /// Validates a whole group before it is queued or sent: every create draft that will span
+    /// chunks needs a route that attaches the later chunks to the created record.
+    public static func validate(
+        _ payload: PhotoImportCommitPayload, chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest
+    ) throws {
+        try validate(
+            chunks: planChunks(orderedItems(payload), chunkSize: chunkSize), payload: payload,
+            createdDestinations: [:])
+    }
+
+    /// A draft that spans chunks, or whose record an earlier chunk (or another job) already
+    /// created, attaches its remaining photos through the continuation route. Refuse before
+    /// sending anything when that route is missing.
+    static func validate(
+        chunks: [[PhotoImportCommitItem]], payload: PhotoImportCommitPayload,
+        createdDestinations: [String: String]
+    ) throws {
+        var chunkCount: [String: Int] = [:]
+        for chunk in chunks {
+            for draftID in Set(chunk.compactMap(\.createDraftID)) { chunkCount[draftID, default: 0] += 1 }
+        }
+        let routes = Dictionary(
+            payload.drafts.map { ($0.draftID, $0.routeID) }, uniquingKeysWith: { first, _ in first })
+        for (draftID, count) in chunkCount where count > 1 || createdDestinations[draftID] != nil {
+            guard let routeID = routes[draftID] else {
+                throw PhotoImportCommitFailure.invalidCommitPlan("missing draft:\(draftID)")
+            }
+            guard existingCounterpart(forCreateRoute: routeID) != nil else {
+                throw PhotoImportCommitFailure.invalidCommitPlan("no continuation route:\(routeID)")
             }
         }
     }
 
-    /// The `self`/`existingRelated` route that attaches to a record a create route made.
+    /// The route that attaches more photos to a record a create route made: the matching
+    /// `existingRelated` route from the same source, else the created type's own `self` route
+    /// (e.g. a Location's new Garden entry continues through the Garden entry itself).
     static func existingCounterpart(forCreateRoute routeID: String) -> PhotoIngressRoute? {
         guard let create = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == routeID }) else {
             return nil
         }
+        let selfRoute = PhotoImportCatalog.ingressRoutes.first {
+            $0.kind == .`self` && $0.source == create.target && $0.target == create.target && $0.enabled
+        }
         switch create.kind {
         case .createSelf:
-            return PhotoImportCatalog.ingressRoutes.first {
-                $0.kind == .`self` && $0.source == create.target && $0.target == create.target && $0.enabled
-            }
+            return selfRoute
         case .createRelated:
             return PhotoImportCatalog.ingressRoutes.first {
                 $0.kind == .existingRelated && $0.source == create.source && $0.target == create.target
                     && $0.relationPath == create.relationPath && $0.enabled
-            }
+            } ?? selfRoute
         case .`self`, .existingRelated:
             return nil
         }
@@ -706,7 +820,7 @@ public actor PhotoImportCommitTransaction {
             }
             guard let draft = draftsByID[draftID],
                 let counterpart = Self.existingCounterpart(forCreateRoute: draft.routeID)
-            else { throw PhotoImportCommitFailure.commitInvariant(payload.imageIDs) }
+            else { throw PhotoImportCommitFailure.invalidCommitPlan("no continuation route:\(draftID)") }
             if counterpart.kind == .`self` {
                 return Attachable(
                     item: item, routeID: counterpart.id, sourceEntity: counterpart.source,
@@ -733,7 +847,13 @@ public actor PhotoImportCommitTransaction {
         let images = try chunk.map(wireItem)
         let clientIDs = items.map(\.clientID)
         journal.ambiguousClientIDs = clientIDs
-        persist()
+        do {
+            // Fail closed: the chunk is sent only once the journal marking it in flight is durable.
+            try onJournal?(journal)
+        } catch {
+            journal.ambiguousClientIDs = nil
+            throw PhotoImportCommitFailure.journalNotPersisted(String(describing: error))
+        }
         do {
             let output = try await client.commitPhotoImport(
                 PhotoImportCommitInput(deviceId: payload.deviceID, images: images, creates: creates))
@@ -743,12 +863,12 @@ public actor PhotoImportCommitTransaction {
             }
             journal.committedClientIDs.formUnion(clientIDs)
             journal.ambiguousClientIDs = nil
-            persist()
+            persistAfterSend()
         } catch let apiError as CubbyAPIError where (400..<500).contains(apiError.status) {
             // A rejected 4xx has a definite outcome: never route it through ambiguous
             // reconciliation, and never report committed ids for it.
             journal.ambiguousClientIDs = nil
-            persist()
+            persistAfterSend()
             if let reason = apiError.reason, Self.staleStagedImageReasons.contains(reason) {
                 let missing: [ImageCode]
                 do {
@@ -773,7 +893,7 @@ public actor PhotoImportCommitTransaction {
                 try await reconcileChunk(chunk)
             } catch PhotoImportCommitFailure.commitNotApplied {
                 journal.ambiguousClientIDs = nil
-                persist()
+                persistAfterSend()
                 throw original
             }
         }
@@ -845,7 +965,7 @@ public actor PhotoImportCommitTransaction {
         }
         journal.committedClientIDs.formUnion(chunk.map(\.item.clientID))
         journal.ambiguousClientIDs = nil
-        persist()
+        persistAfterSend()
     }
 
     private func wireItem(_ entry: Attachable) throws -> PhotoImportCommitInputImagesItem {
@@ -892,8 +1012,11 @@ public actor PhotoImportCommitTransaction {
             .sorted { $0.rawValue < $1.rawValue }
     }
 
-    private func persist() {
-        onJournal?(journal)
+    /// Records progress after a request settled. A failed write here is safe: the durable copy
+    /// still marks the chunk in flight, so a relaunch reconciles it read-only instead of resending.
+    /// The sink reports its own write failures.
+    private func persistAfterSend() {
+        do { try onJournal?(journal) } catch {}
     }
 }
 

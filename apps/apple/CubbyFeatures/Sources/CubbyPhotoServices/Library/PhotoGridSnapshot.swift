@@ -7,7 +7,7 @@ nonisolated package enum PhotoPickerScope: String, CaseIterable, Identifiable, S
     /// Not in Cubby: checked with no strong or possible match, plus photos not checked yet.
     case new
     /// Possible matches. In attach mode: possible matches to the target record, plus photos
-    /// captured within a day of its reference date.
+    /// captured within a calendar day of its reference date.
     case suggested
     /// Strong matches.
     case inCubby
@@ -21,20 +21,31 @@ nonisolated package enum PhotoPickerScope: String, CaseIterable, Identifiable, S
 nonisolated package struct PhotoAttachTarget: Hashable, Sendable {
     package let shortcode: String
     /// The record's own date (a meal's time, a purchase date); photos captured within
-    /// `PhotoAttachTarget.captureWindow` of it are suggested.
+    /// `PhotoAttachTarget.captureWindowDays` calendar days of it are suggested.
     package let referenceDate: Date?
+    /// The calendar days are compared in: the member's own (`Calendar.current`), so a date-only
+    /// record day and an evening photo land on the same local day.
+    package let calendar: Calendar
 
-    package init(shortcode: String, referenceDate: Date?) {
+    package init(shortcode: String, referenceDate: Date?, calendar: Calendar = .current) {
         self.shortcode = shortcode
         self.referenceDate = referenceDate
+        self.calendar = calendar
     }
 
-    /// ±1 day around `referenceDate`.
-    package static let captureWindow: TimeInterval = 24 * 60 * 60
+    /// The reference day plus one calendar day either side.
+    package static let captureWindowDays = 1
 
+    /// Whether `creationDate` falls on the reference date's local calendar day or one either side.
+    /// Days, not a 24-hour interval: a date-only `2026-06-10` (local midnight) must still reach an
+    /// `06-11` evening photo.
     package func isNearReferenceDate(_ creationDate: Date?) -> Bool {
         guard let referenceDate, let creationDate else { return false }
-        return abs(creationDate.timeIntervalSince(referenceDate)) <= Self.captureWindow
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: referenceDate), to: calendar.startOfDay(for: creationDate)
+        ).day
+        guard let days else { return false }
+        return abs(days) <= Self.captureWindowDays
     }
 }
 
@@ -100,6 +111,35 @@ nonisolated package struct PhotoMatchMembership: Sendable {
             return true
         }
         return target.isNearReferenceDate(item.creationDate)
+    }
+
+    /// Attach mode's "Suggested for <record>" strip, at most `limit` photos: photos with a possible
+    /// match to the target record first (closest hash first), then photos captured near its
+    /// reference date (closest capture time first). Photos already strongly linked to the target
+    /// are left out. A pure pass over `months`, so callers run it off the main actor.
+    package func suggestions(
+        for target: PhotoAttachTarget, in months: [PhotoMonthSectionSnapshot], limit: Int
+    ) -> [PhotoGridAssetItem] {
+        var possible: [(item: PhotoGridAssetItem, distance: Int)] = []
+        var nearby: [(item: PhotoGridAssetItem, gap: TimeInterval)] = []
+        for month in months {
+            for item in month.items where isSuggested(item, for: target) {
+                if kind(for: item.id) == .possible,
+                    owners(for: item.id, confidence: .possible).contains(target.shortcode)
+                {
+                    let distance =
+                        stored(item.id)
+                        .filter { directOwnersByImageID[$0.id.rawValue]?.contains(target.shortcode) == true }
+                        .map(\.distance).min() ?? .max
+                    possible.append((item, distance))
+                } else if let referenceDate = target.referenceDate, let creationDate = item.creationDate {
+                    nearby.append((item, abs(creationDate.timeIntervalSince(referenceDate))))
+                }
+            }
+        }
+        possible.sort { $0.distance != $1.distance ? $0.distance < $1.distance : $0.item.id < $1.item.id }
+        nearby.sort { $0.gap != $1.gap ? $0.gap < $1.gap : $0.item.id < $1.item.id }
+        return Array((possible.map(\.item) + nearby.map(\.item)).prefix(limit))
     }
 }
 

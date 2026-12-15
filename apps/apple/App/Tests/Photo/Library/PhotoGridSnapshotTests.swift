@@ -85,6 +85,31 @@ struct PhotoGridSnapshotTests {
         #expect(ids(build(.suggested, target: elsewhere)).isEmpty)
     }
 
+    /// A date-only record day is a local calendar day: an evening Pacific photo is on it, and the
+    /// window is one calendar day either side, not 24 hours from midnight UTC.
+    @Test func dateOnlyReferenceDatesMatchByLocalCalendarDay() throws {
+        var pacific = Calendar(identifier: .gregorian)
+        pacific.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let reference = try #require(PhotoPickerMode.referenceDate(parsing: "2026-06-10", calendar: pacific))
+        #expect(
+            reference == pacific.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 0, minute: 0))
+        )
+        let target = PhotoAttachTarget(shortcode: "MEAL-9", referenceDate: reference, calendar: pacific)
+        func taken(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date? {
+            pacific.date(from: DateComponents(year: 2026, month: 6, day: day, hour: hour, minute: minute))
+        }
+        #expect(target.isNearReferenceDate(taken(10, 21, 30)))
+        #expect(target.isNearReferenceDate(taken(11, 23, 59)))
+        #expect(target.isNearReferenceDate(taken(9, 0, 5)))
+        #expect(!target.isNearReferenceDate(taken(12, 0, 5)))
+        #expect(!target.isNearReferenceDate(taken(8, 23, 55)))
+        // A full timestamp is still that instant.
+        #expect(
+            PhotoPickerMode.referenceDate(parsing: "2026-06-10T19:30:00Z", calendar: pacific)
+                == Date(timeIntervalSince1970: 1_781_119_800))
+        #expect(PhotoPickerMode.referenceDate(parsing: "2026-02-30", calendar: pacific) == nil)
+    }
+
     @Test func sourceMembershipFiltersBeforeScope() {
         #expect(ids(build(.all, source: ["unchecked", "strong"])) == ["strong", "unchecked"])
         #expect(ids(build(.new, source: ["unchecked", "strong"])) == ["unchecked"])
@@ -92,13 +117,24 @@ struct PhotoGridSnapshotTests {
 
     @Test func pruneRunsOnlyForTheWholeLibrary() {
         let ids = ["a", "b"]
-        #expect(PhotoLibraryStore.pruneLiveIDs(indexedSource: .allPhotos, indexedIDs: ids) == ["a", "b"])
+        #expect(
+            PhotoLibraryStore.pruneLiveIDs(
+                indexedSource: .allPhotos, indexedIDs: ids, hasCompletedFullEnumeration: true) == ["a", "b"])
         for source in [
             PhotoLibrarySource.favorites, .screenshots, .album(id: "album-1", title: "Kitchen"),
         ] {
             #expect(!source.allowsPruneMissing)
-            #expect(PhotoLibraryStore.pruneLiveIDs(indexedSource: source, indexedIDs: ids) == nil)
+            #expect(
+                PhotoLibraryStore.pruneLiveIDs(
+                    indexedSource: source, indexedIDs: ids, hasCompletedFullEnumeration: true) == nil)
         }
+    }
+
+    /// An interrupted enumeration's partial index must never prune the photos it did not reach.
+    @Test func pruneNeverRunsAgainstAnUnfinishedEnumeration() {
+        #expect(
+            PhotoLibraryStore.pruneLiveIDs(
+                indexedSource: .allPhotos, indexedIDs: ["a"], hasCompletedFullEnumeration: false) == nil)
     }
 
     @Test func modelBumpsRevisionOnlyWhenMembershipChanges() async {

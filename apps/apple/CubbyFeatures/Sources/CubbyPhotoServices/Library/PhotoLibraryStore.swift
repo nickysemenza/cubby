@@ -77,6 +77,12 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     /// `applyLibraryChange`); `photoLibraryDidChange` is a `nonisolated` delegate callback but only
     /// reads it after hopping back to the main actor, so no concurrent access ever occurs.
     @ObservationIgnored private var fetchResult: PHFetchResult<PHAsset>?
+    /// Set only when a PhotoKit enumeration of the whole library runs to its end, cleared when a
+    /// new one starts. `fetchResult` arrives with the first batch, so an enumeration interrupted
+    /// mid-way (the tab left, a newer refresh) leaves a partial `index` behind a non-nil
+    /// `fetchResult`: pruning analysis rows against it, or resuming and applying deltas onto it,
+    /// would treat every photo not reached yet as deleted or never there. In memory, like `index`.
+    @ObservationIgnored private var hasCompletedFullEnumeration = false
     @ObservationIgnored private var clients: [UUID: (PhotoMatchStore, CubbyClient)] = [:]
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var analysisBadgeMonths: Set<Date> = []
@@ -163,22 +169,28 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         // A load already in flight reads `self.analysisStore` again once PhotoKit enumeration
         // finishes (`reconcileAnalysis`, called from the tail of `refresh`), so it picks this
         // store up on its own — restarting here via a full `refresh()` would cancel that
-        // in-flight enumeration (`stopWork()`) and start over from zero for no reason.
-        guard !isLoadingLibrary else { return }
+        // in-flight enumeration (`stopWork()`) and start over from zero for no reason. An
+        // interrupted enumeration has nothing whole to reconcile: the next `activate` refreshes.
+        guard !isLoadingLibrary, hasCompletedFullEnumeration else { return }
         let token = generation
         Task { [weak self] in
             await self?.reconcileAnalysis(token: token, matches: matches, client: client, matchRefresh: nil)
         }
     }
 
-    package func activate(_ id: UUID, matches: PhotoMatchStore, client: CubbyClient) async {
+    /// Registers a session for library work. `access` flows to `PhotoMatchStore.acquire`: a
+    /// `.readOnly` session (a select-only picker) reads and matches but never triggers hash repair
+    /// or any other server write; writes run only while some `.readWrite` session is active.
+    package func activate(
+        _ id: UUID, matches: PhotoMatchStore, client: CubbyClient, access: PhotoLibrarySessionAccess
+    ) async {
         guard !Task.isCancelled else { return }
         let wasEmpty = clients.isEmpty
         clients[id] = (matches, client)
-        matches.acquire(id)
+        matches.acquire(id, access: access)
         guard wasEmpty else {
             if !isScanning && !isLoadingLibrary {
-                if fetchResult == nil {
+                if !hasCompletedFullEnumeration {
                     await refresh(matches: matches, client: client)
                 } else if hasPendingMatching {
                     await resume(matches: matches, client: client)
@@ -214,7 +226,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     /// A completed load for the same Photos access, kept current by the change observer while
     /// the tab was away.
     private var canResume: Bool {
-        fetchResult != nil && observing && hasFullAccess
+        hasCompletedFullEnumeration && fetchResult != nil && observing && hasFullAccess
             && PHPhotoLibrary.authorizationStatus(for: .readWrite) == authorization
     }
 
@@ -241,7 +253,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
         clients = [:]; checked = []; deferredCloudIDs = []
         selectedIDs = []; scrollID = nil; months = []; index = PhotoMonthIndex()
-        fetchResult = nil
+        fetchResult = nil; hasCompletedFullEnumeration = false
         monthsRevision += 1
         thumbnailCache.removeAll()
         sourceTask?.cancel(); sourceTask = nil
@@ -290,7 +302,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             index = PhotoMonthIndex()
             months = []; monthsRevision += 1
             count = 0; totalAssetCount = nil; checked = []; deferredCloudIDs = []; selectedIDs = []
-            fetchResult = nil
+            fetchResult = nil; hasCompletedFullEnumeration = false
             thumbnailCache.removeAll()
             if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
             return
@@ -302,6 +314,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         // consult `index` for that — it is reset to empty for this load's fresh build-up).
         let previous = PhotoAssetsByID(assets: index.assetsByID.mapValues(\.item))
         index = PhotoMonthIndex()
+        hasCompletedFullEnumeration = false
         var clock = ContinuousClock.now
         var publishedFirstBatch = false
         for await batch in Self.assetBatches(previous: previous) {
@@ -327,6 +340,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             await Task.yield()
         }
         guard generation == token, !Task.isCancelled else { return }
+        hasCompletedFullEnumeration = true
         publishMonths()
         completedLoadingSteps.append("PhotoKit enumeration complete")
         guard isParticipating, analysisStore != nil else {
@@ -810,16 +824,21 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     /// The ids `pruneMissing` may treat as the complete library, or `nil` when the index was not
-    /// enumerated from the whole unfiltered library and pruning must not run.
+    /// enumerated from the whole unfiltered library, or that enumeration never finished, and
+    /// pruning must not run.
     nonisolated static func pruneLiveIDs(
-        indexedSource: PhotoLibrarySource, indexedIDs: some Collection<String>
+        indexedSource: PhotoLibrarySource, indexedIDs: some Collection<String>,
+        hasCompletedFullEnumeration: Bool
     ) -> Set<String>? {
-        guard indexedSource.allowsPruneMissing else { return nil }
+        guard indexedSource.allowsPruneMissing, hasCompletedFullEnumeration else { return nil }
         return Set(indexedIDs)
     }
 
     private func pruneMissingAnalysis(_ analysisStore: PhotoAnalysisStore) async {
-        guard let live = Self.pruneLiveIDs(indexedSource: indexedSource, indexedIDs: index.assetsByID.keys)
+        guard
+            let live = Self.pruneLiveIDs(
+                indexedSource: indexedSource, indexedIDs: index.assetsByID.keys,
+                hasCompletedFullEnumeration: hasCompletedFullEnumeration)
         else { return }
         do {
             try await analysisStore.pruneMissing(live)
@@ -875,8 +894,10 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         let changes = pendingLibraryChanges
         pendingLibraryChanges = []
         // Mid-load, `index` is still being filled from the load's own snapshot: a delta applied
-        // now would be overwritten (removed assets re-appended by later batches), so restart.
-        guard !isLoadingLibrary, var current = fetchResult, changes.count <= 200 else {
+        // now would be overwritten (removed assets re-appended by later batches), so restart. An
+        // interrupted load's partial `index` takes no deltas either.
+        guard !isLoadingLibrary, hasCompletedFullEnumeration, var current = fetchResult, changes.count <= 200
+        else {
             await refresh(matches: matches, client: client)
             return
         }

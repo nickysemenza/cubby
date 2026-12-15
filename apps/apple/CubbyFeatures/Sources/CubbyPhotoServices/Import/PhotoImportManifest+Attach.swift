@@ -10,8 +10,10 @@ package enum PhotoAttachResolution {
     case needsDecision(PhotoSourceRecordResolution, type: PhotoSourceTypeOption, row: EntityRow)
     /// The record holds one image (a cover, a logo) and more than one photo was chosen.
     case singleImageOnly(title: String)
-    /// The record's type cannot receive photos at all.
+    /// The record's type cannot receive photos at all, or the record could not be read.
     case unavailable(String)
+    /// The caller went away (or a newer resolution replaced this one); hand nothing off.
+    case cancelled
 }
 
 extension PhotoImportManifest {
@@ -25,15 +27,22 @@ extension PhotoImportManifest {
         guard let type = sourceTypeOptions.first(where: { $0.source == target.entity }) else {
             return .unavailable("\(EntityCatalog[target.entity].plural) can't hold photos.")
         }
+        // The record's fields decide its photo policy (a raised bed routes to a Garden entry, a
+        // cover asks before replacing), so never guess them: without the record, stop here.
         let row: EntityRow
         do {
-            row =
-                try await client.row(EntityCatalog[target.entity], id: target.id)
-                ?? EntityRow(id: target.id, title: title, subtitle: nil, imageURL: nil, raw: .object([:]))
+            guard let fetched = try await client.row(EntityCatalog[target.entity], id: target.id) else {
+                return .unavailable("\(title) is no longer in Cubby.")
+            }
+            row = fetched
+        } catch is CancellationError {
+            return .cancelled
         } catch {
+            if error.isCancellation { return .cancelled }
             Diagnostics.report(error, context: "photos.attach.row")
-            row = EntityRow(id: target.id, title: title, subtitle: nil, imageURL: nil, raw: .object([:]))
+            return .unavailable("Couldn't load \(title) to check where its photos go. \(error.userMessage)")
         }
+        guard !Task.isCancelled else { return .cancelled }
         selectPhotos(pendingPhotoIDs)
         if let primary = type.options.first(where: { $0.route.choice == .primary }) ?? type.options.first,
             ingressRequirements(for: primary, row: row, photoIDs: Set(pendingPhotoIDs)).contains(where: {
@@ -43,9 +52,13 @@ extension PhotoImportManifest {
             return .singleImageOnly(title: row.title)
         }
         let resolution = await chooseSourceRecord(type, row: row, client: client)
-        if case .resolved = resolution, needsDestination.isEmpty { return .ready }
-        if case .resolved = resolution { return .needsDecision(.routePicker, type: type, row: row) }
-        return .needsDecision(resolution, type: type, row: row)
+        guard !Task.isCancelled else { return .cancelled }
+        switch resolution {
+        case .resolved where needsDestination.isEmpty: return .ready
+        case .resolved: return .needsDecision(.routePicker, type: type, row: row)
+        case .busy, .stale: return .cancelled
+        default: return .needsDecision(resolution, type: type, row: row)
+        }
     }
 
     /// Photos the member's last action assigned: pending, inside `scope`, with a destination.

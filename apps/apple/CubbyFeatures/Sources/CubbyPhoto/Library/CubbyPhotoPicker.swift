@@ -63,6 +63,9 @@ package struct CubbyPhotoPicker: View {
             .cubbyScreen()
             .task { await start() }
             .onDisappear {
+                // A record attach still resolving its destination must not hand off after the
+                // picker is gone.
+                if !model.mode.isLibrary { model.cancelPreparation() }
                 if ownsLibrarySession { library.deactivate(session) }
                 ownsLibrarySession = false
                 model.actions.stop()
@@ -313,7 +316,11 @@ package struct CubbyPhotoPicker: View {
             appModel.requestAutomaticPhotoMatching()
         } else if !ownsLibrarySession {
             ownsLibrarySession = true
-            await library.activate(session, matches: matches, client: appModel.client)
+            // A select-only picker (Identify, a meal estimate, an editor's image) writes nothing:
+            // its session never repairs hashes or makes any other server write.
+            let access: PhotoLibrarySessionAccess =
+                if case .selectOnly = model.mode { .readOnly } else { .readWrite }
+            await library.activate(session, matches: matches, client: appModel.client, access: access)
         }
         await library.loadAlbums()
     }
@@ -379,7 +386,12 @@ package struct CubbyPhotoPicker: View {
     /// record that needs a decision (a route, a related record, a replacement) asks in place.
     private func attach(_ items: [PhotoSelectionItem], target: EntityRef, title: String) async {
         let manifest = PhotoSelectionBatch(items: items, appModel: appModel).manifest
-        switch await manifest.resolveAttach(to: target, title: title, client: appModel.client) {
+        let resolution = await manifest.resolveAttach(to: target, title: title, client: appModel.client)
+        // Cancel or dismissal while the record was read: hand nothing off.
+        guard !Task.isCancelled else { return }
+        switch resolution {
+        case .cancelled:
+            return
         case .ready:
             commitAttach(manifest, target: target, title: title)
         case .needsDecision(.replaceConfirmation(let option), _, let row):
@@ -395,24 +407,32 @@ package struct CubbyPhotoPicker: View {
         }
     }
 
+    /// The caller's `onAttach` (a Location photo pass advancing to its next stop) runs only once
+    /// the server confirms this attach — never when staging starts.
+    private var onAttachConfirmed: (@MainActor (PhotoCommitConfirmation) -> Void)? {
+        guard case .attach(_, _, _, _, let onAttach) = model.mode else { return nil }
+        return { confirmation in onAttach(Array(confirmation.photoIDs)) }
+    }
+
     private func commitAttach(_ manifest: PhotoImportManifest, target: EntityRef, title: String) {
         let ids = manifest.items.map(\.id)
         appModel.photoCommits.attach(
             manifest: manifest, target: target, title: title, makeCover: false,
-            onUndo: { [model] in model.restoreSelection(ids) })
+            onReturned: { [model] returned in model.restoreSelection(Array(returned)) },
+            onConfirmed: onAttachConfirmed)
         model.removeFromSelection(ids)
-        if case .attach(_, _, _, _, let onAttach) = model.mode { onAttach(ids) }
         dismiss()
     }
 
     @ViewBuilder private func decisionScreen(_ decision: PhotoAttachDecision) -> some View {
         PhotoAssignContent(
-            manifest: decision.manifest, seed: decision.seed,
+            manifest: decision.manifest, seed: decision.seed, tasks: decision.tasks,
             onAssigned: { ids, destination in
                 appModel.photoCommits.handOff(
-                    manifest: decision.manifest, photoIDs: ids, title: "Added to \(destination)")
+                    manifest: decision.manifest, photoIDs: ids, title: "Added to \(destination)",
+                    onReturned: { [model] returned in model.restoreSelection(Array(returned)) },
+                    onConfirmed: onAttachConfirmed)
                 model.removeFromSelection(ids)
-                if case .attach(_, _, _, _, let onAttach) = model.mode { onAttach(Array(ids)) }
             },
             onFinished: { dismiss() })
     }
@@ -515,7 +535,7 @@ private struct PhotoPickerPresentations: ViewModifier {
                 PhotoAssignSheet(
                     manifest: batch.manifest,
                     onAssigned: { ids in model.removeFromSelection(ids) },
-                    onUndo: { ids in model.restoreSelection(Array(ids)) },
+                    onReturned: { ids in model.restoreSelection(Array(ids)) },
                     onSortWithCubby: { run in pendingRun = run })
             }
             .sheet(item: $runBatch) { batch in
@@ -563,6 +583,14 @@ struct PhotoAttachDecision: Hashable, Identifiable {
     let id = UUID()
     let manifest: PhotoImportManifest
     let seed: PhotoAssignSeed
+    /// Released with the decision (popped, or the picker dismissed), cancelling its lookups.
+    let tasks: PhotoAssignTasks
+
+    init(manifest: PhotoImportManifest, seed: PhotoAssignSeed) {
+        self.manifest = manifest
+        self.seed = seed
+        self.tasks = PhotoAssignTasks(manifest: manifest)
+    }
 
     static func == (lhs: PhotoAttachDecision, rhs: PhotoAttachDecision) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -775,6 +803,8 @@ package struct CubbyPhotoPickerSheet: View {
             CubbyPhotoPicker(mode: mode)
                 .environment(\.photoPickerPresentedAsSheet, true)
         }
+        // Undo for photos added from this sheet shows above it, not behind it.
+        .photoCommitToast()
         .nativeSheet(.picker)
     }
 }

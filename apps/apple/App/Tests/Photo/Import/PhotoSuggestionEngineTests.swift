@@ -154,6 +154,34 @@ struct PhotoSuggestionEngineTests {
         #expect(manifest.canCommit)
     }
 
+    /// An undated photo staged alongside dated ones never inherits their day for a capture-date
+    /// binding: the prefill came from the dated photo, so the undated draft stays "date needed".
+    /// A date the member entered with only undated photos in scope is kept.
+    @Test func undatedPhotosNeverBorrowADatedGroupsCaptureDay() throws {
+        let capturedAt = Date(timeIntervalSince1970: 1_789_063_200)  // 2026-09-10T18:00Z
+        let dated = try selection("dated.jpg", capturedAt: capturedAt)
+        let undated = try selection("undated.jpg", capturedAt: nil)
+        let manifest = makeManifest(items: [dated, undated])
+        let gardenEntry = try option("planting-new-garden-entry")
+        let dateField = try #require(gardenEntry.route.bindings.first { $0.source == .captureDate }?.field)
+        let planting = row("PLT-0001", "Sample Planting")
+
+        manifest.selectedIDs = [dated.id, undated.id]
+        manifest.stageCreate(
+            option: gardenEntry, source: planting,
+            body: PhotoCreateForm.createPrefill(
+                option: gardenEntry, source: planting, captureDate: manifest.scopedCaptureDate))
+
+        #expect(
+            manifest.createDraftBody(for: dated.id)?[dateField] == .string(PlainDate(capturedAt).rawValue))
+        #expect(manifest.createDraftBody(for: undated.id)?[dateField] == nil)
+        #expect(manifest.groups.count == 2)
+
+        manifest.selectedIDs = [undated.id]
+        manifest.stageCreate(option: gardenEntry, source: planting, body: [dateField: "2026-08-01"])
+        #expect(manifest.createDraftBody(for: undated.id)?[dateField] == "2026-08-01")
+    }
+
     private func selection(_ filename: String, capturedAt: Date?) throws -> PhotoSelectionItem {
         let image = try #require(
             CGContext(

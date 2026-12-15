@@ -11,21 +11,41 @@ package enum PhotoRecordSearch {
     package struct Match: Sendable {
         package let key: EntityKey
         package let row: EntityRow
-        /// The strongest hit for this row across every query that found it.
+        /// The strongest hit for this row across every query that found it. Only for a single
+        /// query's own result list; per-photo evidence must use `serverText(forQuery:)`.
         package let hit: SearchHit
         /// Every query that found this row, in query order.
         package let queries: [String]
+        /// Each query's own hit for this row, keyed by `normalizedQuery`. A strong hit from one
+        /// query never stands in for a weaker hit from another.
+        package let hitsByQuery: [String: SearchHit]
 
-        package init(key: EntityKey, row: EntityRow, hit: SearchHit, queries: [String]) {
+        package init(
+            key: EntityKey, row: EntityRow, hit: SearchHit, queries: [String],
+            hitsByQuery: [String: SearchHit]
+        ) {
             self.key = key
             self.row = row
             self.hit = hit
             self.queries = queries
+            self.hitsByQuery = hitsByQuery
         }
 
         package var serverText: PhotoEvidenceScorer.ServerTextHit {
             PhotoEvidenceScorer.ServerTextHit(matchKind: hit.matchKind, scores: hit.scores)
         }
+
+        /// The hit `query` itself produced for this row, or nil when that query did not find it.
+        package func serverText(forQuery query: String) -> PhotoEvidenceScorer.ServerTextHit? {
+            hitsByQuery[PhotoRecordSearch.normalizedQuery(query)].map {
+                PhotoEvidenceScorer.ServerTextHit(matchKind: $0.matchKind, scores: $0.scores)
+            }
+        }
+    }
+
+    /// The key queries are deduplicated and attributed by: trimmed and case-folded.
+    package nonisolated static func normalizedQuery(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     static let maximumConcurrentRequests = 4
@@ -58,7 +78,7 @@ package enum PhotoRecordSearch {
     ) async throws -> [Match] {
         var seenQueries = Set<String>()
         let distinct = queries.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && seenQueries.insert($0.lowercased()).inserted }
+            .filter { !$0.isEmpty && seenQueries.insert(normalizedQuery($0)).inserted }
         guard !distinct.isEmpty, !allowedSources.isEmpty else { return [] }
         let sources = allowedSources.sorted { $0.rawValue < $1.rawValue }
 
@@ -68,18 +88,24 @@ package enum PhotoRecordSearch {
         try Task.checkCancellation()
 
         var order: [String] = []
-        var best: [String: (key: EntityKey, hit: SearchHit, queries: [String])] = [:]
+        var best:
+            [String: (key: EntityKey, hit: SearchHit, queries: [String], perQuery: [String: SearchHit])] =
+                [:]
         for (query, hits) in zip(distinct, hitsByQuery) {
+            let normalized = normalizedQuery(query)
             for hit in hits {
                 guard let key = hit.key, allowedSources.contains(key) else { continue }
                 let id = "\(key.rawValue):\(hit.id)"
                 if var existing = best[id] {
-                    existing.queries.append(query)
+                    if existing.perQuery[normalized] == nil { existing.queries.append(query) }
+                    if existing.perQuery[normalized].map({ Self.strength(hit) > Self.strength($0) }) ?? true {
+                        existing.perQuery[normalized] = hit
+                    }
                     if Self.strength(hit) > Self.strength(existing.hit) { existing.hit = hit }
                     best[id] = existing
                 } else {
                     order.append(id)
-                    best[id] = (key, hit, [query])
+                    best[id] = (key, hit, [query], [normalized: hit])
                 }
             }
         }
@@ -95,7 +121,8 @@ package enum PhotoRecordSearch {
         for (id, row) in fetched { if let row { rows[id] = row } }
         return order.compactMap { id in
             guard let entry = best[id], let row = rows[id] else { return nil }
-            return Match(key: entry.key, row: row, hit: entry.hit, queries: entry.queries)
+            return Match(
+                key: entry.key, row: row, hit: entry.hit, queries: entry.queries, hitsByQuery: entry.perQuery)
         }
     }
 

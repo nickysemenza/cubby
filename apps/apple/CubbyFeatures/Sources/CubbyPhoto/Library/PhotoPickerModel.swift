@@ -122,19 +122,25 @@ final class PhotoPickerModel {
 
     /// Attach mode's "Suggested for" strip, recomputed off the grid's body after match or library
     /// changes settle.
+    /// The pass walks every library photo, so it runs off the main actor and hands back the items
+    /// themselves: no whole-library flatten or id lookup table on main.
     private func scheduleSuggestions(months: [PhotoMonthSectionSnapshot], matches: PhotoMatchStore) {
-        guard case .attach(let target, _, let referenceDate, _, _) = mode else { return }
+        guard let target = mode.attachTarget else { return }
         suggestionTask?.cancel()
+        let membership = matches.membershipSnapshot
         suggestionTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            let items = months.flatMap(\.items)
-            let ids = matches.suggestedAssetIDs(
-                forTargetShortcode: target.id, referenceDate: referenceDate, in: items)
-            let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let suggested = await Self.suggestions(membership: membership, target: target, months: months)
             guard let self, !Task.isCancelled else { return }
-            let suggested = ids.prefix(24).compactMap { byID[$0] }
             if suggested != suggestedItems { suggestedItems = suggested }
         }
+    }
+
+    @concurrent
+    nonisolated private static func suggestions(
+        membership: PhotoMatchMembership, target: PhotoAttachTarget, months: [PhotoMonthSectionSnapshot]
+    ) async -> [PhotoGridAssetItem] {
+        membership.suggestions(for: target, in: months, limit: 24)
     }
 
     // MARK: Preparing a selection

@@ -29,6 +29,8 @@ struct CameraView: View {
             }
         }
         .cubbyScreen()
+        // Camera runs in a full-screen cover on iPhone: Undo for its photos shows here.
+        .photoCommitToast()
         .navigationTitle(AppSection.capture.title)
         .task(id: "\(model.host).\(credentialKey)") {
             loaded = false
@@ -111,7 +113,8 @@ private struct CameraSurface: View {
                 PhotoAssignSheet(
                     manifest: batch.manifest,
                     onAssigned: { camera.markAssigned($0) },
-                    onUndo: { camera.restoreAssigned($0) })
+                    onReturned: { camera.restoreAssigned($0) },
+                    onConfirmed: { camera.confirmAssigned($0) })
             }
             .sheet(isPresented: $camera.showsLibrary) {
                 CubbyPhotoPickerSheet(mode: .library(limit: SharedConstants.photoRunImageLimit))
@@ -155,6 +158,8 @@ private struct CameraSurface: View {
                     manifest: batch.manifest, target: target, title: location.name, makeCover: false)
             case .unavailable(let message):
                 camera.photoError = message
+            case .cancelled:
+                break
             case .needsDecision, .singleImageOnly:
                 photoBatch = batch
             }

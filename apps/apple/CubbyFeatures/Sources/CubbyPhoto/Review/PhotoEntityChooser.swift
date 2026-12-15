@@ -165,7 +165,11 @@ struct PhotoEntityChooser: View {
         let recentIDs = model?.recentRows.map(\.id).joined(separator: ",") ?? ""
         let searchQuery = model?.search?.query ?? ""
         let searchIDs = model?.searchRows.map(\.id).joined(separator: ",") ?? ""
-        return "\(key.rawValue)|\(searchQuery)|\(dateIDs)|\(recentIDs)|\(searchIDs)"
+        // The evidence side: a republished analysis, or a change to which pending photos the pick
+        // applies to (selection, handoff, Undo, commit), re-ranks the same rows.
+        let revision = importManifest?.analysisRevision ?? 0
+        let photoIDs = importManifest?.scopedPendingPhotoIDs.joined(separator: ",") ?? ""
+        return "\(key.rawValue)|\(searchQuery)|\(dateIDs)|\(recentIDs)|\(searchIDs)|\(revision)|\(photoIDs)"
     }
 
     private var loadedRows: [EntityRow] {

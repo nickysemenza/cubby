@@ -9,26 +9,52 @@ package extension AppModel {
             .appendingPathComponent(baseURL.absoluteString.data(using: .utf8)!.sha256Hex, isDirectory: true)
     }
 
+    /// The signed-in account on this server, as an opaque digest: pending commits and their
+    /// journals belong to it, so a sign-out or account switch never sends one account's photos
+    /// with another's credential. The client has no stable account id, so the session credential
+    /// stands in for it (the same key Camera's recount drafts use).
+    private var photoCommitOwner: String {
+        let credentialKey: String =
+            switch credential {
+            case .some(.bearer(let token)), .some(.apiKey(let token)): token
+            case nil: "signed-out"
+            }
+        return "\(baseURL.absoluteString)|\(credentialKey)".data(using: .utf8)!.sha256Hex
+    }
+
     /// The app-owned queue of photo commits waiting out their Undo window or still sending.
-    /// It outlives any review sheet, persists under the photo-import directory, and recovers on
+    /// It outlives any review sheet, persists under the account's own directory, and recovers on
     /// first access without resending anything whose outcome is unknown.
     var pendingPhotoCommits: PendingPhotoCommitQueue { photoCommits.queue }
 
     /// Hands assigned photos to `pendingPhotoCommits` from any sheet, tracks their staging and
-    /// routes Undo and confirmation back to the manifest that owned them.
+    /// routes Undo and confirmation back to the manifest that owned them. One per account and
+    /// server; switching either retires the previous one.
     var photoCommits: PhotoCommitCoordinator {
-        let key = PhotoCommitCoordinatorRegistry.Key(model: ObjectIdentifier(self), baseURL: baseURL)
+        let key = PhotoCommitCoordinatorRegistry.Key(model: ObjectIdentifier(self), owner: photoCommitOwner)
         if let coordinator = PhotoCommitCoordinatorRegistry.coordinators[key] { return coordinator }
+        retirePhotoCommits()
         let queue = PendingPhotoCommitQueue(
             client: client,
             store: PendingPhotoCommitStore(
-                directory: photoImportDirectory.appendingPathComponent("pending-commits", isDirectory: true)),
+                directory: photoImportDirectory.appendingPathComponent("pending-commits", isDirectory: true)
+                    .appendingPathComponent(key.owner, isDirectory: true)),
             attachFollowUp: PhotoCommitCoordinator.followUp(client: client),
             reportError: { error, context in Diagnostics.report(error, context: context) })
-        queue.recover()
+        if phase == .signedIn { queue.recover() }
         let coordinator = PhotoCommitCoordinator(queue: queue, appModel: self)
         PhotoCommitCoordinatorRegistry.coordinators[key] = coordinator
         return coordinator
+    }
+
+    /// Suspends this model's pending photo commits (sign-out, account or server switch). Their
+    /// journals stay on disk and are recovered only by the same account on the same server.
+    func retirePhotoCommits() {
+        let model = ObjectIdentifier(self)
+        for (key, coordinator) in PhotoCommitCoordinatorRegistry.coordinators where key.model == model {
+            coordinator.suspend()
+            PhotoCommitCoordinatorRegistry.coordinators.removeValue(forKey: key)
+        }
     }
 
     var latestPhotoImportFlows: [PhotoImportRunFlow] {
@@ -143,12 +169,12 @@ package extension AppModel {
 }
 
 /// Stored storage for `AppModel.photoCommits`, which an extension cannot hold itself. Keyed by
-/// model and server so a sign-out to another server never shares a queue.
+/// model and account-on-server, so no two accounts or servers ever share a queue.
 @MainActor
 private enum PhotoCommitCoordinatorRegistry {
     struct Key: Hashable {
         let model: ObjectIdentifier
-        let baseURL: URL
+        let owner: String
     }
 
     static var coordinators: [Key: PhotoCommitCoordinator] = [:]

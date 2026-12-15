@@ -54,6 +54,15 @@ package struct PhotoMatchOwners: Hashable, Sendable {
     }
 }
 
+/// What a library session may do on the server. A read-only session (a select-only picker:
+/// Identify, a meal photo estimate) reads the hash index and matches; it never repairs missing
+/// server hashes or writes anything else. Server writes run only while a read-write session is
+/// active.
+nonisolated package enum PhotoLibrarySessionAccess: Sendable, Hashable {
+    case readWrite
+    case readOnly
+}
+
 @Observable
 package final class PhotoMatchStore {
     /// The master "Automatic work on this device" switch, set by `AppModel`. `false` stops the
@@ -105,7 +114,11 @@ package final class PhotoMatchStore {
     @ObservationIgnored private var pendingQueries: [String: HashQuery] = [:]
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var accountGeneration = UUID()
-    @ObservationIgnored private var observers: Set<UUID> = []
+    @ObservationIgnored private var observers: [UUID: PhotoLibrarySessionAccess] = [:]
+    /// The latest refresh's repair rows, held while no read-write session is active; the next
+    /// read-write `acquire` starts them.
+    @ObservationIgnored private var deferredRepair:
+        (rows: [(id: ImageCode, url: URL)], client: CubbyClient, token: UUID)?
     /// Mirrors `PhotoLibraryStore.checked` for the ids this store has been asked about, so
     /// `PhotoGridCellState.derive` can tell "no match, confirmed" from "not looked at yet" without
     /// this store reading the library's set directly (which would reintroduce a whole-collection
@@ -191,33 +204,6 @@ package final class PhotoMatchStore {
     /// from `.onChange` or a model (`PhotoGridSnapshotModel.update`) instead.
     package var membershipSnapshot: PhotoMatchMembership {
         PhotoMatchMembership(candidates: candidates, directOwnersByImageID: directOwnersByImageID)
-    }
-
-    /// Attach mode's "Suggested for <record>" strip: photos with a possible match to the target
-    /// record first (closest hash first), then photos captured within a day of `referenceDate`
-    /// (closest capture time first). Photos already strongly linked to the target are left out.
-    package func suggestedAssetIDs(
-        forTargetShortcode shortcode: String, referenceDate: Date?, in items: [PhotoGridAssetItem]
-    ) -> [String] {
-        let membership = membershipSnapshot
-        let target = PhotoAttachTarget(shortcode: shortcode, referenceDate: referenceDate)
-        var possible: [(id: String, distance: Int)] = []
-        var nearby: [(id: String, gap: TimeInterval)] = []
-        for item in items where membership.isSuggested(item, for: target) {
-            let kind = membership.kind(for: item.id)
-            if kind == .possible, membership.owners(for: item.id, confidence: .possible).contains(shortcode) {
-                let distance =
-                    storedCandidates(for: item.id)
-                    .filter { directOwnersByImageID[$0.id.rawValue]?.contains(shortcode) == true }
-                    .map(\.distance).min() ?? .max
-                possible.append((item.id, distance))
-            } else if let referenceDate, let creationDate = item.creationDate {
-                nearby.append((item.id, abs(creationDate.timeIntervalSince(referenceDate))))
-            }
-        }
-        possible.sort { $0.distance != $1.distance ? $0.distance < $1.distance : $0.id < $1.id }
-        nearby.sort { $0.gap != $1.gap ? $0.gap < $1.gap : $0.id < $1.id }
-        return possible.map(\.id) + nearby.map(\.id)
     }
 
     /// The per-id, `@Observable` box a grid cell reads instead of this store's dictionaries
@@ -340,17 +326,37 @@ package final class PhotoMatchStore {
         for id in ids { publishCellState(for: id) }
     }
 
-    package func acquire(_ id: UUID) {
-        observers.insert(id)
+    /// Whether any active session may write to the server (hash repair).
+    private var allowsServerWrites: Bool { observers.values.contains(.readWrite) }
+
+    /// Repair rows a refresh skipped because no read-write session was active.
+    package var hasDeferredRepair: Bool { deferredRepair != nil }
+
+    package func acquire(_ id: UUID, access: PhotoLibrarySessionAccess) {
+        observers[id] = access
+        if access == .readWrite { startDeferredRepair() }
         schedulePendingRegistrations()
     }
 
     package func release(_ id: UUID) {
-        observers.remove(id)
+        observers.removeValue(forKey: id)
         if observers.isEmpty {
             repairTask?.cancel()
             registrationTask?.cancel()
             registrationTask = nil
+        } else if !allowsServerWrites {
+            // Only read-only sessions remain: no server writes, so stop an in-flight repair.
+            repairTask?.cancel()
+        }
+    }
+
+    private func startDeferredRepair() {
+        guard let deferred = deferredRepair, allowsRepair, allowsServerWrites else { return }
+        deferredRepair = nil
+        guard deferred.token == generation, loadingTask == nil else { return }
+        repairTask?.cancel()
+        repairTask = Task { [weak self] in
+            await self?.repair(deferred.rows, client: deferred.client, token: deferred.token)
         }
     }
 
@@ -359,6 +365,7 @@ package final class PhotoMatchStore {
         generation = UUID()
         repairTask?.cancel(); loadingTask?.cancel(); registrationTask?.cancel()
         repairTask = nil; loadingTask = nil; registrationTask = nil
+        deferredRepair = nil
         entries = [:]; queries = [:]
         pendingQueries = [:]
         serverCandidates = [:]; batchCandidates = [:]; candidates = [:]
@@ -371,7 +378,7 @@ package final class PhotoMatchStore {
         entriesRevision += 1
         hasIndex = false; isLoading = false; isRepairing = false; repairStartedAt = nil
         totalCount = 0; remainingCount = 0; repairFailures = 0; error = nil
-        observers = []
+        observers = [:]
         revision += 1
         classifiedRevision += 1
     }
@@ -382,6 +389,7 @@ package final class PhotoMatchStore {
         isRepairing = false
         repairStartedAt = nil
         registrationTask = nil
+        deferredRepair = nil
         let token = UUID()
         generation = token
         let task = Task { [weak self] in
@@ -432,12 +440,17 @@ package final class PhotoMatchStore {
                     }
                 }
                 revision += 1
-                if allowsRepair, !observers.isEmpty {
+                if allowsRepair {
                     let repairs = document.repair.compactMap { row in
-                        URL(string: row.originalUrl).map { (row.id, $0) }
+                        URL(string: row.originalUrl).map { (id: row.id, url: $0) }
                     }
-                    repairTask = Task {
-                        await self.repair(repairs, client: client, token: token)
+                    if allowsServerWrites {
+                        repairTask = Task {
+                            await self.repair(repairs, client: client, token: token)
+                        }
+                    } else if !repairs.isEmpty {
+                        // Read-only (or no) sessions: hold the rows for the next read-write one.
+                        deferredRepair = (repairs, client, token)
                     }
                 }
             } catch is CancellationError {} catch {

@@ -7,7 +7,7 @@ package enum PhotoPickerMode {
     /// The Photos tab: browse, multi-select, then Assign in the unified sheet.
     case library(limit: Int)
     /// Attach to one record. With `limit == 1` a tap commits immediately (with Undo); otherwise
-    /// the dock adds the selection in one tap. `onAttach` runs once the commit is queued.
+    /// the dock adds the selection in one tap. `onAttach` runs once the server confirms the attach.
     case attach(
         to: EntityRef, title: String, referenceDate: Date?, limit: Int,
         onAttach: @MainActor ([String]) -> Void)
@@ -61,16 +61,29 @@ extension PhotoPickerMode {
     }
 
     /// The record's capture-day date, read from the same temporal field the chooser filters by.
-    package static func referenceDate(descriptor: EntityDescriptor, row: EntityRow) -> Date? {
+    package static func referenceDate(
+        descriptor: EntityDescriptor, row: EntityRow, calendar: Calendar = .current
+    ) -> Date? {
         guard let key = PhotoEntityChooserModel.semanticDateKey(for: descriptor),
             let raw = row.raw.recordValue(key)?.stringValue
         else { return nil }
+        return referenceDate(parsing: raw, calendar: calendar)
+    }
+
+    /// A timestamp is that instant. A date-only `YYYY-MM-DD` is a day on the member's own calendar,
+    /// so it is local midnight in `calendar`'s time zone, never midnight UTC (which is the previous
+    /// evening in the Americas and pushed evening photos out of the capture window).
+    package static func referenceDate(parsing raw: String, calendar: Calendar = .current) -> Date? {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) { return date }
-        let day = ISO8601DateFormatter()
-        day.formatOptions = [.withFullDate]
-        return day.date(from: raw)
+        let parts = raw.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+            let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2])
+        else { return nil }
+        let components = DateComponents(year: year, month: month, day: day)
+        guard components.isValidDate(in: calendar) else { return nil }
+        return calendar.date(from: components)
     }
 }
 

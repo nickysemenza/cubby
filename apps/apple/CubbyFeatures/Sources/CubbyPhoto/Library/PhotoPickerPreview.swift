@@ -76,8 +76,13 @@ struct PhotoPickerPreview: View {
             ToolbarItem(placement: .confirmationAction) {
                 let selected = model.isSelected(current)
                 Button(selected ? "Deselect" : "Select") {
-                    model.toggle(current)
-                    if model.mode.commitsOnTap { dismiss() }
+                    if model.mode.commitsOnTap {
+                        // A single-photo attach or select delivers exactly as a grid tap does.
+                        dismiss()
+                        model.actions.onTap(current)
+                    } else {
+                        model.toggle(current)
+                    }
                 }
                 .accessibilityIdentifier("photos.preview.select")
             }

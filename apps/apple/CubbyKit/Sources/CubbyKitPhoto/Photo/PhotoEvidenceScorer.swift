@@ -294,8 +294,12 @@ public enum PhotoEvidenceScorer {
     static let secondaryFields: Set<String> = ["notes", "aiDescription"]
     /// Identifier-like fields compared as whole normalized values, not tokens.
     static let identifierFields = ["model", "orderId", "barcode", "primaryGtin", "website"]
-    /// Fields whose values are barcode payloads (GTIN/UPC/EAN).
-    static let barcodeFields = ["barcode", "primaryGtin", "gtin", "upc"]
+    /// The Product field holding its primary barcode payload (GTIN/UPC/EAN), a field envelope
+    /// read through `recordValue`.
+    static let barcodeField = "primaryGtin"
+    /// The `externalIds[].kind` (`ExternalIdKind.gtin14`) whose `externalId` is a barcode payload.
+    /// Other kinds (ASINs, retailer item numbers) are numeric too but never printed as barcodes.
+    static let barcodeExternalIDKind = "gtin14"
 
     /// A policy's declared candidate fields, read off `row.raw` — the one place `candidateFields`
     /// is read for display.
@@ -405,18 +409,25 @@ public enum PhotoEvidenceScorer {
 
     // MARK: Identity
 
-    /// An exact barcode payload equal to one of the row's GTIN/UPC/barcode identifiers, compared
-    /// as digits with leading zeros dropped (UPC-A, EAN-13 and GTIN-14 spell one item).
+    /// An exact barcode payload equal to one of the row's GTINs, compared as digits with leading
+    /// zeros dropped (UPC-A, EAN-13 and GTIN-14 spell one item).
     static func barcodeMatches(_ analysis: PhotoLocalAnalysis, row: EntityRow) -> Bool {
         guard !analysis.barcodes.isEmpty else { return false }
         let detected = Set(analysis.barcodes.compactMap(normalizedGTIN))
         guard !detected.isEmpty else { return false }
-        var identifiers = barcodeFields.compactMap { row.raw[$0]?.stringValue }
+        return barcodeIdentifiers(row).compactMap(normalizedGTIN).contains { detected.contains($0) }
+    }
+
+    /// The row's barcode payloads as the Product schema stores them: the `primaryGtin` field
+    /// (`fields.primaryGtin` envelope) and every `gtin14` entry in `externalIds`.
+    static func barcodeIdentifiers(_ row: EntityRow) -> [String] {
+        var identifiers = [row.raw.recordValue(barcodeField)?.stringValue].compactMap(\.self)
         identifiers +=
-            row.raw["identifiers"]?.arrayValue?.compactMap {
-                $0.stringValue ?? $0["value"]?.stringValue
+            row.raw["externalIds"]?.arrayValue?.compactMap { external in
+                guard external["kind"]?.stringValue == barcodeExternalIDKind else { return nil }
+                return external["externalId"]?.stringValue
             } ?? []
-        return identifiers.compactMap(normalizedGTIN).contains { detected.contains($0) }
+        return identifiers
     }
 
     static func normalizedGTIN(_ value: String) -> String? {
@@ -448,7 +459,7 @@ public enum PhotoEvidenceScorer {
 
         // Identifier fields (model numbers, order ids, shortcodes) match as whole values.
         let identifiers =
-            identifierFields.compactMap { row.raw[$0]?.stringValue } + [row.id]
+            identifierFields.compactMap { row.raw.recordValue($0)?.stringValue } + [row.id]
         var identifierScore = 0.0
         for identifier in identifiers {
             let needle = PhotoTextTokens.compact(identifier)

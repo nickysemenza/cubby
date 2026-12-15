@@ -3,6 +3,7 @@ import CubbyAppServices
 import CubbyCalendar
 import CubbyDesignSystem
 import CubbyKit
+import CubbyPhoto
 import CubbyRecords
 import SwiftUI
 
@@ -113,6 +114,8 @@ struct RootTabsView: View {
                         }
                     }
             }
+            // The cover hides the root's toast; anything pushed inside Capture keeps Undo visible.
+            .photoCommitToast()
             .environment(model)
         }
         // Today's shortcut tiles move the tab selection; without this they would have nothing to
