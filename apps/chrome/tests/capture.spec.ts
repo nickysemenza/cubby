@@ -317,7 +317,7 @@ test("Cubby turning a store off, the local pause, or disconnecting stops collect
     // Un-pausing reads the order page already open.
     await expect.poll(() => passiveClips(harness).length).toBe(1);
 
-    await options.locator("summary").click();
+    await options.locator("#settings summary").click();
     await options
       .getByRole("button", { name: "Disconnect and revoke key" })
       .click();
