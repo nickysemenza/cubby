@@ -9,22 +9,14 @@ import {
   trackedItemName,
 } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { ErrorIcon } from "~/ui/icons/error.gen";
-import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Button } from "~/ui/primitives/button";
 import { formatAmounts } from "~/ui/primitives/format-amount";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
 
 import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "../../entity/entity-media/entity-display-images";
-import { DriftIndicator } from "./parse-drift-indicator";
+import { ParseSuggestion } from "./parse-drift-indicator";
 
 export type UsageRow = RecipeUsage & {
   // Re-parsing the stored raw line with the *current* parser, compared field-by-field
@@ -32,16 +24,7 @@ export type UsageRow = RecipeUsage & {
   drift: ParseDrift;
 };
 
-/**
- * Per-usage table for the "Appears In Recipes" section on the ingredient and
- * product detail pages. One row per {@link RecipeUsage} (a recipe repeats when it
- * uses the ingredient in multiple sections), showing the formatted amount,
- * modifier, and the original imported line. Re-parses each raw line with the
- * current parser and surfaces (read-only) any drift — name (Source line), amounts
- * (Amount), or modifier — via {@link computeParseDrift}. `ingredientName`/`aliases`
- * are the name(s) the drift check matches against; for products this is the
- * product's linked ingredient.
- */
+/** One entry per source line, including repeated uses in different sections. */
 export function RecipeUsagesTable({
   usages,
   ingredientName,
@@ -107,122 +90,94 @@ export function RecipeUsagesTable({
   if (rows.length === 0) return null;
 
   return (
-    <StaticTable
-      rows={rows}
-      rowKey={(row) => row.id}
-      className="table-auto"
-      cellClassName="align-top"
-      columns={[
-        {
-          id: "recipe",
-          header: "Recipe",
-          cell: (row) => (
-            <EntityRefLink
-              displayImage={
-                displayImages[
-                  entityDisplayImageKey({
-                    entityKind: "recipe",
-                    entityId: row.recipe.id,
-                  })
-                ] ?? null
-              }
-              entity="recipe"
-              data={row.recipe}
-            />
-          ),
-        },
-        {
-          id: "section",
-          header: "Section",
-          cellClassName: "text-muted-foreground",
-          cell: (row) => row.sectionName ?? "",
-        },
-        {
-          id: "amount",
-          header: "Amount",
-          cellClassName: "text-muted-foreground",
-          cell: (row) =>
-            row.drift.amounts !== null ? (
-              <DriftIndicator
-                axis="amount"
-                before={formatAmounts(row.amounts)}
-                after={formatAmounts(row.drift.amounts)}
-                className="max-w-[12rem]"
-              />
-            ) : row.amounts.length > 0 ? (
-              formatAmounts(row.amounts)
-            ) : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <span className="inline-flex items-center gap-1 text-warning" />
-                  }
-                >
-                  <ErrorIcon className="size-3 shrink-0 text-warning" />—
-                </TooltipTrigger>
-                <TooltipContent>No parsed amount</TooltipContent>
-              </Tooltip>
-            ),
-        },
-        {
-          id: "modifier",
-          header: "Modifier",
-          cellClassName: "whitespace-normal text-muted-foreground",
-          cell: (row) =>
-            row.drift.modifier !== null ? (
-              <DriftIndicator
-                axis="modifier"
-                before={row.modifier ?? ""}
-                after={row.drift.modifier}
-                className="max-w-[18rem]"
-              />
-            ) : (
-              (row.modifier ?? "")
-            ),
-        },
-        {
-          id: "source-line",
-          header: "Source line",
-          cellClassName: "whitespace-normal",
-          cell: (row) =>
-            row.rawLine ? (
-              <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                <span className="text-muted-foreground">{row.rawLine}</span>
-                {row.drift.name !== null && (
-                  <DriftIndicator
-                    axis="name"
-                    before={ingredientName}
-                    after={row.drift.name}
+    <div className="@container min-w-0 text-sm">
+      <div
+        aria-hidden="true"
+        className="hidden grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)] gap-4 pb-1 text-xs text-muted-foreground @xl:grid"
+      >
+        <span>Recipe</span>
+        <span>Saved amount</span>
+        <span>Original line</span>
+      </div>
+      <ul className="divide-y divide-border border-t border-border">
+        {rows.map((row) => {
+          const amount = formatAmounts(row.amounts);
+          return (
+            <li
+              key={row.id}
+              className="space-y-2 py-2 [overflow-wrap:anywhere]"
+            >
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,35%)] items-start gap-x-4 gap-y-1 @xl:grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)]">
+                <div className="min-w-0">
+                  <EntityRefLink
+                    displayImage={
+                      displayImages[
+                        entityDisplayImageKey({
+                          entityKind: "recipe",
+                          entityId: row.recipe.id,
+                        })
+                      ] ?? null
+                    }
+                    entity="recipe"
+                    data={row.recipe}
                   />
-                )}
-                {onReparse && hasDrift(row.drift) && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-5 shrink-0 gap-1 px-1 text-xs"
-                    disabled={reparsingId !== null}
-                    onClick={() => {
-                      setReparsingId(row.id);
-                      void onReparse(row).finally(() => setReparsingId(null));
-                    }}
-                    title="Re-parse this line with the current parser and apply"
-                  >
-                    <RefreshIcon className="size-3" />
-                    Re-parse
-                  </Button>
-                )}
-              </span>
-            ) : (
-              <span
-                className="text-muted-foreground italic"
-                title="No source line captured for this usage"
-              >
-                (no source line)
-              </span>
-            ),
-        },
-      ]}
-    />
+                  {row.sectionName && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {row.sectionName}
+                    </div>
+                  )}
+                </div>
+                <div className="tabular-nums">
+                  <span className="sr-only">Saved amount: </span>
+                  {amount || (
+                    <span className="text-warning">No parsed amount</span>
+                  )}
+                  {row.modifier && (
+                    <div className="text-xs text-muted-foreground">
+                      {row.modifier}
+                    </div>
+                  )}
+                </div>
+                <div className="col-span-full text-xs text-muted-foreground @xl:col-auto">
+                  {row.rawLine ? (
+                    <>
+                      <span className="@xl:sr-only">Original line: </span>
+                      {row.rawLine}
+                    </>
+                  ) : (
+                    "No original line"
+                  )}
+                </div>
+              </div>
+              {hasDrift(row.drift) && (
+                <ParseSuggestion
+                  drift={row.drift}
+                  name={ingredientName}
+                  amount={amount}
+                  modifier={row.modifier}
+                >
+                  {onReparse && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={reparsingId !== null}
+                      onClick={() => {
+                        setReparsingId(row.id);
+                        void onReparse(row).finally(() => setReparsingId(null));
+                      }}
+                    >
+                      {reparsingId === row.id
+                        ? "Updating…"
+                        : "Update recipe line"}
+                    </Button>
+                  )}
+                </ParseSuggestion>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

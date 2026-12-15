@@ -228,9 +228,13 @@ export function fieldRecorded<E extends GenericDetailEntity>(
   field: Field,
 ): boolean {
   const resolution = fieldResolutionFor(record, field.key);
+  const decision = resolution && fieldDecisionOf(resolution);
   if (
-    (resolution ? fieldDecisionOf(resolution)?.provenance?.kind : undefined) ===
-      "allocated" ||
+    decision?.provenance?.kind === "allocated" ||
+    (decision?.outcome.kind === "empty" &&
+      decision.outcome.reason !== "unset") ||
+    (resolution?.result.kind === "cached" &&
+      resolution.result.freshness === "stale") ||
     classificationFieldRefusal(entity, record, field.key) !== null
   )
     return true;
@@ -438,11 +442,7 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     const field = model.find((candidate) => candidate.key === key);
     const fieldChecks = fieldQualityChecks(checks, key);
     if (field && !fieldRecorded(entity, record, field)) {
-      if (
-        fieldChecks.length > 0 ||
-        fieldResolutionFor(record, key) !== undefined ||
-        stickyShownRef.current.keys.has(key)
-      ) {
+      if (fieldChecks.length > 0 || stickyShownRef.current.keys.has(key)) {
         recorded.push(key);
       } else {
         empty.push(key);

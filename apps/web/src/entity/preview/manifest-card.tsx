@@ -85,6 +85,7 @@ export type ManifestCardProps = {
   name: string;
   tag: string;
   identity?: ReactNode;
+  source?: ReactNode;
   crossLinks?: CrossLink[];
   body?: BodyBlock[];
   /** Inspector headers already own the canonical detail action. */
@@ -105,6 +106,7 @@ export function ManifestCard({
   name,
   tag,
   identity,
+  source,
   crossLinks,
   body,
   showOpenAction = true,
@@ -151,8 +153,9 @@ export function ManifestCard({
           </div>
         </Row>
       ) : null}
+      {source}
       {crossLinks && crossLinks.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-dashed border-border/60 py-2 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs [overflow-wrap:anywhere]">
           {crossLinks.map((cl) => (
             <Link
               key={cl.label}
@@ -206,7 +209,7 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
         src={b.url}
         alt=""
         displayWidth={300}
-        className="h-24 w-full rounded-md border border-border bg-card object-contain"
+        className="h-24 w-full rounded-md object-contain"
       />
     ))
     .with({ kind: "nutrients" }, (b) => (

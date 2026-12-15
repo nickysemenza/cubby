@@ -659,7 +659,11 @@ export function RecordGlance<E extends GenericDetailEntity>({
     }
   });
   const lead = items.slice(0, GLANCE_LEAD);
-  const more = items.slice(GLANCE_LEAD);
+  // A row of counts has no primary metric. Keep example names in the expanded view.
+  const countsOnly = slots
+    .slice(0, GLANCE_LEAD)
+    .every((slot) => slot.kind === "records");
+  const more = countsOnly ? items : items.slice(GLANCE_LEAD);
   return (
     <section
       aria-label="Key figures"
@@ -667,9 +671,18 @@ export function RecordGlance<E extends GenericDetailEntity>({
       className="px-3 py-3"
     >
       <dl className="flex min-w-0 flex-wrap items-end gap-x-5 gap-y-3">
-        {lead.map((item, index) => (
-          <GlanceFigure key={item.id} item={item} hero={index === 0} />
-        ))}
+        {lead.map((item, index) =>
+          countsOnly ? (
+            <div key={item.id} className="flex items-baseline gap-1.5 text-sm">
+              <dt className="text-muted-foreground">{item.label}</dt>
+              <dd className="font-mono tabular-nums">
+                <GlanceValue item={item} />
+              </dd>
+            </div>
+          ) : (
+            <GlanceFigure key={item.id} item={item} hero={index === 0} />
+          ),
+        )}
       </dl>
       {more.length > 0 ? (
         <Disclosure
@@ -677,10 +690,10 @@ export function RecordGlance<E extends GenericDetailEntity>({
           className="mt-2"
           summary={
             <span className="text-xs font-normal text-muted-foreground">
-              More metrics
+              {countsOnly ? "Metric details" : "More metrics"}
             </span>
           }
-          meta={formatCount(more.length)}
+          meta={countsOnly ? undefined : formatCount(more.length)}
         >
           <dl data-glance-more className="min-w-0">
             {more.map((item) => (
