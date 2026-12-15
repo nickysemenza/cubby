@@ -52,6 +52,7 @@ import {
   slimUsdaFood,
   slimUsdaFoodListItem,
 } from "~/contracts/mcp-projections";
+import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import { mcpContract } from "~/contracts/mcp.contract";
 import { photoImportContract } from "~/contracts/photo-import.contract";
 import { productContract } from "~/contracts/product.contract";
@@ -265,6 +266,10 @@ export const MCP_TOOL_DESCRIPTIONS = {
   coaching: {
     description:
       "Preview and apply authorized historical nutrition batches. Use a dry run before writing.",
+  },
+  entity_preview: {
+    description:
+      "Show compact Orchard inline preview cards of existing household records by shortcode (MCP Apps UI). Use deliberately when the member asks to see records or visual context helps; ordinary reads stay on entity_read.",
   },
   health: {
     description:
@@ -654,6 +659,16 @@ export const MCP_PI_POLICY = {
 };
 
 export const MCP_TOOLS = defineMcpTools({
+  entity_preview: {
+    actions: {
+      show: mcpAction({
+        op: kernelAction("renderCards", "query"),
+        uiResourceUri: ENTITY_PREVIEW_RESOURCE,
+        description:
+          "Render 1–20 existing records in caller order from shortcodes as compact inline cards. Mixed entity kinds are supported. Returns names, domain accents, canonical display images, declared preview facts, linked shortcodes, and Cubby links; unavailable records remain visible individually. Read-only snapshot; no edits or automatic refresh.",
+      }),
+    },
+  },
   entity_read: {
     actions: {
       get: mcpAction({

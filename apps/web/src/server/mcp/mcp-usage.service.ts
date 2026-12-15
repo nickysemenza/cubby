@@ -107,10 +107,13 @@ function buildToolUsageRows(
           name,
           email,
         })),
-        clients: (clientsByTool[toolName] ?? []).map(({ id, name }) => ({
-          id,
-          name: id === "cubby-agent" ? "Cubby in-app agent" : name,
-        })),
+        clients: (clientsByTool[toolName] ?? []).map(
+          ({ id, name, forwardedClient }) => ({
+            id,
+            name: id === "cubby-agent" ? "Cubby in-app agent" : name,
+            forwardedClient,
+          }),
+        ),
       };
     })
     .sort(

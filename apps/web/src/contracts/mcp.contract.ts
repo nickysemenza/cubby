@@ -1,3 +1,5 @@
+import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { anyShortcodeSchema, nonEmptyTuple } from "@cubby/schemas/identifiers";
 import {
   mcpToolCatalogOut,
   mcpUsageActivityInput,
@@ -8,6 +10,66 @@ import {
 import { z } from "zod";
 
 import { defineContract, query } from "~/contracts/define";
+
+export const ENTITY_PREVIEW_RESOURCE = "ui://cubby/entity-preview.html";
+
+const entityPreviewShortcode = anyShortcodeSchema(
+  nonEmptyTuple(shortcodeEntities),
+);
+
+export const entityCardsInput = z.strictObject({
+  shortcodes: z.array(entityPreviewShortcode).min(1).max(20),
+});
+
+const previewFactSchema = z.object({
+  label: z.string(),
+  value: z.string(),
+  mono: z.boolean(),
+});
+
+const previewLinkSchema = z.object({
+  shortcode: z.string(),
+  label: z.string(),
+});
+
+const previewBadgeSchema = z.object({
+  label: z.string(),
+  tone: z.enum(["positive", "warning", "destructive", "neutral"]),
+});
+
+export const entityCardsOutput = z.object({
+  items: z.array(
+    z.discriminatedUnion("status", [
+      z.object({
+        status: z.literal("available"),
+        shortcode: entityPreviewShortcode,
+        name: z.string(),
+        entityLabel: z.string(),
+        domain: z.enum([
+          "plan",
+          "cook",
+          "pantry",
+          "garden",
+          "house",
+          "purchases",
+          "finance",
+        ]),
+        glyph: z.string(),
+        href: z.string().url().nullable(),
+        imageUrl: z.string().url().nullable(),
+        heroValue: z.string().nullable(),
+        badge: previewBadgeSchema.nullable(),
+        facts: z.array(previewFactSchema),
+        links: z.array(previewLinkSchema),
+      }),
+      z.object({
+        status: z.literal("unavailable"),
+        shortcode: entityPreviewShortcode,
+        reason: z.enum(["unsupported_entity", "not_found"]),
+      }),
+    ]),
+  ),
+});
 
 export const mcpContract = defineContract(
   "mcp",

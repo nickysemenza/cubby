@@ -190,8 +190,27 @@ async function jsonRpcFailure<TError>(failure: {
   );
 }
 
+const FORWARDED_CLIENT_MAX_LEN = 96;
+
+/**
+ * Sanitize Cloudflare MCP Portal's `X-Forwarded-User-Agent` header for
+ * diagnostic attribution only (never auth/authz; untrusted client-controlled).
+ */
+export function readForwardedMcpClient(headers: Headers): string | undefined {
+  const raw = headers.get("x-forwarded-user-agent");
+  if (!raw) return undefined;
+  let cleaned = "";
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    cleaned += code < 0x20 || code === 0x7f ? " " : ch;
+  }
+  const normalized = cleaned.replaceAll(/\s+/gu, " ").trim();
+  if (!normalized) return undefined;
+  return normalized.slice(0, FORWARDED_CLIENT_MAX_LEN);
+}
+
 export async function serveMcpWithPrincipal(
-  _request: Request,
+  request: Request,
   progress: McpRequestProgress,
   principal: import("~/server/http/authenticate").Principal,
 ): Promise<Response> {
@@ -204,9 +223,13 @@ export async function serveMcpWithPrincipal(
   const runId = principal.delegation?.runId;
   const clientId =
     actorContext.oauthClientId ?? actorContext.agentId ?? "unknown-client";
+  const forwardedClient = runId
+    ? undefined
+    : readForwardedMcpClient(request.headers);
   setLogContext({
     userId: actorContext.userId,
     mcpClientId: clientId,
+    ...(forwardedClient ? { mcpForwardedClient: forwardedClient } : {}),
     ...(runId ? { runId } : {}),
   });
   Sentry.setUser({ id: actorContext.userId });
@@ -221,6 +244,7 @@ export async function serveMcpWithPrincipal(
         identity: {
           userId: actorContext.userId,
           clientId: actorContext.oauthClientId,
+          ...(forwardedClient ? { forwardedClient } : {}),
           ...(runId
             ? { surface: "in_app_agent", runId }
             : { surface: "external_mcp" }),

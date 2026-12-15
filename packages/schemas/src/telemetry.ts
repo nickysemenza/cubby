@@ -46,6 +46,8 @@ export const mcpToolCallEventSchema = z.strictObject({
   surface: mcpToolCallSurfaceSchema,
   userId: z.string().min(1),
   clientId: z.string().min(1).nullable(),
+  /** Downstream MCP client name from Cloudflare MCP Portal `X-Forwarded-User-Agent` (diagnostics only). */
+  forwardedClient: z.string().min(1).max(96).optional(),
   entity: entitySchema.optional(),
   /**
    * A further entity of a mixed-entity call: counted in the entity breakdown,
@@ -136,6 +138,7 @@ export type TelemetryMessageV1 = z.infer<typeof telemetryMessageV1Schema>;
 export const mcpTelemetryIdentitySchema = z.strictObject({
   userId: z.string().min(1),
   clientId: z.string().min(1).nullable(),
+  forwardedClient: z.string().min(1).max(96).optional(),
   surface: mcpToolCallSurfaceSchema,
   runId: z.uuid().optional(),
 });
@@ -168,6 +171,7 @@ const usageUserSchema = z.strictObject({
 const usageClientSchema = z.strictObject({
   id: z.string().nullable(),
   name: z.string().nullable(),
+  forwardedClient: z.string().nullable(),
 });
 
 export const mcpUsageDashboardInput = z.strictObject({
@@ -304,6 +308,7 @@ export const mcpUsageActivityInput = z.strictObject({
   toolName: z.string().min(1).optional(),
   userId: z.string().min(1).optional(),
   clientId: z.string().min(1).nullable().optional(),
+  forwardedClient: z.string().min(1).max(96).optional(),
   surface: mcpToolCallSurfaceSchema.optional(),
   outcome: mcpToolCallOutcomeSchema.optional(),
   action: z.string().min(1).optional(),

@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --sans:
+          -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui,
+          sans-serif;
+        --serif:
+          "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+        --mono:
+          "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+        /* Cubby Orchard Light defaults */
+        --o-sheet: #ffffff;
+        --o-well: #f4f6ee;
+        --o-fg: #1c241e;
+        --o-fg-2: #4d5b50;
+        --o-muted: #61695f;
+        --o-hairline: #e2e6de;
+        --o-hairline-strong: #cdd6ca;
+        --o-primary: #22633d;
+        --o-primary-hover: #184d2e;
+        --o-primary-fg: #ffffff;
+        --o-link-surface: #e7f3e7;
+
+        --o-pos: #186e4a;
+        --o-pos-bg: #e6f4ed;
+        --o-warn: #6e5000;
+        --o-warn-bg: #f8f0df;
+        --o-dest: #ba2639;
+        --o-dest-bg: #fbeae8;
+        --o-neut: #61695f;
+        --o-neut-bg: #f4f6ee;
+
+        --dom-plan: #6448bf;
+        --dom-plan-bg: #efebf9;
+        --dom-cook: #9b5218;
+        --dom-cook-bg: #f6efe4;
+        --dom-pantry: #0e6e74;
+        --dom-pantry-bg: #e6f2f2;
+        --dom-garden: #466e1b;
+        --dom-garden-bg: #ecf2e6;
+        --dom-house: #855c3e;
+        --dom-house-bg: #f5ece6;
+        --dom-purchases: #a83b64;
+        --dom-purchases-bg: #f7e9ef;
+        --dom-finance: #1f5d8c;
+        --dom-finance-bg: #e8f0f7;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --o-sheet: #202721;
+          --o-well: #29372b;
+          --o-fg: #edf3eb;
+          --o-fg-2: #cbd7ca;
+          --o-muted: #b4bfb2;
+          --o-hairline: #39443a;
+          --o-hairline-strong: #526153;
+          --o-primary: #a4d9ab;
+          --o-primary-hover: #bdebc0;
+          --o-primary-fg: #151a16;
+          --o-link-surface: #29372b;
+
+          --o-pos: #4fd19a;
+          --o-pos-bg: #1a3328;
+          --o-warn: #ebc84b;
+          --o-warn-bg: #382e1c;
+          --o-dest: #f57386;
+          --o-dest-bg: #3d211e;
+          --o-neut: #b4bfb2;
+          --o-neut-bg: #29372b;
+
+          --dom-plan: #b19bf0;
+          --dom-plan-bg: #2c273a;
+          --dom-cook: #eba05a;
+          --dom-cook-bg: #362e22;
+          --dom-pantry: #45cdd4;
+          --dom-pantry-bg: #1c3133;
+          --dom-garden: #94d454;
+          --dom-garden-bg: #25311e;
+          --dom-house: #d6a884;
+          --dom-house-bg: #362a22;
+          --dom-purchases: #f082aa;
+          --dom-purchases-bg: #38242d;
+          --dom-finance: #68b2e8;
+          --dom-finance-bg: #1f2b38;
+        }
+      }
+
+      :root[data-theme="dark"] {
+        --o-sheet: #202721;
+        --o-well: #29372b;
+        --o-fg: #edf3eb;
+        --o-fg-2: #cbd7ca;
+        --o-muted: #b4bfb2;
+        --o-hairline: #39443a;
+        --o-hairline-strong: #526153;
+        --o-primary: #a4d9ab;
+        --o-primary-hover: #bdebc0;
+        --o-primary-fg: #151a16;
+        --o-link-surface: #29372b;
+
+        --o-pos: #4fd19a;
+        --o-pos-bg: #1a3328;
+        --o-warn: #ebc84b;
+        --o-warn-bg: #382e1c;
+        --o-dest: #f57386;
+        --o-dest-bg: #3d211e;
+        --o-neut: #b4bfb2;
+        --o-neut-bg: #29372b;
+
+        --dom-plan: #b19bf0;
+        --dom-plan-bg: #2c273a;
+        --dom-cook: #eba05a;
+        --dom-cook-bg: #362e22;
+        --dom-pantry: #45cdd4;
+        --dom-pantry-bg: #1c3133;
+        --dom-garden: #94d454;
+        --dom-garden-bg: #25311e;
+        --dom-house: #d6a884;
+        --dom-house-bg: #362a22;
+        --dom-purchases: #f082aa;
+        --dom-purchases-bg: #38242d;
+        --dom-finance: #68b2e8;
+        --dom-finance-bg: #1f2b38;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        font-family: var(--sans);
+        font-size: 13px;
+        color: var(--o-fg);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      #message {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: var(--o-sheet);
+        border: 1px solid var(--o-hairline);
+        color: var(--o-muted);
+        font-size: 12.5px;
+      }
+
+      .card {
+        background: var(--o-sheet);
+        border: 1px solid var(--o-hairline);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+
+      /* Single-entity Orchard Index Card */
+      .single {
+        display: flex;
+      }
+
+      .rail {
+        width: 3px;
+        flex-shrink: 0;
+      }
+
+      .body {
+        flex: 1;
+        min-width: 0;
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .top {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+      }
+
+      .media {
+        width: 56px;
+        height: 56px;
+        border-radius: 6px;
+        overflow: hidden;
+        flex-shrink: 0;
+        border: 1px solid var(--o-hairline);
+        display: grid;
+        place-items: center;
+        font-size: 22px;
+      }
+
+      .media img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+
+      .head {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .eyebrow {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 4px;
+      }
+
+      .domain-label {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
+
+      .title {
+        font-family: var(--serif);
+        font-size: 19px;
+        line-height: 1.2;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        margin: 0;
+        color: var(--o-fg);
+        overflow-wrap: anywhere;
+      }
+
+      .code-btn {
+        appearance: none;
+        cursor: pointer;
+        font-family: var(--mono);
+        font-size: 11px;
+        line-height: 1;
+        padding: 3px 6px;
+        border-radius: 5px;
+        background: var(--o-well);
+        color: var(--o-fg-2);
+        border: 1px solid var(--o-hairline);
+        transition:
+          transform 100ms var(--ease),
+          border-color 120ms var(--ease);
+      }
+
+      .code-btn:hover {
+        border-color: var(--o-hairline-strong);
+      }
+
+      .code-btn:active {
+        transform: scale(0.96);
+      }
+
+      .badge {
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1;
+        padding: 3px 7px;
+        border-radius: 5px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .badge-positive {
+        background: var(--o-pos-bg);
+        color: var(--o-pos);
+      }
+
+      .badge-warning {
+        background: var(--o-warn-bg);
+        color: var(--o-warn);
+      }
+
+      .badge-destructive {
+        background: var(--o-dest-bg);
+        color: var(--o-dest);
+      }
+
+      .badge-neutral {
+        background: var(--o-neut-bg);
+        color: var(--o-neut);
+      }
+
+      .open-btn {
+        appearance: none;
+        text-decoration: none;
+        background: var(--o-primary);
+        color: var(--o-primary-fg);
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+        padding: 7px 10px;
+        border-radius: 6px;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition:
+          background 120ms var(--ease),
+          transform 100ms var(--ease);
+      }
+
+      .open-btn:hover {
+        background: var(--o-primary-hover);
+      }
+
+      .open-btn:active {
+        transform: scale(0.96);
+      }
+
+      .facts {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px 12px;
+        padding-top: 10px;
+        border-top: 1px solid var(--o-hairline);
+      }
+
+      .fact-k {
+        font-size: 11px;
+        color: var(--o-muted);
+        margin-bottom: 2px;
+      }
+
+      .fact-v {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--o-fg);
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+      }
+
+      .fact-v.mono {
+        font-family: var(--mono);
+        font-size: 12.5px;
+      }
+
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding-top: 10px;
+        border-top: 1px solid var(--o-hairline);
+      }
+
+      .link-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        background: var(--o-well);
+        border: 1px solid var(--o-hairline);
+        border-radius: 5px;
+        padding: 3px 7px;
+        font-size: 11.5px;
+        color: var(--o-fg-2);
+      }
+
+      .link-pill code {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--o-muted);
+      }
+
+      /* Multi-entity batch list */
+      .batch-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 14px;
+        background: var(--o-well);
+        border-bottom: 1px solid var(--o-hairline);
+        font-size: 11.5px;
+        color: var(--o-muted);
+      }
+
+      .batch-head strong {
+        color: var(--o-fg);
+        font-weight: 600;
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border-left: 3px solid transparent;
+      }
+
+      .row + .row {
+        border-top: 1px solid var(--o-hairline);
+      }
+
+      .row-media {
+        width: 38px;
+        height: 38px;
+        border-radius: 6px;
+        overflow: hidden;
+        flex-shrink: 0;
+        border: 1px solid var(--o-hairline);
+        display: grid;
+        place-items: center;
+        font-size: 16px;
+      }
+
+      .row-media img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+
+      .row-main {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .row-top {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .row-name {
+        font-weight: 600;
+        font-size: 13.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--o-fg);
+      }
+
+      .row-facts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 3px 8px;
+        margin-top: 3px;
+        font-size: 12px;
+        color: var(--o-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .row-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      .row-metric {
+        font-family: var(--mono);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        color: var(--o-fg);
+      }
+
+      .row-open {
+        color: var(--o-primary);
+        text-decoration: none;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 4px 7px;
+        border-radius: 5px;
+        background: var(--o-link-surface);
+      }
+
+      .missing {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 9px 12px;
+        border-radius: 8px;
+        border: 1px dashed var(--o-hairline-strong);
+        background: var(--o-sheet);
+        color: var(--o-muted);
+        font-size: 12px;
+        margin-top: 8px;
+      }
+
+      .missing code {
+        font-family: var(--mono);
+        color: var(--o-fg-2);
+      }
+
+      @media (max-width: 480px) {
+        .facts {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <p id="message" role="status">Loading records…</p>
+    <div id="records" aria-label="Cubby records"></div>
+    <script>
+      const records = document.getElementById("records");
+      const message = document.getElementById("message");
+      let requestId = 1;
+      const pendingLinks = new Set();
+
+      const DOMAINS = {
+        plan: { color: "var(--dom-plan)", bg: "var(--dom-plan-bg)" },
+        cook: { color: "var(--dom-cook)", bg: "var(--dom-cook-bg)" },
+        pantry: { color: "var(--dom-pantry)", bg: "var(--dom-pantry-bg)" },
+        garden: { color: "var(--dom-garden)", bg: "var(--dom-garden-bg)" },
+        house: { color: "var(--dom-house)", bg: "var(--dom-house-bg)" },
+        purchases: {
+          color: "var(--dom-purchases)",
+          bg: "var(--dom-purchases-bg)",
+        },
+        finance: { color: "var(--dom-finance)", bg: "var(--dom-finance-bg)" },
+      };
+
+      const send = (data) =>
+        window.parent.postMessage({ jsonrpc: "2.0", ...data }, "*");
+
+      const el = (tag, className, text) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+
+      const safeUrl = (value) => {
+        if (typeof value !== "string") return null;
+        try {
+          const url = new URL(value);
+          return url.protocol === "https:" || url.protocol === "http:"
+            ? url.href
+            : null;
+        } catch {
+          return null;
+        }
+      };
+
+      const status = (text) => {
+        message.hidden = false;
+        message.textContent = text;
+      };
+
+      const domainStyle = (domain) => DOMAINS[domain] || DOMAINS.house;
+
+      const copyButton = (shortcode) => {
+        const btn = el("button", "code-btn", shortcode);
+        btn.type = "button";
+        btn.title = "Copy " + shortcode;
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(shortcode).catch(() => {});
+          }
+          btn.textContent = "Copied ✓";
+          setTimeout(() => {
+            btn.textContent = shortcode;
+          }, 1100);
+        });
+        return btn;
+      };
+
+      const openLink = (href, className, label) => {
+        const link = el("a", className, label);
+        link.href = href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.addEventListener("click", (event) => {
+          event.preventDefault();
+          const id = ++requestId;
+          pendingLinks.add(id);
+          send({ id, method: "ui/open-link", params: { url: href } });
+        });
+        return link;
+      };
+
+      const mediaTile = (item, className) => {
+        const dom = domainStyle(item.domain);
+        const box = el("div", className);
+        box.style.background = dom.bg;
+        box.style.color = dom.color;
+        const fallback = () => {
+          box.replaceChildren();
+          box.textContent = item.glyph || "◫";
+        };
+        const imgUrl = safeUrl(item.imageUrl);
+        if (imgUrl) {
+          const img = document.createElement("img");
+          img.alt = "";
+          img.src = imgUrl;
+          img.addEventListener("error", fallback, { once: true });
+          box.append(img);
+        } else {
+          fallback();
+        }
+        return box;
+      };
+
+      const missingBlock = (item) => {
+        const row = el("div", "missing");
+        const left = el("span");
+        left.append(el("code", "", item.shortcode));
+        const reasonText =
+          item.reason === "unsupported_entity"
+            ? " · Preview not supported for this kind"
+            : " · Record not found";
+        left.append(document.createTextNode(reasonText));
+        row.append(left, el("span", "", "Unavailable"));
+        return row;
+      };
+
+      function renderSingle(item) {
+        const dom = domainStyle(item.domain);
+        const card = el("article", "card");
+        const wrap = el("div", "single");
+        const rail = el("div", "rail");
+        rail.style.background = dom.color;
+        const body = el("div", "body");
+
+        const top = el("div", "top");
+        const head = el("div", "head");
+        const eyebrow = el("div", "eyebrow");
+        const domLabel = el(
+          "span",
+          "domain-label",
+          item.entityLabel || "Record",
+        );
+        domLabel.style.color = dom.color;
+        eyebrow.append(domLabel, copyButton(item.shortcode));
+
+        if (item.badge && typeof item.badge.label === "string") {
+          const tone = [
+            "positive",
+            "warning",
+            "destructive",
+            "neutral",
+          ].includes(item.badge.tone)
+            ? item.badge.tone
+            : "neutral";
+          eyebrow.append(el("span", "badge badge-" + tone, item.badge.label));
+        }
+
+        head.append(eyebrow, el("h2", "title", item.name || item.shortcode));
+        top.append(mediaTile(item, "media"), head);
+
+        const href = safeUrl(item.href);
+        if (href) top.append(openLink(href, "open-btn", "Open ↗"));
+        body.append(top);
+
+        const facts = Array.isArray(item.facts)
+          ? item.facts.filter(
+              (f) =>
+                typeof f?.label === "string" && typeof f?.value === "string",
+            )
+          : [];
+        if (facts.length) {
+          const grid = el("div", "facts");
+          for (const fact of facts.slice(0, 6)) {
+            const cell = el("div");
+            cell.append(
+              el("div", "fact-k", fact.label),
+              el("div", fact.mono ? "fact-v mono" : "fact-v", fact.value),
+            );
+            grid.append(cell);
+          }
+          body.append(grid);
+        }
+
+        const links = Array.isArray(item.links)
+          ? item.links.filter(
+              (l) =>
+                typeof l?.shortcode === "string" &&
+                typeof l?.label === "string",
+            )
+          : [];
+        if (links.length) {
+          const bar = el("div", "links");
+          for (const ref of links.slice(0, 4)) {
+            const pill = el("span", "link-pill");
+            pill.append(
+              el("code", "", ref.shortcode),
+              document.createTextNode(ref.label),
+            );
+            bar.append(pill);
+          }
+          body.append(bar);
+        }
+
+        wrap.append(rail, body);
+        card.append(wrap);
+        return card;
+      }
+
+      function renderBatch(available, unavailable) {
+        const fragment = document.createDocumentFragment();
+        if (available.length) {
+          const card = el("section", "card");
+          const head = el("div", "batch-head");
+          const left = el("span");
+          const labels = [
+            ...new Set(
+              available.map((item) => item.entityLabel).filter(Boolean),
+            ),
+          ].slice(0, 4);
+          left.append(
+            el(
+              "strong",
+              "",
+              available.length +
+                (available.length === 1 ? " record" : " records"),
+            ),
+            document.createTextNode(
+              labels.length ? " · " + labels.join(" · ") : "",
+            ),
+          );
+          head.append(left, el("span", "", "Cubby"));
+          card.append(head);
+
+          for (const item of available) {
+            const dom = domainStyle(item.domain);
+            const row = el("article", "row");
+            row.style.borderLeftColor = dom.color;
+
+            const main = el("div", "row-main");
+            const top = el("div", "row-top");
+            top.append(
+              el("span", "row-name", item.name || item.shortcode),
+              copyButton(item.shortcode),
+            );
+            main.append(top);
+
+            const facts = Array.isArray(item.facts)
+              ? item.facts
+                  .filter(
+                    (f) =>
+                      typeof f?.label === "string" &&
+                      typeof f?.value === "string",
+                  )
+                  .slice(0, 3)
+              : [];
+            const factRow = el("div", "row-facts");
+            const kind = el("span", "", item.entityLabel || "Record");
+            kind.style.color = dom.color;
+            kind.style.fontWeight = "500";
+            factRow.append(kind);
+            if (facts.length) {
+              factRow.append(
+                el(
+                  "span",
+                  "",
+                  facts.map((f) => f.label + ": " + f.value).join(" · "),
+                ),
+              );
+            }
+            main.append(factRow);
+
+            const right = el("div", "row-right");
+            if (typeof item.heroValue === "string" && item.heroValue) {
+              right.append(el("span", "row-metric", item.heroValue));
+            }
+            const href = safeUrl(item.href);
+            if (href) right.append(openLink(href, "row-open", "↗"));
+
+            row.append(mediaTile(item, "row-media"), main, right);
+            card.append(row);
+          }
+          fragment.append(card);
+        }
+
+        for (const item of unavailable) {
+          fragment.append(missingBlock(item));
+        }
+        return fragment;
+      }
+
+      function render(result) {
+        records.replaceChildren();
+        if (result?.isError) {
+          status("Preview unavailable. See the tool response for details.");
+          return;
+        }
+        const items = result?.structuredContent?.items;
+        if (!Array.isArray(items)) {
+          status("Preview unavailable: invalid response.");
+          return;
+        }
+        const valid = items.filter((i) => i && typeof i.shortcode === "string");
+        if (!valid.length) {
+          status("No records to show.");
+          return;
+        }
+        message.hidden = true;
+
+        const available = valid.filter((i) => i.status === "available");
+        const unavailable = valid.filter((i) => i.status !== "available");
+        if (available.length === 1 && unavailable.length === 0) {
+          records.append(renderSingle(available[0]));
+        } else {
+          records.append(renderBatch(available, unavailable));
+        }
+      }
+
+      function applyContext(context) {
+        if (context?.theme === "dark" || context?.theme === "light") {
+          document.documentElement.dataset.theme = context.theme;
+          document.documentElement.style.colorScheme = context.theme;
+        }
+        for (const [key, value] of Object.entries(
+          context?.styles?.variables ?? {},
+        )) {
+          if (key.startsWith("--") && typeof value === "string") {
+            document.documentElement.style.setProperty(key, value);
+          }
+        }
+      }
+
+      const observer = new ResizeObserver(() =>
+        send({
+          method: "ui/notifications/size-changed",
+          params: {
+            width: document.documentElement.clientWidth,
+            height: document.body.scrollHeight,
+          },
+        }),
+      );
+
+      window.addEventListener("message", (event) => {
+        if (event.source !== window.parent || event.data?.jsonrpc !== "2.0")
+          return;
+        const data = event.data;
+        if (data.id === 1) {
+          if (data.error) {
+            status("Preview could not connect to this host.");
+            return;
+          }
+          applyContext(data.result?.hostContext);
+          send({ method: "ui/notifications/initialized", params: {} });
+          observer.observe(document.body);
+        }
+        if (
+          pendingLinks.delete(data.id) &&
+          (data.error || data.result?.isError)
+        ) {
+          status("Could not open Cubby. Use the link in the tool response.");
+        }
+        if (data.method === "ui/notifications/tool-result") render(data.params);
+        if (data.method === "ui/notifications/host-context-changed")
+          applyContext(data.params);
+        if (data.method === "ui/notifications/tool-cancelled") {
+          records.replaceChildren();
+          status("Preview cancelled.");
+        }
+        if (data.method === "ui/resource-teardown") {
+          observer.disconnect();
+          send({ id: data.id, result: {} });
+        }
+      });
+
+      send({
+        id: 1,
+        method: "ui/initialize",
+        params: {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "Cubby entity preview", version: "1.0.0" },
+          appCapabilities: {},
+        },
+      });
+    </script>
+  </body>
+</html>

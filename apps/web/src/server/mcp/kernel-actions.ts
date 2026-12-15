@@ -26,6 +26,7 @@ import {
   mcpResultsEnvelope,
   projectEntityResult,
 } from "~/contracts/mcp-projections";
+import { entityCardsInput, entityCardsOutput } from "~/contracts/mcp.contract";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
@@ -80,6 +81,7 @@ import {
   type McpBatchConfig,
   runMcpBatch,
 } from "./batch";
+import { readEntityCards } from "./entity-cards";
 import {
   entitySelectedResultSchema,
   projectSelection,
@@ -538,6 +540,16 @@ export const createKernelMcpActions = (
     /**
      * A read-only preview of creation, relation changes, or a Vendor or FinancialTransaction merge.
      */
+    renderCards: {
+      input: entityCardsInput,
+      output: entityCardsOutput,
+      run: async (raw, principal) =>
+        readEntityCards(
+          principal.context,
+          entityCardsInput.parse(raw),
+          execute,
+        ),
+    },
     preview: {
       input: z.union([
         entityPreviewInputSchema,

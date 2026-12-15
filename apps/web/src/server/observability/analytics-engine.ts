@@ -34,6 +34,7 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `blob10`:  release (short commit sha or `"unknown"`)
  *    - `blob11`:  runId (UUID or `""`)
  *    - `blob12`:  errorReason (public AppError reason code or `""`)
+ *    - `blob13`:  forwardedClient (`X-Forwarded-User-Agent` from MCP portal or `""`)
  *    - `double1`: registeredAtCall (`1` | `0`)
  *    - `double2`: durationMs
  *    - `double3`: resultBytes
@@ -112,6 +113,7 @@ export function recordMcpToolCall(
         event.release,
         event.runId ?? "",
         event.errorReason ?? "",
+        event.forwardedClient ?? "",
       ],
       doubles: [
         event.registeredAtCall ? 1 : 0,

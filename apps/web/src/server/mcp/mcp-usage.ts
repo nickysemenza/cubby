@@ -70,11 +70,16 @@ const surfaceLabel = (surface: string): string => {
 
 const clientLabel = (
   clientId: string | null,
+  forwardedClient: string | null,
   clientNamesById: ReadonlyMap<string, string | null>,
 ): string => {
-  if (clientId === "cubby-agent") return "Cubby in-app agent";
-  if (!clientId) return "Unknown client";
-  return clientNamesById.get(clientId) ?? clientId;
+  const base =
+    clientId === "cubby-agent"
+      ? "Cubby in-app agent"
+      : clientId
+        ? (clientNamesById.get(clientId) ?? clientId)
+        : "Unknown client";
+  return forwardedClient ? `${base} · ${forwardedClient}` : base;
 };
 
 const timestampSchema = z.string().transform(parseAnalyticsTimestamp);
@@ -114,6 +119,7 @@ const toolUserRowSchema = z.object({
 const toolClientRowSchema = z.object({
   toolName: z.string(),
   clientId: z.string(),
+  forwardedClient: z.string().optional().default(""),
   calls: analyticsCountSchema,
 });
 
@@ -150,6 +156,7 @@ const activityRowSchema = z.object({
   surface: z.string(),
   userId: z.string(),
   clientId: z.string(),
+  forwardedClient: z.string().optional().default(""),
   entity: z.string(),
   release: z.string(),
   registeredAtCall: z.union([z.number(), z.string()]).transform(Number),
@@ -228,6 +235,7 @@ interface McpUsageAggregateData {
     toolName: string;
     id: string | null;
     name: string | null;
+    forwardedClient: string | null;
   }>;
   userBreakdown: Array<{ key: string; label: string; count: number }>;
   clientBreakdown: Array<{ key: string; label: string; count: number }>;
@@ -356,10 +364,11 @@ export async function getMcpUsageAggregateData(
       `SELECT
         blob2 AS toolName,
         blob7 AS clientId,
+        blob13 AS forwardedClient,
         SUM(_sample_interval) AS calls
       FROM ${dataset}
       WHERE ${callsWhere}
-      GROUP BY toolName, clientId`,
+      GROUP BY toolName, clientId, forwardedClient`,
       toolClientRowSchema,
       options,
     ),
@@ -504,26 +513,48 @@ export async function getMcpUsageAggregateData(
     })
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 
-  const clientCounts = new Map<string | null, number>();
+  const clientCounts = new Map<
+    string,
+    { clientId: string | null; forwardedClient: string | null; count: number }
+  >();
   const toolClients: Array<{
     toolName: string;
     id: string | null;
     name: string | null;
+    forwardedClient: string | null;
   }> = [];
   for (const row of toolClientRows) {
     const clientId = row.clientId.length > 0 ? row.clientId : null;
+    const forwardedClient = blobOrNull(row.forwardedClient);
     toolClients.push({
       toolName: row.toolName,
       id: clientId,
       name: clientId ? (directory.clientNamesById.get(clientId) ?? null) : null,
+      forwardedClient,
     });
-    clientCounts.set(clientId, (clientCounts.get(clientId) ?? 0) + row.calls);
+    const bucketKey = forwardedClient
+      ? `${clientId ?? "unknown"}::${forwardedClient}`
+      : (clientId ?? "unknown");
+    const existing = clientCounts.get(bucketKey);
+    if (existing) {
+      existing.count += row.calls;
+    } else {
+      clientCounts.set(bucketKey, {
+        clientId,
+        forwardedClient,
+        count: row.calls,
+      });
+    }
   }
   const clientBreakdown = [...clientCounts.entries()]
-    .map(([clientId, count]) => ({
-      key: clientId ?? "unknown",
-      label: clientLabel(clientId, directory.clientNamesById),
-      count,
+    .map(([key, entry]) => ({
+      key,
+      label: clientLabel(
+        entry.clientId,
+        entry.forwardedClient,
+        directory.clientNamesById,
+      ),
+      count: entry.count,
     }))
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 
@@ -621,6 +652,7 @@ export async function listMcpUsageActivity(
     toolName?: string;
     userId?: string;
     clientId?: string | null;
+    forwardedClient?: string;
     surface?: McpToolCallSurface;
     outcome?: McpToolCallOutcome;
     action?: string;
@@ -657,6 +689,9 @@ export async function listMcpUsageActivity(
   }
   if (input.clientId !== undefined) {
     conditions.push(`blob7 = ${sqlStringLiteral(input.clientId ?? "")}`);
+  }
+  if (input.forwardedClient !== undefined) {
+    conditions.push(`blob13 = ${sqlStringLiteral(input.forwardedClient)}`);
   }
   if (input.surface) {
     conditions.push(`blob5 = ${sqlStringLiteral(input.surface)}`);
@@ -698,6 +733,7 @@ export async function listMcpUsageActivity(
         blob9 AS action,
         blob10 AS release,
         blob12 AS errorReason,
+        blob13 AS forwardedClient,
         double1 AS registeredAtCall
       FROM ${dataset}
       WHERE ${conditions.join(" AND ")}
@@ -748,6 +784,7 @@ export async function listMcpUsageActivity(
         name: clientId
           ? (directory.clientNamesById.get(clientId) ?? null)
           : null,
+        forwardedClient: blobOrNull(row.forwardedClient),
       },
     });
   }

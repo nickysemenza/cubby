@@ -158,8 +158,18 @@ describe("MCP usage Analytics Engine reads", () => {
       if (sql.includes("GROUP BY toolName, clientId")) {
         return Response.json({
           data: [
-            { toolName: "entity_read", clientId: "claude-oauth", calls: 3 },
-            { toolName: "entity_read", clientId: "cubby-agent", calls: 2 },
+            {
+              toolName: "entity_read",
+              clientId: "claude-oauth",
+              forwardedClient: "claude-code",
+              calls: 3,
+            },
+            {
+              toolName: "entity_read",
+              clientId: "cubby-agent",
+              forwardedClient: "",
+              calls: 2,
+            },
           ],
         });
       }
@@ -232,7 +242,11 @@ describe("MCP usage Analytics Engine reads", () => {
       { key: "user_1", label: "Alex", count: 5 },
     ]);
     expect(result.clientBreakdown).toEqual([
-      { key: "claude-oauth", label: "Claude Desktop", count: 3 },
+      {
+        key: "claude-oauth::claude-code",
+        label: "Claude Desktop · claude-code",
+        count: 3,
+      },
       { key: "cubby-agent", label: "Cubby in-app agent", count: 2 },
     ]);
     expect(result.surfaceBreakdown).toEqual([
@@ -290,6 +304,7 @@ describe("MCP usage Analytics Engine reads", () => {
             surface: "external_mcp",
             userId: "user_1",
             clientId: "claude-oauth",
+            forwardedClient: "claude-code",
             entity: "product",
             release: "abc1234",
             registeredAtCall: 1,
@@ -339,7 +354,11 @@ describe("MCP usage Analytics Engine reads", () => {
       occurredAt: new Date("2026-12-04T16:00:00.000Z"),
       ingestedAt: new Date("2026-12-04T16:00:00.000Z"),
       user: { id: "user_1", name: "Alex", email: "alex@example.com" },
-      client: { id: "claude-oauth", name: "Claude Desktop" },
+      client: {
+        id: "claude-oauth",
+        name: "Claude Desktop",
+        forwardedClient: "claude-code",
+      },
     });
     expect(page1.nextCursor).toBeTruthy();
 
@@ -351,6 +370,7 @@ describe("MCP usage Analytics Engine reads", () => {
         action: "mail_resolve",
         errorKind: "refusal",
         errorReason: "MAIL_EVIDENCE_STALE",
+        forwardedClient: "claude-code",
         limit: 2,
       },
       { token: "synthetic-token", fetch: fetchMock, loadDirectory },
@@ -358,6 +378,7 @@ describe("MCP usage Analytics Engine reads", () => {
     expect(capturedSql[1]).toContain("blob9 = 'mail_resolve'");
     expect(capturedSql[1]).toContain("blob4 = 'refusal'");
     expect(capturedSql[1]).toContain("blob12 = 'MAIL_EVIDENCE_STALE'");
+    expect(capturedSql[1]).toContain("blob13 = 'claude-code'");
     expect(page2.entries[1]).toMatchObject({
       action: "mail_resolve",
       errorKind: "refusal",
