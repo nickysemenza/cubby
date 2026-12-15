@@ -1,10 +1,16 @@
 import { z } from "zod";
 
+import { isExcludedDietaryMirrorSource } from "./dietary-mirror";
 import { externalIdSource } from "./external-id";
 import { mealFoodNutrients } from "./meal-fields";
 
 export const sourceRowIdentity = z.strictObject({
-  source: externalIdSource,
+  source: externalIdSource
+    .max(64)
+    .refine((source) => !isExcludedDietaryMirrorSource(source), {
+      message:
+        "Health dietary mirrors cannot be logged as additional servings.",
+    }),
   rowKey: z
     .string()
     .trim()

@@ -377,6 +377,15 @@ describe("historical Meal batches", () => {
   it("serializes a concurrent Diary log and a historical apply into one empty slot", async () => {
     const memberId = (await owner()).shortcode;
     const input = batch(memberId, [manual("historical")]);
+    for (const source of [
+      "healthkit",
+      "apple-health-dietary",
+      "health-mirror",
+    ]) {
+      expect(
+        historicalMealBatchInput.safeParse({ ...input, source }).success,
+      ).toBe(false);
+    }
     const preview = await run(input);
     const current = diaryLogInput.parse({
       date,
