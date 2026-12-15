@@ -1,6 +1,6 @@
 ---
 name: cubby-meal-logging
-description: Log a real eating event into Cubby's meal, recipe, ingredient, and nutrition model. Use when the user describes food eaten, asks to log calories/macros, identifies a Product/recipe they ate, adds another person's portion, or previews historical food logs.
+description: Log a real eating event into Cubby's meal, recipe, ingredient, and nutrition model. Use when the user describes food eaten, asks to log calories/macros, identifies a Product/recipe they ate, or adds another person's portion.
 ---
 
 # Log a meal in Cubby
@@ -29,15 +29,12 @@ recipes.
 
 ## Resolve nutrition and lines
 
-Reuse the matching Product, Ingredient or Recipe. Verify the barcode, label,
-portion units and preparation state before linking. A catalog link uses live
-nutrition, so a correction to the catalog can change earlier servings.
-
-For an unidentified dish, log a named manual food on the meal with the known
-nutrients for that serving. Mark estimates explicitly. Leave missing nutrients
-unknown and preserve reported zeros. Create a Recipe when the ingredients and
-yield are known and portions or leftovers matter. Skip trace seasonings and
-water and include oil or material seasoning.
+Use the cheapest reliable source: exact Product/UPC, branded label plus USDA
+(verify GTIN), prep-matched SR Legacy/Foundation `fdc_id`, or `labelNutrition`
+on a meal-dated Product for one-off estimates. For generic foods, create
+`"<name> (generic)"` with `fdc_id` and ingredient link; preserve actual UPCs.
+Skip trace seasonings and water; include oil or material seasoning. Repoint a
+wrongly linked Product, never a shared ingredient.
 
 Match cooked vs. raw state (watch `raw_cooked_mismatch` and
 `subrecipe_weight_yield_missing` warnings):
@@ -72,25 +69,3 @@ Set `intakeIntent: "logged"` only for portions eaten. For each eater, call
 food’s `intakeState` is `logged` even when planned meals make the day `partial`.
 Report consumed kcal/protein/carbs/fat from `nutrition`. Label projections,
 estimates, assumed meals and missing values.
-
-## Preview a historical food log
-
-1. Group one member's individual servings by household date and meal slot.
-   Keep source times in evidence. Use a stable source slug and a unique
-   `rowKey` per original serving, including identical servings. Keep keys
-   stable across sorting, retries and overlapping exports.
-2. Call `nutrition_read.preview_historical_batch` with up to 64 rows across
-   up to 32 slots. Compare the existing foods and portions side by side with
-   incoming foods. Check conversions against the source serving. Keep daily
-   totals and estimates of weight trend or expenditure for local comparison.
-   Exclude mirrored Health dietary records.
-3. Review overlaps with the member. Choose `targetMealId` to append to a
-   particular meal, choose `add` or `skip` per overlap, then preview again.
-   Stop at preview unless the member has authorized the write.
-4. Send the reviewed batch unchanged with its `previewToken` to
-   `nutrition.apply_historical_batch`. Retry a lost response using the same
-   keys. On a stale preview or a changed or deleted entry, inspect the new
-   preview before proceeding. Never mint fresh keys to bypass conflicts.
-5. Verify the affected days with `nutrition_read.daily_intake`. Explain
-   differences from the source using the reviewed amounts, catalog nutrition,
-   omitted duplicates and day boundaries. Keep the original log intact.

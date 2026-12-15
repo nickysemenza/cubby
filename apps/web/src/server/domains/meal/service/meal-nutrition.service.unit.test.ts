@@ -132,7 +132,6 @@ describe("meal nutrition intake unification", () => {
             eaterName: "Synthetic Member",
             amount: { value: 1, unit: "serving" },
             confirmedAt: null,
-            provenance: null,
             intakeIntent: "planned",
             intakeUpdatedAt: null,
             mealRecipeId,
@@ -159,7 +158,6 @@ describe("meal nutrition intake unification", () => {
             eaterName: "Synthetic Member",
             amount: { value: 1, unit: "serving" },
             confirmedAt: null,
-            provenance: null,
             intakeIntent: "planned",
             intakeUpdatedAt: null,
             mealRecipeId,
@@ -183,7 +181,6 @@ describe("meal nutrition intake unification", () => {
         foods: [
           // Explicit logged breakfast direct food (300 kcal, exact)
           {
-            provenance: null,
             entry: {
               id: "00000000-0000-4000-8000-000000000041" as MealFoodEntryId,
               mealId: breakfastId,
@@ -214,7 +211,6 @@ describe("meal nutrition intake unification", () => {
           },
           // Skipped breakfast coffee (200 kcal) -> excluded from actual AND projected
           {
-            provenance: null,
             entry: {
               id: "00000000-0000-4000-8000-000000000042" as MealFoodEntryId,
               mealId: breakfastId,
@@ -245,7 +241,6 @@ describe("meal nutrition intake unification", () => {
           },
           // Planned dinner dessert (250 kcal, rough estimate) -> projected only!
           {
-            provenance: null,
             entry: {
               id: "00000000-0000-4000-8000-000000000043" as MealFoodEntryId,
               mealId: dinnerId,
@@ -283,7 +278,7 @@ describe("meal nutrition intake unification", () => {
           [dinnerId, dinnerMeal],
         ]),
         productById: new Map(),
-        ingredientSource: () => ({ kind: "unavailable" }),
+        ingredientById: new Map(),
         decisionTotalsByMealRecipeId: new Map(),
       },
       clock,
@@ -403,7 +398,6 @@ describe("meal nutrition intake unification", () => {
         portions: [],
         foods: [
           {
-            provenance: null,
             entry: {
               id: "00000000-0000-4000-8000-000000000071" as MealFoodEntryId,
               mealId: day1MealId,
@@ -433,7 +427,6 @@ describe("meal nutrition intake unification", () => {
             ingredientDeletedAt: null,
           },
           {
-            provenance: null,
             entry: {
               id: "00000000-0000-4000-8000-000000000073" as MealFoodEntryId,
               mealId: day3MealId,

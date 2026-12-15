@@ -72,7 +72,6 @@ export async function requireHealthAccess(
   actor: ActorContext,
   memberId: LedgerPartyId,
   purpose: "read" | "history",
-  options?: { lockGrant: true },
 ) {
   const owner = await currentMemberLedgerParty(db, actor);
   if (!owner || (purpose === "history" && owner.id !== memberId)) denied();
@@ -84,13 +83,12 @@ export async function requireHealthAccess(
     actor.runId
   )
     denied();
-  const query = getDb(db)
+  const [access] = await getDb(db)
     .select()
     .from(grant)
     .where(
       and(eq(grant.memberId, memberId), eq(grant.client, actor.oauthClientId)),
     );
-  const [access] = await (options?.lockGrant ? query.for("share") : query);
   if (!access?.[purpose]) denied();
 }
 export async function archiveMember(

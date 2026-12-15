@@ -20,7 +20,6 @@ import {
   setMealIntakeIntentOut,
 } from "@cubby/schemas/meal";
 import type { MealKind, MealType } from "@cubby/schemas/meal-classification";
-import type { MealSourceAttribution } from "@cubby/schemas/meal-source";
 import { type NutritionTotals } from "@cubby/schemas/nutrition";
 import type {
   RecipeDecisions,
@@ -57,7 +56,6 @@ import {
   meal,
   mealRecipe,
   mealRecipePortion,
-  mealSourceReceipt,
   recipe,
 } from "~/server/db/schema";
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
@@ -69,7 +67,6 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { mealSourceAttribution } from "./food";
 import { effectiveMealRecipeTotals, needsLiveDecisionTotals } from "./helpers";
 
 type PortionRow = {
@@ -86,7 +83,6 @@ type PortionRow = {
   ledgerPartyKind: "member" | "guest" | "household";
   amount: MealFoodAmount;
   confirmedAt: Date | null;
-  provenance: MealSourceAttribution | null;
   intakeIntent: MealIntakeIntent | null;
   intakeUpdatedAt: Date | null;
 };
@@ -199,41 +195,6 @@ export const portionTotalsFor = (
     },
   ).totals;
 
-/** Only treat measured weight or a definite count as evidence of over-allocation. */
-export function definiteRecipePortionShare(
-  amount: MealFoodAmount | null,
-  {
-    sourceRecipe,
-    basis,
-    scale,
-    actualYieldGrams,
-  }: {
-    sourceRecipe: { servings: number | null; yield: RecipeYield | null };
-    basis: MealPreparationYieldBasis;
-    scale: number;
-    actualYieldGrams: number | null;
-  },
-): number {
-  if (
-    !amount ||
-    (actualYieldGrams == null && safeConvertAmount(amount, [], "weight").isOk())
-  )
-    return 0;
-  const share = calculateFoodAmount(amount, {
-    kind: "recipe",
-    batch: pendingTotals("totals_missing"),
-    yieldBasis: basis,
-    recipeYield: sourceRecipe.yield,
-    servings: sourceRecipe.servings,
-    scale,
-  }).batchShare;
-  return share.status === "complete" || share.status === "partial"
-    ? share.lower
-    : 0;
-}
-
-export const recipePortionExceedsBatch = (share: number) => share > 1 + 1e-9;
-
 /**
  * Resolve the yield basis for a preparation's changes and confirm the
  * definite shares they assign do not exceed the actual cooked yield (or the
@@ -292,6 +253,8 @@ const resolveYieldBasisAndValidateShares = async (
     .select({
       servings: recipe.servings,
       yield: recipe.yield,
+      totals: recipe.totals,
+      totalsComputedAt: recipe.totalsComputedAt,
     })
     .from(recipe)
     .where(and(eq(recipe.id, occurrence.recipeId), notDeleted(recipe)));
@@ -305,22 +268,37 @@ const resolveYieldBasisAndValidateShares = async (
     sourceRecipe.yield,
     occurrence.scale,
   );
-  const definiteShares = [...finalAmounts.values()].map((amount) =>
-    definiteRecipePortionShare(amount, {
-      sourceRecipe,
-      basis,
+  const definiteShares = [...finalAmounts.values()].map((amount) => {
+    // Estimated cooked weight is advisory, not evidence of over-allocation.
+    if (
+      !amount ||
+      (nextActualYield == null &&
+        safeConvertAmount(amount, [], "weight").isOk())
+    )
+      return 0;
+    const share = calculateFoodAmount(amount, {
+      kind: "recipe",
+      batch: batchTotalsFor(
+        sourceRecipe.totals,
+        sourceRecipe.totalsComputedAt,
+        occurrence.scale,
+      ),
+      yieldBasis: basis,
+      recipeYield: sourceRecipe.yield,
+      servings: sourceRecipe.servings,
       scale: occurrence.scale,
-      actualYieldGrams: nextActualYield,
-    }),
-  );
+    }).batchShare;
+    return share.status === "complete" || share.status === "partial"
+      ? share.lower
+      : 0;
+  });
   const sharedShare =
     nextActualYield != null && nextSharedGrams > 0
       ? nextSharedGrams / nextActualYield
       : 0;
   if (
-    recipePortionExceedsBatch(
-      definiteShares.reduce((sum, share) => sum + share, 0) + sharedShare,
-    )
+    definiteShares.reduce((sum, share) => sum + share, 0) + sharedShare >
+    1 + 1e-9
   )
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -347,7 +325,7 @@ export const saveMealRecipePreparation = async (
   db: Database,
   input: SaveMealRecipePreparationInput,
   actor: ActorContext,
-  options?: { consumedAt?: Date; insertOnly?: boolean },
+  options?: { insertOnly: boolean },
 ): Promise<SaveMealRecipePreparationOut> =>
   withTransaction(db, async (tx) => {
     const [candidateOccurrence] = await tx
@@ -513,7 +491,7 @@ export const saveMealRecipePreparation = async (
       // saved. A later amount correction must not rewrite when it was consumed.
       const confirmedAt =
         nextIntent === "logged"
-          ? (prior?.confirmedAt ?? options?.consumedAt ?? now)
+          ? (prior?.confirmedAt ?? now)
           : nextIntent === "planned" || nextIntent === "skipped"
             ? null
             : (prior?.confirmedAt ?? null);
@@ -818,7 +796,6 @@ const getMealPreparationsRaw = async (
       decisionTotals: mealRecipe.decisionTotals,
       decisionTotalsComputedAt: mealRecipe.decisionTotalsComputedAt,
       portionId: mealRecipePortion.id,
-      provenance: mealSourceAttribution,
       targetMealId: targetMeal.id,
       targetMealShortcode: targetMeal.shortcode,
       targetMealDate: targetMeal.date,
@@ -848,13 +825,6 @@ const getMealPreparationsRaw = async (
       and(
         eq(mealRecipePortion.mealRecipeId, mealRecipe.id),
         notDeleted(mealRecipePortion),
-      ),
-    )
-    .leftJoin(
-      mealSourceReceipt,
-      and(
-        eq(mealSourceReceipt.portionId, mealRecipePortion.id),
-        eq(mealSourceReceipt.memberId, mealRecipePortion.ledgerPartyId),
       ),
     )
     .leftJoin(
@@ -967,7 +937,6 @@ const getMealPreparationsRaw = async (
         ledgerPartyKind: row.ledgerPartyKind,
         amount: row.amount,
         confirmedAt: row.confirmedAt,
-        provenance: row.provenance,
         intakeIntent: row.intakeIntent,
         intakeUpdatedAt: row.intakeUpdatedAt,
       });
@@ -1086,7 +1055,6 @@ const getMealPreparationsRaw = async (
         intakeState: intake.state,
         intakeSource: intake.source,
         nextTransitionAt: intake.nextTransitionAt,
-        provenance: portion.provenance ?? undefined,
         servedHere,
         totals,
       };

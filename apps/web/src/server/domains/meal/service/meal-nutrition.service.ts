@@ -13,6 +13,7 @@ import {
   type MealNutritionOut,
   type MealNutritionPerson,
 } from "@cubby/schemas/meal";
+import { rawProductDetail } from "@cubby/schemas/product-raw-read";
 import type {
   RecipeDecisions,
   RecipeTotals,
@@ -30,16 +31,33 @@ import {
 } from "~/lib/meal-intake";
 import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
 import type { Database } from "~/server/db";
+import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getMealNutritionRows } from "~/server/domains/meal/repo/food";
-import { loadMealFoodCatalog } from "~/server/domains/meal/repo/food-catalog";
 import { needsLiveDecisionTotals } from "~/server/domains/meal/repo/helpers";
 import {
   effectiveBatchTotalsFor,
   yieldBasisFor,
 } from "~/server/domains/meal/repo/portions";
+import { productScaffold } from "~/server/domains/product/repo/crud";
+import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
+import {
+  batchEnrichWithFood,
+  type UsdaFoodBatchPort,
+} from "~/server/domains/usda-food/repo/usda-helpers";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
+import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+const nutritionProduct = rawProductDetail.pick({
+  id: true,
+  price: true,
+  // Costing prefers the retained effective price over the manual assignment.
+  pricing: true,
+  unitMappings: true,
+  labelNutrition: true,
+  primaryGtin: true,
+  fdc_id: true,
+});
 
 type MealNutritionRows = Awaited<ReturnType<typeof getMealNutritionRows>>;
 type NutritionMealOut = typeof nutritionMeal._output;
@@ -69,17 +87,61 @@ async function hydrateMealNutritionRows(
     }),
   );
 
-  const { productById, ingredientSource } = await loadMealFoodCatalog(
-    db,
-    usdaClient,
-    rows.foods.flatMap((row) =>
-      row.productId && row.productDeletedAt == null ? [row.productId] : [],
+  const productCodes = [
+    ...new Set(
+      rows.foods.flatMap((row) =>
+        row.productId && row.productDeletedAt == null ? [row.productId] : [],
+      ),
     ),
-    rows.foods.flatMap((row) =>
-      row.entry.ingredientId && row.ingredientDeletedAt == null
-        ? [row.entry.ingredientId]
-        : [],
+  ];
+  const products = productCodes.length
+    ? await batchEnrichWithFood(
+        (
+          await productScaffold.get(
+            db,
+            productCodes.map((code) => code.toUpperCase()),
+            Object.keys(nutritionProduct.shape),
+          )
+        ).data.map((row) => nutritionProduct.parse(row)),
+        foodLookupParamFromProduct,
+        usdaClient,
+      )
+    : [];
+  const productById = new Map(products.map((p) => [p.id, p]));
+
+  const ingredientIds = [
+    ...new Set(
+      rows.foods.flatMap((row) =>
+        row.entry.ingredientId && row.ingredientDeletedAt == null
+          ? [row.entry.ingredientId]
+          : [],
+      ),
     ),
+  ];
+  const initialIngredients = ingredientIds.length
+    ? await getCostingIngredientsByIDs(db, usdaClient, ingredientIds)
+    : [];
+  const loadedIngCodes = new Set(initialIngredients.map((i) => i.id));
+  const derivedSourceCodes = [
+    ...new Set(
+      initialIngredients.flatMap((i) =>
+        i.derivedFromIngredientId &&
+        !loadedIngCodes.has(i.derivedFromIngredientId)
+          ? [i.derivedFromIngredientId]
+          : [],
+      ),
+    ),
+  ];
+  const derivedSources =
+    derivedSourceCodes.length > 0
+      ? await getCostingIngredientsByIDs(
+          db,
+          usdaClient,
+          await resolveAllPresent(db, "ingredient", derivedSourceCodes),
+        )
+      : [];
+  const ingredientById = new Map(
+    [...initialIngredients, ...derivedSources].map((i) => [i.id, i]),
   );
 
   const decisionEntries: Array<{
@@ -123,7 +185,7 @@ async function hydrateMealNutritionRows(
   return {
     mealsByInternalId,
     productById,
-    ingredientSource,
+    ingredientById,
     decisionTotalsByMealRecipeId,
   };
 }
@@ -140,7 +202,7 @@ export function assembleMealNutrition(
   const {
     mealsByInternalId,
     productById,
-    ingredientSource,
+    ingredientById,
     decisionTotalsByMealRecipeId,
   } = hydrated;
   const rawMealByInternalId = new Map(rows.meals.map((m) => [m.id, m]));
@@ -234,7 +296,6 @@ export function assembleMealNutrition(
         mealRecipeId: p.mealRecipeId,
         recipeId: p.recipeId,
         sourceMealId: p.sourceMealId,
-        provenance: p.provenance ?? undefined,
         isEstimate: false,
         intakeState: intake.state,
         intakeIntent: intake.intent,
@@ -263,7 +324,6 @@ export function assembleMealNutrition(
       meal,
       amount,
       isEstimate: e.isEstimate,
-      provenance: row.provenance ?? undefined,
       intakeState: intake.state,
       intakeIntent: intake.intent,
       intakeSource: intake.source,
@@ -295,6 +355,18 @@ export function assembleMealNutrition(
       row.ingredientId &&
       row.ingredientName
     ) {
+      const source =
+        row.ingredientDeletedAt == null
+          ? ingredientById.get(
+              parseShortcodeFor("ingredient", row.ingredientId),
+            )
+          : undefined;
+      const derivedParent =
+        source?.derivedFromIngredientId &&
+        source.yieldFactor != null &&
+        source.nutritionMode
+          ? ingredientById.get(source.derivedFromIngredientId)
+          : undefined;
       append(
         row.eaterId,
         row.eaterName,
@@ -305,10 +377,22 @@ export function assembleMealNutrition(
           name: row.ingredientName,
           ...calculateFoodAmount(
             amount,
-            row.ingredientDeletedAt == null
-              ? ingredientSource(
-                  parseShortcodeFor("ingredient", row.ingredientId),
-                )
+            source
+              ? {
+                  kind: "ingredient",
+                  ingredient: source,
+                  ...(derivedParent &&
+                  source.yieldFactor != null &&
+                  source.nutritionMode
+                    ? {
+                        derivedSource: {
+                          ingredient: derivedParent,
+                          yieldFactor: source.yieldFactor,
+                          nutritionMode: source.nutritionMode,
+                        },
+                      }
+                    : {}),
+                }
               : { kind: "unavailable" },
           ),
         }),

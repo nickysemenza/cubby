@@ -13,6 +13,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -23,7 +24,6 @@ import {
 } from "~/server/db/schema";
 import { saveMealFoodsTx } from "~/server/domains/meal/repo/food";
 import { saveMealRecipePreparation } from "~/server/domains/meal/repo/portions";
-import { lockMealSlots } from "~/server/domains/meal/repo/slot-lock";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -373,10 +373,11 @@ export async function saveDiaryPreparationTx(
   );
 }
 
-// Take the same lock as historical writes before any source row locks.
+// Take the same lock as other Diary writes before any source row locks.
 async function lockSlot(
   tx: DrizzleTransaction,
   input: Omit<DiaryMoveInput, "entry">,
 ) {
-  if (!input.targetMealId) await lockMealSlots(tx, [input]);
+  if (!input.targetMealId)
+    await advisoryXactLock(tx, "meal-slot", `${input.date}:${input.mealType}`);
 }

@@ -5,6 +5,7 @@ import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
   databaseForTransaction,
   getDb,
@@ -12,7 +13,6 @@ import {
 } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { meal, mealRecipe, mealRecipePortion } from "~/server/db/schema";
-import { lockMealSlots } from "~/server/domains/meal/repo/slot-lock";
 
 import { saveDiaryPreparationTx } from "./move";
 
@@ -73,7 +73,11 @@ describe("serving leftovers in a diary slot", () => {
     const { winner: target, loser: result } = await raceUniqueInsert(ctx, {
       winner: ({ markWinnerReady, releaseSignal }) =>
         withTransaction(ctx.db, async (tx) => {
-          await lockMealSlots(tx, [slot]);
+          await advisoryXactLock(
+            tx,
+            "meal-slot",
+            `${slot.date}:${slot.mealType}`,
+          );
           markWinnerReady();
           await releaseSignal;
           return insertFieldsFixture(databaseForTransaction(tx), "meal", slot);

@@ -8,7 +8,6 @@ import {
 import { ledgerPartyRefOut } from "./ledger-party-fields";
 import { mealFoodAmount } from "./meal-amount";
 import { mealFoodNutrients, type MealFoodNutrients } from "./meal-fields";
-import { mealSourceAttribution } from "./meal-source";
 import {
   ledgerPartyShortcode,
   ingredientShortcode,
@@ -136,7 +135,6 @@ const foodCommon = {
   weight: measureEstimate,
   batchShare: measureEstimate,
   totals: nutritionTotals,
-  provenance: mealSourceAttribution.optional(),
   isEstimate: z.boolean().default(false),
   intakeState: mealIntakeState.default("logged"),
   intakeIntent: mealIntakeIntent.nullable().default(null),

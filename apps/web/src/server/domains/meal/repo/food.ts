@@ -15,11 +15,7 @@ import {
   type removeMealFoodInput,
 } from "@cubby/schemas/meal";
 import type { RawMealFoodEntryOut } from "@cubby/schemas/meal-raw-read";
-import {
-  mealSourceAttribution as mealSourceAttributionSchema,
-  type MealSourceAttribution,
-} from "@cubby/schemas/meal-source";
-import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
@@ -39,7 +35,6 @@ import {
   mealFoodEntry,
   mealRecipe,
   mealRecipePortion,
-  mealSourceReceipt,
   ledgerParty,
   product,
   ingredient,
@@ -49,12 +44,6 @@ import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/rep
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-export const mealSourceAttribution = sql<MealSourceAttribution | null>`
-  CASE WHEN ${mealSourceReceipt.memberId} IS NOT NULL
-    THEN jsonb_build_object('kind', ${mealSourceAttributionSchema.shape.kind.value}::text)
-  END
-`;
 
 export const saveMealFood = (
   db: Database,
@@ -334,7 +323,6 @@ export async function getMealNutritionRows(
               mealRecipePortion.amountUnit,
             ),
             confirmedAt: mealRecipePortion.confirmedAt,
-            provenance: mealSourceAttribution,
             intakeIntent: mealRecipePortion.intakeIntent,
             intakeUpdatedAt: mealRecipePortion.intakeUpdatedAt,
             mealRecipeId: mealRecipe.id,
@@ -354,13 +342,6 @@ export async function getMealNutritionRows(
             estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
           })
           .from(mealRecipePortion)
-          .leftJoin(
-            mealSourceReceipt,
-            and(
-              eq(mealSourceReceipt.portionId, mealRecipePortion.id),
-              eq(mealSourceReceipt.memberId, mealRecipePortion.ledgerPartyId),
-            ),
-          )
           .innerJoin(
             mealRecipe,
             and(
@@ -393,7 +374,6 @@ export async function getMealNutritionRows(
         getDb(db)
           .select({
             entry: mealFoodEntry,
-            provenance: mealSourceAttribution,
             eaterId: ledgerParty.shortcode,
             eaterName: ledgerParty.name,
             productId: product.shortcode,
@@ -404,13 +384,6 @@ export async function getMealNutritionRows(
             ingredientDeletedAt: ingredient.deletedAt,
           })
           .from(mealFoodEntry)
-          .leftJoin(
-            mealSourceReceipt,
-            and(
-              eq(mealSourceReceipt.foodId, mealFoodEntry.id),
-              eq(mealSourceReceipt.memberId, mealFoodEntry.ledgerPartyId),
-            ),
-          )
           .innerJoin(
             ledgerParty,
             and(

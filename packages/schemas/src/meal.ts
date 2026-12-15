@@ -1,4 +1,3 @@
-import { mealSourceAttribution } from "./meal-source";
 import {
   mealListItemOut,
   mealFilterFields as mealBaseFilterFields,
@@ -236,7 +235,6 @@ const mealRecipePreparationPortionOut = z.object({
   weight: measureEstimate,
   batchShare: measureEstimate,
   confirmedAt: dateTime.nullable(),
-  provenance: mealSourceAttribution.optional(),
   intakeIntent: mealIntakeIntent.nullable().default(null),
   intakeState: mealIntakeState.default("planned"),
   intakeSource: mealIntakeSource.default("legacy_inferred"),
