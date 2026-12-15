@@ -34,7 +34,9 @@ export type ChromeCaptureUrlResult = {
   attachedMediaCount?: number;
 };
 
-type BridgeReply<T> = { ok: true; data: T } | { ok: false; error: string };
+type BridgeReply<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; needsHuman?: boolean };
 
 /** Whether the Cubby Capture content script marked this document on load. */
 function detectedExtensionVersion(): string | null {
@@ -84,6 +86,7 @@ function sendChromeBridgeCommand<T>(
             typeof msg["error"] === "string"
               ? msg["error"]
               : "Extension request failed.",
+          ...(msg["needsHuman"] === true ? { needsHuman: true } : {}),
         });
       }
     };

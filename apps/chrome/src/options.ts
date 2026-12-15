@@ -550,11 +550,40 @@ async function renderAccess(state: ExtensionState) {
   }
   const activeHost = page && !page.denied ? hostOf(page.url) : null;
   const domainRows: HTMLLIElement[] = [];
-  const ordered = [...config.approvedDomains].sort(
-    (a, b) =>
-      Number(Boolean(activeHost && hostMatches(activeHost, b))) -
-      Number(Boolean(activeHost && hostMatches(activeHost, a))),
-  );
+  let requestedBroad = false;
+  const hasWildcard = config.approvedDomains.includes("*");
+  if (hasWildcard && !(await hasBroadAccess())) {
+    requestedBroad = true;
+    const item = element("li", { className: "card access-row" });
+    item.append(
+      element("span", {
+        text: "All stores are approved in Cubby, but Chrome needs access on all sites.",
+      }),
+    );
+    const grant = element("button", { text: "Allow on all sites" });
+    grant.type = "button";
+    grant.dataset["domain"] = "*";
+    grant.addEventListener("click", () => {
+      void chrome.permissions
+        .request({ origins: BROAD_ORIGINS })
+        .catch(() => false)
+        .then((allowed) => {
+          if (!allowed) showError("Chrome access to all sites is still off.");
+          void sendToWorker({ type: "sync-config" }).finally(() => {
+            void render();
+          });
+        });
+    });
+    item.append(grant);
+    domainRows.push(item);
+  }
+  const ordered = hasWildcard
+    ? []
+    : [...config.approvedDomains].sort(
+        (a, b) =>
+          Number(Boolean(activeHost && hostMatches(activeHost, b))) -
+          Number(Boolean(activeHost && hostMatches(activeHost, a))),
+      );
   for (const domain of ordered) {
     const origins = originPatternsForDomain(domain);
     if (!origins.length || (await chrome.permissions.contains({ origins })))
@@ -601,7 +630,11 @@ async function renderAccess(state: ExtensionState) {
     moreItem.append(showMore);
     rows.push(moreItem);
   }
-  if (config.settings.checkoutBadgeDetection && !(await hasBroadAccess())) {
+  if (
+    !requestedBroad &&
+    config.settings.checkoutBadgeDetection &&
+    !(await hasBroadAccess())
+  ) {
     const item = element("li", { className: "card access-row" });
     item.append(
       element("span", {

@@ -185,9 +185,12 @@ export function defaultConfig(): MockConfig {
   };
 }
 
-/** Whether `host` falls under one of `domains`. */
+/** Whether `host` falls under one of `domains` (including `*`). */
 const covers = (domains: readonly string[], host: string) =>
-  domains.some((domain) => host === domain || host.endsWith("." + domain));
+  domains.some(
+    (domain) =>
+      domain === "*" || host === domain || host.endsWith("." + domain),
+  );
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 

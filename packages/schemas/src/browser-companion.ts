@@ -1,6 +1,9 @@
 import {
+  ALL_STORES_WILDCARD,
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
+  hasAllStoresApproval,
+  isApprovedBrowserDomainList,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
   originCoversDomain,
@@ -32,8 +35,11 @@ export const BROWSER_COMPANION_CONFIG_VERSION = 1 as const;
 // ---------------------------------------------------------------------------
 
 export {
+  ALL_STORES_WILDCARD,
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
+  hasAllStoresApproval,
+  isApprovedBrowserDomainList,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
   originCoversDomain,
@@ -67,6 +73,24 @@ const exactBrowserDomain = z
 
 const browserDomainList = z
   .array(browserDomain)
+  .max(200)
+  .transform((domains) => [...new Set(domains)].sort());
+
+const approvedBrowserDomain = z
+  .string()
+  .max(300)
+  .transform((value, context) => {
+    if (value.trim() === ALL_STORES_WILDCARD) return ALL_STORES_WILDCARD;
+    const domain = normalizeBrowserDomain(value);
+    if (!domain) {
+      context.addIssue({ code: "custom", message: "Not a domain." });
+      return z.NEVER;
+    }
+    return domain;
+  });
+
+const approvedBrowserDomainList = z
+  .array(approvedBrowserDomain)
   .max(200)
   .transform((domains) => [...new Set(domains)].sort());
 
@@ -127,7 +151,7 @@ export const updateMemberBrowserCompanionSettingsInput = z.strictObject({
   backgroundOrderFetch: z.boolean().optional(),
   backgroundDailyCap:
     browserCompanionSettings.shape.backgroundDailyCap.optional(),
-  approvedDomains: browserDomainList.optional(),
+  approvedDomains: approvedBrowserDomainList.optional(),
   deniedDomains: browserDomainList.optional(),
 });
 export type UpdateMemberBrowserCompanionSettingsInput = z.infer<

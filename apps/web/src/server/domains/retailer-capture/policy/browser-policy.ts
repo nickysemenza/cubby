@@ -1,6 +1,7 @@
 import {
+  ALL_STORES_WILDCARD,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
-  browserHostMatchesDomain,
+  isApprovedBrowserDomainList,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
   type BrowserCompanionSettings,
@@ -25,12 +26,27 @@ const domainList = (values: unknown): string[] =>
       ].sort()
     : [];
 
+const approvedDomainList = (values: unknown): string[] =>
+  Array.isArray(values)
+    ? [
+        ...new Set(
+          values.flatMap((value) => {
+            if (typeof value !== "string") return [];
+            if (value.trim() === ALL_STORES_WILDCARD)
+              return [ALL_STORES_WILDCARD];
+            const domain = normalizeBrowserDomain(value);
+            return domain ? [domain] : [];
+          }),
+        ),
+      ].sort()
+    : [];
+
 /**
- * Only approvals that are safe to act on: a real registrable or tenant
- * domain (never a bare suffix, a private-suffix root like `cloudfront.net`
- * or a whole shared platform) that no built-in or member deny list covers.
- * Applied on every read, so an entry stored before a rule tightened grants
- * nothing.
+ * Only approvals that are safe to act on: the explicit `*` wildcard or a real
+ * registrable or tenant domain (never a bare suffix, a private-suffix root
+ * like `cloudfront.net` or a whole shared platform) that no built-in or member
+ * deny list covers. Applied on every read, so an entry stored before a rule
+ * tightened grants nothing.
  */
 function safeApprovals(
   approved: readonly string[],
@@ -38,7 +54,9 @@ function safeApprovals(
 ): string[] {
   return approved.filter(
     (domain) =>
-      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, memberDenied),
+      domain === ALL_STORES_WILDCARD ||
+      (isApprovableDomain(domain) &&
+        !isDeniedBrowserHost(domain, memberDenied)),
   );
 }
 
@@ -61,7 +79,7 @@ export function resolveBrowserSettings(
     backgroundOrderFetch: merged.backgroundOrderFetch,
     backgroundDailyCap: merged.backgroundDailyCap,
     approvedDomains: safeApprovals(
-      domainList(merged.approvedDomains),
+      approvedDomainList(merged.approvedDomains),
       deniedDomains,
     ),
     deniedDomains,
@@ -75,7 +93,7 @@ export function effectiveDeniedDomains(
   return [...new Set(settings.deniedDomains)].sort();
 }
 
-/** Whether a page host is on the member's approved list and not denied. */
+/** Whether a page host is on the member's approved list (or `*`) and not denied. */
 export function isApprovedHost(
   host: string,
   settings: BrowserCompanionSettings,
@@ -84,9 +102,7 @@ export function isApprovedHost(
   if (!normalized) return false;
   if (isDeniedBrowserHost(normalized, effectiveDeniedDomains(settings)))
     return false;
-  return settings.approvedDomains.some((domain) =>
-    browserHostMatchesDomain(normalized, domain),
-  );
+  return isApprovedBrowserDomainList(normalized, settings.approvedDomains);
 }
 
 /**

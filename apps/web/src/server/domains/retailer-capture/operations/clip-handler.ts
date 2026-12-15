@@ -1,5 +1,6 @@
 import {
-  browserHostMatchesDomain,
+  ALL_STORES_WILDCARD,
+  isApprovedBrowserDomainList,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
   type BrowserClipDestination,
@@ -410,8 +411,9 @@ export async function handleClip(
       "Cubby never reads pages on this domain.",
     );
   const trigger: BrowserClipTrigger = input.trigger ?? "manual";
-  let domainApproved = context.settings.approvedDomains.some((domain) =>
-    browserHostMatchesDomain(host, domain),
+  let domainApproved = isApprovedBrowserDomainList(
+    host,
+    context.settings.approvedDomains,
   );
   const destination = resolveDestination(input);
   // Passive and background clips run without a member's click: they read only
@@ -1318,7 +1320,9 @@ async function answerBeforeRead(
         safeLineEvidence(input.lineEvidence ?? [], host, {
           vendorDomains: [
             ...(vendor?.domains ?? []),
-            ...settings.approvedDomains,
+            ...settings.approvedDomains.filter(
+              (domain) => domain !== ALL_STORES_WILDCARD,
+            ),
           ],
           deniedDomains,
         }),
@@ -1554,7 +1558,12 @@ async function clipOrder(
 
   if (!vendor) return heldBody([`vendor_${store.kind}`], extracted);
   const storeHosts = {
-    vendorDomains: [...vendor.domains, ...settings.approvedDomains],
+    vendorDomains: [
+      ...vendor.domains,
+      ...settings.approvedDomains.filter(
+        (domain) => domain !== ALL_STORES_WILDCARD,
+      ),
+    ],
     deniedDomains,
   };
   const { lineLinks, enrichmentLines } = resolveOrderAssets(
@@ -1700,6 +1709,45 @@ async function attachAll(
   return attached;
 }
 
+const ERROR_TITLE_SEGMENT =
+  /^(?:(?:http\s+)?(?:error\s*)?(?:400|401|403|404|410|429|500|502|503|504)(?:\s*[:–—-]?\s*(?:error|bad\s+request|unauthorized|forbidden|access\s+denied|not\s+found|page\s+not\s+found|gone|too\s+many\s+requests|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+timeout))?|(?:page\s+)?not\s+found|access\s+denied|forbidden|service\s+unavailable|internal\s+server\s+error|something\s+went\s+wrong|we\s+(?:couldn['’]t|could\s+not|can['’]t)\s+find\s+(?:that|this)\s+page)[.!]?$/iu;
+
+function isErrorPageTitle(value: string | null | undefined): boolean {
+  const trimmed = value?.trim();
+  if (!trimmed) return false;
+  if (ERROR_TITLE_SEGMENT.test(trimmed)) return true;
+  const segments = trimmed
+    .split(/\s+(?:\||-|–|—|·)\s+|\s*:\s+/u)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  if (segments.length <= 1) return false;
+  return (
+    ERROR_TITLE_SEGMENT.test(segments[0]!) ||
+    ERROR_TITLE_SEGMENT.test(segments.at(-1)!)
+  );
+}
+
+/**
+ * Refuses HTTP error / 404 pages before creating or updating a Product (or
+ * recording listing evidence / attaching media). Only structured Product
+ * JSON-LD or an extracted price (never URL-derived or model-echoed IDs)
+ * exempts a page whose title looks like an error page.
+ */
+function assertNotErrorProductPage(
+  input: BrowserClipInput,
+  tier1: BrowserExtractedProduct | null,
+  extracted: BrowserExtractedProduct | null,
+  name: string,
+) {
+  if (tier1?.title || extracted?.price != null) return;
+  if (isErrorPageTitle(name) || isErrorPageTitle(input.title)) {
+    throw new ClipRefusal(
+      "invalid_payload",
+      "This page looks like an error or 404 page; nothing was saved.",
+    );
+  }
+}
+
 async function clipProduct(
   { ports }: ClipContext,
   input: BrowserClipInput,
@@ -1778,6 +1826,7 @@ async function clipProduct(
       reviewReasons: [],
     };
   }
+  assertNotErrorProductPage(input, tier1, extracted, name);
   const store = await ports.resolveStore(host);
   const existing = targetProductId
     ? { shortcode: targetProductId, name }

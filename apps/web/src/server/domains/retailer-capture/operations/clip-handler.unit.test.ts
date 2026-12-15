@@ -2078,5 +2078,74 @@ describe("round 2 containment", () => {
         }),
       );
     });
+
+    it("refuses 404 and error pages on both new clips and targeted refreshes while allowing legitimate numeric titles", async () => {
+      const pError = ports({
+        extractProduct: vi.fn(async () => null),
+      });
+      await expect(
+        run(
+          input({
+            destination: "auto",
+            pageUrl: "https://shop.example.test/missing",
+            title: "404",
+            compactText: "404 Page Not Found",
+          }),
+          pError,
+        ),
+      ).rejects.toThrow(/error or 404 page/i);
+      expect(pError.createProduct).not.toHaveBeenCalled();
+
+      // Targeted product refresh hitting a dead URL (even when the model echoes
+      // the dead URL's ASIN into extracted.identifiers) is refused before
+      // recording evidence or attaching media.
+      const pTargeted404 = ports({
+        extractProduct: vi.fn(async () => ({
+          title: "404 - Page Not Found | Example",
+          brand: null,
+          variant: null,
+          price: null,
+          currency: null,
+          identifiers: [{ kind: "asin" as const, value: "B0DEAD4041" }],
+          confidence: "low" as const,
+        })),
+      });
+      await expect(
+        run(
+          input({
+            destination: "product",
+            pageUrl: "https://www.amazon.com/dp/B0DEAD4041",
+            title: "404 - Page Not Found | Example",
+            compactText: "Page Not Found",
+            targetProductId: parseShortcodeFor("product", "PRD-AAAA"),
+            stagedMediaKeys: [STAGED],
+          }),
+          pTargeted404,
+        ),
+      ).rejects.toThrow(/error or 404 page/i);
+      expect(pTargeted404.recordProductEvidence).not.toHaveBeenCalled();
+      expect(pTargeted404.attachStaged).not.toHaveBeenCalled();
+
+      // Legitimate product titles beginning with status numbers are never blocked.
+      for (const title of [
+        "404 Not Found T-Shirt",
+        "500 Piece Puzzle",
+        "400 Thread Count Sheets",
+      ]) {
+        const pReal = ports({
+          extractProduct: vi.fn(async () => null),
+        });
+        const outReal = await run(
+          input({
+            destination: "product",
+            pageUrl: "https://shop.example.test/products/legit-item",
+            title,
+            compactText: `${title} $24.00`,
+          }),
+          pReal,
+        );
+        expect(outReal.stage).toBe("created");
+      }
+    });
   });
 });

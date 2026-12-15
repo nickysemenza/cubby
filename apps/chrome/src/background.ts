@@ -40,6 +40,7 @@ import {
   domainApproved,
   hasBroadAccess,
   hasHostPermission,
+  isCubbyOrigin,
   isDenied,
   sendHeartbeat,
   syncConfig,
@@ -667,7 +668,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
 
 type BridgeResponse =
   | { ok: true; data: unknown }
-  | { ok: false; error: string };
+  | { ok: false; error: string; needsHuman?: boolean };
 
 async function bridgeConnect(
   data: Record<string, unknown>,
@@ -771,7 +772,11 @@ async function bridgeCaptureUrl(
   });
   return outcome.ok
     ? { ok: true, data: outcome }
-    : { ok: false, error: outcome.message };
+    : {
+        ok: false,
+        error: outcome.message,
+        ...(outcome.needsHuman ? { needsHuman: true } : {}),
+      };
 }
 
 /** Handles typed commands from the Cubby web app bridge or local native host. */
@@ -884,6 +889,9 @@ async function handleBridgeCommand(
       });
       if (tab?.id === undefined)
         return { ok: false, error: "No active tab found." };
+      const state = await readState();
+      if (isCubbyOrigin(tab.url, state.connection))
+        return { ok: false, error: "Active tab is Cubby itself." };
       const snapshot = await inspectDebug(tab.id);
       if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
       return { ok: true, data: snapshot };

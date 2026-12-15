@@ -1,8 +1,9 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { PurchaseDetailActions } from "~/entity/entity-detail/report-slot";
 import { VendorAccountMailHistory } from "~/features/email/import-mail-history";
@@ -27,6 +28,33 @@ function isHttps(value: string | null | undefined): value is string {
   }
 }
 
+async function openUrlInChrome(url: string) {
+  const res = await captureUrlWithChrome({
+    url,
+    destination: "auto",
+    openVisible: true,
+  });
+  if (!res.ok) toast.error(res.error);
+}
+
+function reportChromeFailure(
+  res: { error: string; needsHuman?: boolean },
+  openUrl: string | null,
+) {
+  if (res.needsHuman && openUrl) {
+    toast.warning(res.error, {
+      action: {
+        label: "Open in Chrome",
+        onClick: () => {
+          void openUrlInChrome(openUrl);
+        },
+      },
+    });
+    return;
+  }
+  toast.error(res.error);
+}
+
 /** Header actions on a VendorAccount page: mail import + live Chrome enrichment. */
 export function VendorAccountHeaderActions({
   record,
@@ -35,9 +63,26 @@ export function VendorAccountHeaderActions({
 }) {
   const { status } = useChromeBridgeStatus();
   const [running, setRunning] = useState(false);
+  const [offerOpenStore, setOfferOpenStore] = useState(false);
   const queryClient = useQueryClient();
 
   const canRunChrome = Boolean(status?.connected && !status.paused);
+  const vendorQuery = useQuery({
+    ...entityDetailFor("vendor").queryOptions(record.vendorId),
+    enabled: canRunChrome,
+  });
+  const vendorWebsite = isHttps(vendorQuery.data?.website)
+    ? vendorQuery.data.website
+    : null;
+
+  const openAction = vendorWebsite
+    ? {
+        label: `Open ${record.vendorName} in Chrome`,
+        onClick: () => {
+          void openUrlInChrome(vendorWebsite);
+        },
+      }
+    : undefined;
 
   const handleEnrichOrders = async () => {
     setRunning(true);
@@ -49,20 +94,30 @@ export function VendorAccountHeaderActions({
       }
       const { ran, completed, needsHuman, idleReason } = res.data;
       if (ran === 0) {
+        if (
+          vendorWebsite &&
+          (idleReason === "no_gaps" || idleReason === "paused")
+        ) {
+          setOfferOpenStore(true);
+        }
         toast.info(
           idleReason === "no_gaps"
-            ? "No pending browser enrichment tasks for this account."
+            ? "No direct order URLs queued for this account. Open the store in Chrome to sign in or browse orders."
             : idleReason === "daily_cap"
               ? "Daily Chrome background limit reached."
               : idleReason === "paused"
                 ? "This vendor account is cooling down after a sign-in or challenge."
                 : "No Chrome tasks ran right now.",
+          openAction ? { action: openAction } : undefined,
         );
       } else if (needsHuman > 0) {
+        if (vendorWebsite) setOfferOpenStore(true);
         toast.warning(
           `Ran ${ran} task${ran === 1 ? "" : "s"} (${completed} enriched); sign-in or challenge needed in Chrome.`,
+          openAction ? { action: openAction } : undefined,
         );
       } else {
+        setOfferOpenStore(false);
         toast.success(
           `Enriched ${completed} of ${ran} order${ran === 1 ? "" : "s"} in Chrome.`,
         );
@@ -88,6 +143,16 @@ export function VendorAccountHeaderActions({
         >
           {running ? <Spinner className="mr-1.5" aria-hidden="true" /> : null}
           {running ? "Enriching…" : "Enrich orders in Chrome"}
+        </Button>
+      ) : null}
+      {canRunChrome && offerOpenStore && vendorWebsite ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void openUrlInChrome(vendorWebsite)}
+        >
+          Open {record.vendorName} in Chrome
         </Button>
       ) : null}
       <VendorAccountMailHistory record={record} />
@@ -131,7 +196,7 @@ function PurchaseChromeEnrichAction({
         targetPurchaseId: record.id,
       });
       if (!res.ok) {
-        toast.error(res.error);
+        reportChromeFailure(res, orderUrl);
         return;
       }
       toast.success(res.data.summary || "Enriched order from Chrome.");
@@ -180,7 +245,7 @@ export function ProductChromeRefreshAction({
         targetProductId: record.id,
       });
       if (!res.ok) {
-        toast.error(res.error);
+        reportChromeFailure(res, listingUrl);
         return;
       }
       toast.success(
@@ -239,7 +304,7 @@ export function GrabRecipeWithChromeButton({
         destination: "recipe",
       });
       if (!res.ok) {
-        toast.error(res.error);
+        reportChromeFailure(res, validUrl);
         return;
       }
       const code = res.data.shortcode ?? null;

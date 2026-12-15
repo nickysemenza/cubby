@@ -1,6 +1,7 @@
-import type {
-  BrowserCompanionSettings,
-  UpdateMemberBrowserCompanionSettingsInput,
+import {
+  ALL_STORES_WILDCARD,
+  type BrowserCompanionSettings,
+  type UpdateMemberBrowserCompanionSettingsInput,
 } from "@cubby/schemas/browser-companion";
 import { and, eq } from "drizzle-orm";
 
@@ -89,7 +90,8 @@ const withoutDeniedApprovals = (
   ...settings,
   approvedDomains: settings.approvedDomains.filter(
     (domain) =>
-      !settings.deniedDomains.includes(domain) && isApprovableDomain(domain),
+      domain === ALL_STORES_WILDCARD ||
+      (!settings.deniedDomains.includes(domain) && isApprovableDomain(domain)),
   ),
 });
 

@@ -1,4 +1,7 @@
-import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
+import {
+  DEFAULT_BROWSER_COMPANION_SETTINGS,
+  updateMemberBrowserCompanionSettingsInput,
+} from "@cubby/schemas/browser-companion";
 import { originCoversDomain } from "@cubby/shared/browser-domains";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -14,7 +17,12 @@ import {
   tenderClean,
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
-import { approveDomain, etagMatches, isApprovedHost } from "./browser-policy";
+import {
+  approveDomain,
+  etagMatches,
+  isApprovedHost,
+  resolveBrowserSettings,
+} from "./browser-policy";
 import {
   approvalScope,
   bestVendorMatch,
@@ -118,10 +126,40 @@ describe("domains", () => {
         "example-retailer.test",
       ),
     ).toBe(true);
+    expect(originCoversDomain("https://*/*", "*")).toBe(true);
+    expect(originCoversDomain("https://example-retailer.test/*", "*")).toBe(
+      false,
+    );
     expect(
       originCoversDomain("https://example.test/*", "example-retailer.test"),
     ).toBe(false);
     expect(originCoversDomain("<all_urls>", "example-retailer.test")).toBe(
+      false,
+    );
+  });
+
+  it("supports wildcard * in approvedDomains while honoring deniedDomains", () => {
+    const parsed = updateMemberBrowserCompanionSettingsInput.parse({
+      approvedDomains: ["*", "shop.example.test"],
+    });
+    expect(parsed.approvedDomains).toEqual(["*", "shop.example.test"]);
+    expect(() =>
+      updateMemberBrowserCompanionSettingsInput.parse({
+        deniedDomains: ["*"],
+      }),
+    ).toThrow(/Not a domain/i);
+    const wildcardSettings = resolveBrowserSettings({
+      approvedDomains: ["*"],
+      deniedDomains: ["blocked.example.test"],
+    });
+    expect(wildcardSettings.approvedDomains).toEqual(["*"]);
+    expect(isApprovedHost("any-store.example.test", wildcardSettings)).toBe(
+      true,
+    );
+    expect(isApprovedHost("blocked.example.test", wildcardSettings)).toBe(
+      false,
+    );
+    expect(isApprovedHost("sub.blocked.example.test", wildcardSettings)).toBe(
       false,
     );
   });

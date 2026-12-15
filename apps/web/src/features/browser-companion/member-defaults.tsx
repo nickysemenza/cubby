@@ -1,5 +1,7 @@
 import {
+  ALL_STORES_WILDCARD,
   BROWSER_BACKGROUND_DAILY_CAP,
+  hasAllStoresApproval,
   normalizeBrowserDomain,
   type BrowserCompanionSettings,
 } from "@cubby/schemas/browser-companion";
@@ -226,7 +228,18 @@ export function MemberDefaults({
 }: {
   settings: BrowserCompanionSettings;
 }) {
+  const allStoresId = useId();
   const update = useUpdateBrowserSettings();
+  const allStores = hasAllStoresApproval(settings.approvedDomains);
+  const specificApprovedDomains = settings.approvedDomains.filter(
+    (domain) => domain !== ALL_STORES_WILDCARD,
+  );
+  const setAllStores = (enabled: boolean) => {
+    const next = enabled
+      ? [ALL_STORES_WILDCARD, ...specificApprovedDomains]
+      : specificApprovedDomains;
+    update.mutate({ approvedDomains: next });
+  };
   return (
     <Stack gap="lg">
       <Section
@@ -270,14 +283,46 @@ export function MemberDefaults({
       </Section>
       <Section headingAs="h3" compact title="Sites">
         <Stack gap="md">
+          <label
+            htmlFor={allStoresId}
+            className="flex min-h-11 items-center justify-between gap-4 text-sm"
+          >
+            <span className="min-w-0">
+              <span className="block font-medium">All stores (*)</span>
+              <span className="block text-xs text-muted-foreground">
+                Automatically capture orders and run background enrichment on
+                any store you visit, except denied domains.
+              </span>
+            </span>
+            <Switch
+              id={allStoresId}
+              checked={allStores}
+              disabled={update.isPending}
+              onCheckedChange={setAllStores}
+            />
+          </label>
           <DomainList
             label="Approved stores"
-            description="Automatic order capture and background sync run only on these stores and their subdomains. Saving a page yourself from the extension works on any HTTPS site, with no approval needed. Check “Remember … for future captures” when you save from a store's page, or add it here."
-            domains={settings.approvedDomains}
+            description={
+              allStores
+                ? "All stores are currently approved via *. Specific stores listed below are kept if you turn All stores off later."
+                : "Automatic order capture and background sync run only on these stores and their subdomains. Saving a page yourself from the extension works on any HTTPS site, with no approval needed. Check “Remember … for future captures” when you save from a store's page, or add it here."
+            }
+            domains={specificApprovedDomains}
             placeholder="example.com"
-            emptyText="No stores yet. Nothing is captured automatically until you approve a store."
+            emptyText={
+              allStores
+                ? "Every undenied HTTPS store is approved."
+                : "No stores yet. Nothing is captured automatically until you approve a store."
+            }
             pending={update.isPending}
-            onChange={(approvedDomains) => update.mutate({ approvedDomains })}
+            onChange={(nextSpecific) =>
+              update.mutate({
+                approvedDomains: allStores
+                  ? [ALL_STORES_WILDCARD, ...nextSpecific]
+                  : nextSpecific,
+              })
+            }
           />
         </Stack>
       </Section>

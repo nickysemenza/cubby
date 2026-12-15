@@ -1,4 +1,6 @@
 import {
+  ALL_STORES_WILDCARD,
+  hasAllStoresApproval,
   originCoversDomain,
   type BrowserCompanionGrantSummary,
   type BrowserCompanionOverview,
@@ -72,6 +74,12 @@ export function missingPermissions(
   approvedDomains: readonly string[],
 ): string[] {
   if (grant.revokedAt !== null || grant.lastSeenAt === null) return [];
+  if (hasAllStoresApproval(approvedDomains)) {
+    const coversAll = grant.grantedOrigins.some((pattern) =>
+      originCoversDomain(pattern, ALL_STORES_WILDCARD),
+    );
+    return coversAll ? [] : [ALL_STORES_WILDCARD];
+  }
   return approvedDomains.filter(
     (domain) =>
       !grant.grantedOrigins.some((pattern) =>

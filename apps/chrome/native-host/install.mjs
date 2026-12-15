@@ -3,25 +3,70 @@
  * Registers the `com.cubby.capture` Chrome Native Messaging host manifest on
  * macOS or Linux for one unpacked or store Chrome extension ID.
  *
+ * Writes a tiny launcher script under `~/.cache/cubby-capture/run-host.sh`
+ * that invokes `process.execPath` explicitly so Chrome's launchd environment
+ * on macOS (which lacks Homebrew/nvm on `PATH`) always finds Node.
+ *
  * Usage:
- *   pnpm --dir apps/chrome native-host:install <chrome-extension-id>
+ *   pnpm --dir apps/chrome native-host:install <chrome-extension-id> [--host-path <path>]
  */
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  mkdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const extensionId = process.argv[2]?.trim();
+const args = process.argv.slice(2);
+let extensionId = "";
+let customHostPath = "";
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (arg === "--host-path" && args[i + 1]) {
+    customHostPath = args[i + 1];
+    i += 1;
+  } else if (!extensionId && !arg.startsWith("-")) {
+    extensionId = arg.trim();
+  }
+}
+
 if (!extensionId || !/^[a-p]{32}$/u.test(extensionId)) {
   console.error(
-    "Usage: pnpm --dir apps/chrome native-host:install <32-char-chrome-extension-id>",
+    "Usage: pnpm --dir apps/chrome native-host:install <32-char-chrome-extension-id> [--host-path <path>]",
   );
   process.exit(1);
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const hostPath = resolve(here, "host.mjs");
-chmodSync(hostPath, 0o755);
+const hostPath = resolve(customHostPath || join(here, "host.mjs"));
+try {
+  if (!statSync(hostPath).isFile()) {
+    console.error(`Native host path is not a regular file: ${hostPath}`);
+    process.exit(1);
+  }
+  accessSync(hostPath, constants.R_OK);
+} catch {
+  console.error(`Native host script not readable at ${hostPath}`);
+  process.exit(1);
+}
+
+const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+const cacheDir = join(homedir(), ".cache", "cubby-capture");
+mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+chmodSync(cacheDir, 0o700);
+const launcherPath = join(cacheDir, "run-host.sh");
+const launcher = [
+  "#!/bin/sh",
+  `exec ${shellQuote(process.execPath)} ${shellQuote(hostPath)} "$@"`,
+  "",
+].join("\n");
+writeFileSync(launcherPath, launcher, { encoding: "utf8", mode: 0o755 });
+chmodSync(launcherPath, 0o755);
 
 const hostDir =
   platform() === "darwin"
@@ -40,11 +85,12 @@ const manifestPath = join(hostDir, "com.cubby.capture.json");
 const manifest = {
   name: "com.cubby.capture",
   description: "Local bridge for Cubby Capture Chrome extension",
-  path: hostPath,
+  path: launcherPath,
   type: "stdio",
   allowed_origins: [`chrome-extension://${extensionId}/`],
 };
 
 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-console.log(`Installed Native Messaging host at ${manifestPath}`);
+console.log(`Installed Native Messaging launcher at ${launcherPath}`);
+console.log(`Installed Native Messaging host manifest at ${manifestPath}`);
 console.log(`Reload Cubby Capture in chrome://extensions to connect.`);

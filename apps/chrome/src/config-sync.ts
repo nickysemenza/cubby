@@ -133,12 +133,29 @@ export function deniedDomains(config: CaptureConfig | null | undefined) {
   ];
 }
 
-export function isDenied(url: string | undefined, state: ExtensionState) {
-  return isDeniedUrl(url, deniedDomains(state.config?.config));
+/** Whether `url` is Cubby's own connected origin (never read or clipped). */
+export function isCubbyOrigin(
+  url: string | undefined,
+  connection: Connection | null | undefined,
+): boolean {
+  if (!url || !connection?.origin) return false;
+  try {
+    return new URL(url).origin === new URL(connection.origin).origin;
+  } catch {
+    return false;
+  }
 }
 
-/** Chrome host patterns covering an approved domain and its subdomains. */
+export function isDenied(url: string | undefined, state: ExtensionState) {
+  return (
+    isCubbyOrigin(url, state.connection) ||
+    isDeniedUrl(url, deniedDomains(state.config?.config))
+  );
+}
+
+/** Chrome host patterns covering an approved domain (or `*`) and its subdomains. */
 export function originPatternsForDomain(domain: string): string[] {
+  if (domain.trim() === "*") return BROAD_ORIGINS;
   const clean = domain.toLowerCase().replace(/^\*?\./u, "");
   if (!clean) return [];
   return [`https://${clean}/*`, `https://*.${clean}/*`];
@@ -167,6 +184,9 @@ export function hasBroadAccess() {
 export function domainApproved(config: CaptureConfig, url: string) {
   const host = hostOf(url);
   return Boolean(
-    host && config.approvedDomains.some((domain) => hostMatches(host, domain)),
+    host &&
+    config.approvedDomains.some(
+      (domain) => domain === "*" || hostMatches(host, domain),
+    ),
   );
 }

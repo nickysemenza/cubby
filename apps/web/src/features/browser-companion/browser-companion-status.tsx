@@ -104,8 +104,9 @@ export function BrowserCompanionStatus({
             ) : null}
             {missing.size > 0 ? (
               <Badge variant="warning" size="sm">
-                {missing.size} {missing.size === 1 ? "store" : "stores"} missing
-                Chrome access
+                {missing.has("*")
+                  ? "Chrome missing all-sites access"
+                  : `${missing.size} ${missing.size === 1 ? "store" : "stores"} missing Chrome access`}
               </Badge>
             ) : null}
             {reviewCount > 0 ? (

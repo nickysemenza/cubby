@@ -642,6 +642,43 @@ function identityProblem(
   return null;
 }
 
+const ERROR_TITLE_SEGMENT =
+  /^(?:(?:http\s+)?(?:error\s*)?(?:400|401|403|404|410|429|500|502|503|504)(?:\s*[:–—-]?\s*(?:error|bad\s+request|unauthorized|forbidden|access\s+denied|not\s+found|page\s+not\s+found|gone|too\s+many\s+requests|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+timeout))?|(?:page\s+)?not\s+found|access\s+denied|forbidden|service\s+unavailable|internal\s+server\s+error|something\s+went\s+wrong|we\s+(?:couldn['’]t|could\s+not|can['’]t)\s+find\s+(?:that|this)\s+page)[.!]?$/iu;
+
+function isErrorPageTitle(value: string | null | undefined): boolean {
+  const trimmed = value?.trim();
+  if (!trimmed) return false;
+  if (ERROR_TITLE_SEGMENT.test(trimmed)) return true;
+  const segments = trimmed
+    .split(/\s+(?:\||-|–|—|·)\s+|\s*:\s+/u)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  if (segments.length <= 1) return false;
+  return (
+    ERROR_TITLE_SEGMENT.test(segments[0]!) ||
+    ERROR_TITLE_SEGMENT.test(segments.at(-1)!)
+  );
+}
+
+/**
+ * True when a plain non-product, non-order, non-recipe page carries an HTTP
+ * error title (404, Not Found, Access Denied, etc.) with no product/order cues.
+ */
+function looksLikeErrorPage(
+  bundle: PageBundle,
+  inspection: PageInspection,
+): boolean {
+  if (inspection.kind !== "page" || inspection.orderId) return false;
+  if (isErrorPageTitle(bundle.title)) return true;
+  const firstLine = bundle.compactText
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find(Boolean);
+  return Boolean(
+    firstLine && firstLine.length <= 80 && isErrorPageTitle(firstLine),
+  );
+}
+
 /**
  * Clips an already read page: checks identity and the caller's guard, stages
  * the pictures, checks again, and sends.
@@ -653,6 +690,18 @@ export async function clipBundle(
   request: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
   const inspection = await inspectBundle(bundle);
+  const checkErrorPage =
+    (request.destination === "auto" || request.destination === "product") &&
+    !request.targets?.targetProjectId &&
+    !request.targets?.targetPurchaseId &&
+    !request.targets?.targetRecipeId &&
+    !request.stagedMediaKeys?.length;
+  if (checkErrorPage && looksLikeErrorPage(bundle, inspection)) {
+    return failure(
+      "refused",
+      "This page looks like an error or 404 page; nothing was saved.",
+    );
+  }
   const live = await chrome.tabs.get(tabId).catch(() => null);
   const mismatch = identityProblem(request, bundle, inspection, live?.url);
   if (mismatch) return failure("identity_mismatch", mismatch);
