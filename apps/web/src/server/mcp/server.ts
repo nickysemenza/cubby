@@ -10,12 +10,9 @@ import { type JSONType, z } from "zod";
 
 import { getRuntimeInfo } from "~/server/cf-env";
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
-import {
-  PLAYBOOK_FILES,
-  PLAYBOOK_SKILLS,
-} from "~/server/generated/playbooks.gen";
 import { MCP_TOOL_SOURCES } from "~/server/mcp/tool-binding";
 
+import { cubbySkillsExtension } from "./playbooks";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 import { installMockStrippedListToolsHandler } from "./tools/tool-catalog";
 import { compiledMcpTools, registerMcpTools } from "./tools/tool-registration";
@@ -44,7 +41,7 @@ A code with the wrong prefix for the field it's passed to (a LOC- code where a t
 Public outputs omit storage-only child-row and diagnostic ids when no shortcode exists. Three narrow exceptions retain a raw sub-entity id because it is the follow-up write handle: meal_recipe writes return their mealRecipe \`id\`, nutrition_read.recipe_usages returns a section \`lineId\`, and a product's \`unitMappings[]\` rows (from entity_read on product) keep their row \`id\` so resending it updates that mapping in place instead of deleting and recreating it. Entity write inputs may accept those raw sub-entity ids when editing an existing section, line, mapping, or meal-recipe row. USDA \`fdc_id\` is an external USDA identifier rather than a Cubby id.
 
 Workflow tips:
-- For household workflows, call playbook.list and playbook.get the matching playbook. The same files are skill:// resources.
+- For household workflows, use the MCP Skills extension (\`skills/list\`, \`skills/get\`, \`skill://\` resources) or call playbook.list and playbook.get on clients without Skills support.
 - Reads go through entity_read ({action:"list", input:{entity:"product"}} or {action:"get", input:{entity:"product", id:"PRD-…"}}), writes through entity ({action:"create", input:{entity:"product", data:{…}}}); consult entity({action:"describe", input:{actions:["create"], entity:"recipe"}}) or entity_read({action:"describe", input:{actions:["list"], entity:"product"}}) when an entity/action schema is unclear. search_read.global searches every indexed entity at once. Project, task, and expense records use the same two tools; a project's markdown notes come back from entity_read.get(project).
 - For known shortcodes of one kind, use entity_read.list with \`filters: { ids: [...] }\` (up to 500 ids) and follow nextCursor. This batches the reads into pages.
 - Ingredients and plants: batch-resolve names with entity.resolve ({entity:"ingredient", names} or {entity:"plant", plants}) instead of one search+create per name. A Planting names its Plant, never free-text variety. entity_read.resolve {entity:"vendor", names} reads a merchant name's Vendor by name or alias, reports a name Vendors share as ambiguous, and never creates one.
@@ -136,36 +133,6 @@ function registerEntityCatalog(server: McpServer) {
   );
 }
 
-/** Each playbook file as a `skill://<name>/<path>` resource (SEP-2640 naming). */
-function registerPlaybookResources(server: McpServer) {
-  for (const skill of PLAYBOOK_SKILLS) {
-    const root = skill.path.slice(0, -"SKILL.md".length);
-    for (const file of skill.files) {
-      const uri = `skill://${skill.name}/${file.slice(root.length)}`;
-      server.registerResource(
-        uri.slice("skill://".length),
-        uri,
-        {
-          description:
-            file === skill.path
-              ? skill.description
-              : `Part of the ${skill.name} playbook; links are repository paths for playbook.read.`,
-          mimeType: "text/markdown",
-        },
-        async () => ({
-          contents: [
-            {
-              uri,
-              mimeType: "text/markdown",
-              text: PLAYBOOK_FILES[file] ?? "",
-            },
-          ],
-        }),
-      );
-    }
-  }
-}
-
 /** Production reports its deployed commit; every other environment marks itself `dev-`. */
 function mcpServerVersion(): string {
   const { release, worker } = getRuntimeInfo();
@@ -187,7 +154,7 @@ export function createMcpServer() {
   );
   registerMcpTools(server, MCP_TOOL_SOURCES, MCP_TOOL_DECLARATIONS);
   registerEntityCatalog(server);
-  registerPlaybookResources(server);
+  cubbySkillsExtension.attach(server);
   installToolCallTelemetryHandler(server);
   installMockStrippedListToolsHandler(server);
   return server;

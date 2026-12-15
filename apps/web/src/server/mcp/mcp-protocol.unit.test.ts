@@ -17,6 +17,10 @@ import {
   type ClientOptions,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
+import {
+  SKILLS_EXTENSION_ID,
+  SkillsClient,
+} from "@modelcontextprotocol/client/ext/skills";
 import { McpServer } from "@modelcontextprotocol/server";
 import { fromAny } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -159,10 +163,64 @@ describe("MCP protocol smoke", () => {
     }
   });
 
-  it("serves household playbooks as a read-only tool and skill:// resources", async () => {
+  it("serves household playbooks via SEP-2640 Skills over MCP and the playbook tool", async () => {
     const { client, connect } = httpClient({ mode: { pin: "2026-07-28" } });
     try {
       await connect();
+      const extensions = client.getServerCapabilities()?.extensions;
+      expect(extensions).toMatchObject({
+        "io.modelcontextprotocol/ui": {},
+        [SKILLS_EXTENSION_ID]: {},
+      });
+
+      const skillsClient = new SkillsClient(client);
+      expect(skillsClient.supported).toBe(true);
+      expect(skillsClient.directoryRead).toBe(false);
+
+      const listing = await skillsClient.list();
+      expect(listing.invalid).toEqual([]);
+      expect(listing.ttlMs).toBe(300_000);
+      expect(listing.cacheScope).toBe("public");
+      expect(listing.skills.map((entry) => entry.frontmatter.name)).toContain(
+        "purchase-import",
+      );
+
+      // Verify every skill's SKILL.md passes digest, size, and frontmatter checks.
+      for (const entry of listing.skills) {
+        const manifest = await skillsClient.read(entry);
+        expect(manifest.verified).toBe(true);
+        expect(manifest.frontmatter).toEqual(entry.frontmatter);
+      }
+
+      const { skill: purchaseImport } = await skillsClient.get(
+        "skill://purchase-import/SKILL.md",
+      );
+      const purchaseMd = await skillsClient.read(purchaseImport);
+      expect(purchaseMd.text).toContain("(references/audit.md)");
+      expect(purchaseMd.text).toContain(
+        "(shared/docs--guide--work-queue.md#session-authority)",
+      );
+      expect(purchaseMd.text).toContain("(../product-enrichment/SKILL.md)");
+      expect(purchaseMd.text).not.toContain("(.agents/skills/");
+
+      const auditRef = await skillsClient.read(
+        purchaseImport,
+        "references/audit.md",
+      );
+      expect(auditRef.verified).toBe(true);
+      expect(auditRef.text).toBeTruthy();
+
+      const sharedDoc = await skillsClient.read(
+        purchaseImport,
+        "shared/docs--guide--work-queue.md#session-authority",
+      );
+      expect(sharedDoc.verified).toBe(true);
+      expect(sharedDoc.text).toContain("Session authority");
+
+      await expect(
+        skillsClient.get("skill://does-not-exist/SKILL.md"),
+      ).rejects.toThrow(/No skill is served/u);
+
       const call = async (args: Record<string, unknown>) => {
         const result = await client.callTool({
           name: "playbook",
@@ -192,14 +250,21 @@ describe("MCP protocol smoke", () => {
           input: { path: "README.md", heading: "#tenets" },
         }),
       ).toMatchObject({ content: expect.stringMatching(/Tenets/u) });
-
-      const { contents } = await client.readResource({
-        uri: "skill://purchase-import/SKILL.md",
-      });
-      expect(contents[0]).toMatchObject({
-        uri: "skill://purchase-import/SKILL.md",
-        text: expect.stringMatching(/^---\nname: purchase-import/u),
-      });
+      expect(
+        await call({
+          action: "read",
+          input: { path: "references/audit.md" },
+        }),
+      ).toMatchObject({ content: expect.stringMatching(/\S/u) });
+      expect(
+        await call({
+          action: "read",
+          input: {
+            path: "shared/docs--guide--work-queue.md",
+            heading: "#session-authority",
+          },
+        }),
+      ).toMatchObject({ content: expect.stringMatching(/Session authority/u) });
     } finally {
       await client.close();
     }

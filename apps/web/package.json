@@ -8,7 +8,6 @@
     "#web/src/*": "./src/*"
   },
   "scripts": {
-    "generate:claude-plugin": "node generator/claude-plugin.ts",
     "test": "vp test run --project unit --project mcp-contract --project ui --project capability --project scripts --project packages",
     "test:unit": "vp test run --project unit",
     "test:ui": "NODE_OPTIONS=--no-experimental-webstorage vp test run --project ui",

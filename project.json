@@ -18,7 +18,6 @@
         "!{workspaceRoot}/apps/web/generator/playbooks.ts",
         "!{workspaceRoot}/apps/web/generator/playbook-skills.ts",
         "!{workspaceRoot}/apps/web/generator/agent-prompts.ts",
-        "!{workspaceRoot}/apps/web/generator/claude-plugin.ts",
         "!{workspaceRoot}/apps/web/generator/http-api/gen-apple.ts",
         "!{workspaceRoot}/apps/web/generator/http-api/swift-models.ts",
         "!{workspaceRoot}/apps/web/generator/http-api/swift-wire-match.ts",
