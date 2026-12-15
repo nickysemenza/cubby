@@ -32,7 +32,7 @@ struct HealthSyncPresentationTests {
             HealthLiveTypeSnapshot(
                 identifier: id, state: index < 50 ? .syncing : .upToDate, backfillComplete: index < 187,
                 recentPassComplete: true, earliestAuthorizedDate: nil, lastAttemptAt: .now,
-                lastSuccessAt: .now, requiresInteractiveSelection: false)
+                lastSuccessAt: .now)
         }
         let live = HealthLiveSyncProgress(
             generation: "5b8f9c1e-0000-4000-8000-000000000001", isRunning: true, isRefreshing: true,

@@ -1,5 +1,4 @@
 import CoreLocation
-import CryptoKit
 import Foundation
 import HealthKit
 
@@ -124,15 +123,6 @@ nonisolated enum HealthSpecializedReaders {
         }
         if let phq9 = sample as? HKPHQ9Assessment {
             return serializePHQ9(phq9)
-        }
-        if let medicationDose = sample as? HKMedicationDoseEvent {
-            return serializeMedicationDoseEvent(medicationDose)
-        }
-        if let cda = sample as? HKCDADocumentSample {
-            return serializeCDADocument(cda)
-        }
-        if let clinical = sample as? HKClinicalRecord {
-            return serializeClinicalRecord(clinical)
         }
         return serializeFallbackSample(sample)
     }
@@ -780,119 +770,6 @@ nonisolated enum HealthSpecializedReaders {
         )
     }
 
-    // MARK: - Medication Dose Events (iOS 26+)
-
-    private static func serializeMedicationDoseEvent(_ event: HKMedicationDoseEvent) -> HealthSyncSample {
-        var detail = HealthProvenanceEncoder.baseDetail(for: event)
-        detail["scheduleType"] = .string(
-            event.scheduleType == .schedule ? "schedule" : "asNeeded"
-        )
-        detail["logStatus"] = .string(medicationLogStatusLabel(event.logStatus))
-        detail["logStatusRaw"] = .integer(event.logStatus.rawValue)
-        detail["medicationConceptDomain"] = .string(event.medicationConceptIdentifier.domain.rawValue)
-        detail["medicationConceptKey"] = .string(stableConceptKey(event.medicationConceptIdentifier))
-        detail["unit"] = .string(event.unit.unitString)
-        if let scheduledDate = event.scheduledDate {
-            detail["scheduledDate"] = .string(HealthISO8601.string(from: scheduledDate))
-        }
-        if let scheduledDose = finiteDouble(event.scheduledDoseQuantity) {
-            detail["scheduledDoseQuantity"] = .number(scheduledDose)
-        }
-        let dose = finiteDouble(event.doseQuantity)
-        if let dose {
-            detail["doseQuantity"] = .number(dose)
-        }
-
-        return HealthSyncSample(
-            uuid: event.uuid.uuidString,
-            start: HealthISO8601.string(from: event.startDate),
-            end: HealthISO8601.string(from: event.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: event),
-            unit: dose == nil ? nil : event.unit.unitString,
-            value: dose,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
-    }
-
-    // MARK: - CDA Documents
-
-    private static func serializeCDADocument(_ sample: HKCDADocumentSample) -> HealthSyncSample {
-        var detail = HealthProvenanceEncoder.baseDetail(for: sample)
-        if let doc = sample.document {
-            var docObj: [String: HealthJSONValue] = [
-                "title": .string(doc.title),
-                "patientName": .string(doc.patientName),
-                "authorName": .string(doc.authorName),
-                "custodianName": .string(doc.custodianName),
-            ]
-            if let data = doc.documentData {
-                docObj["byteCount"] = .integer(data.count)
-                if let xml = String(data: data, encoding: .utf8) {
-                    docObj["xml"] = .string(xml)
-                } else {
-                    docObj["xmlBase64"] = .string(data.base64EncodedString())
-                }
-            }
-            detail["document"] = .object(docObj)
-        }
-
-        return HealthSyncSample(
-            uuid: sample.uuid.uuidString,
-            start: HealthISO8601.string(from: sample.startDate),
-            end: HealthISO8601.string(from: sample.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
-            unit: nil,
-            value: nil,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
-    }
-
-    // MARK: - Clinical Records (FHIR)
-
-    private static func serializeClinicalRecord(_ record: HKClinicalRecord) -> HealthSyncSample {
-        var detail = HealthProvenanceEncoder.baseDetail(for: record)
-        detail["clinicalType"] = .string(record.clinicalType.identifier)
-        detail["displayName"] = .string(record.displayName)
-
-        let sourceID = HealthProvenanceEncoder.sourceIdentifier(for: record)
-        if let fhir = record.fhirResource {
-            var fhirObj: [String: HealthJSONValue] = [
-                "resourceType": .string(fhir.resourceType.rawValue),
-                "identifier": .string(fhir.identifier),
-                "fhirVersion": .string(fhir.fhirVersion.stringRepresentation),
-                "fhirRelease": .string(fhir.fhirVersion.fhirRelease.rawValue),
-                "byteCount": .integer(fhir.data.count),
-            ]
-            if let sourceURL = fhir.sourceURL {
-                fhirObj["sourceURL"] = .string(sourceURL.absoluteString)
-            }
-            if let jsonString = String(data: fhir.data, encoding: .utf8) {
-                fhirObj["json"] = .string(jsonString)
-            } else {
-                fhirObj["dataBase64"] = .string(fhir.data.base64EncodedString())
-            }
-            detail["fhirResource"] = .object(fhirObj)
-            // Apple documents that HKClinicalRecord.uuid is not stable across Health Records refreshes;
-            // provide the documented composite identity so the server can reconcile records cleanly.
-            detail["stableClinicalIdentity"] = .string(
-                HealthDeterministicUUID.make(
-                    namespace: "clinicalRecord",
-                    key: "\(sourceID)|\(fhir.resourceType.rawValue)|\(fhir.identifier)"
-                )
-            )
-        }
-
-        return HealthSyncSample(
-            uuid: record.uuid.uuidString,
-            start: HealthISO8601.string(from: record.startDate),
-            end: HealthISO8601.string(from: record.endDate),
-            source: sourceID,
-            unit: nil,
-            value: nil,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
-    }
-
     private static func serializeFallbackSample(_ sample: HKSample) -> HealthSyncSample {
         let detail = HealthProvenanceEncoder.baseDetail(for: sample)
         return HealthSyncSample(
@@ -1099,166 +976,6 @@ nonisolated enum HealthSpecializedReaders {
         return encoded
     }
 
-    // MARK: - Non-Sample Reader: User Annotated Medications (iOS 26+)
-
-    static func readUserAnnotatedMedications(
-        healthStore: HKHealthStore,
-        now: Date = Date()
-    ) async throws -> [HealthSyncSample] {
-        let descriptor = HKUserAnnotatedMedicationQueryDescriptor()
-        let medications = try await descriptor.result(for: healthStore)
-        let isoNow = HealthISO8601.string(from: now)
-
-        return medications.map { item in
-            let conceptKey = stableConceptKey(item.medication.identifier)
-            let uuid = HealthDeterministicUUID.make(
-                namespace: "userAnnotatedMedication",
-                key: conceptKey
-            )
-            let codings: [HealthJSONValue] = item.medication.relatedCodings
-                .sorted {
-                    if $0.system != $1.system { return $0.system < $1.system }
-                    if $0.code != $1.code { return $0.code < $1.code }
-                    return ($0.version ?? "") < ($1.version ?? "")
-                }
-                .map { coding in
-                    var obj: [String: HealthJSONValue] = [
-                        "system": .string(coding.system),
-                        "code": .string(coding.code),
-                    ]
-                    if let version = coding.version {
-                        obj["version"] = .string(version)
-                    }
-                    return .object(obj)
-                }
-
-            var detail: [String: HealthJSONValue] = [
-                "snapshotKind": .string("userAnnotatedMedication"),
-                "conceptKey": .string(conceptKey),
-                "conceptDomain": .string(item.medication.identifier.domain.rawValue),
-                "displayText": .string(item.medication.displayText),
-                "generalForm": .string(item.medication.generalForm.rawValue),
-                "isArchived": .bool(item.isArchived),
-                "hasSchedule": .bool(item.hasSchedule),
-                "relatedCodings": .array(codings),
-            ]
-            if let nickname = item.nickname {
-                detail["nickname"] = .string(nickname)
-            }
-
-            return HealthSyncSample(
-                uuid: uuid,
-                start: isoNow,
-                end: isoNow,
-                source: "com.apple.health",
-                unit: nil,
-                value: nil,
-                detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-            )
-        }
-    }
-
-    // MARK: - Specialized Reader: CDA Documents (HKDocumentQuery)
-
-    static func readCDADocuments(
-        healthStore: HKHealthStore,
-        earliestDate: Date?
-    ) async throws -> [HealthSyncSample] {
-        let docType = HKDocumentType(.CDA)
-        let predicate = earliestDate.map {
-            HKQuery.predicateForSamples(withStart: $0, end: nil, options: [])
-        }
-
-        final class QueryBox: @unchecked Sendable {
-            private let lock = NSLock()
-            var collected: [HKCDADocumentSample] = []
-            var finished = false
-            var query: HKDocumentQuery?
-            var continuation: CheckedContinuation<[HKCDADocumentSample], any Error>?
-
-            func append(_ samples: [HKCDADocumentSample]) {
-                lock.lock()
-                collected.append(contentsOf: samples)
-                lock.unlock()
-            }
-
-            func bind(
-                query: HKDocumentQuery,
-                continuation: CheckedContinuation<[HKCDADocumentSample], any Error>
-            ) -> Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                if finished {
-                    return false
-                }
-                self.query = query
-                self.continuation = continuation
-                return true
-            }
-
-            func finish() -> (CheckedContinuation<[HKCDADocumentSample], any Error>?, HKDocumentQuery?) {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !finished else { return (nil, nil) }
-                finished = true
-                let cont = continuation
-                let activeQuery = query
-                continuation = nil
-                query = nil
-                return (cont, activeQuery)
-            }
-
-            func currentSamples() -> [HKCDADocumentSample] {
-                lock.lock()
-                defer { lock.unlock() }
-                return collected
-            }
-        }
-
-        let box = QueryBox()
-        let documents: [HKCDADocumentSample] = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-                let query = HKDocumentQuery(
-                    documentType: docType,
-                    predicate: predicate,
-                    // This interactive query has no continuation token. A finite limit would
-                    // mark the archive complete while dropping older authorized documents.
-                    limit: HKObjectQueryNoLimit,
-                    sortDescriptors: [sort],
-                    includeDocumentData: true
-                ) { _, results, done, error in
-                    if let error {
-                        let (cont, _) = box.finish()
-                        cont?.resume(throwing: error)
-                        return
-                    }
-                    if let cdaSamples = results as? [HKCDADocumentSample], !cdaSamples.isEmpty {
-                        box.append(cdaSamples)
-                    }
-                    if done {
-                        let finalSamples = box.currentSamples()
-                        let (cont, _) = box.finish()
-                        cont?.resume(returning: finalSamples)
-                    }
-                }
-                if box.bind(query: query, continuation: continuation) {
-                    healthStore.execute(query)
-                } else {
-                    continuation.resume(throwing: CancellationError())
-                }
-            }
-        } onCancel: {
-            let (cont, activeQuery) = box.finish()
-            if let activeQuery {
-                healthStore.stop(activeQuery)
-            }
-            cont?.resume(throwing: CancellationError())
-        }
-
-        return documents.map(serializeCDADocument)
-    }
-
     // MARK: - Specialized Reader: Workout Effort Relationships (iOS 18+)
 
     static func readWorkoutEffortRelationships(
@@ -1328,17 +1045,6 @@ nonisolated enum HealthSpecializedReaders {
     }
 
     // MARK: - Helpers & Enum Labels
-
-    private static func stableConceptKey(_ identifier: HKHealthConceptIdentifier) -> String {
-        if let data = try? NSKeyedArchiver.archivedData(
-            withRootObject: identifier,
-            requiringSecureCoding: true
-        ) {
-            let digest = SHA256.hash(data: data)
-            return digest.map { String(format: "%02x", $0) }.joined()
-        }
-        return HealthDeterministicUUID.sha256Hex("\(identifier.domain.rawValue)|\(identifier.description)")
-    }
 
     private static func aggregationStyleLabel(_ style: HKQuantityAggregationStyle) -> String {
         switch style {
@@ -1518,18 +1224,6 @@ nonisolated enum HealthSpecializedReaders {
         case .in: "in"
         case .out: "out"
         @unknown default: "unknown(\(base.rawValue))"
-        }
-    }
-
-    private static func medicationLogStatusLabel(_ status: HKMedicationDoseEvent.LogStatus) -> String {
-        switch status {
-        case .notInteracted: "notInteracted"
-        case .notificationNotSent: "notificationNotSent"
-        case .snoozed: "snoozed"
-        case .taken: "taken"
-        case .skipped: "skipped"
-        case .notLogged: "notLogged"
-        @unknown default: "unknown(\(status.rawValue))"
         }
     }
 

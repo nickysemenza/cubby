@@ -45,7 +45,6 @@ struct HealthLiveTypeSnapshot: Equatable, Sendable {
     let earliestAuthorizedDate: Date?
     let lastAttemptAt: Date?
     let lastSuccessAt: Date?
-    let requiresInteractiveSelection: Bool
 }
 
 /// Platform-neutral live sync snapshot so shared views render honest progress on both iOS and macOS.
@@ -143,9 +142,6 @@ struct HealthArchiveSummary: Equatable, Sendable {
             self.pausedReason = matchedLive.pausedReason
             for row in matchedLive.types {
                 if row.earliestAuthorizedDate != nil { limited += 1 }
-                if row.requiresInteractiveSelection && row.lastSuccessAt == nil && row.state != .syncing {
-                    continue
-                }
                 total += 1
                 switch row.state {
                 case .failed:
@@ -174,11 +170,6 @@ struct HealthArchiveSummary: Equatable, Sendable {
                     let row = coverageByType[type]
                     let check = checksByType[type]
                     if check?.earliestAuthorized != nil { limited += 1 }
-                    if type == HealthPresentation.cdaDocumentIdentifier && row == nil
-                        && check?.state != .syncing
-                    {
-                        continue
-                    }
                     total += 1
                     switch check?.state {
                     case .failed:
@@ -468,13 +459,7 @@ struct HealthMeasurementRowState: Equatable, Sendable {
         }
 
         guard let coverage else {
-            if type == HealthPresentation.cdaDocumentIdentifier
-                || liveType?.requiresInteractiveSelection == true
-            {
-                self.label = "Requires selection on iPhone"
-            } else {
-                self.label = "Not checked yet"
-            }
+            self.label = "Not checked yet"
             self.tone = .neutral
             return
         }
@@ -625,7 +610,6 @@ struct HealthProvenanceDetail: Equatable, Sendable {
 
 /// Pure formatting and domain presentation helpers for Apple Health records.
 nonisolated enum HealthPresentation {
-    static let cdaDocumentIdentifier = "HKDocumentTypeIdentifierCDA"
     static let activitySummaryIdentifier = "HKActivitySummaryTypeIdentifier"
 
     /// Mirrors `health.series` server support so non-numeric types do not render empty charts.
@@ -652,8 +636,6 @@ nonisolated enum HealthPresentation {
             return "Blood Oxygen"
         case "HKQuantityTypeIdentifierUVExposure":
             return "UV Exposure"
-        case cdaDocumentIdentifier:
-            return "Clinical Documents"
         case activitySummaryIdentifier:
             return "Activity Summary"
         case "HKWorkoutTypeIdentifier":

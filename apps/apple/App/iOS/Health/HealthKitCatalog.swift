@@ -17,9 +17,7 @@ public nonisolated enum HealthTypeGroup: String, Sendable, Hashable, Codable, Ca
     case mentalWellbeing
     case reproductiveHealth
     case symptoms
-    case medications
     case characteristics
-    case clinicalRecords
     case other
 }
 
@@ -36,33 +34,7 @@ public nonisolated enum HealthTypeKind: String, Sendable, Hashable, Codable {
     case activitySummary
     case stateOfMind
     case scoredAssessment
-    case medicationDoseEvent
-    case userAnnotatedMedication
-    case cdaDocument
-    case clinicalRecord
     case workoutEffortRelationship
-    case verifiableClinicalRecord
-}
-
-public nonisolated enum HealthTypeAvailability: Sendable, Hashable, Codable {
-    case available
-    case requiresPerObjectAuthorization
-    case requiresClinicalRecords
-    case unavailable(reason: String)
-
-    public var isSelectable: Bool {
-        switch self {
-        case .available, .requiresPerObjectAuthorization, .requiresClinicalRecords:
-            true
-        case .unavailable:
-            false
-        }
-    }
-
-    public var unavailableReason: String? {
-        if case .unavailable(let reason) = self { return reason }
-        return nil
-    }
 }
 
 public nonisolated enum HealthBackgroundCadence: String, Sendable, Hashable, Codable {
@@ -92,7 +64,6 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
     public let canonicalUnit: String?
     public let backgroundCadence: HealthBackgroundCadence
     public let supportsAnchoredQuery: Bool
-    public let availability: HealthTypeAvailability
     public let notes: String?
 
     public init(
@@ -103,7 +74,6 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
         canonicalUnit: String?,
         backgroundCadence: HealthBackgroundCadence,
         supportsAnchoredQuery: Bool,
-        availability: HealthTypeAvailability,
         notes: String? = nil
     ) {
         self.identifier = identifier
@@ -113,7 +83,6 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
         self.canonicalUnit = canonicalUnit
         self.backgroundCadence = backgroundCadence
         self.supportsAnchoredQuery = supportsAnchoredQuery
-        self.availability = availability
         self.notes = notes
     }
 }
@@ -122,8 +91,6 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
 
 public nonisolated enum HealthSyntheticTypeIdentifier {
     public static let workoutEffortRelationship = "CubbyHealthTypeWorkoutEffortRelationship"
-    public static let verifiableClinicalRecord = "CubbyHealthTypeVerifiableClinicalRecord"
-
 }
 
 // MARK: - Complete iOS 27.2 HealthKit Catalog
@@ -153,70 +120,25 @@ public nonisolated enum HealthKitCatalog {
         HKObjectType.activitySummaryType().identifier,
     ]
 
-    /// Every cataloged HealthKit type in deterministic display order.
+    /// Every cataloged HealthKit type in deterministic display order. Apple presents the type
+    /// picker, so connecting requests all of them.
     public static let allDescriptors: [HealthTypeDescriptor] = buildCatalog()
 
     /// Fast lookup by identifier string.
     public static let descriptorsByIdentifier: [String: HealthTypeDescriptor] = Dictionary(
-        allDescriptors.map { ($0.identifier, $0) },
-        uniquingKeysWith: { first, next in first.availability.isSelectable ? first : next }
+        uniqueKeysWithValues: allDescriptors.map { ($0.identifier, $0) }
     )
-
-    /// All types that can be selected and synced on iOS 27 (excludes documented unavailable/deprecated entries).
-    public static let selectableDescriptors: [HealthTypeDescriptor] = allDescriptors.filter {
-        $0.availability.isSelectable
-    }
-
-    /// Apple presents the type picker. Request every type supported by this device.
-    static func connectionIdentifiers(supportsHealthRecords: Bool) -> [String] {
-        selectableDescriptors.filter {
-            supportsHealthRecords || $0.availability != .requiresClinicalRecords
-        }.map(\.identifier)
-    }
-
-    /// Documented unavailable or deprecated SDK types with explicit reasons.
-    public static let unavailableDescriptors: [HealthTypeDescriptor] = allDescriptors.filter {
-        !$0.availability.isSelectable
-    }
 
     public static func descriptor(for identifier: String) -> HealthTypeDescriptor? {
         descriptorsByIdentifier[identifier]
     }
 
-    public static func coverageReport() -> HealthCoverageReport {
-        var available = 0
-        var perObject = 0
-        var clinical = 0
-        var unavailable: [HealthCoverageReport.UnavailableHealthType] = []
-
-        for item in allDescriptors {
-            switch item.availability {
-            case .available:
-                available += 1
-            case .requiresPerObjectAuthorization:
-                perObject += 1
-            case .requiresClinicalRecords:
-                clinical += 1
-            case .unavailable(let reason):
-                unavailable.append(.init(identifier: item.identifier, reason: reason))
-            }
-        }
-
-        return HealthCoverageReport(
-            totalCatalogTypes: allDescriptors.count,
-            availableCount: available,
-            perObjectAuthorizationCount: perObject,
-            clinicalRecordCount: clinical,
-            unavailableTypes: unavailable
-        )
-    }
-
     // MARK: - HKObjectType Resolution
 
     /// Resolves the `HKObjectType` used for querying a catalog identifier, if the identifier maps directly
-    /// to a single `HKObjectType`. Returns `nil` for synthetic/unavailable types.
+    /// to a single `HKObjectType`. Returns `nil` for synthetic types.
     public static func objectType(for identifier: String) -> HKObjectType? {
-        guard let descriptor = descriptor(for: identifier), descriptor.availability.isSelectable else {
+        guard let descriptor = descriptor(for: identifier) else {
             return nil
         }
         switch descriptor.kind {
@@ -244,15 +166,7 @@ public nonisolated enum HealthKitCatalog {
             return HKObjectType.stateOfMindType()
         case .scoredAssessment:
             return HKScoredAssessmentType(HKScoredAssessmentTypeIdentifier(rawValue: identifier))
-        case .medicationDoseEvent:
-            return HKObjectType.medicationDoseEventType()
-        case .userAnnotatedMedication:
-            return HKObjectType.userAnnotatedMedicationType()
-        case .cdaDocument:
-            return HKDocumentType(HKDocumentTypeIdentifier(rawValue: identifier))
-        case .clinicalRecord:
-            return HKClinicalType(HKClinicalTypeIdentifier(rawValue: identifier))
-        case .workoutEffortRelationship, .verifiableClinicalRecord:
+        case .workoutEffortRelationship:
             return nil
         }
     }
@@ -263,86 +177,23 @@ public nonisolated enum HealthKitCatalog {
     }
 
     /// Expands selected identifiers into the exact set of `HKObjectType`s valid for
-    /// `HKHealthStore.requestAuthorization(toShare:read:)`.
+    /// `requestAuthorization(toShare:read:)`.
     ///
-    /// Rules enforced:
-    /// - Never passes `HKCorrelationType` directly (HealthKit throws `NSInvalidArgumentException`);
-    ///   instead expands `.bloodPressure` and `.food` to their constituent quantity types.
-    /// - Requests medications on behalf of dose events before checking the authorization mode.
-    /// - Routes types using the runtime `HKObjectType.requiresPerObjectAuthorization()` check:
-    ///   types returning `true` go to `perObjectTypes` (never `bulkTypes`, where HealthKit fails
-    ///   with `errorInvalidArgument`), while types returning `false` go to `bulkTypes`.
-    /// - Excludes clinical record types when `supportsHealthRecords` is `false`.
-    /// - Expands workout effort relationships to their underlying types.
-    public static func authorizationReadTypes(
-        for identifiers: [String],
-        supportsHealthRecords: Bool
-    ) -> (
-        bulkTypes: Set<HKObjectType>,
-        perObjectTypes: [HKObjectType],
-        skippedUnavailable: [String]
-    ) {
-        var bulkTypes: Set<HKObjectType> = []
-        var perObjectTypes: [HKObjectType] = []
-        var seenPerObject: Set<String> = []
-        var skipped: [String] = []
-
-        for identifier in identifiers {
-            guard let descriptor = descriptor(for: identifier) else {
-                skipped.append(identifier)
-                continue
-            }
-            switch descriptor.availability {
-            case .unavailable:
-                skipped.append(identifier)
-                continue
-            case .requiresClinicalRecords:
-                guard supportsHealthRecords else {
-                    skipped.append(identifier)
-                    continue
-                }
-            case .available, .requiresPerObjectAuthorization:
-                break
-            }
-
-            switch descriptor.kind {
-            case .correlation, .workoutEffortRelationship, .medicationDoseEvent:
-                for constituent in constituentReadTypes(for: identifier) {
-                    if constituent.requiresPerObjectAuthorization() {
-                        if seenPerObject.insert(constituent.identifier).inserted {
-                            perObjectTypes.append(constituent)
-                        }
-                    } else {
-                        bulkTypes.insert(constituent)
-                    }
-                }
-            case .verifiableClinicalRecord:
-                skipped.append(identifier)
-            default:
-                guard let objectType = objectType(for: identifier) else {
-                    skipped.append(identifier)
-                    continue
-                }
-                if objectType.requiresPerObjectAuthorization() {
-                    if seenPerObject.insert(objectType.identifier).inserted {
-                        perObjectTypes.append(objectType)
-                    }
-                } else {
-                    bulkTypes.insert(objectType)
-                }
+    /// Never passes `HKCorrelationType` directly (HealthKit throws `NSInvalidArgumentException`);
+    /// correlations and workout effort relationships expand to their underlying types.
+    public static func authorizationReadTypes(for identifiers: [String]) -> Set<HKObjectType> {
+        identifiers.reduce(into: []) { types, identifier in
+            let constituents = constituentReadTypes(for: identifier)
+            if !constituents.isEmpty {
+                types.formUnion(constituents)
+            } else if let objectType = objectType(for: identifier) {
+                types.insert(objectType)
             }
         }
-
-        return (bulkTypes, perObjectTypes, skipped)
     }
 
-    /// Returns the types that grant access indirectly to correlations, workout effort or doses.
+    /// Returns the types that grant access indirectly to correlations or workout effort.
     static func constituentReadTypes(for identifier: String) -> [HKObjectType] {
-        // Dose events are queryable samples, but requesting them directly raises
-        // NSInvalidArgumentException. Access follows each authorized medication.
-        if identifier == HKObjectType.medicationDoseEventType().identifier {
-            return [HKObjectType.userAnnotatedMedicationType()]
-        }
         if identifier == HKCorrelationTypeIdentifier.bloodPressure.rawValue {
             return [
                 HKQuantityType(.bloodPressureSystolic),
@@ -363,11 +214,10 @@ public nonisolated enum HealthKitCatalog {
     }
 
     /// Resolves the `HKSampleType`s to register with `HKObserverQuery` for a selected catalog
-    /// identifier. Never observes `HKCorrelationType`, `HKDocumentType`, or any type where runtime
-    /// `requiresPerObjectAuthorization()` is `true`; correlations and workout effort relationships
-    /// observe their authorized constituent sample types instead.
+    /// identifier. Never observes `HKCorrelationType`; correlations and workout effort
+    /// relationships observe their authorized constituent sample types instead.
     static func observerSampleTypes(for identifier: String) -> [HKSampleType] {
-        guard let descriptor = descriptor(for: identifier), descriptor.availability.isSelectable else {
+        guard let descriptor = descriptor(for: identifier) else {
             return []
         }
         switch descriptor.kind {
@@ -388,16 +238,10 @@ public nonisolated enum HealthKitCatalog {
                 HKQuantityType(.workoutEffortScore),
                 HKQuantityType(.estimatedWorkoutEffortScore),
             ]
-        case .cdaDocument, .characteristic, .activitySummary, .userAnnotatedMedication,
-            .verifiableClinicalRecord:
+        case .characteristic, .activitySummary:
             return []
         default:
-            guard let sampleType = sampleType(for: identifier),
-                !sampleType.requiresPerObjectAuthorization()
-            else {
-                return []
-            }
-            return [sampleType]
+            return sampleType(for: identifier).map { [$0] } ?? []
         }
     }
 
@@ -947,8 +791,7 @@ public nonisolated enum HealthKitCatalog {
                     kind: .quantity,
                     canonicalUnit: spec.unit,
                     backgroundCadence: spec.cadence,
-                    supportsAnchoredQuery: true,
-                    availability: .available
+                    supportsAnchoredQuery: true
                 )
             )
         }
@@ -963,8 +806,7 @@ public nonisolated enum HealthKitCatalog {
                     kind: .category,
                     canonicalUnit: nil,
                     backgroundCadence: spec.cadence,
-                    supportsAnchoredQuery: true,
-                    availability: .available
+                    supportsAnchoredQuery: true
                 )
             )
         }
@@ -988,7 +830,6 @@ public nonisolated enum HealthKitCatalog {
                     canonicalUnit: nil,
                     backgroundCadence: .none,
                     supportsAnchoredQuery: false,
-                    availability: .available,
                     notes:
                         "Non-sample profile characteristic read directly from HKHealthStore with deterministic UUID."
                 )
@@ -1005,7 +846,6 @@ public nonisolated enum HealthKitCatalog {
                 canonicalUnit: "mmHg",
                 backgroundCadence: .none,
                 supportsAnchoredQuery: true,
-                availability: .available,
                 notes:
                     "Authorized via systolic/diastolic quantity types; HealthKit disallows direct correlation authorization."
             )
@@ -1019,7 +859,6 @@ public nonisolated enum HealthKitCatalog {
                 canonicalUnit: nil,
                 backgroundCadence: .none,
                 supportsAnchoredQuery: true,
-                availability: .available,
                 notes:
                     "Authorized via constituent dietary quantity types; HealthKit disallows direct correlation authorization."
             )
@@ -1034,8 +873,7 @@ public nonisolated enum HealthKitCatalog {
                 kind: .workout,
                 canonicalUnit: "s",
                 backgroundCadence: .immediate,
-                supportsAnchoredQuery: true,
-                availability: .available
+                supportsAnchoredQuery: true
             )
         )
         list.append(
@@ -1047,7 +885,6 @@ public nonisolated enum HealthKitCatalog {
                 canonicalUnit: "count",
                 backgroundCadence: .daily,
                 supportsAnchoredQuery: true,
-                availability: .available,
                 notes: "Streams CLLocation coordinates via HKWorkoutRouteQueryDescriptor."
             )
         )
@@ -1060,7 +897,6 @@ public nonisolated enum HealthKitCatalog {
                 canonicalUnit: nil,
                 backgroundCadence: .none,
                 supportsAnchoredQuery: true,
-                availability: .available,
                 notes:
                     "Uses HKWorkoutEffortRelationshipQueryDescriptor linking workouts and activities to effort samples."
             )
@@ -1074,7 +910,6 @@ public nonisolated enum HealthKitCatalog {
                 canonicalUnit: nil,
                 backgroundCadence: .none,
                 supportsAnchoredQuery: false,
-                availability: .available,
                 notes:
                     "Daily non-sample snapshots read via HKActivitySummaryQueryDescriptor with deterministic per-day UUID."
             )
@@ -1090,7 +925,6 @@ public nonisolated enum HealthKitCatalog {
                 canonicalUnit: "count",
                 backgroundCadence: .daily,
                 supportsAnchoredQuery: true,
-                availability: .available,
                 notes: "Streams beat-to-beat intervals via HKHeartbeatSeriesQueryDescriptor."
             )
         )
@@ -1103,7 +937,6 @@ public nonisolated enum HealthKitCatalog {
                 canonicalUnit: "count/min",
                 backgroundCadence: .immediate,
                 supportsAnchoredQuery: true,
-                availability: .available,
                 notes: "Streams Lead I voltage waveform in microvolts via HKElectrocardiogramQueryDescriptor."
             )
         )
@@ -1115,8 +948,7 @@ public nonisolated enum HealthKitCatalog {
                 kind: .audiogram,
                 canonicalUnit: "dBHL",
                 backgroundCadence: .daily,
-                supportsAnchoredQuery: true,
-                availability: .available
+                supportsAnchoredQuery: true
             )
         )
 
@@ -1129,8 +961,7 @@ public nonisolated enum HealthKitCatalog {
                 kind: .stateOfMind,
                 canonicalUnit: nil,
                 backgroundCadence: .immediate,
-                supportsAnchoredQuery: true,
-                availability: .available
+                supportsAnchoredQuery: true
             )
         )
         list.append(
@@ -1141,8 +972,7 @@ public nonisolated enum HealthKitCatalog {
                 kind: .scoredAssessment,
                 canonicalUnit: "count",
                 backgroundCadence: .daily,
-                supportsAnchoredQuery: true,
-                availability: .available
+                supportsAnchoredQuery: true
             )
         )
         list.append(
@@ -1153,99 +983,10 @@ public nonisolated enum HealthKitCatalog {
                 kind: .scoredAssessment,
                 canonicalUnit: "count",
                 backgroundCadence: .daily,
-                supportsAnchoredQuery: true,
-                availability: .available
+                supportsAnchoredQuery: true
             )
         )
 
-        // 8. Medications (iOS 26+)
-        list.append(
-            HealthTypeDescriptor(
-                identifier: HKObjectType.medicationDoseEventType().identifier,
-                displayName: "Medication Dose Events",
-                group: .medications,
-                kind: .medicationDoseEvent,
-                canonicalUnit: nil,
-                backgroundCadence: .immediate,
-                supportsAnchoredQuery: true,
-                availability: .available
-            )
-        )
-        list.append(
-            HealthTypeDescriptor(
-                identifier: HKObjectType.userAnnotatedMedicationType().identifier,
-                displayName: "Tracked Medications",
-                group: .medications,
-                kind: .userAnnotatedMedication,
-                canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: false,
-                availability: .requiresPerObjectAuthorization,
-                notes:
-                    "Requires per-object authorization; queried via HKUserAnnotatedMedicationQueryDescriptor with deterministic UUID."
-            )
-        )
-
-        // 9. CDA Clinical Document (per-object authorization via HKDocumentQuery)
-        list.append(
-            HealthTypeDescriptor(
-                identifier: HKDocumentTypeIdentifier.CDA.rawValue,
-                displayName: "CDA Clinical Documents",
-                group: .clinicalRecords,
-                kind: .cdaDocument,
-                canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: false,
-                availability: .requiresPerObjectAuthorization,
-                notes: "Requires interactive HKDocumentQuery to authorize and read XML document content."
-            )
-        )
-
-        // 10. Clinical Health Records (9 FHIR-backed types, gated by supportsHealthRecords & entitlement)
-        let clinicalRecords: [(HKClinicalTypeIdentifier, String)] = [
-            (.allergyRecord, "Allergies (Clinical)"),
-            (.clinicalNoteRecord, "Clinical Notes"),
-            (.conditionRecord, "Conditions (Clinical)"),
-            (.coverageRecord, "Insurance Coverage"),
-            (.immunizationRecord, "Immunizations (Clinical)"),
-            (.labResultRecord, "Lab Results (Clinical)"),
-            (.medicationRecord, "Medications (Clinical)"),
-            (.procedureRecord, "Procedures (Clinical)"),
-            (.vitalSignRecord, "Clinical Vitals"),
-        ]
-        for (id, name) in clinicalRecords {
-            list.append(
-                HealthTypeDescriptor(
-                    identifier: id.rawValue,
-                    displayName: name,
-                    group: .clinicalRecords,
-                    kind: .clinicalRecord,
-                    canonicalUnit: nil,
-                    backgroundCadence: .none,
-                    supportsAnchoredQuery: true,
-                    availability: .requiresClinicalRecords,
-                    notes:
-                        "Requires com.apple.developer.healthkit.access (health-records) entitlement and Health Records availability."
-                )
-            )
-        }
-
-        // 11. Explicitly Documented Unavailable / Deprecated SDK Types
-        list.append(
-            HealthTypeDescriptor(
-                identifier: HealthSyntheticTypeIdentifier.verifiableClinicalRecord,
-                displayName: "Verifiable Clinical Records (SMART Health Cards)",
-                group: .clinicalRecords,
-                kind: .verifiableClinicalRecord,
-                canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: false,
-                availability: .unavailable(
-                    reason:
-                        "Requires restricted Apple entitlement com.apple.developer.healthkit.verifiable-health-records and one-time interactive consent per query."
-                )
-            )
-        )
         return list
     }
 }

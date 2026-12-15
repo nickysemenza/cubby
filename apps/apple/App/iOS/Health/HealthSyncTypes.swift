@@ -264,36 +264,7 @@ public nonisolated enum HealthSyncErrorCategory: String, Sendable, Hashable, Cod
     case unsupportedType
 }
 
-// MARK: - Authorization & Coverage Reporting
-
-public nonisolated enum HealthAuthorizationRequestState: String, Sendable, Hashable, Codable {
-    case unknown
-    case shouldRequest
-    case unnecessary
-    case unavailable
-}
-
-public nonisolated struct HealthAuthorizationOutcome: Sendable, Hashable, Codable {
-    public let requestedIdentifiers: [String]
-    public let perObjectIdentifiersNeedingPrompt: [String]
-    public let skippedUnavailableIdentifiers: [String]
-    public let earliestAuthorizedDates: [String: Date]
-    public let healthRecordsSupported: Bool
-
-    public init(
-        requestedIdentifiers: [String],
-        perObjectIdentifiersNeedingPrompt: [String],
-        skippedUnavailableIdentifiers: [String],
-        earliestAuthorizedDates: [String: Date],
-        healthRecordsSupported: Bool
-    ) {
-        self.requestedIdentifiers = requestedIdentifiers
-        self.perObjectIdentifiersNeedingPrompt = perObjectIdentifiersNeedingPrompt
-        self.skippedUnavailableIdentifiers = skippedUnavailableIdentifiers
-        self.earliestAuthorizedDates = earliestAuthorizedDates
-        self.healthRecordsSupported = healthRecordsSupported
-    }
-}
+// MARK: - Coverage Reporting
 
 public nonisolated enum HealthTypeSyncState: String, Sendable, Hashable, Codable {
     case idle
@@ -401,7 +372,6 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
     public let isRunning: Bool
     public let isRefreshing: Bool
     public let isHealthDataAvailable: Bool
-    public let supportsHealthRecords: Bool
     public let scope: HealthSyncScope?
     public let selectedIdentifiers: [String]
     public let lastSuccessAt: Date?
@@ -417,7 +387,6 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
         isRunning: Bool,
         isRefreshing: Bool,
         isHealthDataAvailable: Bool,
-        supportsHealthRecords: Bool,
         scope: HealthSyncScope?,
         selectedIdentifiers: [String],
         lastSuccessAt: Date?,
@@ -432,7 +401,6 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
         self.isRunning = isRunning
         self.isRefreshing = isRefreshing
         self.isHealthDataAvailable = isHealthDataAvailable
-        self.supportsHealthRecords = supportsHealthRecords
         self.scope = scope
         self.selectedIdentifiers = selectedIdentifiers
         self.lastSuccessAt = lastSuccessAt
@@ -446,43 +414,10 @@ public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
     }
 }
 
-/// Summary of SDK catalog coverage, availability, and documented limitations.
-public nonisolated struct HealthCoverageReport: Sendable, Hashable, Codable {
-    public let totalCatalogTypes: Int
-    public let availableCount: Int
-    public let perObjectAuthorizationCount: Int
-    public let clinicalRecordCount: Int
-    public let unavailableTypes: [UnavailableHealthType]
-
-    public nonisolated struct UnavailableHealthType: Sendable, Hashable, Codable {
-        public let identifier: String
-        public let reason: String
-
-        public init(identifier: String, reason: String) {
-            self.identifier = identifier
-            self.reason = reason
-        }
-    }
-
-    public init(
-        totalCatalogTypes: Int,
-        availableCount: Int,
-        perObjectAuthorizationCount: Int,
-        clinicalRecordCount: Int,
-        unavailableTypes: [UnavailableHealthType]
-    ) {
-        self.totalCatalogTypes = totalCatalogTypes
-        self.availableCount = availableCount
-        self.perObjectAuthorizationCount = perObjectAuthorizationCount
-        self.clinicalRecordCount = clinicalRecordCount
-        self.unavailableTypes = unavailableTypes
-    }
-}
-
 // MARK: - Deterministic UUID & ISO-8601 Helpers
 
 /// Generates deterministic RFC 4122 version-5-style uppercase UUIDs for non-sample snapshots
-/// (characteristics, activity summaries, annotated medications, workout effort relationships)
+/// (characteristics, activity summaries, workout effort relationships)
 /// so reinstalls and replays stay idempotent.
 public nonisolated enum HealthDeterministicUUID {
     private static let namespacePrefix = "com.nickysemenza.cubby.healthkit.v1|"

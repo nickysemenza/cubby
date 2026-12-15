@@ -20,9 +20,7 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
     var lastErrorSummary: String?
     var waitingForUnlock: Bool = false
     var needsAuthorization: Bool = false
-    var deferredForInteractiveSync: Bool = false
-    /// For non-anchored snapshot types (characteristics, activity summaries, annotated medications,
-    /// CDA documents): maps deterministic UUID -> SHA-256 digest of serialized sample so changes
+    /// For non-anchored snapshot types (characteristics, activity summaries): maps deterministic UUID -> SHA-256 digest of serialized sample so changes
     /// and removals are detected without storing any health data on disk.
     var snapshotDigests: [String: String] = [:]
     /// Rough total for the history drain, extrapolated from recent density. ETA only.
@@ -54,8 +52,6 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
         self.waitingForUnlock = try container.decodeIfPresent(Bool.self, forKey: .waitingForUnlock) ?? false
         self.needsAuthorization =
             try container.decodeIfPresent(Bool.self, forKey: .needsAuthorization) ?? false
-        self.deferredForInteractiveSync =
-            try container.decodeIfPresent(Bool.self, forKey: .deferredForInteractiveSync) ?? false
         self.snapshotDigests =
             try container.decodeIfPresent([String: String].self, forKey: .snapshotDigests) ?? [:]
         self.estimatedSampleCount = try container.decodeIfPresent(Int.self, forKey: .estimatedSampleCount)

@@ -35,11 +35,10 @@ function title(type: string) {
   if (type === "HKQuantityTypeIdentifierBodyMass") return "Weight";
   if (type === "CubbyHealthTypeWorkoutEffortRelationship")
     return "Workout Effort Relationships";
-  if (type === "HKDocumentTypeIdentifierCDA") return "Clinical Documents";
   return (
     type
       .replace(
-        /^HK(?:Quantity|Category|Characteristic|Clinical|Correlation|Document)?TypeIdentifier/,
+        /^HK(?:Quantity|Category|Characteristic|Correlation)?TypeIdentifier/,
         "",
       )
       .replace(/^HK|TypeIdentifier$/g, "")
@@ -269,9 +268,7 @@ function ArchiveForMember({
                               ? record.count
                                 ? "Date unavailable"
                                 : "No samples returned"
-                              : type === "HKDocumentTypeIdentifierCDA"
-                                ? "Requires document selection on iPhone"
-                                : "Waiting for first sync"}
+                              : "Waiting for first sync"}
                         </Description>
                         {check?.earliestAuthorized && (
                           <Description size="xs">
