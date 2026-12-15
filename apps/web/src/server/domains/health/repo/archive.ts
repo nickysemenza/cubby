@@ -631,6 +631,16 @@ export function uploadHealth(
   );
 }
 
+// Reads one index entry per type. `min` and `max` over a join would read every reading.
+const endpoint = (direction: "asc" | "desc") =>
+  sql<Date | null>`(
+    select s."start" from "HealthReading" s
+     where s."streamId" = ${stream.id} and s."start" is not null
+       and (${stream.type} <> 'HKActivitySummaryTypeIdentifier' or s."start" >= '2014-01-01')
+     order by s."start" ${sql.raw(direction)} limit 1)`.mapWith(
+    coverage.checkedAt,
+  );
+
 export async function healthStatus(
   context: AuthenticatedOperationContext,
   member?: LedgerPartyShortcode,
@@ -667,16 +677,17 @@ export async function healthStatus(
       checkedAt: coverage.checkedAt,
       complete: coverage.complete,
       count: coverage.count,
-      earliest:
-        sql<Date | null>`(select min(s.start) from "HealthStream" h join "HealthReading" s on s."streamId" = h.id where h."memberId" = "HealthCoverage"."memberId" and h.type = "HealthCoverage".type and (h.type <> 'HKActivitySummaryTypeIdentifier' or s.start >= '2014-01-01'))`.mapWith(
-          coverage.checkedAt,
-        ),
-      latest:
-        sql<Date | null>`(select max(s.start) from "HealthStream" h join "HealthReading" s on s."streamId" = h.id where h."memberId" = "HealthCoverage"."memberId" and h.type = "HealthCoverage".type and (h.type <> 'HKActivitySummaryTypeIdentifier' or s.start >= '2014-01-01'))`.mapWith(
-          coverage.checkedAt,
-        ),
+      earliest: endpoint("asc"),
+      latest: endpoint("desc"),
     })
     .from(coverage)
+    .leftJoin(
+      stream,
+      and(
+        eq(stream.memberId, coverage.memberId),
+        eq(stream.type, coverage.type),
+      ),
+    )
     .where(eq(coverage.memberId, target.id))
     .orderBy(coverage.type);
   return {
@@ -707,6 +718,16 @@ export async function healthStatus(
     })),
   };
 }
+// A scalar lookup lets Postgres walk the stream's index. Joining the stream instead makes it
+// plan for an average stream and scan every reading.
+const inStream = (db: Database, memberId: LedgerPartyId, type: string) =>
+  eq(
+    reading.streamId,
+    getDb(db)
+      .select({ id: stream.id })
+      .from(stream)
+      .where(and(eq(stream.memberId, memberId), eq(stream.type, type))),
+  );
 export async function browseHealth(
   db: Database,
   id: LedgerPartyId,
@@ -732,12 +753,10 @@ export async function browseHealth(
       parts: reading.parts,
     })
     .from(reading)
-    .innerJoin(stream, eq(stream.id, reading.streamId))
     .innerJoin(origin, eq(origin.id, reading.originId))
     .where(
       and(
-        eq(stream.memberId, id),
-        eq(stream.type, input.type),
+        inStream(db, id, input.type),
         isNotNull(reading.start),
         input.from ? gte(reading.start, new Date(input.from)) : undefined,
         input.before ? lt(reading.start, new Date(input.before)) : undefined,
@@ -786,7 +805,6 @@ export async function healthDetail(
       data: part.data,
     })
     .from(reading)
-    .innerJoin(stream, eq(stream.id, reading.streamId))
     .innerJoin(origin, eq(origin.id, reading.originId))
     .leftJoin(
       part,
@@ -798,8 +816,7 @@ export async function healthDetail(
     )
     .where(
       and(
-        eq(stream.memberId, id),
-        eq(stream.type, input.type),
+        inStream(db, id, input.type),
         eq(reading.uuid, input.uuid),
         isNotNull(reading.start),
       ),
@@ -824,12 +841,10 @@ export async function getHealthWeights(
   const rows = await getDb(db)
     .select({ start: reading.start, value: reading.value })
     .from(reading)
-    .innerJoin(stream, eq(stream.id, reading.streamId))
     .innerJoin(origin, eq(origin.id, reading.originId))
     .where(
       and(
-        eq(stream.memberId, memberId),
-        eq(stream.type, "HKQuantityTypeIdentifierBodyMass"),
+        inStream(db, memberId, "HKQuantityTypeIdentifierBodyMass"),
         eq(origin.unit, "kg"),
         isNotNull(reading.value),
         gte(reading.start, householdDateTime(from)),
@@ -876,12 +891,10 @@ export async function healthSeries(
       ).mapWith(Number),
     })
     .from(reading)
-    .innerJoin(stream, eq(stream.id, reading.streamId))
     .innerJoin(origin, eq(origin.id, reading.originId))
     .where(
       and(
-        eq(stream.memberId, id),
-        eq(stream.type, input.type),
+        inStream(db, id, input.type),
         gte(
           reading.start,
           householdDateTime(shiftPlainDate(today, 1 - input.days)),

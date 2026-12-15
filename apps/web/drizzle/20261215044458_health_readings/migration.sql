@@ -42,10 +42,12 @@ ALTER TABLE "HealthOrigin" ADD CONSTRAINT "HealthOrigin_streamId_HealthStream_id
 ALTER TABLE "HealthReading" ADD CONSTRAINT "HealthReading_streamId_HealthStream_id_fkey" FOREIGN KEY ("streamId") REFERENCES "HealthStream"("id");--> statement-breakpoint
 ALTER TABLE "HealthReadingPart" ADD CONSTRAINT "HealthReadingPart_streamId_HealthStream_id_fkey" FOREIGN KEY ("streamId") REFERENCES "HealthStream"("id");--> statement-breakpoint
 ALTER TABLE "HealthStream" ADD CONSTRAINT "HealthStream_memberId_LedgerParty_id_fkey" FOREIGN KEY ("memberId") REFERENCES "LedgerParty"("id");--> statement-breakpoint
--- Hard cutover: the phone still holds every original and imports its history again.
+-- The phone still holds every original and imports its history again.
 -- A new connection starts with empty checkpoints. Connected-app permissions stay.
 UPDATE "HealthConnection" SET "revokedAt" = now(), "types" = '{}', "checks" = NULL, "run" = NULL
 WHERE "revokedAt" IS NULL;--> statement-breakpoint
 DELETE FROM "HealthCoverage";--> statement-breakpoint
+-- cubby:contract the phone re-imports this history; Health is offline while the Worker deploys
 DROP TABLE "HealthSample";--> statement-breakpoint
+-- cubby:contract the phone re-imports this history; Health is offline while the Worker deploys
 DROP TABLE "HealthSamplePart";

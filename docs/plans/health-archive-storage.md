@@ -56,7 +56,7 @@ Keep every authorized type. After the change, storage cost is not a reason to dr
 
 ## Rollout
 
-Hard cutover in one PR. The phone still holds every original, so history is imported again instead of converted.
+One PR replaces the tables. The phone still holds every original, so history is imported again instead of converted.
 
 1. The migration creates the new tables, drops `HealthSample` and `HealthSamplePart`, clears coverage and ends the current phone connection. Connected-app permissions stay.
 2. Reconnect Health on the phone. A new connection starts with empty checkpoints, so the full history uploads into the new tables.
