@@ -45,7 +45,7 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-export type SettingsSection =
+type SettingsSection =
   | "account"
   | "access"
   | "appearance"

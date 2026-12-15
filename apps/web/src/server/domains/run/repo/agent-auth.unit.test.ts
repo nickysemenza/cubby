@@ -65,7 +65,7 @@ describe("purchase agent auth tokens", () => {
 
   it("redirects to settings with a closed status vocabulary", () => {
     const url = new URL(purchaseAgentConnectionRedirect("dispatch_failed"));
-    expect(url.pathname).toBe("/settings");
+    expect(url.pathname).toBe("/settings/purchases");
     expect(url.searchParams.get("purchaseAgent")).toBe("dispatch_failed");
   });
 

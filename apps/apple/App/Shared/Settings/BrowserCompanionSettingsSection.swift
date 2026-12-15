@@ -135,8 +135,10 @@ struct BrowserCompanionSettingsSection: View {
 
     private var webSettingsSection: some View {
         Section {
-            Link(destination: model.webHandoff.url(.route(path: "/settings", fragment: "browser-companion")))
-            {
+            Link(
+                destination: model.webHandoff.url(
+                    .route(path: "/settings/connections", fragment: "browser-companion"))
+            ) {
                 Label("All browser settings on the web", systemImage: CubbyIcon.externalLink.systemName)
             }
         } footer: {

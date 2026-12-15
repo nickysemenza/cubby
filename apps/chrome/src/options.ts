@@ -316,7 +316,7 @@ async function render() {
   manage.hidden = !connection;
   if (connection)
     manage.href = new URL(
-      "/settings#browser-companion",
+      "/settings/connections#browser-companion",
       connection.origin,
     ).href;
   pauseRow.hidden = !usable;

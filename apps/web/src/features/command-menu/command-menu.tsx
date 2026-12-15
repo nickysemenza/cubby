@@ -107,9 +107,7 @@ const noRecentPages: string[] = [];
 const goToLeaves = uniqueCommandPages(
   completeNavLeaves.filter(
     (leaf): leaf is RoutedNavItem =>
-      hasRoutedPath(leaf) &&
-      leaf.to !== "/settings" &&
-      !quickActionPaths.has(leaf.to),
+      hasRoutedPath(leaf) && !quickActionPaths.has(leaf.to),
   ),
 );
 
