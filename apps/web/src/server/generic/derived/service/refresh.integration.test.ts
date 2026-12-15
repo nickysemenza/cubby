@@ -1,5 +1,6 @@
+import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import type { ShipmentEvidence } from "@cubby/schemas/shipment-evidence";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -21,6 +22,7 @@ import {
   isDerivedSink,
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
+import { enumerateStaleRecipeTotals } from "~/server/generic/derived/repo/rebuild";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import { refreshDerivedForWrite } from "./refresh";
@@ -171,6 +173,62 @@ describe("targeted derived refresh", () => {
       lastEventDate: "2026-06-04",
     });
     expect((await qualityIds(ids)).sort()).toEqual([...ids].sort());
+  });
+
+  it("refreshes a published older calculation once through the normal catch-up sink", async () => {
+    const ingredient = await createIngredient(
+      ctx.db,
+      { name: "Synthetic peas" },
+      ctx.actor,
+    );
+    const dish = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic pea soup",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              {
+                type: "ingredient",
+                ingredientId: ingredient.id,
+                recipeId: null,
+                amounts: [{ value: 80, unit: "g" }],
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const db = getDb(ctx.db);
+    const [row] = await db
+      .select({ id: recipe.id })
+      .from(recipe)
+      .where(eq(recipe.shortcode, dish.id));
+    const id = row!.id;
+    const sink = derivedComputes["recipe.totals"]!;
+    if (!isDerivedSink(sink)) throw new Error("Missing recipe sink");
+    const publish = async () =>
+      sink.publish(ctx.db, [id], await sink.prepare(ctx.db, [id]), 0);
+    await publish();
+    await db
+      .update(recipe)
+      .set({
+        totals: sql`jsonb_set(${recipe.totals}, '{calculationVersion}', '1'::jsonb)`,
+      })
+      .where(eq(recipe.id, id));
+    const pending = () => enumerateStaleRecipeTotals(ctx.db, null, 20);
+    expect(await pending()).toContain(id);
+    await publish();
+    const [updated] = await db
+      .select({ totals: recipe.totals })
+      .from(recipe)
+      .where(eq(recipe.id, id));
+    expect(updated?.totals?.calculationVersion).toBe(
+      NUTRITION_TOTALS_CALCULATION_VERSION,
+    );
+    expect(await pending()).not.toContain(id);
   });
 
   it("closes alternating option and primary sub-recipe self-dependencies to a fixed point", async () => {

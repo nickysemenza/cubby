@@ -7,7 +7,7 @@ This directory is the maintained map for verifying user-facing behavior in Cubby
 - Start an isolated local web instance with `CUBBY_DEV_INSTANCE=<slug> pnpm dev`.
 - Run `CUBBY_DEV_INSTANCE=<slug> pnpm dev doctor --json` and require exit code `0` with `checks.ready: true` and `checks.database: true`.
 - Authenticate the browser session through `GET <origin>/__dev/login?next=/` so the synthetic dev user (`dev@cubby.localhost`) holds a real session cookie.
-- Expect the synthetic Cedar household corpus seeded by `apps/web/tooling/scenarios/corpus.ts`, including `Cedar Cotton Field Shirt`, `Cedar Cordless Drill`, `Cedar Breakfast Oats`, `Cedar Wardrobe`, `Cedar Pantry`, and `Cedar Raised Beds`.
+- Expect the synthetic household corpus seeded by `apps/web/tooling/scenarios/corpus.ts`, including `Cotton field shirt`, `12V cordless drill`, `Oatmeal for two mornings`, `Wardrobe`, `Pantry`, and `Raised beds`.
 - Never drive a running dev instance owned by another task or worktree.
 
 ## Driving conventions

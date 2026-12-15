@@ -17,7 +17,7 @@ Start an isolated local Worker and PostgreSQL database from the repository root.
 CUBBY_DEV_INSTANCE=verify pnpm dev
 ```
 
-`pnpm dev` starts or reuses the shared `cubby-dev-pg` container on `localhost:55432`, creates a checkout-isolated database `cubby_dev_<hash>`, ensures WASM and generated contracts, runs Drizzle migrations, starts Vite with Cloudflare workerd on `http://localhost:3000` (or the next free port), seeds the synthetic Cedar household via `POST /__dev/seed`, and loads synthetic USDA release `2000-01`.
+`pnpm dev` starts or reuses the shared `cubby-dev-pg` container on `localhost:55432`, creates a checkout-isolated database `cubby_dev_<hash>`, ensures WASM and generated contracts, runs Drizzle migrations, starts Vite with Cloudflare workerd on `http://localhost:3000` (or the next free port), seeds the synthetic household via `POST /__dev/seed`, and loads synthetic USDA release `2000-01`.
 
 Wait until stdout prints `[dev] Startup phases (ms):` and the session file `.cubby-dev/<instance>/session.json` reports `"readiness": "ready"`. Read the chosen `origin` URL from that manifest.
 
