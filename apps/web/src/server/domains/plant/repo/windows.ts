@@ -331,11 +331,15 @@ export function expectedHarvestFor(args: {
     startSource && endSource && startSource !== endSource
       ? `Earliest from ${startSource}. Latest from ${endSource}`
       : (startSource ?? endSource);
+  const conflict =
+    latest && start && !end
+      ? ` The latest date from ${latest.source} (${formatDay(latest.date)}) falls before the earliest date, so the window has no upper bound.`
+      : "";
   return {
     start,
     end,
     startSource,
     endSource,
-    summary: `${span} (${sources})`,
+    summary: `${span} (${sources})${conflict}`,
   };
 }

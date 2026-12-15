@@ -1,4 +1,5 @@
 import {
+  formatRunWorkPhaseEstimate,
   readRunWorkPhase,
   runWorkEstimate,
   type RunWorkSample,
@@ -56,5 +57,15 @@ describe("active-work ETA", () => {
         ],
       }),
     ).toMatchObject({ samples: 3, upperSeconds: 87.5 });
+  });
+
+  it.each([
+    { status: "running", label: "Stale estimate" },
+    { status: "paused", label: "Paused estimate" },
+  ])("labels the historical range for $status work", ({ status, label }) => {
+    const phase = readRunWorkPhase(sample, status, now);
+    expect(formatRunWorkPhaseEstimate(phase, "Apr 1, 12:00 AM")).toBe(
+      `${label} · up to 2 min of active work remaining · based on 3 progress intervals · excludes pauses · last progress Apr 1, 12:00 AM`,
+    );
   });
 });

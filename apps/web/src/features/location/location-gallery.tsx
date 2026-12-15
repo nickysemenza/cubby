@@ -21,6 +21,7 @@ import { LocationBreadcrumb } from "~/entity/presentation/location-breadcrumb";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
+import { knownStockValue } from "~/lib/pricing-counts";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Image } from "~/ui/domain/image";
@@ -284,6 +285,13 @@ const LocationOverview = memo(function LocationOverview({
   const [showContents, setShowContents] = useState(false);
   const items = location.inventoryItems ?? [];
   const valuation = fieldValueOf(location.fields.valuation);
+  const totalValue = valuation
+    ? knownStockValue(
+        valuation.totalValuation,
+        valuation.totalItemCount,
+        valuation.total,
+      )
+    : null;
   const term = query.trim().toLocaleLowerCase();
   const matchingItems = term
     ? items.filter((item) =>
@@ -319,11 +327,7 @@ const LocationOverview = memo(function LocationOverview({
               {location.totalItemCount ?? items.length} total
             </span>
             <FieldRecordValue record={location} field="valuation">
-              {valuation === null ? (
-                <NoneValue />
-              ) : (
-                formatCurrency(valuation.totalValuation)
-              )}
+              {totalValue === null ? <NoneValue /> : formatCurrency(totalValue)}
             </FieldRecordValue>
             <EntityQualityFact
               entity="location"

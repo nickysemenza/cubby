@@ -116,6 +116,33 @@ export function formatRunWorkEstimate(
   return `${span} ${label} of active work remaining · based on ${estimate.samples} progress intervals · excludes pauses`;
 }
 
+/** Shared wording for the live header and work report, using the recorded pace. */
+export function formatRunWorkPhaseEstimate(
+  phase: RunWorkPhase,
+  sampledAtLabel: string,
+): string | null {
+  if (phase.finished || phase.state === "failed") return null;
+  const range = runWorkEstimate(phase);
+  if (
+    phase.estimateState === "paused" ||
+    phase.estimateState === "stale" ||
+    phase.state === "paused"
+  ) {
+    const status =
+      phase.estimateState === "paused" || phase.state === "paused"
+        ? "Paused estimate"
+        : "Stale estimate";
+    const reason =
+      phase.total === null
+        ? "input total unknown"
+        : "too few progress intervals";
+    return `${status} · ${range ? formatRunWorkEstimate(range) : reason} · last progress ${sampledAtLabel}`;
+  }
+  return range && phase.state === "running"
+    ? formatRunWorkEstimate(range)
+    : null;
+}
+
 /** Statuses a Run reaches only after it ended; its last phase is finished, never paused. */
 export const ENDED_RUN_STATUSES = [
   "needs_review",

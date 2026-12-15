@@ -126,6 +126,16 @@ describe("resolveEtaWindow", () => {
 describe("delivery estimate revisions", () => {
   const day = "2026-12-12";
 
+  it("uses the newest carrier window instead of a merchant window for the same day", () => {
+    expect(
+      resolveEtaWindow(day, [
+        { day, rawStatus: "Expected between 2 PM and 4 PM", carrier: false },
+        { day, rawStatus: "Revised delivery by 8 PM", carrier: true },
+        { day, rawStatus: "Expected between 9 AM and 12 PM", carrier: true },
+      ]),
+    ).toBe("by 8:00 PM");
+  });
+
   it("lets a newer explicit deadline replace an older range even after a placeholder poll", () => {
     expect(
       resolveEtaWindow(day, [

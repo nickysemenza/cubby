@@ -557,7 +557,7 @@ export const { definition, readSchemas } = defineEntityModel(
           explanation: {
             ruleId: "inventory.valuation",
             description:
-              "Published from the inventory amount and its product's conversion graph, including the exact valuation-price edge. The explanation uses that publication's captured inputs; live comparison is an explicit diagnostic.",
+              "Published from the inventory amount and its product's conversion graph. The unit price uses the manually entered valuation price when set, otherwise the expense-derived acquisition price. A manual valuation price can record replacement cost.",
             resolver: "productValuation",
             readPath: "valuation",
             sourceDependencies: [

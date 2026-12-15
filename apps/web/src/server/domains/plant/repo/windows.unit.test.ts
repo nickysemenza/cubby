@@ -71,4 +71,25 @@ describe("expected first harvest", () => {
       startSource: "transplanting · cultivar packet, less 14 nursery days",
     });
   });
+
+  it("explains why a conflicting latest date was dropped", () => {
+    expect(
+      expectedHarvestFor({
+        key: null,
+        plant: {
+          ...unknownDays,
+          daysFromSowMax: 30,
+          daysFromTransplantMin: 20,
+        },
+        sowedOn: "2026-06-01",
+        transplantedOn: "2026-06-25",
+      }),
+    ).toMatchObject({
+      start: "2026-07-15",
+      end: null,
+      summary: expect.stringContaining(
+        "The latest date from sowing · cultivar packet (Jul 1) falls before the earliest date",
+      ),
+    });
+  });
 });

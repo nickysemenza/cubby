@@ -1,8 +1,7 @@
 import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import {
-  runWorkEstimate,
-  formatRunWorkEstimate,
+  formatRunWorkPhaseEstimate,
   type RunWorkPhase,
 } from "@cubby/schemas/run-work-progress";
 import { useMutation } from "@tanstack/react-query";
@@ -13,6 +12,7 @@ import type { RunDetail } from "~/contracts/run.contract";
 import { runHref } from "~/entity/routing/purchase-import-links";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
+import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { type Fact, Facts } from "~/ui/domain/facts";
@@ -28,7 +28,6 @@ import {
   failedPasses,
   formatAge,
   formatCountdown,
-  formatEta,
   VERDICT_BADGE,
   verdictReason,
 } from "./run-health-model";
@@ -213,13 +212,11 @@ function activeWorkText(
 ): string | null {
   if (health.verdict === "ended" || !phase) return null;
   const resumes = phase.resumesAt ?? health.waitingOn?.until ?? null;
-  const range = runWorkEstimate(phase);
   const parts = [
-    range
-      ? `${formatRunWorkEstimate(range)}${phase.estimateState === "stale" ? " (stale estimate)" : ""}`
-      : phase.etaSeconds !== null
-        ? `${formatEta(phase.etaSeconds)} work remaining${phase.estimateState === "stale" ? " (stale estimate)" : ""}`
-        : null,
+    formatRunWorkPhaseEstimate(
+      phase,
+      formatInstant(phase.sampledAt, "dateShortTime"),
+    ),
     resumes ? `resumes ${clockTime(resumes)}` : null,
   ].filter((part) => part !== null);
   return parts.length ? parts.join(" · ") : null;

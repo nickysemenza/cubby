@@ -1389,6 +1389,94 @@ describe("Shipment retained evidence", () => {
     ]);
   });
 
+  it("leads with the latest carrier ETA and keeps conflicting estimates off the scan timeline", async () => {
+    const today = householdLocalDate();
+    const carrierDay = shiftPlainDate(today, 2);
+    const merchantDay = shiftPlainDate(today, 3);
+    const capturedAt = new Date().toISOString();
+    const trackingNumber = "1Z999AA10123456784";
+    const base = { ...packet(trackingNumber), carrierName: "UPS" };
+    const scan = {
+      ...base.observations[0]!,
+      carrierName: "UPS",
+      time: { kind: "instant", value: capturedAt },
+    } as const;
+    const forecast = (day: string) => ({
+      ...scan,
+      ...datedDeliveryEstimate(day, day)!,
+      rawStatus: "Estimated delivery",
+    });
+    const first = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "carrier_api",
+          provider: "parcel",
+          externalAccountKey: "parcel:synthetic",
+          carrierCode: "ups",
+          trackingNumber,
+          capturedAt,
+          content: "Synthetic carrier tracking",
+        },
+        purchaseId: null,
+        shipments: [{ ...base, observations: [scan, forecast(carrierDay)] }],
+      },
+      ctx.actor,
+    );
+    const code = first.shipmentIds[0]!;
+    const quote = `UPS Tracking ID ${trackingNumber}`;
+    const merchant = await recordShipmentEvidence(
+      ctx.db,
+      capture(
+        "merchant-estimate",
+        [
+          {
+            ...base,
+            shipmentId: code,
+            carrierClaims: [
+              {
+                trackingNumber,
+                carrierName: "UPS",
+                role: "carrier",
+                service: null,
+                evidence: { kind: "statement", quote },
+              },
+            ],
+            observations: [scan, forecast(merchantDay)],
+          },
+        ],
+        capturedAt,
+        `${quote}. Estimated delivery ${merchantDay}.`,
+      ),
+      ctx.actor,
+    );
+    expect(merchant).toMatchObject({
+      shipmentIds: [code],
+      unresolvedPackages: [],
+    });
+
+    expect(
+      await loadCalendarShipmentDates(ctx.db, carrierDay, merchantDay),
+    ).toEqual([
+      expect.objectContaining({
+        shortcode: code,
+        stage: "eta",
+        date: carrierDay,
+      }),
+    ]);
+    expect(await shipmentTrackingReport(ctx.db, code)).toMatchObject([
+      {
+        title: "Delivery estimates",
+        rows: [
+          { badges: [{ label: "Latest carrier estimate" }] },
+          { badges: [{ label: "Conflicting estimate" }] },
+        ],
+      },
+      { presentation: "timeline", rows: [{ title: "Synthetic pickup" }] },
+      { disclosureLabel: expect.stringContaining("Retained observations") },
+    ]);
+  });
+
   it("retains A to B to A revisions without resurrecting old replays", async () => {
     const original = packet();
     const changed = {

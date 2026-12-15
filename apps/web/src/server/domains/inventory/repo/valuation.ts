@@ -9,8 +9,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
  * {@link loadInventoryValuations} prices specific rows for background compute
  * and explicit live reports. Ordinary reads and mutation read-backs use
  * {@link loadStoredInventoryValuations}, retaining the published value until
- * the background wave completes (ADR 0021). {@link inventoryValuationSql}
- * hands a computed map back to SQL for reports that price on read.
+ * the background wave completes (ADR 0021).
  *
  * A repo helper rather than a service on purpose — it is data access plus a
  * call into lib compute, and a `*.service.ts` here would be the empty
@@ -18,11 +17,14 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
  */
 import { inventoryValuationFacts } from "@cubby/schemas/inventory-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { and, type AnyColumn, inArray, type SQL, sql } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
-import { computeInventoryValuations } from "~/lib/price-mapping-utils";
+import {
+  computeInventoryValuations,
+  isMoneyUnit,
+} from "~/lib/price-mapping-utils";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -30,7 +32,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { loadExactEffectivePrices } from "~/server/domains/product/repo/pricing";
 import { getProductUnitMappingsByProductIds } from "~/server/domains/product/repo/unit-mappings";
-import { storedDerivedSql } from "~/server/generic/derived/repo/read";
+import {
+  loadStoredDerived,
+  storedDerivedSql,
+} from "~/server/generic/derived/repo/read";
 
 /**
  * Every requested Product's valuation graph: its stored conversion rows plus
@@ -110,6 +115,42 @@ export interface InventoryValuationRow {
 /** Entry id → computed valuation; `null` when there is no path from the unit to money. */
 export type InventoryValuations = ReadonlyMap<InventoryId, number | null>;
 
+export function inventoryValuationGap(
+  evidence: unknown,
+): "conversion" | "price" | "unknown" {
+  const facts = inventoryValuationFacts.shape.evidence.safeParse(evidence);
+  if (!facts.success) return "unknown";
+  return facts.data.unitMappings.some(
+    ({ a, b }) => isMoneyUnit(a.unit) || isMoneyUnit(b.unit),
+  )
+    ? "conversion"
+    : "price";
+}
+
+export async function loadPublishedInventoryValuations(
+  db: Database | DrizzleTransaction,
+  ids: readonly InventoryId[],
+) {
+  const rows = await loadStoredDerived(db, "inventory", ids, ["valuation"], {
+    includeEvidence: true,
+  });
+  return new Map(
+    ids.map((id) => {
+      const result = rows.get(id)?.get("valuation");
+      const value = inventoryValuationFacts.shape.value.safeParse(
+        result?.value,
+      );
+      return [
+        id,
+        {
+          value: value.success ? value.data : null,
+          evidence: result?.evidence,
+        },
+      ] as const;
+    }),
+  );
+}
+
 /**
  * Value the given rows against their products' current graphs: one graph load
  * for all products, one batched WASM call per product. A row whose product is
@@ -176,21 +217,6 @@ export const attachInventoryValuations = <T extends { id: InventoryId }>(
     ...entry,
     valuation: valuations.get(entry.id) ?? null,
   }));
-
-/**
- * A computed valuation map as a SQL scalar for `idColumn`'s row, so the list's
- * `ORDER BY`, `WHERE` and `SUM` see exactly the figure the mappers display.
- * The map travels as ONE jsonb parameter (`{ "<uuid>": 12.5 | null }`) and each
- * row does an O(1) key lookup; no bound value is a `Column`, so this survives
- * the relational-query layer's alias rewriting untouched.
- */
-export const inventoryValuationSql = (
-  valuations: InventoryValuations,
-  idColumn: AnyColumn | SQL,
-): SQL<number | null> =>
-  sql<
-    number | null
-  >`((${JSON.stringify(Object.fromEntries(valuations))}::jsonb ->> (${idColumn})::text)::double precision)`;
 
 /**
  * Published valuations (ADR 0021) for live inventory rows, or for `ids`. A row

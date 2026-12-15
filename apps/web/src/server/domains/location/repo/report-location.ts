@@ -5,18 +5,18 @@ import { and, desc, eq, sql } from "drizzle-orm";
 
 import { locationChildGroupLabel } from "~/lib/location-child-label";
 import { formatCurrency } from "~/lib/number-format";
-import { formatPricingCountsSummary } from "~/lib/pricing-counts";
+import {
+  formatPricingCountsSummary,
+  knownStockValue,
+} from "~/lib/pricing-counts";
 import type { Database } from "~/server/db";
 import { placementCondition } from "~/server/db/computed/inventory-placement";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product } from "~/server/db/schema";
-import {
-  inventoryValuationSql,
-  loadInventoryValuations,
-} from "~/server/domains/inventory/repo/valuation";
 import { readLocationById } from "~/server/domains/location/repo/crud";
+import { storedDerivedSql } from "~/server/generic/derived/repo/read";
 
 const TOP_MANUFACTURERS = 6;
 
@@ -32,17 +32,9 @@ async function directValueByManufacturer(db: Database, locationId: LocationId) {
     placementCondition("stock"),
     eq(inventoryEntry.locationId, locationId),
   );
-  const entries = await getDb(db)
-    .select({
-      id: inventoryEntry.id,
-      productId: inventoryEntry.productId,
-      amountValue: inventoryEntry.amountValue,
-      amountUnit: inventoryEntry.amountUnit,
-    })
-    .from(inventoryEntry)
-    .where(stock);
-  const valuation = inventoryValuationSql(
-    await loadInventoryValuations(db, entries),
+  const valuation = storedDerivedSql(
+    "inventory",
+    "valuation",
     inventoryEntry.id,
   );
   const brandName = sql<string>`coalesce(nullif(${productBrandNameSql(product.brandId)}, ''), 'Unknown')`;
@@ -50,7 +42,10 @@ async function directValueByManufacturer(db: Database, locationId: LocationId) {
   return getDb(db)
     .select({ brandName, total })
     .from(inventoryEntry)
-    .innerJoin(product, eq(product.id, inventoryEntry.productId))
+    .innerJoin(
+      product,
+      and(eq(product.id, inventoryEntry.productId), notDeleted(product)),
+    )
     .where(and(stock, sql`${valuation} is not null`))
     .groupBy(brandName)
     .orderBy(desc(total), brandName)
@@ -80,8 +75,14 @@ export async function locationContentsValuationReport(
       kind: "stats",
       figures: [
         {
-          label: "Total value",
-          value: valuation?.totalValuation ?? null,
+          label: "Known contents value",
+          value: valuation
+            ? knownStockValue(
+                valuation.totalValuation,
+                valuation.totalItemCount,
+                valuation.total,
+              )
+            : null,
           format: "money",
         },
       ],
@@ -91,6 +92,14 @@ export async function locationContentsValuationReport(
       text: `${countLabel(totalItems, "item")}${children.length > 0 ? ` across ${children.length} ${locationChildGroupLabel(children.map((child) => child.type)).toLowerCase()}` : ""}`,
     },
     ...(pricingNote ? [{ kind: "note" as const, text: pricingNote }] : []),
+    ...(valuation?.total.priced
+      ? [
+          {
+            kind: "note" as const,
+            text: "Values use product price and unit mappings. A manually entered valuation price can record replacement cost. The expense-derived unit price reflects acquisition costs.",
+          },
+        ]
+      : []),
     ...(breakdown.length > 0
       ? [
           {

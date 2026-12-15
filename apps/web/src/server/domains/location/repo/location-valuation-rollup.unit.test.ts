@@ -1,6 +1,8 @@
 import { testEntityId } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import { knownStockValue } from "~/lib/pricing-counts";
+
 import { rollupLocationValuations } from "./location-valuation-rollup";
 
 const loc = (id: string, parentId?: string) => ({
@@ -30,6 +32,25 @@ const fixture = (locationId: string, valuation: number | null) => ({
 });
 
 describe("rollupLocationValuations", () => {
+  it("distinguishes valued zero stock from stock with no known value", () => {
+    const result = rollupLocationValuations(
+      [item("known", 0), item("unknown", null)],
+      [loc("known"), loc("unknown")],
+    );
+    const known = result.get(testEntityId("location", "known"))!;
+    const unknown = result.get(testEntityId("location", "unknown"))!;
+    expect(
+      knownStockValue(known.totalValuation, known.totalItemCount, known.total),
+    ).toBe(0);
+    expect(
+      knownStockValue(
+        unknown.totalValuation,
+        unknown.totalItemCount,
+        unknown.total,
+      ),
+    ).toBeNull();
+  });
+
   it("charges a vessel's own price to its PARENT, never to itself", () => {
     // "What is on this shelf" and "what is this shelf" are different
     // questions — the same split `installed` draws for fixtures.
@@ -89,16 +110,20 @@ describe("rollupLocationValuations", () => {
         item("a", 3.5),
         item("a", null, "Flour"), // no price → missing
         item("a", null, "misc: batteries"), // no price + misc name → misc
-        item("a", 0, "Salt"), // 0 → not priced; normal name → missing
+        item("a", 0, "Salt"),
+        { ...item("a", null, "Flour"), valuationGap: "conversion" },
+        { ...item("a", null, "Sugar"), valuationGap: "unknown" },
       ],
       [loc("a")],
     );
     const a = result.get(testEntityId("location", "a"))!;
     expect(a.directValuation).toBe(8.5);
-    expect(a.directItemCount).toBe(5);
+    expect(a.directItemCount).toBe(7);
     expect(a.direct).toEqual({
-      priced: 2,
-      missingPricing: 2,
+      priced: 3,
+      missingPricing: 1,
+      missingConversion: 1,
+      unknownValuation: 1,
       miscNoPrice: 1,
     });
     // No children → total equals direct.
@@ -145,7 +170,11 @@ describe("rollupLocationValuations", () => {
     expect(k.directItemCount).toBe(1);
     // An unpriced fixture must not land in missingPricing — that nudge is not
     // actionable by walking to a shelf, and it would cap coverage forever.
-    expect(k.direct).toEqual({ priced: 1, missingPricing: 0, miscNoPrice: 0 });
+    expect(k.direct).toMatchObject({
+      priced: 1,
+      missingPricing: 0,
+      miscNoPrice: 0,
+    });
 
     expect(k.installed?.directValuation).toBe(730);
     expect(k.installed?.directItemCount).toBe(2);
@@ -178,6 +207,10 @@ describe("rollupLocationValuations", () => {
     const e = result.get(testEntityId("location", "empty"))!;
     expect(e.directValuation).toBe(0);
     expect(e.totalValuation).toBe(0);
-    expect(e.total).toEqual({ priced: 0, missingPricing: 0, miscNoPrice: 0 });
+    expect(e.total).toMatchObject({
+      priced: 0,
+      missingPricing: 0,
+      miscNoPrice: 0,
+    });
   });
 });

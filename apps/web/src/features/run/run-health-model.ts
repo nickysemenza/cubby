@@ -75,15 +75,6 @@ export function formatAge(seconds: number): string {
   return `${Math.floor(hours / 24)} d`;
 }
 
-/** The active-work estimate: `~45 s`, `~7 min`, `~2 h 10 min`. */
-export function formatEta(seconds: number): string {
-  if (seconds < 60) return `~${Math.max(1, Math.round(seconds))} s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `~${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  return minutes % 60 ? `~${hours} h ${minutes % 60} min` : `~${hours} h`;
-}
-
 export const clockTime = (at: string) => formatInstant(at, "clock");
 
 /**

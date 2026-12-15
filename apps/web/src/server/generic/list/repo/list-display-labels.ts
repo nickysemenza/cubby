@@ -20,6 +20,10 @@ import {
 } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
 import type { PerUnitPrices } from "~/lib/price-mapping-utils";
+import {
+  formatPricingCountsSummary,
+  knownStockValue,
+} from "~/lib/pricing-counts";
 import { formatRecipeTime } from "~/lib/recipe-time";
 import { formatPerUnitPrice } from "~/lib/unit-price-format";
 import { wasmServerFormat } from "~/server/wasm";
@@ -102,24 +106,19 @@ export const unitPriceLabel = (
  */
 export const valuationLabel = (
   valuation:
-    | (Pick<LocationValuation, "directValuation"> & {
-        direct: { missingPricing: number; miscNoPrice: number };
-      })
+    | Pick<LocationValuation, "directValuation" | "directItemCount" | "direct">
     | null
     | undefined,
 ): string | null => {
-  if (!valuation || valuation.directValuation === 0) return null;
-  const caveat = [
-    valuation.direct.missingPricing > 0
-      ? `no pricing for ${valuation.direct.missingPricing}`
-      : null,
-    valuation.direct.miscNoPrice > 0
-      ? `${valuation.direct.miscNoPrice} misc`
-      : null,
-  ]
-    .filter((part) => part !== null)
-    .join(", ");
-  const total = formatCurrency(valuation.directValuation);
+  if (!valuation) return null;
+  const value = knownStockValue(
+    valuation.directValuation,
+    valuation.directItemCount,
+    valuation.direct,
+  );
+  const caveat = formatPricingCountsSummary(valuation.direct);
+  if (value === null) return caveat;
+  const total = formatCurrency(value);
   return caveat ? `${total} (${caveat})` : total;
 };
 

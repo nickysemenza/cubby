@@ -71,6 +71,7 @@ export const etaCandidateSchema = z.object({
   timeKind: z.string().nullable().optional(),
   timeValue: z.string().nullable().optional(),
   bounds: shipmentEstimateBounds.nullable().optional(),
+  carrier: z.boolean().optional(),
 });
 export type EtaCandidate = z.infer<typeof etaCandidateSchema>;
 
@@ -150,8 +151,10 @@ export function resolveDeliveryEstimate(
   etaDay: string | null,
   candidates: readonly EtaCandidate[] | null | undefined,
 ): { bounds: ShipmentEstimateBounds | null; window: string | null } {
-  const sameDay =
+  const onDay =
     candidates?.filter((candidate) => candidate.day === etaDay) ?? [];
+  const carrier = onDay.filter((candidate) => candidate.carrier);
+  const sameDay = carrier.length ? carrier : onDay;
   for (const candidate of sameDay) {
     const bounds = candidate.bounds ?? null;
     const dates = formatDeliveryEstimateBounds(bounds);
@@ -251,10 +254,24 @@ const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.
 /** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
 export const shipmentObservationDaySql = eventDay;
 
-/** Latest forecast delivery day for a LATERAL observation subquery `e(id, lastSeenAt, firstSeenAt, kind, forecast, day)`. */
-export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1]`;
+const datedDeliveryForecast = sql`e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL`;
+const forecastRecency = sql`e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id`;
 
-export const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object('day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind", 'timeValue', e."timeValue", 'bounds', e.bounds) ORDER BY e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL), '[]'::jsonb)`;
+/** Pass carrier evidence when the observation subquery joins its source capture. */
+const etaDaySql = (carrierAware: boolean) =>
+  sql`(array_agg(e.day ORDER BY ${carrierAware ? sql`e.carrier DESC NULLS LAST, ` : sql``}${forecastRecency})
+    FILTER (WHERE ${datedDeliveryForecast}))[1]`;
+
+const etaCandidatesSql = (carrierAware: boolean) =>
+  sql`coalesce(jsonb_agg(jsonb_build_object(
+  'day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind",
+  'timeValue', e."timeValue", 'bounds', e.bounds${carrierAware ? sql`, 'carrier', coalesce(e.carrier, false)` : sql``}
+) ORDER BY ${forecastRecency}) FILTER (WHERE ${datedDeliveryForecast}), '[]'::jsonb)`;
+
+export const shipmentObservationEtaDaySql = etaDaySql(false);
+export const shipmentObservationEtaCandidatesSql = etaCandidatesSql(false);
+const carrierAwareEtaDaySql = etaDaySql(true);
+const carrierAwareEtaCandidatesSql = etaCandidatesSql(true);
 
 /**
  * Same-day event precedence when one carrier poll records multiple scans on the
@@ -321,12 +338,13 @@ export async function loadCalendarShipmentDates(
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
         max(e.day) FILTER (WHERE e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveryNoticeDay",
-        ${shipmentObservationEtaDaySql} AS "etaDay",
-        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
+        ${carrierAwareEtaDaySql} AS "etaDay",
+        ${carrierAwareEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (
         SELECT o.id, o."firstSeenAt", o."lastSeenAt", o.event->>'kind' AS kind,
+          c.source->>'kind' = ${"carrier_api"} AS carrier,
           o.event->'estimateBounds' AS bounds,
           coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.notification_received} AS notification,
           o.event->>'rawStatus' AS "rawStatus",
@@ -335,6 +353,7 @@ export async function loadCalendarShipmentDates(
           coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
           ${eventDay} AS day
         FROM "ShipmentObservation" o
+        JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
         WHERE o."shipmentId" = "Shipment".id AND o."supersededById" IS NULL
       ) e
     ) t
@@ -412,12 +431,13 @@ export async function loadShipmentDeliveryStates(
         ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
         e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
-        ${shipmentObservationEtaDaySql} AS "etaDay",
-        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
+        ${carrierAwareEtaDaySql} AS "etaDay",
+        ${carrierAwareEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (
         SELECT o.id, o."firstSeenAt", o."lastSeenAt", o.event->>'kind' AS kind,
+          c.source->>'kind' = ${"carrier_api"} AS carrier,
           o.event->'estimateBounds' AS bounds,
           o.event->>'rawStatus' AS "rawStatus",
           o.event->'time'->>'kind' AS "timeKind",
@@ -425,6 +445,7 @@ export async function loadShipmentDeliveryStates(
           coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
           ${eventDay} AS day
         FROM "ShipmentObservation" o
+        JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
         WHERE o."shipmentId" = s.id AND o."supersededById" IS NULL
       ) e
     ) t
