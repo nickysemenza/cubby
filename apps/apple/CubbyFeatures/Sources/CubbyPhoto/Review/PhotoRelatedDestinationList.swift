@@ -8,10 +8,10 @@ import SwiftUI
 
 /// Resolves an existing destination through the route's manifest-owned relationship path.
 /// The server revalidates this relationship inside the commit transaction; this view only
-/// presents the bounded graph page so invalid arbitrary destinations are never offered.
-struct PhotoRelatedDestinationChooser: View {
+/// presents the bounded graph page so invalid arbitrary destinations are never offered. Pushed
+/// inside the Assign sheet's navigation stack, never presented as a sheet of its own.
+struct PhotoRelatedDestinationList: View {
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.developerOverlays) private var developerOverlays
     let context: PhotoRelatedContext
     let createOption: PhotoDestinationOption?
@@ -19,11 +19,11 @@ struct PhotoRelatedDestinationChooser: View {
     let heroItems: [PhotoSelectionItem]
     let importManifest: PhotoImportManifest
     let onSelect: (EntityRow) -> Void
-    let onCreate: (PhotoDestinationOption, [String: JSONValue]) -> Void
+    /// Pushes the create editor for `createOption`.
+    let onCreate: (PhotoDestinationOption) -> Void
 
     @State private var model: GenericEntityListModel?
     @State private var search = ""
-    @State private var creation: PhotoDestinationOption?
     @State private var rankScores: [String: PhotoEvidenceScorer.Score] = [:]
 
     private nonisolated struct RelatedScope: Hashable, Sendable {
@@ -45,55 +45,49 @@ struct PhotoRelatedDestinationChooser: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if !heroItems.isEmpty {
-                    PhotoImportHero(items: heroItems, heightCap: (120, 0.14))
-                }
-                if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
-                Group {
-                    if let model, !rows.isEmpty {
-                        destinationList(model)
-                    } else if case .failed(let message)? = model?.phase {
-                        LoadFailureView(title: "Couldn't load \(descriptor.plural)", message: message) {
-                            await model?.refresh()
-                        }
-                    } else if model?.phase == .loaded {
-                        ContentUnavailableView {
-                            Label(
-                                "No related \(descriptor.plural)",
-                                systemImage: entitySymbol(for: context.option.route.target).systemName)
-                        } description: {
-                            Text("No existing destination matches this photo's capture time or day.")
-                        } actions: {
-                            if let createOption {
-                                Button("Create \(createOption.descriptor.singular)") {
-                                    creation = createOption
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                        }
-                    } else {
-                        LoadingIndicator.screen(label: "Loading related \(descriptor.plural)")
-                    }
-                }
-                .frame(maxHeight: .infinity)
+        VStack(spacing: 0) {
+            if !heroItems.isEmpty {
+                PhotoImportHero(items: heroItems, heightCap: (120, 0.14))
             }
-            .navigationTitle("Related \(descriptor.plural)")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .searchable(text: $search, prompt: "Search name or shortcode")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+            if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
+            Group {
+                if let model, !rows.isEmpty {
+                    destinationList(model)
+                } else if case .failed(let message)? = model?.phase {
+                    LoadFailureView(title: "Couldn't load \(descriptor.plural)", message: message) {
+                        await model?.refresh()
+                    }
+                } else if model?.phase == .loaded {
+                    ContentUnavailableView {
+                        Label(
+                            "No related \(descriptor.plural)",
+                            systemImage: entitySymbol(for: context.option.route.target).systemName)
+                    } description: {
+                        Text("No existing destination matches this photo's capture time or day.")
+                    } actions: {
+                        if let createOption {
+                            Button("Create \(createOption.descriptor.singular)") {
+                                onCreate(createOption)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                } else {
+                    LoadingIndicator.screen(label: "Loading related \(descriptor.plural)")
                 }
-                if developerOverlays {
-                    ToolbarItem { CopyDiagnosticsButton { rankingDiagnostics } }
-                }
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .navigationTitle("Related \(descriptor.plural)")
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .searchable(text: $search, prompt: "Search name or shortcode")
+        .toolbar {
+            if developerOverlays {
+                ToolbarItem { CopyDiagnosticsButton { rankingDiagnostics } }
             }
         }
-        .nativeSheet(.editor)
         .task(id: scope) {
             let source = relatedSource()
             if let model {
@@ -106,16 +100,6 @@ struct PhotoRelatedDestinationChooser: View {
             }
         }
         .task(id: rows.map(\.id)) { await rankRows() }
-        .sheet(item: $creation) { option in
-            PhotoRelatedCreateEditor(
-                mode: .createRelated(option: option, source: context.source), captureDate: captureDate,
-                heroItems: heroItems, importManifest: importManifest
-            ) { option, _, body in
-                onCreate(option, body)
-                creation = nil
-                dismiss()
-            }
-        }
     }
 
     private func destinationList(_ model: GenericEntityListModel) -> some View {
@@ -123,7 +107,7 @@ struct PhotoRelatedDestinationChooser: View {
             if let createOption {
                 Section {
                     Button("Create new \(createOption.descriptor.singular)") {
-                        creation = createOption
+                        onCreate(createOption)
                     }
                 }
             }

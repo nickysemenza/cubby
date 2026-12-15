@@ -53,6 +53,7 @@ struct SectionView: View {
                 switch tab {
                 case .today: TodayView()
                 case .library: BrowseRootView(title: "Library") { HealthArchiveView() }
+                case .photos: PhotosRootView()
                 case .find: SearchView()
                 case .work: ActivityView()
                 case .capture: CameraView()
@@ -75,7 +76,6 @@ struct AppRouteDestinationView: View {
         switch route {
         case .activityList: ActivityView()
         case .auditHistory: AuditHistoryView()
-        case .photosLibrary: PhotosRootView()
         case .graph(let root): GraphWorkspaceView(initialRoot: root)
         case .nutrition(let day):
             DailyNutritionView(day: day)

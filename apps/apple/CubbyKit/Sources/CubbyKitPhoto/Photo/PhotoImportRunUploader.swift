@@ -407,12 +407,15 @@ public actor PhotoImportRunUploader {
                 try FileManager.default.removeItem(at: selectionFiles)
             }
         }
-        let restored = try checkpointURL.flatMap { url in try checkpoint?.materializedPhotos(at: url) } ?? photos
+        let restored =
+            try checkpointURL.flatMap { url in try checkpoint?.materializedPhotos(at: url) } ?? photos
         // The checkpoint restores files but not the review sheet's cached analysis or staged
         // images; carry those over from the caller's photos by id.
         let supplied = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.photos = restored.map { photo in
-            guard let source = supplied[photo.id], source.analysis != nil || source.staged != nil else { return photo }
+            guard let source = supplied[photo.id], source.analysis != nil || source.staged != nil else {
+                return photo
+            }
             return PhotoImportRunPhoto(
                 id: photo.id, file: photo.file, provenance: photo.provenance, library: photo.library,
                 analysis: source.analysis, staged: source.staged)

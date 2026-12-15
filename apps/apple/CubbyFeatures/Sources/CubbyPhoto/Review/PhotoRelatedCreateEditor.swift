@@ -29,6 +29,10 @@ struct PhotoRelatedCreateEditor: View {
     /// The chosen option, its source (`nil` for `createSelf`, or an unresolved `createTarget`),
     /// and the create body.
     let onDraft: (PhotoDestinationOption, EntityRow?, [String: JSONValue]) -> Void
+    /// Pushed inside the Assign sheet's navigation stack rather than presented as its own sheet.
+    var embedded = false
+    /// Extra starting values (the Assign sheet's quick-create name), applied over the bindings.
+    var prefill: [String: JSONValue] = [:]
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
@@ -119,78 +123,13 @@ struct PhotoRelatedCreateEditor: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let model {
-                    VStack(spacing: 0) {
-                        if !heroItems.isEmpty {
-                            PhotoImportHero(items: heroItems, heightCap: (120, 0.14))
-                        }
-                        if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
-                        Form {
-                            Section {
-                                Label(
-                                    "Continue to review. Nothing is added until you confirm the batch.",
-                                    icon: .security
-                                )
-                                .foregroundStyle(.secondary)
-                            }
-                            if case .createTarget = mode, chosenTargetOption(in: model) == nil {
-                                Section {
-                                    Label(referenceFieldHint, icon: .info)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            ForEach(model.sections) { section in
-                                let fields = section.fields.compactMap(descriptor.field).filter(renders)
-                                if !fields.isEmpty {
-                                    if let title = section.title {
-                                        Section(title) {
-                                            editorFields(fields, model: model)
-                                        }
-                                    } else {
-                                        editorFields(fields, model: model)
-                                    }
-                                }
-                            }
-                        }
-                        .formStyle(.grouped)
-                        .keyboardDismissBar()
-                    }
-                } else {
-                    LoadingIndicator.screen(label: "Preparing \(descriptor.singular)")
-                }
-            }
-            .navigationTitle("New \(descriptor.singular)")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        draftDismissal.request(isDirty: model?.isDirty ?? false, dismiss: dismiss)
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Continue") {
-                        guard let model, canSave(model) else { return }
-                        switch mode {
-                        case .createRelated(let option, let row):
-                            onDraft(option, row, model.createBody())
-                        case .createSelf(let option):
-                            onDraft(option, nil, model.createBody())
-                        case .createTarget:
-                            guard let chosen = chosenTargetOption(in: model) else { return }
-                            onDraft(chosen, referenceRow(for: chosen, model: model), model.createBody())
-                        }
-                        dismiss()
-                    }
-                    .disabled(!(model.map(canSave) ?? false))
-                    .accessibilityIdentifier("photos.destination.create.continue")
-                }
+        Group {
+            if embedded {
+                content
+            } else {
+                NavigationStack { content }.nativeSheet(.editor)
             }
         }
-        .nativeSheet(.editor)
         .draftDismissal(
             $draftDismissal, isDirty: model?.isDirty ?? false, isSaving: false,
             confirmInteractiveDismissal: true
@@ -207,6 +146,78 @@ struct PhotoRelatedCreateEditor: View {
         .task(id: heroItems.first?.id) {
             guard let item = heroItems.first else { return }
             await provenance.resolve(id: item.id, location: item.location)
+        }
+    }
+
+    private var content: some View {
+        Group {
+            if let model {
+                VStack(spacing: 0) {
+                    if !heroItems.isEmpty {
+                        PhotoImportHero(items: heroItems, heightCap: (120, 0.14))
+                    }
+                    if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
+                    Form {
+                        Section {
+                            Label(
+                                "Continue adds the photos with this new \(descriptor.singular.lowercased()). You can undo right after.",
+                                icon: .security
+                            )
+                            .foregroundStyle(.secondary)
+                        }
+                        if case .createTarget = mode, chosenTargetOption(in: model) == nil {
+                            Section {
+                                Label(referenceFieldHint, icon: .info)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        ForEach(model.sections) { section in
+                            let fields = section.fields.compactMap(descriptor.field).filter(renders)
+                            if !fields.isEmpty {
+                                if let title = section.title {
+                                    Section(title) {
+                                        editorFields(fields, model: model)
+                                    }
+                                } else {
+                                    editorFields(fields, model: model)
+                                }
+                            }
+                        }
+                    }
+                    .formStyle(.grouped)
+                    .keyboardDismissBar()
+                }
+            } else {
+                LoadingIndicator.screen(label: "Preparing \(descriptor.singular)")
+            }
+        }
+        .navigationTitle("New \(descriptor.singular)")
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") {
+                    draftDismissal.request(isDirty: model?.isDirty ?? false, dismiss: dismiss)
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Continue") {
+                    guard let model, canSave(model) else { return }
+                    switch mode {
+                    case .createRelated(let option, let row):
+                        onDraft(option, row, model.createBody())
+                    case .createSelf(let option):
+                        onDraft(option, nil, model.createBody())
+                    case .createTarget:
+                        guard let chosen = chosenTargetOption(in: model) else { return }
+                        onDraft(chosen, referenceRow(for: chosen, model: model), model.createBody())
+                    }
+                    dismiss()
+                }
+                .disabled(!(model.map(canSave) ?? false))
+                .accessibilityIdentifier("photos.destination.create.continue")
+            }
         }
     }
 
@@ -240,6 +251,7 @@ struct PhotoRelatedCreateEditor: View {
 
     private func createPrefill() -> [String: JSONValue] {
         PhotoCreateForm.createPrefill(bindings: effectiveBindings, source: source, captureDate: captureDate)
+            .merging(prefill) { bound, _ in bound }
     }
 
     /// Fields a `capture-date` binding controls (A1): when `captureDate` is nil, `createPrefill`

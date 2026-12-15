@@ -60,7 +60,9 @@ package final class PhotoImportRunFlow {
     private var waitForPreparationConditions: PhotoImportConditions.Wait {
         if let injectedPreparationWait { return injectedPreparationWait }
         let policy = policy
-        return { changed in try await PhotoImportConditions.shared.wait(policy: policy.current, report: changed) }
+        return { changed in
+            try await PhotoImportConditions.shared.wait(policy: policy.current, report: changed)
+        }
     }
     private let materializePhoto: @MainActor (PhotoSelectionItem) async throws -> PhotoFile
     private let activityID = "photo-run-upload-\(UUID().uuidString)"

@@ -110,6 +110,7 @@ struct CubbyApp: App {
     private var appContent: some View {
         RootView()
             .modifier(RecipeCookingPresentation())
+            .photoCommitToast()
             .environment(model)
             .tint(CubbyTokens.interaction)
             .task {
@@ -187,11 +188,7 @@ struct CubbyApp: App {
     /// modules above them (`AppHooks`).
     private static func installHooks() {
         AppHooks.routeDestination = { AnyView(AppRouteDestinationView(route: $0)) }
-        AppHooks.addPhotoSheet = { capture, onDone in AnyView(AddPhotoSheet(capture: capture, onDone: onDone))
-        }
-        AppHooks.photoSourceButtons = { maxSelectionCount, onSelection in
-            AnyView(PhotoSourceButtons(maxSelectionCount: maxSelectionCount, onSelection: onSelection))
-        }
+        AppHooks.photoPicker = { mode in AnyView(CubbyPhotoPickerSheet(mode: mode)) }
         AppHooks.calendarSlot = { request, filters in
             AnyView(CalendarScreen(request: request, host: .slot(filters)))
         }

@@ -17,7 +17,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     package private(set) var authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     /// The master "Automatic work on this device" switch, set by `AppModel`. `false` keeps the
     /// grid enumerating the local library but skips the remote matches refresh and the background
-    /// hash-scan; per-cell hashing (`thumbnail(_:matches:degraded:)`) returns the image only.
+    /// hash-scan; `prioritizeMatchCheck` skips hashing while it is off.
     package private(set) var isParticipating = true
     package private(set) var months: [Month] = []
     /// Bumped every time `months` is replaced (a fresh load, an authorization change, or a
@@ -116,9 +116,9 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         scannedCount = 0
     }
 
-    /// The full step/elapsed/batch/analysis picture. `PhotoLibraryHeader` shows only a one-line
-    /// load-step caption, but a frozen support case needs every one of these fields, so the
-    /// "Copy diagnostics" payload (`PhotosRootView`'s `CopyDiagnosticsButton`) carries them.
+    /// The full step/elapsed/batch/analysis picture. The picker's status ring shows only a
+    /// one-line load-step caption, but a frozen support case needs every one of these fields, so
+    /// the status popover's "Copy diagnostics" payload carries them.
     package struct LoadDiagnostics: Encodable {
         package let step: String
         package let elapsedSeconds: Double
@@ -138,8 +138,8 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             analysisIndexAttached: analysisStore != nil)
     }
 
-    /// Photos this device has enumerated but not yet checked against Cubby — the "Not in Cubby"
-    /// filter's footnote count (`PhotoLibraryHeader`). Never negative: `checked` only ever grows to
+    /// Photos this device has enumerated but not yet checked against Cubby — the status
+    /// popover's unchecked count (`PhotoLibraryStatusPanel`). Never negative: `checked` only ever grows to
     /// intersect the index's current keys (see `refresh`), but a defensive `max` keeps this safe
     /// even if that invariant is ever violated mid-refresh.
     package var uncheckedCount: Int { max(0, count - checked.count) }
@@ -613,9 +613,6 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     // MARK: - Grid thumbnails
 
-    /// The pixel size the compatibility `thumbnail(_:matches:degraded:)` path requests.
-    private static let compatibilityGridPixelSize = 256
-
     /// A cached grid frame for a tile, read synchronously so a cell can draw it on its first
     /// body pass. `nil` when this revision at this size has not been decoded yet.
     package func cachedGridThumbnail(
@@ -650,52 +647,6 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             modificationStamp: PhotoGridAssetItem.stamp(for: asset.modificationDate), pixelSize: pixelSize)
         if let cached = thumbnailCache.image(for: key) { return cached }
         return try await loadGridImage(asset, key: key, network: network, degraded: degraded)
-    }
-
-    /// Compatibility path for the current grid cell: a display thumbnail plus the cell-driven
-    /// match check it used to run in `.task`. New grid code calls `gridThumbnail` and
-    /// `prioritizeMatchCheck` instead; delete this once the grid migrates.
-    package func thumbnail(
-        _ asset: PHAsset, matches: PhotoMatchStore, degraded: ((CGImage) -> Void)? = nil
-    ) async throws -> CGImage {
-        let token = generation
-        let id = asset.localIdentifier
-        let pixelSize = Self.compatibilityGridPixelSize
-        guard isParticipating else {
-            return try await gridThumbnail(for: asset, pixelSize: pixelSize, degraded: degraded)
-        }
-        if !matches.hasKnownResult(for: id) { matches.markChecking(for: id) }
-        do {
-            let image = try await gridThumbnail(for: asset, pixelSize: pixelSize, degraded: degraded)
-            guard generation == token else { throw CancellationError() }
-            guard analysisStore != nil else {
-                // Subsystem initialization may still be warming up (for example when opening a
-                // picker before the Photos tab). Clear the checking state without flagging a false
-                // error badge; the cell will re-check once the cache is ready.
-                matches.markCheckCancelled(for: id)
-                return image
-            }
-            let hashed = try await query(asset)
-            guard generation == token else { throw CancellationError() }
-            // A persistent cached hash is not evidence that this in-memory index has checked it.
-            // register deduplicates identical queries; neither this nor inspection repairs hashes.
-            matches.markChecked([id])
-            await matches.register(id: id, query: hashed)
-            guard generation == token else { throw CancellationError() }
-            checked.insert(id)
-            return image
-        } catch is CancellationError {
-            if generation == token { matches.markCheckCancelled(for: id) }
-            throw CancellationError()
-        } catch {
-            if generation == token {
-                matches.markUnavailable(for: id, message: error.localizedDescription)
-                if !PhotoLibraryFailure.isCloudUnavailable(error) {
-                    Diagnostics.report(error, context: "photos.match.prepare")
-                }
-            }
-            throw error
-        }
     }
 
     /// Shares one in-flight PhotoKit request per key; cancelling the requesting task cancels it.

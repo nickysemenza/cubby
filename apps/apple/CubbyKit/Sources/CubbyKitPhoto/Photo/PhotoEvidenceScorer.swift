@@ -250,7 +250,8 @@ public enum PhotoEvidenceScorer {
         return analysis.classifications
             .filter { labels.contains($0.identifier.lowercased()) }
             .sorted { lhs, rhs in
-                lhs.confidence == rhs.confidence ? lhs.identifier < rhs.identifier : lhs.confidence > rhs.confidence
+                lhs.confidence == rhs.confidence
+                    ? lhs.identifier < rhs.identifier : lhs.confidence > rhs.confidence
             }
             .first
             .map { (identifier: $0.identifier, confidence: $0.confidence) }
@@ -411,9 +412,10 @@ public enum PhotoEvidenceScorer {
         let detected = Set(analysis.barcodes.compactMap(normalizedGTIN))
         guard !detected.isEmpty else { return false }
         var identifiers = barcodeFields.compactMap { row.raw[$0]?.stringValue }
-        identifiers += row.raw["identifiers"]?.arrayValue?.compactMap {
-            $0.stringValue ?? $0["value"]?.stringValue
-        } ?? []
+        identifiers +=
+            row.raw["identifiers"]?.arrayValue?.compactMap {
+                $0.stringValue ?? $0["value"]?.stringValue
+            } ?? []
         return identifiers.compactMap(normalizedGTIN).contains { detected.contains($0) }
     }
 
@@ -657,19 +659,23 @@ public enum PhotoTextTokens {
     ]
 
     public static func tokens(_ text: String) -> [String] {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-            .split { !$0.isLetter && !$0.isNumber }
-            .map(String.init)
-            .filter { token in
-                !stopwords.contains(token) && (token.count >= 2 || token.allSatisfy(\.isNumber))
-            }
+        text.folding(
+            options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")
+        )
+        .split { !$0.isLetter && !$0.isNumber }
+        .map(String.init)
+        .filter { token in
+            !stopwords.contains(token) && (token.count >= 2 || token.allSatisfy(\.isNumber))
+        }
     }
 
     /// Lowercased alphanumerics only, for whole-identifier comparison (`PRD-0001` → `prd0001`).
     public static func compact(_ text: String) -> String {
         String(
-            text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-                .filter { $0.isLetter || $0.isNumber })
+            text.folding(
+                options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")
+            )
+            .filter { $0.isLetter || $0.isNumber })
     }
 }
 

@@ -86,6 +86,14 @@
 		</dict>
 		<dict>
 			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>photo.on.rectangle.angled</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Photos</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>cubby://photos</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
 			<string>checklist</string>
 			<key>UIApplicationShortcutItemTitle</key>
 			<string>Audit a shelf</string>

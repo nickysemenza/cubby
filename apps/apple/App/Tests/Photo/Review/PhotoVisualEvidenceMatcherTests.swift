@@ -43,8 +43,14 @@ struct PhotoVisualEvidenceMatcherTests {
     @Test func newestOrderingUsesAttachmentTimestampsThenDeclaredOrder() {
         let attachments: [JSONValue] = [
             ["fields": ["url": field("https://gallery.example/undated-a.jpg")]],
-            ["createdAt": "2026-01-01T00:00:00Z", "fields": ["url": field("https://gallery.example/old.jpg")]],
-            ["createdAt": "2026-03-01T00:00:00Z", "fields": ["url": field("https://gallery.example/new.jpg")]],
+            [
+                "createdAt": "2026-01-01T00:00:00Z",
+                "fields": ["url": field("https://gallery.example/old.jpg")],
+            ],
+            [
+                "createdAt": "2026-03-01T00:00:00Z",
+                "fields": ["url": field("https://gallery.example/new.jpg")],
+            ],
             ["fields": ["url": field("https://gallery.example/undated-b.jpg")]],
         ]
 

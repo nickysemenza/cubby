@@ -313,7 +313,7 @@ package final class PhotoEntityChooserModel {
     /// The routing policy's capture-day filter (`activeSpan` on Planting, `dateRange` on Project,
     /// `dueDate` on Task) when declared, otherwise the first temporal field the descriptor can
     /// filter by (a declared `.date`/`.timestamp` field with a `.range` list filter). Shared by
-    /// `PhotoEntityChooserModel`'s own date lane and `PhotoRelatedDestinationChooser`'s related
+    /// `PhotoEntityChooserModel`'s own date lane and `PhotoRelatedDestinationList`'s related
     /// list filters — the two other places a photo's capture date narrows an entity list.
     package static func semanticDateKey(for descriptor: EntityDescriptor) -> String? {
         if let captureDayFilter = PhotoImportCatalog.routingPolicies[descriptor.key]?.captureDayFilter,
@@ -364,7 +364,8 @@ package final class PhotoEntityChooserModel {
         guard let key, let dateFilter = descriptor.filter(key),
             case .range(let from, let to, _) = dateFilter.wire
         else { return EntityFilterState() }
-        let start = calendar.date(byAdding: .day, value: -before, to: calendar.startOfDay(for: first)) ?? first
+        let start =
+            calendar.date(byAdding: .day, value: -before, to: calendar.startOfDay(for: first)) ?? first
         let endDay = calendar.date(byAdding: .day, value: after, to: calendar.startOfDay(for: last)) ?? last
         var result = EntityFilterState()
         if descriptor.field(key)?.kind == .timestamp {

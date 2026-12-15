@@ -6,41 +6,43 @@ import CubbyPhotoServices
 import SwiftUI
 
 /// Photo mode: stills from the shared camera through the Camera Capture Tray, or photos chosen
-/// from the library, handed to the Stacked Photo Review Deck. Nothing is added until the member
-/// confirms it in the import review.
+/// from the library picker behind the thumbnail. Shots stay in the tray until they are assigned
+/// in the Assign sheet, so closing it or undoing an assignment never loses one.
 struct PhotoModePanel: View {
     @Bindable var camera: CameraModel
-    /// Opens the review deck for these photos, with the tag each was taken under.
-    let onReview: ([PhotoSelectionItem], [String: CaptureTag]) -> Void
-    /// Opens the add-photo sheet for the location, with a still when the camera took one.
+    /// Opens the Assign sheet for the tray's shots.
+    let onReview: () -> Void
+    /// Attaches a photo to the location: the still the camera took, or one from the library.
     let onLocationPhoto: (CaptureModel.LocationOption, PhotoSelectionItem?) -> Void
 
     @State private var shutterCount = 0
 
-    private var usesCamera: Bool { LiveCamera.isSupported && !camera.usingLibrary }
+    private var usesCamera: Bool { LiveCamera.isSupported }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if usesCamera {
-                    CameraCaptureTrayView(
-                        tag: $camera.captureTag,
-                        shots: camera.trayShots,
-                        isCapturing: camera.takingPhoto,
-                        onShutter: {
-                            shutterCount += 1
-                            Task { await camera.addShot() }
-                        },
-                        onReview: {
-                            let tags = camera.shotTags
-                            onReview(camera.takeShots(), tags)
-                        }
-                    )
+                    HStack(alignment: .bottom, spacing: CubbyTokens.Space.sm) {
+                        PhotoLibraryThumbnailButton { camera.showsLibrary = true }
+                        CameraCaptureTrayView(
+                            tag: $camera.captureTag,
+                            shots: camera.trayShots,
+                            isCapturing: camera.takingPhoto,
+                            onShutter: {
+                                shutterCount += 1
+                                Task { await camera.addShot() }
+                            },
+                            onReview: onReview
+                        )
+                    }
                     .sensoryFeedback(.impact, trigger: shutterCount)
                 } else {
-                    PhotoSourceButtons(
-                        maxSelectionCount: SharedConstants.photoRunImageLimit, reviewsUploads: false,
-                        onSelection: { onReview($0, [:]) })
+                    Button("Choose photos", systemImage: CubbyIcon.photos.systemName) {
+                        camera.showsLibrary = true
+                    }
+                    .buttonStyle(.cubbyPrimary)
+                    .accessibilityIdentifier("camera.library")
                 }
                 if let error = camera.photoError {
                     Text(error)
@@ -64,16 +66,6 @@ struct PhotoModePanel: View {
                     }
                     NavigationLink(value: Route.locationPhotoPass(scope: camera.capture.location?.id)) {
                         Label("Location photo pass", icon: .camera)
-                    }
-                    if LiveCamera.isSupported {
-                        // The library sources bring their own camera, so the live one stops first.
-                        Button(
-                            camera.usingLibrary ? "Back to the camera" : "Choose from the library",
-                            systemImage: camera.usingLibrary
-                                ? CubbyIcon.camera.systemName : CubbyIcon.photos.systemName
-                        ) {
-                            camera.usingLibrary.toggle()
-                        }
                     }
                 }
                 .buttonStyle(.borderless)

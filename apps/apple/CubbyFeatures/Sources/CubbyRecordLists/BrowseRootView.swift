@@ -148,12 +148,6 @@ import SwiftUI
                 }
                 .accessibilityIdentifier("library.changes")
                 .listRowInsets(browseRowInsets)
-                NavigationLink(value: Route.photosLibrary) {
-                    Label("All photos", icon: .photos)
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                }
-                .accessibilityIdentifier("library.photos")
-                .listRowInsets(browseRowInsets)
                 Button {
                     model.navigator.openGraph()
                 } label: {

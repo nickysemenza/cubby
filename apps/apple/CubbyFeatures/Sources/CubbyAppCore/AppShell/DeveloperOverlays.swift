@@ -104,7 +104,7 @@ package enum DiagnosticJSON {
     }
 #endif
 
-/// The photo choosers' per-row diagnostic (`PhotoEntityChooser`/`PhotoRelatedDestinationChooser`): rank
+/// The photo choosers' per-row diagnostic (`PhotoEntityChooser`/`PhotoRelatedDestinationList`): rank
 /// position, the winning `combined` score, and which evidence lane it came from.
 package struct PhotoChooserRowDiagnostic: Encodable {
     package let id: String

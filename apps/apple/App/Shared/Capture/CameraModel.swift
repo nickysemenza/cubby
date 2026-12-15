@@ -35,7 +35,6 @@ final class CameraModel {
             mode.remember()
             // The camera only feeds a sweep the member started in Count.
             if mode != .count { sweeping = false }
-            usingLibrary = false
         }
     }
     var countWrite: CountWrite = .sweep {
@@ -44,8 +43,10 @@ final class CameraModel {
     /// Camera reads are submitted to the sweep only while this is on. It starts off on every
     /// launch, so a saved location is never written to before the member starts.
     var sweeping = false
-    /// Photo and Identify show the library sources instead of the live camera.
-    var usingLibrary = false
+    /// The library picker is up over Photo mode, so the live camera stops until it closes.
+    var showsLibrary = false
+    /// Identify's one-photo picker, up instead of the live camera.
+    var identifyPicker: PhotoPickerRequest?
 
     let capture: CaptureModel
     private(set) var recount: RecountSession
@@ -66,6 +67,13 @@ final class CameraModel {
     private(set) var shots: [PhotoSelectionItem] = []
     /// The Capture Tray tag each still was taken under, by shot id.
     private(set) var shotTags: [String: CaptureTag] = [:]
+    /// Where and why each still was taken, snapshotted at the shutter so changing the Location
+    /// or tag afterwards never rewrites an earlier shot's context.
+    private(set) var shotContexts: [String: PhotoCaptureContext] = [:]
+    /// Shots handed to a commit from the current review, kept so Undo puts them back in the tray.
+    private var assignedShots: [String: PhotoSelectionItem] = [:]
+    /// Capture order by shot id, so restored shots return to their place in the tray.
+    private var shotOrder: [String: Int] = [:]
     /// The tag the next still is taken under.
     var captureTag: CaptureTag = .receipt
     private(set) var takingPhoto = false
@@ -229,6 +237,10 @@ final class CameraModel {
     func addShot() async {
         guard let shot = await takeStill() else { return }
         shotTags[shot.id] = captureTag
+        shotContexts[shot.id] = PhotoCaptureContext(
+            locationID: capture.location?.id.rawValue,
+            captureHint: PhotoCaptureContext.Hint(rawValue: captureTag.rawValue))
+        shotOrder[shot.id] = shotOrder.count
         shots.append(shot)
     }
 
@@ -237,12 +249,45 @@ final class CameraModel {
         shots.map { CaptureTrayShot(id: $0.id, preview: $0.preview, tag: shotTags[$0.id] ?? captureTag) }
     }
 
-    func takeShots() -> [PhotoSelectionItem] {
-        defer {
-            shots = []
-            shotTags = [:]
-        }
+    /// The capture context the review uses: each field only when every shot agrees on it.
+    var reviewContext: PhotoCaptureContext {
+        let contexts = shots.map { shotContexts[$0.id] ?? PhotoCaptureContext() }
+        let locations = Set(contexts.map(\.locationID))
+        let hints = Set(contexts.map(\.captureHint))
+        return PhotoCaptureContext(
+            locationID: locations.count == 1 ? locations.first ?? nil : nil,
+            captureHint: hints.count == 1 ? hints.first ?? nil : nil)
+    }
+
+    /// Opens a review of the tray. Shots stay in the tray until they are assigned, so closing
+    /// the review keeps every one of them.
+    func beginReview() -> [PhotoSelectionItem] {
+        assignedShots = [:]
         return shots
+    }
+
+    /// Assigned shots leave the tray; Undo can still put them back until the next review.
+    func markAssigned(_ ids: Set<String>) {
+        for shot in shots where ids.contains(shot.id) { assignedShots[shot.id] = shot }
+        shots.removeAll { ids.contains($0.id) }
+    }
+
+    /// Undo returns the shots it took back to the tray, in their original order of capture.
+    func restoreAssigned(_ ids: Set<String>) {
+        let restored = ids.compactMap { assignedShots.removeValue(forKey: $0) }
+        guard !restored.isEmpty else { return }
+        let present = Set(shots.map(\.id))
+        shots.append(contentsOf: restored.filter { !present.contains($0.id) })
+        shots.sort { (shotOrder[$0.id] ?? 0) < (shotOrder[$1.id] ?? 0) }
+    }
+
+    /// Clears the tray without assigning anything.
+    func discardShots() {
+        shots = []
+        shotTags = [:]
+        shotContexts = [:]
+        assignedShots = [:]
+        shotOrder = [:]
     }
 
     func identifyStill() async {

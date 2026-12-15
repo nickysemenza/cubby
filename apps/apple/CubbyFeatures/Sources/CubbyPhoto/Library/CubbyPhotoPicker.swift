@@ -1,0 +1,786 @@
+import CubbyAppCore
+import CubbyAppServices
+import CubbyDesignSystem
+import CubbyKit
+import CubbyPhotoServices
+import CubbyRecordUI
+import CubbyRecordWorkflows
+import Photos
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Cubby's own photo picker over the whole library, used everywhere a photo is chosen: the
+/// Photos tab (`.library`), attaching to one record (`.attach`) and handing photos back to a
+/// caller that writes nothing yet (`.selectOnly`). Badges show what is already in Cubby, so a
+/// photo is never added twice. Needs full Photos access; without it, Camera and Files remain.
+package struct CubbyPhotoPicker: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.developerOverlays) private var developerOverlays
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.photoPickerPresentedAsSheet) private var presentedAsSheet
+    @State private var model: PhotoPickerModel
+    @State private var session = UUID()
+    @State private var ownsLibrarySession = false
+    @State private var analysisReady = false
+    @State private var width: CGFloat = 0
+    @State private var preview: PhotoPreviewTarget?
+    @State private var inspecting: PhotoPreviewTarget?
+    @State private var assignBatch: PhotoSelectionBatch?
+    @State private var pendingRun: PhotoImportRunBatch?
+    @State private var runBatch: PhotoImportRunBatch?
+    @State private var decision: PhotoAttachDecision?
+    @State private var replacement: PhotoAttachReplacement?
+    @State private var showsCamera = false
+    @State private var showsCameraDenied = false
+    @State private var showsFiles = false
+    @State private var cameraPreparation = CameraPhotoPreparation()
+    @AppStorage("photos.dimInCubby") private var dimsInCubby = true
+    @AppStorage("photos.gridColumns") private var gridColumns = 5
+
+    package init(mode: PhotoPickerMode) {
+        _model = State(initialValue: PhotoPickerModel(mode: mode))
+    }
+
+    private var library: PhotoLibraryStore { appModel.photoLibrary }
+    private var matches: PhotoMatchStore { appModel.photoMatches }
+    private var analysisStore: PhotoAnalysisStore? { analysisReady ? appModel.photoAnalysisStore : nil }
+
+    package var body: some View {
+        content
+            .navigationTitle(title)
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(model.mode.isLibrary ? .large : .inline)
+            #endif
+            .toolbarTitleMenu { if library.hasFullAccess { sourceMenu } }
+            .toolbar { toolbar }
+            #if os(iOS)
+                .safeAreaBar(edge: .bottom) { dock }
+            #else
+                .safeAreaInset(edge: .bottom) { dock }
+            #endif
+            .cubbyScreen()
+            .task { await start() }
+            .onDisappear {
+                if ownsLibrarySession { library.deactivate(session) }
+                ownsLibrarySession = false
+                model.actions.stop()
+                if model.mode.isLibrary { appModel.photoClassificationSweep?.setActive(false) }
+            }
+            .onChange(of: scenePhase) { _, phase in sceneChanged(phase) }
+            .onChange(of: gridPixelSize) { _, size in model.actions.pixelSize = size }
+            .navigationDestination(item: $decision) { decision in decisionScreen(decision) }
+            .modifier(presentations)
+            .confirmationDialog(
+                "Replace the existing image?",
+                isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
+                titleVisibility: .visible, presenting: replacement
+            ) { confirmation in
+                Button("Replace", role: .destructive) {
+                    confirmation.manifest.moveSelected(
+                        to: confirmation.option, row: confirmation.row, replace: true)
+                    commitAttach(
+                        confirmation.manifest, target: confirmation.target, title: confirmation.title)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { confirmation in
+                Text("\(confirmation.row.title) already has an image. This photo replaces it.")
+            }
+    }
+
+    private var title: String {
+        switch model.mode {
+        case .library: "Photos"
+        case .attach(_, let title, _, _, _): "Add to \(title)"
+        case .selectOnly(_, let limit, _): limit == 1 ? "Choose Photo" : "Choose Photos"
+        }
+    }
+
+    // MARK: Content
+
+    @ViewBuilder private var content: some View {
+        if library.hasFullAccess {
+            grid
+        } else {
+            PhotoAccessEmptyState(
+                onTakePhoto: PhotoCameraAccess.isAvailable ? { openCamera() } : nil,
+                onChooseFiles: { showsFiles = true })
+        }
+    }
+
+    private var grid: some View {
+        let columns = columnCount
+        let pixelSize = gridPixelSize
+        let selection = model.selection
+        let numbers = Dictionary(
+            selection.enumerated().map { ($1, $0 + 1) }, uniquingKeysWith: { first, _ in first })
+        let target = model.mode.attachTarget?.shortcode
+        let uploading = appModel.photoCommits.uploadingPhotoIDs
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !model.suggestedItems.isEmpty, let title = model.mode.targetTitle {
+                        PhotoSuggestedStrip(
+                            title: title, items: model.suggestedItems, library: library, matches: matches,
+                            selectionNumbers: numbers, dimsInCubby: dimsInCubby, targetShortcode: target,
+                            uploading: uploading, developerOverlays: developerOverlays)
+                    }
+                    PhotoPickerGrid(
+                        snapshot: model.grid.snapshot, revision: model.grid.gridRevision, columns: columns,
+                        pixelSize: pixelSize, selectionNumbers: numbers, dimsInCubby: dimsInCubby,
+                        targetShortcode: target, uploading: uploading, developerOverlays: developerOverlays,
+                        library: library, matches: matches
+                    )
+                    .equatable()
+                }
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+            .refreshControl {
+                await library.refresh(matches: matches, client: appModel.client, forceRematch: true)
+            }
+            .overlay { emptyGrid }
+            .onAppear {
+                if let id = library.scrollID, model.mode.isLibrary { proxy.scrollTo(id, anchor: .center) }
+            }
+        }
+        .environment(\.photoGridActions, model.actions)
+        .background {
+            PhotoGridFeed(
+                model: model, library: library, matches: matches, analysisStore: analysisStore,
+                drivesLibraryWork: model.mode.isLibrary)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { PhotoIndexErrorStrip() }
+        .disabled(model.isPreparing && model.mode.commitsOnTap)
+    }
+
+    @ViewBuilder private var emptyGrid: some View {
+        if library.count == 0 && !library.isLoadingLibrary {
+            ContentUnavailableView(
+                "No photos", systemImage: CubbyIcon.image.systemName,
+                description: Text("Photos in your library appear here."))
+        } else if model.grid.snapshot.totalCount == 0 && library.count > 0 && model.grid.gridRevision > 0 {
+            ContentUnavailableView(
+                "No photos here", systemImage: CubbyIcon.filter.systemName,
+                description: Text("Try another filter, source or category."))
+        }
+    }
+
+    /// The member's grid size is a floor: wide windows add columns so tiles stay near the size
+    /// they are on a phone.
+    private var columnCount: Int {
+        let base = [3, 5, 7].contains(gridColumns) ? gridColumns : 5
+        guard width > 0 else { return base }
+        let gutter = PhotoPickerGrid.gutter
+        let baseTile = (390 - CGFloat(base - 1) * gutter) / CGFloat(base)
+        return max(base, Int((width + gutter) / (baseTile + gutter)))
+    }
+
+    private var gridPixelSize: Int {
+        let columns = columnCount
+        let gutter = PhotoPickerGrid.gutter
+        let measured = width > 0 ? width : 390
+        let tile = (measured - CGFloat(columns - 1) * gutter) / CGFloat(columns)
+        return max(64, Int((tile * displayScale).rounded(.up)))
+    }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if !model.mode.isLibrary || presentedAsSheet {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(model.mode.isLibrary ? "Done" : "Cancel") {
+                    model.cancelPreparation()
+                    dismiss()
+                }
+                .accessibilityIdentifier("photos.picker.cancel")
+            }
+        }
+        if library.hasFullAccess && showsStatusRing {
+            ToolbarItem(placement: .primaryAction) { PhotoLibraryStatusRing() }
+        }
+        #if os(iOS)
+            if PhotoCameraAccess.isAvailable {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Take Photo", systemImage: CubbyIcon.camera.systemName) { openCamera() }
+                        .accessibilityIdentifier("photos.picker.camera")
+                }
+            }
+        #else
+            ToolbarItem(placement: .primaryAction) {
+                Button("Choose Files", systemImage: CubbyIcon.fileImport.systemName) { showsFiles = true }
+                    .accessibilityIdentifier("photos.picker.files")
+            }
+        #endif
+        if library.hasFullAccess {
+            ToolbarItem(placement: .primaryAction) { optionsMenu }
+        }
+    }
+
+    private var showsStatusRing: Bool {
+        PhotoLibraryStatus.live(appModel).showsRing || developerOverlays
+            || (model.mode.isLibrary && appModel.participation.answeredAt == nil)
+    }
+
+    @ViewBuilder private var sourceMenu: some View {
+        let selected = Binding(
+            get: { library.source },
+            set: { source in Task { await library.setSource(source) } })
+        Picker("Source", selection: selected) {
+            Label("All Photos", icon: .photos).tag(PhotoLibrarySource.allPhotos)
+            Label("Favorites", icon: .primary).tag(PhotoLibrarySource.favorites)
+            Label("Screenshots", icon: .device).tag(PhotoLibrarySource.screenshots)
+            if case .album = library.source { Text(library.source.title).tag(library.source) }
+        }
+        if !library.availableAlbums.isEmpty {
+            Menu("Albums", systemImage: CubbyIcon.stack.systemName) {
+                ForEach(library.availableAlbums) { album in
+                    Button(album.title) { Task { await library.setSource(album.source) } }
+                }
+            }
+        }
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            Toggle("Dim photos in Cubby", isOn: $dimsInCubby)
+                .accessibilityIdentifier("photos.dimInCubby")
+            Picker("Grid size", selection: $gridColumns) {
+                Text("Large").tag(3)
+                Text("Medium").tag(5)
+                Text("Small").tag(7)
+            }
+            .pickerStyle(.menu)
+            if analysisStore != nil {
+                Picker("Category", selection: categoryBinding) {
+                    Label("Any category", icon: .grid).tag(String?.none)
+                    ForEach(PhotoImportCatalog.categories, id: \.key) { category in
+                        Label(category.label, icon: categoryIcon(category)).tag(String?.some(category.key))
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            Divider()
+            Button("Check for matches again", systemImage: CubbyIcon.refresh.systemName) {
+                Task { await library.refresh(matches: matches, client: appModel.client, forceRematch: true) }
+            }
+        } label: {
+            Label("Options", icon: .more)
+        }
+        .accessibilityIdentifier("photos.options")
+    }
+
+    private var categoryBinding: Binding<String?> {
+        Binding(
+            get: { model.category?.key },
+            set: { key in
+                let category = PhotoImportCatalog.categories.first { $0.key == key }
+                Task {
+                    await model.setCategory(
+                        category, analysisStore: analysisStore, library: library, matches: matches)
+                }
+            })
+    }
+
+    private func categoryIcon(_ category: PhotoCategory) -> CubbyIcon {
+        category.entities.first.map(entitySymbol(for:)) ?? .grid
+    }
+
+    // MARK: Dock
+
+    @ViewBuilder private var dock: some View {
+        if library.hasFullAccess {
+            PhotoPickerDock(
+                model: model, canAct: !model.mode.isLibrary || analysisStore != nil,
+                onAct: { prepareSelection(model.selection) },
+                onOpenRun: { flow in runBatch = PhotoImportRunBatch(items: flow.selectedPhotos, flow: flow) })
+        }
+    }
+
+    // MARK: Lifecycle
+
+    private func start() async {
+        model.bind(library: library)
+        wireActions()
+        model.actions.pixelSize = gridPixelSize
+        await appModel.preparePhotoSubsystem()
+        analysisReady = true
+        if model.mode.isLibrary {
+            appModel.photoClassificationSweep?.setActive(true)
+            appModel.photoClassificationSweep?.setSceneActive(scenePhase == .active)
+        }
+        if model.mode.isLibrary && appModel.participation.automaticWork {
+            appModel.requestAutomaticPhotoMatching()
+        } else if !ownsLibrarySession {
+            ownsLibrarySession = true
+            await library.activate(session, matches: matches, client: appModel.client)
+        }
+        await library.loadAlbums()
+    }
+
+    private func sceneChanged(_ phase: ScenePhase) {
+        if model.mode.isLibrary {
+            appModel.libraryMetadataSync?.setSceneActive(phase == .active)
+            appModel.photoClassificationSweep?.setSceneActive(phase == .active)
+        }
+        guard phase == .active else { return }
+        // PhotoKit's change observer keeps the library current; only a Photos access change made
+        // in Settings, or a library that never loaded, needs a refresh here.
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard current != library.authorization || library.count == 0 else { return }
+        Task { await library.refresh(matches: matches, client: appModel.client) }
+    }
+
+    private func wireActions() {
+        let actions = model.actions
+        actions.library = library
+        actions.matches = matches
+        actions.onTap = { id in tap(id) }
+        actions.onPreview = { id in preview = PhotoPreviewTarget(id: id) }
+        actions.onOpenRecord = { shortcode in openRecord(shortcode) }
+        actions.onInspect = { id in inspecting = PhotoPreviewTarget(id: id) }
+        actions.onVisibleMonths = { months in
+            guard model.mode.isLibrary else { return }
+            appModel.photoClassificationSweep?.updateVisibleMonths(months)
+            Task { await library.loadAnalysisBadges(visible: months, matches: matches) }
+        }
+    }
+
+    // MARK: Choosing
+
+    private func tap(_ id: String) {
+        if model.mode.isLibrary { library.scrollID = id }
+        if model.mode.commitsOnTap {
+            prepareSelection([id])
+        } else {
+            model.toggle(id)
+        }
+    }
+
+    private func prepareSelection(_ ids: [String]) {
+        model.prepare(ids, library: library) { items in await deliver(items) }
+    }
+
+    /// Where chosen photos go, by mode. Camera and Files arrive here too.
+    private func deliver(_ items: [PhotoSelectionItem]) async {
+        guard !items.isEmpty else { return }
+        switch model.mode {
+        case .library:
+            assignBatch = PhotoSelectionBatch(items: items, appModel: appModel)
+        case .attach(let target, let title, _, _, _):
+            await attach(items, target: target, title: title)
+        case .selectOnly(_, _, let onSelect):
+            onSelect(items)
+            dismiss()
+        }
+    }
+
+    /// Resolves the record's photo policy before anything uploads, then hands off at once. A
+    /// record that needs a decision (a route, a related record, a replacement) asks in place.
+    private func attach(_ items: [PhotoSelectionItem], target: EntityRef, title: String) async {
+        let manifest = PhotoSelectionBatch(items: items, appModel: appModel).manifest
+        switch await manifest.resolveAttach(to: target, title: title, client: appModel.client) {
+        case .ready:
+            commitAttach(manifest, target: target, title: title)
+        case .needsDecision(.replaceConfirmation(let option), _, let row):
+            replacement = PhotoAttachReplacement(
+                manifest: manifest, option: option, row: row, target: target, title: title)
+        case .needsDecision(let resolution, let type, let row):
+            decision = PhotoAttachDecision(
+                manifest: manifest, seed: PhotoAssignSeed(resolution: resolution, type: type, row: row))
+        case .singleImageOnly(let record):
+            model.message = "\(record) holds one photo. Choose just one."
+        case .unavailable(let message):
+            model.message = message
+        }
+    }
+
+    private func commitAttach(_ manifest: PhotoImportManifest, target: EntityRef, title: String) {
+        let ids = manifest.items.map(\.id)
+        appModel.photoCommits.attach(
+            manifest: manifest, target: target, title: title, makeCover: false,
+            onUndo: { [model] in model.restoreSelection(ids) })
+        model.removeFromSelection(ids)
+        if case .attach(_, _, _, _, let onAttach) = model.mode { onAttach(ids) }
+        dismiss()
+    }
+
+    @ViewBuilder private func decisionScreen(_ decision: PhotoAttachDecision) -> some View {
+        PhotoAssignContent(
+            manifest: decision.manifest, seed: decision.seed,
+            onAssigned: { ids, destination in
+                appModel.photoCommits.handOff(
+                    manifest: decision.manifest, photoIDs: ids, title: "Added to \(destination)")
+                model.removeFromSelection(ids)
+                if case .attach(_, _, _, _, let onAttach) = model.mode { onAttach(Array(ids)) }
+            },
+            onFinished: { dismiss() })
+    }
+
+    private func openRecord(_ shortcode: String) {
+        guard let descriptor = EntityCatalog.descriptor(forShortcode: shortcode) else { return }
+        if !model.mode.isLibrary { dismiss() }
+        appModel.navigator.openRecord(RecordSelection(key: descriptor.key, id: shortcode))
+    }
+
+    private func openCamera() {
+        Task {
+            if await PhotoCameraAccess.request() {
+                showsCamera = true
+            } else {
+                showsCameraDenied = true
+            }
+        }
+    }
+
+    private func receiveCamera(_ data: Data) {
+        model.run {
+            do {
+                let item = try await cameraPreparation.prepare(data)
+                await deliver([item])
+            } catch {
+                model.message = error.userMessage
+                Diagnostics.report(error, context: "photos.picker.camera")
+            }
+        }
+    }
+
+    private func receiveFiles(_ urls: [URL]) {
+        let urls = Array(urls.prefix(model.mode.limit))
+        guard !urls.isEmpty else { return }
+        model.run {
+            do {
+                await deliver(try await PhotoFileImport.selections(from: urls))
+            } catch is CancellationError {
+            } catch {
+                model.message = error.userMessage
+                Diagnostics.report(error, context: "photos.picker.files")
+            }
+        }
+    }
+
+    // MARK: Presentations
+
+    private var presentations: PhotoPickerPresentations {
+        PhotoPickerPresentations(
+            model: model, preview: $preview, inspecting: $inspecting, assignBatch: $assignBatch,
+            pendingRun: $pendingRun, runBatch: $runBatch, showsCamera: $showsCamera,
+            showsCameraDenied: $showsCameraDenied, showsFiles: $showsFiles,
+            onCamera: receiveCamera, onFiles: receiveFiles, onOpenRecord: openRecord)
+    }
+}
+
+/// The picker's sheets and covers, kept out of its body to hold type-check time down.
+private struct PhotoPickerPresentations: ViewModifier {
+    @Environment(AppModel.self) private var appModel
+    let model: PhotoPickerModel
+    @Binding var preview: PhotoPreviewTarget?
+    @Binding var inspecting: PhotoPreviewTarget?
+    @Binding var assignBatch: PhotoSelectionBatch?
+    @Binding var pendingRun: PhotoImportRunBatch?
+    @Binding var runBatch: PhotoImportRunBatch?
+    @Binding var showsCamera: Bool
+    @Binding var showsCameraDenied: Bool
+    @Binding var showsFiles: Bool
+    let onCamera: (Data) -> Void
+    let onFiles: ([URL]) -> Void
+    let onOpenRecord: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .photoPreviewPresentation(item: $preview) { target in
+                PhotoPickerPreview(
+                    start: target.id, ids: model.actions.orderedIDs, model: model, onOpenRecord: onOpenRecord)
+            }
+            .sheet(item: $inspecting) { target in
+                NavigationStack {
+                    PhotoPreviewInspection(id: target.id)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { inspecting = nil }
+                            }
+                        }
+                }
+                .nativeSheet(.preview)
+            }
+            .sheet(
+                item: $assignBatch,
+                onDismiss: {
+                    if let pendingRun {
+                        runBatch = pendingRun
+                        self.pendingRun = nil
+                    }
+                }
+            ) { batch in
+                PhotoAssignSheet(
+                    manifest: batch.manifest,
+                    onAssigned: { ids in model.removeFromSelection(ids) },
+                    onUndo: { ids in model.restoreSelection(Array(ids)) },
+                    onSortWithCubby: { run in pendingRun = run })
+            }
+            .sheet(item: $runBatch) { batch in
+                PhotoImportRunSheet(items: batch.items, flow: batch.flow) { _ in
+                    model.removeFromSelection(batch.flow.session.importedPhotoIDs)
+                    appModel.retirePhotoImport(batch.flow)
+                    runBatch = nil
+                }
+            }
+            .fileImporter(
+                isPresented: $showsFiles, allowedContentTypes: [.image],
+                allowsMultipleSelection: model.mode.limit > 1
+            ) { result in
+                switch result {
+                case .success(let urls): onFiles(urls)
+                case .failure(let error): model.message = error.userMessage
+                }
+            }
+            #if os(macOS)
+                .dropDestination(for: URL.self) { urls, _ in
+                    let images = urls.filter {
+                        UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true
+                    }
+                    guard !images.isEmpty else { return false }
+                    onFiles(images)
+                    return true
+                }
+            #endif
+            #if os(iOS)
+                .fullScreenCover(isPresented: $showsCamera) {
+                    CameraPicker { data in onCamera(data) }.ignoresSafeArea()
+                }
+                .alert("Camera access is off", isPresented: $showsCameraDenied) {
+                    PhotoAccessSettingsButton()
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Allow Camera access for Cubby in Settings to take photos.")
+                }
+            #endif
+    }
+}
+
+/// A record decision the attach picker pushes (route, related record, create form).
+struct PhotoAttachDecision: Hashable, Identifiable {
+    let id = UUID()
+    let manifest: PhotoImportManifest
+    let seed: PhotoAssignSeed
+
+    static func == (lhs: PhotoAttachDecision, rhs: PhotoAttachDecision) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// The attach picker's "Replace the existing image?" question.
+struct PhotoAttachReplacement {
+    let manifest: PhotoImportManifest
+    let option: PhotoDestinationOption
+    let row: EntityRow
+    let target: EntityRef
+    let title: String
+}
+
+// MARK: - Grid
+
+/// The flat photo grid: one `LazyVGrid` with pinned month headers and a hairline gutter. Equal
+/// when its inputs are, so picker re-renders that change nothing here skip it entirely; each
+/// tile then compares on its own.
+struct PhotoPickerGrid: View, Equatable {
+    static let gutter: CGFloat = 1.5
+
+    let snapshot: PhotoGridSnapshot
+    let revision: Int
+    let columns: Int
+    let pixelSize: Int
+    let selectionNumbers: [String: Int]
+    let dimsInCubby: Bool
+    let targetShortcode: String?
+    let uploading: Set<String>
+    let developerOverlays: Bool
+    let library: PhotoLibraryStore
+    let matches: PhotoMatchStore
+
+    nonisolated static func == (lhs: PhotoPickerGrid, rhs: PhotoPickerGrid) -> Bool {
+        lhs.revision == rhs.revision && lhs.columns == rhs.columns && lhs.pixelSize == rhs.pixelSize
+            && lhs.selectionNumbers == rhs.selectionNumbers && lhs.dimsInCubby == rhs.dimsInCubby
+            && lhs.targetShortcode == rhs.targetShortcode && lhs.uploading == rhs.uploading
+            && lhs.developerOverlays == rhs.developerOverlays && lhs.library === rhs.library
+            && lhs.matches === rhs.matches
+    }
+
+    var body: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: Self.gutter), count: columns),
+            spacing: Self.gutter, pinnedViews: .sectionHeaders
+        ) {
+            ForEach(snapshot.sections) { section in
+                Section {
+                    ForEach(section.items) { item in
+                        PhotoTile(
+                            item: item, box: matches.cellStateBox(for: item.id), library: library,
+                            pixelSize: pixelSize, selection: selectionNumbers[item.id],
+                            dimsInCubby: dimsInCubby,
+                            targetShortcode: targetShortcode, isUploading: uploading.contains(item.id),
+                            developerOverlays: developerOverlays
+                        )
+                        .equatable()
+                    }
+                } header: {
+                    PhotoMonthHeader(month: section.id, count: section.items.count)
+                }
+            }
+        }
+    }
+}
+
+private struct PhotoMonthHeader: View {
+    let month: Date
+    let count: Int
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            // display-format-ok: photo month
+            Text(month == .distantPast ? "Undated" : month.formatted(.dateTime.month(.wide).year()))
+                .font(.subheadline.weight(.semibold))
+            Spacer(minLength: CubbyTokens.Space.sm)
+            Text(count, format: .number)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Attach mode's "Suggested for <record>" row above the grid.
+private struct PhotoSuggestedStrip: View {
+    let title: String
+    let items: [PhotoGridAssetItem]
+    let library: PhotoLibraryStore
+    let matches: PhotoMatchStore
+    let selectionNumbers: [String: Int]
+    let dimsInCubby: Bool
+    let targetShortcode: String?
+    let uploading: Set<String>
+    let developerOverlays: Bool
+    @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .body) private var side = 92.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text("Suggested for \(title)")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, CubbyTokens.Space.md)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: PhotoPickerGrid.gutter) {
+                    ForEach(items) { item in
+                        PhotoTile(
+                            item: item, box: matches.cellStateBox(for: item.id), library: library,
+                            pixelSize: Int((side * displayScale).rounded(.up)),
+                            selection: selectionNumbers[item.id], dimsInCubby: dimsInCubby,
+                            targetShortcode: targetShortcode, isUploading: uploading.contains(item.id),
+                            developerOverlays: developerOverlays
+                        )
+                        .equatable()
+                        .frame(width: side, height: side)
+                    }
+                }
+                .padding(.horizontal, CubbyTokens.Space.md)
+            }
+            .scrollIndicators(.hidden)
+            .frame(height: side)
+        }
+        .padding(.vertical, CubbyTokens.Space.sm)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("photos.picker.suggested")
+    }
+}
+
+/// Feeds library and match changes into the grid model from `.onChange`, so the grid's own body
+/// never reads a revision. In the Photos tab it also keeps the background sweep and metadata
+/// sync re-planned as the library and matches change.
+private struct PhotoGridFeed: View {
+    @Environment(AppModel.self) private var appModel
+    let model: PhotoPickerModel
+    let library: PhotoLibraryStore
+    let matches: PhotoMatchStore
+    let analysisStore: PhotoAnalysisStore?
+    let drivesLibraryWork: Bool
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: library.monthsRevision, initial: true) { _, _ in
+                model.refresh(library: library, matches: matches)
+                if drivesLibraryWork { appModel.photoClassificationSweep?.reconcile() }
+            }
+            .onChange(of: library.sourceRevision) { _, _ in model.refresh(library: library, matches: matches)
+            }
+            .onChange(of: matches.revision) { _, _ in
+                model.refresh(library: library, matches: matches)
+                if drivesLibraryWork { appModel.libraryMetadataSync?.reconcile() }
+            }
+            .onChange(of: matches.classifiedRevision) { _, _ in
+                guard let category = model.category else { return }
+                Task {
+                    await model.setCategory(
+                        category, analysisStore: analysisStore, library: library, matches: matches)
+                }
+            }
+            .onChange(of: model.grid.gridRevision, initial: true) { _, _ in
+                model.actions.setOrder(model.grid.snapshot)
+            }
+    }
+}
+
+/// Shown only when the Cubby image index failed to load, because then "not in Cubby" may be
+/// wrong for any photo.
+private struct PhotoIndexErrorStrip: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        if let error = appModel.photoMatches.error {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Image(.warning).foregroundStyle(CubbyTokens.warningInk)
+                Text("Match badges may be incomplete. \(error)")
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Retry") {
+                    Task { await appModel.photoMatches.refresh(client: appModel.client) }
+                }
+                .buttonStyle(.borderless)
+            }
+            .font(.caption)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
+            .background(CubbyTokens.warningSurface)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("photos.indexError")
+        }
+    }
+}
+
+/// A picker in its own sheet, with Cancel. Installed as `AppHooks.photoPicker`.
+package struct CubbyPhotoPickerSheet: View {
+    let mode: PhotoPickerMode
+
+    package init(mode: PhotoPickerMode) {
+        self.mode = mode
+    }
+
+    package var body: some View {
+        NavigationStack {
+            CubbyPhotoPicker(mode: mode)
+                .environment(\.photoPickerPresentedAsSheet, true)
+        }
+        .nativeSheet(.picker)
+    }
+}
+
+extension EnvironmentValues {
+    /// A library-mode picker in its own sheet (from Camera) needs a Done button; the Photos tab
+    /// does not.
+    @Entry var photoPickerPresentedAsSheet = false
+}

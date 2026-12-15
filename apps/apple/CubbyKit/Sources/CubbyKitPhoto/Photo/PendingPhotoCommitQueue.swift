@@ -110,7 +110,9 @@ public struct PendingPhotoCommitStore: Sendable {
                 at: directory, includingPropertiesForKeys: nil)
         else { return [] }
         return urls.filter { $0.pathExtension == "json" }
-            .compactMap { try? JSONDecoder.cubby().decode(PendingPhotoCommitRecord.self, from: Data(contentsOf: $0)) }
+            .compactMap {
+                try? JSONDecoder.cubby().decode(PendingPhotoCommitRecord.self, from: Data(contentsOf: $0))
+            }
             .sorted { $0.createdAt < $1.createdAt }
     }
 }
@@ -163,7 +165,8 @@ public final class PendingPhotoCommitQueue {
         ) async throws -> PhotoImportCommitResult
 
     /// Applies an attach job's follow-up (cover, subject lift) after its images are committed.
-    public typealias AttachFollowUp = @Sendable (PhotoRecordAttachPayload, PhotoImportCommitResult) async throws -> Void
+    public typealias AttachFollowUp =
+        @Sendable (PhotoRecordAttachPayload, PhotoImportCommitResult) async throws -> Void
 
     public static let defaultUndoWindow: Duration = .seconds(4)
 
@@ -209,7 +212,8 @@ public final class PendingPhotoCommitQueue {
         self.init(
             store: store, undoWindow: undoWindow, attachFollowUp: attachFollowUp, reportError: reportError
         ) { journal, mode, onJournal in
-            let transaction = PhotoImportCommitTransaction(journal: journal, client: client, onJournal: onJournal)
+            let transaction = PhotoImportCommitTransaction(
+                journal: journal, client: client, onJournal: onJournal)
             switch mode {
             case .commit: return try await transaction.commit()
             case .reconcile: return try await transaction.reconcile()

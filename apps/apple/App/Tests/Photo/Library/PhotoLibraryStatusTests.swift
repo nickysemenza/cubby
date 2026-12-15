@@ -7,7 +7,7 @@ import Testing
 @testable import CubbyPhoto
 @testable import CubbyPhotoServices
 
-/// `PhotoLibraryStatus.derive`'s precedence matrix (`PhotoLibraryHeader.swift`): every branch is
+/// `PhotoLibraryStatus.derive`'s precedence matrix (`PhotoLibraryStatusPanel.swift`): every branch is
 /// exercised from plain `Inputs`, with no live `PhotoLibraryStore`/`PhotoMatchStore` — that is the
 /// whole point of pulling this logic out of the view.
 @MainActor
@@ -103,7 +103,7 @@ struct PhotoLibraryStatusTests {
     }
 }
 
-/// `PhotoLibraryStages.derive`'s ordering/waiting/done/off precedence (`PhotoLibraryHeader.swift`),
+/// `PhotoLibraryStages.derive`'s ordering/waiting/done/off precedence (`PhotoLibraryStatusPanel.swift`),
 /// exercised the same way `PhotoLibraryStatus.derive` is above — plain `Inputs`, no live stores.
 @Suite("PhotoLibraryStages")
 struct PhotoLibraryStagesTests {

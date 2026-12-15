@@ -12,17 +12,23 @@ package extension AppModel {
     /// The app-owned queue of photo commits waiting out their Undo window or still sending.
     /// It outlives any review sheet, persists under the photo-import directory, and recovers on
     /// first access without resending anything whose outcome is unknown.
-    var pendingPhotoCommits: PendingPhotoCommitQueue {
-        let key = PendingPhotoCommitQueueRegistry.Key(model: ObjectIdentifier(self), baseURL: baseURL)
-        if let queue = PendingPhotoCommitQueueRegistry.queues[key] { return queue }
+    var pendingPhotoCommits: PendingPhotoCommitQueue { photoCommits.queue }
+
+    /// Hands assigned photos to `pendingPhotoCommits` from any sheet, tracks their staging and
+    /// routes Undo and confirmation back to the manifest that owned them.
+    var photoCommits: PhotoCommitCoordinator {
+        let key = PhotoCommitCoordinatorRegistry.Key(model: ObjectIdentifier(self), baseURL: baseURL)
+        if let coordinator = PhotoCommitCoordinatorRegistry.coordinators[key] { return coordinator }
         let queue = PendingPhotoCommitQueue(
             client: client,
             store: PendingPhotoCommitStore(
                 directory: photoImportDirectory.appendingPathComponent("pending-commits", isDirectory: true)),
+            attachFollowUp: PhotoCommitCoordinator.followUp(client: client),
             reportError: { error, context in Diagnostics.report(error, context: context) })
         queue.recover()
-        PendingPhotoCommitQueueRegistry.queues[key] = queue
-        return queue
+        let coordinator = PhotoCommitCoordinator(queue: queue, appModel: self)
+        PhotoCommitCoordinatorRegistry.coordinators[key] = coordinator
+        return coordinator
     }
 
     var latestPhotoImportFlows: [PhotoImportRunFlow] {
@@ -136,14 +142,14 @@ package extension AppModel {
     }
 }
 
-/// Stored storage for `AppModel.pendingPhotoCommits`, which an extension cannot hold itself.
-/// Keyed by model and server so a sign-out to another server never shares a queue.
+/// Stored storage for `AppModel.photoCommits`, which an extension cannot hold itself. Keyed by
+/// model and server so a sign-out to another server never shares a queue.
 @MainActor
-private enum PendingPhotoCommitQueueRegistry {
+private enum PhotoCommitCoordinatorRegistry {
     struct Key: Hashable {
         let model: ObjectIdentifier
         let baseURL: URL
     }
 
-    static var queues: [Key: PendingPhotoCommitQueue] = [:]
+    static var coordinators: [Key: PhotoCommitCoordinator] = [:]
 }

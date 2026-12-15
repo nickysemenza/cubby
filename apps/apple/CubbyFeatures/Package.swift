@@ -152,6 +152,7 @@ let package = Package(
                 "CubbyDesignSystem",
                 "CubbyAppServices",
                 "CubbyAppCore",
+                "CubbyPhotoServices",
                 "CubbyRecordUI",
                 "CubbyRecordWorkflows",
                 .product(name: "CubbyKit", package: "CubbyKit"),

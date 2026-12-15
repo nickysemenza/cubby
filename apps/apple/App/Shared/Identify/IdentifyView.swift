@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyPhoto
+import CubbyPhotoServices
 import SwiftUI
 
 /// Identify mode: ranks a still against the household's own product covers using on-device Vision
@@ -12,30 +13,25 @@ struct IdentifyModePanel: View {
     @Bindable var camera: CameraModel
 
     private var identify: IdentifyModel { camera.identify }
-    private var usesCamera: Bool { LiveCamera.isSupported && !camera.usingLibrary }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 status
-                if !usesCamera {
-                    PhotoSourceButtons { image in
-                        Task { await identify.identify(image) }
-                    }
-                    .disabled(!identify.canIdentify)
+                Button(
+                    LiveCamera.isSupported ? "Choose a photo instead" : "Choose a photo",
+                    systemImage: CubbyIcon.photos.systemName
+                ) {
+                    camera.identifyPicker = PhotoPickerRequest(
+                        mode: .selectOnly(title: "Identify", limit: 1) { items in
+                            guard let item = items.first else { return }
+                            Task { await identify.identify(item.preview) }
+                        })
                 }
-                if LiveCamera.isSupported {
-                    // The library sources bring their own camera, so the live one stops first.
-                    Button(
-                        camera.usingLibrary ? "Back to the camera" : "Choose a photo instead",
-                        systemImage: camera.usingLibrary
-                            ? CubbyIcon.camera.systemName : CubbyIcon.photos.systemName
-                    ) {
-                        camera.usingLibrary.toggle()
-                    }
-                    .buttonStyle(.borderless)
-                    .tint(CubbyTokens.interaction)
-                }
+                .buttonStyle(.borderless)
+                .tint(CubbyTokens.interaction)
+                .disabled(!identify.canIdentify)
+                .accessibilityIdentifier("identify.choosePhoto")
                 if let error = camera.photoError {
                     Text(error)
                         .font(.cubbyLabel)
@@ -54,6 +50,9 @@ struct IdentifyModePanel: View {
         }
         .cubbyScreen()
         .task { await identify.prepare() }
+        .sheet(item: $camera.identifyPicker) { request in
+            CubbyPhotoPickerSheet(mode: request.mode)
+        }
     }
 
     /// `phase` covers both the index build and the last ranking attempt, so a failure here might

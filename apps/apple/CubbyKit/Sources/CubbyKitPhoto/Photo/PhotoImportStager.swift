@@ -265,7 +265,8 @@ public actor PhotoStagingSession {
         if !unstaged.isEmpty {
             progress?(.staging)
             for id in unstaged.map(\.clientID) { lastFailure.removeValue(forKey: id) }
-            let chunks = stride(from: 0, to: unstaged.count, by: PhotoImportLimits.maximumItemsPerRequest).map {
+            let chunks = stride(from: 0, to: unstaged.count, by: PhotoImportLimits.maximumItemsPerRequest).map
+            {
                 Array(unstaged[$0..<min($0 + PhotoImportLimits.maximumItemsPerRequest, unstaged.count)])
             }
             let total = unstaged.count
@@ -345,7 +346,8 @@ public actor PhotoStagingSession {
         guard !stageItems.isEmpty else { return }
         do {
             let response = try await client.stagePhotoImport(PhotoImportStageInput(items: stageItems))
-            let files = Dictionary(items.map { ($0.clientID, $0.file) }, uniquingKeysWith: { first, _ in first })
+            let files = Dictionary(
+                items.map { ($0.clientID, $0.file) }, uniquingKeysWith: { first, _ in first })
             let partitioned = try PhotoImportStaging.partition(
                 response, filesByID: files, invalidItemError: PhotoImportCommitFailure.invalidStageResponse)
             for existing in partitioned.existing {
@@ -474,7 +476,8 @@ public struct PhotoImportCommitPayload: Codable, Sendable, Hashable, Identifiabl
                     }
                     drafts.append(
                         PhotoImportCommitDraft(
-                            draftID: draftID, routeID: routeID, capturedAt: item.createCapturedAt, body: body))
+                            draftID: draftID, routeID: routeID, capturedAt: item.createCapturedAt, body: body)
+                    )
                 }
             } else {
                 throw PhotoImportCommitFailure.invalidStageResponse("missing destination:\(item.clientID)")
@@ -628,7 +631,9 @@ public actor PhotoImportCommitTransaction {
             if journal.isComplete { return journal.result }
             // Nothing was sent ambiguously: reconcile the remaining items read-only so a caller
             // that lost its journal can still learn whether they landed.
-            let remaining = Self.orderedItems(payload).filter { !journal.committedClientIDs.contains($0.clientID) }
+            let remaining = Self.orderedItems(payload).filter {
+                !journal.committedClientIDs.contains($0.clientID)
+            }
             try await reconcileChunk(attachable(remaining))
             return journal.result
         }
@@ -660,7 +665,9 @@ public actor PhotoImportCommitTransaction {
 
     /// The `self`/`existingRelated` route that attaches to a record a create route made.
     static func existingCounterpart(forCreateRoute routeID: String) -> PhotoIngressRoute? {
-        guard let create = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == routeID }) else { return nil }
+        guard let create = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == routeID }) else {
+            return nil
+        }
         switch create.kind {
         case .createSelf:
             return PhotoImportCatalog.ingressRoutes.first {
@@ -687,18 +694,23 @@ public actor PhotoImportCommitTransaction {
     }
 
     private func attachable(_ items: [PhotoImportCommitItem]) throws -> [Attachable] {
-        let draftsByID = Dictionary(payload.drafts.map { ($0.draftID, $0) }, uniquingKeysWith: { first, _ in first })
+        let draftsByID = Dictionary(
+            payload.drafts.map { ($0.draftID, $0) }, uniquingKeysWith: { first, _ in first })
         return try items.map { item in
-            guard let draftID = item.createDraftID, let createdID = journal.createdDestinations[draftID] else {
+            guard let draftID = item.createDraftID, let createdID = journal.createdDestinations[draftID]
+            else {
                 return Attachable(
-                    item: item, routeID: item.routeID, sourceEntity: item.sourceEntity, sourceID: item.sourceID,
+                    item: item, routeID: item.routeID, sourceEntity: item.sourceEntity,
+                    sourceID: item.sourceID,
                     destination: item.destination)
             }
-            guard let draft = draftsByID[draftID], let counterpart = Self.existingCounterpart(forCreateRoute: draft.routeID)
+            guard let draft = draftsByID[draftID],
+                let counterpart = Self.existingCounterpart(forCreateRoute: draft.routeID)
             else { throw PhotoImportCommitFailure.commitInvariant(payload.imageIDs) }
             if counterpart.kind == .`self` {
                 return Attachable(
-                    item: item, routeID: counterpart.id, sourceEntity: counterpart.source, sourceID: createdID,
+                    item: item, routeID: counterpart.id, sourceEntity: counterpart.source,
+                    sourceID: createdID,
                     destination: .existing(candidateID: createdID))
             }
             return Attachable(
@@ -709,10 +721,11 @@ public actor PhotoImportCommitTransaction {
 
     private func commitChunk(_ items: [PhotoImportCommitItem]) async throws {
         let chunk = try attachable(items)
-        let draftIDs = Set(chunk.compactMap { entry -> String? in
-            if case .create(let id) = entry.destination { return id }
-            return nil
-        })
+        let draftIDs = Set(
+            chunk.compactMap { entry -> String? in
+                if case .create(let id) = entry.destination { return id }
+                return nil
+            })
         let creates = payload.drafts.filter { draftIDs.contains($0.draftID) }.map {
             PhotoImportCommitInputCreatesItem(
                 draftId: $0.draftID, routeId: $0.routeID, capturedAt: $0.capturedAt, body: $0.body)
@@ -724,7 +737,8 @@ public actor PhotoImportCommitTransaction {
         do {
             let output = try await client.commitPhotoImport(
                 PhotoImportCommitInput(deviceId: payload.deviceID, images: images, creates: creates))
-            for created in output.createdDestinations where journal.createdDestinations[created.draftId] == nil {
+            for created in output.createdDestinations
+            where journal.createdDestinations[created.draftId] == nil {
                 journal.createdDestinations[created.draftId] = created.id
             }
             journal.committedClientIDs.formUnion(clientIDs)
@@ -739,7 +753,10 @@ public actor PhotoImportCommitTransaction {
                 let missing: [ImageCode]
                 do {
                     missing = try await client.reconcilePhotoImport(
-                        .init(imageIds: Array(Set(items.map(\.staged.imageID))).sorted { $0.rawValue < $1.rawValue })
+                        .init(
+                            imageIds: Array(Set(items.map(\.staged.imageID))).sorted {
+                                $0.rawValue < $1.rawValue
+                            })
                     ).missing
                 } catch {
                     throw apiError
@@ -793,7 +810,9 @@ public actor PhotoImportCommitTransaction {
                 throw PhotoImportCommitFailure.commitInvariant(imageIDs)
             }
             if entry.destination == .unattached {
-                guard detail.status == .uploaded else { throw PhotoImportCommitFailure.commitInvariant(imageIDs) }
+                guard detail.status == .uploaded else {
+                    throw PhotoImportCommitFailure.commitInvariant(imageIDs)
+                }
                 continue
             }
             guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == entry.routeID }) else {
@@ -837,7 +856,8 @@ public actor PhotoImportCommitTransaction {
                     $0.rawValue == sourceEntity.rawValue
                 })
             else {
-                throw PhotoImportCommitFailure.invalidStageResponse("unsupported source:\(sourceEntity.rawValue)")
+                throw PhotoImportCommitFailure.invalidStageResponse(
+                    "unsupported source:\(sourceEntity.rawValue)")
             }
             source = PhotoImportCommitInputImagesItemSource(entity: payloadEntity, id: sourceID)
         } else {
@@ -848,7 +868,8 @@ public actor PhotoImportCommitTransaction {
             case .unattached: .unattached(PhotoImportCommitInputImagesItemDestinationVariant3())
             case .existing(let candidateID):
                 .existing(PhotoImportCommitInputImagesItemDestinationVariant1(candidateId: candidateID))
-            case .create(let draftID): .create(PhotoImportCommitInputImagesItemDestinationVariant2(draftId: draftID))
+            case .create(let draftID):
+                .create(PhotoImportCommitInputImagesItemDestinationVariant2(draftId: draftID))
             }
         let item = entry.item
         return PhotoImportCommitInputImagesItem(
@@ -934,7 +955,9 @@ public actor PhotoImportTransaction {
         self.client = client
         self.deviceID = deviceID
         self.staging =
-            staging ?? PhotoStagingSession(client: client, maximumConcurrentUploads: maximumConcurrentUploads, put: put)
+            staging
+            ?? PhotoStagingSession(
+                client: client, maximumConcurrentUploads: maximumConcurrentUploads, put: put)
     }
 
     public func commit(
@@ -953,7 +976,8 @@ public actor PhotoImportTransaction {
         let staged = try await staging.stageIfNeeded(
             remaining.map {
                 PhotoStagingSession.Item(
-                    clientID: $0.clientID, file: $0.file, analysis: $0.analysis, duplicateChoice: $0.duplicateChoice)
+                    clientID: $0.clientID, file: $0.file, analysis: $0.analysis,
+                    duplicateChoice: $0.duplicateChoice)
             }, progress: progress)
         try Task.checkCancellation()
         let payload = try PhotoImportCommitPayload.freeze(remaining, staged: staged, deviceID: deviceID)

@@ -48,7 +48,10 @@ struct PhotoEntityChooserModelTests {
             loader: { filters, _, page, _ in
                 if filters["from"] != nil {
                     return Self.page(
-                        [Self.row("MEA-same-day", date: "2026-09-10"), Self.row("MEA-suggested", date: "2026-09-10")],
+                        [
+                            Self.row("MEA-same-day", date: "2026-09-10"),
+                            Self.row("MEA-suggested", date: "2026-09-10"),
+                        ],
                         page: page, total: 2)
                 }
                 return Self.page(

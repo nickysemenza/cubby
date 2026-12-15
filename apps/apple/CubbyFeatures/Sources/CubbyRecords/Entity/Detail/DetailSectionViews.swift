@@ -27,16 +27,19 @@ struct EntityHeroView<Actions: View>: View {
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     let showsTitle: Bool
     let showsNeeds: Bool
+    /// When set, a record with no image shows an add-photo tile where its photo would be.
+    let onAddPhoto: (() -> Void)?
 
     init(
         descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, showsNeeds: Bool = true,
-        requestedID: String? = nil, @ViewBuilder actions: () -> Actions
+        requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
         self.requestedID = requestedID
         self.showsTitle = showsTitle ?? true
         self.showsNeeds = showsNeeds
+        self.onAddPhoto = onAddPhoto
         self.actions = actions()
     }
 
@@ -75,6 +78,8 @@ struct EntityHeroView<Actions: View>: View {
                         photoButton(photo, fullWidth: false)
                             .modifier(
                                 ImageChainEntry(enabled: explainsImage, isPresented: $showingImageChain))
+                    } else if let onAddPhoto, row.imageURL == nil, descriptor.recordEmoji(in: row) == nil {
+                        addPhotoTile(onAddPhoto)
                     } else if showsPlaceholder {
                         Thumb(
                             url: row.imageURL, size: imageSize, symbol: descriptor.recordSymbol(in: row),
@@ -109,6 +114,24 @@ struct EntityHeroView<Actions: View>: View {
     /// own; iPad and Mac keep the entity glyph beside the title.
     private var showsPlaceholder: Bool {
         media == .side || row.imageURL != nil || descriptor.recordEmoji(in: row) != nil
+    }
+
+    /// The empty hero's quiet invitation: a dashed tile with the camera glyph, opening the picker.
+    private func addPhotoTile(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(.camera)
+                .font(.title3)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .frame(width: imageSize, height: imageSize)
+                .background(CubbyTokens.inset, in: .rect(cornerRadius: CubbyTokens.radiusControl))
+                .overlay {
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                        .strokeBorder(CubbyTokens.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add photo")
+        .accessibilityIdentifier("detail.hero.addPhoto")
     }
 
     private func photoButton(_ photo: PhotoAttachment, fullWidth: Bool) -> some View {

@@ -91,7 +91,8 @@ struct PhotoSemanticRerankerTests {
     ])
     func unavailableModelsKeepTheDeterministicDecision(status: PhotoSemanticModelAvailability) async throws {
         let reranker = PhotoSemanticReranker(
-            model: StubPhotoSemanticModel(status: status, result: .failure(PhotoSemanticModelFailure.transient)))
+            model: StubPhotoSemanticModel(
+                status: status, result: .failure(PhotoSemanticModelFailure.transient)))
 
         let result = try await reranker.rerank(evidence: ambiguous, candidates: candidates)
 
@@ -120,11 +121,12 @@ struct PhotoSemanticRerankerTests {
             photoID: "photo-1", routeID: "meal-self", candidateID: "MEA-EFGH", explanation: "Lunch plate")
         let reranker = PhotoSemanticReranker(
             model: StubPhotoSemanticModel(status: .available, result: .success([pick]), seen: seen))
-        let both = ambiguous + [
-            PhotoRoutingEvidence(
-                photoID: "photo-2", summary: "Patio", deterministicCandidateID: "PRJ-ABCD",
-                allowedCandidateIDs: ["PRJ-ABCD"])
-        ]
+        let both =
+            ambiguous + [
+                PhotoRoutingEvidence(
+                    photoID: "photo-2", summary: "Patio", deterministicCandidateID: "PRJ-ABCD",
+                    allowedCandidateIDs: ["PRJ-ABCD"])
+            ]
 
         let result = try await reranker.rerank(evidence: both, candidates: candidates)
 

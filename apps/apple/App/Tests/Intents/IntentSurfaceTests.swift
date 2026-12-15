@@ -24,6 +24,24 @@ struct AuditIntentSurfaceTests {
         #expect(model.navigator.paths[.search] == [.entityDetail(.product, id: "PRD-ABCD")])
     }
 
+    @Test func captureControlPhotosDestinationSelectsThePhotosTab() async throws {
+        let previous = AppModel.active
+        defer { AppModel.active = previous }
+        let model = AppModel.preview(signedIn: false, baseURL: URL(string: "https://cubby.example.com")!)
+        AppModel.active = model
+        model.navigator.section = .search
+        model.navigator.paths[.search] = [.entityDetail(.product, id: "PRD-ABCD")]
+        model.navigator.paths[.photos] = [.entityDetail(.image, id: "IMG-ABCD")]
+
+        _ = try await OpenCaptureControlIntent(target: .photos).perform()
+
+        #expect(model.navigator.section == .photos)
+        #expect(model.navigator.paths[.photos] == [])
+        #expect(model.navigator.pendingCamera == nil)
+        #expect(model.navigator.paths[.search] == [.entityDetail(.product, id: "PRD-ABCD")])
+        #expect(CaptureControlDestination.allCases == [.capture, .photos])
+    }
+
     @Test func cookIntentRejectsANonRecipe() async throws {
         let intent = CookRecipeIntent()
         intent.recipe = CubbyEntity(

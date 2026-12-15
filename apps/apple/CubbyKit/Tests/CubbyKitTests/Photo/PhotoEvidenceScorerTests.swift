@@ -139,9 +139,12 @@ struct PhotoEvidenceScorerTests {
     @Test func expensesDecayOverThreeDays() {
         let capture = Self.date("2026-05-20T18:00:00Z")
         let photo = Self.analysis(capturedAt: capture)
-        let sameDay = Self.score(photo, Self.row("EXP-0001", title: "Lumber", ["date": .string("2026-05-20")]), entity: .expense)
-        let nextDay = Self.score(photo, Self.row("EXP-0002", title: "Lumber", ["date": .string("2026-05-19")]), entity: .expense)
-        let farAway = Self.score(photo, Self.row("EXP-0003", title: "Lumber", ["date": .string("2026-05-16")]), entity: .expense)
+        let sameDay = Self.score(
+            photo, Self.row("EXP-0001", title: "Lumber", ["date": .string("2026-05-20")]), entity: .expense)
+        let nextDay = Self.score(
+            photo, Self.row("EXP-0002", title: "Lumber", ["date": .string("2026-05-19")]), entity: .expense)
+        let farAway = Self.score(
+            photo, Self.row("EXP-0003", title: "Lumber", ["date": .string("2026-05-16")]), entity: .expense)
         #expect(sameDay.date > nextDay.date)
         #expect(nextDay.date > 0)
         #expect(farAway.date == 0)
@@ -151,8 +154,10 @@ struct PhotoEvidenceScorerTests {
 
     @Test func purchasesCountOnlyTheWeekBeforeTheCapture() {
         let photo = Self.analysis(capturedAt: Self.date("2026-05-20T18:00:00Z"))
-        let before = Self.score(photo, Self.row("PUR-0001", title: "Order", ["date": .string("2026-05-15")]), entity: .purchase)
-        let after = Self.score(photo, Self.row("PUR-0002", title: "Order", ["date": .string("2026-05-22")]), entity: .purchase)
+        let before = Self.score(
+            photo, Self.row("PUR-0001", title: "Order", ["date": .string("2026-05-15")]), entity: .purchase)
+        let after = Self.score(
+            photo, Self.row("PUR-0002", title: "Order", ["date": .string("2026-05-22")]), entity: .purchase)
         #expect(before.date > 0)
         #expect(before.reason == .boughtRecently)
         #expect(after.date == 0)
@@ -162,11 +167,14 @@ struct PhotoEvidenceScorerTests {
         // 19:30 Pacific: dinner.
         let photo = Self.analysis(capturedAt: Self.date("2026-05-21T02:30:00Z"))
         let dinner = Self.score(
-            photo, Self.row("MEA-0001", title: "Tacos", ["date": .string("2026-05-20"), "mealType": .string("dinner")]),
+            photo,
+            Self.row(
+                "MEA-0001", title: "Tacos", ["date": .string("2026-05-20"), "mealType": .string("dinner")]),
             entity: .meal)
         let breakfast = Self.score(
             photo,
-            Self.row("MEA-0002", title: "Toast", ["date": .string("2026-05-20"), "mealType": .string("breakfast")]),
+            Self.row(
+                "MEA-0002", title: "Toast", ["date": .string("2026-05-20"), "mealType": .string("breakfast")]),
             entity: .meal)
         #expect(dinner.date > breakfast.date)
         #expect(dinner.reason?.label == "Same-day meal")
@@ -178,7 +186,8 @@ struct PhotoEvidenceScorerTests {
         let row = Self.row("GDE-0001", title: "Tomatoes", ["observedOn": .string("2026-05-21T03:30:00.000Z")])
         let score = Self.score(photo, row, entity: .gardenEntry)
         #expect(score.dayDistance == 0)
-        #expect(PhotoCalendarDay("2026-05-21T03:30:00.000Z", calendar: Self.pacific)?.rawValue == "2026-05-20")
+        #expect(
+            PhotoCalendarDay("2026-05-21T03:30:00.000Z", calendar: Self.pacific)?.rawValue == "2026-05-20")
         #expect(PhotoCalendarDay("2026-05-21", calendar: Self.pacific)?.rawValue == "2026-05-21")
     }
 
@@ -233,7 +242,9 @@ struct PhotoEvidenceScorerTests {
         // substring label above never counts.
         #expect(suggestion?.identifier == "receipt")
         #expect(suggestion?.entity == .expense)
-        let below = Self.analysis(classifications: [PhotoClassification(identifier: "receipt", confidence: 0.2)])
+        let below = Self.analysis(classifications: [
+            PhotoClassification(identifier: "receipt", confidence: 0.2)
+        ])
         #expect(PhotoEvidenceScorer.suggestedType(for: below) == nil)
     }
 

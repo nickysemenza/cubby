@@ -48,7 +48,10 @@ struct PhotoRecordSearchTests {
                 provenance: PhotoAnalysisProvenance(source: .files, filename: "photo.jpg"))
         }
 
-        #expect(PhotoRecordSearch.queries(for: analysis(text: [], barcodes: ["0012345678905"])) == ["0012345678905"])
+        #expect(
+            PhotoRecordSearch.queries(for: analysis(text: [], barcodes: ["0012345678905"])) == [
+                "0012345678905"
+            ])
         let mixed = PhotoRecordSearch.queries(
             for: analysis(text: ["Sample Oat Bar"], barcodes: ["0012345678905", "12345"]))
         #expect(mixed.first == "0012345678905")

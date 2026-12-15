@@ -396,7 +396,7 @@ package final class PhotoImportManifest {
     /// The routing policy's related-record lookup for an existing/create pair's "existing" side:
     /// the target's relation filter keyed to the source record, plus the capture-date range
     /// `PhotoEntityChooserModel` already derives for the target descriptor. Shared by the manual
-    /// "Choose existing" chooser (`PhotoRelatedDestinationChooser.relatedSource`) and `chooseSourceRecord`'s
+    /// "Choose existing" chooser (`PhotoRelatedDestinationList.relatedSource`) and `chooseSourceRecord`'s
     /// auto-resolve so a same-day match reads identically from both paths. `nil` when the target
     /// has no filter keyed to the source entity — the caller falls back to the bounded
     /// relationship-page walk.
@@ -743,9 +743,12 @@ package final class PhotoImportManifest {
             scores = scoreCandidates(candidates)
             publishSuggestions(scores, candidates: candidates)
 
-            let byID = Dictionary(candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let byID = Dictionary(
+                candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
             let evidence = items.compactMap { item -> PhotoRoutingEvidence? in
-                guard let analysis = prepared[item.id]?.1, let photoScores = scores[item.id] else { return nil }
+                guard let analysis = prepared[item.id]?.1, let photoScores = scores[item.id] else {
+                    return nil
+                }
                 return PhotoSuggestionEngine.routing(
                     photoID: item.id,
                     summary: evidenceSummary(
@@ -1174,7 +1177,8 @@ package final class PhotoImportManifest {
     private func stagingItems(_ batch: [PhotoImportBatchItem]) -> [PhotoStagingSession.Item] {
         batch.map {
             PhotoStagingSession.Item(
-                clientID: $0.clientID, file: $0.file, analysis: $0.analysis, duplicateChoice: $0.duplicateChoice)
+                clientID: $0.clientID, file: $0.file, analysis: $0.analysis,
+                duplicateChoice: $0.duplicateChoice)
         }
     }
 
@@ -1191,7 +1195,9 @@ package final class PhotoImportManifest {
                 guard let self else { return }
                 try await self.prepareIfNeeded()
                 let pending = self.items.compactMap { item -> PhotoStagingSession.Item? in
-                    guard !self.isLocked(item.id), let (file, analysis) = self.prepared[item.id] else { return nil }
+                    guard !self.isLocked(item.id), let (file, analysis) = self.prepared[item.id] else {
+                        return nil
+                    }
                     return PhotoStagingSession.Item(
                         clientID: item.id, file: file, analysis: analysis,
                         duplicateChoice: self.duplicateChoice(for: item.id))
@@ -1592,7 +1598,9 @@ package final class PhotoImportManifest {
         for analysis: PhotoLocalAnalysis
     ) -> (source: EntityKey, label: String)? {
         let allowed = Set(sourceTypeOptions.map(\.source))
-        guard let best = PhotoEvidenceScorer.suggestedType(for: analysis, allowed: allowed) else { return nil }
+        guard let best = PhotoEvidenceScorer.suggestedType(for: analysis, allowed: allowed) else {
+            return nil
+        }
         return (best.entity, "Suggested: \(EntityCatalog[best.entity].plural) · \(best.identifier)")
     }
 
@@ -1659,7 +1667,8 @@ package final class PhotoImportManifest {
             evidence[id]?.strongOwners = strong
             evidence[id]?.possibleOwners = possible
             for code in strong.union(possible) {
-                guard let key = EntityCatalog.descriptor(forShortcode: code)?.key, allowedSources.contains(key)
+                guard let key = EntityCatalog.descriptor(forShortcode: code)?.key,
+                    allowedSources.contains(key)
                 else { continue }
                 ownerKeys[code] = key
             }
@@ -1717,7 +1726,8 @@ package final class PhotoImportManifest {
         } catch {
             searchMatches = []
             Diagnostics.report(error, context: "photos.manifest.recordSearch")
-            appendAnalysisLog("Cubby record search failed", detail: error.localizedDescription, kind: .fallback)
+            appendAnalysisLog(
+                "Cubby record search failed", detail: error.localizedDescription, kind: .fallback)
         }
         let (owners, windowed) = await (ownerRows, windowRows)
         guard !Task.isCancelled else { return [] }
@@ -1771,7 +1781,9 @@ package final class PhotoImportManifest {
             for query in match.queries {
                 for photoID in queryPhotos[query] ?? [] {
                     let current = evidence[photoID]?.serverHits[id]?.normalized ?? 0
-                    if match.serverText.normalized > current { evidence[photoID]?.serverHits[id] = match.serverText }
+                    if match.serverText.normalized > current {
+                        evidence[photoID]?.serverHits[id] = match.serverText
+                    }
                 }
             }
         }
@@ -1862,7 +1874,8 @@ package final class PhotoImportManifest {
     private func scoreCandidates(_ candidates: [Candidate]) -> [String: [String: PhotoEvidenceScorer.Score]] {
         let context = PhotoEvidenceScorer.Context(
             corpus: PhotoTextCorpus(
-                rows: candidates.map { ($0.row, PhotoImportCatalog.routingPolicies[$0.option.route.source]) }))
+                rows: candidates.map { ($0.row, PhotoImportCatalog.routingPolicies[$0.option.route.source]) })
+        )
         let captureContext = captureContext
         return PhotoSuggestionEngine.scores(photos: photoEvidence, candidates: candidates, context: context) {
             captureContext.bias(for: $0.option.route.source, row: $0.row)
@@ -1954,7 +1967,8 @@ package final class PhotoImportManifest {
             analyses: Dictionary(photos, uniquingKeysWith: { first, _ in first }),
             candidates: first.map {
                 PhotoVisualEvidenceCandidate(
-                    id: "\(source.rawValue):\($0.0.row.id)", source: source, sourceID: $0.0.row.id, row: $0.0.row)
+                    id: "\(source.rawValue):\($0.0.row.id)", source: source, sourceID: $0.0.row.id,
+                    row: $0.0.row)
             },
             client: client)
         try Task.checkCancellation()

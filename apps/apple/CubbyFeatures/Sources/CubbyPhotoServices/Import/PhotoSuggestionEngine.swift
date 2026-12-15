@@ -17,7 +17,8 @@ package struct RankedPhotoSuggestion: Sendable, Identifiable {
     /// Why this ranks where it does ("Barcode match", "Label text · 3 photos").
     package var reasonLabel: String? {
         guard let reason = score.reason else { return nil }
-        return score.supportingPhotos > 1 ? "\(reason.label) · \(score.supportingPhotos) photos" : reason.label
+        return score.supportingPhotos > 1
+            ? "\(reason.label) · \(score.supportingPhotos) photos" : reason.label
     }
 }
 
@@ -109,7 +110,8 @@ package enum PhotoSuggestionEngine {
         return PhotoRoutingEvidence(
             photoID: photoID, summary: summary,
             deterministicCandidateID: winner(ranked)?.routing.id,
-            allowedCandidateIDs: allowed.prefix(PhotoRoutingEvidence.maximumAllowedCandidates).map(\.candidate.routing.id),
+            allowedCandidateIDs: allowed.prefix(PhotoRoutingEvidence.maximumAllowedCandidates).map(
+                \.candidate.routing.id),
             recordConfidence: ranked.first?.score.combined)
     }
 

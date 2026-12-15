@@ -46,7 +46,7 @@ public struct PhotoRoutingEvidence: Codable, Hashable, Sendable {
         self.summary = summary
         self.deterministicCandidateID = deterministicCandidateID
         var seen = Set<String>()
-        let allowed = ([deterministicCandidateID].compactMap { $0} + allowedCandidateIDs)
+        let allowed = ([deterministicCandidateID].compactMap { $0 } + allowedCandidateIDs)
             .filter { seen.insert($0).inserted }
         self.allowedCandidateIDs = Array(allowed.prefix(Self.maximumAllowedCandidates))
         self.typeConfidence = typeConfidence
@@ -189,7 +189,8 @@ public struct PhotoSemanticReranker: Sendable {
             guard let id = photo.deterministicCandidateID, let candidate = byID[id] else {
                 return PhotoRoutingDecision(
                     photoID: photo.photoID, routeID: nil, candidateID: nil,
-                    explanation: photo.allowedCandidateIDs.isEmpty ? "Needs a destination" : "Several close matches")
+                    explanation: photo.allowedCandidateIDs.isEmpty
+                        ? "Needs a destination" : "Several close matches")
             }
             return PhotoRoutingDecision(
                 photoID: photo.photoID, routeID: candidate.routeID, candidateID: candidate.id,
@@ -203,9 +204,11 @@ public struct PhotoSemanticReranker: Sendable {
         _ ranked: [PhotoRoutingDecision], evidence: [PhotoRoutingEvidence],
         candidates: [PhotoRoutingCandidate], fallback: [PhotoRoutingDecision]
     ) -> [PhotoRoutingDecision] {
-        let candidateByID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let candidateByID = Dictionary(
+            candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let allowedByPhoto = Dictionary(
-            evidence.map { ($0.photoID, Set($0.allowedCandidateIDs)) }, uniquingKeysWith: { first, _ in first })
+            evidence.map { ($0.photoID, Set($0.allowedCandidateIDs)) },
+            uniquingKeysWith: { first, _ in first })
         let valid = ranked.reduce(into: [String: PhotoRoutingDecision]()) { result, decision in
             guard let allowed = allowedByPhoto[decision.photoID], result[decision.photoID] == nil else {
                 return

@@ -55,7 +55,8 @@ struct PhotoSuggestionEngineTests {
     @Test func aPhotoWithoutTextStillRanksHashOwnersAndDatedRecords() throws {
         let captured = Date(timeIntervalSince1970: 1_789_063_200)  // 2026-09-10T18:00Z
         let owner = try candidate("product-self", row("PRD-0001", "Sample Jar"))
-        let dated = try candidate("expense-purchase", row("EXPENSE-1", "Sample Market", ["date": "2026-09-10"]))
+        let dated = try candidate(
+            "expense-purchase", row("EXPENSE-1", "Sample Market", ["date": "2026-09-10"]))
         var photo = PhotoSuggestionEngine.PhotoEvidence(analysis: analysis("p1", capturedAt: captured))
         photo.strongOwners = ["PRD-0001"]
         #expect(PhotoRecordSearch.queries(for: photo.analysis).isEmpty)
@@ -87,7 +88,8 @@ struct PhotoSuggestionEngineTests {
             photos: ["p1": photo], candidates: candidates,
             context: PhotoEvidenceScorer.Context(
                 calendar: Self.utc, now: Self.context.now,
-                corpus: PhotoTextCorpus(rows: candidates.map { ($0.row, PhotoImportCatalog.routingPolicies[.product]) })))
+                corpus: PhotoTextCorpus(
+                    rows: candidates.map { ($0.row, PhotoImportCatalog.routingPolicies[.product]) })))
 
         let routing = PhotoSuggestionEngine.routing(
             photoID: "p1", summary: "", scores: try #require(scores["p1"]),
@@ -117,7 +119,10 @@ struct PhotoSuggestionEngineTests {
         let coverRequirements = manifest.ingressRequirements(for: cover, row: covered)
         #expect(coverRequirements.contains(.singleImageOnly(selected: 2)))
         #expect(coverRequirements.contains(.confirmReplacement))
-        #expect(manifest.ingressRequirements(for: cover, row: covered, photoIDs: [dated.id]) == [.confirmReplacement])
+        #expect(
+            manifest.ingressRequirements(for: cover, row: covered, photoIDs: [dated.id]) == [
+                .confirmReplacement
+            ])
 
         let gardenEntry = try option("planting-new-garden-entry")
         #expect(

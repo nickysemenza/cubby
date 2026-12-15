@@ -70,7 +70,8 @@ struct PhotoVisualEvidenceMatcher: Sendable {
         client: CubbyClient
     ) async -> PhotoVisualEvidenceResult {
         var seen = Set<String>()
-        let candidates = Array(candidates.filter { seen.insert($0.id).inserted }.prefix(Self.maximumCandidates))
+        let candidates = Array(
+            candidates.filter { seen.insert($0.id).inserted }.prefix(Self.maximumCandidates))
         let queryPrints = analyses.compactMapValues { analysis -> FeaturePrintObservation? in
             guard analysis.featurePrint.revision == "vision-feature-print-2" else { return nil }
             return try? JSONDecoder().decode(FeaturePrintObservation.self, from: analysis.featurePrint.data)

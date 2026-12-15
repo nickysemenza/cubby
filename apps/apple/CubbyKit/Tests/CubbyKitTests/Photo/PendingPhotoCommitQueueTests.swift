@@ -21,7 +21,9 @@ private final class PerformScript: Sendable {
             var sent = journal
             sent.ambiguousClientIDs = journal.payload.items.map(\.clientID)
             onJournal(sent)
-            let next = results.withLock { $0.isEmpty ? .success(PhotoImportCommitResult()) : $0.removeFirst() }
+            let next = results.withLock {
+                $0.isEmpty ? .success(PhotoImportCommitResult()) : $0.removeFirst()
+            }
             return try next.get()
         }
     }
@@ -40,9 +42,11 @@ struct PendingPhotoCommitQueueTests {
             id: id, deviceID: nil,
             items: [
                 PhotoImportCommitItem(
-                    clientID: "c1", staged: PhotoStagedImage(imageID: ImageCode("IMG-1"), reusedExisting: false),
+                    clientID: "c1",
+                    staged: PhotoStagedImage(imageID: ImageCode("IMG-1"), reusedExisting: false),
                     routeID: "product-self", sourceEntity: .product, sourceID: "PRD-0001",
-                    destination: .existing(candidateID: "PRD-0001"), reuseExisting: false, replaceConfirmed: false,
+                    destination: .existing(candidateID: "PRD-0001"), reuseExisting: false,
+                    replaceConfirmed: false,
                     analysis: analysis)
             ], drafts: [])
     }

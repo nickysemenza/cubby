@@ -310,7 +310,7 @@ struct NavigationTests {
 
         #if os(iOS)
             #expect(navigator.section == .photos)
-            #expect(navigator.paths[.browse] == [.dev])
+            #expect(navigator.paths[.photos] == [.dev])
             #expect(!AppSection.tabs.contains(.dev))
         #else
             #expect(navigator.section == .dev)
@@ -329,7 +329,7 @@ struct NavigationTests {
         #expect(navigator.launchLinkApplied)
         #if os(iOS)
             #expect(navigator.section == .photos)
-            #expect(navigator.paths[.browse] == [.designSystem(layer: "machinery")])
+            #expect(navigator.paths[.photos] == [.designSystem(layer: "machinery")])
         #else
             #expect(navigator.section == .dev)
             #expect(navigator.paths[.dev] == [.designSystem(layer: "machinery")])
@@ -337,7 +337,7 @@ struct NavigationTests {
 
         navigator.openDesignSystem()
         #if os(iOS)
-            #expect(navigator.paths[.browse]?.last == .designSystem(layer: nil))
+            #expect(navigator.paths[.photos]?.last == .designSystem(layer: nil))
         #else
             #expect(navigator.section == .dev)
             #expect(navigator.paths[.dev] == [.designSystem(layer: nil)])
@@ -386,7 +386,7 @@ struct NavigationTests {
         @Test func compactSettingsRetainsItsDetailAndOtherTabHistory() {
             let navigator = Navigator()
             navigator.paths[.today] = [.activityList]
-            navigator.paths[.browse] = [.photosLibrary]
+            navigator.paths[.browse] = [.auditHistory]
             navigator.phoneTab = .settings
             navigator.paths[.settings] = [.dev]
 
@@ -394,7 +394,7 @@ struct NavigationTests {
 
             #expect(navigator.phoneTab == .today)
             #expect(navigator.paths[.today] == [.activityList, .settings, .dev])
-            #expect(navigator.paths[.browse] == [.photosLibrary])
+            #expect(navigator.paths[.browse] == [.auditHistory])
             navigator.adaptSettingsToCompactNavigation()
             #expect(navigator.paths[.today] == [.activityList, .settings, .dev])
         }
@@ -424,27 +424,38 @@ struct NavigationTests {
             let navigator = Navigator()
             let work = navigator.path(for: PhoneTab.today)
             let library = navigator.path(for: PhoneTab.library)
+            let photos = navigator.path(for: PhoneTab.photos)
             work.wrappedValue = [.activityList]
-            library.wrappedValue = [.photosLibrary]
+            library.wrappedValue = [.auditHistory]
+            photos.wrappedValue = [.entityDetail(.image, id: "IMG-4K7M")]
 
             navigator.phoneTab = .find
             #expect(navigator.phoneTab == .find)
             #expect(work.wrappedValue == [.activityList])
-            #expect(library.wrappedValue == [.photosLibrary])
+            #expect(library.wrappedValue == [.auditHistory])
+            #expect(photos.wrappedValue == [.entityDetail(.image, id: "IMG-4K7M")])
         }
 
         @Test func legacyLinksLandInVisiblePhoneDestinations() {
             let navigator = Navigator()
 
-            #expect(PhoneTab.primary == [.today, .library, .find, .work])
+            #expect(PhoneTab.primary == [.today, .library, .photos, .work, .find])
+            #expect(AppSection.tabs == PhoneTab.primary.map(\.rootSection))
             #expect(PhoneTab.today.title == "Today")
             #expect(PhoneTab.today.symbol == .today)
+            #expect(PhoneTab.photos.title == "Photos")
+            #expect(PhoneTab.photos.symbol == .photos)
             #expect(PhoneTab.find.title == "Search")
             #expect(PhoneTab.work.title == "Work")
 
+            // Photos is its own tab: a link selects it at its root and leaves Library alone.
+            navigator.paths[.browse] = [.auditHistory]
+            navigator.paths[.photos] = [.entityDetail(.image, id: "IMG-4K7M")]
             navigator.open(.photos)
-            #expect(navigator.phoneTab == .library)
-            #expect(navigator.path(for: PhoneTab.library).wrappedValue == [.photosLibrary])
+            #expect(navigator.phoneTab == .photos)
+            #expect(navigator.section == .photos)
+            #expect(navigator.path(for: PhoneTab.photos).wrappedValue == [])
+            #expect(navigator.path(for: PhoneTab.library).wrappedValue == [.auditHistory])
 
             navigator.open(.activity(run: "RUN-4K7M"))
             #expect(navigator.phoneTab == .work)
@@ -458,6 +469,22 @@ struct NavigationTests {
 
             navigator.openCamera(mode: .photo)
             #expect(navigator.phoneTab == .capture)
+        }
+
+        @Test func everyHomeScreenQuickActionIsALinkAndPhotosSelectsThePhotosTab() throws {
+            let items = try #require(
+                Bundle.main.object(forInfoDictionaryKey: "UIApplicationShortcutItems") as? [[String: Any]])
+            let links = try items.map { item in
+                let type = try #require(item["UIApplicationShortcutItemType"] as? String)
+                return try #require(URL(string: type).flatMap { CubbyLink(url: $0) }, "\(type)")
+            }
+            #expect(links.contains(.photos))
+
+            let navigator = Navigator()
+            navigator.section = .search
+            navigator.open(try #require(CubbyLink(url: URL(string: "cubby://photos")!)))
+            #expect(navigator.phoneTab == .photos)
+            #expect(navigator.paths[.browse, default: []].isEmpty)
         }
     #endif
 

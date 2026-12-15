@@ -482,13 +482,17 @@ struct PhotoImportStagerTests {
         let analysis = try item().analysis
         let items = (0..<101).map { index in
             PhotoImportCommitItem(
-                clientID: "c\(index)", staged: PhotoStagedImage(imageID: ImageCode("IMG-\(index)"), reusedExisting: false),
-                routeID: "product-new", sourceEntity: nil, sourceID: nil, destination: .create(draftID: draftID),
+                clientID: "c\(index)",
+                staged: PhotoStagedImage(imageID: ImageCode("IMG-\(index)"), reusedExisting: false),
+                routeID: "product-new", sourceEntity: nil, sourceID: nil,
+                destination: .create(draftID: draftID),
                 reuseExisting: false, replaceConfirmed: false, analysis: analysis)
         }
         let payload = PhotoImportCommitPayload(
             deviceID: nil, items: items,
-            drafts: [PhotoImportCommitDraft(draftID: draftID, routeID: "product-new", capturedAt: nil, body: [:])])
+            drafts: [
+                PhotoImportCommitDraft(draftID: draftID, routeID: "product-new", capturedAt: nil, body: [:])
+            ])
         script.push(
             status: 200,
             json: """
@@ -497,7 +501,8 @@ struct PhotoImportStagerTests {
                 """)
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-100"))
 
-        let result = try await PhotoImportCommitTransaction(payload: payload, client: try makeClient()).commit()
+        let result = try await PhotoImportCommitTransaction(payload: payload, client: try makeClient())
+            .commit()
 
         #expect(result.committedClientIDs.count == 101)
         #expect(result.createdDestinations == [draftID: "PRD-NEW1"])
