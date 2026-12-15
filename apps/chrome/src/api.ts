@@ -24,7 +24,9 @@ import type {
   BrowserQuickActionOut,
   BrowserRunDecisionOut,
   BrowserRunInterventionOut,
+  BrowserRunScreenshotOut,
   BrowserRunStatusOut,
+  BrowserRunUndoOut,
   BrowserSearchOut,
   browserClipInput,
   browserCompanionHeartbeatInput,
@@ -34,6 +36,8 @@ import type {
   browserQuickActionInput,
   browserRunDecisionInput,
   browserRunInterventionInput,
+  browserRunScreenshotInput,
+  browserRunUndoInput,
 } from "@cubby/schemas/browser-companion";
 
 import {
@@ -75,6 +79,10 @@ export type RunInterventionRequest = WireInput<
   typeof browserRunInterventionInput
 >;
 export type RunInterventionResponse = BrowserRunInterventionOut;
+export type RunUndoRequest = WireInput<typeof browserRunUndoInput>;
+export type RunUndoResponse = BrowserRunUndoOut;
+export type RunScreenshotRequest = WireInput<typeof browserRunScreenshotInput>;
+export type RunScreenshotResponse = BrowserRunScreenshotOut;
 export type SearchResponse = BrowserSearchOut;
 export type QuickActionRequest = WireInput<typeof browserQuickActionInput>;
 export type QuickActionResponse = BrowserQuickActionOut;

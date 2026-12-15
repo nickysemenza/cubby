@@ -9,6 +9,7 @@ import type {
   QuickActionRequest,
   RunDecisionRequest,
   RunInterventionRequest,
+  RunUndoRequest,
 } from "./api.ts";
 import type { ClipTargets } from "./clip.ts";
 import type { PageKind, PassiveDecision } from "./inspect.ts";
@@ -102,6 +103,17 @@ export type WorkerRequest =
       type: "run-intervention";
       runShortcode: string;
       intervention: RunInterventionRequest;
+    }
+  | {
+      type: "run-undo";
+      runShortcode: string;
+      undo: RunUndoRequest;
+    }
+  | {
+      type: "run-screenshot";
+      runShortcode: string;
+      tabId: number;
+      note?: string;
     }
   | {
       type: "search";

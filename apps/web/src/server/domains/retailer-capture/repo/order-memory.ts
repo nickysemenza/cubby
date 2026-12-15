@@ -333,6 +333,150 @@ export async function recordOrderMemory(
     });
 }
 
+export type OrderLocatorUpsertResult =
+  | { written: false }
+  | {
+      written: true;
+      before: {
+        existed: boolean;
+        detailUrl: string | null;
+        verifiedAt: string | null;
+        purchaseId: string | null;
+        orderId: string | null;
+      };
+      after: {
+        detailUrl: string | null;
+        verifiedAt: string | null;
+        purchaseId: string | null;
+        orderId: string | null;
+      };
+    };
+
+/**
+ * Atomically inserts or locks-and-updates a `BrowserOrderLocator` row for
+ * purchase repair, returning exact pre- and post-write snapshots under lock so
+ * Undo never clears concurrently inserted URLs or leaks `purchaseId`/`orderId`.
+ */
+export async function upsertOrderLocatorForRepair(
+  db: Database,
+  member: CaptureMember,
+  input: {
+    vendorId: VendorId;
+    orderKey: string;
+    orderId: string | null;
+    purchaseId: string | null;
+    detailUrl: string;
+    onlyIfEmptyOrMatchingDetailUrl: boolean;
+  },
+): Promise<OrderLocatorUpsertResult> {
+  const detailUrl = verifiedPageUrl(input.detailUrl);
+  if (!detailUrl) return { written: false };
+  const purchaseEntityId = input.purchaseId
+    ? parseEntityId("purchase", input.purchaseId)
+    : null;
+  const q = repositoryQueries(db);
+  const where = and(
+    eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+    eq(browserOrderLocator.vendorId, input.vendorId),
+    eq(browserOrderLocator.orderKey, input.orderKey),
+  );
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const now = new Date();
+    const [inserted] = await q
+      .insert(browserOrderLocator)
+      .values({
+        ledgerPartyId: member.ledgerPartyId,
+        vendorId: input.vendorId,
+        orderKey: input.orderKey,
+        orderId: input.orderId,
+        purchaseId: purchaseEntityId,
+        detailUrl,
+        verifiedAt: now,
+        receiptFingerprint: null,
+        fingerprintedAt: null,
+      })
+      .onConflictDoNothing({
+        target: [
+          browserOrderLocator.ledgerPartyId,
+          browserOrderLocator.vendorId,
+          browserOrderLocator.orderKey,
+        ],
+      })
+      .returning({
+        id: browserOrderLocator.id,
+        verifiedAt: browserOrderLocator.verifiedAt,
+      });
+    if (inserted) {
+      return {
+        written: true,
+        before: {
+          existed: false,
+          detailUrl: null,
+          verifiedAt: null,
+          purchaseId: null,
+          orderId: null,
+        },
+        after: {
+          detailUrl,
+          verifiedAt: inserted.verifiedAt?.toISOString() ?? now.toISOString(),
+          purchaseId: purchaseEntityId,
+          orderId: input.orderId,
+        },
+      };
+    }
+    const [cur] = await q
+      .select({
+        detailUrl: browserOrderLocator.detailUrl,
+        verifiedAt: browserOrderLocator.verifiedAt,
+        purchaseId: browserOrderLocator.purchaseId,
+        orderId: browserOrderLocator.orderId,
+      })
+      .from(browserOrderLocator)
+      .where(where)
+      .for("no key update")
+      .limit(1);
+    if (!cur) continue;
+    if (
+      input.onlyIfEmptyOrMatchingDetailUrl &&
+      cur.detailUrl &&
+      cur.detailUrl !== detailUrl
+    ) {
+      return { written: false };
+    }
+    const nextOrderId = input.orderId ?? cur.orderId;
+    const nextPurchaseId = purchaseEntityId ?? cur.purchaseId;
+    const [updated] = await q
+      .update(browserOrderLocator)
+      .set({
+        orderId: nextOrderId,
+        purchaseId: nextPurchaseId,
+        detailUrl,
+        verifiedAt: now,
+        updatedAt: now,
+      })
+      .where(where)
+      .returning({ verifiedAt: browserOrderLocator.verifiedAt });
+    return {
+      written: true,
+      before: {
+        existed: true,
+        detailUrl: cur.detailUrl,
+        verifiedAt: cur.verifiedAt?.toISOString() ?? null,
+        purchaseId: cur.purchaseId,
+        orderId: cur.orderId,
+      },
+      after: {
+        detailUrl,
+        verifiedAt: updated?.verifiedAt?.toISOString() ?? now.toISOString(),
+        purchaseId: nextPurchaseId,
+        orderId: nextOrderId,
+      },
+    };
+  }
+  return { written: false };
+}
+
 /** The order status of a known order key: Purchase first, then hold, then mail. */
 export function classifyOrder(input: {
   purchases: readonly KnownPurchase[];

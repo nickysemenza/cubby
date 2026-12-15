@@ -519,7 +519,9 @@ function clipPorts(
       return heldId !== null;
     },
     rememberOrder: (input) =>
-      withGrantFence(db, grant, (tx) => recordOrderMemory(tx, member, input)),
+      withGrantFence(db, grant, async (tx) => {
+        await recordOrderMemory(tx, member, input);
+      }),
     readPurchase: async (shortcode) =>
       clipPurchaseOf(
         await readMemberPurchaseByShortcode(db, member, shortcode),

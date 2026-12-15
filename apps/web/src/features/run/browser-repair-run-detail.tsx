@@ -92,7 +92,11 @@ function derivedRunBadge(
       return { label: "Reverted", variant: "secondary", working: false };
     }
     if (proposal.status === "findings_only") {
-      return { label: "No changes needed", variant: "positive", working: false };
+      return {
+        label: "No changes needed",
+        variant: "positive",
+        working: false,
+      };
     }
     if (proposal.status === "failed") {
       return { label: "Failed", variant: "warning", working: false };
@@ -135,7 +139,9 @@ function compactActionSubtitle(action: BrowserRepairAction): string {
     if (action.createProduct) {
       return [
         action.createProduct.name,
-        action.createProduct.brand ? `Brand: ${action.createProduct.brand}` : null,
+        action.createProduct.brand
+          ? `Brand: ${action.createProduct.brand}`
+          : null,
         action.createProduct.sku ? `SKU: ${action.createProduct.sku}` : null,
       ]
         .filter(Boolean)
@@ -173,6 +179,650 @@ function compactActionSubtitle(action: BrowserRepairAction): string {
   return action.rationale;
 }
 
+function ChangeRowItem({
+  runPublicId,
+  action,
+  outcome,
+  effectiveStatus,
+  isPendingReview,
+  checked,
+  canUndo,
+  undoingKey,
+  stagedImages,
+  onToggle,
+  onUndo,
+}: {
+  runPublicId: string;
+  action: BrowserRepairAction;
+  outcome: BrowserRepairActionOutcome | undefined;
+  effectiveStatus: BrowserRepairActionOutcome["status"] | null;
+  isPendingReview: boolean;
+  checked: boolean;
+  canUndo: boolean;
+  undoingKey: string | null;
+  stagedImages: BrowserLiveState["stagedImages"];
+  onToggle: (id: string) => void;
+  onUndo: (ids: string[]) => void;
+}) {
+  const mediaKey = stagedMediaKeyOf(action);
+  const subtitle = compactActionSubtitle(action);
+  const statusGlyph =
+    effectiveStatus === "applied"
+      ? "✓"
+      : effectiveStatus === "undone"
+        ? "↺"
+        : effectiveStatus === "failed"
+          ? "!"
+          : "·";
+  const statusCls =
+    effectiveStatus === "applied"
+      ? "inline-grid size-4 shrink-0 place-items-center rounded bg-emerald-700 text-2xs font-bold text-white"
+      : effectiveStatus === "failed"
+        ? "inline-grid size-4 shrink-0 place-items-center rounded bg-amber-600 text-2xs font-bold text-white"
+        : "inline-grid size-4 shrink-0 place-items-center rounded bg-muted text-2xs font-semibold text-muted-foreground";
+
+  return (
+    <div className="flex items-center gap-2.5 px-3 py-2 text-xs">
+      {isPendingReview ? (
+        <input
+          id={`repair-action-${action.id}`}
+          type="checkbox"
+          aria-label={action.label}
+          checked={checked}
+          onChange={() => onToggle(action.id)}
+          className="size-3.5 shrink-0"
+        />
+      ) : (
+        <span aria-hidden="true" className={statusCls}>
+          {statusGlyph}
+        </span>
+      )}
+
+      {mediaKey ? (
+        <img
+          src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
+          alt={stagedImages?.[mediaKey]?.alt || "Staged cover"}
+          className="size-9 shrink-0 rounded border border-border bg-muted/30 object-contain"
+        />
+      ) : null}
+
+      <div className="min-w-0 flex-1">
+        <Row gap="xs" align="center" wrap>
+          <span className="font-medium text-foreground">{action.label}</span>
+          <Badge variant="secondary">{ACTION_KIND_LABELS[action.kind]}</Badge>
+          {outcome?.landedCostAttribution ? (
+            <Badge variant="info">Landed-cost</Badge>
+          ) : null}
+          {outcome?.decisionSource === "auto" &&
+          effectiveStatus === "applied" ? (
+            <Badge variant="positive">Auto</Badge>
+          ) : null}
+          {effectiveStatus === "undone" ? (
+            <Badge variant="secondary">Undone</Badge>
+          ) : null}
+          {effectiveStatus === "failed" ? (
+            <Badge variant="warning">Failed</Badge>
+          ) : null}
+          {action.purchaseShortcode ? (
+            <EntityRefLink entity="purchase" id={action.purchaseShortcode} />
+          ) : null}
+          {action.kind === "link_expense_product" ? (
+            <EntityRefLink entity="expense" id={action.expenseShortcode} />
+          ) : null}
+          {outcome?.entityShortcode &&
+          action.kind === "link_expense_product" ? (
+            <EntityRefLink entity="product" id={outcome.entityShortcode} />
+          ) : action.kind === "link_expense_product" &&
+            action.existingProductShortcode ? (
+            <EntityRefLink
+              entity="product"
+              id={action.existingProductShortcode}
+            />
+          ) : null}
+          {action.kind === "attach_product_cover" ||
+          action.kind === "update_product_metadata" ? (
+            <EntityRefLink entity="product" id={action.productShortcode} />
+          ) : null}
+        </Row>
+        <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+          {effectiveStatus === "failed" || effectiveStatus === "undone"
+            ? (outcome?.detail ?? subtitle)
+            : subtitle}
+        </p>
+      </div>
+
+      {canUndo ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={undoingKey !== null}
+          onClick={() => onUndo([action.id])}
+        >
+          {undoingKey === action.id ? (
+            <Spinner className="mr-1" aria-hidden="true" />
+          ) : null}
+          Undo
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function EvidenceDrawer({
+  runPublicId,
+  browserState,
+  stagedEntries,
+  findings,
+  defaultOpen,
+  canImportBoundOrder,
+  importingFindingId,
+  onImportMissingOrder,
+}: {
+  runPublicId: string;
+  browserState: BrowserLiveState;
+  stagedEntries: [
+    string,
+    NonNullable<BrowserLiveState["stagedImages"]>[string],
+  ][];
+  findings: NonNullable<
+    BrowserLiveState["latestProposal"]
+  >["proposal"]["findings"];
+  defaultOpen: boolean;
+  canImportBoundOrder: boolean;
+  importingFindingId: string | null;
+  onImportMissingOrder: (
+    findingId: string,
+    url: string,
+    orderId: string,
+  ) => void;
+}) {
+  const screenshots = browserState.screenshots ?? [];
+  return (
+    <Panel tone="default">
+      <Disclosure
+        summary={`Evidence · ${browserState.visitedPages.length} page${browserState.visitedPages.length === 1 ? "" : "s"} · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"}${screenshots.length > 0 ? ` · ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}` : ""} · ${findings.length} finding${findings.length === 1 ? "" : "s"}`}
+        defaultOpen={defaultOpen}
+      >
+        <Stack gap="sm" className="pt-2">
+          {browserState.visitedPages.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {browserState.visitedPages.map((page) => (
+                <a
+                  key={page.pageRef}
+                  href={page.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded border border-border bg-muted/30 px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  {page.pageRef}: {page.title || page.url}
+                </a>
+              ))}
+            </div>
+          ) : null}
+
+          {stagedEntries.length > 0 ? (
+            <Row gap="xs" wrap align="center">
+              {stagedEntries.map(([key, meta]) => (
+                <div
+                  key={key}
+                  className="flex items-center gap-1.5 rounded border border-border bg-muted/20 p-1 text-xs"
+                >
+                  <img
+                    src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(key)}`}
+                    alt={meta.alt || "Staged photo"}
+                    className="size-10 rounded object-contain"
+                  />
+                  <EntityRefLink entity="image" id={key} />
+                </div>
+              ))}
+            </Row>
+          ) : null}
+
+          {screenshots.length > 0 ? (
+            <Row gap="xs" wrap align="center">
+              {screenshots.map((shot) => {
+                const hostLabel = URL.canParse(shot.pageUrl)
+                  ? new URL(shot.pageUrl).hostname.replace(/^www\./u, "")
+                  : shot.pageUrl;
+                return (
+                  <a
+                    key={shot.imageShortcode}
+                    href={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(shot.imageShortcode)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1.5 rounded border border-border bg-muted/20 p-1 text-xs hover:bg-muted/40"
+                  >
+                    <img
+                      src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(shot.imageShortcode)}`}
+                      alt={shot.title || "Attached screenshot"}
+                      className="size-10 rounded object-cover"
+                    />
+                    <div className="min-w-0 pr-1">
+                      <div className="max-w-44 truncate font-medium text-foreground">
+                        {shot.title}
+                      </div>
+                      <div className="max-w-44 truncate text-2xs text-muted-foreground">
+                        {hostLabel}
+                      </div>
+                    </div>
+                  </a>
+                );
+              })}
+            </Row>
+          ) : null}
+
+          {findings.length > 0 ? (
+            <div className="divide-y divide-border rounded-md border border-border">
+              {findings.map((finding) => (
+                <div key={finding.id} className="px-2.5 py-2 text-xs">
+                  <Row gap="xs" align="center" wrap>
+                    <Badge
+                      variant={
+                        finding.severity === "gap" ||
+                        finding.severity === "warning"
+                          ? "warning"
+                          : "info"
+                      }
+                    >
+                      {finding.severity}
+                    </Badge>
+                    <span className="font-medium text-foreground">
+                      {finding.title}
+                    </span>
+                  </Row>
+                  <p className="mt-0.5 text-muted-foreground">
+                    {finding.detail}
+                  </p>
+                  {finding.evidenceQuote ? (
+                    <blockquote className="mt-1 border-l-2 border-border pl-2 text-2xs text-muted-foreground italic">
+                      “{finding.evidenceQuote}”
+                    </blockquote>
+                  ) : null}
+                  {finding.missingOrder ? (
+                    <Row gap="xs" align="center" wrap className="mt-1.5">
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        Order #{finding.missingOrder.orderId}
+                        {finding.missingOrder.orderDate
+                          ? ` · ${finding.missingOrder.orderDate}`
+                          : ""}
+                        {finding.missingOrder.total
+                          ? ` · ${finding.missingOrder.total}`
+                          : ""}
+                      </span>
+                      {finding.sourceUrl && canImportBoundOrder ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={importingFindingId === finding.id}
+                          onClick={() =>
+                            onImportMissingOrder(
+                              finding.id,
+                              finding.sourceUrl!,
+                              finding.missingOrder!.orderId,
+                            )
+                          }
+                        >
+                          {importingFindingId === finding.id ? (
+                            <Spinner className="mr-1" aria-hidden="true" />
+                          ) : null}
+                          {importingFindingId === finding.id
+                            ? "Importing…"
+                            : "Import order in Chrome"}
+                        </Button>
+                      ) : null}
+                    </Row>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </Stack>
+      </Disclosure>
+    </Panel>
+  );
+}
+
+function RunHeaderSummary({
+  badge,
+  browserState,
+  wallMs,
+  stage,
+  chromeConnected,
+  reversibleCount,
+  undoingKey,
+  summaryText,
+  stagedCount,
+  findingsCount,
+  readbackVerified,
+  onUndoAll,
+}: {
+  badge: ReturnType<typeof derivedRunBadge>;
+  browserState: BrowserLiveState;
+  wallMs: number;
+  stage: BrowserLiveState["stage"];
+  chromeConnected: boolean;
+  reversibleCount: number;
+  undoingKey: string | null;
+  summaryText: string;
+  stagedCount: number;
+  findingsCount: number;
+  readbackVerified: boolean;
+  onUndoAll: () => void;
+}) {
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <Row gap="xs" align="center" wrap>
+          {badge.working ? <Spinner aria-hidden="true" /> : null}
+          <Badge variant={badge.variant}>{badge.label}</Badge>
+          {browserState.purchaseShortcode ? (
+            <EntityRefLink
+              entity="purchase"
+              id={browserState.purchaseShortcode}
+            />
+          ) : null}
+          {browserState.vendorAccountShortcode ? (
+            <EntityRefLink
+              entity="vendorAccount"
+              id={browserState.vendorAccountShortcode}
+            />
+          ) : null}
+          {browserState.productShortcode ? (
+            <EntityRefLink
+              entity="product"
+              id={browserState.productShortcode}
+            />
+          ) : null}
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {formatDuration(wallMs)}
+          </span>
+        </Row>
+        <Row gap="xs" align="center">
+          {reversibleCount > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={undoingKey !== null}
+              onClick={onUndoAll}
+            >
+              {undoingKey === "__all__" ? (
+                <Spinner className="mr-1" aria-hidden="true" />
+              ) : null}
+              Undo all ({reversibleCount})
+            </Button>
+          ) : null}
+          {stage === "waiting_for_chrome" && chromeConnected ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void wakeChromeAgentCommands()}
+            >
+              Nudge Chrome
+            </Button>
+          ) : null}
+        </Row>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate">{summaryText}</span>
+        <span className="shrink-0 tabular-nums">
+          {browserState.observationsUsed}/{browserState.maxObservations} pages
+          {stagedCount > 0
+            ? ` · ${stagedCount} photo${stagedCount === 1 ? "" : "s"}`
+            : ""}
+          {findingsCount > 0
+            ? ` · ${findingsCount} finding${findingsCount === 1 ? "" : "s"}`
+            : ""}
+          {readbackVerified ? " · Totals verified" : ""}
+        </span>
+      </div>
+    </>
+  );
+}
+
+function InterventionBanner({
+  intervention,
+  interventionUrl,
+  interventionNote,
+  chromeConnected,
+  submitting,
+  onUrlChange,
+  onNoteChange,
+  onOpenInChrome,
+  onAction,
+}: {
+  intervention: NonNullable<BrowserLiveState["pendingIntervention"]>;
+  interventionUrl: string;
+  interventionNote: string;
+  chromeConnected: boolean;
+  submitting: boolean;
+  onUrlChange: (v: string) => void;
+  onNoteChange: (v: string) => void;
+  onOpenInChrome: (url: string) => void;
+  onAction: (action: "continue" | "cancel") => void;
+}) {
+  return (
+    <div className="border-b border-border bg-amber-50/70 px-3 py-2.5">
+      <Stack gap="xs">
+        <Row justify="between" align="center" wrap gap="xs">
+          <strong className="text-xs">Action needed in Chrome</strong>
+          <Badge variant="warning">
+            {intervention.kind.replaceAll("_", " ")}
+          </Badge>
+        </Row>
+        <p className="text-xs text-foreground">{intervention.prompt}</p>
+        <Row gap="xs" wrap>
+          {intervention.kind === "missing_url" ? (
+            <Input
+              type="url"
+              placeholder="https://store.example.com/orders/..."
+              value={interventionUrl}
+              onChange={(e) => onUrlChange(e.target.value)}
+              className="h-8 max-w-sm text-xs"
+            />
+          ) : null}
+          <Input
+            type="text"
+            placeholder="Optional note…"
+            value={interventionNote}
+            onChange={(e) => onNoteChange(e.target.value)}
+            className="h-8 max-w-xs text-xs"
+          />
+        </Row>
+        <Row gap="xs" wrap>
+          {intervention.openUrl && chromeConnected ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onOpenInChrome(intervention.openUrl!)}
+            >
+              Open in Chrome
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            disabled={submitting}
+            onClick={() => onAction("continue")}
+          >
+            {submitting ? <Spinner className="mr-1" /> : null}
+            Continue
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={submitting}
+            onClick={() => onAction("cancel")}
+          >
+            Skip wait
+          </Button>
+        </Row>
+      </Stack>
+    </div>
+  );
+}
+
+function ProposalActionFooter({
+  showPendingControls,
+  isAutoApplied,
+  reversibleCount,
+  selectedCount,
+  submitting,
+  onApprove,
+  onReject,
+}: {
+  showPendingControls: boolean;
+  isAutoApplied: boolean;
+  reversibleCount: number;
+  selectedCount: number;
+  submitting: boolean;
+  onApprove: () => void;
+  onReject: () => void;
+}) {
+  if (showPendingControls) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-3 py-2">
+        <Row gap="xs" wrap>
+          <Button
+            type="button"
+            size="sm"
+            disabled={submitting || selectedCount === 0}
+            onClick={onApprove}
+          >
+            {submitting ? <Spinner className="mr-1" /> : null}
+            Approve & apply ({selectedCount})
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={submitting}
+            onClick={onReject}
+          >
+            Reject
+          </Button>
+        </Row>
+        {isAutoApplied ? (
+          <span className="text-2xs text-muted-foreground">
+            Safe items auto-applied · remaining held for review
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+  if (isAutoApplied && reversibleCount > 0) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
+        <span>
+          Auto-applied (exact match · no money edits) · reversible anytime
+        </span>
+      </div>
+    );
+  }
+  return null;
+}
+
+async function importBoundOrderViaChrome(
+  url: string,
+  orderId: string,
+): Promise<boolean> {
+  const res = await captureUrlWithChrome({
+    url,
+    destination: "order",
+    expectedOrderId: orderId,
+  });
+  if (!res.ok) {
+    toast.error(res.error || "Could not import order in Chrome.");
+    return false;
+  }
+  const data = res.data as
+    | { outcome?: string; message?: string; reason?: string }
+    | undefined;
+  if (
+    data?.outcome &&
+    data.outcome !== "saved" &&
+    data.outcome !== "replayed" &&
+    data.outcome !== "sent"
+  ) {
+    toast.warning(
+      data.message ||
+        data.reason ||
+        `Chrome capture returned "${data.outcome}" — check Cubby Capture.`,
+    );
+    return false;
+  }
+  toast.success(`Imported order #${orderId} via Chrome.`);
+  return true;
+}
+
+function deriveBrowserRepairModel(
+  run: RunDetail,
+  browserState: BrowserLiveState,
+  localOutcomesOverride: ReadonlyMap<
+    string,
+    BrowserRepairActionOutcome["status"]
+  >,
+) {
+  const proposal = browserState.latestProposal ?? null;
+  const outcomes = proposal?.applyResult?.outcomes ?? [];
+  const outcomeByActionId = new Map(outcomes.map((o) => [o.actionId, o]));
+  const pendingReviewActionIds =
+    proposal?.applyResult?.pendingReviewActionIds ??
+    (proposal?.status === "proposed"
+      ? proposal.proposal.actions.map((a) => a.id)
+      : []);
+  const pendingReviewSet = new Set(pendingReviewActionIds);
+  const reversibleActionIds = outcomes
+    .filter(
+      (o) =>
+        (localOutcomesOverride.get(o.actionId) ?? o.status) === "applied" &&
+        o.undo?.reversible &&
+        !o.undo.undoneAt,
+    )
+    .map((o) => o.actionId);
+  const wallMs = Math.max(
+    0,
+    (run.endedAt ? Date.parse(run.endedAt) : Date.now()) -
+      Date.parse(run.startedAt),
+  );
+  const stagedEntries = Object.entries(browserState.stagedImages ?? {});
+  const findings = proposal?.proposal.findings ?? [];
+  const actions = proposal?.proposal.actions ?? [];
+  const isAutoApplied =
+    proposal?.applyResult?.decisionSource === "auto" ||
+    proposal?.applyResult?.decisionSource === "mixed";
+  const screenshots = browserState.screenshots ?? [];
+  const hasEvidence =
+    browserState.visitedPages.length > 0 ||
+    stagedEntries.length > 0 ||
+    screenshots.length > 0 ||
+    findings.length > 0;
+  const defaultOpenEvidence =
+    findings.some((f) => Boolean(f.missingOrder)) ||
+    (proposal?.status === "findings_only" && findings.length > 0);
+  return {
+    badge: derivedRunBadge(run, browserState),
+    wallMs,
+    outcomeByActionId,
+    pendingReviewActionIds,
+    pendingReviewSet,
+    reversibleActionIds,
+    stagedEntries,
+    findings,
+    actions,
+    isAutoApplied,
+    hasEvidence,
+    defaultOpenEvidence,
+    summaryText: proposal?.proposal.summary ?? browserState.stageLabel ?? "",
+    readbackVerified: Boolean(proposal?.applyResult?.readbackVerified),
+  };
+}
+
 export function BrowserRepairRunView({
   run,
   browserState,
@@ -183,7 +833,7 @@ export function BrowserRepairRunView({
   onRefresh?: () => void;
 }) {
   const queryClient = useQueryClient();
-  const chromeStatus = useChromeBridgeStatus();
+  const { status: chromeStatus } = useChromeBridgeStatus();
   const [interventionUrl, setInterventionUrl] = useState("");
   const [interventionNote, setInterventionNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -202,19 +852,13 @@ export function BrowserRepairRunView({
   const intervention = browserState?.pendingIntervention ?? null;
   const stage = browserState?.stage;
 
-  const outcomeByActionId = new Map(
-    (proposal?.applyResult?.outcomes ?? []).map((o) => [o.actionId, o]),
-  );
-
   const pendingReviewActionIds =
     proposal?.applyResult?.pendingReviewActionIds ??
     (proposal?.status === "proposed"
       ? proposal.proposal.actions.map((a) => a.id)
       : []);
-  const pendingReviewSet = new Set(pendingReviewActionIds);
 
-  const effectiveSelectedIds =
-    selectedActionIds ?? [...pendingReviewActionIds];
+  const effectiveSelectedIds = selectedActionIds ?? [...pendingReviewActionIds];
 
   useEffect(() => {
     setSelectedActionIds(null);
@@ -233,8 +877,8 @@ export function BrowserRepairRunView({
 
   const canImportBoundOrder = Boolean(
     chromeStatus?.connected &&
-      chromeStatus.version &&
-      compareSemver(chromeStatus.version, "0.14.1") >= 0,
+    chromeStatus.version &&
+    compareSemver(chromeStatus.version, "0.14.1") >= 0,
   );
 
   const toggleAction = (id: string) => {
@@ -247,7 +891,11 @@ export function BrowserRepairRunView({
   };
 
   const handleOpenInChrome = async (url: string) => {
-    const res = await captureUrlWithChrome(url, { destination: "auto" });
+    const res = await captureUrlWithChrome({
+      url,
+      destination: "auto",
+      openVisible: true,
+    });
     if (res.ok) {
       toast.success("Opened in Chrome — sign in there, then click Continue.");
     } else {
@@ -262,35 +910,13 @@ export function BrowserRepairRunView({
   ) => {
     setImportingFindingId(findingId);
     try {
-      const res = await captureUrlWithChrome(url, {
-        destination: "order",
-        expectedOrderId: orderId,
-      });
-      if (!res.ok) {
-        toast.error(res.error || "Could not import order in Chrome.");
-        return;
-      }
-      const data = res.data as
-        | { outcome?: string; message?: string; reason?: string }
-        | undefined;
-      if (
-        data?.outcome &&
-        data.outcome !== "saved" &&
-        data.outcome !== "replayed" &&
-        data.outcome !== "sent"
-      ) {
-        toast.warning(
-          data.message ||
-            data.reason ||
-            `Chrome capture returned "${data.outcome}" — check Cubby Capture.`,
+      const ok = await importBoundOrderViaChrome(url, orderId);
+      if (ok) {
+        void invalidateOperationTags(
+          queryClient,
+          rippleFor(["purchase", "expense"]),
         );
-        return;
       }
-      toast.success(`Imported order #${orderId} via Chrome.`);
-      void invalidateOperationTags(
-        queryClient,
-        rippleFor(["purchase", "expense"]),
-      );
     } finally {
       setImportingFindingId(null);
     }
@@ -421,24 +1047,18 @@ export function BrowserRepairRunView({
       const res = (await response.json()) as {
         undoneCount: number;
         failedCount: number;
+        undoneActionIds?: string[];
         messages: string[];
       };
-      if (res.undoneCount > 0) {
-        const idsToMark =
-          actionIds ??
-          (proposal.applyResult?.outcomes ?? [])
-            .filter(
-              (o) =>
-                o.status === "applied" &&
-                o.undo?.reversible &&
-                !o.undo.undoneAt,
-            )
-            .map((o) => o.actionId);
+      const actuallyUndone = res.undoneActionIds ?? [];
+      if (actuallyUndone.length > 0) {
         setLocalOutcomesOverride((prev) => {
           const next = new Map(prev);
-          for (const id of idsToMark) next.set(id, "undone");
+          for (const id of actuallyUndone) next.set(id, "undone");
           return next;
         });
+      }
+      if (res.undoneCount > 0) {
         toast.success(
           `Undid ${res.undoneCount} change${res.undoneCount === 1 ? "" : "s"}.`,
         );
@@ -465,473 +1085,108 @@ export function BrowserRepairRunView({
     );
   }
 
-  const badge = derivedRunBadge(run, browserState);
-  const wallMs = Math.max(
-    0,
-    (run.endedAt ? Date.parse(run.endedAt) : Date.now()) -
-      Date.parse(run.startedAt),
+  const model = deriveBrowserRepairModel(
+    run,
+    browserState,
+    localOutcomesOverride,
   );
-  const stagedEntries = Object.entries(browserState.stagedImages ?? {});
-  const findings = proposal?.proposal.findings ?? [];
-  const actions = proposal?.proposal.actions ?? [];
-  const reversibleActionIds = (proposal?.applyResult?.outcomes ?? [])
-    .filter(
-      (o) =>
-        (localOutcomesOverride.get(o.actionId) ?? o.status) === "applied" &&
-        o.undo?.reversible &&
-        !o.undo.undoneAt,
-    )
-    .map((o) => o.actionId);
-
-  const isAutoApplied =
-    proposal?.applyResult?.decisionSource === "auto" ||
-    proposal?.applyResult?.decisionSource === "mixed";
 
   return (
     <Stack gap="sm">
       {/* Compact single-surface header + summary + changes */}
       <div className="overflow-hidden rounded-md border border-border bg-card">
-        {/* Top bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-          <Row gap="xs" align="center" wrap>
-            {badge.working ? <Spinner aria-hidden="true" /> : null}
-            <Badge variant={badge.variant}>{badge.label}</Badge>
-            {browserState.purchaseShortcode ? (
-              <EntityRefLink
-                entity="purchase"
-                id={browserState.purchaseShortcode}
-              />
-            ) : null}
-            {browserState.vendorAccountShortcode ? (
-              <EntityRefLink
-                entity="vendorAccount"
-                id={browserState.vendorAccountShortcode}
-              />
-            ) : null}
-            {browserState.productShortcode ? (
-              <EntityRefLink
-                entity="product"
-                id={browserState.productShortcode}
-              />
-            ) : null}
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {formatDuration(wallMs)}
-            </span>
-          </Row>
-          <Row gap="xs" align="center">
-            {reversibleActionIds.length > 0 ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={undoingKey !== null}
-                onClick={() => void handleUndo()}
-              >
-                {undoingKey === "__all__" ? (
-                  <Spinner className="mr-1" aria-hidden="true" />
-                ) : null}
-                Undo all ({reversibleActionIds.length})
-              </Button>
-            ) : null}
-            {stage === "waiting_for_chrome" && chromeStatus?.connected ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void wakeChromeAgentCommands()}
-              >
-                Nudge Chrome
-              </Button>
-            ) : null}
-          </Row>
-        </div>
+        <RunHeaderSummary
+          badge={model.badge}
+          browserState={browserState}
+          wallMs={model.wallMs}
+          stage={stage}
+          chromeConnected={Boolean(chromeStatus?.connected)}
+          reversibleCount={model.reversibleActionIds.length}
+          undoingKey={undoingKey}
+          summaryText={model.summaryText}
+          stagedCount={model.stagedEntries.length}
+          findingsCount={model.findings.length}
+          readbackVerified={model.readbackVerified}
+          onUndoAll={() => void handleUndo()}
+        />
 
-        {/* 1-line summary bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
-          <span className="min-w-0 truncate">
-            {proposal?.proposal.summary ?? browserState.stageLabel}
-          </span>
-          <span className="shrink-0 tabular-nums">
-            {browserState.observationsUsed}/{browserState.maxObservations} pages
-            {stagedEntries.length > 0
-              ? ` · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"}`
-              : ""}
-            {findings.length > 0
-              ? ` · ${findings.length} finding${findings.length === 1 ? "" : "s"}`
-              : ""}
-            {proposal?.applyResult?.readbackVerified
-              ? " · Totals verified"
-              : ""}
-          </span>
-        </div>
-
-        {/* Blocking intervention first */}
         {intervention ? (
-          <div className="border-b border-border bg-amber-50/70 px-3 py-2.5 dark:bg-amber-950/25">
-            <Stack gap="xs">
-              <Row justify="between" align="center" wrap gap="xs">
-                <strong className="text-xs">Action needed in Chrome</strong>
-                <Badge variant="warning">
-                  {intervention.kind.replaceAll("_", " ")}
-                </Badge>
-              </Row>
-              <p className="text-xs text-foreground">{intervention.prompt}</p>
-              <Row gap="xs" wrap>
-                {intervention.kind === "missing_url" ? (
-                  <Input
-                    type="url"
-                    placeholder="https://store.example.com/orders/..."
-                    value={interventionUrl}
-                    onChange={(e) => setInterventionUrl(e.target.value)}
-                    className="h-8 max-w-sm text-xs"
-                  />
-                ) : null}
-                <Input
-                  type="text"
-                  placeholder="Optional note…"
-                  value={interventionNote}
-                  onChange={(e) => setInterventionNote(e.target.value)}
-                  className="h-8 max-w-xs text-xs"
-                />
-              </Row>
-              <Row gap="xs" wrap>
-                {intervention.openUrl && chromeStatus?.connected ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      void handleOpenInChrome(intervention.openUrl!)
-                    }
-                  >
-                    Open in Chrome
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={submitting}
-                  onClick={() => void handleIntervention("continue")}
-                >
-                  {submitting ? <Spinner className="mr-1" /> : null}
-                  Continue
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={submitting}
-                  onClick={() => void handleIntervention("cancel")}
-                >
-                  Skip wait
-                </Button>
-              </Row>
-            </Stack>
-          </div>
+          <InterventionBanner
+            intervention={intervention}
+            interventionUrl={interventionUrl}
+            interventionNote={interventionNote}
+            chromeConnected={Boolean(chromeStatus?.connected)}
+            submitting={submitting}
+            onUrlChange={setInterventionUrl}
+            onNoteChange={setInterventionNote}
+            onOpenInChrome={(url) => void handleOpenInChrome(url)}
+            onAction={(act) => void handleIntervention(act)}
+          />
         ) : null}
 
         {/* Flat hairline-separated change rows */}
-        {actions.length > 0 ? (
+        {model.actions.length > 0 ? (
           <div className="divide-y divide-border">
-            {actions.map((action) => {
-              const outcome = outcomeByActionId.get(action.id);
+            {model.actions.map((action) => {
+              const outcome = model.outcomeByActionId.get(action.id);
               const effectiveStatus =
                 localOutcomesOverride.get(action.id) ?? outcome?.status ?? null;
               const isPendingReview =
                 proposal?.status === "proposed" &&
-                pendingReviewSet.has(action.id) &&
+                model.pendingReviewSet.has(action.id) &&
                 effectiveStatus === null;
-              const checked = effectiveSelectedIds.includes(action.id);
               const canUndo =
                 effectiveStatus === "applied" &&
                 Boolean(outcome?.undo?.reversible && !outcome.undo.undoneAt);
-              const mediaKey = stagedMediaKeyOf(action);
-              const subtitle = compactActionSubtitle(action);
 
               return (
-                <div
+                <ChangeRowItem
                   key={action.id}
-                  className="flex items-center gap-2.5 px-3 py-2 text-xs"
-                >
-                  {isPendingReview ? (
-                    <input
-                      id={`repair-action-${action.id}`}
-                      type="checkbox"
-                      aria-label={action.label}
-                      checked={checked}
-                      onChange={() => toggleAction(action.id)}
-                      className="size-3.5 shrink-0"
-                    />
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className={
-                        effectiveStatus === "applied"
-                          ? "inline-grid size-4 shrink-0 place-items-center rounded bg-emerald-700 text-[10px] font-bold text-white"
-                          : effectiveStatus === "undone"
-                            ? "inline-grid size-4 shrink-0 place-items-center rounded bg-muted text-[10px] font-semibold text-muted-foreground"
-                            : effectiveStatus === "failed"
-                              ? "inline-grid size-4 shrink-0 place-items-center rounded bg-amber-600 text-[10px] font-bold text-white"
-                              : "inline-grid size-4 shrink-0 place-items-center rounded bg-muted text-[10px] text-muted-foreground"
-                      }
-                    >
-                      {effectiveStatus === "applied"
-                        ? "✓"
-                        : effectiveStatus === "undone"
-                          ? "↺"
-                          : effectiveStatus === "failed"
-                            ? "!"
-                            : "·"}
-                    </span>
-                  )}
-
-                  {mediaKey ? (
-                    <img
-                      src={`/api/import/runs/${encodeURIComponent(run.publicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
-                      alt={
-                        browserState.stagedImages?.[mediaKey]?.alt ||
-                        "Staged cover"
-                      }
-                      className="size-9 shrink-0 rounded border border-border bg-muted/30 object-contain"
-                    />
-                  ) : null}
-
-                  <div className="min-w-0 flex-1">
-                    <Row gap="xs" align="center" wrap>
-                      <span className="font-medium text-foreground">
-                        {action.label}
-                      </span>
-                      <Badge variant="secondary">
-                        {ACTION_KIND_LABELS[action.kind]}
-                      </Badge>
-                      {outcome?.landedCostAttribution ? (
-                        <Badge variant="info">Landed-cost</Badge>
-                      ) : null}
-                      {outcome?.decisionSource === "auto" &&
-                      effectiveStatus === "applied" ? (
-                        <Badge variant="positive">Auto</Badge>
-                      ) : null}
-                      {effectiveStatus === "undone" ? (
-                        <Badge variant="secondary">Undone</Badge>
-                      ) : null}
-                      {effectiveStatus === "failed" ? (
-                        <Badge variant="warning">Failed</Badge>
-                      ) : null}
-                      {action.purchaseShortcode ? (
-                        <EntityRefLink
-                          entity="purchase"
-                          id={action.purchaseShortcode}
-                        />
-                      ) : null}
-                      {action.kind === "link_expense_product" ? (
-                        <EntityRefLink
-                          entity="expense"
-                          id={action.expenseShortcode}
-                        />
-                      ) : null}
-                      {outcome?.entityShortcode &&
-                      action.kind === "link_expense_product" ? (
-                        <EntityRefLink
-                          entity="product"
-                          id={outcome.entityShortcode}
-                        />
-                      ) : action.kind === "link_expense_product" &&
-                        action.existingProductShortcode ? (
-                        <EntityRefLink
-                          entity="product"
-                          id={action.existingProductShortcode}
-                        />
-                      ) : null}
-                      {action.kind === "attach_product_cover" ||
-                      action.kind === "update_product_metadata" ? (
-                        <EntityRefLink
-                          entity="product"
-                          id={action.productShortcode}
-                        />
-                      ) : null}
-                    </Row>
-                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                      {effectiveStatus === "failed" ||
-                      effectiveStatus === "undone"
-                        ? (outcome?.detail ?? subtitle)
-                        : subtitle}
-                    </p>
-                  </div>
-
-                  {canUndo ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={undoingKey !== null}
-                      onClick={() => void handleUndo([action.id])}
-                    >
-                      {undoingKey === action.id ? (
-                        <Spinner className="mr-1" aria-hidden="true" />
-                      ) : null}
-                      Undo
-                    </Button>
-                  ) : null}
-                </div>
+                  runPublicId={run.publicId}
+                  action={action}
+                  outcome={outcome}
+                  effectiveStatus={effectiveStatus}
+                  isPendingReview={isPendingReview}
+                  checked={effectiveSelectedIds.includes(action.id)}
+                  canUndo={canUndo}
+                  undoingKey={undoingKey}
+                  stagedImages={browserState.stagedImages}
+                  onToggle={toggleAction}
+                  onUndo={(ids) => void handleUndo(ids)}
+                />
               );
             })}
           </div>
         ) : null}
 
-        {/* Action footer: either pending approval buttons OR auto-applied status */}
-        {proposal?.status === "proposed" && pendingReviewActionIds.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-3 py-2">
-            <Row gap="xs" wrap>
-              <Button
-                type="button"
-                size="sm"
-                disabled={submitting || effectiveSelectedIds.length === 0}
-                onClick={() => void handleProposalDecision("approved")}
-              >
-                {submitting ? <Spinner className="mr-1" /> : null}
-                Approve & apply ({effectiveSelectedIds.length})
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={submitting}
-                onClick={() => void handleProposalDecision("rejected")}
-              >
-                Reject
-              </Button>
-            </Row>
-            {isAutoApplied ? (
-              <span className="text-[11px] text-muted-foreground">
-                Safe items auto-applied · remaining held for review
-              </span>
-            ) : null}
-          </div>
-        ) : isAutoApplied && reversibleActionIds.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-            <span>
-              Auto-applied (exact match · no money edits) · reversible anytime
-            </span>
-          </div>
-        ) : null}
+        <ProposalActionFooter
+          showPendingControls={
+            proposal?.status === "proposed" &&
+            model.pendingReviewActionIds.length > 0
+          }
+          isAutoApplied={model.isAutoApplied}
+          reversibleCount={model.reversibleActionIds.length}
+          selectedCount={effectiveSelectedIds.length}
+          submitting={submitting}
+          onApprove={() => void handleProposalDecision("approved")}
+          onReject={() => void handleProposalDecision("rejected")}
+        />
       </div>
 
       {/* Collapsed Evidence drawer: visited pages, staged photos, findings */}
-      {browserState.visitedPages.length > 0 ||
-      stagedEntries.length > 0 ||
-      findings.length > 0 ? (
-        <Panel tone="default">
-          <Disclosure
-            summary={`Evidence · ${browserState.visitedPages.length} page${browserState.visitedPages.length === 1 ? "" : "s"} · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"} · ${findings.length} finding${findings.length === 1 ? "" : "s"}`}
-            defaultOpen={
-              findings.some((f) => Boolean(f.missingOrder)) ||
-              (proposal?.status === "findings_only" && findings.length > 0)
-            }
-          >
-            <Stack gap="sm" className="pt-2">
-              {browserState.visitedPages.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 text-xs">
-                  {browserState.visitedPages.map((page) => (
-                    <a
-                      key={page.pageRef}
-                      href={page.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="rounded border border-border bg-muted/30 px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      {page.pageRef}: {page.title || page.url}
-                    </a>
-                  ))}
-                </div>
-              ) : null}
-
-              {stagedEntries.length > 0 ? (
-                <Row gap="xs" wrap align="center">
-                  {stagedEntries.map(([key, meta]) => (
-                    <div
-                      key={key}
-                      className="flex items-center gap-1.5 rounded border border-border bg-muted/20 p-1 text-xs"
-                    >
-                      <img
-                        src={`/api/import/runs/${encodeURIComponent(run.publicId)}/staged-image/${encodeURIComponent(key)}`}
-                        alt={meta.alt || "Staged photo"}
-                        className="size-10 rounded object-contain"
-                      />
-                      <EntityRefLink entity="image" id={key} />
-                    </div>
-                  ))}
-                </Row>
-              ) : null}
-
-              {findings.length > 0 ? (
-                <div className="divide-y divide-border rounded-md border border-border">
-                  {findings.map((finding) => (
-                    <div key={finding.id} className="px-2.5 py-2 text-xs">
-                      <Row gap="xs" align="center" wrap>
-                        <Badge
-                          variant={
-                            finding.severity === "gap" ||
-                            finding.severity === "warning"
-                              ? "warning"
-                              : "info"
-                          }
-                        >
-                          {finding.severity}
-                        </Badge>
-                        <span className="font-medium text-foreground">
-                          {finding.title}
-                        </span>
-                      </Row>
-                      <p className="mt-0.5 text-muted-foreground">
-                        {finding.detail}
-                      </p>
-                      {finding.evidenceQuote ? (
-                        <blockquote className="mt-1 border-l-2 border-border pl-2 text-[11px] text-muted-foreground italic">
-                          “{finding.evidenceQuote}”
-                        </blockquote>
-                      ) : null}
-                      {finding.missingOrder ? (
-                        <Row gap="xs" align="center" wrap className="mt-1.5">
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            Order #{finding.missingOrder.orderId}
-                            {finding.missingOrder.orderDate
-                              ? ` · ${finding.missingOrder.orderDate}`
-                              : ""}
-                            {finding.missingOrder.total
-                              ? ` · ${finding.missingOrder.total}`
-                              : ""}
-                          </span>
-                          {finding.sourceUrl && canImportBoundOrder ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={importingFindingId === finding.id}
-                              onClick={() =>
-                                void handleImportMissingOrder(
-                                  finding.id,
-                                  finding.sourceUrl!,
-                                  finding.missingOrder!.orderId,
-                                )
-                              }
-                            >
-                              {importingFindingId === finding.id ? (
-                                <Spinner className="mr-1" aria-hidden="true" />
-                              ) : null}
-                              {importingFindingId === finding.id
-                                ? "Importing…"
-                                : "Import order in Chrome"}
-                            </Button>
-                          ) : null}
-                        </Row>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </Stack>
-          </Disclosure>
-        </Panel>
+      {model.hasEvidence ? (
+        <EvidenceDrawer
+          runPublicId={run.publicId}
+          browserState={browserState}
+          stagedEntries={model.stagedEntries}
+          findings={model.findings}
+          defaultOpen={model.defaultOpenEvidence}
+          canImportBoundOrder={canImportBoundOrder}
+          importingFindingId={importingFindingId}
+          onImportMissingOrder={(id, url, orderId) =>
+            void handleImportMissingOrder(id, url, orderId)
+          }
+        />
       ) : null}
     </Stack>
   );

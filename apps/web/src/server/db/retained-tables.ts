@@ -13,6 +13,7 @@ export {
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
+  browserRunScreenshot,
   memberBrowserCompanionSettings,
 } from "./browser-companion-schema";
 export { answer, decision } from "./tables/field-provenance";

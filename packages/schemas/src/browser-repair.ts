@@ -353,29 +353,50 @@ const browserRepairUndoRecord = z.object({
   expenseShortcode: z.string().optional(),
   productShortcode: z.string().optional(),
   createdProductShortcode: z.string().optional(),
+  /** Timestamp of created Product right after creation, so Undo only deletes untouched Products. */
+  createdProductUpdatedAt: z.string().optional(),
   attachedImageShortcode: z.string().optional(),
   purchaseShortcode: z.string().optional(),
   vendorId: z.string().optional(),
   orderKey: z.string().optional(),
+  /** Newly inserted BrowserProductEvidence rows written by `record_browser_evidence`. */
+  productEvidence: z
+    .array(
+      z.object({
+        productId: z.string(),
+        url: z.string(),
+        sku: z.string().nullable(),
+      }),
+    )
+    .optional(),
   before: z
     .object({
       productId: z.string().nullable().optional(),
+      productShortcode: z.string().nullable().optional(),
+      productQuantity: z.number().nullable().optional(),
       name: z.string().nullable().optional(),
       brandId: z.string().nullable().optional(),
       notes: z.string().nullable().optional(),
       orderId: z.string().nullable().optional(),
       locatorDetailUrl: z.string().nullable().optional(),
+      locatorVerifiedAt: z.string().nullable().optional(),
+      locatorPurchaseId: z.string().nullable().optional(),
+      locatorOrderId: z.string().nullable().optional(),
       locatorExisted: z.boolean().optional(),
     })
     .optional(),
   after: z
     .object({
       productId: z.string().nullable().optional(),
+      productQuantity: z.number().nullable().optional(),
       name: z.string().nullable().optional(),
       brandId: z.string().nullable().optional(),
       notes: z.string().nullable().optional(),
       orderId: z.string().nullable().optional(),
       locatorDetailUrl: z.string().nullable().optional(),
+      locatorVerifiedAt: z.string().nullable().optional(),
+      locatorPurchaseId: z.string().nullable().optional(),
+      locatorOrderId: z.string().nullable().optional(),
     })
     .optional(),
 });
@@ -388,8 +409,12 @@ const browserRepairActionOutcome = z.object({
   detail: z.string(),
   entityShortcode: z.string().optional(),
   decisionSource: z.enum(["auto", "member"]).optional(),
-  tier: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
+  tier: z
+    .union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])
+    .optional(),
   landedCostAttribution: z.boolean().optional(),
+  /** Monotonic execution order across auto and member passes so Undo unwinds in true LIFO order. */
+  appliedOrder: z.number().int().nonnegative().optional(),
   undo: browserRepairUndoRecord.optional(),
 });
 export type BrowserRepairActionOutcome = z.infer<
@@ -626,18 +651,3 @@ export const browserUndoDecisionInput = z.object({
   actionIds: z.array(z.string().trim().min(1).max(64)).max(25).optional(),
 });
 export type BrowserUndoDecisionInput = z.infer<typeof browserUndoDecisionInput>;
-
-export const browserAttachScreenshotInput = z.object({
-  /** PNG, JPEG, or WebP data URL (capped at ~4 MB encoded). */
-  dataUrl: z
-    .string()
-    .min(32)
-    .max(5_500_000)
-    .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/u),
-  pageUrl: z.string().url().max(2_048),
-  title: z.string().trim().max(240).optional(),
-  note: z.string().trim().max(500).optional(),
-});
-export type BrowserAttachScreenshotInput = z.infer<
-  typeof browserAttachScreenshotInput
->;

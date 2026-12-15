@@ -34,7 +34,7 @@
     "default_popup": "options.html"
   },
   "side_panel": {
-    "default_path": "sidepanel.html"
+    "default_path": "options.html?surface=sidepanel"
   },
   "options_ui": {
     "page": "options.html",

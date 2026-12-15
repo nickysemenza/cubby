@@ -20,7 +20,12 @@ import {
   type ClipDestination,
   type ClipIntent,
 } from "./api.ts";
-import { clipTab, readBundle, type ClipTargets } from "./clip.ts";
+import {
+  BUNDLE_TEXT_LIMIT,
+  clipTab,
+  readBundle,
+  type ClipTargets,
+} from "./clip.ts";
 import {
   isChallengePage,
   waitForStableDom,
@@ -1260,6 +1265,45 @@ function pairVisibleOrderLinks(
   return visibleOrders;
 }
 
+function buildObservedImages(
+  bundle: PageBundle,
+  rawImages: readonly string[],
+  stagedKeys: readonly (string | null | undefined)[],
+) {
+  const imageDims = new Map<string, { width: number; height: number }>();
+  for (const item of bundle.candidateImageDebug ?? []) {
+    const clean = bareUrl(item.url);
+    if (!clean) continue;
+    const w =
+      Number.isFinite(item.width) && item.width > 0
+        ? Math.round(item.width)
+        : 0;
+    const h =
+      Number.isFinite(item.height) && item.height > 0
+        ? Math.round(item.height)
+        : 0;
+    const prev = imageDims.get(clean);
+    if (!prev || w * h > prev.width * prev.height) {
+      imageDims.set(clean, { width: w, height: h });
+    }
+  }
+  return rawImages
+    .map((rawSrc, idx) => {
+      const cleanSrc = bareUrl(rawSrc);
+      if (!cleanSrc) return null;
+      const dims = imageDims.get(cleanSrc);
+      return {
+        ref: `i${idx + 1}`,
+        src: cleanSrc,
+        alt: "",
+        width: dims?.width ?? 0,
+        height: dims?.height ?? 0,
+        ...(stagedKeys[idx] ? { stagedMediaKey: stagedKeys[idx] } : {}),
+      };
+    })
+    .filter((img): img is NonNullable<typeof img> => img !== null);
+}
+
 async function executeClaimedAgentCommand(
   connection: Connection,
   command: ClaimedAgentCommand,
@@ -1405,20 +1449,7 @@ async function executeClaimedAgentCommand(
       });
     }
 
-    const images = rawImages
-      .map((rawSrc, idx) => {
-        const cleanSrc = bareUrl(rawSrc);
-        if (!cleanSrc) return null;
-        return {
-          ref: `i${idx + 1}`,
-          src: cleanSrc,
-          alt: "",
-          width: 0,
-          height: 0,
-          ...(stagedKeys[idx] ? { stagedMediaKey: stagedKeys[idx] } : {}),
-        };
-      })
-      .filter((img): img is NonNullable<typeof img> => img !== null);
+    const images = buildObservedImages(bundle, rawImages, stagedKeys);
 
     const postState = await readState();
     const inspection = await inspectBundle(bundle);
@@ -1465,7 +1496,7 @@ async function executeClaimedAgentCommand(
         ...(visibleOrders.length ? { visibleOrders } : {}),
         ...(incomplete ? { incomplete } : {}),
         challenge: { detected: false },
-        truncated: fullText.length > 24_000,
+        truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
         observedAt: new Date().toISOString(),
       },
     });

@@ -38,7 +38,7 @@ import {
   type StartPurchaseRepairOut,
 } from "@cubby/schemas/browser-repair";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
-import { expenseLineKind } from "@cubby/schemas/expense-line-kind";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   imageShortcode,
   parseEntityId,
@@ -52,6 +52,7 @@ import {
   type RunId,
   type UserId,
   type VendorAccountId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   coordinatorModelFor,
@@ -70,6 +71,7 @@ import {
   type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
 import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
+import { generateShortcode } from "@cubby/shared";
 import {
   FAST_VISION_DECISION_MODEL,
   VISION_DECISION_MODEL,
@@ -95,11 +97,12 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 
+import { env } from "~/env";
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
-import { getS3Object } from "~/server/clients/s3";
+import { deleteS3Object, getS3Object, uploadToS3 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
@@ -108,6 +111,7 @@ import {
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
+  browserRunScreenshot,
 } from "~/server/db/browser-companion-schema";
 import {
   databaseForTransaction,
@@ -131,16 +135,18 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { calculateFinancialReconciliation } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
+import { detachImagesFromEntity } from "~/server/domains/image/repo/image";
 import {
-  attachFileToEntity,
   bindStagedImageUpload,
   linkBoundImageUpload,
   releaseBoundImageUpload,
 } from "~/server/domains/image/repo/image-storage";
-import { detachImagesFromEntity } from "~/server/domains/image/repo/image";
 import { lookupBulkProductCandidates } from "~/server/domains/product/repo/bulk-candidates";
 import { findProductExternalIdCollisions } from "~/server/domains/product/repo/external-id-collisions";
-import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
+import {
+  lookupProductIdentifierSources,
+  resolveProductIdentifierSource,
+} from "~/server/domains/product/repo/product-identifier-source";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -152,6 +158,7 @@ import {
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/server/domains/run/repo/run-control";
+import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
@@ -168,7 +175,11 @@ import {
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
-import { orderMemoryKey, recordOrderMemory } from "../repo/order-memory";
+import {
+  orderMemoryKey,
+  upsertOrderLocatorForRepair,
+  type OrderLocatorUpsertResult,
+} from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
@@ -963,7 +974,8 @@ function computePurchaseGaps(snapshot: {
   if (
     snapshot.expenses.some(
       (e) =>
-        e.kind === expenseLineKind.enum.principal && e.productShortcode === null,
+        e.kind === expenseLineKindSchema.enum.principal &&
+        e.productShortcode === null,
     )
   ) {
     gaps.push("unlinked_expense");
@@ -1005,10 +1017,57 @@ function vendorSourceSlug(name: string | null | undefined): string | null {
   return cleaned && cleaned.length > 0 ? cleaned : null;
 }
 
+type FlattenedBulkCandidate = {
+  shortcode: string;
+  name: string;
+  brandName: string | null;
+  matchReason: "external_id" | "exact_name" | "lexical";
+};
+
+function flattenBulkEntryCandidates(
+  entry:
+    | Awaited<ReturnType<typeof lookupBulkProductCandidates>>["entries"][number]
+    | undefined,
+): FlattenedBulkCandidate[] {
+  if (!entry) return [];
+  const seen = new Set<string>();
+  const out: FlattenedBulkCandidate[] = [];
+  const add = (
+    item: { id: string; name: string; brandName?: string | null },
+    matchReason: FlattenedBulkCandidate["matchReason"],
+  ) => {
+    if (seen.has(item.id)) return;
+    seen.add(item.id);
+    out.push({
+      shortcode: item.id,
+      name: item.name,
+      brandName: item.brandName ?? null,
+      matchReason,
+    });
+  };
+  for (const h of entry.exactIdHits) add(h, "external_id");
+  for (const h of entry.exactNameHits) add(h, "exact_name");
+  for (const h of entry.lexicalCandidates) add(h, "lexical");
+  return out;
+}
+
+async function tryResolveBrandCode(
+  db: Database,
+  brandName: string | null | undefined,
+): Promise<string | null> {
+  const trimmed = brandName?.trim();
+  if (!trimmed) return null;
+  try {
+    return await resolveProductBrandName(db, trimmed);
+  } catch {
+    // SILENT: Brand name resolution is best-effort; caller falls back to notes when unresolved.
+    return null;
+  }
+}
+
 async function loadRelevantCatalogCandidates(
   db: Database,
   queries: readonly string[],
-  vendorName?: string | null,
 ) {
   const seenTitles = new Set<string>();
   const items: Array<{ name: string }> = [];
@@ -1022,7 +1081,10 @@ async function loadRelevantCatalogCandidates(
     if (items.length >= 15) break;
   }
   if (items.length === 0) return [];
-  const bulk = await lookupBulkProductCandidates(db, { items });
+  const bulk = await lookupBulkProductCandidates(db, {
+    items,
+    maxCandidatesPerItem: 8,
+  });
   const candidateCodes = new Set<string>();
   const ordered: Array<{
     shortcode: string;
@@ -1030,13 +1092,13 @@ async function loadRelevantCatalogCandidates(
     brand: string | null;
   }> = [];
   for (const entry of bulk.entries) {
-    for (const c of entry.candidates) {
-      if (candidateCodes.has(c.productId)) continue;
-      candidateCodes.add(c.productId);
+    for (const c of flattenBulkEntryCandidates(entry)) {
+      if (candidateCodes.has(c.shortcode)) continue;
+      candidateCodes.add(c.shortcode);
       ordered.push({
-        shortcode: c.productId,
+        shortcode: c.shortcode,
         name: c.name,
-        brand: c.brandName ?? null,
+        brand: c.brandName,
       });
       if (ordered.length >= 25) break;
     }
@@ -1050,21 +1112,41 @@ async function loadRelevantCatalogCandidates(
     })
     .from(product)
     .where(
-      and(
-        inArray(product.shortcode, [...candidateCodes]),
-        notDeleted(product),
-      ),
+      and(inArray(product.shortcode, [...candidateCodes]), notDeleted(product)),
     );
   const hasImageMap = new Map(
     imgRows.map((r) => [r.shortcode, Boolean(r.hasImage)]),
   );
-  void vendorName;
   return ordered.map((c) => ({
     shortcode: c.shortcode,
     name: c.name,
     brand: c.brand,
     hasImage: hasImageMap.get(c.shortcode) ?? false,
   }));
+}
+
+/**
+ * Resolves all candidate `retailer_sku` issuer sources for a Vendor so catalog
+ * lookup, collision checks, and Tier 2 auto-approve read the exact same
+ * registered issuer namespace used by `resolveProductIdentifierSource` on
+ * Product creation (plus legacy name-derived fallback slug when present).
+ */
+async function resolveCandidateSkuSources(
+  db: Database,
+  vendorId: VendorId | null | undefined,
+  fallbackSlug: string | null,
+): Promise<string[]> {
+  const sources = new Set<string>();
+  if (vendorId) {
+    try {
+      const [lookup] = await lookupProductIdentifierSources(db, [{ vendorId }]);
+      if (lookup?.source) sources.add(lookup.source);
+    } catch {
+      // SILENT: best-effort read-only issuer lookup; fallback slug still checked below.
+    }
+  }
+  if (fallbackSlug) sources.add(fallbackSlug);
+  return [...sources];
 }
 
 export async function searchRepairProductCandidates(
@@ -1080,23 +1162,29 @@ export async function searchRepairProductCandidates(
       "Purchase repair Run is not available.",
     );
   }
+  let vendorId: VendorId | null = null;
   let vendorSlug: string | null = null;
   if (loaded.input.targetKind === "vendor_account") {
+    vendorId = parseEntityId("vendor", loaded.input.vendorId);
     vendorSlug = vendorSourceSlug(loaded.input.vendorName);
   } else if (loaded.input.targetKind === "product" && loaded.input.vendorId) {
+    vendorId = parseEntityId("vendor", loaded.input.vendorId);
     const [v] = await repositoryQueries(db)
       .select({ name: vendor.name })
       .from(vendor)
-      .where(eq(vendor.id, parseEntityId("vendor", loaded.input.vendorId)))
+      .where(eq(vendor.id, vendorId))
       .limit(1);
     vendorSlug = vendorSourceSlug(v?.name);
   } else if (loaded.input.targetKind !== "product") {
     const [pRow] = await repositoryQueries(db)
       .select({ vendorId: purchase.vendorId })
       .from(purchase)
-      .where(eq(purchase.id, parseEntityId("purchase", loaded.input.purchaseId)))
+      .where(
+        eq(purchase.id, parseEntityId("purchase", loaded.input.purchaseId)),
+      )
       .limit(1);
     if (pRow?.vendorId) {
+      vendorId = pRow.vendorId;
       const [v] = await repositoryQueries(db)
         .select({ name: vendor.name })
         .from(vendor)
@@ -1106,39 +1194,67 @@ export async function searchRepairProductCandidates(
     }
   }
 
+  const skuSources = await resolveCandidateSkuSources(db, vendorId, vendorSlug);
+
   const bulkItems = input.items.map((item) => ({
     name: item.name,
     ...(item.brand ? { brandName: item.brand } : {}),
-    ...(item.sku && vendorSlug
+    ...(item.sku && skuSources.length > 0
       ? {
-          externalIds: [
-            { source: vendorSlug, kind: "sku" as const, externalId: item.sku },
-          ],
+          externalIds: skuSources.map((source) => ({
+            source,
+            kind: "retailer_sku" as const,
+            externalId: item.sku!,
+          })),
         }
       : {}),
   }));
-  const bulk = await lookupBulkProductCandidates(db, { items: bulkItems });
+  const bulk = await lookupBulkProductCandidates(db, {
+    items: bulkItems,
+    maxCandidatesPerItem: 8,
+  });
 
-  const skuChecks = input.items
-    .filter((item) => item.sku && vendorSlug)
-    .map((item) => ({
-      source: vendorSlug!,
-      kind: "sku" as const,
-      externalId: item.sku!,
-    }));
+  const skuChecks =
+    skuSources.length > 0
+      ? input.items.flatMap((item) =>
+          item.sku
+            ? skuSources.map((source) => ({
+                source,
+                kind: "retailer_sku" as const,
+                externalId: item.sku!,
+              }))
+            : [],
+        )
+      : [];
   const collisions =
     skuChecks.length > 0
       ? await findProductExternalIdCollisions(db, { identifiers: skuChecks })
-      : { collisions: [] };
-  const collisionBySku = new Map(
-    collisions.collisions.map((c) => [c.externalId, c]),
-  );
+      : { results: [] };
+  const collisionBySku = new Map<
+    string,
+    { productShortcode: string; productName: string; externalId: string }
+  >();
+  for (const r of collisions.results) {
+    const owner = r.products[0];
+    if (owner) {
+      collisionBySku.set(r.externalId, {
+        productShortcode: owner.id,
+        productName: owner.name,
+        externalId: r.externalId,
+      });
+    }
+  }
 
-  const allShortcodes = [
-    ...new Set(
-      bulk.entries.flatMap((e) => e.candidates.map((c) => c.productId)),
-    ),
-  ];
+  const flatByIndex = new Map<number, FlattenedBulkCandidate[]>();
+  const allShortcodeSet = new Set<string>();
+  for (const entry of bulk.entries) {
+    const flat = flattenBulkEntryCandidates(entry);
+    for (const c of flat) allShortcodeSet.add(c.shortcode);
+    for (const idx of entry.requestIndices) {
+      flatByIndex.set(idx, flat);
+    }
+  }
+  const allShortcodes = [...allShortcodeSet];
   const imgRows =
     allShortcodes.length > 0
       ? await repositoryQueries(db)
@@ -1155,35 +1271,117 @@ export async function searchRepairProductCandidates(
     imgRows.map((r) => [r.shortcode, Boolean(r.hasImage)]),
   );
 
-  const entryByIndex = new Map<number, (typeof bulk.entries)[number]>();
-  for (const entry of bulk.entries) {
-    for (const idx of entry.indices) {
-      entryByIndex.set(idx, entry);
-    }
-  }
-
   return {
     entries: input.items.map((item, idx) => {
-      const entry = entryByIndex.get(idx);
+      const flat = flatByIndex.get(idx) ?? [];
       const col = item.sku ? collisionBySku.get(item.sku) : undefined;
       return {
         query: item.name,
-        candidates: (entry?.candidates ?? []).slice(0, 8).map((c) => ({
-          shortcode: c.productId,
+        candidates: flat.slice(0, 8).map((c) => ({
+          shortcode: c.shortcode,
           name: c.name,
-          brand: c.brandName ?? null,
-          matchReason: c.matchKind,
-          hasImage: hasImageMap.get(c.productId) ?? false,
+          brand: c.brandName,
+          matchReason: c.matchReason,
+          hasImage: hasImageMap.get(c.shortcode) ?? false,
         })),
-        skuCollision: col
-          ? {
-              productShortcode: col.productId,
-              productName: col.productName,
-              externalId: col.externalId,
-            }
-          : null,
+        skuCollision: col ?? null,
       };
     }),
+  };
+}
+
+async function loadProductRepairContextBranch(
+  db: Database,
+  input: Extract<PurchaseRepairRunInput, { targetKind: "product" }>,
+  member: NonNullable<
+    Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
+  >["member"],
+  verifiedInitialUrl: string | null,
+  hasConnectedBrowser: boolean,
+): Promise<PurchaseRepairContextResult> {
+  const q = repositoryQueries(db);
+  const productId = parseEntityId("product", input.productId);
+  const [prodRow] = await q
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      name: product.name,
+      brandId: product.brandId,
+      notes: product.notes,
+      hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+    })
+    .from(product)
+    .where(and(eq(product.id, productId), notDeleted(product)))
+    .limit(1);
+  if (!prodRow) {
+    throw createAppError("PRODUCT_NOT_FOUND", "Target Product was not found.");
+  }
+  const [[brandRow], extRows, evRows] = await Promise.all([
+    prodRow.brandId
+      ? q
+          .select({ name: vendor.name })
+          .from(vendor)
+          .where(and(eq(vendor.id, prodRow.brandId), notDeleted(vendor)))
+          .limit(1)
+      : Promise.resolve([]),
+    q
+      .select({
+        provider: entityExternalId.source,
+        externalId: entityExternalId.externalId,
+        url: entityExternalId.url,
+      })
+      .from(entityExternalId)
+      .where(
+        and(
+          eq(entityExternalId.entityId, productId),
+          eq(entityExternalId.entityKind, "product"),
+          notDeleted(entityExternalId),
+        ),
+      )
+      .limit(15),
+    q
+      .select({ url: browserProductEvidence.url })
+      .from(browserProductEvidence)
+      .where(
+        and(
+          eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
+          eq(browserProductEvidence.productId, productId),
+        ),
+      )
+      .orderBy(desc(browserProductEvidence.observedAt))
+      .limit(15),
+  ]);
+  const listingUrls = [
+    ...new Set(
+      [
+        verifiedInitialUrl,
+        ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.toString()),
+        ...evRows.map((r) => parseVerifiedBrowserUrl(r.url)?.toString()),
+      ].filter((u): u is string => Boolean(u)),
+    ),
+  ];
+  return {
+    targetKind: "product",
+    mode: input.mode,
+    purchase: null,
+    vendorAccount: null,
+    product: {
+      id: prodRow.id,
+      shortcode: prodRow.shortcode,
+      name: prodRow.name,
+      brand: brandRow?.name ?? null,
+      notes: prodRow.notes ?? null,
+      hasImage: Boolean(prodRow.hasImage),
+      listingUrls,
+      externalIds: extRows.map((r) => ({
+        provider: r.provider,
+        externalId: r.externalId,
+        url: parseVerifiedBrowserUrl(r.url)?.toString() ?? null,
+      })),
+    },
+    allowedOrigins: input.allowedOrigins,
+    initialUrl: verifiedInitialUrl,
+    hasConnectedBrowser,
   };
 }
 
@@ -1205,92 +1403,13 @@ export async function loadPurchaseRepairContext(
     parseVerifiedBrowserUrl(input.initialUrl)?.toString() ?? null;
 
   if (input.targetKind === "product") {
-    const productId = parseEntityId("product", input.productId);
-    const [prodRow] = await q
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        brandId: product.brandId,
-        notes: product.notes,
-        hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-      })
-      .from(product)
-      .where(and(eq(product.id, productId), notDeleted(product)))
-      .limit(1);
-    if (!prodRow) {
-      throw createAppError(
-        "PRODUCT_NOT_FOUND",
-        "Target Product was not found.",
-      );
-    }
-    const [[brandRow], extRows, evRows] = await Promise.all([
-      prodRow.brandId
-        ? q
-            .select({ name: vendor.name })
-            .from(vendor)
-            .where(and(eq(vendor.id, prodRow.brandId), notDeleted(vendor)))
-            .limit(1)
-        : Promise.resolve([]),
-      q
-        .select({
-          provider: entityExternalId.source,
-          externalId: entityExternalId.externalId,
-          url: entityExternalId.url,
-        })
-        .from(entityExternalId)
-        .where(
-          and(
-            eq(entityExternalId.entityId, productId),
-            eq(entityExternalId.entityKind, "product"),
-            notDeleted(entityExternalId),
-          ),
-        )
-        .limit(15),
-      q
-        .select({ url: browserProductEvidence.url })
-        .from(browserProductEvidence)
-        .where(
-          and(
-            eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
-            eq(browserProductEvidence.productId, productId),
-          ),
-        )
-        .orderBy(desc(browserProductEvidence.observedAt))
-        .limit(15),
-    ]);
-    const listingUrls = [
-      ...new Set(
-        [
-          verifiedInitialUrl,
-          ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.toString()),
-          ...evRows.map((r) => parseVerifiedBrowserUrl(r.url)?.toString()),
-        ].filter((u): u is string => Boolean(u)),
-      ),
-    ];
-    return {
-      targetKind: "product",
-      mode: input.mode,
-      purchase: null,
-      vendorAccount: null,
-      product: {
-        id: prodRow.id,
-        shortcode: prodRow.shortcode,
-        name: prodRow.name,
-        brand: brandRow?.name ?? null,
-        notes: prodRow.notes ?? null,
-        hasImage: Boolean(prodRow.hasImage),
-        listingUrls,
-        externalIds: extRows.map((r) => ({
-          provider: r.provider,
-          externalId: r.externalId,
-          url: parseVerifiedBrowserUrl(r.url)?.toString() ?? null,
-        })),
-      },
-      allowedOrigins: input.allowedOrigins,
-      initialUrl: verifiedInitialUrl,
+    return loadProductRepairContextBranch(
+      db,
+      input,
+      member,
+      verifiedInitialUrl,
       hasConnectedBrowser,
-    };
+    );
   }
 
   if (input.targetKind === "vendor_account") {
@@ -1301,64 +1420,64 @@ export async function loadPurchaseRepairContext(
     );
     const [[vendorRow], locators, purchaseRows, knownOrderIdRows] =
       await Promise.all([
-      q
-        .select({ name: vendor.name, website: vendor.website })
-        .from(vendor)
-        .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
-        .limit(1),
-      q
-        .select({
-          purchaseId: browserOrderLocator.purchaseId,
-          detailUrl: browserOrderLocator.detailUrl,
-        })
-        .from(browserOrderLocator)
-        .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-        .where(
-          and(
-            eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-            eq(browserOrderLocator.vendorId, vendorId),
-            eq(purchase.vendorAccountId, vendorAccountId),
-            eq(purchase.vendorId, vendorId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
+        q
+          .select({ name: vendor.name, website: vendor.website })
+          .from(vendor)
+          .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+          .limit(1),
+        q
+          .select({
+            purchaseId: browserOrderLocator.purchaseId,
+            detailUrl: browserOrderLocator.detailUrl,
+          })
+          .from(browserOrderLocator)
+          .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+          .where(
+            and(
+              eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+              eq(browserOrderLocator.vendorId, vendorId),
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+            ),
+          )
+          .orderBy(desc(browserOrderLocator.updatedAt))
+          .limit(40),
+        q
+          .select({
+            id: purchase.id,
+            shortcode: purchase.shortcode,
+            orderId: purchase.orderId,
+            date: purchase.date,
+            statedTotal: purchase.statedTotal,
+            sourceCurrency: purchase.sourceCurrency,
+            notes: purchase.notes,
+          })
+          .from(purchase)
+          .where(
+            and(
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+            ),
+          )
+          .orderBy(desc(purchase.date), desc(purchase.createdAt))
+          .limit(25),
+        q
+          .select({ orderId: purchase.orderId })
+          .from(purchase)
+          .where(
+            and(
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+              isNotNull(purchase.orderId),
+            ),
           ),
-        )
-        .orderBy(desc(browserOrderLocator.updatedAt))
-        .limit(40),
-      q
-        .select({
-          id: purchase.id,
-          shortcode: purchase.shortcode,
-          orderId: purchase.orderId,
-          date: purchase.date,
-          statedTotal: purchase.statedTotal,
-          sourceCurrency: purchase.sourceCurrency,
-          notes: purchase.notes,
-        })
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.vendorAccountId, vendorAccountId),
-            eq(purchase.vendorId, vendorId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
-          ),
-        )
-        .orderBy(desc(purchase.date), desc(purchase.createdAt))
-        .limit(25),
-      q
-        .select({ orderId: purchase.orderId })
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.vendorAccountId, vendorAccountId),
-            eq(purchase.vendorId, vendorId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
-            isNotNull(purchase.orderId),
-          ),
-        ),
-    ]);
+      ]);
 
     const knownOrderIds = [
       ...new Set(
@@ -1468,7 +1587,6 @@ export async function loadPurchaseRepairContext(
       expenseRows
         .filter((e) => !e.productId && e.title)
         .map((e) => e.title ?? ""),
-      vendorRow?.name ?? input.vendorName,
     );
     const vendorWebsite =
       parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
@@ -1703,7 +1821,6 @@ export async function loadPurchaseRepairContext(
     expenseRows
       .filter((e) => !e.productId && e.title)
       .map((e) => e.title ?? ""),
-    vendorRow?.name,
   );
   const locatorDetailUrl =
     parseVerifiedBrowserUrl(locator?.detailUrl)?.toString() ?? null;
@@ -2846,7 +2963,7 @@ async function collectRunObservedUrls(
   db: Database,
   runId: RunId,
   generation: string,
-  initialUrl: string | null,
+  initialUrl?: string | null,
 ): Promise<Set<string>> {
   const rows = await repositoryQueries(db)
     .select({
@@ -2869,8 +2986,11 @@ async function collectRunObservedUrls(
   add(initialUrl);
   for (const row of rows) {
     add(row.url);
-    add(row.observation?.requestedUrl);
+    add(row.observation?.url);
     add(row.observation?.finalUrl);
+    for (const link of row.observation?.links ?? []) {
+      add(link.href);
+    }
   }
   return urls;
 }
@@ -2887,25 +3007,47 @@ function resolveProposalTerminalStatus(
   return "findings_only";
 }
 
-async function partitionAutoApproveActions(
+type PartitionPurchaseInfo = {
+  id: PurchaseId;
+  vendorId: typeof purchase.$inferSelect.vendorId | null;
+  vendorSlug: string | null;
+  orderId: string | null;
+  locatorDetailUrl: string | null;
+  expensesByCode: Map<
+    string,
+    { kind: string; productId: ProductId | null; title: string }
+  >;
+};
+
+type PartitionProductInfo = {
+  id: ProductId;
+  name: string;
+  hasImage: boolean;
+  brandId: string | null;
+};
+
+async function loadPartitionLookupMaps(
   db: Database,
   loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
   actions: readonly BrowserRepairAction[],
-  observedUrls: ReadonlySet<string>,
-): Promise<{
-  autoActionIds: string[];
-  reviewActionIds: string[];
-  tierByActionId: Map<string, 1 | 2 | 3 | 4>;
-}> {
-  const autoActionIds: string[] = [];
-  const reviewActionIds: string[] = [];
-  const tierByActionId = new Map<string, 1 | 2 | 3 | 4>();
+) {
   const q = repositoryQueries(db);
-
-  // Preload target purchase/expense/locator/product state for deterministic tiering.
   const targetPurchaseCodes = new Set<string>();
+  const prodCodes = new Set<string>();
   for (const action of actions) {
-    if (action.purchaseShortcode) targetPurchaseCodes.add(action.purchaseShortcode);
+    if (action.purchaseShortcode)
+      targetPurchaseCodes.add(action.purchaseShortcode);
+    if (
+      action.kind === "attach_product_cover" ||
+      action.kind === "update_product_metadata"
+    ) {
+      prodCodes.add(action.productShortcode);
+    } else if (
+      action.kind === "link_expense_product" &&
+      action.existingProductShortcode
+    ) {
+      prodCodes.add(action.existingProductShortcode);
+    }
   }
   if (
     loaded.input.targetKind !== "vendor_account" &&
@@ -2914,21 +3056,7 @@ async function partitionAutoApproveActions(
     targetPurchaseCodes.add(loaded.input.purchaseShortcode);
   }
 
-  const purchaseInfoByCode = new Map<
-    string,
-    {
-      id: PurchaseId;
-      vendorId: typeof purchase.$inferSelect.vendorId | null;
-      vendorSlug: string | null;
-      orderId: string | null;
-      locatorDetailUrl: string | null;
-      expensesByCode: Map<
-        string,
-        { kind: string; productId: ProductId | null }
-      >;
-    }
-  >();
-
+  const purchaseInfoByCode = new Map<string, PartitionPurchaseInfo>();
   if (targetPurchaseCodes.size > 0) {
     const pRows = await q
       .select({
@@ -2961,6 +3089,7 @@ async function partitionAutoApproveActions(
               shortcode: expense.shortcode,
               kind: expense.lineKind,
               productId: expense.productId,
+              title: expense.name,
             })
             .from(expense)
             .where(and(inArray(expense.purchaseId, pIds), notDeleted(expense)))
@@ -2975,7 +3104,10 @@ async function partitionAutoApproveActions(
             .where(
               and(
                 inArray(browserOrderLocator.purchaseId, pIds),
-                eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
+                eq(
+                  browserOrderLocator.ledgerPartyId,
+                  loaded.member.ledgerPartyId,
+                ),
               ),
             )
         : Promise.resolve([]),
@@ -2998,7 +3130,7 @@ async function partitionAutoApproveActions(
     }
     const expByPurchase = new Map<
       string,
-      Map<string, { kind: string; productId: ProductId | null }>
+      Map<string, { kind: string; productId: ProductId | null; title: string }>
     >();
     for (const e of expRows) {
       if (!e.purchaseId) continue;
@@ -3007,7 +3139,11 @@ async function partitionAutoApproveActions(
         m = new Map();
         expByPurchase.set(e.purchaseId, m);
       }
-      m.set(e.shortcode, { kind: e.kind, productId: e.productId });
+      m.set(e.shortcode, {
+        kind: e.kind,
+        productId: e.productId,
+        title: e.title,
+      });
     }
     for (const p of pRows) {
       purchaseInfoByCode.set(p.shortcode, {
@@ -3023,192 +3159,384 @@ async function partitionAutoApproveActions(
     }
   }
 
-  // Preload referenced existing Products for cover/metadata checks.
-  const prodCodes = new Set<string>();
-  for (const action of actions) {
-    if (action.kind === "attach_product_cover") prodCodes.add(action.productShortcode);
-    if (action.kind === "update_product_metadata") prodCodes.add(action.productShortcode);
-    if (action.kind === "link_expense_product" && action.existingProductShortcode) {
-      prodCodes.add(action.existingProductShortcode);
-    }
-  }
-  const prodInfoByCode = new Map<
-    string,
-    { hasImage: boolean; brandId: string | null }
-  >();
+  const prodInfoByCode = new Map<string, PartitionProductInfo>();
   if (prodCodes.size > 0) {
     const prodRows = await q
       .select({
+        id: product.id,
         shortcode: product.shortcode,
+        name: product.name,
         brandId: product.brandId,
         hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
       })
       .from(product)
-      .where(and(inArray(product.shortcode, [...prodCodes]), notDeleted(product)));
+      .where(
+        and(inArray(product.shortcode, [...prodCodes]), notDeleted(product)),
+      );
     for (const r of prodRows) {
       prodInfoByCode.set(r.shortcode, {
+        id: r.id,
+        name: r.name,
         hasImage: Boolean(r.hasImage),
         brandId: r.brandId ?? null,
       });
     }
   }
+  return { purchaseInfoByCode, prodInfoByCode };
+}
 
+async function isUniqueExactProductMatchForTitle(
+  db: Database,
+  expenseTitle: string,
+  existingShortcode: string,
+): Promise<boolean> {
+  const trimmedTitle = expenseTitle.trim();
+  if (!trimmedTitle) return false;
+  const bulk = await lookupBulkProductCandidates(db, {
+    items: [{ name: trimmedTitle }],
+    maxCandidatesPerItem: 8,
+  });
+  const candidates = flattenBulkEntryCandidates(bulk.entries[0]);
+  const exactMatches = candidates.filter(
+    (c) => c.matchReason === "external_id" || c.matchReason === "exact_name",
+  );
+  return (
+    exactMatches.length === 1 &&
+    exactMatches[0]?.shortcode === existingShortcode
+  );
+}
+
+async function classifyExistingProductLinkTier(
+  db: Database,
+  expenseTitle: string,
+  existingShortcode: string,
+  prodInfo: PartitionProductInfo | undefined,
+): Promise<2 | 3> {
+  if (!prodInfo) return 3;
+  const uniqueExact = await isUniqueExactProductMatchForTitle(
+    db,
+    expenseTitle,
+    existingShortcode,
+  );
+  return uniqueExact ? 2 : 3;
+}
+
+async function classifyCreateProductTier(
+  db: Database,
+  createProduct: NonNullable<
+    Extract<
+      BrowserRepairAction,
+      { kind: "link_expense_product" }
+    >["createProduct"]
+  >,
+  vendorId: VendorId | null,
+  vendorSlug: string | null,
+): Promise<2 | 3> {
+  const sku = createProduct.sku?.trim();
+  const skuSources = sku
+    ? await resolveCandidateSkuSources(db, vendorId, vendorSlug)
+    : [];
+  const bulk = await lookupBulkProductCandidates(db, {
+    items: [
+      {
+        name: createProduct.name,
+        ...(createProduct.brand ? { brandName: createProduct.brand } : {}),
+        ...(sku && skuSources.length > 0
+          ? {
+              externalIds: skuSources.map((source) => ({
+                source,
+                kind: "retailer_sku" as const,
+                externalId: sku,
+              })),
+            }
+          : {}),
+      },
+    ],
+    maxCandidatesPerItem: 8,
+  });
+  const candidates = flattenBulkEntryCandidates(bulk.entries[0]);
+  const hasStrongCatalogMatch = candidates.some(
+    (c) => c.matchReason === "external_id" || c.matchReason === "exact_name",
+  );
+  let hasSkuCollision = false;
+  if (sku && skuSources.length > 0) {
+    const cols = await findProductExternalIdCollisions(db, {
+      identifiers: skuSources.map((source) => ({
+        source,
+        kind: "retailer_sku" as const,
+        externalId: sku,
+      })),
+    });
+    hasSkuCollision = cols.results.some((r) => r.products.length > 0);
+  }
+  return !hasStrongCatalogMatch && !hasSkuCollision ? 2 : 3;
+}
+
+async function classifyActionAutoTier(
+  db: Database,
+  action: BrowserRepairAction,
+  pInfo: PartitionPurchaseInfo | undefined,
+  prodInfoByCode: ReadonlyMap<string, PartitionProductInfo>,
+  observedUrls: ReadonlySet<string>,
+): Promise<1 | 2 | 3 | 4> {
+  if (action.kind === "note_financial_discrepancy") return 4;
+
+  if (action.kind === "record_browser_evidence") {
+    const normalized = action.detailUrl
+      ? (parseVerifiedBrowserUrl(action.detailUrl)?.toString() ?? null)
+      : null;
+    const conflicts = Boolean(
+      normalized &&
+      pInfo?.locatorDetailUrl &&
+      pInfo.locatorDetailUrl !== normalized,
+    );
+    return (!normalized || observedUrls.has(normalized)) && !conflicts ? 1 : 3;
+  }
+
+  if (action.kind === "update_purchase_metadata") {
+    const overwritesOrder = Boolean(
+      action.orderId && pInfo?.orderId && pInfo.orderId !== action.orderId,
+    );
+    const normalizedLoc = action.orderLocatorUrl
+      ? (parseVerifiedBrowserUrl(action.orderLocatorUrl)?.toString() ?? null)
+      : null;
+    const conflictsLoc = Boolean(
+      normalizedLoc &&
+      pInfo?.locatorDetailUrl &&
+      pInfo.locatorDetailUrl !== normalizedLoc,
+    );
+    const observedOk = !normalizedLoc || observedUrls.has(normalizedLoc);
+    return !overwritesOrder && !conflictsLoc && observedOk ? 1 : 3;
+  }
+
+  if (action.kind === "attach_product_cover") {
+    const existing = prodInfoByCode.get(action.productShortcode);
+    return existing && !existing.hasImage ? 1 : 3;
+  }
+
+  if (action.kind === "update_product_metadata") {
+    const existing = prodInfoByCode.get(action.productShortcode);
+    const overwritesBrand = Boolean(action.brand && existing?.brandId);
+    return !action.name && !overwritesBrand && existing ? 1 : 3;
+  }
+
+  const exp = pInfo?.expensesByCode.get(action.expenseShortcode);
+  if (
+    !exp ||
+    exp.kind !== expenseLineKindSchema.enum.principal ||
+    exp.productId !== null
+  ) {
+    return 3;
+  }
+  if (action.existingProductShortcode) {
+    return classifyExistingProductLinkTier(
+      db,
+      exp.title,
+      action.existingProductShortcode,
+      prodInfoByCode.get(action.existingProductShortcode),
+    );
+  }
+  if (!action.createProduct) return 3;
+  return classifyCreateProductTier(
+    db,
+    action.createProduct,
+    pInfo?.vendorId ?? null,
+    pInfo?.vendorSlug ?? null,
+  );
+}
+
+async function partitionAutoApproveActions(
+  db: Database,
+  loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
+  actions: readonly BrowserRepairAction[],
+  observedUrls: ReadonlySet<string>,
+): Promise<{
+  autoActionIds: string[];
+  reviewActionIds: string[];
+  tierByActionId: Map<string, 1 | 2 | 3 | 4>;
+}> {
+  const autoActionIds: string[] = [];
+  const reviewActionIds: string[] = [];
+  const tierByActionId = new Map<string, 1 | 2 | 3 | 4>();
+  const { purchaseInfoByCode, prodInfoByCode } = await loadPartitionLookupMaps(
+    db,
+    loaded,
+    actions,
+  );
+  const defaultPurchaseCode =
+    loaded.input.targetKind !== "vendor_account" &&
+    loaded.input.targetKind !== "product"
+      ? loaded.input.purchaseShortcode
+      : undefined;
+
+  // Hold any duplicate createProduct SKU or normalized name within the same
+  // proposal for member review so two Tier 2 actions never create duplicates.
+  const createSkuCounts = new Map<string, number>();
+  const createNameCounts = new Map<string, number>();
   for (const action of actions) {
-    if (action.kind === "note_financial_discrepancy") {
-      tierByActionId.set(action.id, 4);
-      reviewActionIds.push(action.id);
+    if (action.kind !== "link_expense_product" || !action.createProduct) {
       continue;
     }
-
-    const pCode =
-      action.purchaseShortcode ??
-      (loaded.input.targetKind !== "vendor_account" &&
-      loaded.input.targetKind !== "product"
-        ? loaded.input.purchaseShortcode
-        : undefined);
+    const pCode = action.purchaseShortcode ?? defaultPurchaseCode;
     const pInfo = pCode ? purchaseInfoByCode.get(pCode) : undefined;
-
-    if (action.kind === "record_browser_evidence") {
-      const normalizedDetail = action.detailUrl
-        ? parseVerifiedBrowserUrl(action.detailUrl)?.toString() ?? null
-        : null;
-      const conflictsExistingLocator = Boolean(
-        normalizedDetail &&
-          pInfo?.locatorDetailUrl &&
-          pInfo.locatorDetailUrl !== normalizedDetail,
-      );
-      const observedOk =
-        !normalizedDetail || observedUrls.has(normalizedDetail);
-      if (observedOk && !conflictsExistingLocator) {
-        tierByActionId.set(action.id, 1);
-        autoActionIds.push(action.id);
-      } else {
-        tierByActionId.set(action.id, 3);
-        reviewActionIds.push(action.id);
-      }
-      continue;
+    const sku = action.createProduct.sku?.trim().toLowerCase();
+    if (sku && pInfo?.vendorId) {
+      const key = `${pInfo.vendorId}:${sku}`;
+      createSkuCounts.set(key, (createSkuCounts.get(key) ?? 0) + 1);
     }
-
-    if (action.kind === "update_purchase_metadata") {
-      const overwritesOrderId = Boolean(
-        action.orderId && pInfo?.orderId && pInfo.orderId !== action.orderId,
-      );
-      const normalizedLoc = action.orderLocatorUrl
-        ? parseVerifiedBrowserUrl(action.orderLocatorUrl)?.toString() ?? null
-        : null;
-      const conflictsLoc = Boolean(
-        normalizedLoc &&
-          pInfo?.locatorDetailUrl &&
-          pInfo.locatorDetailUrl !== normalizedLoc,
-      );
-      const observedOk = !normalizedLoc || observedUrls.has(normalizedLoc);
-      if (!overwritesOrderId && !conflictsLoc && observedOk) {
-        tierByActionId.set(action.id, 1);
-        autoActionIds.push(action.id);
-      } else {
-        tierByActionId.set(action.id, 3);
-        reviewActionIds.push(action.id);
-      }
-      continue;
-    }
-
-    if (action.kind === "attach_product_cover") {
-      const existing = prodInfoByCode.get(action.productShortcode);
-      if (existing && !existing.hasImage) {
-        tierByActionId.set(action.id, 1);
-        autoActionIds.push(action.id);
-      } else {
-        tierByActionId.set(action.id, 3);
-        reviewActionIds.push(action.id);
-      }
-      continue;
-    }
-
-    if (action.kind === "update_product_metadata") {
-      const existing = prodInfoByCode.get(action.productShortcode);
-      const isRename = Boolean(action.name);
-      const overwritesBrand = Boolean(action.brand && existing?.brandId);
-      if (!isRename && !overwritesBrand && existing) {
-        tierByActionId.set(action.id, 1);
-        autoActionIds.push(action.id);
-      } else {
-        tierByActionId.set(action.id, 3);
-        reviewActionIds.push(action.id);
-      }
-      continue;
-    }
-
-    if (action.kind === "link_expense_product") {
-      const exp = pInfo?.expensesByCode.get(action.expenseShortcode);
-      if (
-        !exp ||
-        exp.kind !== expenseLineKind.enum.principal ||
-        exp.productId !== null
-      ) {
-        tierByActionId.set(action.id, 3);
-        reviewActionIds.push(action.id);
-        continue;
-      }
-      if (action.existingProductShortcode) {
-        if (prodInfoByCode.has(action.existingProductShortcode)) {
-          tierByActionId.set(action.id, 2);
-          autoActionIds.push(action.id);
-        } else {
-          tierByActionId.set(action.id, 3);
-          reviewActionIds.push(action.id);
-        }
-        continue;
-      }
-      if (action.createProduct) {
-        // Full catalog lookup + SKU collision check before auto-creating a Product!
-        const vendorSlug = pInfo?.vendorSlug ?? null;
-        const sku = action.createProduct.sku?.trim();
-        const bulk = await lookupBulkProductCandidates(db, {
-          items: [
-            {
-              name: action.createProduct.name,
-              ...(action.createProduct.brand
-                ? { brandName: action.createProduct.brand }
-                : {}),
-              ...(sku && vendorSlug
-                ? {
-                    externalIds: [
-                      { source: vendorSlug, kind: "sku", externalId: sku },
-                    ],
-                  }
-                : {}),
-            },
-          ],
-        });
-        const candidates = bulk.entries[0]?.candidates ?? [];
-        const hasStrongCatalogMatch = candidates.some(
-          (c) =>
-            c.matchKind === "external_id" ||
-            c.matchKind === "exact_name" ||
-            c.matchKind === "alias",
-        );
-        let hasSkuCollision = false;
-        if (sku && vendorSlug) {
-          const cols = await findProductExternalIdCollisions(db, {
-            identifiers: [{ source: vendorSlug, kind: "sku", externalId: sku }],
-          });
-          hasSkuCollision = cols.collisions.length > 0;
-        }
-        if (!hasStrongCatalogMatch && !hasSkuCollision) {
-          tierByActionId.set(action.id, 2);
-          autoActionIds.push(action.id);
-        } else {
-          tierByActionId.set(action.id, 3);
-          reviewActionIds.push(action.id);
-        }
-        continue;
-      }
-      tierByActionId.set(action.id, 3);
-      reviewActionIds.push(action.id);
+    const normName = action.createProduct.name.trim().toLowerCase();
+    if (normName) {
+      createNameCounts.set(normName, (createNameCounts.get(normName) ?? 0) + 1);
     }
   }
 
+  for (const action of actions) {
+    const pCode = action.purchaseShortcode ?? defaultPurchaseCode;
+    const pInfo = pCode ? purchaseInfoByCode.get(pCode) : undefined;
+    let tier = await classifyActionAutoTier(
+      db,
+      action,
+      pInfo,
+      prodInfoByCode,
+      observedUrls,
+    );
+    if (
+      tier === 2 &&
+      action.kind === "link_expense_product" &&
+      action.createProduct
+    ) {
+      const sku = action.createProduct.sku?.trim().toLowerCase();
+      const skuKey = sku && pInfo?.vendorId ? `${pInfo.vendorId}:${sku}` : null;
+      const normName = action.createProduct.name.trim().toLowerCase();
+      if (
+        (skuKey && (createSkuCounts.get(skuKey) ?? 0) > 1) ||
+        (normName && (createNameCounts.get(normName) ?? 0) > 1)
+      ) {
+        tier = 3;
+      }
+    }
+    tierByActionId.set(action.id, tier);
+    if (tier === 1 || tier === 2) autoActionIds.push(action.id);
+    else reviewActionIds.push(action.id);
+  }
+
   return { autoActionIds, reviewActionIds, tierByActionId };
+}
+
+function validateProposalActionReferences(
+  actions: readonly BrowserRepairAction[],
+  runInput: PurchaseRepairRunInput,
+  expensesByPurchase: ReadonlyMap<string, ReadonlySet<string>>,
+  observedStagedKeys: ReadonlySet<string>,
+  observedUrls: ReadonlySet<string>,
+  settings: Awaited<ReturnType<typeof readMemberSettings>>,
+) {
+  const defaultPurchaseCode =
+    runInput.targetKind !== "vendor_account" &&
+    runInput.targetKind !== "product"
+      ? runInput.purchaseShortcode
+      : "";
+  for (const action of actions) {
+    if (action.kind === "link_expense_product") {
+      const targetCode = action.purchaseShortcode ?? defaultPurchaseCode;
+      if (!expensesByPurchase.get(targetCode)?.has(action.expenseShortcode)) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Expense ${action.expenseShortcode} does not belong to target Purchase ${targetCode}.`,
+        );
+      }
+      if (!action.existingProductShortcode && !action.createProduct) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Action ${action.id} must specify existingProductShortcode or createProduct.`,
+        );
+      }
+      if (
+        action.createProduct?.stagedMediaKey &&
+        !observedStagedKeys.has(action.createProduct.stagedMediaKey)
+      ) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Action ${action.id} references staged media not observed in this Run.`,
+        );
+      }
+      if (action.createProduct?.productUrl) {
+        const parsed = parseVerifiedBrowserUrl(action.createProduct.productUrl);
+        if (
+          !parsed ||
+          !isOriginAllowedForRun(
+            parsed.hostname,
+            runInput.allowedOrigins,
+            settings,
+          )
+        ) {
+          throw createAppError(
+            "OPERATION_KIND_UNSUPPORTED",
+            `Action ${action.id} references a productUrl outside this Run's approved origins.`,
+          );
+        }
+      }
+    } else if (action.kind === "attach_product_cover") {
+      if (!observedStagedKeys.has(action.stagedMediaKey)) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Action ${action.id} references staged media not observed in this Run.`,
+        );
+      }
+    } else if (action.kind === "update_purchase_metadata") {
+      if (action.orderLocatorUrl) {
+        const parsed = parseVerifiedBrowserUrl(action.orderLocatorUrl);
+        if (
+          !parsed ||
+          !isOriginAllowedForRun(
+            parsed.hostname,
+            runInput.allowedOrigins,
+            settings,
+          ) ||
+          !observedUrls.has(parsed.toString())
+        ) {
+          throw createAppError(
+            "OPERATION_KIND_UNSUPPORTED",
+            `Action ${action.id} references an orderLocatorUrl that was not observed on an approved origin in this Run.`,
+          );
+        }
+      }
+    } else if (action.kind === "record_browser_evidence") {
+      if (action.detailUrl) {
+        const parsed = parseVerifiedBrowserUrl(action.detailUrl);
+        if (
+          !parsed ||
+          !isOriginAllowedForRun(
+            parsed.hostname,
+            runInput.allowedOrigins,
+            settings,
+          ) ||
+          !observedUrls.has(parsed.toString())
+        ) {
+          throw createAppError(
+            "OPERATION_KIND_UNSUPPORTED",
+            `Action ${action.id} references a detailUrl that was not observed on an approved origin in this Run.`,
+          );
+        }
+      }
+      for (const ev of action.productEvidence ?? []) {
+        const parsed = parseVerifiedBrowserUrl(ev.url);
+        if (
+          !parsed ||
+          !isOriginAllowedForRun(
+            parsed.hostname,
+            runInput.allowedOrigins,
+            settings,
+          )
+        ) {
+          throw createAppError(
+            "OPERATION_KIND_UNSUPPORTED",
+            `Action ${action.id} references productEvidence URL outside this Run's approved origins.`,
+          );
+        }
+      }
+    }
+  }
 }
 
 export async function saveBrowserRepairProposal(
@@ -3262,117 +3590,23 @@ export async function saveBrowserRepairProposal(
 
   const [observedStagedKeys, observedUrls, settings] = await Promise.all([
     collectRunObservedStagedKeys(db, runId, input.generation),
-    collectRunObservedUrls(db, runId, input.generation, loaded.input.initialUrl),
+    collectRunObservedUrls(
+      db,
+      runId,
+      input.generation,
+      loaded.input.initialUrl,
+    ),
     readMemberSettings(db, loaded.member),
   ]);
 
-  for (const action of input.proposal.actions) {
-    if (action.kind === "link_expense_product") {
-      const targetCode =
-        action.purchaseShortcode ??
-        (loaded.input.targetKind !== "vendor_account" &&
-        loaded.input.targetKind !== "product"
-          ? loaded.input.purchaseShortcode
-          : "");
-      const validExpenses = expensesByPurchase.get(targetCode);
-      if (!validExpenses?.has(action.expenseShortcode)) {
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          `Expense ${action.expenseShortcode} does not belong to target Purchase ${targetCode}.`,
-        );
-      }
-      if (!action.existingProductShortcode && !action.createProduct) {
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          `Action ${action.id} must specify existingProductShortcode or createProduct.`,
-        );
-      }
-      if (
-        action.createProduct?.stagedMediaKey &&
-        !observedStagedKeys.has(action.createProduct.stagedMediaKey)
-      ) {
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          `Action ${action.id} references staged media not observed in this Run.`,
-        );
-      }
-      if (action.createProduct?.productUrl) {
-        const parsed = parseVerifiedBrowserUrl(action.createProduct.productUrl);
-        if (
-          !parsed ||
-          !isOriginAllowedForRun(
-            parsed.hostname,
-            loaded.input.allowedOrigins,
-            settings,
-          )
-        ) {
-          throw createAppError(
-            "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references a productUrl outside this Run's approved origins.`,
-          );
-        }
-      }
-    } else if (action.kind === "attach_product_cover") {
-      if (!observedStagedKeys.has(action.stagedMediaKey)) {
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          `Action ${action.id} references staged media not observed in this Run.`,
-        );
-      }
-    } else if (action.kind === "update_purchase_metadata") {
-      if (action.orderLocatorUrl) {
-        const parsed = parseVerifiedBrowserUrl(action.orderLocatorUrl);
-        if (
-          !parsed ||
-          !isOriginAllowedForRun(
-            parsed.hostname,
-            loaded.input.allowedOrigins,
-            settings,
-          ) ||
-          !observedUrls.has(parsed.toString())
-        ) {
-          throw createAppError(
-            "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references an orderLocatorUrl that was not observed on an approved origin in this Run.`,
-          );
-        }
-      }
-    } else if (action.kind === "record_browser_evidence") {
-      if (action.detailUrl) {
-        const parsed = parseVerifiedBrowserUrl(action.detailUrl);
-        if (
-          !parsed ||
-          !isOriginAllowedForRun(
-            parsed.hostname,
-            loaded.input.allowedOrigins,
-            settings,
-          ) ||
-          !observedUrls.has(parsed.toString())
-        ) {
-          throw createAppError(
-            "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references a detailUrl that was not observed on an approved origin in this Run.`,
-          );
-        }
-      }
-      for (const ev of action.productEvidence ?? []) {
-        const parsed = parseVerifiedBrowserUrl(ev.url);
-        if (
-          !parsed ||
-          !isOriginAllowedForRun(
-            parsed.hostname,
-            loaded.input.allowedOrigins,
-            settings,
-          )
-        ) {
-          throw createAppError(
-            "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references productEvidence URL outside this Run's approved origins.`,
-          );
-        }
-      }
-    }
-  }
+  validateProposalActionReferences(
+    input.proposal.actions,
+    loaded.input,
+    expensesByPurchase,
+    observedStagedKeys,
+    observedUrls,
+    settings,
+  );
 
   for (const finding of input.proposal.findings) {
     if (finding.sourceUrl) {
@@ -3481,6 +3715,39 @@ export async function saveBrowserRepairProposal(
           pendingReviewActionIds: existing.applyResult?.pendingReviewActionIds,
           applyResult: existing.applyResult ?? null,
         };
+      }
+
+      // Transactionally lock and revalidate the Run before performing any
+      // automatic Tier 1-2 repairs or persisting the proposal.
+      const [lockedRun] = await tx
+        .select({
+          status: runTable.status,
+          dispatchEventId: runTable.dispatchEventId,
+          actorUserId: runTable.actorUserId,
+          ledgerPartyId: runTable.ledgerPartyId,
+        })
+        .from(runTable)
+        .where(
+          and(
+            eq(runTable.id, runId),
+            eq(runTable.purpose, runPurpose.enum.purchase_repair),
+            isNull(runTable.deletedAt),
+            isNull(runTable.retiredAt),
+          ),
+        )
+        .for("no key update")
+        .limit(1);
+      if (
+        !lockedRun ||
+        lockedRun.status !== "running" ||
+        lockedRun.dispatchEventId !== input.generation ||
+        lockedRun.actorUserId !== loaded.member.userId ||
+        lockedRun.ledgerPartyId !== loaded.member.ledgerPartyId
+      ) {
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Run is no longer active for this generation.",
+        );
       }
 
       const now = new Date();
@@ -4072,6 +4339,30 @@ export async function loadAuthorizedStagedImageBytes(
   ) {
     return null;
   }
+  const [runScreenshot] = await repositoryQueries(db)
+    .select({
+      storageKey: browserRunScreenshot.storageKey,
+      contentType: browserRunScreenshot.contentType,
+    })
+    .from(browserRunScreenshot)
+    .where(
+      and(
+        eq(browserRunScreenshot.runId, scope.public.runId),
+        eq(browserRunScreenshot.imageShortcode, uploadId),
+        eq(browserRunScreenshot.userId, actor.userId),
+        eq(browserRunScreenshot.ledgerPartyId, party.id),
+      ),
+    )
+    .limit(1);
+  if (runScreenshot) {
+    const shotResponse = await getS3Object(runScreenshot.storageKey);
+    if (!shotResponse.ok) return null;
+    return {
+      body: shotResponse.body,
+      contentType: runScreenshot.contentType,
+    };
+  }
+
   const commands = await repositoryQueries(db)
     .select({ observation: browserAgentCommand.observation })
     .from(browserAgentCommand)
@@ -4151,39 +4442,6 @@ export async function loadAuthorizedStagedImageBytes(
     }),
     contentType: imgRow.contentType || "application/octet-stream",
   };
-}
-
-async function collectRunObservedUrls(
-  db: Database,
-  runId: RunId,
-  generation: string,
-): Promise<Set<string>> {
-  const rows = await repositoryQueries(db)
-    .select({
-      url: browserAgentCommand.url,
-      observation: browserAgentCommand.observation,
-    })
-    .from(browserAgentCommand)
-    .where(
-      and(
-        eq(browserAgentCommand.runId, runId),
-        eq(browserAgentCommand.generation, generation),
-        eq(browserAgentCommand.status, "completed"),
-      ),
-    );
-  const urls = new Set<string>();
-  const add = (raw: string | null | undefined) => {
-    const parsed = parseVerifiedBrowserUrl(raw);
-    if (parsed) urls.add(parsed.toString());
-  };
-  for (const row of rows) {
-    add(row.url);
-    add(row.observation?.finalUrl);
-    for (const link of row.observation?.links ?? []) {
-      add(link.href);
-    }
-  }
-  return urls;
 }
 
 /**
@@ -4708,6 +4966,7 @@ async function attachPreboundImageInTx(
 type ApplyExpenseRow = {
   id: string;
   shortcode: string;
+  name: string;
   productId: ProductId | null;
   kind: string;
   amountMinor: bigint | number | null;
@@ -4746,44 +5005,213 @@ type ApplyRepairContext = {
   requireUnlinkedForAuto: boolean;
 };
 
+async function createProductForLinkAction(
+  ctx: ApplyRepairContext,
+  createSpec: NonNullable<
+    Extract<
+      BrowserRepairAction,
+      { kind: "link_expense_product" }
+    >["createProduct"]
+  >,
+): Promise<
+  | {
+      ok: true;
+      productShortcode: string;
+      attachedImageShortcode?: ImageShortcode;
+    }
+  | { ok: false; detail: string }
+> {
+  const requestedStagedKey = createSpec.stagedMediaKey
+    ? imageShortcode.safeParse(createSpec.stagedMediaKey)
+    : null;
+  if (
+    requestedStagedKey &&
+    (!requestedStagedKey.success ||
+      !ctx.preboundImages.has(requestedStagedKey.data))
+  ) {
+    return {
+      ok: false,
+      detail:
+        "Staged cover image failed digest verification or is no longer available; skipped creating Product.",
+    };
+  }
+  const parsedProdUrl = createSpec.productUrl
+    ? parseVerifiedBrowserUrl(createSpec.productUrl)
+    : null;
+  const safeProdUrl =
+    parsedProdUrl &&
+    isOriginAllowedForRun(
+      parsedProdUrl.hostname,
+      ctx.allowedOrigins,
+      ctx.settings,
+    )
+      ? parsedProdUrl.toString()
+      : undefined;
+  const resolvedBrandCode = await tryResolveBrandCode(ctx.db, createSpec.brand);
+  const noteParts = [
+    !resolvedBrandCode && createSpec.brand
+      ? `Brand: ${createSpec.brand}`
+      : null,
+    safeProdUrl ? `Observed from ${safeProdUrl}` : null,
+  ].filter((part): part is string => Boolean(part));
+
+  // Persist typed retailer_sku through Product create and fail closed on any
+  // issuer resolution error or collision (for both auto and member-approved
+  // creation) so we never drop a SKU and silently create a duplicate Product.
+  let externalIds:
+    | Array<{
+        source: string;
+        kind: "retailer_sku";
+        externalId: string;
+        url?: string;
+      }>
+    | undefined;
+  const sku = createSpec.sku?.trim();
+  if (sku && ctx.vendorId) {
+    let issuerSource: string;
+    try {
+      issuerSource = await resolveProductIdentifierSource(ctx.db, {
+        vendorId: ctx.vendorId,
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        detail:
+          error instanceof Error
+            ? `Could not verify SKU "${sku}" issuer namespace (${error.message}); refusing Product creation.`
+            : `Could not verify SKU "${sku}" issuer namespace; refusing Product creation.`,
+      };
+    }
+    const skuSources = await resolveCandidateSkuSources(
+      ctx.db,
+      ctx.vendorId,
+      ctx.vendorSlug,
+    );
+    if (!skuSources.includes(issuerSource)) skuSources.unshift(issuerSource);
+    const cols = await findProductExternalIdCollisions(ctx.db, {
+      identifiers: skuSources.map((source) => ({
+        source,
+        kind: "retailer_sku" as const,
+        externalId: sku,
+      })),
+    });
+    const existingOwner = cols.results.find((r) => r.products.length > 0)
+      ?.products[0];
+    if (existingOwner) {
+      return {
+        ok: false,
+        detail: `SKU "${sku}" already belongs to ${existingOwner.id}; refusing duplicate Product creation.`,
+      };
+    }
+    externalIds = [
+      {
+        source: issuerSource,
+        kind: "retailer_sku",
+        externalId: sku,
+        ...(safeProdUrl ? { url: safeProdUrl } : {}),
+      },
+    ];
+  }
+
+  const created = await executeEntity(
+    ctx.kernelCtx,
+    entityBrowserMutationCommandSchema.parse({
+      action: "create",
+      entity: "product",
+      data: {
+        name: createSpec.name,
+        ...(resolvedBrandCode ? { brandId: resolvedBrandCode } : {}),
+        ...(externalIds ? { externalIds } : {}),
+        ...(noteParts.length > 0 ? { notes: noteParts.join("\n") } : {}),
+      },
+    }),
+  );
+  const createdId = (created as { item?: { id?: unknown } }).item?.id;
+  if (typeof createdId !== "string") {
+    throw new Error("Creating Product returned no shortcode.");
+  }
+  let attachedImageShortcode: ImageShortcode | undefined;
+  if (requestedStagedKey?.success) {
+    const attachedImageId = await attachPreboundImageInTx(
+      ctx.db,
+      ctx.member,
+      ctx.preboundImages,
+      ctx.actor,
+      createdId,
+      requestedStagedKey.data,
+      safeProdUrl ?? ctx.sourcePageUrl,
+    );
+    if (!attachedImageId) {
+      throw new Error(
+        "Staged cover image could not be attached (reservation unavailable or grant revoked); rolled back Product creation.",
+      );
+    }
+    attachedImageShortcode = attachedImageId;
+  }
+  const productUuid = await resolveLiveShortcode(ctx.db, createdId, "product");
+  if (productUuid && ctx.vendorId && safeProdUrl) {
+    await recordProductEvidence(ctx.db, ctx.member, {
+      vendorId: ctx.vendorId,
+      productId: parseEntityId("product", productUuid),
+      url: safeProdUrl,
+      sku: createSpec.sku ?? null,
+    });
+  }
+  return {
+    ok: true,
+    productShortcode: createdId,
+    ...(attachedImageShortcode ? { attachedImageShortcode } : {}),
+  };
+}
+
 async function applyLinkExpenseProductAction(
   ctx: ApplyRepairContext,
   action: Extract<BrowserRepairAction, { kind: "link_expense_product" }>,
 ): Promise<BrowserRepairActionOutcome> {
+  const failOutcome = (detail: string): BrowserRepairActionOutcome => ({
+    actionId: action.id,
+    kind: action.kind,
+    status: "failed",
+    detail,
+    decisionSource: ctx.decisionSource,
+    ...(ctx.tier ? { tier: ctx.tier } : {}),
+  });
   const targetExpense = ctx.expenseByShortcode.get(action.expenseShortcode);
   if (!ctx.purchaseRow || !targetExpense) {
-    return {
-      actionId: action.id,
-      kind: action.kind,
-      status: "failed",
-      detail: `Expense ${action.expenseShortcode} not found on target Purchase.`,
-      decisionSource: ctx.decisionSource,
-      ...(ctx.tier ? { tier: ctx.tier } : {}),
-    };
+    return failOutcome(
+      `Expense ${action.expenseShortcode} not found on target Purchase.`,
+    );
   }
-  if (ctx.requireUnlinkedForAuto && targetExpense.productId !== null) {
-    return {
-      actionId: action.id,
-      kind: action.kind,
-      status: "failed",
-      detail: `Expense ${action.expenseShortcode} is already linked to a Product; refusing automatic overwrite.`,
-      decisionSource: ctx.decisionSource,
-      ...(ctx.tier ? { tier: ctx.tier } : {}),
-    };
+  if (ctx.requireUnlinkedForAuto) {
+    const [liveExp] = await repositoryQueries(ctx.db)
+      .select({ productId: expense.productId })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.id, parseEntityId("expense", targetExpense.id)),
+          notDeleted(expense),
+        ),
+      )
+      .limit(1);
+    if (!liveExp || liveExp.productId !== null) {
+      return failOutcome(
+        `Expense ${action.expenseShortcode} is already linked to a Product; refusing automatic overwrite.`,
+      );
+    }
   }
   const allExpenses = [...ctx.expenseByShortcode.values()];
   const principalCount = allExpenses.filter(
-    (e) => e.kind === expenseLineKind.enum.principal,
+    (e) => e.kind === expenseLineKindSchema.enum.principal,
   ).length;
   const hasSeparateCharges = allExpenses.some(
-    (e) => e.kind !== expenseLineKind.enum.principal,
+    (e) => e.kind !== expenseLineKindSchema.enum.principal,
   );
   const landedCostAttribution = Boolean(
     principalCount === 1 &&
-      !hasSeparateCharges &&
-      ctx.purchaseRow.statedTotal !== null &&
-      targetExpense.amountMinor !== null &&
-      Number(targetExpense.amountMinor) === Number(ctx.purchaseRow.statedTotal),
+    !hasSeparateCharges &&
+    ctx.purchaseRow.statedTotal !== null &&
+    targetExpense.amountMinor !== null &&
+    Number(targetExpense.amountMinor) === Number(ctx.purchaseRow.statedTotal),
   );
 
   let productShortcode = action.existingProductShortcode;
@@ -4797,153 +5225,72 @@ async function applyLinkExpenseProductAction(
       "product",
     );
     if (!liveProductId) {
-      return {
-        actionId: action.id,
-        kind: action.kind,
-        status: "failed",
-        detail: `Existing Product ${productShortcode} was not found.`,
-        decisionSource: ctx.decisionSource,
-        ...(ctx.tier ? { tier: ctx.tier } : {}),
-      };
+      return failOutcome(`Existing Product ${productShortcode} was not found.`);
+    }
+    if (ctx.requireUnlinkedForAuto) {
+      const stillUniqueExact = await isUniqueExactProductMatchForTitle(
+        ctx.db,
+        targetExpense.name,
+        productShortcode,
+      );
+      if (!stillUniqueExact) {
+        return failOutcome(
+          `Existing Product ${productShortcode} is no longer a unique exact match for ${action.expenseShortcode}; refusing automatic link.`,
+        );
+      }
     }
   } else if (action.createProduct) {
-    const requestedStagedKey = action.createProduct.stagedMediaKey
-      ? imageShortcode.safeParse(action.createProduct.stagedMediaKey)
-      : null;
-    if (
-      requestedStagedKey &&
-      (!requestedStagedKey.success ||
-        !ctx.preboundImages.has(requestedStagedKey.data))
-    ) {
-      return {
-        actionId: action.id,
-        kind: action.kind,
-        status: "failed",
-        detail:
-          "Staged cover image failed digest verification or is no longer available; skipped creating Product.",
-        decisionSource: ctx.decisionSource,
-        ...(ctx.tier ? { tier: ctx.tier } : {}),
-      };
-    }
-    const parsedProdUrl = action.createProduct.productUrl
-      ? parseVerifiedBrowserUrl(action.createProduct.productUrl)
-      : null;
-    const safeProdUrl =
-      parsedProdUrl &&
-      isOriginAllowedForRun(
-        parsedProdUrl.hostname,
-        ctx.allowedOrigins,
-        ctx.settings,
-      )
-        ? parsedProdUrl.toString()
-        : undefined;
-    // Resolve real Brand reference (`brandId`) instead of dumping brand into notes.
-    let resolvedBrandCode: string | null = null;
-    if (action.createProduct.brand) {
-      try {
-        resolvedBrandCode = await resolveProductBrandName(
-          ctx.db,
-          action.createProduct.brand,
-        );
-      } catch {
-        resolvedBrandCode = null;
-      }
-    }
-    const noteParts = [
-      !resolvedBrandCode && action.createProduct.brand
-        ? `Brand: ${action.createProduct.brand}`
-        : null,
-      safeProdUrl ? `Observed from ${safeProdUrl}` : null,
-    ].filter((part): part is string => Boolean(part));
-    const created = await executeEntity(
-      ctx.kernelCtx,
-      entityBrowserMutationCommandSchema.parse({
-        action: "create",
-        entity: "product",
-        data: {
-          name: action.createProduct.name,
-          ...(resolvedBrandCode ? { brandId: resolvedBrandCode } : {}),
-          ...(noteParts.length > 0 ? { notes: noteParts.join("\n") } : {}),
-        },
-      }),
-    );
-    const createdId = (created as { item?: { id?: unknown } }).item?.id;
-    if (typeof createdId !== "string") {
-      throw new Error("Creating Product returned no shortcode.");
-    }
-    productShortcode = createdId;
-    createdProductShortcode = createdId;
-    if (requestedStagedKey?.success) {
-      const attachedImageId = await attachPreboundImageInTx(
-        ctx.db,
-        ctx.member,
-        ctx.preboundImages,
-        ctx.actor,
-        productShortcode,
-        requestedStagedKey.data,
-        safeProdUrl ?? ctx.sourcePageUrl,
-      );
-      if (!attachedImageId) {
-        throw new Error(
-          "Staged cover image could not be attached (reservation unavailable or grant revoked); rolled back Product creation.",
-        );
-      }
-      attachedImageShortcode = attachedImageId;
-    }
-    const productUuid = await resolveLiveShortcode(
-      ctx.db,
-      productShortcode,
-      "product",
-    );
-    if (productUuid) {
-      const prodId = parseEntityId("product", productUuid);
-      if (ctx.vendorId && safeProdUrl) {
-        await recordProductEvidence(ctx.db, ctx.member, {
-          vendorId: ctx.vendorId,
-          productId: prodId,
-          url: safeProdUrl,
-          sku: action.createProduct.sku ?? null,
-        });
-      }
-      // Persist typed issuer SKU in entityExternalId when collision-free (never stuff into `model`).
-      const sku = action.createProduct.sku?.trim();
-      if (sku && ctx.vendorSlug) {
-        const cols = await findProductExternalIdCollisions(ctx.db, {
-          identifiers: [
-            { source: ctx.vendorSlug, kind: "sku", externalId: sku },
-          ],
-        });
-        if (cols.collisions.length === 0) {
-          await repositoryQueries(ctx.db)
-            .insert(entityExternalId)
-            .values({
-              entityType: "product",
-              entityId: prodId,
-              source: ctx.vendorSlug,
-              kind: "sku",
-              externalId: sku,
-              url: safeProdUrl ?? null,
-            })
-            .onConflictDoNothing();
-        }
-      }
-    }
+    const created = await createProductForLinkAction(ctx, action.createProduct);
+    if (!created.ok) return failOutcome(created.detail);
+    productShortcode = created.productShortcode;
+    createdProductShortcode = created.productShortcode;
+    attachedImageShortcode = created.attachedImageShortcode;
   }
   if (!productShortcode) {
-    return {
-      actionId: action.id,
-      kind: action.kind,
-      status: "failed",
-      detail: "No target Product specified.",
-      decisionSource: ctx.decisionSource,
-      ...(ctx.tier ? { tier: ctx.tier } : {}),
-    };
+    return failOutcome("No target Product specified.");
   }
   const linkedProductUuid = await resolveLiveShortcode(
     ctx.db,
     productShortcode,
     "product",
   );
+  // Capture live prior productId, shortcode, and productQuantity right before
+  // writing, and re-enforce the unlinked guard for automatic Tier 2 writes.
+  const [liveExpBeforeWrite] = await repositoryQueries(ctx.db)
+    .select({
+      productId: expense.productId,
+      productQuantity: expense.productQuantity,
+    })
+    .from(expense)
+    .where(
+      and(
+        eq(expense.id, parseEntityId("expense", targetExpense.id)),
+        notDeleted(expense),
+      ),
+    )
+    .limit(1);
+  if (!liveExpBeforeWrite) {
+    return failOutcome(
+      `Expense ${action.expenseShortcode} was deleted before linking.`,
+    );
+  }
+  if (ctx.requireUnlinkedForAuto && liveExpBeforeWrite.productId !== null) {
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      `Expense ${action.expenseShortcode} was concurrently linked; refusing automatic overwrite.`,
+    );
+  }
+  const prevProductId = liveExpBeforeWrite.productId;
+  const prevProductQuantity = liveExpBeforeWrite.productQuantity ?? null;
+  let prevProductShortcode: string | null = null;
+  if (prevProductId) {
+    const [prevProd] = await repositoryQueries(ctx.db)
+      .select({ shortcode: product.shortcode })
+      .from(product)
+      .where(eq(product.id, prevProductId))
+      .limit(1);
+    prevProductShortcode = prevProd?.shortcode ?? null;
+  }
   await executeEntity(
     ctx.kernelCtx,
     entityBrowserMutationCommandSchema.parse({
@@ -4953,7 +5300,22 @@ async function applyLinkExpenseProductAction(
       data: { productId: productShortcode },
     }),
   );
-  const prevProductId = targetExpense.productId;
+  // Read final post-link expense productQuantity and created Product updatedAt
+  // AFTER executeEntity so linking's touch to Product.updatedAt is included.
+  const [liveExpAfterWrite] = await repositoryQueries(ctx.db)
+    .select({ productQuantity: expense.productQuantity })
+    .from(expense)
+    .where(eq(expense.id, parseEntityId("expense", targetExpense.id)))
+    .limit(1);
+  let createdProductUpdatedAt: string | undefined;
+  if (createdProductShortcode && linkedProductUuid) {
+    const [createdProdRow] = await repositoryQueries(ctx.db)
+      .select({ updatedAt: product.updatedAt })
+      .from(product)
+      .where(eq(product.id, parseEntityId("product", linkedProductUuid)))
+      .limit(1);
+    createdProductUpdatedAt = createdProdRow?.updatedAt.toISOString();
+  }
   targetExpense.productId = linkedProductUuid
     ? parseEntityId("product", linkedProductUuid)
     : null;
@@ -4964,9 +5326,17 @@ async function applyLinkExpenseProductAction(
     expenseShortcode: action.expenseShortcode,
     productShortcode,
     ...(createdProductShortcode ? { createdProductShortcode } : {}),
+    ...(createdProductUpdatedAt ? { createdProductUpdatedAt } : {}),
     ...(attachedImageShortcode ? { attachedImageShortcode } : {}),
-    before: { productId: prevProductId ?? null },
-    after: { productId: linkedProductUuid ?? null },
+    before: {
+      productId: prevProductId ?? null,
+      productShortcode: prevProductShortcode,
+      productQuantity: prevProductQuantity,
+    },
+    after: {
+      productId: linkedProductUuid ?? null,
+      productQuantity: liveExpAfterWrite?.productQuantity ?? null,
+    },
   };
   return {
     actionId: action.id,
@@ -5020,17 +5390,35 @@ async function applyUpdateProductMetadataAction(
     })
     .from(product)
     .where(eq(product.id, parseEntityId("product", productUuid)))
+    .for("no key update")
     .limit(1);
   const patch: Record<string, unknown> = {};
-  if (action.name) patch.name = action.name;
-  let resolvedBrandCode: string | null = null;
-  if (action.brand) {
-    try {
-      resolvedBrandCode = await resolveProductBrandName(ctx.db, action.brand);
-      if (resolvedBrandCode) patch.brandId = resolvedBrandCode;
-    } catch {
-      resolvedBrandCode = null;
+  if (action.name) {
+    if (ctx.requireUnlinkedForAuto) {
+      return {
+        actionId: action.id,
+        kind: action.kind,
+        status: "failed",
+        detail: `Product ${action.productShortcode} rename requires member review; refusing automatic overwrite.`,
+        decisionSource: ctx.decisionSource,
+        ...(ctx.tier ? { tier: ctx.tier } : {}),
+      };
     }
+    patch.name = action.name;
+  }
+  const resolvedBrandCode = await tryResolveBrandCode(ctx.db, action.brand);
+  if (resolvedBrandCode) {
+    if (ctx.requireUnlinkedForAuto && existingProduct?.brandId) {
+      return {
+        actionId: action.id,
+        kind: action.kind,
+        status: "failed",
+        detail: `Product ${action.productShortcode} already has a brand; refusing automatic overwrite.`,
+        decisionSource: ctx.decisionSource,
+        ...(ctx.tier ? { tier: ctx.tier } : {}),
+      };
+    }
+    patch.brandId = resolvedBrandCode;
   }
   const noteAdditions = [
     !resolvedBrandCode && action.brand ? `Brand: ${action.brand}` : null,
@@ -5113,13 +5501,28 @@ async function applyUpdatePurchaseMetadataAction(
   }
   const beforeOrderId = ctx.runningOrderId.value;
   const beforeNotes = ctx.runningNotes.value || null;
-  let beforeLocatorUrl: string | null = null;
-  let beforeLocatorExisted = false;
   let writtenOrderKey: string | undefined;
-  let writtenLocatorUrl: string | null = null;
+  let locatorWrite: Extract<
+    OrderLocatorUpsertResult,
+    { written: true }
+  > | null = null;
 
   const patch: Record<string, unknown> = {};
   if (action.orderId) {
+    if (
+      ctx.requireUnlinkedForAuto &&
+      beforeOrderId &&
+      beforeOrderId !== action.orderId
+    ) {
+      return {
+        actionId: action.id,
+        kind: action.kind,
+        status: "failed",
+        detail: `${ctx.purchaseRow.shortcode} already has orderId ${beforeOrderId}; refusing automatic overwrite.`,
+        decisionSource: ctx.decisionSource,
+        ...(ctx.tier ? { tier: ctx.tier } : {}),
+      };
+    }
     patch.orderId = action.orderId;
     ctx.runningOrderId.value = action.orderId;
   }
@@ -5150,29 +5553,26 @@ async function applyUpdatePurchaseMetadataAction(
     ) {
       const key = orderMemoryKey(ctx.runningOrderId.value ?? "");
       if (key) {
-        const [prevLoc] = await repositoryQueries(ctx.db)
-          .select({ detailUrl: browserOrderLocator.detailUrl })
-          .from(browserOrderLocator)
-          .where(
-            and(
-              eq(browserOrderLocator.ledgerPartyId, ctx.member.ledgerPartyId),
-              eq(browserOrderLocator.vendorId, ctx.vendorId),
-              eq(browserOrderLocator.orderKey, key),
-            ),
-          )
-          .limit(1);
-        beforeLocatorExisted = Boolean(prevLoc);
-        beforeLocatorUrl = prevLoc?.detailUrl ?? null;
+        const locResult = await upsertOrderLocatorForRepair(
+          ctx.db,
+          ctx.member,
+          {
+            vendorId: ctx.vendorId,
+            orderKey: key,
+            orderId: ctx.runningOrderId.value,
+            purchaseId: ctx.purchaseId,
+            detailUrl: parsed.toString(),
+            onlyIfEmptyOrMatchingDetailUrl: ctx.requireUnlinkedForAuto,
+          },
+        );
+        if (!locResult.written) {
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "Order locator already points to a different URL; refusing automatic overwrite.",
+          );
+        }
         writtenOrderKey = key;
-        writtenLocatorUrl = parsed.toString();
-        await recordOrderMemory(ctx.db, ctx.member, {
-          vendorId: ctx.vendorId,
-          orderKey: key,
-          orderId: ctx.runningOrderId.value,
-          purchaseId: ctx.purchaseId,
-          detailUrl: writtenLocatorUrl,
-          fingerprint: null,
-        });
+        locatorWrite = locResult;
         changed = true;
       }
     }
@@ -5196,13 +5596,27 @@ async function applyUpdatePurchaseMetadataAction(
     before: {
       orderId: beforeOrderId,
       notes: beforeNotes,
-      locatorDetailUrl: beforeLocatorUrl,
-      locatorExisted: beforeLocatorExisted,
+      ...(locatorWrite
+        ? {
+            locatorDetailUrl: locatorWrite.before.detailUrl,
+            locatorVerifiedAt: locatorWrite.before.verifiedAt,
+            locatorPurchaseId: locatorWrite.before.purchaseId,
+            locatorOrderId: locatorWrite.before.orderId,
+            locatorExisted: locatorWrite.before.existed,
+          }
+        : {}),
     },
     after: {
       orderId: ctx.runningOrderId.value,
       notes: ctx.runningNotes.value || null,
-      locatorDetailUrl: writtenLocatorUrl,
+      ...(locatorWrite
+        ? {
+            locatorDetailUrl: locatorWrite.after.detailUrl,
+            locatorVerifiedAt: locatorWrite.after.verifiedAt,
+            locatorPurchaseId: locatorWrite.after.purchaseId,
+            locatorOrderId: locatorWrite.after.orderId,
+          }
+        : {}),
     },
   };
   return {
@@ -5222,10 +5636,11 @@ async function applyRecordBrowserEvidenceAction(
   action: Extract<BrowserRepairAction, { kind: "record_browser_evidence" }>,
 ): Promise<BrowserRepairActionOutcome> {
   let recorded = 0;
-  let beforeLocatorUrl: string | null = null;
-  let beforeLocatorExisted = false;
   let writtenOrderKey: string | undefined;
-  let writtenLocatorUrl: string | null = null;
+  let locatorWrite: Extract<
+    OrderLocatorUpsertResult,
+    { written: true }
+  > | null = null;
   if (ctx.vendorId && ctx.purchaseId && action.detailUrl) {
     const parsed = parseVerifiedBrowserUrl(action.detailUrl);
     if (
@@ -5234,33 +5649,33 @@ async function applyRecordBrowserEvidenceAction(
     ) {
       const key = orderMemoryKey(ctx.runningOrderId.value ?? "");
       if (key) {
-        const [prevLoc] = await repositoryQueries(ctx.db)
-          .select({ detailUrl: browserOrderLocator.detailUrl })
-          .from(browserOrderLocator)
-          .where(
-            and(
-              eq(browserOrderLocator.ledgerPartyId, ctx.member.ledgerPartyId),
-              eq(browserOrderLocator.vendorId, ctx.vendorId),
-              eq(browserOrderLocator.orderKey, key),
-            ),
-          )
-          .limit(1);
-        beforeLocatorExisted = Boolean(prevLoc);
-        beforeLocatorUrl = prevLoc?.detailUrl ?? null;
+        const locResult = await upsertOrderLocatorForRepair(
+          ctx.db,
+          ctx.member,
+          {
+            vendorId: ctx.vendorId,
+            orderKey: key,
+            orderId: ctx.runningOrderId.value,
+            purchaseId: ctx.purchaseId,
+            detailUrl: parsed.toString(),
+            onlyIfEmptyOrMatchingDetailUrl: ctx.requireUnlinkedForAuto,
+          },
+        );
+        if (!locResult.written) {
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "Order locator already points to a different URL; refusing automatic overwrite.",
+          );
+        }
         writtenOrderKey = key;
-        writtenLocatorUrl = parsed.toString();
-        await recordOrderMemory(ctx.db, ctx.member, {
-          vendorId: ctx.vendorId,
-          orderKey: key,
-          orderId: ctx.runningOrderId.value,
-          purchaseId: ctx.purchaseId,
-          detailUrl: writtenLocatorUrl,
-          fingerprint: null,
-        });
+        locatorWrite = locResult;
         recorded += 1;
       }
     }
   }
+  const writtenProductEvidence: NonNullable<
+    BrowserRepairUndoRecord["productEvidence"]
+  > = [];
   if (ctx.vendorId && action.productEvidence?.length) {
     for (const ev of action.productEvidence) {
       if (!ctx.allowedProductShortcodes.has(ev.productShortcode)) continue;
@@ -5280,17 +5695,28 @@ async function applyRecordBrowserEvidenceAction(
         "product",
       );
       if (!productUuid) continue;
-      await recordProductEvidence(ctx.db, ctx.member, {
+      const normalizedUrl = verifiedPageUrl(parsed.toString());
+      if (!normalizedUrl) continue;
+      const inserted = await recordProductEvidence(ctx.db, ctx.member, {
         vendorId: ctx.vendorId,
         productId: parseEntityId("product", productUuid),
-        url: parsed.toString(),
+        url: normalizedUrl,
         sku: ev.sku ?? null,
       });
-      recorded += 1;
+      if (inserted) {
+        writtenProductEvidence.push({
+          productId: productUuid,
+          url: normalizedUrl,
+          sku: ev.sku ?? null,
+        });
+        recorded += 1;
+      }
     }
   }
   const undo: BrowserRepairUndoRecord | undefined =
-    recorded > 0 && writtenOrderKey && ctx.vendorId
+    recorded > 0 &&
+    ctx.vendorId &&
+    (writtenOrderKey || writtenProductEvidence.length > 0)
       ? {
           reversible: true,
           kind: "record_browser_evidence",
@@ -5298,14 +5724,27 @@ async function applyRecordBrowserEvidenceAction(
             ? { purchaseShortcode: ctx.purchaseRow.shortcode }
             : {}),
           vendorId: ctx.vendorId,
-          orderKey: writtenOrderKey,
-          before: {
-            locatorDetailUrl: beforeLocatorUrl,
-            locatorExisted: beforeLocatorExisted,
-          },
-          after: {
-            locatorDetailUrl: writtenLocatorUrl,
-          },
+          ...(writtenOrderKey ? { orderKey: writtenOrderKey } : {}),
+          ...(writtenProductEvidence.length > 0
+            ? { productEvidence: writtenProductEvidence }
+            : {}),
+          ...(locatorWrite
+            ? {
+                before: {
+                  locatorDetailUrl: locatorWrite.before.detailUrl,
+                  locatorVerifiedAt: locatorWrite.before.verifiedAt,
+                  locatorPurchaseId: locatorWrite.before.purchaseId,
+                  locatorOrderId: locatorWrite.before.orderId,
+                  locatorExisted: locatorWrite.before.existed,
+                },
+                after: {
+                  locatorDetailUrl: locatorWrite.after.detailUrl,
+                  locatorVerifiedAt: locatorWrite.after.verifiedAt,
+                  locatorPurchaseId: locatorWrite.after.purchaseId,
+                  locatorOrderId: locatorWrite.after.orderId,
+                },
+              }
+            : {}),
         }
       : undefined;
   return {
@@ -5351,6 +5790,64 @@ async function applySingleRepairAction(
         decisionSource: ctx.decisionSource,
         ...(ctx.tier ? { tier: ctx.tier } : {}),
       };
+    }
+    if (ctx.requireUnlinkedForAuto) {
+      const prodUuid = await resolveLiveShortcode(
+        ctx.db,
+        action.productShortcode,
+        "product",
+      );
+      if (!prodUuid) {
+        return {
+          actionId: action.id,
+          kind: action.kind,
+          status: "failed",
+          detail: `Product ${action.productShortcode} was not found.`,
+          decisionSource: ctx.decisionSource,
+          ...(ctx.tier ? { tier: ctx.tier } : {}),
+        };
+      }
+      const [lockedProd] = await repositoryQueries(ctx.db)
+        .select({ id: product.id })
+        .from(product)
+        .where(
+          and(
+            eq(product.id, parseEntityId("product", prodUuid)),
+            notDeleted(product),
+          ),
+        )
+        .for("no key update")
+        .limit(1);
+      if (!lockedProd) {
+        return {
+          actionId: action.id,
+          kind: action.kind,
+          status: "failed",
+          detail: `Product ${action.productShortcode} was not found.`,
+          decisionSource: ctx.decisionSource,
+          ...(ctx.tier ? { tier: ctx.tier } : {}),
+        };
+      }
+      // Query displayable cover existence in a separate statement AFTER
+      // acquiring the Product lock so any concurrent attachment committed
+      // while waiting is visible under Read Committed isolation.
+      const [coverState] = await repositoryQueries(ctx.db)
+        .select({
+          hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+        })
+        .from(product)
+        .where(eq(product.id, lockedProd.id))
+        .limit(1);
+      if (coverState?.hasImage) {
+        return {
+          actionId: action.id,
+          kind: action.kind,
+          status: "failed",
+          detail: `Product ${action.productShortcode} already has a cover image; refusing automatic attach.`,
+          decisionSource: ctx.decisionSource,
+          ...(ctx.tier ? { tier: ctx.tier } : {}),
+        };
+      }
     }
     const attachedImageId = await attachPreboundImageInTx(
       ctx.db,
@@ -5504,12 +6001,15 @@ async function loadPurchaseApplyStateInTx(
       .select({
         id: expense.id,
         shortcode: expense.shortcode,
+        name: expense.name,
         productId: expense.productId,
         kind: expense.lineKind,
         amountMinor: expense.cost,
       })
       .from(expense)
-      .where(and(eq(expense.purchaseId, pRow.id), notDeleted(expense))),
+      .where(and(eq(expense.purchaseId, pRow.id), notDeleted(expense)))
+      .orderBy(asc(expense.id))
+      .for("no key update"),
   ]);
   const expMap = new Map(expRows.map((e) => [e.shortcode, e]));
   const linkedProdIds = [
@@ -5620,6 +6120,85 @@ async function loadApplyTargetStatesInTx(
   };
 }
 
+async function verifyUnchangedMonetaryInTx(
+  txDb: Database,
+  preMonetary: ReadonlyMap<
+    PurchaseId,
+    {
+      statedTotal: bigint | number | null;
+      expenseCosts: ReadonlyMap<string, bigint | number | null>;
+    }
+  >,
+) {
+  if (preMonetary.size === 0) return;
+  const q = repositoryQueries(txDb);
+  const pIds = [...preMonetary.keys()];
+  const [postPurchases, postExpenses] = await Promise.all([
+    q
+      .select({ id: purchase.id, statedTotal: purchase.statedTotal })
+      .from(purchase)
+      .where(and(inArray(purchase.id, pIds), notDeleted(purchase))),
+    q
+      .select({
+        purchaseId: expense.purchaseId,
+        shortcode: expense.shortcode,
+        cost: expense.cost,
+      })
+      .from(expense)
+      .where(and(inArray(expense.purchaseId, pIds), notDeleted(expense))),
+  ]);
+  if (postPurchases.length !== preMonetary.size) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Monetary readback mismatch: target Purchase count changed during repair; rolled back.",
+    );
+  }
+  const postPurchaseById = new Map(postPurchases.map((p) => [p.id, p]));
+  const postExpensesByPurchase = new Map<
+    PurchaseId,
+    Map<string, bigint | number | null>
+  >();
+  for (const e of postExpenses) {
+    if (!e.purchaseId) continue;
+    let map = postExpensesByPurchase.get(e.purchaseId);
+    if (!map) {
+      map = new Map();
+      postExpensesByPurchase.set(e.purchaseId, map);
+    }
+    map.set(e.shortcode, e.cost);
+  }
+  for (const [pId, before] of preMonetary.entries()) {
+    const postP = postPurchaseById.get(pId);
+    if (!postP || String(postP.statedTotal) !== String(before.statedTotal)) {
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        "Monetary readback mismatch on Purchase statedTotal; rolled back.",
+      );
+    }
+    const postExpMap = postExpensesByPurchase.get(pId) ?? new Map();
+    if (postExpMap.size !== before.expenseCosts.size) {
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        "Monetary readback mismatch: Purchase expense rows changed during repair; rolled back.",
+      );
+    }
+    for (const [expCode, beforeCost] of before.expenseCosts.entries()) {
+      if (!postExpMap.has(expCode)) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Monetary readback mismatch: ${expCode} disappeared during repair; rolled back.`,
+        );
+      }
+      if (String(postExpMap.get(expCode)) !== String(beforeCost)) {
+        throw createAppError(
+          "OPERATION_KIND_UNSUPPORTED",
+          `Monetary readback mismatch on ${expCode}; rolled back.`,
+        );
+      }
+    }
+  }
+}
+
 async function executeProposalActionsInTx(opts: {
   txDb: Database;
   runId: RunId;
@@ -5665,7 +6244,10 @@ async function executeProposalActionsInTx(opts: {
   // Snapshot pre-write monetary totals for deterministic post-write readback!
   const preMonetary = new Map<
     PurchaseId,
-    { statedTotal: bigint | number | null; expenseCosts: Map<string, bigint | number | null> }
+    {
+      statedTotal: bigint | number | null;
+      expenseCosts: Map<string, bigint | number | null>;
+    }
   >();
   for (const state of purchaseStates.values()) {
     preMonetary.set(state.purchaseId, {
@@ -5695,10 +6277,18 @@ async function executeProposalActionsInTx(opts: {
     (priorOutcomes ?? []).map((o) => [o.actionId, o]),
   );
   const outcomes: BrowserRepairActionOutcome[] = [];
+  let nextAppliedOrder =
+    (priorOutcomes ?? []).reduce(
+      (max, o, idx) =>
+        o.status === "applied" || o.status === "undone"
+          ? Math.max(max, o.appliedOrder ?? idx)
+          : max,
+      -1,
+    ) + 1;
 
   for (const action of actions) {
     const prior = priorByActionId.get(action.id);
-    if (prior && prior.status === "applied") {
+    if (prior && (prior.status === "applied" || !selectedSet.has(action.id))) {
       outcomes.push(prior);
       continue;
     }
@@ -5772,7 +6362,8 @@ async function executeProposalActionsInTx(opts: {
           vendorId:
             targetPurchaseState?.purchaseRow.vendorId ?? productOnlyVendorId,
           vendorSlug:
-            targetPurchaseState?.purchaseRow.vendorSlug ?? productOnlyVendorSlug,
+            targetPurchaseState?.purchaseRow.vendorSlug ??
+            productOnlyVendorSlug,
           expenseByShortcode:
             targetPurchaseState?.expenseByShortcode ?? new Map(),
           allowedProductShortcodes,
@@ -5787,7 +6378,11 @@ async function executeProposalActionsInTx(opts: {
         };
         return applySingleRepairAction(spCtx, action);
       });
-      outcomes.push(outcome);
+      outcomes.push(
+        outcome.status === "applied"
+          ? { ...outcome, appliedOrder: nextAppliedOrder++ }
+          : outcome,
+      );
     } catch (error) {
       runningNotes.value = notesSnapshot;
       runningOrderId.value = orderIdSnapshot;
@@ -5813,42 +6408,9 @@ async function executeProposalActionsInTx(opts: {
     }
   }
 
-  // Deterministic post-write readback: verify monetary fields were never altered.
-  let readbackVerified = true;
-  let readbackNote = "Verified linked records and unchanged purchase totals.";
-  if (preMonetary.size > 0) {
-    const q = repositoryQueries(txDb);
-    const pIds = [...preMonetary.keys()];
-    const [postPurchases, postExpenses] = await Promise.all([
-      q
-        .select({ id: purchase.id, statedTotal: purchase.statedTotal })
-        .from(purchase)
-        .where(and(inArray(purchase.id, pIds), notDeleted(purchase))),
-      q
-        .select({
-          purchaseId: expense.purchaseId,
-          shortcode: expense.shortcode,
-          cost: expense.cost,
-        })
-        .from(expense)
-        .where(and(inArray(expense.purchaseId, pIds), notDeleted(expense))),
-    ]);
-    for (const p of postPurchases) {
-      const before = preMonetary.get(p.id);
-      if (before && String(p.statedTotal) !== String(before.statedTotal)) {
-        readbackVerified = false;
-        readbackNote = "Monetary readback mismatch on Purchase statedTotal.";
-      }
-    }
-    for (const e of postExpenses) {
-      if (!e.purchaseId) continue;
-      const before = preMonetary.get(e.purchaseId)?.expenseCosts.get(e.shortcode);
-      if (before !== undefined && String(e.cost) !== String(before)) {
-        readbackVerified = false;
-        readbackNote = `Monetary readback mismatch on ${e.shortcode}.`;
-      }
-    }
-  }
+  // Deterministic fail-closed post-write readback: throws on any monetary or
+  // expense-row discrepancy so the surrounding DB transaction rolls back.
+  await verifyUnchangedMonetaryInTx(txDb, preMonetary);
 
   const sources = new Set(
     outcomes
@@ -5864,8 +6426,8 @@ async function executeProposalActionsInTx(opts: {
     failedCount: outcomes.filter((o) => o.status === "failed").length,
     undoneCount: outcomes.filter((o) => o.status === "undone").length,
     decisionSource: resolvedSource,
-    readbackVerified,
-    readbackNote,
+    readbackVerified: true,
+    readbackNote: "Verified linked records and unchanged purchase totals.",
     ...(autoApprovedActionIds ? { autoApprovedActionIds } : {}),
     ...(pendingReviewActionIds ? { pendingReviewActionIds } : {}),
     outcomes,
@@ -6127,6 +6689,334 @@ export async function applyBrowserRepairProposal(
  * reversing; never deletes shared images; archives a newly created Product
  * only when no other live expenses reference it.
  */
+type UndoKernelCtx = {
+  db: Database;
+  actorContext: ActorContext;
+} & ReturnType<typeof buildCrudServices>;
+
+async function undoProductMetadataInTx(
+  txDb: Database,
+  kernelCtx: UndoKernelCtx,
+  undo: BrowserRepairUndoRecord,
+) {
+  if (!undo.productShortcode) return;
+  const prodUuid = await resolveLiveShortcode(
+    txDb,
+    undo.productShortcode,
+    "product",
+  );
+  if (!prodUuid) throw new Error(`${undo.productShortcode} no longer exists.`);
+  const [cur] = await repositoryQueries(txDb)
+    .select({
+      name: product.name,
+      brandId: product.brandId,
+      notes: product.notes,
+    })
+    .from(product)
+    .where(eq(product.id, parseEntityId("product", prodUuid)))
+    .for("no key update")
+    .limit(1);
+  if (
+    !cur ||
+    (cur.name ?? null) !== (undo.after?.name ?? null) ||
+    (cur.brandId ?? null) !== (undo.after?.brandId ?? null) ||
+    (cur.notes ?? null) !== (undo.after?.notes ?? null)
+  ) {
+    throw new Error(
+      `${undo.productShortcode} was edited after Pi updated it; undo skipped.`,
+    );
+  }
+  let prevBrandCode: string | null = null;
+  if (undo.before?.brandId) {
+    const [v] = await repositoryQueries(txDb)
+      .select({ shortcode: vendor.shortcode })
+      .from(vendor)
+      .where(eq(vendor.id, parseEntityId("vendor", undo.before.brandId)))
+      .limit(1);
+    prevBrandCode = v?.shortcode ?? null;
+  }
+  await executeEntity(
+    kernelCtx,
+    entityBrowserMutationCommandSchema.parse({
+      action: "update",
+      entity: "product",
+      id: undo.productShortcode,
+      data: {
+        ...(undo.before?.name ? { name: undo.before.name } : {}),
+        brandId: prevBrandCode,
+        notes: undo.before?.notes ?? null,
+      },
+    }),
+  );
+}
+
+async function undoPurchaseMetadataInTx(
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  txDb: Database,
+  kernelCtx: UndoKernelCtx,
+  partyId: LedgerPartyId,
+  undo: BrowserRepairUndoRecord,
+) {
+  if (!undo.purchaseShortcode) return;
+  const purUuid = await resolveLiveShortcode(
+    txDb,
+    undo.purchaseShortcode,
+    "purchase",
+  );
+  if (!purUuid) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
+  const [cur] = await repositoryQueries(txDb)
+    .select({ orderId: purchase.orderId, notes: purchase.notes })
+    .from(purchase)
+    .where(eq(purchase.id, parseEntityId("purchase", purUuid)))
+    .for("no key update")
+    .limit(1);
+  if (!cur) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
+  const patch: Record<string, unknown> = {};
+  if (undo.before?.orderId !== undefined) {
+    if ((cur.orderId ?? null) !== (undo.after?.orderId ?? null)) {
+      throw new Error(
+        `${undo.purchaseShortcode} orderId was modified after Pi updated it; undo skipped.`,
+      );
+    }
+    patch.orderId = undo.before.orderId;
+  }
+  if (undo.before?.notes !== undefined) {
+    if ((cur.notes ?? null) !== (undo.after?.notes ?? null)) {
+      throw new Error(
+        `${undo.purchaseShortcode} notes were modified after Pi updated them; undo skipped.`,
+      );
+    }
+    patch.notes = undo.before.notes;
+  }
+  if (Object.keys(patch).length > 0) {
+    await executeEntity(
+      kernelCtx,
+      entityBrowserMutationCommandSchema.parse({
+        action: "update",
+        entity: "purchase",
+        id: undo.purchaseShortcode,
+        data: patch,
+      }),
+    );
+  }
+  if (undo.vendorId && undo.orderKey) {
+    await restoreOrderLocatorInTx(tx, partyId, undo);
+  }
+}
+
+async function undoLinkExpenseProductInTx(
+  txDb: Database,
+  kernelCtx: UndoKernelCtx,
+  undo: BrowserRepairUndoRecord,
+) {
+  if (!undo.expenseShortcode) return;
+  const expUuid = await resolveLiveShortcode(
+    txDb,
+    undo.expenseShortcode,
+    "expense",
+  );
+  if (!expUuid) throw new Error(`${undo.expenseShortcode} no longer exists.`);
+  const [expRow] = await repositoryQueries(txDb)
+    .select({
+      productId: expense.productId,
+      productQuantity: expense.productQuantity,
+    })
+    .from(expense)
+    .where(eq(expense.id, parseEntityId("expense", expUuid)))
+    .for("no key update")
+    .limit(1);
+  if (undo.after?.productId && expRow?.productId !== undo.after.productId) {
+    throw new Error(
+      `${undo.expenseShortcode} was modified after Pi linked it; undo skipped.`,
+    );
+  }
+  if (
+    undo.after?.productQuantity !== undefined &&
+    (expRow?.productQuantity ?? null) !== (undo.after.productQuantity ?? null)
+  ) {
+    throw new Error(
+      `${undo.expenseShortcode} quantity was modified after Pi linked it; undo skipped.`,
+    );
+  }
+  // Lock and inspect any newly created Product BEFORE unlinking the expense,
+  // because unlinking touches Product.updatedAt inside expense/crud.ts.
+  let createdProdId: ProductId | null = null;
+  let createdProdUntouched = false;
+  if (undo.createdProductShortcode) {
+    const prodUuid = await resolveLiveShortcode(
+      txDb,
+      undo.createdProductShortcode,
+      "product",
+    );
+    if (prodUuid) {
+      createdProdId = parseEntityId("product", prodUuid);
+      const [prodRow] = await repositoryQueries(txDb)
+        .select({ updatedAt: product.updatedAt })
+        .from(product)
+        .where(and(eq(product.id, createdProdId), notDeleted(product)))
+        .for("no key update")
+        .limit(1);
+      const attachments = await repositoryQueries(txDb)
+        .select({ imageShortcode: imageTable.shortcode })
+        .from(entityAttachment)
+        .innerJoin(imageTable, eq(imageTable.id, entityAttachment.imageId))
+        .where(
+          and(
+            eq(entityAttachment.entityId, createdProdId),
+            notDeleted(entityAttachment),
+            notDeleted(imageTable),
+          ),
+        );
+      const attachmentsUnchanged = undo.attachedImageShortcode
+        ? attachments.length === 1 &&
+          attachments[0]?.imageShortcode === undo.attachedImageShortcode
+        : attachments.length === 0;
+      createdProdUntouched = Boolean(
+        prodRow &&
+        undo.createdProductUpdatedAt &&
+        prodRow.updatedAt.getTime() ===
+          Date.parse(undo.createdProductUpdatedAt) &&
+        attachmentsUnchanged,
+      );
+    }
+  }
+  let restoreProductShortcode: string | null = null;
+  if (undo.before?.productShortcode) {
+    const prevLive = await resolveLiveShortcode(
+      txDb,
+      undo.before.productShortcode,
+      "product",
+    );
+    if (!prevLive) {
+      throw new Error(
+        `Previous Product ${undo.before.productShortcode} no longer exists; undo skipped.`,
+      );
+    }
+    restoreProductShortcode = undo.before.productShortcode;
+  } else if (undo.before?.productId) {
+    const [prevProd] = await repositoryQueries(txDb)
+      .select({ shortcode: product.shortcode })
+      .from(product)
+      .where(
+        and(
+          eq(product.id, parseEntityId("product", undo.before.productId)),
+          notDeleted(product),
+        ),
+      )
+      .limit(1);
+    if (!prevProd) {
+      throw new Error(
+        "Previous linked Product no longer exists; undo skipped.",
+      );
+    }
+    restoreProductShortcode = prevProd.shortcode;
+  }
+  await executeEntity(
+    kernelCtx,
+    entityBrowserMutationCommandSchema.parse({
+      action: "update",
+      entity: "expense",
+      id: undo.expenseShortcode,
+      data: {
+        productId: restoreProductShortcode,
+        ...(restoreProductShortcode !== null &&
+        undo.before?.productQuantity !== undefined
+          ? { productQuantity: undo.before.productQuantity }
+          : {}),
+      },
+    }),
+  );
+  if (undo.createdProductShortcode && createdProdId && createdProdUntouched) {
+    const otherLinks = await repositoryQueries(txDb)
+      .select({ id: expense.id })
+      .from(expense)
+      .where(and(eq(expense.productId, createdProdId), notDeleted(expense)))
+      .limit(1);
+    if (otherLinks.length === 0) {
+      await executeEntity(
+        kernelCtx,
+        entityBrowserMutationCommandSchema.parse({
+          action: "delete",
+          entity: "product",
+          id: undo.createdProductShortcode,
+        }),
+      );
+    }
+  }
+}
+
+async function undoSingleActionInTx(
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  txDb: Database,
+  kernelCtx: UndoKernelCtx,
+  partyId: LedgerPartyId,
+  undo: BrowserRepairUndoRecord,
+) {
+  if (undo.kind === "link_expense_product" && undo.expenseShortcode) {
+    await undoLinkExpenseProductInTx(txDb, kernelCtx, undo);
+    return;
+  }
+
+  if (
+    undo.kind === "attach_product_cover" &&
+    undo.productShortcode &&
+    undo.attachedImageShortcode
+  ) {
+    const [prodUuid, imgUuid] = await Promise.all([
+      resolveLiveShortcode(txDb, undo.productShortcode, "product"),
+      resolveLiveShortcode(txDb, undo.attachedImageShortcode, "image"),
+    ]);
+    if (!prodUuid || !imgUuid) {
+      throw new Error(
+        `Cover image or Product ${undo.productShortcode} no longer exists; undo skipped.`,
+      );
+    }
+    const [existingAtt] = await repositoryQueries(txDb)
+      .select({ id: entityAttachment.id })
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, parseEntityId("product", prodUuid)),
+          eq(entityAttachment.imageId, parseEntityId("image", imgUuid)),
+          notDeleted(entityAttachment),
+        ),
+      )
+      .for("no key update")
+      .limit(1);
+    if (!existingAtt) {
+      throw new Error(
+        `Cover image on ${undo.productShortcode} was already detached; undo skipped.`,
+      );
+    }
+    await detachImagesFromEntity(tx, parseEntityRef("product", prodUuid), [
+      parseEntityId("image", imgUuid),
+    ]);
+    return;
+  }
+
+  if (undo.kind === "update_product_metadata") {
+    await undoProductMetadataInTx(txDb, kernelCtx, undo);
+    return;
+  }
+
+  if (
+    undo.kind === "update_purchase_metadata" ||
+    undo.kind === "note_financial_discrepancy"
+  ) {
+    await undoPurchaseMetadataInTx(tx, txDb, kernelCtx, partyId, undo);
+    return;
+  }
+
+  if (undo.kind === "record_browser_evidence" && undo.vendorId) {
+    if (undo.orderKey) {
+      await restoreOrderLocatorInTx(tx, partyId, undo);
+    }
+    if (undo.productEvidence?.length) {
+      await restoreProductEvidenceInTx(tx, partyId, undo.productEvidence);
+    }
+  }
+}
+
 export async function undoBrowserRepairProposal(
   db: Database,
   actor: { userId: UserId },
@@ -6174,217 +7064,63 @@ export async function undoBrowserRepairProposal(
     const actorCtx = buildActorContext(actor.userId, "api", {
       runId: scope.public.runId,
     });
-    const kernelCtx = {
-      ...buildCrudServices(txDb),
-      db: txDb,
-      actorContext: actorCtx,
-    };
 
-    const nextOutcomes: BrowserRepairActionOutcome[] = [];
+    const nextOutcomes: BrowserRepairActionOutcome[] = [
+      ...row.applyResult.outcomes,
+    ];
+    const undoneActionIds: string[] = [];
     const messages: string[] = [];
     let undoneCount = 0;
     let failedCount = 0;
     const nowIso = new Date().toISOString();
 
-    for (const outcome of row.applyResult.outcomes) {
-      const shouldUndo =
-        outcome.status === "applied" &&
-        outcome.undo?.reversible &&
-        !outcome.undo.undoneAt &&
-        (!targetIds || targetIds.has(outcome.actionId));
-      if (!shouldUndo) {
-        nextOutcomes.push(outcome);
-        continue;
-      }
+    // Reverse in true execution LIFO order (sorted descending by appliedOrder
+    // across auto and member passes) with per-action savepoints so chained
+    // updates unwind cleanly and a failing action leaves zero partial edits.
+    const undoIndices = nextOutcomes
+      .map((outcome, idx) => ({ outcome, idx }))
+      .filter(
+        ({ outcome }) =>
+          outcome.status === "applied" &&
+          Boolean(outcome.undo?.reversible) &&
+          !outcome.undo?.undoneAt &&
+          (!targetIds || targetIds.has(outcome.actionId)),
+      )
+      .sort(
+        (a, b) =>
+          (b.outcome.appliedOrder ?? b.idx) - (a.outcome.appliedOrder ?? a.idx),
+      )
+      .map(({ idx }) => idx);
+
+    for (const i of undoIndices) {
+      const outcome = nextOutcomes[i]!;
       const undo = outcome.undo!;
       try {
-        if (undo.kind === "link_expense_product" && undo.expenseShortcode) {
-          const expUuid = await resolveLiveShortcode(
-            txDb,
-            undo.expenseShortcode,
-            "expense",
-          );
-          if (!expUuid) throw new Error(`${undo.expenseShortcode} no longer exists.`);
-          const [expRow] = await repositoryQueries(txDb)
-            .select({ productId: expense.productId })
-            .from(expense)
-            .where(eq(expense.id, parseEntityId("expense", expUuid)))
-            .limit(1);
-          if (
-            undo.after?.productId &&
-            expRow?.productId !== undo.after.productId
-          ) {
-            throw new Error(
-              `${undo.expenseShortcode} was modified after Pi linked it; undo skipped.`,
-            );
-          }
-          await executeEntity(
-            kernelCtx,
-            entityBrowserMutationCommandSchema.parse({
-              action: "update",
-              entity: "expense",
-              id: undo.expenseShortcode,
-              data: { productId: null },
-            }),
-          );
-          if (undo.createdProductShortcode) {
-            const prodUuid = await resolveLiveShortcode(
-              txDb,
-              undo.createdProductShortcode,
-              "product",
-            );
-            if (prodUuid) {
-              const prodId = parseEntityId("product", prodUuid);
-              const otherLinks = await repositoryQueries(txDb)
-                .select({ id: expense.id })
-                .from(expense)
-                .where(and(eq(expense.productId, prodId), notDeleted(expense)))
-                .limit(1);
-              if (otherLinks.length === 0) {
-                await executeEntity(
-                  kernelCtx,
-                  entityBrowserMutationCommandSchema.parse({
-                    action: "delete",
-                    entity: "product",
-                    id: undo.createdProductShortcode,
-                  }),
-                );
-              }
-            }
-          }
-        } else if (
-          undo.kind === "attach_product_cover" &&
-          undo.productShortcode &&
-          undo.attachedImageShortcode
-        ) {
-          const [prodUuid, imgUuid] = await Promise.all([
-            resolveLiveShortcode(txDb, undo.productShortcode, "product"),
-            resolveLiveShortcode(txDb, undo.attachedImageShortcode, "image"),
-          ]);
-          if (prodUuid && imgUuid) {
-            await detachImagesFromEntity(
-              tx,
-              parseEntityRef("product", prodUuid),
-              [parseEntityId("image", imgUuid)],
-            );
-          }
-        } else if (
-          undo.kind === "update_product_metadata" &&
-          undo.productShortcode
-        ) {
-          const prodUuid = await resolveLiveShortcode(
-            txDb,
-            undo.productShortcode,
-            "product",
-          );
-          if (!prodUuid) throw new Error(`${undo.productShortcode} no longer exists.`);
-          const [cur] = await repositoryQueries(txDb)
-            .select({
-              name: product.name,
-              brandId: product.brandId,
-              notes: product.notes,
-            })
-            .from(product)
-            .where(eq(product.id, parseEntityId("product", prodUuid)))
-            .limit(1);
-          if (
-            cur &&
-            (cur.name ?? null) === (undo.after?.name ?? null) &&
-            (cur.brandId ?? null) === (undo.after?.brandId ?? null) &&
-            (cur.notes ?? null) === (undo.after?.notes ?? null)
-          ) {
-            let prevBrandCode: string | null = null;
-            if (undo.before?.brandId) {
-              const [v] = await repositoryQueries(txDb)
-                .select({ shortcode: vendor.shortcode })
-                .from(vendor)
-                .where(eq(vendor.id, parseEntityId("vendor", undo.before.brandId)))
-                .limit(1);
-              prevBrandCode = v?.shortcode ?? null;
-            }
-            await executeEntity(
-              kernelCtx,
-              entityBrowserMutationCommandSchema.parse({
-                action: "update",
-                entity: "product",
-                id: undo.productShortcode,
-                data: {
-                  ...(undo.before?.name ? { name: undo.before.name } : {}),
-                  brandId: prevBrandCode,
-                  notes: undo.before?.notes ?? null,
-                },
-              }),
-            );
-          } else {
-            throw new Error(
-              `${undo.productShortcode} was edited after Pi updated it; undo skipped.`,
-            );
-          }
-        } else if (
-          (undo.kind === "update_purchase_metadata" ||
-            undo.kind === "note_financial_discrepancy") &&
-          undo.purchaseShortcode
-        ) {
-          const purUuid = await resolveLiveShortcode(
-            txDb,
-            undo.purchaseShortcode,
-            "purchase",
-          );
-          if (!purUuid) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
-          const [cur] = await repositoryQueries(txDb)
-            .select({ orderId: purchase.orderId, notes: purchase.notes })
-            .from(purchase)
-            .where(eq(purchase.id, parseEntityId("purchase", purUuid)))
-            .limit(1);
-          const patch: Record<string, unknown> = {};
-          if (
-            undo.before?.orderId !== undefined &&
-            (cur?.orderId ?? null) === (undo.after?.orderId ?? null)
-          ) {
-            patch.orderId = undo.before.orderId;
-          }
-          if (
-            undo.before?.notes !== undefined &&
-            (cur?.notes ?? null) === (undo.after?.notes ?? null)
-          ) {
-            patch.notes = undo.before.notes;
-          }
-          if (Object.keys(patch).length > 0) {
-            await executeEntity(
-              kernelCtx,
-              entityBrowserMutationCommandSchema.parse({
-                action: "update",
-                entity: "purchase",
-                id: undo.purchaseShortcode,
-                data: patch,
-              }),
-            );
-          }
-          if (undo.vendorId && undo.orderKey) {
-            await restoreOrderLocatorInTx(tx, party.id, undo);
-          }
-        } else if (
-          undo.kind === "record_browser_evidence" &&
-          undo.vendorId &&
-          undo.orderKey
-        ) {
-          await restoreOrderLocatorInTx(tx, party.id, undo);
-        }
-
+        await withTransaction(txDb, async (sp) => {
+          const spDb = databaseForTransaction(sp);
+          const spKernelCtx: UndoKernelCtx = {
+            ...buildCrudServices(spDb),
+            db: spDb,
+            actorContext: actorCtx,
+          };
+          await undoSingleActionInTx(sp, spDb, spKernelCtx, party.id, undo);
+        });
         undoneCount += 1;
+        undoneActionIds.push(outcome.actionId);
         messages.push(`Undid ${outcome.actionId}.`);
-        nextOutcomes.push({
+        nextOutcomes[i] = {
           ...outcome,
           status: "undone",
           detail: `Undone (${outcome.detail})`,
           undo: { ...undo, undoneAt: nowIso },
-        });
+        };
       } catch (err) {
         failedCount += 1;
         messages.push(
-          err instanceof Error ? err.message : `Could not undo ${outcome.actionId}.`,
+          err instanceof Error
+            ? err.message
+            : `Could not undo ${outcome.actionId}.`,
         );
-        nextOutcomes.push(outcome);
       }
     }
 
@@ -6401,8 +7137,8 @@ export async function undoBrowserRepairProposal(
       outcomes: nextOutcomes,
     };
     const nextStatus: BrowserRepairProposalStatus =
-      row.status === "proposed"
-        ? "proposed"
+      row.status === "proposed" || row.status === "approved"
+        ? row.status
         : nextAppliedCount === 0 && nextUndoneCount > 0
           ? "reverted"
           : row.status;
@@ -6421,6 +7157,7 @@ export async function undoBrowserRepairProposal(
       status: nextStatus,
       undoneCount,
       failedCount,
+      undoneActionIds,
       messages,
     };
   });
@@ -6438,23 +7175,117 @@ async function restoreOrderLocatorInTx(
     eq(browserOrderLocator.orderKey, undo.orderKey),
   );
   const [cur] = await tx
-    .select({ detailUrl: browserOrderLocator.detailUrl })
+    .select({
+      detailUrl: browserOrderLocator.detailUrl,
+      verifiedAt: browserOrderLocator.verifiedAt,
+      purchaseId: browserOrderLocator.purchaseId,
+      orderId: browserOrderLocator.orderId,
+      receiptFingerprint: browserOrderLocator.receiptFingerprint,
+      lineLinkProposals: browserOrderLocator.lineLinkProposals,
+    })
     .from(browserOrderLocator)
     .where(where)
+    .for("no key update")
     .limit(1);
-  if (
-    undo.after?.locatorDetailUrl &&
-    cur?.detailUrl !== undo.after.locatorDetailUrl
-  ) {
-    throw new Error("Order locator URL changed after Pi saved it; undo skipped.");
+  if (!cur) {
+    throw new Error("Order locator no longer exists; undo skipped.");
   }
-  if (undo.before?.locatorExisted && undo.before.locatorDetailUrl) {
+  if (
+    undo.after?.locatorDetailUrl !== undefined &&
+    (cur.detailUrl ?? null) !== (undo.after.locatorDetailUrl ?? null)
+  ) {
+    throw new Error(
+      "Order locator URL changed after Pi saved it; undo skipped.",
+    );
+  }
+  if (
+    undo.after?.locatorPurchaseId !== undefined &&
+    (cur.purchaseId ?? null) !== (undo.after.locatorPurchaseId ?? null)
+  ) {
+    throw new Error(
+      "Order locator purchase association changed after Pi saved it; undo skipped.",
+    );
+  }
+  if (
+    undo.after?.locatorOrderId !== undefined &&
+    (cur.orderId ?? null) !== (undo.after.locatorOrderId ?? null)
+  ) {
+    throw new Error(
+      "Order locator order ID changed after Pi saved it; undo skipped.",
+    );
+  }
+  if (
+    undo.after?.locatorVerifiedAt !== undefined &&
+    (cur.verifiedAt?.toISOString() ?? null) !==
+      (undo.after.locatorVerifiedAt ?? null)
+  ) {
+    throw new Error(
+      "Order locator was reverified after Pi saved it; undo skipped.",
+    );
+  }
+  const hasOtherEvidence = Boolean(
+    cur.receiptFingerprint ||
+    (Array.isArray(cur.lineLinkProposals) && cur.lineLinkProposals.length > 0),
+  );
+  if (undo.before?.locatorExisted || hasOtherEvidence) {
+    // Always UPDATE pre-existing rows or rows that later gained passive
+    // receiptFingerprint / lineLinkProposals, restoring URL, verifiedAt,
+    // purchaseId, and orderId from the exact locked pre-write snapshot.
+    const priorUrl = undo.before?.locatorDetailUrl ?? null;
+    const priorVerifiedAt = priorUrl
+      ? undo.before?.locatorVerifiedAt
+        ? new Date(undo.before.locatorVerifiedAt)
+        : (cur.verifiedAt ?? new Date())
+      : null;
     await tx
       .update(browserOrderLocator)
-      .set({ detailUrl: undo.before.locatorDetailUrl, updatedAt: new Date() })
+      .set({
+        detailUrl: priorUrl,
+        verifiedAt: priorVerifiedAt,
+        ...(undo.before?.locatorPurchaseId !== undefined
+          ? {
+              purchaseId: undo.before.locatorPurchaseId
+                ? parseEntityId("purchase", undo.before.locatorPurchaseId)
+                : null,
+            }
+          : {}),
+        ...(undo.before?.locatorOrderId !== undefined
+          ? { orderId: undo.before.locatorOrderId }
+          : {}),
+        updatedAt: new Date(),
+      })
       .where(where);
   } else {
     await tx.delete(browserOrderLocator).where(where);
+  }
+}
+
+async function restoreProductEvidenceInTx(
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  ledgerPartyId: LedgerPartyId,
+  entries: NonNullable<BrowserRepairUndoRecord["productEvidence"]>,
+) {
+  for (const entry of entries) {
+    const where = and(
+      eq(browserProductEvidence.ledgerPartyId, ledgerPartyId),
+      eq(
+        browserProductEvidence.productId,
+        parseEntityId("product", entry.productId),
+      ),
+      eq(browserProductEvidence.url, entry.url),
+    );
+    const [cur] = await tx
+      .select({ sku: browserProductEvidence.sku })
+      .from(browserProductEvidence)
+      .where(where)
+      .for("no key update")
+      .limit(1);
+    if (!cur || (cur.sku ?? null) !== (entry.sku ?? null)) {
+      throw new Error(
+        "Product evidence changed after Pi saved it; undo skipped.",
+      );
+    }
+    await tx.delete(browserProductEvidence).where(where);
   }
 }
 
@@ -6638,6 +7469,7 @@ export async function readBrowserRunStatusForGrant(
       status: runTable.status,
       notes: runTable.notes,
       input: runTable.input,
+      createdAt: runTable.createdAt,
       actorUserId: runTable.actorUserId,
       ledgerPartyId: runTable.ledgerPartyId,
       purpose: runTable.purpose,
@@ -6655,6 +7487,8 @@ export async function readBrowserRunStatusForGrant(
     )
     .limit(1);
   if (!row) return null;
+
+  const parsedInput = purchaseRepairRunInput.safeParse(row.input);
 
   const [latestProposal, commands, pendingIntervention, attachedScreenshots] =
     await Promise.all([
@@ -6688,25 +7522,17 @@ export async function readBrowserRunStatusForGrant(
         : Promise.resolve(null),
       q
         .select({
-          shortcode: imageTable.shortcode,
-          sourcePageUrl: imageTable.sourcePageUrl,
-          sourceName: imageTable.sourceName,
-          createdAt: imageTable.createdAt,
+          imageShortcode: browserRunScreenshot.imageShortcode,
+          pageUrl: browserRunScreenshot.pageUrl,
+          title: browserRunScreenshot.title,
+          note: browserRunScreenshot.note,
+          createdAt: browserRunScreenshot.createdAt,
         })
-        .from(entityAttachment)
-        .innerJoin(imageTable, eq(imageTable.id, entityAttachment.imageId))
-        .where(
-          and(
-            eq(entityAttachment.entityId, row.id),
-            notDeleted(entityAttachment),
-            notDeleted(imageTable),
-          ),
-        )
-        .orderBy(desc(imageTable.createdAt))
+        .from(browserRunScreenshot)
+        .where(eq(browserRunScreenshot.runId, row.id))
+        .orderBy(desc(browserRunScreenshot.createdAt))
         .limit(10),
     ]);
-
-  const parsedInput = purchaseRepairRunInput.safeParse(row.input);
   let targetShortcode: string | null = null;
   let targetLabel: string | null = null;
   if (parsedInput.success) {
@@ -6780,8 +7606,8 @@ export async function readBrowserRunStatusForGrant(
         entityShortcode: outcome?.entityShortcode ?? null,
         reversible: Boolean(
           outcome?.status === "applied" &&
-            outcome.undo?.reversible &&
-            !outcome.undo.undoneAt,
+          outcome.undo?.reversible &&
+          !outcome.undo.undoneAt,
         ),
         landedCostAttribution: Boolean(outcome?.landedCostAttribution),
         stagedMediaKey,
@@ -6807,15 +7633,13 @@ export async function readBrowserRunStatusForGrant(
       status: cmd.status,
       capturedAt: cmd.completedAt?.toISOString() ?? null,
     })),
-    screenshots: attachedScreenshots
-      .filter((s) => Boolean(s.sourcePageUrl))
-      .map((s) => ({
-        imageShortcode: s.shortcode,
-        pageUrl: s.sourcePageUrl!,
-        title: s.sourceName || "Attached screenshot",
-        capturedAt: s.createdAt.toISOString(),
-        note: null,
-      })),
+    screenshots: attachedScreenshots.map((s) => ({
+      imageShortcode: s.imageShortcode,
+      pageUrl: s.pageUrl,
+      title: s.title,
+      capturedAt: s.createdAt.toISOString(),
+      note: s.note ?? null,
+    })),
     pendingIntervention: pendingIntervention
       ? {
           interventionId: pendingIntervention.interventionId,
@@ -6870,9 +7694,76 @@ export async function undoBrowserRunProposalForGrant(
   );
 }
 
+const SCREENSHOT_MAX_BYTES = 4_000_000;
+
+function decodeScreenshotDataUrl(dataUrl: string): {
+  bytes: Uint8Array;
+  contentType: "image/png" | "image/jpeg" | "image/webp";
+  ext: "png" | "jpg" | "webp";
+} {
+  const match =
+    /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/u.exec(dataUrl);
+  if (!match) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Screenshot must be a valid PNG, JPEG, or WebP data URL.",
+    );
+  }
+  const contentType = match[1] as "image/png" | "image/jpeg" | "image/webp";
+  const binary = atob(match[2]!);
+  if (binary.length < 12 || binary.length > SCREENSHOT_MAX_BYTES) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Screenshot payload is empty or exceeds the 4 MB limit.",
+    );
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const isPng =
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a;
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isWebp =
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50;
+  if (
+    (contentType === "image/png" && !isPng) ||
+    (contentType === "image/jpeg" && !isJpeg) ||
+    (contentType === "image/webp" && !isWebp)
+  ) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Screenshot bytes do not match declared image content type.",
+    );
+  }
+  const ext =
+    contentType === "image/jpeg"
+      ? "jpg"
+      : contentType === "image/webp"
+        ? "webp"
+        : "png";
+  return { bytes, contentType, ext };
+}
+
 /**
  * Explicit opt-in foreground screenshot attachment for visual disputes or
- * failed extraction on a `purchase_repair` Run. Never invoked automatically.
+ * failed extraction on a `purchase_repair` Run. Strictly scoped to the Run
+ * (never attached to shared Vendors or other Runs), restricted to the Run's
+ * allowed origins, and fenced atomically with the bearer grant.
  */
 export async function attachBrowserRunScreenshotForGrant(
   db: Database,
@@ -6891,44 +7782,71 @@ export async function attachBrowserRunScreenshotForGrant(
       "Only the initiating member can attach screenshot evidence to this Run.",
     );
   }
-  const settings = await readMemberSettings(db, grant.member);
+  const [settings, runRow] = await Promise.all([
+    readMemberSettings(db, grant.member),
+    repositoryQueries(db)
+      .select({ input: runTable.input })
+      .from(runTable)
+      .where(eq(runTable.id, scope.public.runId))
+      .limit(1)
+      .then((rows) => rows[0] ?? null),
+  ]);
+  const parsedRunInput = purchaseRepairRunInput.safeParse(runRow?.input);
+  if (!parsedRunInput.success) {
+    throw createAppError("RUN_NOT_FOUND", "Purchase repair Run input missing.");
+  }
   const parsedUrl = parseVerifiedBrowserUrl(input.pageUrl);
   if (
     !parsedUrl ||
-    isDeniedBrowserHost(parsedUrl.hostname, effectiveDeniedDomains(settings))
+    !isOriginAllowedForRun(
+      parsedUrl.hostname,
+      parsedRunInput.data.allowedOrigins,
+      settings,
+    )
   ) {
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
-      "Screenshot URL is on a denied or unsupported host.",
+      "Screenshot URL must be on an approved origin for this Run.",
     );
   }
-  await withGrantFence(db, grant, async () => undefined);
-  const actor = buildActorContext(grant.member.userId, "api", {
-    runId: scope.public.runId,
+  const decoded = decodeScreenshotDataUrl(input.dataUrl);
+  const shortcode = generateShortcode("image");
+  const storageKey = `${env.R2_KEY_PREFIX}/browser-run-screenshots/${scope.public.runId}/${shortcode}.${decoded.ext}`;
+  const title = input.title?.trim() || parsedUrl.hostname;
+  const now = new Date();
+
+  await uploadToS3({
+    key: storageKey,
+    body: decoded.bytes,
+    contentType: decoded.contentType,
   });
-  const ext = input.dataUrl.startsWith("data:image/jpeg")
-    ? "jpg"
-    : input.dataUrl.startsWith("data:image/webp")
-      ? "webp"
-      : "png";
-  const attached = await attachFileToEntity(
-    db,
-    {
-      entityKind: "run",
-      entityId: scope.public.shortcode,
-      data: input.dataUrl,
-      filename: `browser-screenshot-${Date.now()}.${ext}`,
-      source: "browser",
-      sourcePageUrl: parsedUrl.toString(),
-      sourceName: input.title?.trim() || parsedUrl.hostname,
-    },
-    actor,
-  );
+  try {
+    await withTransaction(db, async (tx) => {
+      const txDb = databaseForTransaction(tx);
+      await fenceGrant(txDb, grant);
+      await tx.insert(browserRunScreenshot).values({
+        runId: scope.public.runId,
+        ledgerPartyId: grant.member.ledgerPartyId,
+        userId: grant.member.userId,
+        imageShortcode: shortcode,
+        storageKey,
+        contentType: decoded.contentType,
+        pageUrl: parsedUrl.toString(),
+        title,
+        note: input.note?.trim() || null,
+        createdAt: now,
+      });
+    });
+  } catch (error) {
+    await deleteS3Object(storageKey).catch(() => undefined);
+    throw error;
+  }
+
   return {
-    imageShortcode: attached.imageId,
+    imageShortcode: shortcode,
     pageUrl: parsedUrl.toString(),
-    title: input.title?.trim() || parsedUrl.hostname,
-    capturedAt: new Date().toISOString(),
+    title,
+    capturedAt: now.toISOString(),
   };
 }
 

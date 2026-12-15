@@ -26,7 +26,11 @@ import {
   type RunDecisionResponse,
   type RunInterventionRequest,
   type RunInterventionResponse,
+  type RunScreenshotRequest,
+  type RunScreenshotResponse,
   type RunStatusResponse,
+  type RunUndoRequest,
+  type RunUndoResponse,
   type SearchResponse,
 } from "./api.ts";
 import {
@@ -1163,6 +1167,135 @@ async function respondPopupIntervention(
   return { ok: true, result: res.body };
 }
 
+async function undoPopupRunProposal(
+  runShortcode: string,
+  undo: RunUndoRequest,
+): Promise<
+  { ok: true; result: RunUndoResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection)
+    return { ok: false, message: "Cubby is paused or disconnected." };
+  const res = await cubby<RunUndoResponse>(
+    connection,
+    `runs/${encodeURIComponent(runShortcode)}/undo`,
+    { method: "POST", body: undo },
+  ).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Could not undo changes.",
+    };
+  return { ok: true, result: res.body };
+}
+
+async function attachPopupRunScreenshot(
+  runShortcode: string,
+  tabId: number,
+  note?: string,
+): Promise<
+  { ok: true; result: RunScreenshotResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection)
+    return { ok: false, message: "Cubby is paused or disconnected." };
+  if (typeof chrome.tabs.captureVisibleTab !== "function") {
+    return { ok: false, message: "Screenshot capture is unavailable." };
+  }
+  let state = await readState();
+  if (!isConfigFresh(state.config)) {
+    const synced = await refreshConfig();
+    if (!synced) {
+      return {
+        ok: false,
+        message: "Could not refresh Cubby settings before capture.",
+      };
+    }
+    state = await readState();
+  }
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.active || !tab.url || tab.pendingUrl) {
+    return { ok: false, message: "Switch to the page tab you want to attach." };
+  }
+  if (
+    !isHttpsUrl(tab.url) ||
+    isDenied(tab.url, state) ||
+    onCubby(tab.url, connection.origin)
+  ) {
+    return {
+      ok: false,
+      message: "Screenshots can only be attached from allowed store pages.",
+    };
+  }
+  const detected = await detect(tabId).catch(() => null);
+  if (!detected || !isHttpsUrl(detected.pageUrl)) {
+    return { ok: false, message: "Could not read this page before capture." };
+  }
+  if (detected.challenge || detected.multiRecord) {
+    return {
+      ok: false,
+      message: "Skipped screenshot on sign-in or inbox page.",
+    };
+  }
+  let dataUrl = await chrome.tabs
+    .captureVisibleTab(tab.windowId, { format: "jpeg", quality: 82 })
+    .catch(() => null);
+  if (dataUrl && dataUrl.length > 2_700_000) {
+    dataUrl = await chrome.tabs
+      .captureVisibleTab(tab.windowId, { format: "jpeg", quality: 60 })
+      .catch(() => null);
+  }
+  if (
+    !dataUrl ||
+    !dataUrl.startsWith("data:image/") ||
+    dataUrl.length > 2_750_000
+  ) {
+    return {
+      ok: false,
+      message: "Could not capture a screenshot of this tab.",
+    };
+  }
+  const postTab = await chrome.tabs.get(tabId).catch(() => null);
+  const postState = await readState();
+  if (
+    !postTab?.active ||
+    postTab.url !== tab.url ||
+    postTab.pendingUrl ||
+    postState.connection?.origin !== connection.origin ||
+    postState.connection?.token !== connection.token ||
+    postState.connection?.refusedAt ||
+    isDenied(postTab.url, postState)
+  ) {
+    return {
+      ok: false,
+      message: "Tab changed while capturing screenshot; try again.",
+    };
+  }
+  const body: RunScreenshotRequest = {
+    pageUrl: detected.pageUrl,
+    ...(detected.title || tab.title
+      ? { title: (detected.title || tab.title || "").slice(0, 200) }
+      : {}),
+    dataUrl,
+    ...(note?.trim() ? { note: note.trim().slice(0, 240) } : {}),
+  };
+  const res = await cubby<RunScreenshotResponse>(
+    connection,
+    `runs/${encodeURIComponent(runShortcode)}/screenshot`,
+    { method: "POST", body, timeout: 30_000 },
+  ).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Could not attach screenshot.",
+    };
+  return { ok: true, result: res.body };
+}
+
 async function searchCubbyFromPopup(
   query: string,
   expectedOrigin: string,
@@ -1264,6 +1397,14 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return respondPopupIntervention(
         request.runShortcode,
         request.intervention,
+      );
+    case "run-undo":
+      return undoPopupRunProposal(request.runShortcode, request.undo);
+    case "run-screenshot":
+      return attachPopupRunScreenshot(
+        request.runShortcode,
+        request.tabId,
+        request.note,
       );
     case "search":
       return searchCubbyFromPopup(

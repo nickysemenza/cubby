@@ -546,3 +546,55 @@ export const browserRepairProposal = pgTable(
     ),
   ],
 );
+
+/**
+ * Explicit opt-in foreground screenshots attached to a single `purchase_repair`
+ * Run. Strictly scoped to that Run (never attached to shared Vendors or other
+ * Runs) and served only to the Run's initiating member.
+ */
+export const browserRunScreenshot = pgTable(
+  "BrowserRunScreenshot",
+  {
+    id: pkUuid(),
+    runId: uuid("runId").notNull().$type<RunId>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    userId: text("userId").notNull().$type<UserId>(),
+    imageShortcode: text("imageShortcode").notNull(),
+    storageKey: text("storageKey").notNull(),
+    contentType: text("contentType").notNull(),
+    pageUrl: text("pageUrl").notNull(),
+    title: text("title").notNull(),
+    note: text("note"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: fk("BrowserRunScreenshot", "runId", getTableName(run)),
+      columns: [table.runId],
+      foreignColumns: [run.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk(
+        "BrowserRunScreenshot",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+      ),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: fk("BrowserRunScreenshot", "userId", getTableName(user)),
+      columns: [table.userId],
+      foreignColumns: [user.id],
+    }).onDelete("cascade"),
+    uniqueIndex("BrowserRunScreenshot_run_shortcode_key").on(
+      table.runId,
+      table.imageShortcode,
+    ),
+    index("BrowserRunScreenshot_runId_idx").on(table.runId),
+    check(
+      "BrowserRunScreenshot_pageUrl_check",
+      sql`${table.pageUrl} LIKE 'https://%'`,
+    ),
+  ],
+);

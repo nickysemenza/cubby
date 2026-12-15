@@ -202,6 +202,25 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserRunScreenshot.runId",
+      from: "row:BrowserRunScreenshot",
+      to: "run",
+      ownership: {
+        kind: "excluded",
+        reason: "Run-scoped opt-in foreground screenshot evidence.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser run screenshots",
+        description:
+          "Opt-in foreground screenshots attached to this purchase repair Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "Run-scoped screenshots cascade on hard delete.",
+        },
+      },
+    }),
+    fkEdge({
       column: "ParcelSyncReceipt.runId",
       from: "row:ParcelSyncReceipt",
       to: "run",

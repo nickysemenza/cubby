@@ -893,9 +893,8 @@ export function RunBrowserRepair({ record }: { record: RunOut }) {
 
 function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
   const active = isActiveRun(run);
-  const observation = useAgentObservation(
-    active && runHasAgent(run) ? run.publicId : null,
-  );
+  const observing = Boolean(runPollInterval(run, 2_500)) && runHasAgent(run);
+  const observation = useAgentObservation(run.publicId, observing);
   const liveSnapshot = useSyncExternalStore(
     observation?.subscribe ?? noopAgentSubscribe,
     observation?.getSnapshot ?? emptyAgentSnapshot,
@@ -904,7 +903,7 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
   const history = useQuery({
     queryKey: ["agent-history", run.publicId],
     queryFn: () => fetchAgentHistory(run.publicId),
-    enabled: !active,
+    enabled: !observing,
     refetchInterval: (query) =>
       query.state.data?.status === "running" &&
       run.endedAt !== null &&
@@ -912,8 +911,9 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
         ? 1_000
         : false,
   });
-  const conversation = active ? liveSnapshot.conversation : history.data;
+  const conversation = observing ? liveSnapshot.conversation : history.data;
   const messages = conversation?.messages ?? [];
+  const settlements = conversation?.settlements ?? [];
   const modelUsage = conversation?.modelUsage;
   const refresh = () => {
     if (observation) observation.refresh();
@@ -944,7 +944,11 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
                   recorded={undefined}
                   settled={!active}
                 />
-                <AgentTranscript messages={messages} />
+                <AgentTranscript
+                  messages={messages}
+                  settlements={settlements}
+                  live={active}
+                />
               </>
             ) : null}
             <RestartInputs run={run} />

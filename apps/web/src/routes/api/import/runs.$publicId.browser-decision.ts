@@ -56,7 +56,8 @@ export const Route = createFileRoute(
           decideBrowserRepairProposal,
           respondBrowserIntervention,
           undoBrowserRepairProposal,
-        } = await import("~/server/domains/retailer-capture/operations/browser-repair");
+        } =
+          await import("~/server/domains/retailer-capture/operations/browser-repair");
         if (parsed.data.kind === "approval") {
           const result = await decideBrowserRepairProposal(
             context.db,

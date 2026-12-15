@@ -1,4 +1,5 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
+import { browserLiveStateSchema } from "@cubby/schemas/browser-repair";
 import { runShortcode } from "@cubby/schemas/purchase-import";
 import {
   ACTIVE_RUN_STATUSES,
@@ -7,6 +8,8 @@ import {
 import { z } from "zod";
 
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
+import type { Database } from "~/server/db";
+import { overlayLiveBrowserRepairState } from "~/server/domains/retailer-capture/repo/browser-repair-state";
 import {
   controlRun,
   loadRunScopeByShortcode,
@@ -72,9 +75,20 @@ export async function readPurchaseAgentConversation(input: {
     }),
   );
   if (!response.ok) throw new Error(await response.text());
-  return agentConversationSchema.parse(
+  const parsed = agentConversationSchema.parse(
     redactAgentValue(z.json().parse(await response.json())),
   );
+  if (scope.public.purpose === "purchase_repair" && parsed.browserState) {
+    return {
+      ...parsed,
+      browserState: await overlayLiveBrowserRepairState(
+        input.context.db,
+        scope.public.runId,
+        parsed.browserState,
+      ),
+    };
+  }
+  return parsed;
 }
 
 export function purchaseAgentRequestIsWritable(input: {
@@ -147,7 +161,14 @@ export async function proxyPurchaseAgentRequest(input: {
       action: suffix === "abort" ? "abort" : "prompt",
     });
   }
-  const redacted = await redactJsonAgentResponse(response);
+  const browserRepairOverlay =
+    scope.public.purpose === "purchase_repair"
+      ? { db: input.context.db, runId: scope.public.runId }
+      : undefined;
+  const redacted = await redactJsonAgentResponse(
+    response,
+    browserRepairOverlay,
+  );
   // A Run whose agent is not loaded answers with retained storage as JSON. A
   // finite SSE snapshot lets the observer reconnect until the agent streams.
   if (
@@ -193,10 +214,44 @@ export function createPurchaseAgentRequest(
   });
 }
 
-async function redactJsonAgentResponse(response: Response) {
+type BrowserRepairOverlayContext = {
+  db: Database;
+  runId: Awaited<ReturnType<typeof loadRunScopeByShortcode>>["public"]["runId"];
+};
+
+async function applyBrowserRepairOverlayToValue(
+  value: AgentJsonValue,
+  overlay: BrowserRepairOverlayContext | undefined,
+): Promise<AgentJsonValue> {
+  if (
+    !overlay ||
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    !("browserState" in value)
+  ) {
+    return value;
+  }
+  const parsedState = browserLiveStateSchema.safeParse(value.browserState);
+  if (!parsedState.success) return value;
+  const merged = await overlayLiveBrowserRepairState(
+    overlay.db,
+    overlay.runId,
+    parsedState.data,
+  );
+  return {
+    ...value,
+    browserState: z.json().parse(merged),
+  };
+}
+
+async function redactJsonAgentResponse(
+  response: Response,
+  overlay?: BrowserRepairOverlayContext,
+) {
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("text/event-stream")) {
-    return redactAgentEventStream(response);
+    return redactAgentEventStream(response, overlay);
   }
   if (!contentType.includes("application/json")) return response;
   const body = await response.json().catch(() => null);
@@ -205,32 +260,62 @@ async function redactJsonAgentResponse(response: Response) {
   const headers = new Headers(response.headers);
   headers.delete("content-length");
   headers.delete("set-cookie");
-  return Response.json(redactAgentValue(parsed.data), {
+  const redactedValue = await applyBrowserRepairOverlayToValue(
+    redactAgentValue(parsed.data),
+    overlay,
+  );
+  return Response.json(redactedValue, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
 }
 
-function redactAgentEventStream(response: Response) {
+async function overlayAgentEventLine(
+  line: string,
+  overlay: BrowserRepairOverlayContext | undefined,
+): Promise<string> {
+  const redacted = redactAgentEventLine(line);
+  if (!overlay || !redacted.startsWith("data:")) return redacted;
+  const prefix = redacted.startsWith("data: ") ? "data: " : "data:";
+  const raw = redacted.slice(prefix.length);
+  if (!raw || raw === "[DONE]" || !raw.includes('"browserState"')) {
+    return redacted;
+  }
+  try {
+    const parsed = z.json().parse(JSON.parse(raw));
+    const overlaid = await applyBrowserRepairOverlayToValue(parsed, overlay);
+    return `${prefix}${JSON.stringify(overlaid)}`;
+  } catch {
+    return redacted;
+  }
+}
+
+function redactAgentEventStream(
+  response: Response,
+  overlay?: BrowserRepairOverlayContext,
+) {
   if (!response.body) return response;
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let pending = "";
   const stream = response.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
+      async transform(chunk, controller) {
         pending += decoder.decode(chunk, { stream: true });
         const lines = pending.split("\n");
         pending = lines.pop() ?? "";
         for (const line of lines) {
-          controller.enqueue(encoder.encode(`${redactAgentEventLine(line)}\n`));
+          const out = await overlayAgentEventLine(line, overlay);
+          controller.enqueue(encoder.encode(`${out}\n`));
         }
       },
-      flush(controller) {
+      async flush(controller) {
         pending += decoder.decode();
-        if (pending)
-          controller.enqueue(encoder.encode(redactAgentEventLine(pending)));
+        if (pending) {
+          const out = await overlayAgentEventLine(pending, overlay);
+          controller.enqueue(encoder.encode(out));
+        }
       },
     }),
   );

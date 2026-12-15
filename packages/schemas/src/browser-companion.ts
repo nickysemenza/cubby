@@ -843,6 +843,7 @@ export const browserRunUndoOut = z.object({
   status: z.string(),
   undoneCount: z.int().nonnegative(),
   failedCount: z.int().nonnegative(),
+  undoneActionIds: z.array(z.string()),
   messages: z.array(z.string()),
 });
 export type BrowserRunUndoOut = z.infer<typeof browserRunUndoOut>;

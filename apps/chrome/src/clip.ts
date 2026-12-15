@@ -60,8 +60,9 @@ const SHARED_PLATFORM_HOSTS = [
   ...SHARED_COMMERCE_PLATFORM_DOMAINS,
   ...MARKETPLACE_DOMAINS,
 ];
+export const BUNDLE_TEXT_LIMIT = 12_000;
 const BUNDLE_LIMITS = {
-  text: 12_000,
+  text: BUNDLE_TEXT_LIMIT,
   recipeHtml: 60_000,
   sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
 };
