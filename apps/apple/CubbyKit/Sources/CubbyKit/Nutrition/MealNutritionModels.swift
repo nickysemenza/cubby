@@ -108,6 +108,16 @@ extension MealIntakeState {
 }
 
 extension MealNutritionFood {
+    public var isImported: Bool {
+        switch self {
+        case .ingredient(let food): food.provenance != nil
+        case .manual(let food): food.provenance != nil
+        case .product(let food): food.provenance != nil
+        case .recipe(let food): food.provenance != nil
+        case .unrecognized: false
+        }
+    }
+
     public var intakeState: MealIntakeState {
         switch self {
         case .ingredient(let f): f.intakeState

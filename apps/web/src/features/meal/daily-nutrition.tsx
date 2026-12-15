@@ -997,6 +997,11 @@ function MemberDiaryTimeline({
                                 <Badge variant="secondary" size="xs">
                                   {sourceBadgeLabel(food)}
                                 </Badge>
+                                {food.provenance ? (
+                                  <Badge variant="secondary" size="xs">
+                                    Imported
+                                  </Badge>
+                                ) : null}
                                 {status !== "logged" ? (
                                   <Badge
                                     variant={statusBadgeVariant(status)}

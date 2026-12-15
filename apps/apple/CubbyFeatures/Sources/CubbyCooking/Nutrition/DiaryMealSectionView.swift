@@ -587,6 +587,9 @@ private struct DiaryFoodRowView: View {
             if isLeftover {
                 StatusPill(text: "Leftovers", tone: .neutral, symbol: .history)
             }
+            if food.isImported {
+                StatusPill(text: "Imported", tone: .neutral)
+            }
             if food.isEstimate {
                 StatusPill(text: "Est.", tone: .warning)
             }
