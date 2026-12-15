@@ -7,7 +7,7 @@ import {
 import { countLabel } from "@cubby/shared/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { uniq } from "es-toolkit";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { toast } from "sonner";
 
 import { entityDetailFor } from "~/entity/entity-detail";
@@ -39,8 +39,6 @@ export function AddLabelsPopover({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<ComboboxItem | null>(null);
-  const locations = useEntityListSource("location");
-  const products = useEntityListSource("product");
   // Selection survives closing the search list and clearing its query.
   const locationId = locationShortcode.safeParse(selected?.id);
   const location =
@@ -133,51 +131,11 @@ export function AddLabelsPopover({
         className="w-[calc(100vw-1rem)] sm:w-96"
       >
         <Stack gap="sm">
-          <Picker
-            label="Location or product"
-            placeholder="Search locations and products…"
-            items={[
-              ...locations.items.map((item) => ({
-                ...item,
-                presentation: {
-                  ...item.presentation,
-                  group: { id: "location", label: "Locations", order: 0 },
-                },
-              })),
-              ...products.items.map((item) => ({
-                ...item,
-                presentation: {
-                  ...item.presentation,
-                  group: { id: "product", label: "Products", order: 1 },
-                },
-              })),
-            ]}
-            onOpenChange={(next) => {
-              locations.onOpenChange(next);
-              products.onOpenChange(next);
-            }}
-            onSearchChange={(query) => {
-              locations.onSearchChange(query);
-              products.onSearchChange(query);
-            }}
-            isLoading={locations.isLoading || products.isLoading}
-            hasNextPage={locations.hasNextPage || products.hasNextPage}
-            isFetchingNextPage={
-              locations.isFetchingNextPage || products.isFetchingNextPage
-            }
-            onLoadMore={() => {
-              locations.onLoadMore?.();
-              products.onLoadMore?.();
-            }}
-            error={locations.error ?? products.error}
-            onRetry={() => {
-              if (locations.error) locations.onRetry?.();
-              if (products.error) products.onRetry?.();
-            }}
-            openOnMount
-            value={selected}
-            setValue={setSelected}
-          />
+          {open && (
+            <Suspense fallback={<span>Loading locations and products…</span>}>
+              <LabelPicker selected={selected} setSelected={setSelected} />
+            </Suspense>
+          )}
           {selected && (
             <Row gap="sm" justify="end">
               {location && (
@@ -210,5 +168,63 @@ export function AddLabelsPopover({
         </Stack>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function LabelPicker({
+  selected,
+  setSelected,
+}: {
+  selected: ComboboxItem | null;
+  setSelected: (value: ComboboxItem | null) => void;
+}) {
+  const locations = useEntityListSource("location");
+  const products = useEntityListSource("product");
+  return (
+    <Picker
+      label="Location or product"
+      placeholder="Search locations and products…"
+      items={[
+        ...locations.items.map((item) => ({
+          ...item,
+          presentation: {
+            ...item.presentation,
+            group: { id: "location", label: "Locations", order: 0 },
+          },
+        })),
+        ...products.items.map((item) => ({
+          ...item,
+          presentation: {
+            ...item.presentation,
+            group: { id: "product", label: "Products", order: 1 },
+          },
+        })),
+      ]}
+      onOpenChange={(next) => {
+        locations.onOpenChange(next);
+        products.onOpenChange(next);
+      }}
+      onSearchChange={(query) => {
+        locations.onSearchChange(query);
+        products.onSearchChange(query);
+      }}
+      isLoading={locations.isLoading || products.isLoading}
+      hasNextPage={locations.hasNextPage || products.hasNextPage}
+      isFetchingNextPage={
+        locations.isFetchingNextPage || products.isFetchingNextPage
+      }
+      onLoadMore={() => {
+        locations.onLoadMore?.();
+        products.onLoadMore?.();
+      }}
+      error={locations.error ?? products.error}
+      onRetry={() => {
+        if (locations.error) locations.onRetry?.();
+        if (products.error) products.onRetry?.();
+      }}
+      openOnMount
+      value={selected}
+      setValue={setSelected}
+    />
   );
 }

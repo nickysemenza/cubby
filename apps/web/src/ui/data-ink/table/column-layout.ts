@@ -357,8 +357,9 @@ export function useColumnLayoutDndProps(targetNoun: string) {
 export function applyColumnLayout<TData extends RowData>(
   table: CubbyTable<TData>,
   layout: CubbyDefaultTableLayout,
+  fitToWidth = layout === table.options.meta?.defaultLayout,
 ) {
-  applyAdaptiveLayout(table, layout === table.options.meta?.defaultLayout);
+  applyAdaptiveLayout(table, fitToWidth);
   const groupFor = (id: string) =>
     table.getColumn(id)?.columnDef.meta?.columnGroup;
   const order = contiguousOrder(

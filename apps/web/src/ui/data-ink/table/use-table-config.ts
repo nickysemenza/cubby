@@ -166,16 +166,22 @@ export function useTableConfig<TData extends RowData>({
   );
   const [adaptiveEnabled, setAdaptiveEnabled] = useState(true);
   const [userCustomized, setUserCustomized] = useState(false);
-  const [overrides, setOverrides] = useState<ColumnVisibilityState>(() =>
-    Object.fromEntries(
-      (adaptiveColumns?.forceVisible ?? []).map((id) => [id, true]),
-    ),
-  );
+  const [overrides, setOverrides] = useState<ColumnVisibilityState>({});
   const applyingLayout = useRef(false);
   const columnVisibility = useMemo(
     () =>
       adaptiveColumns && adaptiveEnabled
-        ? adaptiveVisibility(measurement, baseVisibility, overrides)
+        ? adaptiveVisibility(
+            measurement,
+            baseVisibility,
+            {
+              ...Object.fromEntries(
+                adaptiveColumns.forceVisible.map((id) => [id, true]),
+              ),
+              ...overrides,
+            },
+            adaptiveColumns.priority,
+          )
         : baseVisibility,
     [adaptiveColumns, adaptiveEnabled, baseVisibility, measurement, overrides],
   );
@@ -353,12 +359,7 @@ export function useTableConfig<TData extends RowData>({
         applyingLayout.current = true;
         setAdaptiveEnabled(isDefault);
         setUserCustomized(!isDefault);
-        if (isDefault)
-          setOverrides(
-            Object.fromEntries(
-              adaptiveColumns.forceVisible.map((id) => [id, true]),
-            ),
-          );
+        setOverrides({});
       },
       customization: () => ({
         visibility: baseVisibility,

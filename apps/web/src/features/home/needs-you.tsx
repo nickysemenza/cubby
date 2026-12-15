@@ -83,9 +83,7 @@ function NeedsYouRows() {
     data.totalCount === 0 &&
     summary.data.totalCount === 0 &&
     !summary.isError &&
-    !triage.isError &&
-    !summary.isFetching &&
-    !triage.isFetching;
+    !triage.isError;
   return (
     <NeedsYouSection count={data.totalCount}>
       {triage.isError || summary.isError ? (
@@ -122,6 +120,12 @@ function NeedsYouRows() {
             </li>
           ))}
         </ul>
+      ) : !triage.isError && !summary.isError ? (
+        <output className="text-sm text-muted-foreground">
+          {summary.isFetching || triage.isFetching
+            ? "Updating questions…"
+            : "Open Work to review remaining questions."}
+        </output>
       ) : null}
       {later > 0 ? (
         <Link

@@ -110,11 +110,14 @@ function useShellWork(): ShellWork {
     running,
     queued,
     partial: Boolean(
-      groups &&
-      (work.data?.sources?.runsTruncated ||
-        !work.data?.sources?.passesAvailable),
+      hydrated &&
+      (work.isError ||
+        work.data?.partialReason ||
+        work.data?.sources?.runsTruncated ||
+        work.data?.sources?.runsAvailable === false ||
+        work.data?.sources?.passesAvailable === false),
     ),
-    stuck: nav.stuckUnavailable ? undefined : nav.stuckCount,
+    stuck: nav.stuckCount,
     stuckUnavailable: nav.stuckUnavailable,
   };
 }
@@ -131,7 +134,9 @@ function workPhrases({
     running > 0 ? `${prefix}${formatCount(running)} running` : null,
     queued > 0 ? `${prefix}${formatCount(queued)} queued` : null,
     partial && !running && !queued ? "Queue incomplete" : null,
-    stuck > 0 ? `${formatCount(stuck)} stuck` : null,
+    stuck > 0
+      ? `${stuckUnavailable ? "At least " : ""}${formatCount(stuck)} stuck`
+      : null,
     stuckUnavailable ? "Stuck count needs a refresh" : null,
   ].filter((phrase) => phrase !== null);
 }
@@ -175,9 +180,11 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
           {status.stuck ? (
             <span className="text-warning-ink">
               {(status.running ?? 0) + (status.queued ?? 0) > 0 ||
-              status.partial
+              status.partial ||
+              status.stuckUnavailable
                 ? " · "
                 : ""}
+              {status.stuckUnavailable ? "At least " : ""}
               {formatCount(status.stuck)} stuck
             </span>
           ) : null}

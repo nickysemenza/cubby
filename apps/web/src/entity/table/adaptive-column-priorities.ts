@@ -45,7 +45,7 @@ const priorities: Readonly<Record<string, readonly string[]>> = {
   planting: ["status", "locationId", "sowedOn", "expectedHarvestStart"],
   product: ["primaryPlacement", "categoryId", "owners"],
   expense: ["date", "cost", "purchaseId"],
-  inventory: ["amount", "placement", "ownerLedgerPartyId"],
+  inventory: ["amount", "location", "ownerLedgerPartyId"],
   gardenEntry: ["observedOn", "kind", "locationId", "notes"],
   run: ["displayStatus", "whyLine", "activityAt", "progressMeter"],
 };

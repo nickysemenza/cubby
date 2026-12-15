@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
+import { useRef } from "react";
 
 import { EntityIcon, entityIdentity } from "~/entity/entity-identity";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -43,8 +44,14 @@ const createGroups = [
 ].filter((group) => group.actions.length > 0);
 
 export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
+  // A newly opened editor owns focus. Restore the trigger only on dismissal.
+  const navigating = useRef(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open, details) => {
+        navigating.current = !open && details.reason === "item-press";
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
@@ -71,7 +78,11 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
           <p>Quick actions</p>
         </TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="w-48">
+      <DropdownMenuContent
+        finalFocus={() => !navigating.current}
+        align="end"
+        className="w-48"
+      >
         {createGroups.map((group) => (
           <DropdownMenuGroup key={group.label}>
             <DropdownMenuLabel>{group.label}</DropdownMenuLabel>

@@ -21,6 +21,15 @@ const transaction = (width: number): AdaptiveMeasurement => ({
 });
 
 describe("adaptive table presentation", () => {
+  it("budgets priority facts ahead of incidental group siblings", () => {
+    expect(
+      adaptiveVisibility(transaction(520), {}, {}, ["accountId"]),
+    ).toMatchObject({
+      accountId: true,
+      amount: false,
+      transactionDate: false,
+    });
+  });
   it("keeps the transaction essentials first at audit widths", () => {
     expect(adaptiveVisibility(transaction(1111), {}, {})).toMatchObject({
       name: true,

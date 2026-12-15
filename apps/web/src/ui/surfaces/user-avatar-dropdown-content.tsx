@@ -67,7 +67,7 @@ export function UserAvatarMenu({
               <span>Settings</span>
             </DropdownMenuItem>
           ) : (
-            <DropdownMenuItem render={<Link to="/settings" />}>
+            <DropdownMenuItem render={<Link to="/settings/account" />}>
               <SettingsIcon />
               <span>Settings</span>
             </DropdownMenuItem>

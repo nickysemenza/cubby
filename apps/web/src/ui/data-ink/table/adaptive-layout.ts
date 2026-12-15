@@ -16,11 +16,19 @@ export function adaptiveVisibility(
   measurement: AdaptiveMeasurement | null,
   base: ColumnVisibilityState,
   overrides: ColumnVisibilityState,
+  priority: readonly string[] = [],
 ): ColumnVisibilityState {
   if (!measurement || measurement.width <= 0) return { ...base, ...overrides };
   const result = { ...base, ...overrides };
   const eligible = measurement.columns.filter(
     ({ id }) => (overrides[id] ?? base[id]) !== false,
+  );
+  // The table keeps column groups contiguous. Budget their important fields
+  // first so an unrelated sibling cannot displace a date or amount.
+  const rank = new Map(priority.map((id, index) => [id, index]));
+  eligible.sort(
+    (a, b) =>
+      (rank.get(a.id) ?? priority.length) - (rank.get(b.id) ?? priority.length),
   );
   let remaining = measurement.width;
   for (const column of eligible) {

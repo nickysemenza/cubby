@@ -678,6 +678,17 @@ export function useEntityList<
   );
 
   const worklistColumns = worklistColumnPresentation(worklist);
+  const revealed = worklistColumns.transientColumnVisibility;
+  const fitColumns = useMemo(() => {
+    if (!adaptiveColumns || !revealed) return adaptiveColumns;
+    return {
+      ...adaptiveColumns,
+      forceVisible: [
+        ...adaptiveColumns.forceVisible,
+        ...Object.keys(revealed).filter((id) => revealed[id]),
+      ],
+    };
+  }, [adaptiveColumns, revealed]);
   const visibility = useEntityListColumnVisibility({
     entity,
     initialColumnVisibility,
@@ -1220,7 +1231,7 @@ export function useEntityList<
     initialColumnVisibility: visibility.initialColumnVisibility,
     columnVisibility: listVisibility,
     onColumnVisibilityChange: setColumnVisibility,
-    adaptiveColumns,
+    adaptiveColumns: fitColumns,
     scrollRestorationId: entity,
     serverTotals,
     filterFields,

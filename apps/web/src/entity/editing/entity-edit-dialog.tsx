@@ -66,11 +66,14 @@ export function EntityEditDialog<E extends EditableEntity>(
   props: EntityEditDialogProps<E>,
 ) {
   if (!props.open || import.meta.env.SSR) return null;
+  // Loading overlays hand focus to the next editor. Returning it to the
+  // launcher on unmount would take it away from the new dialog's input.
   return (
     <Suspense
       fallback={
         props.anchor !== undefined ? null : (
           <Overlay
+            finalFocus={false}
             open={props.open}
             onOpenChange={props.onOpenChange}
             title="Loading editor…"
@@ -116,6 +119,7 @@ function OpenEntityEditDialog<E extends EditableEntity>(
   if (!metadata.data)
     return (
       <Overlay
+        finalFocus={false}
         open={props.open}
         onOpenChange={props.onOpenChange}
         title="Loading editor…"
@@ -179,6 +183,7 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
     return <DeferredEntityEditDialogContent {...props} baseline={baseline} />;
   return (
     <Overlay
+      finalFocus={false}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title="Loading current values…"
