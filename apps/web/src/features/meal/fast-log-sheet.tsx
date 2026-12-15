@@ -28,7 +28,12 @@ import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { productLookupUpcOut } from "@cubby/schemas/product";
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  skipToken,
+  useMutation,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
 import { cn } from "cn";
 import {
   useCallback,
@@ -1048,17 +1053,25 @@ function CatalogFoodAmounts({
     food.kind === "ingredient"
       ? { value: 100, unit: "g" }
       : { value: 1, unit: "serving" };
+  const usualInput =
+    eaters.length > 0
+      ? {
+          subjects: [
+            food.kind === "product"
+              ? ({ kind: "product", productId: food.id } as const)
+              : ({ kind: "ingredient", ingredientId: food.id } as const),
+          ],
+          ledgerPartyIds: eaters.map(({ id }) => id),
+          mealType,
+        }
+      : null;
   const usualAmounts = useQuery({
-    ...diary.usualAmounts.queryOptions({
-      subjects: [
-        food.kind === "product"
-          ? { kind: "product", productId: food.id }
-          : { kind: "ingredient", ingredientId: food.id },
-      ],
-      ledgerPartyIds: eaters.map(({ id }) => id),
-      mealType,
-    }),
-    enabled: eaters.length > 0,
+    queryKey: usualInput
+      ? diary.usualAmounts.queryKey(usualInput)
+      : (["operation", diary.usualAmounts.id, "empty"] as const),
+    queryFn: usualInput
+      ? ({ signal }) => diary.usualAmounts.call(usualInput, { signal })
+      : skipToken,
   });
   const [edited, setEdited] = useState<
     Record<string, MealFoodAmount | null | undefined>

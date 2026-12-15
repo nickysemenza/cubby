@@ -131,7 +131,7 @@ struct QuickLogFoodSheet: View {
     }
 
     private func draftValueText(for personID: String) -> String {
-        memberDrafts[personID]?.valueText ?? amountValueText
+        memberDrafts[personID]?.valueText ?? ""
     }
 
     private func draftUnit(for personID: String) -> String {
@@ -143,7 +143,7 @@ struct QuickLogFoodSheet: View {
         let current =
             memberDrafts[personID]
             ?? MemberAmountDraft(
-                valueText: amountValueText, unit: amountUnit, edited: false
+                valueText: "", unit: amountUnit, edited: false
             )
         let next = MemberAmountDraft(
             valueText: valueText ?? current.valueText,
@@ -151,16 +151,13 @@ struct QuickLogFoodSheet: View {
             edited: edited || current.edited
         )
         memberDrafts[personID] = next
-        if personID == selectedPersonID {
-            amountValueText = next.valueText
-            amountUnit = next.unit
-        }
     }
 
     private func parsedDraftAmount(for personID: String) -> (value: Double, unit: String)? {
-        let text = draftValueText(for: personID).trimmingCharacters(in: .whitespaces)
+        guard let draft = memberDrafts[personID] else { return nil }
+        let text = draft.valueText.trimmingCharacters(in: .whitespaces)
         guard let value = Double(text), value.isFinite, value > 0 else { return nil }
-        let unit = draftUnit(for: personID).trimmingCharacters(in: .whitespacesAndNewlines)
+        let unit = draft.unit.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !unit.isEmpty else { return nil }
         return (value, unit)
     }
@@ -717,7 +714,8 @@ struct QuickLogFoodSheet: View {
                 NutritionWarningLine(
                     message: "Calories are unavailable for this food. You can still log the amount.")
                 Button("Review nutrition and serving mapping") { showingNutritionEditor = true }
-            } else if nutrition.servingWeight == nil, amountUnit == "serving",
+            } else if nutrition.servingWeight == nil,
+                (usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit) == "serving",
                 nutrition.basis?.localizedCaseInsensitiveContains("100 g") == true
             {
                 NutritionWarningLine(message: "This serving may need a weight mapping to calculate calories.")
@@ -1122,12 +1120,12 @@ struct QuickLogFoodSheet: View {
                 edited: false)
         }
         if let id = request.otherID, memberDrafts[id]?.edited != true {
+            let otherFallback = selectedRecent.flatMap { $0.lastEaterID == id ? $0.lastAmount : nil }
             let serving = response?.amounts.first { $0.ledgerPartyId == id }?.usualAmount
-            let primaryAmount = parsedDraftAmount(for: request.personID)
             setMemberDraft(
                 personID: id,
-                valueText: Self.quantityText(serving?.value ?? primaryAmount?.value ?? 100),
-                unit: serving?.unit ?? primaryAmount?.unit ?? "g",
+                valueText: Self.quantityText(serving?.value ?? otherFallback?.value ?? 100),
+                unit: serving?.unit ?? otherFallback?.unit ?? "g",
                 edited: false)
         }
     }
@@ -1219,7 +1217,8 @@ struct QuickLogFoodSheet: View {
             }
 
             if let recent = selectedRecent {
-                let assignments = buildAssignments(baseAmount: parsedAmount ?? recent.lastAmount)
+                let assignments = buildAssignments(
+                    baseAmount: usesMemberDrafts ? parsedAmount : (parsedAmount ?? recent.lastAmount))
                 switch recent.source {
                 case .product(let id):
                     try await model.saveFoodEntries(

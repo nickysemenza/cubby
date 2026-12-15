@@ -296,26 +296,20 @@ const resolvePreparationYield = async (
  */
 const assertSharesFit = (
   { source, nextActualYield, nextSharedGrams }: PreparationYield,
-  finalAmounts: ReadonlyMap<
-    string,
-    { amount: MealFoodAmount | null; preservesDefiniteShare?: boolean }
-  >,
+  finalAmounts: ReadonlyMap<string, MealFoodAmount | null>,
 ) => {
-  const definiteShares = [...finalAmounts.values()].map(
-    ({ amount, preservesDefiniteShare }) => {
-      if (
-        !amount ||
-        (nextActualYield == null &&
-          !preservesDefiniteShare &&
-          safeConvertAmount(amount, [], "weight").isOk())
-      )
-        return 0;
-      const share = calculateFoodAmount(amount, source).batchShare;
-      return share.status === "complete" || share.status === "partial"
-        ? share.lower
-        : 0;
-    },
-  );
+  const definiteShares = [...finalAmounts.values()].map((amount) => {
+    if (
+      !amount ||
+      (nextActualYield == null &&
+        safeConvertAmount(amount, [], "weight").isOk())
+    )
+      return 0;
+    const share = calculateFoodAmount(amount, source).batchShare;
+    return share.status === "complete" || share.status === "partial"
+      ? share.lower
+      : 0;
+  });
   const sharedShare =
     nextActualYield != null && nextSharedGrams > 0
       ? nextSharedGrams / nextActualYield
@@ -335,13 +329,12 @@ const addServing = (
   prior: MealFoodAmount,
   serving: MealFoodAmount,
   source: FoodAmountSource,
-): { amount: MealFoodAmount; preservesDefiniteShare: boolean } => {
-  const total = (a: number, b: number) => Number((a + b).toPrecision(12));
+  actualYieldKnown: boolean,
+): MealFoodAmount => {
+  const round = (value: number) => Number(value.toPrecision(12));
+  const total = (a: number, b: number) => round(a + b);
   if (prior.unit.trim().toLowerCase() === serving.unit.trim().toLowerCase())
-    return {
-      amount: { value: total(prior.value, serving.value), unit: prior.unit },
-      preservesDefiniteShare: false,
-    };
+    return { value: total(prior.value, serving.value), unit: prior.unit };
   const priorGrams = calculateFoodAmount(prior, source).grams;
   const servingGrams = calculateFoodAmount(serving, source).grams;
   if (priorGrams == null || servingGrams == null)
@@ -349,13 +342,22 @@ const addServing = (
       "CONSTRAINT_VIOLATION",
       `This person already has ${prior.value} ${prior.unit} from this batch, which cannot be added to ${serving.unit}. Log it in ${prior.unit}, or edit that portion.`,
     );
-  const preservesDefiniteShare =
-    safeConvertAmount(prior, [], "weight").isErr() ||
-    safeConvertAmount(serving, [], "weight").isErr();
-  return {
-    amount: { value: total(priorGrams, servingGrams), unit: "g" },
-    preservesDefiniteShare,
-  };
+  const combinedGrams = total(priorGrams, servingGrams);
+  if (!actualYieldKnown) {
+    const nonWeight = safeConvertAmount(prior, [], "weight").isErr()
+      ? { amount: prior, grams: priorGrams }
+      : safeConvertAmount(serving, [], "weight").isErr()
+        ? { amount: serving, grams: servingGrams }
+        : null;
+    if (nonWeight && nonWeight.grams > 0 && nonWeight.amount.value > 0) {
+      const gramsPerUnit = nonWeight.grams / nonWeight.amount.value;
+      return {
+        value: round(combinedGrams / gramsPerUnit),
+        unit: nonWeight.amount.unit,
+      };
+    }
+  }
+  return { value: combinedGrams, unit: "g" };
 };
 
 const updatePreparationMetadata = async (
@@ -549,51 +551,37 @@ export const saveMealRecipePreparationTx = async (
       !prior?.amount ||
       !recordedEaten(targetId, prior)
     )
-      return {
-        intent,
-        amount: change.amount,
-        accumulated: false,
-        preservesDefiniteShare: false,
-      };
+      return { intent, amount: change.amount, accumulated: false };
     if (!recordedEaten(targetId, { intakeIntent: intent }))
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "This person already ate from this batch at that meal. Plan the next serving for another meal.",
       );
-    const added = addServing(prior.amount, change.amount, nextYield.source);
     return {
       intent:
         prior.intakeIntent === "logged" || intent === "logged"
           ? ("logged" as const)
           : intent,
-      amount: added.amount,
+      amount: addServing(
+        prior.amount,
+        change.amount,
+        nextYield.source,
+        nextYield.nextActualYield != null,
+      ),
       accumulated: true,
-      preservesDefiniteShare: added.preservesDefiniteShare,
     };
   });
-  const finalAmounts = new Map<
-    string,
-    { amount: MealFoodAmount | null; preservesDefiniteShare?: boolean }
-  >(
+  const finalAmounts = new Map<string, MealFoodAmount | null>(
     existing.flatMap((portion) =>
       portion.intakeIntent === "skipped"
         ? []
-        : [
-            [
-              `${portion.mealId}:${portion.ledgerPartyId}`,
-              { amount: portion.amount },
-            ],
-          ],
+        : [[`${portion.mealId}:${portion.ledgerPartyId}`, portion.amount]],
     ),
   );
   for (const [index, write] of writes.entries()) {
     const key = `${targetIds[index]!}:${parties[index]!.id}`;
     if (!write || write.intent === "skipped") finalAmounts.delete(key);
-    else
-      finalAmounts.set(key, {
-        amount: write.amount,
-        preservesDefiniteShare: write.preservesDefiniteShare,
-      });
+    else finalAmounts.set(key, write.amount);
   }
   assertSharesFit(nextYield, finalAmounts);
 
@@ -822,20 +810,17 @@ export const setMealRecipePortionIntakeIntent = async (
       targetPortion.intakeIntent === "skipped" &&
       input.intakeIntent !== "skipped"
     ) {
-      const finalAmounts = new Map<
-        string,
-        { amount: MealFoodAmount | null; preservesDefiniteShare: boolean }
-      >();
+      const finalAmounts = new Map<string, MealFoodAmount | null>();
       for (const portion of existing) {
         const effectiveIntent =
           portion.id === targetPortion.id
             ? input.intakeIntent
             : portion.intakeIntent;
         if (effectiveIntent !== "skipped") {
-          finalAmounts.set(`${portion.mealId}:${portion.ledgerPartyId}`, {
-            amount: portion.amount,
-            preservesDefiniteShare: false,
-          });
+          finalAmounts.set(
+            `${portion.mealId}:${portion.ledgerPartyId}`,
+            portion.amount,
+          );
         }
       }
       assertSharesFit(

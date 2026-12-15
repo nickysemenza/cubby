@@ -113,7 +113,7 @@ function setup(options?: { closedAt?: Date | null }) {
       />
     </QueryClientProvider>,
   );
-  return saved;
+  return { saved, client };
 }
 
 describe("Recipe logging", () => {
@@ -139,7 +139,7 @@ describe("Recipe logging", () => {
         ...options,
         mutationFn,
       });
-      const saved = setup();
+      const { saved } = setup();
 
       expect(screen.getByRole("button", { name: "Leftovers" })).toHaveAttribute(
         "aria-pressed",
@@ -181,5 +181,27 @@ describe("Recipe logging", () => {
     expect(
       screen.getByLabelText("Actual cooked yield (g, optional)"),
     ).toBeInTheDocument();
+  });
+
+  it("shows new-batch controls and notice when a live refresh closes the leftover", async () => {
+    const { client } = setup();
+    expect(screen.getByRole("button", { name: "Leftovers" })).toBeVisible();
+    expect(
+      screen.queryByLabelText("Actual cooked yield (g, optional)"),
+    ).toBeNull();
+
+    client.setQueryData(
+      meal.getPreparations.queryOptions({ mealId }).queryKey,
+      {
+        preparations: [],
+      },
+    );
+
+    expect(
+      await screen.findByLabelText("Actual cooked yield (g, optional)"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/leftover batch is no longer available/i),
+    ).toBeVisible();
   });
 });

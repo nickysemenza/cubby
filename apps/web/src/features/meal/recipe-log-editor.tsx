@@ -12,7 +12,12 @@ import type { MealType } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate, withMacros } from "@cubby/schemas/nutrition";
 import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
-import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  skipToken,
+  useMutation,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -82,13 +87,22 @@ function hasRemainingPortion(batch: MealRecipePreparationOut): boolean {
 export function RecipeLogEditor(props: RecipeLogEditorProps) {
   const { recipeId, date, mealType, eaters, recentPreparation } = props;
   const recipe = useQuery(entityDetailFor("recipe").queryOptions(recipeId));
-  const usualAmounts = useQuery(
-    diary.usualAmounts.queryOptions({
-      subjects: [{ kind: "recipe", recipeId }],
-      ledgerPartyIds: eaters.map(({ id }) => id),
-      mealType: mealType ?? undefined,
-    }),
-  );
+  const usualInput =
+    eaters.length > 0
+      ? {
+          subjects: [{ kind: "recipe", recipeId } as const],
+          ledgerPartyIds: eaters.map(({ id }) => id),
+          mealType: mealType ?? undefined,
+        }
+      : null;
+  const usualAmounts = useQuery({
+    queryKey: usualInput
+      ? diary.usualAmounts.queryKey(usualInput)
+      : (["operation", diary.usualAmounts.id, "empty"] as const),
+    queryFn: usualInput
+      ? ({ signal }) => diary.usualAmounts.call(usualInput, { signal })
+      : skipToken,
+  });
   // A catalog pick may have no suggested row, even when another person cooked it.
   const recentMeals = useQuery({
     ...meal.getByDateRange.queryOptions({
@@ -240,7 +254,10 @@ function RecipePortions({
   initialAmounts: MealFoodAmount[];
 }) {
   const yieldId = useId();
-  const [newBatch, setNewBatch] = useState(!leftover);
+  const [preferNewBatch, setPreferNewBatch] = useState(!leftover);
+  const [startedWithLeftover] = useState(Boolean(leftover));
+  const newBatch = preferNewBatch || !leftover;
+  const leftoverBecameUnavailable = startedWithLeftover && !leftover;
   const [amounts, setAmounts] =
     useState<(MealFoodAmount | null)[]>(initialAmounts);
   const [actualYieldGrams, setActualYieldGrams] = useState<number | null>(null);
@@ -320,14 +337,14 @@ function RecipePortions({
               <Button
                 variant={newBatch ? "outline" : "default"}
                 aria-pressed={!newBatch}
-                onClick={() => setNewBatch(false)}
+                onClick={() => setPreferNewBatch(false)}
               >
                 Leftovers
               </Button>
               <Button
                 variant={newBatch ? "default" : "outline"}
                 aria-pressed={newBatch}
-                onClick={() => setNewBatch(true)}
+                onClick={() => setPreferNewBatch(true)}
               >
                 New batch
               </Button>
@@ -338,6 +355,12 @@ function RecipePortions({
               </Description>
             )}
           </Stack>
+        )}
+        {leftoverBecameUnavailable && (
+          <Description size="xs" aria-live="polite">
+            That leftover batch is no longer available. Logging will start a new
+            batch.
+          </Description>
         )}
         {newBatch && (
           <Stack gap="xs">

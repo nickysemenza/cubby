@@ -329,6 +329,54 @@ describe("logging a recipe in a diary slot", () => {
         ],
       }),
     ).rejects.toThrow(/exceed/);
+
+    // Mixed-unit accumulation without actual yield stays in non-weight units so
+    // subsequent saves after reload still enforce the whole-batch share guard.
+    const partial = await log({
+      ...SLOT,
+      date: "2026-08-18",
+      mode: "newBatch",
+      recipeId,
+      portions: [
+        {
+          ledgerPartyId: first,
+          amount: { value: 2, unit: "serving" },
+          intakeIntent: "logged",
+        },
+      ],
+    });
+    const combined = await log({
+      ...SLOT,
+      date: "2026-08-18",
+      mode: "existingPreparation",
+      mealRecipeId: partial.mealRecipeId,
+      portions: [
+        {
+          ledgerPartyId: first,
+          amount: grams(50),
+          intakeIntent: "logged",
+        },
+      ],
+    });
+    expect(combined.savedPortions[0]?.amount).toEqual({
+      value: 2.5,
+      unit: "serving",
+    });
+    await expect(
+      log({
+        ...SLOT,
+        date: "2026-08-18",
+        mode: "existingPreparation",
+        mealRecipeId: partial.mealRecipeId,
+        portions: [
+          {
+            ledgerPartyId: first,
+            amount: { value: 3, unit: "serving" },
+            intakeIntent: "logged",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/exceed/);
   });
 
   it("refuses serving more leftovers from a finished batch and allows unslotted target meals", async () => {

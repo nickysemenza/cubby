@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { RecipeShortcode } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
@@ -252,18 +253,6 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     draftServings != null &&
     draftServings > 0 &&
     draftServings !== form.formState.defaultValues?.servings;
-  const costing = useQuery({
-    ...recipeOperations.explainCosting.queryOptions({ id: recipe?.id ?? "" }),
-    enabled: !!recipe && canEstimateServingChange,
-  });
-  const kcal = costing.data?.computed.totals.nutrition.kcal;
-  const proposedKcalPerServing =
-    canEstimateServingChange &&
-    draftServings &&
-    kcal?.status === "complete" &&
-    (kcal.upper == null || kcal.upper === kcal.lower)
-      ? kcal.lower / draftServings
-      : undefined;
 
   const {
     fields: sectionFields,
@@ -721,9 +710,10 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
         released={saving && !saveError}
       />
       {recipe && (
-        <FoodEditImpactBanner
-          subject={{ kind: "recipe", recipeId: recipe.id }}
-          proposedKcalPerServing={proposedKcalPerServing}
+        <RecipeEditImpact
+          recipeId={recipe.id}
+          draftServings={draftServings}
+          canEstimateServingChange={canEstimateServingChange}
         />
       )}
       <div className="gap-6 xl:grid xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start">
@@ -930,3 +920,32 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     </FormWrapper>
   );
 };
+
+function RecipeEditImpact({
+  recipeId,
+  draftServings,
+  canEstimateServingChange,
+}: {
+  recipeId: RecipeShortcode;
+  draftServings: number | null | undefined;
+  canEstimateServingChange: boolean;
+}) {
+  const costing = useQuery({
+    ...recipeOperations.explainCosting.queryOptions({ id: recipeId }),
+    enabled: canEstimateServingChange,
+  });
+  const kcal = costing.data?.computed.totals.nutrition.kcal;
+  const proposedKcalPerServing =
+    canEstimateServingChange &&
+    draftServings &&
+    kcal?.status === "complete" &&
+    (kcal.upper == null || kcal.upper === kcal.lower)
+      ? kcal.lower / draftServings
+      : undefined;
+  return (
+    <FoodEditImpactBanner
+      subject={{ kind: "recipe", recipeId }}
+      proposedKcalPerServing={proposedKcalPerServing}
+    />
+  );
+}
