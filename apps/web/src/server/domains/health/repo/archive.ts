@@ -233,6 +233,18 @@ export function connectHealth(
       .where(eq(coverage.memberId, memberId));
   });
 }
+async function invalidateCoachingReplay(db: Database, memberId: LedgerPartyId) {
+  const client = getDb(db);
+  // Advance the tuple revision while ownerWrite holds this member's row.
+  await client
+    .update(ledgerParty)
+    .set({ updatedAt: sql`${ledgerParty.updatedAt}` })
+    .where(eq(ledgerParty.id, memberId));
+  await client
+    .delete(coachingDailyState)
+    .where(eq(coachingDailyState.memberId, memberId));
+}
+
 // Keep the member's decision and accepted budget, but remove observations and
 // free-text calculations that could reconstruct an erased weigh-in.
 async function forgetWeightEvidence(
@@ -268,9 +280,7 @@ export function disconnectHealth(
     if (!erase) await discardStagedParts(db, id);
     if (erase) {
       await forgetWeightEvidence(db, id);
-      await client
-        .delete(coachingDailyState)
-        .where(eq(coachingDailyState.memberId, id));
+      await invalidateCoachingReplay(db, id);
       await client
         .delete(coachingDiaryDay)
         .where(eq(coachingDiaryDay.memberId, id));
@@ -408,9 +418,7 @@ export function uploadHealth(
         .sort();
       if (removed[0]) await forgetWeightEvidence(db, memberId, removed[0]);
       // A changed weigh-in can affect every later adaptive estimate.
-      await client
-        .delete(coachingDailyState)
-        .where(eq(coachingDailyState.memberId, memberId));
+      await invalidateCoachingReplay(db, memberId);
     }
     if (deleted.size) {
       await client

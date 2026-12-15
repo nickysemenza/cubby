@@ -1,6 +1,7 @@
 import { optionalAmountFromColumns } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  type LedgerPartyId,
   type MealId,
   type MealShortcode,
   parseShortcodeFor,
@@ -283,13 +284,14 @@ export const setMealFoodIntakeIntent = (
 
 export type MealNutritionRowsQuery =
   | MealNutritionInput
-  | { from: string; to: string };
+  | { from: string; to: string; memberId?: LedgerPartyId };
 
 /** Load only target portions; preparing a dish never contributes intake by itself. */
 export async function getMealNutritionRows(
   db: Database,
   input: MealNutritionRowsQuery,
 ) {
+  const memberId = "memberId" in input ? input.memberId : undefined;
   const mealId =
     "mealId" in input ? await resolveOrThrow(db, "meal", input.mealId) : null;
   const mealCondition =
@@ -368,6 +370,9 @@ export async function getMealNutritionRows(
             and(
               inArray(mealRecipePortion.mealId, ids),
               notDeleted(mealRecipePortion),
+              memberId == null
+                ? undefined
+                : eq(mealRecipePortion.ledgerPartyId, memberId),
             ),
           )
           .orderBy(mealRecipe.sortOrder, mealRecipePortion.createdAt),

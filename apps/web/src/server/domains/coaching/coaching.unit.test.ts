@@ -89,6 +89,9 @@ function makeInMemoryCoachingRepo() {
   ) => `${memberId}|${recordKind}|${source}|${externalKey}`;
 
   const repo: CoachingRepository = {
+    async getReplayRevision() {
+      return "fixture-revision";
+    },
     async resolveMember(
       actor: ActorContext,
       memberShortcode?: LedgerPartyShortcode,
@@ -278,15 +281,8 @@ function makeInMemoryCoachingRepo() {
       }
     },
 
-    async deleteDiaryDayCache(memberId, target) {
-      for (const [key, row] of diaryCache) {
-        if (row.memberId !== memberId) continue;
-        const hit =
-          "dates" in target
-            ? target.dates.includes(row.date)
-            : row.date >= target.from && row.date <= target.to;
-        if (hit) diaryCache.delete(key);
-      }
+    async deleteDiaryDayCache(memberId, dates) {
+      for (const date of dates) diaryCache.delete(`${memberId}|${date}`);
     },
 
     async upsertDailyStates(memberId, states) {
@@ -1360,6 +1356,17 @@ describe("coaching incremental replay", () => {
     expect(
       fx.store.dailyStateWrites.every((date) => date >= "2026-05-10"),
     ).toBe(true);
+  });
+
+  it("rejects a pathological replay span before hydrating Diary evidence", async () => {
+    const fx = makeReplayFixture({ from: "1900-01-01", to: "1900-01-01" });
+    await expect(
+      fx.service.getOverview(fx.owner, {
+        asOfDate: "2026-05-31",
+        rangeDays: 7,
+      }),
+    ).rejects.toThrow(/spans more than 50 years/);
+    expect(fx.hydrations).toEqual([]);
   });
 
   it("serves a multi-year overview from the cache without hydrating", async () => {

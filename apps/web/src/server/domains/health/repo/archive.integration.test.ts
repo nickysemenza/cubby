@@ -5,18 +5,42 @@ import {
   getCoachingOverviewInputSchema,
   saveCoachingProgramInputSchema,
 } from "@cubby/schemas/coaching";
+import {
+  displayGtin,
+  GTIN_KIND,
+  GTIN_SOURCE,
+} from "@cubby/schemas/external-id";
+import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { testUserId } from "@cubby/schemas/testing";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, it, expect } from "vite-plus/test";
+import { describe, it, expect, vi } from "vite-plus/test";
 
+import { householdDateTime } from "~/lib/household-date";
+import { mealTargetTime } from "~/lib/meal-intake";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { oauthConsent, oauthClient } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { coachingDailyState, user } from "~/server/db/schema";
+import { repositoryTransaction } from "~/server/db/repository-access.boundary";
+import {
+  coachingDailyState,
+  coachingDiaryDay,
+  mealFoodEntry,
+  mealRecipe,
+  mealRecipePortion,
+  product,
+  productUnitMappings,
+  user,
+} from "~/server/db/schema";
+import { getDiaryDayStamps } from "~/server/domains/coaching/repo/diary-evidence";
 import { createDefaultCoachingService } from "~/server/domains/coaching/service/coaching.service";
 import { registerDeviceInstall } from "~/server/domains/device/repo/device-participation";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
+import { commitRecipeTotals } from "~/server/domains/recipe/repo/totals";
+import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import { setSingleExternalId } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
@@ -88,6 +112,317 @@ describe("Health archive", () => {
     };
     return { phone, owner, batch, record };
   }
+  async function seedDiary(
+    memberId: Awaited<ReturnType<typeof setup>>["owner"]["id"],
+  ) {
+    const day = "2026-01-03";
+    const meal = await insertFieldsFixture(ctx.db, "meal", {
+      date: day,
+      mealType: "dinner",
+    });
+    const ingredient = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: `Synthetic cereal ${memberId}`,
+    });
+    const label = (kcal: number) => ({
+      servingGrams: 100,
+      nutrients: { kcal },
+      source: null,
+    });
+    const linkedProduct = await insertFieldsFixture(ctx.db, "product", {
+      ingredientId: ingredient.id,
+      brandId: await findOrCreateVendor(ctx.db, "Synthetic brand"),
+      name: `Synthetic cereal product ${memberId}`,
+      fdc_id: 1,
+      labelNutrition: label(400),
+    });
+    const [entry] = await getDb(ctx.db)
+      .insert(mealFoodEntry)
+      .values({
+        mealId: meal.id,
+        ledgerPartyId: memberId,
+        sourceKind: "ingredient",
+        ingredientId: ingredient.id,
+        amountValue: 100,
+        amountUnit: "g",
+        intakeIntent: "planned",
+      })
+      .returning();
+    return { day, entry: entry!, linkedProduct, label };
+  }
+
+  it("caches actual Diary nutrition, rehydrates at mealtime and after indirect product changes, and honors bounded recompute", async () => {
+    const { phone, owner, batch } = await setup();
+    await uploadHealth(phone, {
+      ...batch,
+      samples: [
+        {
+          ...batch.samples[0]!,
+          start: "2026-01-02T04:00:00Z",
+          end: "2026-01-02T04:00:00Z",
+        },
+      ],
+    });
+    const { day, entry, linkedProduct, label } = await seedDiary(owner.id);
+    const actor = phone.actorContext;
+    const findFoodsBatch = vi.fn(async () => [null]);
+    let now = householdDateTime(day);
+    const service = createDefaultCoachingService(
+      ctx.db,
+      { findFoodsBatch },
+      {
+        now: () => now,
+        usdaRelease: "fixture-a",
+      },
+    );
+    const read = () =>
+      service.getOverview(actor, { asOfDate: day, rangeDays: 7 });
+    const cached = () =>
+      getDb(ctx.db)
+        .select()
+        .from(coachingDiaryDay)
+        .where(eq(coachingDiaryDay.memberId, owner.id));
+    const currentDay = async () =>
+      (await read()).series.find((row) => row.date === day);
+
+    expect(await currentDay()).toMatchObject({
+      intakeKcal: null,
+      isHeld: true,
+      holdReason: "insufficient_history",
+    });
+    const [planned] = await cached();
+    expect(planned?.payload).toMatchObject({
+      eatenFoodCount: 0,
+      plannedFoodCount: 1,
+    });
+    expect(planned?.settlesAt).toEqual(mealTargetTime(day, "dinner"));
+    expect(await currentDay()).toMatchObject({ intakeKcal: null });
+    expect(findFoodsBatch).toHaveBeenCalledTimes(1);
+
+    now = mealTargetTime(day, "dinner");
+    expect(await currentDay()).toMatchObject({ intakeKcal: 400 });
+    expect(findFoodsBatch).toHaveBeenCalledTimes(2);
+    const [eaten] = await cached();
+    expect(eaten?.payload).toMatchObject({
+      eatenFoodCount: 1,
+      plannedFoodCount: 0,
+    });
+    expect(eaten?.settlesAt).toBeNull();
+    expect(await currentDay()).toMatchObject({ intakeKcal: 400 });
+    expect(findFoodsBatch).toHaveBeenCalledTimes(2);
+
+    await getDb(ctx.db)
+      .update(product)
+      .set({ labelNutrition: label(620), fdc_id: 2 })
+      .where(eq(product.id, linkedProduct.id));
+    expect(await currentDay()).toMatchObject({ intakeKcal: 620 });
+    expect(findFoodsBatch).toHaveBeenLastCalledWith([
+      { kind: "fdc", fdc_id: 2 },
+    ]);
+    expect((await cached())[0]?.stamp).not.toBe(eaten?.stamp);
+    const getStamps = (release: string) =>
+      getDiaryDayStamps(ctx.db, owner.id, day, day, release);
+    expect((await getStamps("fixture-a")).get(day)?.stamp).not.toBe(
+      (await getStamps("fixture-b")).get(day)?.stamp,
+    );
+
+    const [mapping] = await getDb(ctx.db)
+      .insert(productUnitMappings)
+      .values({
+        productId: linkedProduct.id,
+        aValue: 1,
+        aUnit: "serving",
+        bValue: 100,
+        bUnit: "g",
+      })
+      .returning({ id: productUnitMappings.id });
+    const mapped = (await getStamps("fixture-a")).get(day)?.stamp;
+    await getDb(ctx.db)
+      .delete(productUnitMappings)
+      .where(eq(productUnitMappings.id, mapping!.id));
+    expect((await getStamps("fixture-a")).get(day)?.stamp).not.toBe(mapped);
+
+    await getDb(ctx.db)
+      .update(product)
+      .set({ fdc_id: null })
+      .where(eq(product.id, linkedProduct.id));
+    expect(await currentDay()).toMatchObject({ intakeKcal: 620 });
+    const [withoutBarcode] = await cached();
+    const gtin = "00100000000007";
+    await repositoryTransaction(ctx.db, (tx) =>
+      setSingleExternalId(
+        tx,
+        {
+          entityKind: "product",
+          entityId: linkedProduct.id,
+        },
+        {
+          kind: GTIN_KIND,
+          source: GTIN_SOURCE,
+        },
+        { externalId: gtin, url: null },
+      ),
+    );
+    expect(await currentDay()).toMatchObject({ intakeKcal: 620 });
+    expect(findFoodsBatch).toHaveBeenLastCalledWith([
+      { kind: "upc", gtin_upc: displayGtin(gtin) },
+    ]);
+    expect((await cached())[0]?.stamp).not.toBe(withoutBarcode?.stamp);
+
+    now = householdDateTime("2026-01-05");
+    const beforeRecompute = findFoodsBatch.mock.calls.length;
+    expect(await service.recompute(actor, { to: day })).toMatchObject({
+      from: "2026-01-01",
+      to: day,
+      recomputedDays: 3,
+    });
+    expect(findFoodsBatch).toHaveBeenCalledTimes(beforeRecompute + 1);
+    const persisted = await getDb(ctx.db)
+      .select()
+      .from(coachingDailyState)
+      .where(eq(coachingDailyState.memberId, owner.id));
+    expect(persisted.map(({ date }) => date).sort()).toEqual([
+      "2026-01-01",
+      "2026-01-02",
+      day,
+    ]);
+
+    await getDb(ctx.db)
+      .update(mealFoodEntry)
+      .set({ deletedAt: now })
+      .where(eq(mealFoodEntry.id, entry.id));
+    expect(await currentDay()).toMatchObject({ intakeKcal: null });
+    expect(await cached()).toEqual([]);
+  }, 30000);
+
+  it("keeps pending recipe nutrition out of the cache and refreshes newly published recipe totals", async () => {
+    const { phone, owner } = await setup();
+    const day = "2026-01-03";
+    const meal = await insertFieldsFixture(ctx.db, "meal", { date: day });
+    const recipe = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Synthetic recipe",
+      servings: 1,
+    });
+    const [occurrence] = await getDb(ctx.db)
+      .insert(mealRecipe)
+      .values({
+        mealId: meal.id,
+        recipeId: recipe.id,
+        actualYieldGrams: 100,
+      })
+      .returning({ id: mealRecipe.id });
+    await getDb(ctx.db).insert(mealRecipePortion).values({
+      mealId: meal.id,
+      mealRecipeId: occurrence!.id,
+      ledgerPartyId: owner.id,
+      amountValue: 100,
+      amountUnit: "g",
+      intakeIntent: "logged",
+    });
+    const service = createDefaultCoachingService(ctx.db, phone.usdaClient, {
+      now: () => householdDateTime("2026-01-04"),
+    });
+    const read = async () =>
+      (
+        await service.getOverview(phone.actorContext, {
+          asOfDate: day,
+          rangeDays: 7,
+        })
+      ).series.at(-1);
+    const cached = () => getDb(ctx.db).select().from(coachingDiaryDay);
+    const publish = (kcal: number) =>
+      commitRecipeTotals(ctx.db, {
+        freshOnlyIds: [],
+        updates: [
+          {
+            id: recipe.id,
+            totals: withMacros({
+              cost: { status: "unavailable", reason: "no_data" },
+              nutrition: buildNutrition((key) =>
+                key === "kcal"
+                  ? {
+                      status: "complete",
+                      lower: kcal,
+                      upper: null,
+                      coverage: { covered: 1, total: 1 },
+                    }
+                  : { status: "unavailable", reason: "no_data" },
+              ),
+            }),
+          },
+        ],
+      });
+
+    expect(await read()).toMatchObject({ intakeKcal: null });
+    expect(await cached()).toEqual([]);
+    await publish(410);
+    expect(await read()).toMatchObject({ intakeKcal: 410 });
+    const [first] = await cached();
+    expect(first?.payload?.kcal).toBe(410);
+    await publish(520);
+    expect(await read()).toMatchObject({ intakeKcal: 520 });
+    expect((await cached())[0]?.stamp).not.toBe(first?.stamp);
+  }, 30000);
+
+  it("keeps shared Diary reads read-only and drops an in-flight cache fill after erase", async () => {
+    const { phone, owner } = await setup();
+    const { day } = await seedDiary(owner.id);
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic shared member",
+      kind: "member",
+    });
+    await seedDiary(other.id);
+    const asOf = mealTargetTime(day, "dinner");
+    let hydrateStarted!: () => void;
+    let resumeHydration!: () => void;
+    const started = new Promise<void>((resolve) => {
+      hydrateStarted = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      resumeHydration = resolve;
+    });
+    const findFoodsBatch = vi.fn(async () => [null]);
+    const read = (
+      client: { findFoodsBatch: () => Promise<null[]> },
+      memberId: string = owner.shortcode,
+    ) =>
+      createDefaultCoachingService(ctx.db, client, {
+        now: () => asOf,
+      }).getOverview(phone.actorContext, {
+        memberId: getCoachingOverviewInputSchema.shape.memberId.parse(memberId),
+        asOfDate: day,
+        rangeDays: 7,
+      });
+    const cached = () => getDb(ctx.db).select().from(coachingDiaryDay);
+
+    const shared = await read({ findFoodsBatch }, other.shortcode);
+    expect(shared.series.at(-1)).toMatchObject({ intakeKcal: 400 });
+    expect(await cached()).toEqual([]);
+
+    await read({ findFoodsBatch });
+    expect(await cached()).toHaveLength(1);
+    await getDb(ctx.db).delete(coachingDiaryDay);
+    const pending = read({
+      findFoodsBatch: async () => {
+        hydrateStarted();
+        await resume;
+        return [null];
+      },
+    });
+    await Promise.race([
+      started,
+      pending.then(() => {
+        throw new Error("Expected cache hydration to start");
+      }),
+    ]);
+    try {
+      await disconnectHealth(phone, true);
+    } finally {
+      resumeHydration();
+    }
+    await pending;
+    expect(await cached()).toEqual([]);
+  }, 30000);
+
   it("replays history once, derives trends from Health and clears derived weights on deletion", async () => {
     const { phone, batch, record, owner } = await setup();
     await uploadHealth(phone, batch);

@@ -67,6 +67,7 @@ import {
   plainDateDaysBetween,
   shiftPlainDate,
 } from "~/lib/household-date";
+import { getUsdaReleaseEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
   createPostgresCoachingRepository,
@@ -111,6 +112,7 @@ export interface CoachingServiceDeps {
   getNutritionRange: (
     from: string,
     to: string,
+    options: { asOf: Date; memberId: LedgerPartyId },
   ) => Promise<Map<string, MealNutritionRangeOut>>;
   /**
    * Per-day evidence stamps for the member's Diary. When absent, every read
@@ -209,11 +211,14 @@ function extractEstimateValue(estimate: MeasureEstimate): number | null {
 }
 
 /** Bumped whenever `extractDiaryDay` output changes shape or meaning. */
-const DIARY_EXTRACT_VERSION = "d2";
+const DIARY_EXTRACT_VERSION = "d3";
 const DIARY_CACHE_TTL_MS = 21 * 24 * 60 * 60 * 1000;
 const DIARY_CACHE_JITTER_DAYS = 7;
 /** Dirty days closer than this are hydrated in one range read. */
 const DIARY_HYDRATE_MERGE_GAP_DAYS = 3;
+const DIARY_HYDRATE_MAX_DAYS = 90;
+// A bad date should fail explicitly instead of materializing millennia of days.
+const MAX_SYNCHRONOUS_REPLAY_DAYS = 50 * 366;
 
 /**
  * Summarize one member's Diary day from the household nutrition read. Eaten
@@ -274,14 +279,17 @@ function extractDiaryDay(
 }
 
 /** Group sorted dates into contiguous read ranges, merging short gaps. */
-function groupDateRuns(
+function groupDiaryHydrationRuns(
   dates: readonly string[],
-  maxGapDays: number,
 ): Array<{ from: string; to: string }> {
   const runs: Array<{ from: string; to: string }> = [];
   for (const date of dates) {
     const last = runs[runs.length - 1];
-    if (last && plainDateDaysBetween(last.to, date) <= maxGapDays) {
+    if (
+      last &&
+      plainDateDaysBetween(last.to, date) <= DIARY_HYDRATE_MERGE_GAP_DAYS &&
+      plainDateDaysBetween(last.from, date) < DIARY_HYDRATE_MAX_DAYS
+    ) {
       last.to = date;
     } else {
       runs.push({ from: date, to: date });
@@ -547,11 +555,13 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     member: ResolvedCoachingMember,
     from: string,
     to: string,
+    options: { asOf: Date; revision: string | null; forceFrom?: string },
   ): Promise<Map<string, DiaryDayInput>> {
     const diaryByDate = new Map<string, DiaryDayInput>();
     if (from > to) return diaryByDate;
+    const hydration = { asOf: options.asOf, memberId: member.id };
     if (!deps.getDiaryDayStamps) {
-      const nutrition = await deps.getNutritionRange(from, to);
+      const nutrition = await deps.getNutritionRange(from, to, hydration);
       for (const [date, summary] of nutrition) {
         const { input } = extractDiaryDay(summary, date, member.shortcode);
         if (input) diaryByDate.set(date, input);
@@ -564,14 +574,15 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       // Include earlier rows so deleting the first evidence also removes its cache.
       deps.repo.listDiaryDayCache(member.id, "0001-01-01", to),
     ]);
-    const now = getNow();
+    const now = options.asOf;
     const cached = new Map(cachedRows.map((row) => [row.date, row]));
-    const dirty: string[] = [];
+    const dirty = new Set<string>();
     for (const [date, evidence] of stamps) {
       const row = cached.get(date);
       const stamp = `${DIARY_EXTRACT_VERSION}:${evidence.stamp}`;
       if (
         evidence.cacheable &&
+        (options.forceFrom == null || date < options.forceFrom) &&
         row != null &&
         row.stamp === stamp &&
         row.expiresAt > now &&
@@ -579,18 +590,22 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       ) {
         if (row.payload) diaryByDate.set(date, row.payload);
       } else {
-        dirty.push(date);
+        dirty.add(date);
       }
     }
     const orphaned = cachedRows
       .filter((row) => !stamps.has(row.date))
       .map((row) => row.date);
 
-    dirty.sort();
     const writes: DiaryDayCacheWrite[] = [];
-    for (const run of groupDateRuns(dirty, DIARY_HYDRATE_MERGE_GAP_DAYS)) {
-      const nutrition = await deps.getNutritionRange(run.from, run.to);
+    for (const run of groupDiaryHydrationRuns([...dirty].sort())) {
+      const nutrition = await deps.getNutritionRange(
+        run.from,
+        run.to,
+        hydration,
+      );
       for (const date of enumeratePlainDates(run.from, run.to)) {
+        if (!dirty.has(date)) continue;
         const evidence = stamps.get(date);
         if (!evidence) continue;
         const summary = nutrition.get(date);
@@ -610,12 +625,21 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       }
     }
 
-    try {
-      await deps.repo.upsertDiaryDayCache(member.id, writes);
-      await deps.repo.deleteDiaryDayCache(member.id, { dates: orphaned });
-    } catch {
-      // SILENT: the cache is rebuildable; a failed write only means the next
-      // read hydrates these days again, and must not fail this read.
+    if (member.isOwner && options.revision != null) {
+      try {
+        await deps.repo.upsertDiaryDayCache(
+          member.id,
+          writes,
+          options.revision,
+        );
+        await deps.repo.deleteDiaryDayCache(
+          member.id,
+          orphaned,
+          options.revision,
+        );
+      } catch {
+        // SILENT: the next read can rebuild the cache.
+      }
     }
     return diaryByDate;
   }
@@ -660,8 +684,13 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     checkIns: readonly CoachingCheckInRow[];
     reviewsByDate: Map<string, CoachingDayReviewRow>;
     historySummary: CoachingHistorySummaryOut;
+    revision: string | null;
   }> {
     const memberId = params.member.id;
+    const asOf = getNow();
+    const revision = params.member.isOwner
+      ? await deps.repo.getReplayRevision(memberId)
+      : null;
     const [rawPrograms, checkIns, reviews, historySummary, evidenceStart] =
       await Promise.all([
         deps.repo.listPrograms(memberId),
@@ -680,17 +709,26 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     });
     const computeFrom =
       anchor && anchor <= params.toDate ? anchor : params.requestedFrom;
-    if (params.forceDiaryFrom != null) {
-      await deps.repo.deleteDiaryDayCache(memberId, {
-        from: params.forceDiaryFrom,
-        to: params.toDate,
-      });
+    if (
+      plainDateDaysBetween(
+        computeFrom < params.requestedFrom ? computeFrom : params.requestedFrom,
+        params.toDate,
+      ) >= MAX_SYNCHRONOUS_REPLAY_DAYS
+    ) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Coaching history spans more than 50 years. Check the dates on the earliest evidence and the requested period.",
+      );
     }
 
     const [healthWeightsByDate, diaryByDate, historicalRows] =
       await Promise.all([
         deps.getHealthWeights(memberId, computeFrom, params.toDate),
-        loadDiaryInputs(params.member, computeFrom, params.toDate),
+        loadDiaryInputs(params.member, computeFrom, params.toDate, {
+          asOf,
+          revision,
+          forceFrom: params.forceDiaryFrom,
+        }),
         deps.repo.listLiveHistoryForRange(memberId, computeFrom, params.toDate),
       ]);
 
@@ -698,7 +736,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     const seriesInputs = {
       from: computeFrom,
       to: params.toDate,
-      asOfToday: getToday(),
+      asOfToday: householdLocalDate(asOf),
       programs: programs.map(toProgramConfig),
       healthWeightsByDate,
       diaryByDate,
@@ -740,6 +778,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       checkIns,
       reviewsByDate,
       historySummary,
+      revision,
     };
   }
 
@@ -768,7 +807,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     const changed = computed.requestedStates.filter(
       (state) => existingKey.get(state.date) !== persistedStateKey(state),
     );
-    await deps.repo.upsertDailyStates(member.id, changed);
+    await deps.repo.upsertDailyStates(member.id, changed, computed.revision);
     return computed.requestedStates.length;
   }
 
@@ -1339,21 +1378,21 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       await deps.requireHealthAccess(actor, member.id, "history");
 
       const today = getToday();
-      const to = input.to ?? today;
-      const historySummary = await deps.repo.getHistorySummary(member.id);
-      const from =
-        input.from ??
-        (historySummary.earliestDate && historySummary.earliestDate <= to
-          ? historySummary.earliestDate
-          : shiftPlainDate(to, -29));
-      if (from > to)
-        throw createAppError(
-          "INVALID_LIST_INPUT",
-          "Start date must be on or before the end date.",
-        );
+      const to =
+        input.to ??
+        (input.from != null && input.from > today ? input.from : today);
+      const [historySummary, evidenceStart] =
+        input.from == null
+          ? await Promise.all([
+              deps.repo.getHistorySummary(member.id),
+              deps.getEvidenceStart?.(member.id) ?? Promise.resolve(null),
+            ])
+          : [null, null];
+      const evidenceFrom = [historySummary?.earliestDate, evidenceStart]
+        .filter((date): date is string => date != null && date <= to)
+        .sort()[0];
+      const from = input.from ?? evidenceFrom ?? shiftPlainDate(to, -29);
 
-      // An explicit recompute also rebuilds cached Diary days in the range,
-      // covering any catalog dependency the evidence stamp cannot see.
       const recomputedDays = await persistReplay(member, from, {
         forceDiaryFrom: from,
         to,
@@ -1805,6 +1844,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 export function createDefaultCoachingService(
   db: Database,
   usdaClient: UsdaFoodBatchPort,
+  options: { now?: () => Date; usdaRelease?: string } = {},
 ) {
   return createCoachingService({
     repo: createPostgresCoachingRepository(db),
@@ -1812,10 +1852,17 @@ export function createDefaultCoachingService(
       getHealthWeights(db, memberId, from, to),
     requireHealthAccess: (actor, memberId, scope) =>
       requireHealthAccess(db, actor, memberId, scope),
-    getNutritionRange: (from, to) =>
-      getNutritionRange(db, usdaClient, from, to),
+    now: options.now,
+    getNutritionRange: (from, to, hydration) =>
+      getNutritionRange(db, usdaClient, from, to, hydration),
     getDiaryDayStamps: (memberId, from, to) =>
-      getDiaryDayStamps(db, memberId, from, to),
+      getDiaryDayStamps(
+        db,
+        memberId,
+        from,
+        to,
+        options.usdaRelease ?? getUsdaReleaseEnv()?.USDA_ACTIVE_RELEASE,
+      ),
     getEvidenceStart: (memberId) =>
       getDiaryAndWeightEvidenceStart(db, memberId),
   });
