@@ -159,7 +159,7 @@ create form pushes inside the same sheet. A replacement asks first, and a record
 that holds one photo says so inline. Staging starts as soon as the sheet opens.
 Each assignment commits its group and the sheet continues with what remains.
 Image detail reopens Assign on the original bytes and reruns matching. It reuses
-the image ID and skips staging. Import-time rankings remain in image detail.
+the image ID and skips staging. Image detail shows the most recent saved ranking.
 
 Commits go through `PendingPhotoCommitQueue`. A global toast at the app root
 shows upload progress, then Undo for the newest commit inside its window, then

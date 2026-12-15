@@ -130,19 +130,18 @@ flowchart TD
 
 ## Why Assign suggested a record
 
-Open the image on Apple or web to inspect the suggestions saved at import.
+Open the image on Apple or web to inspect the latest saved suggestions.
 Through MCP, call `entity_read.get` with `entity` set to `image`, the image
-`id`, and `fields` set to `["capturedAt", "suggestionSnapshot"]`. Reusing an
-existing image preserves its original history. Older imports can have no
-snapshot. Opening the record never reruns recognition.
+`id`, and `fields` set to `["capturedAt", "suggestionSnapshot"]`. Older images, web uploads and
+bulk imports may have no saved suggestions. Opening the record never reruns recognition.
 
 On Apple, choose **Assign** to run recognition and ranking again on the original
 image. **Resume assignment** does the same for a pending upload whose bytes
 arrived. Cancel to leave the image alone, or choose a destination to save the
-attachment. The original import snapshot stays separate from this fresh ranking.
+attachment. A confirmed assignment replaces the previous saved ranking.
 
-Assign shows five suggestions first. Expand **More suggestions** for the rest. The device looks up image
-owners, records near the capture date, barcode and recognized text matches,
+Assign shows five suggestions first. Expand **More suggestions** for the rest.
+The device looks up image owners, records near the capture date, barcode and recognized text matches,
 and assignments in the current batch. For meals it looks on the capture day.
 A photo taken between 11 AM and 3 PM local time favors lunch or brunch over
 a record that only matches the day. Cubby compares the capture hour with the meal slot.
@@ -156,7 +155,7 @@ produce “Label text”. Use the score to compare records.
 
 For a batch, compare each photo's rank with the batch rank. The shared list
 uses each record's strongest photo. Check the candidate count before concluding
-that a missing record was never considered. The snapshot keeps a limited list.
+that a missing record was never considered. Cubby keeps up to 20 matches per photo, plus the first five batch matches and the chosen record if the engine scored it.
 
 ## Follow the evidence
 

@@ -1,5 +1,11 @@
-import { imageAnalysisSummarySchema } from "@cubby/schemas/image";
-import type { ImageAnalysisSummary } from "@cubby/schemas/image";
+import {
+  imageAnalysisSummarySchema,
+  imageSuggestionSnapshotSchema,
+} from "@cubby/schemas/image";
+import type {
+  ImageAnalysisSummary,
+  ImageSuggestionSnapshot,
+} from "@cubby/schemas/image";
 import type { ImageIdentificationResult } from "@cubby/schemas/image-identification";
 import { imageDescriptionResult } from "@cubby/schemas/image-processing";
 import { and, desc, eq, sql } from "drizzle-orm";
@@ -203,4 +209,39 @@ export async function loadImageAnalysisSummaries(
   imageShortcodes: ImageReadScope,
 ): Promise<Map<string, ImageAnalysisSummary>> {
   return (await loadImageAnalysisEvidence(db, imageShortcodes)).summaries;
+}
+
+/**
+ * The newest retained suggestion snapshot per image, for single-record reads.
+ * It selects among rows that carry one, so a later analysis recorded without a
+ * snapshot never hides the one captured at import. An absent image has none.
+ */
+export async function loadImageSuggestionSnapshots(
+  db: Database | DrizzleTransaction,
+  imageShortcodes: ImageReadScope,
+): Promise<Map<string, ImageSuggestionSnapshot>> {
+  if (imageScopeEmpty(imageShortcodes)) return new Map();
+  const rows = await unwrapDb(db)
+    .selectDistinctOn([image.shortcode], {
+      shortcode: image.shortcode,
+      snapshot: sql<unknown>`${aiAnalysis.result}->'suggestionSnapshot'`,
+    })
+    .from(aiAnalysis)
+    .innerJoin(image, eq(image.id, aiAnalysis.entityId))
+    .where(
+      and(
+        eq(aiAnalysis.entityKind, "image"),
+        imageScopeSql(imageShortcodes),
+        eq(aiAnalysis.feature, "photo-local-analysis"),
+        sql`${aiAnalysis.result} ? 'suggestionSnapshot'`,
+        notDeleted(aiAnalysis),
+      ),
+    )
+    .orderBy(image.shortcode, desc(aiAnalysis.createdAt), desc(aiAnalysis.id));
+  return new Map(
+    rows.flatMap(({ shortcode, snapshot }) => {
+      const parsed = imageSuggestionSnapshotSchema.safeParse(snapshot);
+      return parsed.success ? [[shortcode, parsed.data] as const] : [];
+    }),
+  );
 }

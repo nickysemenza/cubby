@@ -29,6 +29,7 @@ import {
   lockPhotoImportLocationDestinations,
   type ImportImageRow,
   persistLocalImageAnalysis,
+  persistReusedImageSuggestions,
   withPhotoImportTransaction,
 } from "~/server/domains/photo-import/repo/photo-import";
 import { finalizeImportedImages } from "~/server/domains/photo-import/repo/photo-import-finalize";
@@ -56,6 +57,9 @@ export interface VerifiedStagedImage {
 
 interface VerifiedImportImage extends VerifiedStagedImage {
   analysis: PhotoImportCommitInput["images"][number]["analysis"] | null;
+  suggestionSnapshot?: PhotoImportCommitInput["images"][number]["suggestionSnapshot"];
+  /** A reused image's submitted analysis when it describes the stored bytes. */
+  reusedAnalysis?: PhotoImportCommitInput["images"][number]["analysis"] | null;
   /** `library` blocks from every item resolving to this image — usually 0 or
    * 1, but never assumed unique (see `photoImportCommitInputSchema`'s
    * `library` field comment). */
@@ -113,6 +117,7 @@ export interface PhotoImportCommitPorts {
   deleteObject: typeof deleteS3Object;
   activateImages: typeof activateImportImages;
   persistAnalysis: typeof persistLocalImageAnalysis;
+  persistReusedSuggestions: typeof persistReusedImageSuggestions;
   withTransaction: typeof withPhotoImportTransaction;
   recordChange: typeof recordChange;
   registerLocationImageChange: typeof registerLocationImageChange;
@@ -133,6 +138,7 @@ export const productionPhotoImportCommitPorts: PhotoImportCommitPorts = {
   deleteObject: deleteS3Object,
   activateImages: activateImportImages,
   persistAnalysis: persistLocalImageAnalysis,
+  persistReusedSuggestions: persistReusedImageSuggestions,
   withTransaction: withPhotoImportTransaction,
   recordChange,
   applyProvenance: applyImportProvenance,
@@ -381,6 +387,9 @@ async function verifyCommitImages(
   );
   return staged.map(({ row, integrity, boundKey }): VerifiedImportImage => {
     const candidates = itemsByImageId.get(row.shortcode) ?? [];
+    const suggestionSnapshot = candidates.find(
+      (candidate) => candidate.suggestionSnapshot,
+    )?.suggestionSnapshot;
     const provenance = {
       sightings: candidates.flatMap(({ library }) =>
         library ? [library] : [],
@@ -409,13 +418,16 @@ async function verifyCommitImages(
           `Reused image ${row.shortcode} has conflicting exact-match analysis`,
         );
       }
-      // A reused active image is already durable. It receives associations only;
+      // A reused active image is already durable. It receives associations and
+      // this assignment's suggestion snapshot only;
       // local analysis belongs to newly staged rows in this commit — but every
       // library block still becomes a sighting (the partner-copy case).
       return {
         row,
         integrity,
         analysis: null,
+        suggestionSnapshot,
+        reusedAnalysis: exactAnalysis,
         ...provenance,
       };
     }
@@ -438,6 +450,7 @@ async function verifyCommitImages(
       integrity,
       boundKey,
       analysis: item.analysis,
+      suggestionSnapshot,
       ...provenance,
     };
   });
@@ -587,12 +600,21 @@ export async function commitPhotoImport(
           .map((staged) => ({
             imageId: staged.row.id,
             analysis: staged.analysis,
+            suggestionSnapshot: staged.suggestionSnapshot,
           })),
         ports: {
           activateImages: ports.activateImages,
           persistAnalysis: ports.persistAnalysis,
         },
       });
+      for (const staged of lockedVerified)
+        if (staged.analysis === null && staged.suggestionSnapshot)
+          await ports.persistReusedSuggestions(
+            transactionDb,
+            staged.row.id,
+            staged.suggestionSnapshot,
+            staged.reusedAnalysis ?? null,
+          );
       // Only freshly-staged rows (an `analysis` block; a reused UPLOADED row
       // was already extracted the first time it was committed) need the
       // wakeup — same "new row, new task" rule as every other finalize seam.

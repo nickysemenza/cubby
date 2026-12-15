@@ -3,6 +3,7 @@ import {
   type ImageId,
   type RunId,
 } from "@cubby/schemas/identifiers";
+import type { ImageSuggestionSnapshot } from "@cubby/schemas/image";
 
 import type { PhotoImportCommitInput } from "~/contracts/photo-import.contract";
 import type { Database } from "~/server/db";
@@ -19,6 +20,7 @@ type PendingImageActivation = ActivationEntry;
 interface PendingImageAnalysis {
   imageId: string;
   analysis: PhotoImportCommitInput["images"][number]["analysis"];
+  suggestionSnapshot?: ImageSuggestionSnapshot;
 }
 
 interface FinalizeImportedImagesHooks {
@@ -66,13 +68,14 @@ export async function finalizeImportedImages(
   input: FinalizeImportedImagesInput,
 ): Promise<FinalizeImportedImagesResult> {
   const ports = input.ports ?? productionFinalizeImportedImagesPorts;
-  for (const { imageId, analysis } of input.analyses) {
+  for (const { imageId, analysis, suggestionSnapshot } of input.analyses) {
     await ports.persistAnalysis(
       txDb,
       imageId,
       analysis,
       analysis.analysisVersion,
       analysis.sha256,
+      suggestionSnapshot,
     );
   }
   const stillPending = input.pending.filter(

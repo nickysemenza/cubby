@@ -27,6 +27,9 @@ public struct PhotoImportBatchItem: Sendable {
     public let createCapturedAt: Date?
     public let replaceConfirmed: Bool
     public let duplicateChoice: PhotoImportDuplicateChoice
+    /// What the suggestion engine ranked for this photo when the member confirmed it. Debugging
+    /// evidence only, so it stays outside `analysis`, which the server compares by equality.
+    public var suggestionSnapshot: ImageSuggestionSnapshot?
     /// Convenience mirror of `analysis.library` — the commit item's `library` sibling of
     /// `analysis` is built from this, not from `analysis` itself (`analysesMatch` in the server's
     /// commit service compares `analysis` by JSON equality across every item resolving to one
@@ -401,11 +404,12 @@ public struct PhotoImportCommitItem: Codable, Sendable, Hashable {
     public let reuseExisting: Bool
     public let replaceConfirmed: Bool
     public let analysis: PhotoLocalAnalysis
+    public let suggestionSnapshot: ImageSuggestionSnapshot?
 
     public init(
         clientID: String, staged: PhotoStagedImage, routeID: String?, sourceEntity: EntityKey?,
         sourceID: String?, destination: Destination, reuseExisting: Bool, replaceConfirmed: Bool,
-        analysis: PhotoLocalAnalysis
+        analysis: PhotoLocalAnalysis, suggestionSnapshot: ImageSuggestionSnapshot? = nil
     ) {
         self.clientID = clientID
         self.staged = staged
@@ -416,6 +420,24 @@ public struct PhotoImportCommitItem: Codable, Sendable, Hashable {
         self.reuseExisting = reuseExisting
         self.replaceConfirmed = replaceConfirmed
         self.analysis = analysis
+        self.suggestionSnapshot = suggestionSnapshot
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        clientID = try container.decode(String.self, forKey: .clientID)
+        staged = try container.decode(PhotoStagedImage.self, forKey: .staged)
+        routeID = try container.decodeIfPresent(String.self, forKey: .routeID)
+        sourceEntity = try container.decodeIfPresent(EntityKey.self, forKey: .sourceEntity)
+        sourceID = try container.decodeIfPresent(String.self, forKey: .sourceID)
+        destination = try container.decode(Destination.self, forKey: .destination)
+        reuseExisting = try container.decode(Bool.self, forKey: .reuseExisting)
+        replaceConfirmed = try container.decode(Bool.self, forKey: .replaceConfirmed)
+        analysis = try container.decode(PhotoLocalAnalysis.self, forKey: .analysis)
+        // Debugging evidence: a queued commit saved before snapshots, or with an older snapshot
+        // shape, must still commit.
+        suggestionSnapshot = try? container.decodeIfPresent(
+            ImageSuggestionSnapshot.self, forKey: .suggestionSnapshot)
     }
 
     /// The same instruction against a freshly staged copy of the photo (the previous staged
@@ -425,7 +447,7 @@ public struct PhotoImportCommitItem: Codable, Sendable, Hashable {
             clientID: clientID, staged: image, routeID: routeID, sourceEntity: sourceEntity,
             sourceID: sourceID, destination: destination,
             reuseExisting: reuseExisting && image.reusedExisting, replaceConfirmed: replaceConfirmed,
-            analysis: analysis)
+            analysis: analysis, suggestionSnapshot: suggestionSnapshot)
     }
 
     public var isUnattached: Bool { destination == .unattached }
@@ -510,7 +532,8 @@ public struct PhotoImportCommitPayload: Codable, Sendable, Hashable, Identifiabl
             return PhotoImportCommitItem(
                 clientID: item.clientID, staged: image, routeID: item.routeID,
                 sourceEntity: item.sourceEntity, sourceID: item.sourceID, destination: destination,
-                reuseExisting: reuse, replaceConfirmed: item.replaceConfirmed, analysis: item.analysis)
+                reuseExisting: reuse, replaceConfirmed: item.replaceConfirmed, analysis: item.analysis,
+                suggestionSnapshot: item.suggestionSnapshot)
         }
         return Self(id: id, deviceID: deviceID, items: items, drafts: drafts)
     }
@@ -1003,7 +1026,8 @@ public actor PhotoImportCommitTransaction {
             analysis: PhotoImportCommitPayloadEncoding.analysis(item.analysis),
             library: item.analysis.library.map {
                 LibrarySightingBuilder.reportFields(for: $0, installationID: payload.deviceID ?? "unknown")
-            })
+            },
+            suggestionSnapshot: item.suggestionSnapshot)
     }
 
     private func imageIDs(for clientIDs: [String]) -> [ImageCode] {

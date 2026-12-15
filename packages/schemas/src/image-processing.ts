@@ -568,6 +568,7 @@ export const renewCompanionImageProcessingOutput = z.discriminatedUnion("ok", [
 import { imageAssociationStorage } from "./entity-definitions/image-association-storage";
 
 import { imageAnalysisSummarySchema } from "./image-identification";
+import { imageSuggestionSnapshotSchema } from "./image-suggestion-snapshot";
 export const imageProcessingIssue = z.enum(["failed", "review_needed"]);
 export const imageAssociationEntity = imageAssociationStorage.keyof();
 export const imageAssociationRole = z.enum(["attachment", "cover", "logo"]);
@@ -603,6 +604,12 @@ export function imageReadSchemas<
     processingIssue: imageProcessingIssue.nullable().optional(),
     importTarget: importTargetSummarySchema.nullable().optional(),
     analysisSummary: imageAnalysisSummarySchema.nullable().optional(),
+    suggestionSnapshot: imageSuggestionSnapshotSchema
+      .nullable()
+      .optional()
+      .describe(
+        "What the importing device suggested for this photo when it was assigned. Single-record reads only; null when none was captured, such as photos imported before snapshots or outside the Assign flow.",
+      ),
   });
 
   return { output, list: related, detail: related };

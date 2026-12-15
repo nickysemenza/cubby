@@ -537,6 +537,11 @@ export {
   type ImageAnalysisSummary,
 } from "./entity-definitions/field-primitives";
 
+export {
+  imageSuggestionSnapshotSchema,
+  type ImageSuggestionSnapshot,
+} from "./image-suggestion-snapshot";
+
 export { imageOut };
 export type ImageOut = z.infer<typeof imageOut>;
 
