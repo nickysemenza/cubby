@@ -30,11 +30,10 @@ struct DiaryWeekDaySummary: Identifiable, Hashable, Sendable {
     let eaten: Int
     let planned: Int
     let skipped: Int
-    /// Logged plus assumed-eaten calories (lower bound); `nil` when nothing eaten has a value.
-    let eatenKcal: Double?
-    /// Eaten plus planned calories; `nil` when unknown.
-    let projectedKcal: Double?
-    let eatenKcalIsPartial: Bool
+    /// Logged plus assumed-eaten calories.
+    let eatenCalories: MeasuredAmount
+    /// Eaten plus planned calories.
+    let projectedCalories: MeasuredAmount
     let hasEstimates: Bool
     let review: DayCompletenessReview?
     let reviewNote: String?

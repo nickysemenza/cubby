@@ -460,9 +460,14 @@ package struct CoachingCheckInSheet: View {
             }
 
             LabeledContent("Adaptive expenditure") {
-                let unc = proposal.expenditureUncertaintyKcal.map { " ± \(CoachingFormat.kcal($0))" } ?? ""
-                Text("\(CoachingFormat.kcal(proposal.expenditureKcal))\(unc)")
-                    .font(.cubbyData)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(CoachingFormat.kcal(proposal.expenditureKcal)).font(.cubbyData)
+                    if let margin = proposal.expenditureUncertaintyKcal {
+                        Text(CoachingFormat.modelMargin(margin))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
             }
 
             LabeledContent("14-day inputs") {

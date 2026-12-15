@@ -28,7 +28,12 @@ struct LocationDetectionView: View {
                 } header: {
                     Text("Found in \(model.locationTitle)")
                 } footer: {
-                    if !model.summary.isEmpty { Text(model.summary) }
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        if !model.summary.isEmpty { Text(model.summary) }
+                        if !model.rows.isEmpty {
+                            Text("Counts are what the photo shows. Inventory changes only when you tap Add.")
+                        }
+                    }
                 }
             }
         }
@@ -78,8 +83,22 @@ private struct DetectedItemRow: View {
 
     private var detail: String {
         let match = item.matchedProduct == nil ? "New product" : "Existing product"
-        let quantity = ValueFormat.amount(unit: item.unit, value: item.estimatedQuantity)
-        return [match, quantity, "\(item.confidence.rawValue) confidence"].joined(separator: " · ")
+        return [match, visibleCount, confidence].joined(separator: " · ")
+    }
+
+    /// What the photo shows, which is neither a count anyone verified nor all there may be.
+    private var visibleCount: String {
+        let quantity =
+            ["", "each", "item", "items"].contains(item.unit.lowercased())
+            ? ValueFormat.number(item.estimatedQuantity)
+            : ValueFormat.amount(unit: item.unit, value: item.estimatedQuantity)
+        return "About \(quantity) visible"
+    }
+
+    /// The model's confidence is about what the item is, not how many there are.
+    private var confidence: String {
+        let subject = item.matchedProduct == nil ? "identification" : "match"
+        return "\(item.confidence.rawValue) \(subject) confidence"
     }
 
     @ViewBuilder
@@ -89,6 +108,7 @@ private struct DetectedItemRow: View {
             Button(row.state == .pending ? "Add" : "Retry", action: approve)
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Add \(title) to inventory")
+                .accessibilityHint(visibleCount)
         case .approving:
             LoadingIndicator(label: "Adding").controlSize(.small)
         case .approved(let created):

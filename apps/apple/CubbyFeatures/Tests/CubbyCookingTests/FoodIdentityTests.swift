@@ -51,7 +51,7 @@ struct FoodIdentityTests {
                 "equivalents": [["value": 800, "unit": "g"]],
             ]
         ]
-        #expect(RecipeSummaryModel.yieldGrams(in: raw) == 800)
+        #expect(RecipeSummaryModel.yieldGrams(in: raw) == MeasuredBounds(800))
     }
 
     @Test func variantCarriesIngredientReferencesAndOmitsChildIdentities() throws {

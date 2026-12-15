@@ -180,25 +180,22 @@ final class NutritionDiaryModel {
         people.map { progress(for: $0) }
     }
 
-    /// Computes live post-log budget impact for every household member receiving a delta.
+    /// Computes live post-log budget impact for every household member receiving a portion.
+    /// `replaces` names a diary entry the portion takes the place of, which is left out of the base.
     func budgetImpacts(
-        deltasByPerson: [String: (calories: Double, protein: Double, carbs: Double, fat: Double)]
+        portionsByPerson: [String: MacroRollup],
+        replacing replaces: (MealNutritionFood) -> Bool = { _ in false }
     ) -> [BudgetImpactPreview] {
         people.compactMap { person in
-            guard let delta = deltasByPerson[person.id] else { return nil }
-            let current = progress(for: person)
-            let baseKcal = current.projected.calories
-            let baseProtein = current.projected.protein
+            guard let portion = portionsByPerson[person.id] else { return nil }
+            let foods = summary?.people.first(where: { $0.id == person.id })?.foods ?? []
+            let projected = foods.filter(\.countsAsProjected)
+            let kept = projected.filter { !replaces($0) }
+            let isReplacing = kept.count != projected.count
+            let base = isReplacing ? MacroRollup(foods: kept) : progress(for: person).projected
             return BudgetImpactPreview(
-                personID: person.id,
-                personName: person.name,
-                deltaCalories: delta.calories,
-                deltaProtein: delta.protein,
-                deltaCarbs: delta.carbs,
-                deltaFat: delta.fat,
-                resultingCalories: baseKcal + delta.calories,
-                resultingProtein: baseProtein + delta.protein,
-                target: target(for: person.id))
+                personID: person.id, personName: person.name, portion: portion,
+                isReplacing: isReplacing, resulting: base + portion, target: target(for: person.id))
         }
     }
 

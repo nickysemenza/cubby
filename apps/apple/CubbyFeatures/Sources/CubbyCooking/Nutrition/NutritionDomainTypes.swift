@@ -160,101 +160,176 @@ package struct NutritionBudgetTarget: Codable, Hashable, Sendable {
     }
 }
 
+/// The nutrients the diary budgets, each with its own unit, target and reading of success.
+enum DiaryNutrient: CaseIterable, Identifiable {
+    case calories
+    case protein
+    case carbs
+    case fat
+    case fiber
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .calories: "Calories"
+        case .protein: "Protein"
+        case .carbs: "Carbs"
+        case .fat: "Fat"
+        case .fiber: "Fiber"
+        }
+    }
+
+    /// The one-letter mark used in dense rows; spoken text always uses `label`.
+    var initial: String { String(label.prefix(1)) }
+    var style: MeasureStyle { self == .calories ? .calories : .grams }
+
+    /// Nil when the person has no target for this nutrient (stored as zero).
+    func goal(in target: NutritionBudgetTarget?) -> NutrientGoal? {
+        guard let target else { return nil }
+        let value: Double? =
+            switch self {
+            case .calories: target.calories
+            case .protein: target.protein
+            case .carbs: target.carbs
+            case .fat: target.fat
+            case .fiber: target.fiber
+            }
+        guard let value, value > 0 else { return nil }
+        switch self {
+        case .protein, .fiber: return .minimum(value)
+        case .calories, .carbs, .fat: return .budget(value)
+        }
+    }
+
+    func amount(in totals: MealTotals) -> MeasuredAmount {
+        switch self {
+        case .calories: MeasuredAmount(totals.macros.calories)
+        case .protein: MeasuredAmount(totals.macros.protein)
+        case .carbs: MeasuredAmount(totals.macros.carbs)
+        case .fat: MeasuredAmount(totals.macros.fat)
+        case .fiber: MeasuredAmount(totals.nutrition["fiber"])
+        }
+    }
+
+    /// The nutrient's key in a manual entry's stored figures.
+    var manualKey: String {
+        switch self {
+        case .calories: "kcal"
+        case .protein: "protein"
+        case .carbs: "carbs"
+        case .fat: "fat"
+        case .fiber: "fiber"
+        }
+    }
+}
+
+/// Nutrient totals over a set of foods. Every nutrient keeps its own bounds and coverage, so a food
+/// missing fiber leaves the calorie figure complete.
 struct MacroRollup: Hashable, Sendable {
-    var calories: Double = 0
-    var protein: Double = 0
-    var carbs: Double = 0
-    var fat: Double = 0
-    var fiber: Double = 0
-    var hasKnownCalories = false
-    var hasKnownProtein = false
-    var hasKnownCarbs = false
-    var hasKnownFat = false
-    var hasKnownFiber = false
-    var hasPartial = false
-    var partialCalories = false
-    var hasUnavailable = false
+    var calories = MeasuredAmount.empty
+    var protein = MeasuredAmount.empty
+    var carbs = MeasuredAmount.empty
+    var fat = MeasuredAmount.empty
+    var fiber = MeasuredAmount.empty
     var hasEstimates = false
     var entryCount = 0
+
+    subscript(nutrient: DiaryNutrient) -> MeasuredAmount {
+        get {
+            switch nutrient {
+            case .calories: calories
+            case .protein: protein
+            case .carbs: carbs
+            case .fat: fat
+            case .fiber: fiber
+            }
+        }
+        set {
+            switch nutrient {
+            case .calories: calories = newValue
+            case .protein: protein = newValue
+            case .carbs: carbs = newValue
+            case .fat: fat = newValue
+            case .fiber: fiber = newValue
+            }
+        }
+    }
+
+    init() {}
+
+    init(foods: some Sequence<MealNutritionFood>) {
+        for food in foods { add(food: food) }
+    }
+
+    /// A manual entry: each figure the person left blank is missing, not zero.
+    init(manual nutrients: [String: Double], isEstimate: Bool = false) {
+        for nutrient in DiaryNutrient.allCases {
+            self[nutrient] = MeasuredAmount(known: nutrients[nutrient.manualKey])
+        }
+        hasEstimates = isEstimate
+        entryCount = 1
+    }
 
     mutating func add(food: MealNutritionFood) {
         entryCount += 1
         if food.isEstimate { hasEstimates = true }
-        guard let totals = food.totals else {
-            hasUnavailable = true
-            return
+        for nutrient in DiaryNutrient.allCases {
+            self[nutrient] += food.totals.map(nutrient.amount) ?? .missing
         }
-        add(totals: totals)
+    }
+
+    /// Undecoded `totals` from a record payload.
+    init(json totals: JSONValue?) {
+        for nutrient in DiaryNutrient.allCases {
+            let macro =
+                nutrient == .fiber
+                ? nil : totals?["macros"]?[nutrient == .calories ? "calories" : nutrient.manualKey]
+            self[nutrient] = MeasuredAmount(json: macro ?? totals?["nutrition"]?[nutrient.manualKey])
+        }
+        entryCount = 1
     }
 
     mutating func add(totals: MealTotals) {
-        if case .partial = totals.macros.calories { partialCalories = true }
-        Self.accumulate(
-            estimate: totals.macros.calories, into: &calories, known: &hasKnownCalories,
-            hasPartial: &hasPartial, hasUnavailable: &hasUnavailable)
-        Self.accumulate(
-            estimate: totals.macros.protein, into: &protein, known: &hasKnownProtein,
-            hasPartial: &hasPartial, hasUnavailable: &hasUnavailable)
-        Self.accumulate(
-            estimate: totals.macros.carbs, into: &carbs, known: &hasKnownCarbs,
-            hasPartial: &hasPartial, hasUnavailable: &hasUnavailable)
-        Self.accumulate(
-            estimate: totals.macros.fat, into: &fat, known: &hasKnownFat,
-            hasPartial: &hasPartial, hasUnavailable: &hasUnavailable)
-        if let fiberEstimate = totals.nutrition["fiber"] {
-            Self.accumulate(
-                estimate: fiberEstimate, into: &fiber, known: &hasKnownFiber,
-                hasPartial: &hasPartial, hasUnavailable: &hasUnavailable)
-        }
+        for nutrient in DiaryNutrient.allCases { self[nutrient] += nutrient.amount(in: totals) }
     }
 
-    mutating func addKnown(calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double = 0) {
-        self.calories += calories
-        self.protein += protein
-        self.carbs += carbs
-        self.fat += fat
-        self.fiber += fiber
-        hasKnownCalories = true
-        hasKnownProtein = true
-        hasKnownCarbs = true
-        hasKnownFat = true
-        if fiber > 0 { hasKnownFiber = true }
-        entryCount += 1
+    static func + (lhs: Self, rhs: Self) -> Self {
+        var sum = lhs
+        for nutrient in DiaryNutrient.allCases { sum[nutrient] += rhs[nutrient] }
+        sum.hasEstimates = lhs.hasEstimates || rhs.hasEstimates
+        sum.entryCount += rhs.entryCount
+        return sum
     }
 
-    private static func accumulate(
-        estimate: MeasureEstimate,
-        into sum: inout Double,
-        known: inout Bool,
-        hasPartial: inout Bool,
-        hasUnavailable: inout Bool
-    ) {
-        switch estimate {
-        case .complete(let v):
-            sum += v.lower
-            known = true
-        case .partial(let v):
-            sum += v.lower
-            known = true
-            hasPartial = true
-        case .unavailable, .pending, .unrecognized:
-            hasUnavailable = true
-        }
+    func scaled(by factor: Double) -> Self {
+        var scaled = self
+        for nutrient in DiaryNutrient.allCases { scaled[nutrient] = self[nutrient].scaled(by: factor) }
+        return scaled
     }
 
-    var calorieLabel: String {
-        guard hasKnownCalories else { return "—" }
-        return "\(NutritionFormat.kcal(calories)) kcal"
+    func divided(by shares: MeasuredBounds) -> Self {
+        var share = self
+        for nutrient in DiaryNutrient.allCases { share[nutrient] = self[nutrient].divided(by: shares) }
+        return share
     }
 
+    func label(_ nutrient: DiaryNutrient) -> String {
+        MeasuredText.label(self[nutrient], style: nutrient.style, estimated: hasEstimates)
+    }
+
+    func spoken(_ nutrient: DiaryNutrient) -> String {
+        let value = MeasuredText.spoken(self[nutrient], style: nutrient.style, estimated: hasEstimates)
+        return "\(nutrient.label) \(value)"
+    }
+
+    /// `P 12–14 g · C — · F 3 g`.
     var macroLabel: String {
-        func grams(_ value: Double, known: Bool) -> String {
-            known ? "\(NutritionFormat.grams(value))g" : "—"
-        }
-        let p = grams(protein, known: hasKnownProtein)
-        let c = grams(carbs, known: hasKnownCarbs)
-        let f = grams(fat, known: hasKnownFat)
-        return "P \(p) · C \(c) · F \(f)"
+        [DiaryNutrient.protein, .carbs, .fat].map { "\($0.initial) \(label($0))" }.joined(separator: " · ")
+    }
+
+    func spokenSummary(_ nutrients: [DiaryNutrient] = [.calories, .protein, .carbs, .fat]) -> String {
+        nutrients.map(spoken).joined(separator: ", ")
     }
 }
 
@@ -271,20 +346,14 @@ struct NutritionDayProgress: Sendable {
     let plannedCount: Int
     let skippedCount: Int
     let hasEstimates: Bool
-    let hasMissingNutrients: Bool
 
     var hasPlannedItems: Bool { plannedCount > 0 }
 
-    /// Remaining calories after consumed + assumed foods (`nil` if no target).
-    var remainingCalories: Double? {
-        guard let target, consumed.entryCount == 0 || consumed.hasKnownCalories else { return nil }
-        return target.calories - consumed.calories
-    }
-
-    /// Remaining calories after all planned items are included (`nil` if no target).
-    var projectedRemainingCalories: Double? {
-        guard let target, projected.entryCount == 0 || projected.hasKnownCalories else { return nil }
-        return target.calories - projected.calories
+    /// Where a nutrient stands against its goal, or nil without one.
+    func goalProgress(_ nutrient: DiaryNutrient, projected includesPlanned: Bool = true) -> GoalProgress? {
+        nutrient.goal(in: target).map {
+            GoalProgress(intake: (includesPlanned ? projected : consumed)[nutrient], goal: $0)
+        }
     }
 
     static func compute(
@@ -298,7 +367,7 @@ struct NutritionDayProgress: Sendable {
                 personID: personID, personName: personName,
                 consumed: MacroRollup(), plannedOnly: MacroRollup(), projected: MacroRollup(),
                 target: target, loggedCount: 0, assumedCount: 0, plannedCount: 0, skippedCount: 0,
-                hasEstimates: false, hasMissingNutrients: false)
+                hasEstimates: false)
         }
 
         var consumed = MacroRollup()
@@ -334,14 +403,12 @@ struct NutritionDayProgress: Sendable {
             projected.add(totals: person.projectedTotals)
             projected.hasEstimates = person.projectedHasEstimates
         }
-        let hasMissing = projected.hasPartial || projected.hasUnavailable
         return NutritionDayProgress(
             personID: personID, personName: personName,
             consumed: consumed, plannedOnly: plannedOnly, projected: projected,
             target: target, loggedCount: loggedCount, assumedCount: assumedCount,
             plannedCount: plannedCount, skippedCount: skippedCount,
-            hasEstimates: person.hasEstimates || projected.hasEstimates,
-            hasMissingNutrients: hasMissing)
+            hasEstimates: person.hasEstimates || projected.hasEstimates)
     }
 }
 
@@ -350,20 +417,16 @@ struct BudgetImpactPreview: Identifiable, Sendable {
     var id: String { personID }
     let personID: String
     let personName: String
-    let deltaCalories: Double
-    let deltaProtein: Double
-    let deltaCarbs: Double
-    let deltaFat: Double
-    let resultingCalories: Double
-    let resultingProtein: Double
+    /// The food being saved, on its own.
+    let portion: MacroRollup
+    /// `true` when `portion` takes the place of one already in the diary.
+    let isReplacing: Bool
+    /// The day once saved.
+    let resulting: MacroRollup
     let target: NutritionBudgetTarget?
 
-    var remainingCaloriesAfter: Double? {
-        target.map { $0.calories - resultingCalories }
-    }
-
-    var remainingProteinAfter: Double? {
-        target.flatMap { $0.protein > 0 ? $0.protein - resultingProtein : nil }
+    func goalProgress(_ nutrient: DiaryNutrient) -> GoalProgress? {
+        nutrient.goal(in: target).map { GoalProgress(intake: resulting[nutrient], goal: $0) }
     }
 }
 
@@ -441,11 +504,8 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
     let estimatedYieldGrams: Int?
     let sharedGrams: Int
     let isClosed: Bool
-    let batchCalories: Double?
-    let batchProtein: Double?
-    let batchCarbs: Double?
-    let batchFat: Double?
-    let caloriesIsPartial: Bool
+    /// Nutrition of the whole cooked batch.
+    let batch: MacroRollup
 
     /// Best known total cooked batch weight in grams.
     var effectiveYieldGrams: Double? {
@@ -454,36 +514,39 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
         return nil
     }
 
-    /// Computes proportional macros for a given portion in grams or servings.
-    func macros(for value: Double, unit: String, overrideYieldGrams: Double? = nil)
-        -> (calories: Double, protein: Double, carbs: Double, fat: Double)?
-    {
-        guard value > 0, let batchCalories else { return nil }
-        let normalizedUnit = unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let share: Double?
-        if normalizedUnit == "g" || normalizedUnit == "gram" || normalizedUnit == "grams" {
-            let yield = overrideYieldGrams ?? effectiveYieldGrams
-            share = yield.flatMap { $0 > 0 ? value / $0 : nil }
-        } else if normalizedUnit == "oz" {
-            let yield = overrideYieldGrams ?? effectiveYieldGrams
-            share = yield.flatMap { $0 > 0 ? (value * 28.349523125) / $0 : nil }
-        } else if normalizedUnit == "serving" || normalizedUnit == "servings" || normalizedUnit == "portion"
-            || normalizedUnit == "portions"
-        {
-            let totalServings = recipeServings.map { $0 * scale }
-            share = totalServings.flatMap { $0 > 0 ? value / $0 : nil }
-        } else if normalizedUnit == "batch" {
-            share = value
-        } else {
-            share = nil
+    /// The batch's nutrition for a portion in grams, servings or batches. Nil when the portion has no
+    /// known share of the batch; a nutrient the batch lacks stays missing.
+    func macros(for value: Double, unit: String, overrideYieldGrams: Double? = nil) -> MacroRollup? {
+        BatchNutrition(
+            totals: batch,
+            yieldGrams: (overrideYieldGrams ?? effectiveYieldGrams).map { MeasuredBounds($0) },
+            servings: recipeServings.map { MeasuredBounds($0 * scale) }
+        ).portion(value, unit: unit)
+    }
+}
+
+/// A cooked batch: its whole nutrition, and how much food it makes by weight and by serving. Either
+/// yield may be a range; the batch's own total never widens because of it.
+struct BatchNutrition: Hashable, Sendable {
+    var totals: MacroRollup
+    var yieldGrams: MeasuredBounds?
+    var servings: MeasuredBounds?
+
+    /// One portion's share of the batch. Nil when nothing says how much of the batch it is.
+    func portion(_ value: Double, unit: String) -> MacroRollup? {
+        guard value > 0, value.isFinite else { return nil }
+        switch unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "g", "gram", "grams": return share(value, of: yieldGrams)
+        case "oz": return share(value * 28.349523125, of: yieldGrams)
+        case "serving", "servings", "portion", "portions": return share(value, of: servings)
+        case "batch": return totals.scaled(by: value)
+        default: return nil
         }
-        guard let share, share.isFinite else { return nil }
-        return (
-            calories: batchCalories * share,
-            protein: (batchProtein ?? 0) * share,
-            carbs: (batchCarbs ?? 0) * share,
-            fat: (batchFat ?? 0) * share
-        )
+    }
+
+    private func share(_ value: Double, of yield: MeasuredBounds?) -> MacroRollup? {
+        guard let yield, yield.lower > 0 else { return nil }
+        return totals.scaled(by: value).divided(by: yield)
     }
 }
 
@@ -602,13 +665,6 @@ enum MealHistoryExtractor {
                 let actualYield = item["actualYieldGrams"]?.doubleValue.map { Int($0.rounded()) }
                 let estimatedYield = item["estimatedYieldGrams"]?.doubleValue.map { Int($0.rounded()) }
                 let sharedGrams = item["sharedGrams"]?.doubleValue.map { Int($0.rounded()) } ?? 0
-                let macros = item["scaledTotals"]?["macros"]
-                let kcalEst = macros?["calories"]
-                let kcalVal = kcalEst?["lower"]?.doubleValue
-                let kcalPartial = kcalEst?["status"]?.stringValue == "partial"
-                let proteinVal = macros?["protein"]?["lower"]?.doubleValue
-                let carbsVal = macros?["carbs"]?["lower"]?.doubleValue
-                let fatVal = macros?["fat"]?["lower"]?.doubleValue
                 results.append(
                     RecipePreparationCandidate(
                         mealRecipeID: mealRecipeID, sourceMealID: row.id,
@@ -616,8 +672,7 @@ enum MealHistoryExtractor {
                         recipeID: recipeID, recipeName: recipeName, scale: scale,
                         recipeServings: servings, actualYieldGrams: actualYield,
                         estimatedYieldGrams: estimatedYield, sharedGrams: sharedGrams,
-                        isClosed: isClosed, batchCalories: kcalVal, batchProtein: proteinVal,
-                        batchCarbs: carbsVal, batchFat: fatVal, caloriesIsPartial: kcalPartial))
+                        isClosed: isClosed, batch: MacroRollup(json: item["scaledTotals"])))
             }
         }
         return results.sorted { lhs, rhs in
@@ -718,13 +773,6 @@ enum NutritionFormat {
 
     static func grams(_ value: Double) -> String {
         ValueFormat.count(value, maxFractionDigits: value < 10 ? 1 : 0)
-    }
-
-    static func signedDelta(_ value: Double, unit: String, calories: Bool = false) -> String {
-        let absValue = abs(value)
-        let formatted = calories ? kcal(absValue) : grams(absValue)
-        if absValue < 0.5 { return "0 \(unit)" }
-        return value >= 0 ? "\(formatted) \(unit) left" : "\(formatted) \(unit) over"
     }
 
     static func shiftDay(_ day: String, by offset: Int) -> String? {

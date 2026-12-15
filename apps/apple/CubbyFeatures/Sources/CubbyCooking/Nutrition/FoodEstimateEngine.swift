@@ -284,10 +284,11 @@ enum FoodEstimateEngine {
             let fat = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*fat|fat|f)\b"#)
             let quantity = extractQuantity(in: chunk)
             let cleanedName = stripNumericTokens(from: chunk)
-            let resolvedKcal =
-                kcal
-                ?? ((protein != nil || carbs != nil || fat != nil)
-                    ? (protein ?? 0) * 4 + (carbs ?? 0) * 4 + (fat ?? 0) * 9 : nil)
+            // Energy follows from the macros only when all three were stated; a missing one is not zero.
+            var resolvedKcal = kcal
+            if resolvedKcal == nil, let protein, let carbs, let fat {
+                resolvedKcal = protein * 4 + carbs * 4 + fat * 9
+            }
             return EditableFoodEstimateItem(
                 name: cleanedName.isEmpty ? chunk : cleanedName,
                 amountValue: quantity?.value ?? 1,

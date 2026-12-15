@@ -227,6 +227,7 @@ public struct RecipeCookPlan: Sendable, Equatable {
     public let sections: [Section]
     public let steps: [Step]
     private let yieldValue: Double?
+    private let yieldUpperValue: Double?
     private let yieldUnit: String?
     private let servingsValue: Double?
 
@@ -266,6 +267,7 @@ public struct RecipeCookPlan: Sendable, Equatable {
         self.sections = sections
         self.steps = steps
         yieldValue = recipe["yield"]?["value"]?.doubleValue
+        yieldUpperValue = recipe["yield"]?["upperValue"]?.doubleValue
         yieldUnit = recipe["yield"]?["unit"]?.stringValue
         servingsValue = recipe.recordValue("servings")?.doubleValue
     }
@@ -306,10 +308,12 @@ public struct RecipeCookPlan: Sendable, Equatable {
         return line.modifier.map { "\(text), \($0)" } ?? text
     }
 
-    /// `6 servings` at 1.5×, or `nil` for a recipe with no yield.
+    /// `6 servings` at 1.5×, `4 - 6 servings` for a range, or `nil` for a recipe with no yield.
     public func yieldLabel(factor: Double) -> String? {
         yieldValue.map {
-            ValueFormat.amount(unit: yieldUnit, value: RecipeScaling.count($0, factor: factor))
+            ValueFormat.amount(
+                unit: yieldUnit, value: RecipeScaling.count($0, factor: factor),
+                upperValue: yieldUpperValue.map { RecipeScaling.count($0, factor: factor) })
         }
     }
 

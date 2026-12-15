@@ -44,10 +44,12 @@ package struct SummaryFigure: Identifiable, Hashable {
     package var tone: SummaryTone?
     /// The value is a floor: an input is missing, so the true figure is at least this (◐).
     package var isFloor: Bool
+    /// The value in words, for one whose symbols or range do not read aloud well.
+    package var spokenValue: String?
 
     package init(
         _ label: String, value: String, context: String? = nil, tone: SummaryTone? = nil,
-        isFloor: Bool = false, id: String? = nil
+        isFloor: Bool = false, spokenValue: String? = nil, id: String? = nil
     ) {
         self.id = id ?? label
         self.label = label
@@ -55,6 +57,7 @@ package struct SummaryFigure: Identifiable, Hashable {
         self.context = context
         self.tone = tone
         self.isFloor = isFloor
+        self.spokenValue = spokenValue
     }
 }
 

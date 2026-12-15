@@ -257,8 +257,8 @@ struct RecipePrepView: View {
                         id: "\(section.id)", label: section.name ?? "Ingredients",
                         detail:
                             "\(section.lines.count) lines · \(model.plan.steps.filter { $0.sectionIndex == section.id }.count) steps",
-                        amount: section.grams > 0
-                            ? ValueFormat.displayQuantity(value: section.grams * factor, unit: "g") : "—",
+                        amount: section.grams.upper > 0
+                            ? RecipeSummaryModel.massLabel(section.grams, factor: factor) : "—",
                         isFloor: section.isPartial)
                 })
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -284,10 +284,10 @@ struct RecipeMatrixView: View {
         let name: String
         var cells: [Int: [RecipeSummaryModel.Line]]
         var uses: Int { cells.count }
-        var grams: Double? {
+        var grams: MeasuredBounds? {
             let all = cells.values.flatMap { $0 }
             guard all.allSatisfy({ $0.grams != nil }) else { return nil }
-            return all.compactMap(\.grams).reduce(0, +)
+            return RecipeSummaryModel.sum(all.map(\.grams))
         }
     }
 
@@ -351,10 +351,8 @@ struct RecipeMatrixView: View {
         if lines.isEmpty {
             Text("·").foregroundStyle(CubbyTokens.hairlineStrong).accessibilityLabel("Not used")
         } else if lines.allSatisfy({ $0.grams != nil }) {
-            Text(
-                ValueFormat.displayQuantity(value: lines.compactMap(\.grams).reduce(0, +) * factor, unit: "g")
-            )
-            .font(.caption.monospacedDigit())
+            Text(RecipeSummaryModel.massLabel(RecipeSummaryModel.sum(lines.map(\.grams)), factor: factor))
+                .font(.caption.monospacedDigit())
         } else {
             Text(
                 lines.flatMap { RecipeScaling.scaleAndFormat(Array($0.amounts.prefix(1)), by: factor) }
@@ -368,13 +366,13 @@ struct RecipeMatrixView: View {
 
     @ViewBuilder private func total(_ row: MatrixRow) -> some View {
         if let grams = row.grams {
-            Text(ValueFormat.displayQuantity(value: grams * factor, unit: "g"))
+            Text(RecipeSummaryModel.massLabel(grams, factor: factor))
                 .font(.caption.monospacedDigit().weight(.semibold))
         } else {
             HStack(spacing: 2) {
-                let known = row.cells.values.flatMap { $0 }.compactMap(\.grams).reduce(0, +)
-                if known > 0 {
-                    Text(ValueFormat.displayQuantity(value: known * factor, unit: "g"))
+                let known = RecipeSummaryModel.sum(row.cells.values.flatMap { $0 }.map(\.grams))
+                if known.upper > 0 {
+                    Text(RecipeSummaryModel.massLabel(known, factor: factor))
                         .font(.caption.monospacedDigit().weight(.semibold))
                 }
                 SummaryFloorMarker(reason: "A line states no mass")

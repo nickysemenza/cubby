@@ -81,10 +81,12 @@ enum FoodIdentityPresentation {
         first == last ? day(first) : "\(day(first)) – \(day(last))"
     }
 
-    static func leftovers(cookedOn: String, grams: Double?, servings: Double?) -> String {
+    static func leftovers(cookedOn: String, grams: Double?, servings: MeasuredBounds?) -> String {
         let amount =
             grams.map { ValueFormat.amount(unit: "g", value: $0) }
-            ?? servings.map { ValueFormat.amount(unit: "serving", value: $0) }
+            ?? servings.map {
+                ValueFormat.amount(unit: "serving", value: $0.lower, upperValue: $0.isPoint ? nil : $0.upper)
+            }
         return ["Cooked \(day(cookedOn))", amount.map { "\($0) left" }]
             .compactMap { $0 }.joined(separator: " · ")
     }

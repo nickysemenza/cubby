@@ -106,6 +106,7 @@ private struct SummaryFigureCell: View {
                     .foregroundStyle(figure.tone?.color ?? CubbyTokens.foreground)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .accessibilityLabel(figure.spokenValue ?? figure.value)
                 if figure.isFloor { SummaryFloorMarker() }
             }
             if let context = figure.context, !context.isEmpty {

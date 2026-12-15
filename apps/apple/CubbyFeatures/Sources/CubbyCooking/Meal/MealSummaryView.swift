@@ -43,8 +43,8 @@ struct MealSummaryFacts {
         let recipeID: String
         let name: String
         let scale: Double
-        let cost: SummaryEstimate?
-        let calories: SummaryEstimate?
+        let cost: MeasuredAmount
+        let calories: MeasuredAmount
     }
 
     struct Food: Identifiable, Hashable {
@@ -57,9 +57,9 @@ struct MealSummaryFacts {
     let day: MealSummaryDay
     let recipes: [Recipe]
     let foods: [Food]
-    let cost: SummaryEstimate?
-    let calories: SummaryEstimate?
-    let protein: SummaryEstimate?
+    let cost: MeasuredAmount
+    let calories: MeasuredAmount
+    let protein: MeasuredAmount
 
     init(raw: JSONValue) {
         day = MealSummaryDay(raw: raw)
@@ -71,8 +71,8 @@ struct MealSummaryFacts {
                 id: item["id"]?.stringValue ?? "\(index)", recipeID: recipeID,
                 name: item["recipe"]?["name"]?.stringValue ?? recipeID,
                 scale: item["scale"]?.doubleValue ?? 1,
-                cost: SummaryEstimate(item["scaledTotals"]?["cost"]),
-                calories: SummaryEstimate(item["scaledTotals"]?["macros"]?["calories"]))
+                cost: MeasuredAmount(json: item["scaledTotals"]?["cost"]),
+                calories: MeasuredAmount(json: item["scaledTotals"]?["macros"]?["calories"]))
         }
         foods = (raw["foodEntries"]?.arrayValue ?? []).enumerated().map { index, item in
             let amount = item["amount"].flatMap { amount -> String? in
@@ -83,23 +83,16 @@ struct MealSummaryFacts {
                 id: item["id"]?.stringValue ?? "\(index)", name: item["name"]?.stringValue ?? "Food",
                 eater: item["eater"]?["name"]?.stringValue, amount: amount)
         }
-        cost = SummaryEstimate(raw["totals"]?["cost"])
-        calories = SummaryEstimate(raw["totals"]?["macros"]?["calories"])
-        protein = SummaryEstimate(raw["totals"]?["macros"]?["protein"])
+        cost = MeasuredAmount(json: raw["totals"]?["cost"])
+        calories = MeasuredAmount(json: raw["totals"]?["macros"]?["calories"])
+        protein = MeasuredAmount(json: raw["totals"]?["macros"]?["protein"])
     }
 
     var figures: [SummaryFigure] {
         [
-            cost.map {
-                SummaryFigure("Recipe cost", value: ValueFormat.currency($0.lower), isFloor: $0.isPartial)
-            },
-            calories.map {
-                SummaryFigure("Energy", value: ValueFormat.kcal($0.lower), isFloor: $0.isPartial)
-            },
-            protein.map {
-                SummaryFigure(
-                    "Protein", value: "\(ValueFormat.number($0.lower.rounded())) g", isFloor: $0.isPartial)
-            },
+            SummaryFigure("Recipe cost", amount: cost, style: .currency),
+            SummaryFigure("Energy", amount: calories, style: .calories),
+            SummaryFigure("Protein", amount: protein, style: .grams),
         ].compactMap { $0 }
     }
 }
@@ -217,15 +210,16 @@ private struct MealRecipeLine: View {
             Text("\(ValueFormat.number(recipe.scale))×").font(.caption.monospacedDigit())
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             Spacer(minLength: CubbyTokens.Space.sm)
-            if let calories = recipe.calories {
-                Text(ValueFormat.kcal(calories.lower)).font(.caption.monospacedDigit())
+            if recipe.calories.bounds != nil || recipe.calories.hasPending {
+                Text(MeasuredText.label(recipe.calories, style: .calories))
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .accessibilityLabel(MeasuredText.spoken(recipe.calories, style: .calories))
             }
-            if let cost = recipe.cost {
-                HStack(spacing: 2) {
-                    Text(ValueFormat.currency(cost.lower)).font(.cubbyData)
-                    if cost.isPartial { SummaryFloorMarker() }
-                }
+            if recipe.cost.bounds != nil || recipe.cost.hasPending {
+                Text(MeasuredText.label(recipe.cost, style: .currency))
+                    .font(.cubbyData)
+                    .accessibilityLabel("Cost \(MeasuredText.spoken(recipe.cost, style: .currency))")
             }
         }
         .frame(minHeight: CubbyTokens.hitTarget)
@@ -512,7 +506,9 @@ private struct MealMenuLens: View {
 
     private func course(_ recipe: MealSummaryFacts.Recipe) -> String {
         var parts = ["\(ValueFormat.number(recipe.scale))× batch"]
-        if let calories = recipe.calories { parts.append(ValueFormat.kcal(calories.lower)) }
+        if recipe.calories.bounds != nil {
+            parts.append(MeasuredText.label(recipe.calories, style: .calories))
+        }
         return parts.joined(separator: " · ")
     }
 

@@ -20,40 +20,51 @@ struct BothBudgetsImpactCard: View {
                             Text(item.personName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(CubbyTokens.foreground)
-                            Text(
-                                "+\(NutritionFormat.kcal(item.deltaCalories)) kcal · +\(NutritionFormat.grams(item.deltaProtein))g P"
-                            )
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            Text("\(item.isReplacing ? "Portion" : "Adds") \(portionText(item))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
                         Spacer(minLength: CubbyTokens.Space.sm)
                         VStack(alignment: .trailing, spacing: 2) {
-                            if let remaining = item.remainingCaloriesAfter {
-                                Text(NutritionFormat.signedDelta(remaining, unit: "kcal", calories: true))
-                                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(
-                                        remaining < -0.5 ? CubbyTokens.urgency : CubbyTokens.positive)
-                            } else {
-                                Text("\(NutritionFormat.kcal(item.resultingCalories)) kcal total")
-                                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.foreground)
-                            }
-                            if let proteinLeft = item.remainingProteinAfter {
-                                Text("Protein: \(NutritionFormat.signedDelta(proteinLeft, unit: "g"))")
+                            let calories = item.goalProgress(.calories)
+                            Text(
+                                calories?.label(style: .calories)
+                                    ?? "\(item.resulting.label(.calories)) total"
+                            )
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(
+                                calories?.isOver == true ? CubbyTokens.urgency : CubbyTokens.foreground)
+                            if let protein = item.goalProgress(.protein) {
+                                Text("Protein: \(protein.label(style: .grams))")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                         }
+                        .multilineTextAlignment(.trailing)
                     }
                     .padding(CubbyTokens.Space.sm)
                     .background(
                         RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                             .fill(CubbyTokens.well)
                     )
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken(item))
                 }
             }
         }
+    }
+
+    private func portionText(_ item: BudgetImpactPreview) -> String {
+        "\(item.portion.label(.calories)) · P \(item.portion.label(.protein))"
+    }
+
+    private func spoken(_ item: BudgetImpactPreview) -> String {
+        let after =
+            item.goalProgress(.calories).map { "calories \($0.spoken(style: .calories))" }
+            ?? "\(item.resulting.spoken(.calories)) in total"
+        let protein = item.goalProgress(.protein).map { ", protein \($0.spoken(style: .grams))" } ?? ""
+        return
+            "\(item.personName), \(item.isReplacing ? "portion" : "adds") \(item.portion.spokenSummary([.calories, .protein])). After saving, \(after)\(protein)"
     }
 }
 
@@ -310,44 +321,34 @@ struct QuickLogFoodSheet: View {
     }
 
     private var previewImpacts: [BudgetImpactPreview] {
-        let baseMacros: (kcal: Double, protein: Double, carbs: Double, fat: Double)?
+        let portion: MacroRollup?
         if mode == .quickMacros {
-            let n = quickMacrosNutrients
-            guard n["kcal"] != nil else { return [] }
-            baseMacros = (n["kcal"] ?? 0, n["protein"] ?? 0, n["carbs"] ?? 0, n["fat"] ?? 0)
-        } else if case .usdaFood(_, let unit, let k, let p, let c, let f) = selectedHit?.kind,
+            let nutrients = quickMacrosNutrients
+            portion = nutrients.isEmpty ? nil : MacroRollup(manual: nutrients)
+        } else if case .usdaFood(_, let unit, let kcal, let protein, let carbs, let fat) = selectedHit?.kind,
             let amount = parsedAmount, amount.unit == unit
         {
-            guard let k else { return [] }
-            let factor = amount.value / 100.0
-            baseMacros = (k * factor, (p ?? 0) * factor, (c ?? 0) * factor, (f ?? 0) * factor)
-        } else if case .manual(let nutrients) = selectedRecent?.source, nutrients["kcal"] != nil {
-            let factor: Double
+            let per100 = ["kcal": kcal, "protein": protein, "carbs": carbs, "fat": fat]
+            portion = MacroRollup(manual: per100.compactMapValues { $0 }).scaled(by: amount.value / 100)
+        } else if case .manual(let nutrients) = selectedRecent?.source, !nutrients.isEmpty {
+            let base = MacroRollup(manual: nutrients, isEstimate: selectedRecent?.isEstimate ?? false)
             if selectedRecent?.fdcID != nil, let original = selectedRecent?.lastAmount,
                 let amount = parsedAmount, original.unit == amount.unit, original.value > 0
             {
-                factor = amount.value / original.value
+                portion = base.scaled(by: amount.value / original.value)
             } else {
-                factor = 1
+                portion = base
             }
-            baseMacros = (
-                (nutrients["kcal"] ?? 0) * factor, (nutrients["protein"] ?? 0) * factor,
-                (nutrients["carbs"] ?? 0) * factor, (nutrients["fat"] ?? 0) * factor
-            )
         } else {
-            baseMacros = nil
+            portion = nil
         }
-        guard let base = baseMacros, !selectedPersonID.isEmpty else { return [] }
-        var deltas: [String: (calories: Double, protein: Double, carbs: Double, fat: Double)] = [
-            selectedPersonID: (base.kcal, base.protein, base.carbs, base.fat)
-        ]
+        guard let portion, !selectedPersonID.isEmpty else { return [] }
+        var portions = [selectedPersonID: portion]
         if logForBoth, let other = otherPerson {
-            deltas[other.id] = (
-                base.kcal * secondPersonScale, base.protein * secondPersonScale,
-                base.carbs * secondPersonScale, base.fat * secondPersonScale
-            )
+            portions[other.id] = portion.scaled(by: secondPersonScale)
         }
-        return model.budgetImpacts(deltasByPerson: deltas)
+        let editedID = editing?.food.id
+        return model.budgetImpacts(portionsByPerson: portions) { $0.id == editedID }
     }
 
     var body: some View {
@@ -834,7 +835,7 @@ struct QuickLogFoodSheet: View {
                 if let prep = recipe.recentPreparation {
                     let caption = FoodIdentityPresentation.leftovers(
                         cookedOn: prep.cookedOn.rawValue, grams: prep.remainingGrams,
-                        servings: prep.remainingServings)
+                        servings: prep.remainingServings.map { MeasuredBounds($0) })
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         Image(.history).accessibilityHidden(true)
                         Text("Leftovers · \(caption)")

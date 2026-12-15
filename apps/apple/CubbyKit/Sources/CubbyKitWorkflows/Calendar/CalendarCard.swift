@@ -72,16 +72,17 @@ extension CalendarCard {
             let type = FieldEnvelope(fields.mealType)?.effectiveValue
             let kind = FieldEnvelope(fields.mealKind)?.effectiveValue
             card.imageURL = displayImageURL(fields.displayImages)
-            card.money = compactEstimate(meal.mealTotals.cost).map {
+            card.money = knownBounds(meal.mealTotals.cost).map {
                 Money(
-                    text: $0.partial ? "~\(ValueFormat.currency($0.value))" : ValueFormat.currency($0.value),
+                    text:
+                        "\(ValueFormat.currencyRange(lower: $0.lower, upper: $0.upper))\($0.partial ? "+" : "")",
                     tone: .muted, symbol: nil)
             }
             card.context = join([
                 type.flatMap { optionLabel(.meal, "mealType", $0) },
                 kind.flatMap { $0.stringValue == "cooked" ? nil : optionLabel(.meal, "mealKind", $0) },
-                compactEstimate(meal.mealTotals.kcal).map {
-                    ($0.partial ? "~" : "") + ValueFormat.kcal($0.value)
+                knownBounds(meal.mealTotals.kcal).map { _ in
+                    "\(ValueFormat.compactEstimate(meal.mealTotals.kcal, unit: .kcal)) kcal"
                 },
             ])
             let title = normalized(meal.title)
@@ -325,10 +326,12 @@ extension CalendarCard {
         return "…" + trimmed.suffix(tail)
     }
 
-    private static func compactEstimate(_ estimate: MeasureEstimate) -> (value: Double, partial: Bool)? {
+    private static func knownBounds(_ estimate: MeasureEstimate)
+        -> (lower: Double, upper: Double?, partial: Bool)?
+    {
         switch estimate {
-        case .complete(let value): (value.lower, false)
-        case .partial(let value): (value.lower, true)
+        case .complete(let value): (value.lower, value.upper, false)
+        case .partial(let value): (value.lower, value.upper, true)
         default: nil
         }
     }
