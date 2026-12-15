@@ -21,6 +21,7 @@ import {
 import {
   captureUrlInBackground,
   findMissingOrders,
+  inspectUrlInBackground,
   nudgeRunner,
   quietBackfill,
   recoverInterruptedWork,
@@ -895,6 +896,18 @@ async function handleBridgeCommand(
       const snapshot = await inspectDebug(tab.id);
       if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
       return { ok: true, data: snapshot };
+    }
+
+    case "inspectUrl": {
+      // Strictly read-only, exposed only over local nativeMessaging (never web pages).
+      if (senderOrigin !== null)
+        return { ok: false, error: "Not permitted from web pages." };
+      const url = typeof data["url"] === "string" ? data["url"] : "";
+      if (!url) return { ok: false, error: "Missing url." };
+      const result = await inspectUrlInBackground(url, inspectDebug);
+      return result.ok
+        ? { ok: true, data: result }
+        : { ok: false, error: result.message };
     }
 
     default:

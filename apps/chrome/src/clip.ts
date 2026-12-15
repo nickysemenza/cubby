@@ -690,6 +690,13 @@ export async function clipBundle(
   request: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
   const inspection = await inspectBundle(bundle);
+  const hasExplicitTarget = Boolean(
+    request.targets?.targetProductId ||
+    request.targets?.targetProjectId ||
+    request.targets?.targetPurchaseId ||
+    request.targets?.targetRecipeId ||
+    request.stagedMediaKeys?.length,
+  );
   const checkErrorPage =
     (request.destination === "auto" || request.destination === "product") &&
     !request.targets?.targetProjectId &&
@@ -700,6 +707,19 @@ export async function clipBundle(
     return failure(
       "refused",
       "This page looks like an error or 404 page; nothing was saved.",
+    );
+  }
+  if (
+    request.destination === "auto" &&
+    !hasExplicitTarget &&
+    inspection.kind === "page" &&
+    !inspection.orderId &&
+    !inspection.receiptSignals &&
+    inspection.candidateOrderIds.length === 0
+  ) {
+    return failure(
+      "refused",
+      "This page doesn’t look like an order, product, or recipe; pick a destination in the extension to save it anyway.",
     );
   }
   const live = await chrome.tabs.get(tabId).catch(() => null);

@@ -1748,6 +1748,27 @@ function assertNotErrorProductPage(
   }
 }
 
+/**
+ * Refuses `destination: "auto"` from silently minting a brand-new Product out
+ * of a generic homepage or account page that carries no page-body product
+ * evidence. Automatic hero-image staging and URL-only ASINs do not qualify;
+ * explicit `destination: "product"` or targeted clips remain allowed.
+ */
+function assertAutoProductHasEvidence(
+  input: BrowserClipInput,
+  existing: unknown,
+  tier1: BrowserExtractedProduct | null,
+  extracted: BrowserExtractedProduct | null,
+  sku: string | null,
+) {
+  if (existing || input.destination !== "auto") return;
+  if (tier1?.title || extracted?.price != null || sku) return;
+  throw new ClipRefusal(
+    "invalid_payload",
+    "This page doesn’t look like a product; pick Product in the extension to save it anyway.",
+  );
+}
+
 async function clipProduct(
   { ports }: ClipContext,
   input: BrowserClipInput,
@@ -1839,6 +1860,7 @@ async function clipProduct(
         exactVendorIds:
           store.kind === "resolved" ? [store.vendor.vendorId] : [],
       });
+  assertAutoProductHasEvidence(input, existing, tier1, extracted, sku);
   const productRef =
     existing ??
     (await ports.createProduct({

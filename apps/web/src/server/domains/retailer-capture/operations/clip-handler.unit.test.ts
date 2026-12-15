@@ -2147,5 +2147,48 @@ describe("round 2 containment", () => {
         expect(outReal.stage).toBe("created");
       }
     });
+
+    it("refuses destination auto on generic homepages without product evidence while allowing priced or explicit product clips", async () => {
+      const pHome = ports({
+        extractProduct: vi.fn(async () => ({
+          title: "Synthetic Marketplace: Furniture, Art and Design",
+          brand: null,
+          variant: null,
+          price: null,
+          currency: null,
+          identifiers: [],
+          confidence: "low" as const,
+        })),
+      });
+      await expect(
+        run(
+          input({
+            destination: "auto",
+            pageUrl: "https://shop.example.test/",
+            title: "Synthetic Marketplace: Furniture, Art and Design",
+            compactText: "Shop antiques, art, and furniture.",
+            stagedMediaKeys: [STAGED],
+          }),
+          pHome,
+        ),
+      ).rejects.toThrow(/doesn’t look like a product/i);
+      expect(pHome.createProduct).not.toHaveBeenCalled();
+      expect(pHome.attachStaged).not.toHaveBeenCalled();
+
+      // Explicit destination: "product" still saves when the member chose it.
+      const pExplicit = ports({
+        extractProduct: vi.fn(async () => null),
+      });
+      const outExplicit = await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/",
+          title: "Synthetic Marketplace",
+          compactText: "Shop antiques and art.",
+        }),
+        pExplicit,
+      );
+      expect(outExplicit.stage).toBe("created");
+    });
   });
 });

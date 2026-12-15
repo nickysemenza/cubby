@@ -701,9 +701,301 @@ export type DirectCaptureResult =
       shortcode?: string | null;
       stage?: string;
       summary?: string;
+      reviewReasons?: string[];
       attachedMediaCount?: number;
     }
   | { ok: false; needsHuman?: boolean; message: string };
+
+const TRACKING_QUERY_KEY =
+  /^(?:utm_[a-z0-9_]+|fbclid|gclid|msclkid|mc_cid|mc_eid|ref|ref_|referrer|src|source|from|redirect|redirect_to|next|return_to)$/iu;
+
+/**
+ * True when `parsed` is the bare root homepage (`/`) with no meaningful
+ * non-tracking query parameters (so `/?order=123` or `/?p=123` is NOT treated
+ * as a homepage redirect).
+ */
+function isPlainHomepageUrl(parsed: URL): boolean {
+  if (pagePath(parsed) !== "/") return false;
+  for (const key of parsed.searchParams.keys()) {
+    if (!TRACKING_QUERY_KEY.test(key)) return false;
+  }
+  return true;
+}
+
+/** Normalized non-tracking query signature for comparing two live tab URLs. */
+function meaningfulQueryKey(parsed: URL): string {
+  const entries = [...parsed.searchParams.entries()].filter(
+    ([key]) => !TRACKING_QUERY_KEY.test(key),
+  );
+  // Stable key-only sort preserves duplicate-key value ordering, and JSON
+  // encoding prevents delimiter collisions between decoded values.
+  entries.sort(([aKey], [bKey]) => aKey.localeCompare(bKey));
+  return JSON.stringify(entries);
+}
+
+/**
+ * True when a sanitized snapshot URL's retained non-tracking query keys carry
+ * the exact same ordered value arrays as the settled live URL (allowing the
+ * bundle's `safeUrl` to drop non-allowlisted keys while rejecting any missing,
+ * extra, reordered, or differing values on retained keys).
+ */
+function snapshotQueryMatches(snapshotUrl: URL, settled: URL): boolean {
+  const checked = new Set<string>();
+  for (const key of snapshotUrl.searchParams.keys()) {
+    if (TRACKING_QUERY_KEY.test(key) || checked.has(key)) continue;
+    checked.add(key);
+    const snapValues = snapshotUrl.searchParams.getAll(key);
+    const settledValues = settled.searchParams.getAll(key);
+    if (
+      snapValues.length !== settledValues.length ||
+      snapValues.some((value, index) => value !== settledValues[index])
+    )
+      return false;
+  }
+  return true;
+}
+
+export type InspectableSnapshot = {
+  pageUrl: string;
+  challenge: boolean;
+};
+
+export type InspectUrlResult<TSnapshot extends InspectableSnapshot> =
+  | {
+      ok: true;
+      requestedUrl: string;
+      landedUrl: string | null;
+      needsHuman: "captcha" | "login_required" | null;
+      redirectedToRoot: boolean;
+      redirectedHost: boolean;
+      snapshot: TSnapshot | null;
+    }
+  | { ok: false; message: string };
+
+/**
+ * Local-only, strictly read-only inspection of one URL in the collapsed
+ * "Cubby" tab group. Never posts to Cubby or stages media; closes the tab in
+ * `finally`. Exposed only over local nativeMessaging, never web pages.
+ */
+export async function inspectUrlInBackground<
+  TSnapshot extends InspectableSnapshot,
+>(
+  url: string,
+  readDebug: (tabId: number) => Promise<TSnapshot | null>,
+): Promise<InspectUrlResult<TSnapshot>> {
+  const state = await readState();
+  if (isCubbyOrigin(url, state.connection))
+    return { ok: false, message: "Cubby doesn’t inspect its own pages." };
+  if (!isHttpsUrl(url) || isDenied(url, state))
+    return { ok: false, message: "Cubby doesn’t read this address." };
+  if (!(await hasHostPermission(url)))
+    return {
+      ok: false,
+      message: `Grant Chrome access to ${displayDomain(url)} in the extension first.`,
+    };
+  return navigator.locks.request(
+    RUNNER_LOCK,
+    { ifAvailable: true },
+    async (lock): Promise<InspectUrlResult<TSnapshot>> => {
+      if (!lock)
+        return { ok: false, message: "Another capture is already running." };
+      const expectedHost = hostOf(url);
+      if (!expectedHost || !URL.canParse(url))
+        return { ok: false, message: "Invalid inspect address." };
+      const requestedUrl = new URL(url);
+      const requestedIsRoot = isPlainHomepageUrl(requestedUrl);
+      let tabId: number | undefined;
+      try {
+        const opened = await openTab(url, false, async (id) => {
+          tabId = id;
+          await writeSession("runner", {
+            tabId: id,
+            taskId: "inspect-url",
+            startedAt: Date.now(),
+          });
+        });
+        if (!opened)
+          return { ok: false, message: "Couldn’t open background tab." };
+        tabId = opened.tabId;
+        const loaded = await opened.loaded;
+        if (!loaded?.url)
+          return { ok: false, message: "The page took too long to load." };
+        const loadedHuman = humanUrl(loaded.url);
+        if (loadedHuman) {
+          return {
+            ok: true,
+            requestedUrl: url,
+            landedUrl: bareUrl(loaded.url),
+            needsHuman: loadedHuman,
+            redirectedToRoot: false,
+            redirectedHost:
+              bareHost(hostOf(loaded.url)) !== bareHost(expectedHost),
+            snapshot: null,
+          };
+        }
+        if (isDenied(loaded.url, await readState()))
+          return { ok: false, message: "Redirected to a denied domain." };
+        const loadedHostMismatch =
+          !URL.canParse(loaded.url) ||
+          new URL(loaded.url).protocol !== "https:" ||
+          bareHost(new URL(loaded.url).hostname) !== bareHost(expectedHost);
+        if (loadedHostMismatch) {
+          return {
+            ok: true,
+            requestedUrl: url,
+            landedUrl: bareUrl(loaded.url),
+            needsHuman: null,
+            redirectedToRoot: false,
+            redirectedHost: true,
+            snapshot: null,
+          };
+        }
+        await chrome.scripting
+          .executeScript({
+            target: { tabId },
+            func: waitForStableDom,
+            args: [{ quietMs: 350, maxWaitMs: 3_000 }],
+          })
+          .catch(() => []);
+        const settled = await chrome.tabs.get(tabId).catch(() => null);
+        if (!settled?.url)
+          return { ok: false, message: "The page closed before inspection." };
+        const settledHuman = humanUrl(settled.url);
+        if (settledHuman) {
+          return {
+            ok: true,
+            requestedUrl: url,
+            landedUrl: bareUrl(settled.url),
+            needsHuman: settledHuman,
+            redirectedToRoot: false,
+            redirectedHost:
+              bareHost(hostOf(settled.url)) !== bareHost(expectedHost),
+            snapshot: null,
+          };
+        }
+        if (isDenied(settled.url, await readState()))
+          return { ok: false, message: "Redirected to a denied domain." };
+        const settledParsed = URL.canParse(settled.url)
+          ? new URL(settled.url)
+          : null;
+        if (
+          !settledParsed ||
+          settledParsed.protocol !== "https:" ||
+          bareHost(settledParsed.hostname) !== bareHost(expectedHost)
+        ) {
+          return {
+            ok: true,
+            requestedUrl: url,
+            landedUrl: bareUrl(settled.url),
+            needsHuman: null,
+            redirectedToRoot: false,
+            redirectedHost: true,
+            snapshot: null,
+          };
+        }
+        const redirectedToRoot =
+          !requestedIsRoot && isPlainHomepageUrl(settledParsed);
+        const domHuman = await needsHuman(settled);
+        if (domHuman) {
+          return {
+            ok: true,
+            requestedUrl: url,
+            landedUrl: bareUrl(settled.url),
+            needsHuman: domHuman,
+            redirectedToRoot,
+            redirectedHost: false,
+            snapshot: null,
+          };
+        }
+        const snapshot = await readDebug(tabId);
+        // Re-verify the live tab and the snapshot's own URL + challenge state
+        // after the async read so a late redirect can never leak another page.
+        const after = await chrome.tabs.get(tabId).catch(() => null);
+        const postUrls = [
+          after?.url,
+          after?.pendingUrl,
+          snapshot?.pageUrl,
+        ].filter((candidate): candidate is string => Boolean(candidate));
+        for (const candidate of postUrls) {
+          const postHuman = humanUrl(candidate);
+          if (postHuman) {
+            return {
+              ok: true,
+              requestedUrl: url,
+              landedUrl: bareUrl(candidate),
+              needsHuman: postHuman,
+              redirectedToRoot: false,
+              redirectedHost:
+                bareHost(hostOf(candidate)) !== bareHost(expectedHost),
+              snapshot: null,
+            };
+          }
+        }
+        const postState = await readState();
+        if (postUrls.some((candidate) => isDenied(candidate, postState)))
+          return { ok: false, message: "Redirected to a denied domain." };
+        const settledQuery = meaningfulQueryKey(settledParsed);
+        const livePostUrls = [after?.url, after?.pendingUrl].filter(
+          (candidate): candidate is string => Boolean(candidate),
+        );
+        const liveSameDocument =
+          Boolean(after?.url) &&
+          livePostUrls.every((candidate) => {
+            if (!URL.canParse(candidate)) return false;
+            const parsed = new URL(candidate);
+            return (
+              parsed.protocol === "https:" &&
+              bareHost(parsed.hostname) === bareHost(expectedHost) &&
+              samePage(candidate, settledParsed) &&
+              meaningfulQueryKey(parsed) === settledQuery
+            );
+          });
+        const snapshotSameDocument =
+          !snapshot?.pageUrl ||
+          (URL.canParse(snapshot.pageUrl) &&
+            (() => {
+              const parsed = new URL(snapshot.pageUrl);
+              return (
+                parsed.protocol === "https:" &&
+                bareHost(parsed.hostname) === bareHost(expectedHost) &&
+                samePage(snapshot.pageUrl, settledParsed) &&
+                snapshotQueryMatches(parsed, settledParsed)
+              );
+            })());
+        if (!liveSameDocument || !snapshotSameDocument)
+          return {
+            ok: false,
+            message: "The page navigated away during inspection.",
+          };
+        if (snapshot?.challenge) {
+          return {
+            ok: true,
+            requestedUrl: url,
+            landedUrl: bareUrl(snapshot.pageUrl),
+            needsHuman: "login_required",
+            redirectedToRoot,
+            redirectedHost: false,
+            snapshot: null,
+          };
+        }
+        return {
+          ok: true,
+          requestedUrl: url,
+          landedUrl: bareUrl(snapshot?.pageUrl ?? settled.url),
+          needsHuman: null,
+          redirectedToRoot,
+          redirectedHost: false,
+          snapshot,
+        };
+      } catch {
+        return { ok: false, message: "Couldn’t inspect that page." };
+      } finally {
+        if (tabId !== undefined) await closeTab(tabId);
+        await writeSession("runner", null);
+      }
+    },
+  );
+}
 
 /**
  * Member-triggered single-URL capture from the Cubby web app or local native
@@ -752,7 +1044,17 @@ export async function captureUrlInBackground(options: {
       if (!expectedHost || !URL.canParse(options.url))
         return { ok: false, message: "Invalid capture address." };
       const requestedUrl = new URL(options.url);
+      const requestedIsRoot = isPlainHomepageUrl(requestedUrl);
       const requireSamePath = Boolean(options.targets?.targetProductId);
+      const isRootRedirect = (candidateUrl: string) => {
+        if (requestedIsRoot || !URL.canParse(candidateUrl)) return false;
+        const parsed = new URL(candidateUrl);
+        return (
+          parsed.protocol === "https:" &&
+          bareHost(parsed.hostname) === bareHost(expectedHost) &&
+          isPlainHomepageUrl(parsed)
+        );
+      };
       const matchesRequested = (candidateUrl: string) => {
         if (!URL.canParse(candidateUrl)) return false;
         const parsed = new URL(candidateUrl);
@@ -797,6 +1099,14 @@ export async function captureUrlInBackground(options: {
         const latestState = await readState();
         if (isDenied(loaded.url, latestState))
           return { ok: false, message: "Redirected to a denied domain." };
+        if (isRootRedirect(loaded.url)) {
+          return {
+            ok: false,
+            needsHuman: true,
+            message:
+              "The site redirected to its homepage. Open it in Chrome to sign in first.",
+          };
+        }
         if (!matchesRequested(loaded.url))
           return {
             ok: false,
@@ -833,6 +1143,14 @@ export async function captureUrlInBackground(options: {
                   : "Sign in to the site in Chrome first.",
             };
           }
+        }
+        if (settled?.url && isRootRedirect(settled.url)) {
+          return {
+            ok: false,
+            needsHuman: true,
+            message:
+              "The site redirected to its homepage. Open it in Chrome to sign in first.",
+          };
         }
         if (
           !settled?.url ||
@@ -882,6 +1200,9 @@ export async function captureUrlInBackground(options: {
           shortcode: clip.response.entity?.shortcode ?? null,
           stage: clip.response.stage,
           summary: clip.response.preview.summary,
+          ...(clip.response.reviewReasons.length
+            ? { reviewReasons: clip.response.reviewReasons }
+            : {}),
           attachedMediaCount: clip.response.attachedMedia.length,
         };
       } catch {

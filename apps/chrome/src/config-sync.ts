@@ -16,6 +16,7 @@ import {
 } from "./api.ts";
 import { hostMatches, hostOf, isDeniedUrl } from "./deny-list.ts";
 import {
+  isAllowedCaptureOrigin,
   isCurrentConfig,
   nextConfigSyncSeq,
   readState,
@@ -133,14 +134,25 @@ export function deniedDomains(config: CaptureConfig | null | undefined) {
   ];
 }
 
-/** Whether `url` is Cubby's own connected origin (never read or clipped). */
+/**
+ * Whether `url` belongs to any configured Cubby origin (or the currently
+ * connected Cubby deployment), even while disconnected.
+ */
 export function isCubbyOrigin(
   url: string | undefined,
   connection: Connection | null | undefined,
 ): boolean {
-  if (!url || !connection?.origin) return false;
+  if (!url) return false;
+  let origin: string;
   try {
-    return new URL(url).origin === new URL(connection.origin).origin;
+    origin = new URL(url).origin;
+  } catch {
+    return false;
+  }
+  if (isAllowedCaptureOrigin(origin)) return true;
+  if (!connection?.origin) return false;
+  try {
+    return origin === new URL(connection.origin).origin;
   } catch {
     return false;
   }
