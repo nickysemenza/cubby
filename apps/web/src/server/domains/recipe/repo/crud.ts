@@ -65,7 +65,12 @@ import {
 import { recipeOutSignature } from "~/lib/recipe-signature";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  unwrapDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import {
   associateUploadedImages,
   galleryBinding,
@@ -113,6 +118,10 @@ import {
   recipeSourceToColumns,
   webProvenance,
 } from "~/server/domains/recipe/repo/source";
+import {
+  findLiveRecipesBySourceUrls,
+  normalizeRecipeSourceUrl,
+} from "~/server/domains/recipe/repo/source-url";
 import {
   recipeCompositionLabel,
   recipeTotalsLabel,
@@ -1357,8 +1366,11 @@ const upsertRecipeMatching = async (
   // path (and a spurious re-SELECT) before re-throwing.
   constraint: string,
 ): Promise<UpsertedRecipe> => {
-  const updateMatched = (existingId: RecipeId): Promise<UpsertedRecipe> =>
-    withTransaction(db, async (tx) => {
+  const updateMatched = (
+    targetDb: Database,
+    existingId: RecipeId,
+  ): Promise<UpsertedRecipe> =>
+    withTransaction(targetDb, async (tx) => {
       // Re-import reflects source-owned fields, while absent imported tags
       // deliberately preserve manual tags.
       const recipeUpdates: Partial<typeof recipe.$inferInsert> = {
@@ -1383,13 +1395,85 @@ const upsertRecipeMatching = async (
       return { id: updatedRecipe.id, shortcode: updatedRecipe.shortcode };
     });
 
+  const normalizedWebsiteUrl =
+    provenance.sourceType === "Website"
+      ? normalizeRecipeSourceUrl(provenance.sourceData)
+      : null;
+
+  const recoverOnNameConflict = async (error: unknown) => {
+    const [winner] = await getDb(db)
+      .select({ id: recipe.id, shortcode: recipe.shortcode })
+      .from(recipe)
+      .where(matchWhere)
+      .limit(1);
+    if (!winner) throw error;
+    return updateMatched(db, winner.id);
+  };
+
+  if (normalizedWebsiteUrl && provenance.sourceData) {
+    const sourceUrl = provenance.sourceData;
+    const lockKey = `recipe-url:${normalizedWebsiteUrl}`;
+    // Serialize concurrent Website upserts for the same normalized URL under an
+    // advisory lock so two imports with different titles cannot both miss and
+    // insert duplicate rows. Revalidate both URL and name identity under the
+    // same lock on initial attempt and on name-conflict recovery so a race or
+    // rename cannot silently assign one URL to two recipes or touch an
+    // ambiguous URL group.
+    const runLockedWebsiteUpsert = (
+      allowCreate: boolean,
+      conflictError?: unknown,
+    ) =>
+      withTransactionDatabase(db, async (txDb) => {
+        await getDb(txDb).execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`,
+        );
+        const urlMatch = await findLiveRecipesBySourceUrls(txDb, [sourceUrl]);
+        if (urlMatch.kind === "ambiguous") {
+          throw createAppError(
+            "DUPLICATE_RECORD",
+            "More than one live recipe already uses this source URL.",
+          );
+        }
+        const [existingByName] = await getDb(txDb)
+          .select({ id: recipe.id, shortcode: recipe.shortcode })
+          .from(recipe)
+          .where(matchWhere)
+          .limit(1);
+        if (existingByName) {
+          if (
+            urlMatch.kind === "matched" &&
+            urlMatch.recipe.id !== existingByName.id
+          ) {
+            throw createAppError(
+              "DUPLICATE_RECORD",
+              "This recipe name and source URL belong to different existing recipes.",
+            );
+          }
+          return updateMatched(txDb, existingByName.id);
+        }
+        if (urlMatch.kind === "matched") {
+          return updateMatched(txDb, urlMatch.recipe.id);
+        }
+        if (!allowCreate) {
+          throw conflictError;
+        }
+        return createRecipeReturningId(txDb, input, actor, provenance);
+      });
+
+    return runWithConflictRecovery(
+      () => runLockedWebsiteUpsert(true),
+      (error) => runLockedWebsiteUpsert(false, error),
+      (error) => isUniqueViolation(error, constraint),
+    );
+  }
+
   const [existingRecipe] = await getDb(db)
     .select({ id: recipe.id, shortcode: recipe.shortcode })
     .from(recipe)
     .where(matchWhere)
     .limit(1);
   if (existingRecipe) {
-    return updateMatched(existingRecipe.id);
+    return updateMatched(db, existingRecipe.id);
   }
 
   // No match: create. `createRecipe` owns its transaction, so if a concurrent
@@ -1400,15 +1484,7 @@ const upsertRecipeMatching = async (
     async () => {
       return await createRecipeReturningId(db, input, actor, provenance);
     },
-    async (error) => {
-      const [winner] = await getDb(db)
-        .select({ id: recipe.id, shortcode: recipe.shortcode })
-        .from(recipe)
-        .where(matchWhere)
-        .limit(1);
-      if (!winner) throw error;
-      return updateMatched(winner.id);
-    },
+    recoverOnNameConflict,
     (error) => isUniqueViolation(error, constraint),
   );
 };
@@ -1426,6 +1502,7 @@ export const upsertRecipe = (
     and(
       eq(recipe.name, input.name),
       notDeleted(recipe),
+      isNull(recipe.cookbookId),
       sql`${recipe.sourceType} IS DISTINCT FROM ${bookSource}`,
     ),
     webProvenance(input.meta?.url ?? null),

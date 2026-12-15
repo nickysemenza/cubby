@@ -169,6 +169,8 @@ function ports(overrides: Partial<ClipPorts> = {}) {
     }),
     findProduct: vi.fn(async () => null),
     createProduct: vi.fn(async () => ({ shortcode: "PRD-AAAA", name: "x" })),
+    recordProductEvidence: vi.fn(async () => true),
+    findRecipeByUrl: vi.fn(async () => ({ kind: "none" as const })),
     importRecipe: vi.fn(async () => ({ shortcode: "REC-AAAA", title: "x" })),
     attachStaged: vi.fn(async ({ uploadId }) => uploadId),
     approveDomain: vi.fn(async () => true),
@@ -1897,6 +1899,184 @@ describe("round 2 containment", () => {
         uploadId: STAGED,
         sourcePageUrl: "https://recipes.example.test/chili-oil",
       });
+    });
+
+    it("deduplicates an existing recipe by URL without importing a duplicate, fills a missing cover, and refuses ambiguous URL matches", async () => {
+      const p = ports({
+        findRecipeByUrl: vi.fn(async () => ({
+          kind: "matched" as const,
+          recipe: {
+            shortcode: "RCP-EXST",
+            title: "Synthetic Existing Cookies",
+            hasCover: false,
+          },
+        })),
+      });
+      const out = await run(
+        input({
+          destination: "recipe",
+          pageUrl: "https://recipes.example.test/cookies",
+          title: "Synthetic Existing Cookies",
+          compactText: "Ingredients: flour, butter.",
+          stagedMediaKeys: [STAGED],
+        }),
+        p,
+      );
+      expect(out.stage).toBe("updated");
+      expect(out.deduped).toBe(false);
+      expect(out.entity).toEqual({
+        kind: "recipe",
+        shortcode: "RCP-EXST",
+        title: "Synthetic Existing Cookies",
+      });
+      expect(out.attachedMedia).toEqual([STAGED]);
+      expect(p.importRecipe).not.toHaveBeenCalled();
+
+      const pCovered = ports({
+        findRecipeByUrl: vi.fn(async () => ({
+          kind: "matched" as const,
+          recipe: {
+            shortcode: "RCP-EXST",
+            title: "Synthetic Existing Cookies",
+            hasCover: true,
+          },
+        })),
+      });
+      const outCovered = await run(
+        input({
+          destination: "recipe",
+          pageUrl: "https://recipes.example.test/cookies",
+          title: "Synthetic Existing Cookies",
+          compactText: "Ingredients: flour, butter.",
+          stagedMediaKeys: [STAGED],
+        }),
+        pCovered,
+      );
+      expect(outCovered.stage).toBe("updated");
+      expect(outCovered.deduped).toBe(true);
+      expect(outCovered.attachedMedia).toEqual([]);
+      expect(pCovered.attachStaged).not.toHaveBeenCalled();
+      expect(pCovered.importRecipe).not.toHaveBeenCalled();
+
+      const pAmbiguous = ports({
+        findRecipeByUrl: vi.fn(async () => ({
+          kind: "ambiguous" as const,
+          count: 2,
+        })),
+      });
+      await expect(
+        run(
+          input({
+            destination: "recipe",
+            pageUrl: "https://recipes.example.test/cookies",
+            title: "Synthetic Existing Cookies",
+            compactText: "Ingredients: flour, butter.",
+            stagedMediaKeys: [STAGED],
+          }),
+          pAmbiguous,
+        ),
+      ).rejects.toThrow(/More than one recipe/);
+      expect(pAmbiguous.attachStaged).not.toHaveBeenCalled();
+      expect(pAmbiguous.importRecipe).not.toHaveBeenCalled();
+
+      const pMismatch = ports({
+        findRecipeByUrl: vi.fn(async () => ({ kind: "none" as const })),
+      });
+      await expect(
+        run(
+          input({
+            destination: "recipe",
+            pageUrl: "https://recipes.example.test/other-page",
+            title: "Other Page",
+            compactText: "Ingredients: flour.",
+            stagedMediaKeys: [STAGED],
+            targetRecipeId: parseShortcodeFor("recipe", "RCP-EXST"),
+          }),
+          pMismatch,
+        ),
+      ).rejects.toThrow(/no longer matches the recipe/);
+      expect(pMismatch.attachStaged).not.toHaveBeenCalled();
+      expect(pMismatch.importRecipe).not.toHaveBeenCalled();
+
+      const pWrongMatch = ports({
+        findRecipeByUrl: vi.fn(async () => ({
+          kind: "matched" as const,
+          recipe: {
+            shortcode: "RCP-BBBB",
+            title: "Different Cookie Recipe",
+            hasCover: false,
+          },
+        })),
+      });
+      await expect(
+        run(
+          input({
+            destination: "recipe",
+            pageUrl: "https://recipes.example.test/other-cookie",
+            title: "Different Cookie Recipe",
+            compactText: "Ingredients: flour.",
+            stagedMediaKeys: [STAGED],
+            targetRecipeId: parseShortcodeFor("recipe", "RCP-EXST"),
+          }),
+          pWrongMatch,
+        ),
+      ).rejects.toThrow(/no longer matches the recipe/);
+      expect(pWrongMatch.attachStaged).not.toHaveBeenCalled();
+      expect(pWrongMatch.importRecipe).not.toHaveBeenCalled();
+    });
+
+    it("records same-store listing evidence, ignores foreign canonical URLs, and only mints URL ASINs on Amazon retail hosts", async () => {
+      const pForeign = ports();
+      const outForeign = await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/dp/1234567890",
+          canonicalUrl: "https://www.amazon.com/dp/B0FOREIGN1",
+          title: "Synthetic Kettle",
+          compactText: "Synthetic Kettle $29.99",
+        }),
+        pForeign,
+      );
+      expect(outForeign.stage).toBe("created");
+      expect(pForeign.extractProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pageUrl: "https://shop.example.test/dp/1234567890",
+        }),
+      );
+      expect(pForeign.findProduct).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          canonicalUrl: expect.anything(),
+        }),
+      );
+      expect(pForeign.createProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          asin: null,
+          sourceUrl: "https://shop.example.test/dp/1234567890",
+        }),
+      );
+      expect(pForeign.recordProductEvidence).toHaveBeenCalledWith({
+        vendorId: account.vendorId,
+        productShortcode: "PRD-AAAA",
+        url: "https://shop.example.test/dp/1234567890",
+        sku: null,
+      });
+
+      const pRetail = ports();
+      await run(
+        input({
+          destination: "product",
+          pageUrl: "https://www.amazon.com/dp/B0SYNTEST1",
+          title: "Synthetic Kettle",
+          compactText: "Synthetic Kettle $29.99",
+        }),
+        pRetail,
+      );
+      expect(pRetail.createProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          asin: "B0SYNTEST1",
+          sourceUrl: "https://www.amazon.com/dp/B0SYNTEST1",
+        }),
+      );
     });
   });
 });

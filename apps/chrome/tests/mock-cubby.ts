@@ -392,6 +392,7 @@ export async function startMockCubby(): Promise<MockCubby> {
         purchase: null,
         orderStatus: input.orderId ? "missing" : null,
         product: null,
+        recipe: null,
         vendor: matchedShop
           ? {
               vendorId: shopAccount.vendorId,

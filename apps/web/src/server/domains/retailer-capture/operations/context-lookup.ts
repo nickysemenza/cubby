@@ -23,6 +23,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadVendorDomains } from "~/server/domains/purchase-money/repo/sibling-vendors";
+import { findLiveRecipesBySourceUrls } from "~/server/domains/recipe/repo/source-url";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   project,
@@ -31,6 +32,7 @@ import {
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import { isApprovedHost, vendorDomainsOf } from "../policy/browser-policy";
+import { sameStoreOrigin } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
 import {
   classifyOrder,
@@ -61,6 +63,69 @@ const gtin14 = (value: string) => {
 const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
 /** Identifiers a store issues: compared only within the page's Vendor. */
 const VENDOR_SCOPED_KINDS = new Set(["sku", "variant_id", "mpn"]);
+const URL_ASIN_PATH = /(?:^|\/)(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/iu;
+const AMAZON_RETAIL_DOMAINS = [
+  "amazon.com",
+  "amazon.ca",
+  "amazon.co.uk",
+  "amazon.co.jp",
+  "amazon.com.au",
+  "amazon.com.mx",
+  "amazon.com.br",
+  "amazon.de",
+  "amazon.fr",
+  "amazon.it",
+  "amazon.es",
+  "amazon.nl",
+  "amazon.se",
+  "amazon.pl",
+  "amazon.sg",
+  "amazon.ae",
+  "amazon.sa",
+  "amazon.in",
+  "amazon.eg",
+] as const;
+
+/**
+ * Extract a 10-character ASIN from `/dp/<id>` or `/gp/product/<id>` paths only
+ * on explicit Amazon retail domains so unrelated stores never collide with or
+ * mint global ASIN identities.
+ */
+export function extractUrlAsin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    const host = url.hostname.toLowerCase();
+    if (
+      !AMAZON_RETAIL_DOMAINS.some((domain) =>
+        browserHostMatchesDomain(host, domain),
+      )
+    )
+      return null;
+    const match = URL_ASIN_PATH.exec(url.pathname);
+    const code = match?.[1]?.toUpperCase();
+    return code && /^[A-Z0-9]{10}$/u.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+async function matchRecipe(
+  db: Database,
+  input: BrowserContextInput,
+): Promise<BrowserContextOut["recipe"]> {
+  const result = await findLiveRecipesBySourceUrls(db, [
+    input.canonicalUrl,
+    input.url,
+  ]);
+  if (result.kind !== "matched") return null;
+  return {
+    shortcode: result.recipe.shortcode,
+    title: result.recipe.title,
+    hasCover: result.recipe.hasCover,
+  };
+}
 
 type ProductQuery = {
   url?: string | undefined;
@@ -154,12 +219,21 @@ async function productCandidates(
 ): Promise<string[]> {
   const q = repositoryQueries(db);
   const identifiers = input.identifiers ?? [];
+  const trustedCanonicalUrl =
+    input.canonicalUrl &&
+    (!input.url || sameStoreOrigin(input.canonicalUrl, input.url))
+      ? input.canonicalUrl
+      : undefined;
   const asins = [
-    ...new Set(
-      identifiers
+    ...new Set([
+      ...identifiers
         .filter((id) => id.kind === "asin")
         .map((id) => id.value.toUpperCase()),
-    ),
+      ...[
+        extractUrlAsin(trustedCanonicalUrl),
+        extractUrlAsin(input.url),
+      ].filter((v): v is string => v !== null),
+    ]),
   ];
   const barcodes = [
     ...new Set(
@@ -169,7 +243,7 @@ async function productCandidates(
     ),
   ];
   const urls = [
-    ...new Set([input.url, input.canonicalUrl].filter(Boolean) as string[]),
+    ...new Set([input.url, trustedCanonicalUrl].filter(Boolean) as string[]),
   ];
   const skus = [
     ...new Set(
@@ -469,12 +543,13 @@ export async function lookupContext(
     : { kind: "unknown" };
   const resolved = store.kind === "resolved" ? store : null;
   const vendorIds = resolved?.vendor.vendorIds ?? [];
-  const [order, productMatch, recent] = await Promise.all([
+  const [order, productMatch, recipeMatch, recent] = await Promise.all([
     matchOrder(db, member, vendorIds, input),
     matchProduct(db, member, input, {
       vendorIds,
       exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
     }),
+    matchRecipe(db, input),
     recentTargets(db),
   ]);
   const domainApproved = host ? isApprovedHost(host, settings) : false;
@@ -482,6 +557,7 @@ export async function lookupContext(
     purchase: order.purchase ? purchaseOut(order.purchase) : null,
     orderStatus: order.status,
     product: productMatch,
+    recipe: recipeMatch,
     vendor: resolved
       ? {
           vendorId: resolved.vendor.vendorShortcode,

@@ -1,6 +1,6 @@
 {
   "name": "@cubby/chrome",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "private": true,
   "description": "Private Chrome MV3 companion for Cubby: receipt capture, clipping and background order sync.",
   "type": "module",

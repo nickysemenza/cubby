@@ -12,6 +12,7 @@ import {
   productShortcode,
   projectShortcode,
   purchaseShortcode,
+  recipeShortcode,
   vendorAccountShortcode,
   vendorShortcode,
 } from "./identifier-fields";
@@ -470,6 +471,7 @@ export const browserClipInput = z.strictObject({
   targetProductId: productShortcode.optional(),
   targetProjectId: projectShortcode.optional(),
   targetPurchaseId: purchaseShortcode.optional(),
+  targetRecipeId: recipeShortcode.optional(),
   /**
    * The background task this clip answers (`trigger: "background"`): the
    * server checks the page against the claimed target and expected order.
@@ -691,6 +693,13 @@ export const browserContextOut = z.object({
       purchaseCount: z.int().nonnegative(),
       lastPurchasedAt: z.string().nullable(),
       lastPrice: z.number().nullable(),
+      hasCover: z.boolean(),
+    })
+    .nullable(),
+  recipe: z
+    .object({
+      shortcode: recipeShortcode,
+      title: z.string(),
       hasCover: z.boolean(),
     })
     .nullable(),
