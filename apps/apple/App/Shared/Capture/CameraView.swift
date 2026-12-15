@@ -82,6 +82,7 @@ private struct CameraSurface: View {
     @State private var photoBatch: PhotoSelectionBatch?
     /// The attach picker for the Location, where no live camera can take the still.
     @State private var locationPicker: PhotoPickerRequest?
+    @State private var locationAttachTask: Task<Void, Never>?
     @State private var shutterCount = 0
 
     /// The glass panel's corner radius; trays inside draw concentric corners against it.
@@ -97,6 +98,8 @@ private struct CameraSurface: View {
             }
             .onDisappear {
                 visible = false
+                locationAttachTask?.cancel()
+                locationAttachTask = nil
                 #if os(iOS)
                     CountLiveActivity.shared.end()
                 #endif
@@ -146,21 +149,31 @@ private struct CameraSurface: View {
                     to: target, title: location.name, referenceDate: nil, limit: 20, onAttach: { _ in }))
             return
         }
+        camera.holdDirectShot(shot, locationID: location.id.rawValue)
         let batch = PhotoSelectionBatch(
             items: [shot], appModel: appModel,
             captureContext: PhotoCaptureContext(locationID: location.id.rawValue))
-        Task {
-            switch await batch.manifest.resolveAttach(
+        locationAttachTask?.cancel()
+        locationAttachTask = Task {
+            let outcome = await batch.manifest.resolveAttach(
                 to: target, title: location.name, client: appModel.client)
-            {
+            guard !Task.isCancelled else {
+                camera.restoreAssigned([shot.id])
+                return
+            }
+            switch outcome {
             case .ready:
                 appModel.photoCommits.attach(
-                    manifest: batch.manifest, target: target, title: location.name, makeCover: false)
+                    manifest: batch.manifest, target: target, title: location.name, makeCover: false,
+                    onReturned: { camera.restoreAssigned($0) },
+                    onConfirmed: { camera.confirmAssigned($0.photoIDs) })
             case .unavailable(let message):
+                camera.restoreAssigned([shot.id])
                 camera.photoError = message
             case .cancelled:
-                break
+                camera.restoreAssigned([shot.id])
             case .needsDecision, .singleImageOnly:
+                camera.restoreAssigned([shot.id])
                 photoBatch = batch
             }
         }

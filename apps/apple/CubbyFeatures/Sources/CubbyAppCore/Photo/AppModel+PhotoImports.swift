@@ -47,12 +47,13 @@ package extension AppModel {
         return coordinator
     }
 
-    /// Suspends this model's pending photo commits (sign-out, account or server switch). Their
-    /// journals stay on disk and are recovered only by the same account on the same server.
-    func retirePhotoCommits() {
+    /// Suspends this model's pending photo commits (sign-out, account or server switch). When
+    /// `discardPersisted` is true (explicit sign-out, where the session token is revoked), drops
+    /// the revoked session's journals and retained files so they are not stranded on disk.
+    func retirePhotoCommits(discardPersisted: Bool = false) {
         let model = ObjectIdentifier(self)
         for (key, coordinator) in PhotoCommitCoordinatorRegistry.coordinators where key.model == model {
-            coordinator.suspend()
+            coordinator.suspend(discardPersisted: discardPersisted)
             PhotoCommitCoordinatorRegistry.coordinators.removeValue(forKey: key)
         }
     }

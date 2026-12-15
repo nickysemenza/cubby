@@ -139,6 +139,9 @@ package final class PhotoCommitCoordinator {
         let confirmed = queue.confirmedClientIDs(of: jobID)
         queue.discard(jobID: jobID)
         guard queue.job(jobID) == nil, let handOff = handOffs.removeValue(forKey: jobID) else { return }
+        for id in confirmed {
+            if let local = handOff.pendingLocalIDs[id] { appModel?.removePendingLocalPhoto(id: local) }
+        }
         returnPhotos(handOff.photoIDs.subtracting(confirmed), of: handOff)
     }
 
@@ -147,16 +150,22 @@ package final class PhotoCommitCoordinator {
         staging[id]?.task.cancel()
     }
 
-    /// Retires the coordinator (sign-out, account or server switch): nothing more is sent and
-    /// journals wait on disk for the same account.
-    package func suspend() {
-        for entry in staging.values { entry.task.cancel() }
+    /// Retires the coordinator (sign-out, account or server switch): nothing more is sent, any
+    /// optimistic previews are cleared, and journals wait on disk unless `discardPersisted` is set.
+    package func suspend(discardPersisted: Bool = false) {
+        for entry in staging.values {
+            entry.task.cancel()
+            for local in entry.handOff.pendingLocalIDs.values { appModel?.removePendingLocalPhoto(id: local) }
+        }
+        for handOff in handOffs.values {
+            for local in handOff.pendingLocalIDs.values { appModel?.removePendingLocalPhoto(id: local) }
+        }
         staging = [:]
         uploads = []
         handOffs = [:]
         failure = nil
         lastAttached = nil
-        queue.suspend()
+        queue.suspend(discardPersisted: discardPersisted)
     }
 
     // MARK: Toast hosts

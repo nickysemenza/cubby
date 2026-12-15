@@ -1258,10 +1258,11 @@ package final class PhotoImportManifest {
 
     package var isEagerStaging: Bool { eagerStagingTask != nil }
 
-    /// Stops background staging nobody owns yet (the Assign sheet closed without handing these
-    /// photos off). Staging a hand-off already joined keeps running inside that hand-off.
+    /// Stops background staging for unassigned photos (the Assign sheet closed). Any handed-off
+    /// photo keeps any already-staged result in the session and finishes inside its own hand-off
+    /// task, so unassigned photos never keep uploading in the background.
     package func cancelEagerStaging() {
-        guard handedOffPhotoIDs.isEmpty, !isCommitting else { return }
+        guard !isCommitting else { return }
         eagerStagingTask?.cancel()
         eagerStagingTask = nil
     }

@@ -565,7 +565,7 @@ package final class AppModel {
         await AppHooks.stopHealth()
         dismissLastError()
         await PhotoImportNotificationCoordinator.shared.stop(client: client)
-        retirePhotoCommits()
+        retirePhotoCommits(discardPersisted: true)
         for flow in photoImportFlows { flow.interrupt() }
         photoImportFlows.removeAll()
         nativeWorkspaces.reset()

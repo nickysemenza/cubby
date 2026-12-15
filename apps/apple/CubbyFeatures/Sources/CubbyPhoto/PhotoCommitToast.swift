@@ -25,6 +25,9 @@ private struct PhotoCommitToastModifier: ViewModifier {
         content
             .onAppear { coordinator.registerToastHost(hostID) }
             .onDisappear { coordinator.unregisterToastHost(hostID) }
+            .onChange(of: ObjectIdentifier(coordinator)) { _, _ in
+                coordinator.registerToastHost(hostID)
+            }
             .overlay(alignment: .top) {
                 if coordinator.toastHosts.last == hostID {
                     toast(coordinator)

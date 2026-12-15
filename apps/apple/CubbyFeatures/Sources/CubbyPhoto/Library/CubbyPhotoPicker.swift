@@ -69,10 +69,16 @@ package struct CubbyPhotoPicker: View {
                 if ownsLibrarySession { library.deactivate(session) }
                 ownsLibrarySession = false
                 model.actions.stop()
+                decision?.tasks.cancel()
+                decision?.manifest.cancelEagerStaging()
                 if model.mode.isLibrary { appModel.photoClassificationSweep?.setActive(false) }
             }
             .onChange(of: scenePhase) { _, phase in sceneChanged(phase) }
             .onChange(of: gridPixelSize) { _, size in model.actions.pixelSize = size }
+            .onChange(of: decision) { old, _ in
+                old?.tasks.cancel()
+                old?.manifest.cancelEagerStaging()
+            }
             .navigationDestination(item: $decision) { decision in decisionScreen(decision) }
             .modifier(presentations)
             .confirmationDialog(
@@ -408,10 +414,14 @@ package struct CubbyPhotoPicker: View {
     }
 
     /// The caller's `onAttach` (a Location photo pass advancing to its next stop) runs only once
-    /// the server confirms this attach — never when staging starts.
+    /// the server confirms this attach landed on the expected target — never when staging starts,
+    /// and never if the member routed the photo to a different destination (such as a Garden entry).
     private var onAttachConfirmed: (@MainActor (PhotoCommitConfirmation) -> Void)? {
-        guard case .attach(_, _, _, _, let onAttach) = model.mode else { return nil }
-        return { confirmation in onAttach(Array(confirmation.photoIDs)) }
+        guard case .attach(let target, _, _, _, let onAttach) = model.mode else { return nil }
+        return { confirmation in
+            guard confirmation.destination == target else { return }
+            onAttach(Array(confirmation.photoIDs))
+        }
     }
 
     private func commitAttach(_ manifest: PhotoImportManifest, target: EntityRef, title: String) {

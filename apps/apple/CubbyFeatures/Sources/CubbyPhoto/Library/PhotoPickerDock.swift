@@ -19,6 +19,7 @@ struct PhotoPickerDock: View {
 
     var body: some View {
         let selection = model.selection
+        let reduceMotion = reduceMotion
         Group {
             if selection.isEmpty || model.mode.commitsOnTap {
                 filterBar

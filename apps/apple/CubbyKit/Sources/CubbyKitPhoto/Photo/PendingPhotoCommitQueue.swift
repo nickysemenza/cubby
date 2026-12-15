@@ -440,8 +440,14 @@ public final class PendingPhotoCommitQueue {
     public func recover() {
         guard let store else { return }
         suspended = false
-        for record in store.loadAll() where records[record.id] == nil {
-            records[record.id] = record
+        let loaded = store.loadAll().filter { records[$0.id] == nil }
+        for record in loaded { records[record.id] = record }
+        // Propagate created destinations from every loaded journal — including already-completed
+        // ones — before deleting completed journals, so a waiting sibling never recreates a record
+        // after a crash between journal save and propagation.
+        for record in loaded { propagateCreatedDestinations(from: record) }
+        for original in loaded {
+            guard let record = records[original.id] else { continue }
             let phase: Phase
             if record.journal.isComplete {
                 store.remove(record.id)
@@ -462,11 +468,16 @@ public final class PendingPhotoCommitQueue {
         }
     }
 
-    /// Stops every job without sending more (sign-out, account or server switch). Journals stay
-    /// on disk for `recover()` by the same account; nothing is resent automatically.
-    public func suspend() {
+    /// Stops every job without sending more (sign-out, account or server switch). When
+    /// `discardPersisted` is true (explicit sign-out, where the session credential is revoked),
+    /// removes persisted journals and local file copies for this session so they are not stranded.
+    public func suspend(discardPersisted: Bool = false) {
         suspended = true
         for task in tasks.values { task.cancel() }
+        if discardPersisted, let store {
+            for id in records.keys { store.remove(id) }
+            for record in store.loadAll() { store.remove(record.id) }
+        }
         tasks = [:]
         jobs = []
         records = [:]
@@ -512,9 +523,18 @@ public final class PendingPhotoCommitQueue {
             try store?.save(record)
         } catch {
             reportError(error, "photos.commitQueue.persist")
-            fail(
-                id, record: &record,
-                message: PhotoImportCommitFailure.journalNotPersisted("").localizedDescription)
+            let message = PhotoImportCommitFailure.journalNotPersisted("").localizedDescription
+            if record.journal.ambiguousClientIDs != nil {
+                // Never demote an already-ambiguous commit to `.failed`, which would allow Discard
+                // to forget a commit the server may have applied.
+                tasks.removeValue(forKey: id)
+                record.phase = .sent
+                record.failureMessage = message
+                records[id] = record
+                setPhase(.needsReconciliation(message), for: id)
+            } else {
+                fail(id, record: &record, message: message)
+            }
             return
         }
         let store = store
@@ -595,6 +615,11 @@ public final class PendingPhotoCommitQueue {
             } else {
                 // Nothing is in flight (refused before sending, or definitely not applied).
                 fail(id, record: &record, message: Self.message(for: error))
+            }
+            // Earlier chunks may have committed before the later chunk failed; release their
+            // locks, camera ownership and optimistic previews now instead of stranding them.
+            if !record.journal.committedClientIDs.isEmpty, let job = job(id) {
+                onPartiallyCommitted?(job, record.journal.result)
             }
             resumeWaiters()
         }

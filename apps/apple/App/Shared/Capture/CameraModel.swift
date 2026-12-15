@@ -276,6 +276,16 @@ final class CameraModel {
         shots.removeAll { ids.contains($0.id) }
     }
 
+    /// Holds a standalone still (such as a direct Location photo taken outside the tray) so Undo,
+    /// Discard, staging failure or cancellation can return it to the tray instead of losing it.
+    func holdDirectShot(_ shot: PhotoSelectionItem, locationID: String?) {
+        shotTags[shot.id] = captureTag
+        shotContexts[shot.id] = PhotoCaptureContext(locationID: locationID)
+        shotOrder[shot.id] = nextShotOrder
+        nextShotOrder += 1
+        assignedShots[shot.id] = shot
+    }
+
     /// The server confirmed these shots; nothing can give them back any more.
     func confirmAssigned(_ ids: Set<String>) {
         for id in ids {
