@@ -59,6 +59,12 @@ struct HealthArchiveView: View {
             .task {
                 await observeLocalSync()
             }
+            // Returning from a measurement re-appears without a change, so set it in both places.
+            .onAppear { UIApplication.shared.isIdleTimerDisabled = liveProgress?.isImporting == true }
+            .onChange(of: liveProgress?.isImporting == true) { _, importing in
+                UIApplication.shared.isIdleTimerDisabled = importing
+            }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         #endif
         .task(id: shouldPollRemoteSync) {
             guard shouldPollRemoteSync else { return }

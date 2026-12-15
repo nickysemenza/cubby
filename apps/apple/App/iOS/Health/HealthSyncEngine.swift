@@ -1069,7 +1069,7 @@ public actor HealthSyncEngine {
 
         // Phase A: Fast recent-priority pass so current metrics land before multi-year history drains.
         if !checkpoint.backfillComplete && !checkpoint.recentPassComplete {
-            let estimate = try await runRecentPriorityPass(
+            try await runRecentPriorityPass(
                 descriptor: descriptor,
                 sampleType: sampleType,
                 limits: limits,
@@ -1082,7 +1082,6 @@ public actor HealthSyncEngine {
             if checkpointReplaced(identifier, since: revision) { return }
             checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
             checkpoint.recentPassComplete = true
-            checkpoint.estimatedSampleCount = estimate
             checkpoint.waitingForUnlock = false
             checkpoint.needsAuthorization = false
             checkpoint.consecutiveFailures = 0
@@ -1098,12 +1097,10 @@ public actor HealthSyncEngine {
         // Captures complete accessible history AND all additions and deletions. The next page is
         // read while the current one uploads; its anchor only commits after that upload succeeds.
         if !checkpoint.backfillComplete && checkpoint.estimatedSampleCount == nil {
-            // Backfills started before estimates existed: size them once so the ETA has a basis.
-            // Uploaded samples stand in for what the drain already processed.
-            checkpoint.estimatedSampleCount = try await readRecentWindow(
-                sampleType: sampleType, limit: limits.recentLimit,
-                earliestAuthorizedDate: checkpoint.earliestAuthorizedDate
-            ).estimate
+            // Size the history once so the ETA has a basis. For a backfill already under way,
+            // uploaded samples stand in for what the drain processed.
+            checkpoint.estimatedSampleCount = try await estimateHistory(
+                sampleType: sampleType, earliestAuthorizedDate: checkpoint.earliestAuthorizedDate)
             checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
             if checkpointReplaced(identifier, since: revision) { return }
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
@@ -1293,8 +1290,7 @@ public actor HealthSyncEngine {
         return try await queryDescriptor.result(for: healthStore)
     }
 
-    /// Uploads the recent window and returns a rough history size for the ETA: recent density
-    /// extrapolated back to the oldest readable sample.
+    /// Uploads the recent window.
     private func runRecentPriorityPass(
         descriptor: HealthTypeDescriptor,
         sampleType: HKSampleType,
@@ -1303,10 +1299,10 @@ public actor HealthSyncEngine {
         earliestAuthorizedDate: Date?,
         preferredUnitString: String?,
         uploader: HealthBatchUploader
-    ) async throws -> Int? {
-        let (recentSamples, estimate) = try await readRecentWindow(
+    ) async throws {
+        let recentSamples = try await readRecentWindow(
             sampleType: sampleType, limit: limits.recentLimit, earliestAuthorizedDate: earliestAuthorizedDate)
-        guard !recentSamples.isEmpty else { return estimate }
+        guard !recentSamples.isEmpty else { return }
 
         let encoded = try await HealthSpecializedReaders.serializePage(
             recentSamples, descriptor: descriptor, healthStore: healthStore,
@@ -1324,51 +1320,73 @@ public actor HealthSyncEngine {
             scope: scope,
             uploader: uploader
         )
-        return estimate
     }
 
-    /// Newest samples in the recent window plus an extrapolated history size.
+    /// Newest samples in the recent window.
     private func readRecentWindow(
         sampleType: HKSampleType, limit: Int, earliestAuthorizedDate: Date?
-    ) async throws -> (samples: [HKSample], estimate: Int) {
+    ) async throws -> [HKSample] {
         let now = Date()
         let windowStart = now.addingTimeInterval(-Double(configuration.recentPriorityDays) * 86_400)
-        let effectiveStart =
-            if let earliestAuthorizedDate, earliestAuthorizedDate > windowStart {
-                earliestAuthorizedDate
-            } else {
-                windowStart
-            }
-        let predicate = HKQuery.predicateForSamples(withStart: effectiveStart, end: now, options: [])
-        let historyStart = HKQuery.predicateForSamples(
-            withStart: earliestAuthorizedDate, end: now, options: [])
+        let effectiveStart = max(windowStart, earliestAuthorizedDate ?? windowStart)
         do {
-            async let recent = fetchRecentSamples(sampleType: sampleType, predicate: predicate, limit: limit)
-            async let first = fetchRecentSamples(
-                sampleType: sampleType, predicate: historyStart, limit: 1, ascending: true)
-            let samples = try await recent
-            let oldest = try await first.first?.startDate
-            let estimate = Self.estimateHistorySize(
-                recent: samples.map(\.startDate), windowStart: effectiveStart, limit: limit, oldest: oldest,
-                now: now)
-            return (samples, estimate)
+            return try await fetchRecentSamples(
+                sampleType: sampleType,
+                predicate: HKQuery.predicateForSamples(withStart: effectiveStart, end: now, options: []),
+                limit: limit)
         } catch let hkError as HKError where hkError.code == .errorNoData {
-            return ([], 0)
+            return []
         }
     }
 
-    /// `recent` is newest first. A full window gives exact density; a capped one is measured over
-    /// the span it covers.
-    static func estimateHistorySize(
-        recent: [Date], windowStart: Date, limit: Int, oldest: Date?, now: Date
-    ) -> Int {
-        guard let oldest else { return recent.count }
-        let covered =
-            recent.count >= limit
-            ? now.timeIntervalSince(recent.last ?? windowStart) : now.timeIntervalSince(windowStart)
-        let density = Double(recent.count) / max(covered, 3_600)
-        let span = max(0, now.timeIntervalSince(oldest))
-        return max(recent.count, Int((density * span).rounded()))
+    /// History size for the ETA. Splits the readable span evenly and reads the start of each part,
+    /// because recording density changes with devices and habits. A failure returns nil: an
+    /// estimate must never stop a sync.
+    private func estimateHistory(
+        sampleType: HKSampleType, earliestAuthorizedDate: Date?
+    ) async throws -> Int? {
+        let now = Date()
+        let parts = 12
+        let limit = 2_000
+        // HealthKit may report an empty span as an error. One empty part must not void the rest.
+        func read(from start: Date?, to end: Date, limit: Int) async throws -> [HKSample] {
+            do {
+                return try await fetchRecentSamples(
+                    sampleType: sampleType,
+                    predicate: HKQuery.predicateForSamples(
+                        withStart: start, end: end, options: .strictStartDate),
+                    limit: limit, ascending: true)
+            } catch let hkError as HKError where hkError.code == .errorNoData {
+                return []
+            }
+        }
+        do {
+            guard
+                let oldest = try await read(from: earliestAuthorizedDate, to: now, limit: 1).first?.startDate
+            else { return 0 }
+            let length = max(now.timeIntervalSince(oldest), 1) / Double(parts)
+            var total = 0.0
+            for part in 0..<parts {
+                try Task.checkCancellation()
+                let start = oldest.addingTimeInterval(Double(part) * length)
+                let end = start.addingTimeInterval(length)
+                let samples = try await read(from: start, to: end, limit: limit)
+                total += Self.estimatePartSize(
+                    count: samples.count, last: samples.last?.startDate, start: start, end: end, limit: limit)
+            }
+            return Int(total.rounded())
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
+
+    /// Below the limit the count is exact. At the limit, the density up to the last sample read
+    /// covers the rest of the part.
+    static func estimatePartSize(count: Int, last: Date?, start: Date, end: Date, limit: Int) -> Double {
+        guard count >= limit, let last, last > start else { return Double(count) }
+        return Double(count) * end.timeIntervalSince(start) / last.timeIntervalSince(start)
     }
 
     // MARK: - Workout Effort Relationships (Anchored)
@@ -2149,15 +2167,15 @@ public actor HealthSyncEngine {
         var etaLow: Double?
         var etaHigh: Double?
         var lowerBound = false
-        if phase == .history, let rate {
-            // Samples left, from each type's extrapolated size. A type past its estimate with
-            // more pages pending makes the figure a floor.
+        let unfinished = remainingCheckpoints.filter { !$0.backfillComplete }
+        // Wait until every unfinished type is sized, or the first figures would be far too low.
+        let sized = unfinished.allSatisfy { $0.estimatedSampleCount != nil }
+        if phase == .history, sized, let rate {
+            // Samples left, from each type's estimated size. A type past its estimate with more
+            // pages pending makes the figure a floor.
             var left = 0
-            for checkpoint in remainingCheckpoints where !checkpoint.backfillComplete {
-                guard let estimate = checkpoint.estimatedSampleCount else {
-                    lowerBound = true
-                    continue
-                }
+            for checkpoint in unfinished {
+                let estimate = checkpoint.estimatedSampleCount ?? 0
                 if checkpoint.drainedCount >= estimate {
                     lowerBound = true
                     left += HealthSyncConfiguration.maxSamplesPerBatch

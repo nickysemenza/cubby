@@ -81,6 +81,14 @@ describe("syncNarrative", () => {
         etaIsLowerBound: true,
       }),
     ).toBe("At least 5 min left");
+    expect(
+      etaText({
+        ...run,
+        etaLowSeconds: 17,
+        etaHighSeconds: 68,
+        etaIsLowerBound: true,
+      }),
+    ).toBe("Still importing, time left unknown");
     expect(etaText({ ...run, etaLowSeconds: 10, etaHighSeconds: 30 })).toBe(
       "Less than a minute left",
     );

@@ -55,7 +55,11 @@ export function etaText(
     if (m < 90) return `${m} min`;
     return `${Math.round((m / 60) * 2) / 2} h`;
   };
-  if (run.etaIsLowerBound) return `At least ${text(low)} left`;
+  // Past the estimate with little known work left, a floor would stay at 1 min to the end.
+  if (run.etaIsLowerBound)
+    return low < 60
+      ? "Still importing, time left unknown"
+      : `At least ${text(low)} left`;
   if (high < 45) return "Less than a minute left";
   const [a, b] = [text(low), text(high)];
   if (a === b) return `About ${a} left`;
@@ -172,6 +176,6 @@ export function syncNarrative(
     keepOpenLine:
       run.phase === "catchUp"
         ? undefined
-        : "Keep Cubby open on your iPhone. Importing pauses when you switch apps or lock it.",
+        : "Keep Health open in Cubby on your iPhone. Importing pauses when you switch apps or lock it.",
   };
 }

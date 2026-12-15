@@ -56,6 +56,9 @@ struct HealthSyncPresentationTests {
             HealthPresentation.etaText(low: 300, high: 900, isLowerBound: true, phase: .history)
                 == "At least 5 min left")
         #expect(
+            HealthPresentation.etaText(low: 17, high: 68, isLowerBound: true, phase: .history)
+                == "Still importing, time left unknown")
+        #expect(
             HealthPresentation.etaText(low: 10, high: 30, isLowerBound: false, phase: .catchUp)
                 == "Less than a minute left")
         #expect(
@@ -83,17 +86,16 @@ struct HealthSyncPresentationTests {
         #expect(HealthSyncEngine.uploadRate([], now: start) == nil)
     }
 
-    @Test func historyEstimateExtrapolatesRecentDensity() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let day: TimeInterval = 86_400
-        // 300 readings in a full 30-day window, history back one year: about 3,650.
-        let recent = (0..<300).map { now.addingTimeInterval(-Double($0) * day / 10) }
-        let estimate = HealthSyncEngine.estimateHistorySize(
-            recent: recent, windowStart: now.addingTimeInterval(-30 * day), limit: 1_000,
-            oldest: now.addingTimeInterval(-365 * day), now: now)
-        #expect((3_500...3_800).contains(estimate))
-        #expect(
-            HealthSyncEngine.estimateHistorySize(
-                recent: [], windowStart: now, limit: 1_000, oldest: nil, now: now) == 0)
+    @Test func historyPartsUseExactCountsUntilTheLimit() {
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let end = start.addingTimeInterval(100)
+        func size(_ count: Int, last: TimeInterval?) -> Double {
+            HealthSyncEngine.estimatePartSize(
+                count: count, last: last.map(start.addingTimeInterval), start: start, end: end, limit: 2_000)
+        }
+        #expect(size(0, last: nil) == 0)
+        #expect(size(7, last: 50) == 7)
+        // 2,000 samples in the first quarter: about 8,000 in the whole part.
+        #expect(size(2_000, last: 25) == 8_000)
     }
 }
