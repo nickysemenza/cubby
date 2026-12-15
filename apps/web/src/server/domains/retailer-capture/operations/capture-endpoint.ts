@@ -31,6 +31,14 @@ import {
   type BrowserTaskReportInput,
   type BrowserTaskReportOut,
 } from "@cubby/schemas/browser-companion";
+import {
+  browserAgentCommandClaimOut,
+  browserAgentCommandResultInput,
+  browserAgentCommandResultOut,
+  type BrowserAgentCommandClaimOut,
+  type BrowserAgentCommandResultInput,
+  type BrowserAgentCommandResultOut,
+} from "@cubby/schemas/browser-repair";
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
@@ -101,6 +109,12 @@ export type CaptureEndpointDeps = {
     taskId: string,
     input: BrowserTaskReportInput,
   ): Promise<BrowserTaskReportOut | null>;
+  claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
+  reportAgentCommand?(
+    grant: ActiveGrant,
+    commandId: string,
+    input: BrowserAgentCommandResultInput,
+  ): Promise<BrowserAgentCommandResultOut>;
 };
 
 const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
@@ -528,6 +542,52 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       },
     };
 
+  const commandsNext = tokenPost(
+    z.object({}).optional(),
+    browserAgentCommandClaimOut,
+    async (grant) =>
+      deps.claimAgentCommand
+        ? deps.claimAgentCommand(grant)
+        : { command: null, pendingCount: 0 },
+  );
+
+  /** `POST /api/capture/commands/$commandId/result`. */
+  const commandResult: HttpRouteHandlers<
+    { commandId: string },
+    "POST" | "OPTIONS"
+  > = {
+    OPTIONS: preflight,
+    POST: async ({ request, params }) => {
+      const headers = corsHeaders(request);
+      const grant = await activeGrant(request, headers);
+      if (!grant.ok) return grant.refusal;
+      if (!z.uuid().safeParse(params.commandId).success)
+        return refuse("invalid_payload", "Not a command id.", headers);
+      const body = await parseBody(
+        request,
+        browserAgentCommandResultInput,
+        headers,
+        512 * 1024,
+      );
+      if (!body.ok) return body.response;
+      return guarded(headers, async () => {
+        if (!deps.reportAgentCommand) {
+          return refuse(
+            "not_found",
+            "Browser agent command reporting is unavailable.",
+            headers,
+          );
+        }
+        const out = await deps.reportAgentCommand(
+          grant.grant,
+          params.commandId,
+          body.value,
+        );
+        return json(browserAgentCommandResultOut.parse(out), 200, headers);
+      });
+    },
+  };
+
   return {
     grant,
     config,
@@ -538,5 +598,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     missingOrders,
     tasksNext,
     taskReport,
+    commandsNext,
+    commandResult,
   };
 }

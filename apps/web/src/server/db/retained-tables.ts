@@ -7,11 +7,13 @@ export {
 export { derivedDrain, derivedWrite } from "./derived-write-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
 export {
+  browserAgentCommand,
   browserCaptureCoordination,
   browserCompanionGrant,
   browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
+  browserRepairProposal,
   memberBrowserCompanionSettings,
 } from "./browser-companion-schema";
 export { answer, decision } from "./tables/field-provenance";

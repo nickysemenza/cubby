@@ -407,7 +407,7 @@ async function handleProviderDelayError(
 async function recordCoordinatorFailure(
   db: Database,
   row: RunRow,
-  purpose: "mail_import" | "photo_inventory",
+  purpose: "mail_import" | "photo_inventory" | "purchase_repair",
   error: unknown,
 ): Promise<ExecuteRunStepJobResult> {
   const memoryReset = isIsolateMemoryLimitError(error);
@@ -499,7 +499,7 @@ const COORDINATOR_LEASE_RECOVERY_REASON = "lease_recovery";
 async function executeCoordinatorStep(
   db: Database,
   row: RunRow,
-  purpose: "mail_import" | "photo_inventory",
+  purpose: "mail_import" | "photo_inventory" | "purchase_repair",
   memberRequested: boolean,
   stepReason?: string,
 ): Promise<ExecuteRunStepJobResult> {
@@ -1677,6 +1677,7 @@ function executePurposeStep(
   switch (purpose) {
     case "mail_import":
     case "photo_inventory":
+    case "purchase_repair":
       return executeCoordinatorStep(
         db,
         row,

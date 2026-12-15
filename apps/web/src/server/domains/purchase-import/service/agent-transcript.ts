@@ -7,12 +7,20 @@ import {
   contextBreakdownSchema,
   type ContextBreakdown,
 } from "@cubby/schemas/context-breakdown";
+import { apply, type Op } from "@earendil-works/chord/delta";
+import type { JsonObject } from "@earendil-works/pi-durable";
 import {
   ROOT_CONVERSATION_ID,
   type EntryRecord,
 } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
+import {
+  BROWSER_INVESTIGATION_DOC_KIND,
+  BROWSER_INVESTIGATION_DOC_VERSION,
+  projectBrowserLiveState,
+  type BrowserInvestigationDocState,
+} from "~/server/domains/purchase-agent/service/browser-tools";
 import { projectConversation } from "~/server/domains/purchase-agent/service/conversation";
 import { readPiModelUsage } from "~/server/domains/purchase-agent/service/model-usage";
 import { assertReadablePiSqliteSchema } from "~/server/domains/purchase-agent/service/pi-sqlite-read";
@@ -36,6 +44,70 @@ const storedEntryFields = z.object({
 const storedEntry = z.custom<EntryRecord>(
   (value) => storedEntryFields.safeParse(value).success,
 );
+
+/**
+ * Read the persisted `BrowserInvestigationDoc` directly from the version-fenced
+ * Pi SQLite tables without opening `PiHarness` (which would resume tasks).
+ */
+export function readStoredBrowserInvestigationDoc(
+  sql: SqlStorage,
+  existingTables?: ReadonlySet<string>,
+): BrowserInvestigationDocState | undefined {
+  const tables =
+    existingTables ??
+    new Set(
+      sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table'",
+        )
+        .toArray()
+        .map((row) => row.name),
+    );
+  if (
+    !tables.has("pi_durable_schema") ||
+    !tables.has("pi_documents") ||
+    !tables.has("pi_document_revisions")
+  )
+    return undefined;
+  const [schema] = sql
+    .exec<{ version: number }>(
+      "SELECT version FROM pi_durable_schema WHERE singleton = 1",
+    )
+    .toArray();
+  assertReadablePiSqliteSchema(schema?.version);
+  const [docRow] = sql
+    .exec<{ id: number }>(
+      "SELECT id FROM pi_documents WHERE kind = ? AND scope_kind = 'conversation' AND owner_id = ? AND retired_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1",
+      BROWSER_INVESTIGATION_DOC_KIND,
+      ROOT_CONVERSATION_ID,
+    )
+    .toArray();
+  if (!docRow) return undefined;
+  const [base] = sql
+    .exec<{ seq: number; version: number; content: string }>(
+      "SELECT seq, version, content FROM pi_document_revisions WHERE document_id = ? AND kind = 'base' ORDER BY seq DESC LIMIT 1",
+      docRow.id,
+    )
+    .toArray();
+  if (!base || base.version !== BROWSER_INVESTIGATION_DOC_VERSION)
+    return undefined;
+  let value = JSON.parse(base.content) as JsonObject;
+  const deltas = sql
+    .exec<{ version: number; content: string }>(
+      "SELECT version, content FROM pi_document_revisions WHERE document_id = ? AND kind = 'delta' AND seq > ? ORDER BY seq ASC",
+      docRow.id,
+      base.seq,
+    )
+    .toArray();
+  for (const delta of deltas) {
+    if (delta.version !== base.version) return undefined;
+    value = apply(
+      value,
+      JSON.parse(delta.content) as readonly Op[],
+    ) as JsonObject;
+  }
+  return value as unknown as BrowserInvestigationDocState;
+}
 
 /** Committed transcript only; live generation partials stay on the live UI. */
 export function readStoredAgentConversation(sql: SqlStorage) {
@@ -110,8 +182,11 @@ export function readStoredAgentConversation(sql: SqlStorage) {
           }),
         )
     : [];
+  const browserDoc = readStoredBrowserInvestigationDoc(sql, tables);
+  const browserState = projectBrowserLiveState(browserDoc);
   return agentConversationSchema.parse({
     ...projectConversation({ entries, running, settlements, contextCalls }),
     modelUsage: readPiModelUsage(sql),
+    ...(browserState ? { browserState } : {}),
   });
 }

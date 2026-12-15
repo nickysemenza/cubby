@@ -1507,7 +1507,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
           () => document.documentElement.dataset["cubbyCaptureVersion"] ?? null,
         ),
       )
-      .toBe("0.13.2");
+      .toBe("0.14.0");
 
     const bridgeCall = (
       command: string,
@@ -1547,7 +1547,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     const before = await bridgeCall("ping");
     expect(before).toMatchObject({
       ok: true,
-      data: { installed: true, version: "0.13.2", connected: false },
+      data: { installed: true, version: "0.14.0", connected: false },
     });
 
     // A syntactically valid connection code minted for another allowed origin
@@ -1567,7 +1567,7 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
     });
     expect(connected).toMatchObject({
       ok: true,
-      data: { connected: true, version: "0.13.2" },
+      data: { connected: true, version: "0.14.0" },
     });
 
     const after = await bridgeCall("ping");

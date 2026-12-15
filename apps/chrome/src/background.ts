@@ -25,8 +25,10 @@ import {
   nudgeRunner,
   quietBackfill,
   recoverInterruptedWork,
+  runAgentCommands,
   runBackgroundTasks,
   startOrderSync,
+  wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
 import {
   clipBundle,
@@ -163,7 +165,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     // overnight polling never wakes Neon. Manual actions always run anytime.
     if (isQuietHoursNow(state.config?.config.quietHours)) return;
     if (alarm.name === CONFIG_ALARM) await refreshConfig();
-    if (alarm.name === TASKS_ALARM) await runBackgroundTasks();
+    if (alarm.name === TASKS_ALARM) {
+      await runAgentCommands();
+      await runBackgroundTasks();
+    }
   })().catch(() => {});
 });
 
@@ -760,10 +765,6 @@ async function bridgeCaptureUrl(
   const targets: ClipTargets = {};
   if (typeof data["targetProductId"] === "string")
     targets.targetProductId = data["targetProductId"];
-  if (typeof data["targetPurchaseId"] === "string")
-    targets.targetPurchaseId = data["targetPurchaseId"];
-  if (typeof data["targetRecipeId"] === "string")
-    targets.targetRecipeId = data["targetRecipeId"];
   const outcome = await captureUrlInBackground({
     url,
     destination,
@@ -778,6 +779,24 @@ async function bridgeCaptureUrl(
         error: outcome.message,
         ...(outcome.needsHuman ? { needsHuman: true } : {}),
       };
+}
+
+async function originMismatchError(
+  senderOrigin: string | null,
+): Promise<BridgeResponse | null> {
+  if (senderOrigin === null) return null;
+  const state = await readState();
+  if (
+    !state.connection ||
+    state.connection.refusedAt ||
+    state.connection.origin !== senderOrigin
+  ) {
+    return {
+      ok: false,
+      error: "Cubby Capture is not connected to this Cubby origin.",
+    };
+  }
+  return null;
 }
 
 /** Handles typed commands from the Cubby web app bridge or local native host. */
@@ -836,17 +855,8 @@ async function handleBridgeCommand(
       return bridgeConnect(data, senderOrigin, manifestVersion);
 
     case "runTasks": {
-      const state = await readState();
-      if (
-        senderOrigin !== null &&
-        (!state.connection ||
-          state.connection.refusedAt ||
-          state.connection.origin !== senderOrigin)
-      )
-        return {
-          ok: false,
-          error: "Cubby Capture is not connected to this Cubby origin.",
-        };
+      const denied = await originMismatchError(senderOrigin);
+      if (denied) return denied;
       const rawAccount = data["vendorAccountId"];
       let vendorAccountId: string | undefined;
       if (rawAccount !== undefined) {
@@ -865,18 +875,16 @@ async function handleBridgeCommand(
       return { ok: true, data: summary };
     }
 
+    case "wakeAgentCommands": {
+      const denied = await originMismatchError(senderOrigin);
+      if (denied) return denied;
+      wakeAgentCommandsBurst(90_000);
+      return { ok: true, data: { polling: true } };
+    }
+
     case "captureUrl": {
-      const state = await readState();
-      if (
-        senderOrigin !== null &&
-        (!state.connection ||
-          state.connection.refusedAt ||
-          state.connection.origin !== senderOrigin)
-      )
-        return {
-          ok: false,
-          error: "Cubby Capture is not connected to this Cubby origin.",
-        };
+      const denied = await originMismatchError(senderOrigin);
+      if (denied) return denied;
       return bridgeCaptureUrl(data);
     }
 

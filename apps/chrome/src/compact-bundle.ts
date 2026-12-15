@@ -96,6 +96,7 @@ export type PageBundle = {
   jsonLd: unknown[];
   openGraph: Record<string, string>;
   recipeHtml?: string;
+  headings?: string[];
   links: BundleLink[];
   candidateImageUrls: string[];
   /** Top ranked candidate image metadata for the popup's debug inspector. */
@@ -558,9 +559,21 @@ export function compactPageBundle(limits: {
       NodeFilter.SHOW_TEXT,
     );
     let lastParent: Element | null | undefined = undefined;
+    let lastElement: Element | null = null;
     let lastAnchor: Element | null = null;
     let lastSection: Element | null | undefined = undefined;
     let current = "";
+    const isSeparatedContainer = (el: Element | null): boolean => {
+      if (!el || typeof getComputedStyle !== "function") return false;
+      const display = getComputedStyle(el).display;
+      return (
+        display === "flex" ||
+        display === "inline-flex" ||
+        display === "grid" ||
+        display === "inline-grid" ||
+        display === "table-row"
+      );
+    };
     const flush = () => {
       const line = clean(current);
       if (line && length < limits.text) {
@@ -604,11 +617,21 @@ export function compactPageBundle(limits: {
           length += 4;
         }
         lastParent = block;
+        lastElement = parent;
         lastSection = section;
         lastAnchor = anchor;
-      } else if (current && anchor !== lastAnchor) {
-        current += " ";
+      } else if (
+        current &&
+        (anchor !== lastAnchor ||
+          (parent !== lastElement &&
+            (isSeparatedContainer(block) ||
+              isSeparatedContainer(parent.parentElement))))
+      ) {
+        if (!/\s$/u.test(current) && !/^\s/u.test(chunk)) current += " ";
         lastAnchor = anchor;
+        lastElement = parent;
+      } else {
+        lastElement = parent;
       }
       current += chunk;
     }
@@ -639,6 +662,22 @@ export function compactPageBundle(limits: {
     return tables;
   };
 
+  const readHeadings = (): string[] => {
+    const out: string[] = [];
+    for (const h of document.querySelectorAll("h1, h2, h3")) {
+      if (out.length >= 30) break;
+      if (!visible(h) || h.closest(SITE_CHROME)) continue;
+      const text = clean(walkText(h)).slice(0, 300);
+      if (text && !out.includes(text)) out.push(text);
+    }
+    return out;
+  };
+
+  const LINK_PATH_MATCH =
+    /\/(?:dp|gp\/product|product|products|p|item|items|ip|order|orders|order-details|receipt|receipts|invoice|invoices|recipe|recipes)\b/iu;
+  const RECEIPT_LINK_TEXT =
+    /\b(?:view|print|download|open)?\s*(?:receipt|invoice|order summary|packing slip)\b/iu;
+
   const readLinks = (): BundleLink[] => {
     const links: BundleLink[] = [];
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
@@ -647,16 +686,17 @@ export function compactPageBundle(limits: {
       if (links.length >= 50) break;
       if (!visible(anchor)) continue;
       const href = safeUrl(anchor.getAttribute("href"));
+      if (!href || href.length > 2_000) continue;
+      const parsed = new URL(href);
+      if (parsed.hostname !== location.hostname) continue;
+      if (links.some((link) => link.href === href)) continue;
+      const text = clean(
+        walkText(anchor) || anchor.getAttribute("aria-label") || "",
+      ).slice(0, 300);
       if (
-        href &&
-        href.length <= 2_000 &&
-        new URL(href).hostname === location.hostname &&
-        /\/(?:dp|gp\/product|product|products|p|item|items|ip|order|orders|order-details|recipe|recipes)\b/iu.test(
-          new URL(href).pathname,
-        ) &&
-        !links.some((link) => link.href === href)
+        LINK_PATH_MATCH.test(parsed.pathname) ||
+        (text && !anchor.closest(SITE_CHROME) && RECEIPT_LINK_TEXT.test(text))
       ) {
-        const text = clean(walkText(anchor)).slice(0, 300);
         links.push({ href, ...(text ? { text } : {}) });
       }
     }
@@ -2417,24 +2457,54 @@ export function compactPageBundle(limits: {
     return ids.slice(0, 5);
   };
 
-  const isChallenge = () =>
-    /\/(?:signin|sign-in|login|challenge|captcha)\b/iu.test(
-      location.pathname,
-    ) ||
-    /just a moment|attention required|verify you are human|robot check|^(?:sign|log) ?in\b/iu.test(
-      document.title.trim(),
-    ) ||
-    Boolean(
+  const isChallenge = (): boolean => {
+    const p = location.pathname.toLowerCase();
+    const t = document.title.trim().toLowerCase();
+    if (
+      /\/(?:signin|sign-in|login|log-in|challenge|captcha)\b/u.test(p) ||
+      /just a moment|attention required|verify you are human|robot check|(?:^|\baccount\s)sign[- ]in\b|^log ?in\b|(?:sign|log) ?in to /u.test(
+        t,
+      ) ||
+      Boolean(
+        document.querySelector(
+          "#challenge-form, #cf-challenge-running, iframe[src*='challenges.cloudflare.com'], form[name='signIn']",
+        ),
+      ) ||
+      [
+        ...document.querySelectorAll<HTMLInputElement>("input[type=password]"),
+      ].some(
+        (input) =>
+          typeof input.checkVisibility !== "function" ||
+          input.checkVisibility(),
+      )
+    )
+      return true;
+    const hasEmbeddedCaptcha = Boolean(
       document.querySelector(
-        "#challenge-form, #cf-challenge-running, .cf-turnstile, [data-sitekey], iframe[src*='challenges.cloudflare.com'], iframe[src*='captcha']",
+        ".cf-turnstile, [data-sitekey], iframe[src*='captcha']",
       ),
-    ) ||
-    [
-      ...document.querySelectorAll<HTMLInputElement>("input[type=password]"),
-    ].some(
-      (input) =>
-        typeof input.checkVisibility !== "function" || input.checkVisibility(),
     );
+    if (!hasEmbeddedCaptcha) return false;
+    let hasStructuredPrimary = false;
+    for (const script of document.querySelectorAll(
+      'script[type="application/ld+json"]',
+    )) {
+      if (
+        /"@type"\s*:\s*"?(?:Recipe|Product|Order|Invoice)"?/iu.test(
+          script.textContent ?? "",
+        )
+      ) {
+        hasStructuredPrimary = true;
+        break;
+      }
+    }
+    const primary =
+      document.querySelector("main, article, [role='main']") ?? document.body;
+    const primaryTextLen = (primary?.textContent ?? "")
+      .replace(/\s+/gu, " ")
+      .trim().length;
+    return !hasStructuredPrimary && primaryTextLen < 500;
+  };
 
   const isCheckoutForm = () =>
     (/(?:^|\/)(?:cart|basket|bag|checkout)(?:\/|$)/iu.test(location.pathname) &&
@@ -2489,7 +2559,8 @@ export function compactPageBundle(limits: {
     /\/(?:products?|items?)\/(?:all|category|categories|collection|collections|search|tag|tags|browse)(?:\/|$)/iu;
   const NON_PRODUCT_PATH =
     /\/(?:cart|checkout|bag|orders?|purchases?|receipts?|invoices?)\b/iu;
-  const PRODUCT_ACTION_LABEL = /\b(?:add to (?:cart|bag|basket)|buy now)\b/iu;
+  const PRODUCT_ACTION_LABEL =
+    /\b(?:add to (?:[\w'-]+\s+){0,3}(?:cart|bag|basket)|buy now)\b/iu;
   const controlVisible = (element: Element): boolean => {
     if (
       element instanceof HTMLInputElement &&
@@ -2663,6 +2734,7 @@ export function compactPageBundle(limits: {
     jsonLd,
     openGraph,
     ...(recipeHtml ? { recipeHtml } : {}),
+    headings: readHeadings(),
     links: readLinks(),
     candidateImageUrls: imageResult.urls,
     candidateImageDebug: imageResult.debug,
@@ -2784,13 +2856,24 @@ export function waitForStableDom(options: {
     const urlCheck = setInterval(() => {
       if (location.href !== startUrl) finish(false);
     }, 150);
+    const isStillHydrating = () => {
+      const textLen = (document.body?.innerText ?? "").trim().length;
+      const hasLd = Boolean(
+        document.querySelector('script[type="application/ld+json"]'),
+      );
+      const hasBusy = Boolean(
+        document.querySelector('[aria-busy="true"], [role="progressbar"]'),
+      );
+      return (!hasLd && textLen < 200) || hasBusy;
+    };
+    const needMutation = waitForMutation || isStillHydrating();
     if (
       options.previousSignature !== undefined &&
       currentSignature() !== options.previousSignature
     ) {
       mutated = true;
       bumpQuiet();
-    } else if (!waitForMutation) {
+    } else if (!needMutation) {
       bumpQuiet();
     }
   });
@@ -2821,20 +2904,22 @@ export function looksLikeCheckout(): boolean {
 }
 
 /**
- * Whether the loaded page is a sign-in, CAPTCHA or bot challenge rather than
- * the page that was asked for.
+ * Self-contained challenge / sign-in detector for `chrome.scripting.executeScript`.
+ * Mirrors the exact logic inside `compactPageBundle` so the two can never diverge.
+ * Embedded comment/newsletter CAPTCHAs (`[data-sitekey]`, captcha iframes) on pages
+ * that already have substantive primary content do not falsely trigger a wall.
  */
 export function isChallengePage(): boolean {
   const path = location.pathname.toLowerCase();
-  const title = document.title.toLowerCase();
-  return (
-    /\/(?:signin|sign-in|login|challenge|captcha)\b/u.test(path) ||
+  const title = document.title.trim().toLowerCase();
+  if (
+    /\/(?:signin|sign-in|login|log-in|challenge|captcha)\b/u.test(path) ||
     /just a moment|attention required|verify you are human|robot check|(?:^|\baccount\s)sign[- ]in\b|^log ?in\b|(?:sign|log) ?in to /u.test(
       title,
     ) ||
     Boolean(
       document.querySelector(
-        "#challenge-form, #cf-challenge-running, .cf-turnstile, [data-sitekey], iframe[src*='challenges.cloudflare.com'], iframe[src*='captcha'], form[name='signIn']",
+        "#challenge-form, #cf-challenge-running, iframe[src*='challenges.cloudflare.com'], form[name='signIn']",
       ),
     ) ||
     [
@@ -2843,5 +2928,32 @@ export function isChallengePage(): boolean {
       (input) =>
         typeof input.checkVisibility !== "function" || input.checkVisibility(),
     )
+  ) {
+    return true;
+  }
+  const hasEmbeddedCaptcha = Boolean(
+    document.querySelector(
+      ".cf-turnstile, [data-sitekey], iframe[src*='captcha']",
+    ),
   );
+  if (!hasEmbeddedCaptcha) return false;
+  let hasStructuredPrimary = false;
+  for (const script of document.querySelectorAll(
+    'script[type="application/ld+json"]',
+  )) {
+    if (
+      /"@type"\s*:\s*"?(?:Recipe|Product|Order|Invoice)"?/iu.test(
+        script.textContent ?? "",
+      )
+    ) {
+      hasStructuredPrimary = true;
+      break;
+    }
+  }
+  const primary =
+    document.querySelector("main, article, [role='main']") ?? document.body;
+  const primaryTextLen = (primary?.textContent ?? "")
+    .replace(/\s+/gu, " ")
+    .trim().length;
+  return !hasStructuredPrimary && primaryTextLen < 500;
 }

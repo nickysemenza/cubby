@@ -65,7 +65,11 @@ type HostRuntimeDeps = {
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
 
-const AGENT_IDENTITY_PREFIXES = new Set(["import-run", "photo-inventory"]);
+const AGENT_IDENTITY_PREFIXES = new Set([
+  "import-run",
+  "photo-inventory",
+  "purchase-repair",
+]);
 const RUN_UUID_PATTERN =
   /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/u;
 
@@ -250,6 +254,9 @@ function purchaseAgentEnvironment(
 const RETIREMENT_FENCE = "cubby_retirement_fence";
 /** Prompts wait in the coordinator's durable storage until its Pass holds a slot. */
 const PROMPT_PREFIX = "cubby_pending_prompt:";
+/** Typed Pi task signals wait durably until the coordinator holds a live Pass claim. */
+const SIGNAL_PREFIX = "cubby_pending_signal:";
+const DELIVERED_SIGNAL_PREFIX = "cubby_delivered_signal:";
 const ABORT_PENDING = "cubby_abort_pending";
 
 type RunAgent =
@@ -482,6 +489,20 @@ class PurchaseImportRunAgentHost
         return (await agent).fetch(request);
       }, retired());
     }
+    if (request.method === "GET" && pathname === "/pending-intervention") {
+      return this.admit(
+        async () => {
+          if (await this.fenced()) return retired();
+          const { readStoredBrowserInvestigationDoc } =
+            await import("../service/agent-transcript");
+          const doc = readStoredBrowserInvestigationDoc(this.ctx.storage.sql);
+          return Response.json({
+            pendingIntervention: doc?.pendingIntervention ?? null,
+          });
+        },
+        Response.json({ pendingIntervention: null }),
+      );
+    }
     if (
       request.method === "GET" &&
       (pathname === "/" || pathname === "/transcript" || pathname === "/stream")
@@ -502,6 +523,87 @@ class PurchaseImportRunAgentHost
           memberRequested: true,
         });
         return Response.json({ aborted: true });
+      }
+      if (request.method === "POST" && pathname === "/signal") {
+        const hasState =
+          this.ctx.storage.sql
+            .exec("SELECT 1 FROM sqlite_master WHERE name = 'cubby_state'")
+            .toArray().length > 0;
+        if (
+          !hasState ||
+          !this.ctx.storage.sql
+            .exec("SELECT 1 FROM cubby_state WHERE key = 'identity'")
+            .toArray().length
+        )
+          return Response.json(
+            { error: "The agent has not started for this run" },
+            { status: 409 },
+          );
+        const body = (await request.json().catch(() => null)) as {
+          signalKind?: string;
+          taskId?: string;
+          key?: string;
+          value?: unknown;
+        } | null;
+        const numericTaskId = Number(body?.taskId);
+        if (
+          !body ||
+          (body.signalKind !== "browser_command" &&
+            body.signalKind !== "member_intervention" &&
+            body.signalKind !== "member_approval") ||
+          typeof body.taskId !== "string" ||
+          !Number.isSafeInteger(numericTaskId) ||
+          numericTaskId <= 0 ||
+          typeof body.key !== "string" ||
+          !body.key ||
+          !body.value ||
+          typeof body.value !== "object"
+        )
+          return Response.json(
+            { error: "Invalid signal payload" },
+            { status: 400 },
+          );
+        if (body.signalKind === "member_intervention") {
+          const { readStoredBrowserInvestigationDoc } =
+            await import("../service/agent-transcript");
+          const doc = readStoredBrowserInvestigationDoc(this.ctx.storage.sql);
+          if (
+            !doc?.pendingIntervention ||
+            doc.pendingIntervention.interventionId !== body.key ||
+            doc.pendingIntervention.taskId !== body.taskId
+          ) {
+            return Response.json(
+              {
+                error:
+                  "No matching pending intervention is waiting on this Run.",
+              },
+              { status: 409 },
+            );
+          }
+          const valueObj = body.value as Record<string, unknown>;
+          if (
+            valueObj.url !== undefined &&
+            (doc.pendingIntervention.kind !== "missing_url" ||
+              valueObj.action !== "continue")
+          ) {
+            return Response.json(
+              {
+                error:
+                  "A replacement URL may only be supplied when continuing a missing_url intervention.",
+              },
+              { status: 400 },
+            );
+          }
+        }
+        await this.ctx.storage.put(
+          `${SIGNAL_PREFIX}${body.signalKind}:${body.key}`,
+          JSON.stringify(body),
+        );
+        const { wakeWaitingDispatch } = await this.loadAgentServices();
+        await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+          memberRequested: true,
+        });
+        return Response.json({ queued: true }, { status: 202 });
       }
       if (request.method !== "POST" || pathname !== "/")
         return new Response("Not found", { status: 404 });
@@ -628,7 +730,9 @@ class PurchaseImportRunAgentHost
       deferred &&
       !(await this.ctx.storage.get("cubby_admitted")) &&
       !(await this.ctx.storage.get(ABORT_PENDING)) &&
-      !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 })).size
+      !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 }))
+        .size &&
+      !(await this.ctx.storage.list({ prefix: SIGNAL_PREFIX, limit: 1 })).size
     ) {
       await this.ctx.storage.setAlarm(deferred);
       return;
@@ -724,12 +828,104 @@ class PurchaseImportRunAgentHost
               );
             await this.ctx.storage.delete(key);
           }
+          const reconcileSettledRepairSignals = async () => {
+            if (!this.ctx.id.name?.startsWith("purchase-repair:")) return;
+            const { listPendingPurchaseRepairSignalsForRun } =
+              await this.loadAgentServices();
+            const settled = await listPendingPurchaseRepairSignalsForRun(
+              this.env,
+              this.ctx,
+              this.runId(),
+            );
+            for (const sig of settled) {
+              const suffix = `${sig.signalKind}:${sig.key}`;
+              const alreadyDelivered = await this.ctx.storage.get<boolean>(
+                `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
+              );
+              if (alreadyDelivered) continue;
+              const pendingKey = `${SIGNAL_PREFIX}${suffix}`;
+              const alreadyQueued =
+                await this.ctx.storage.get<string>(pendingKey);
+              if (!alreadyQueued) {
+                await this.ctx.storage.put(pendingKey, JSON.stringify(sig));
+              }
+            }
+          };
+          const drainPendingSignals = async (): Promise<boolean> => {
+            await reconcileSettledRepairSignals();
+            const signals = await this.ctx.storage.list<string>({
+              prefix: SIGNAL_PREFIX,
+            });
+            if (!signals.size) return false;
+            let deliveredAny = false;
+            for (const [key, rawBody] of signals) {
+              await this.executionFence();
+              const suffix = key.slice(SIGNAL_PREFIX.length);
+              const response = await agent.fetch(
+                new Request("https://cubby.internal/signal", {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: rawBody,
+                }),
+              );
+              if (response.status >= 400 && response.status < 500) {
+                // Permanent invalid/stale callback: discard so it cannot poison the queue.
+                await this.ctx.storage.delete(key);
+                continue;
+              }
+              if (!response.ok)
+                throw new Error(
+                  `Coordinator transient signal failure (${response.status}): ${await response.text()}`,
+                );
+              const payload = (await response.json().catch(() => null)) as {
+                result?: string;
+              } | null;
+              const outcome = payload?.result;
+              if (outcome === "delivered") {
+                deliveredAny = true;
+                await this.ctx.storage.put(
+                  `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
+                  true,
+                );
+                await this.ctx.storage.delete(key);
+                continue;
+              }
+              if (
+                outcome === "duplicate" ||
+                outcome === "invalid" ||
+                outcome === "closed" ||
+                outcome === "not_found"
+              ) {
+                // Terminal Pi delivery outcome: do not retry forever.
+                await this.ctx.storage.put(
+                  `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
+                  true,
+                );
+                await this.ctx.storage.delete(key);
+                continue;
+              }
+              throw new Error(
+                `Unexpected durable signal delivery response: ${JSON.stringify(payload)}`,
+              );
+            }
+            return deliveredAny;
+          };
+          await drainPendingSignals();
           await agent.alarm();
           // Expiry asks the next unsent model turn to park. A send already in
           // progress keeps its claim and AbortSignal until the provider settles.
-          const wake = this.turns.parked
+          let wake = this.turns.parked
             ? null
             : await agent.waitUntilParked(page.signal);
+          // Handle callback-before-park: if a signal landed while this page
+          // was settling, deliver it immediately under the same live claim.
+          for (let round = 0; round < 8 && !this.turns.parked; round += 1) {
+            if (!(await drainPendingSignals())) break;
+            await agent.alarm();
+            wake = this.turns.parked
+              ? null
+              : await agent.waitUntilParked(page.signal);
+          }
           const paused = this.turns.parked;
           if (paused) {
             await this.clearAdmission(

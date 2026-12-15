@@ -44,6 +44,10 @@ import { advancePhotoRunQuietly } from "~/server/domains/photo-import/repo/run/l
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
+  closeOpenRepairWork,
+  hasTerminalRepairProposal,
+} from "~/server/domains/retailer-capture/operations/browser-repair";
+import {
   loadRunScope,
   STALE_RUN_MS,
   markRunFailed,
@@ -183,6 +187,64 @@ async function reconcileSettledRunOnce(
       reconciled: status === "failed" || status === "completed",
       status,
     };
+  }
+  if (scope.public.purpose === "purchase_repair") {
+    const outcome = await withTransaction(db, async (tx) => {
+      const [locked] = await tx
+        .select({
+          status: runTable.status,
+          generation: runTable.dispatchEventId,
+        })
+        .from(runTable)
+        .where(eq(runTable.id, scope.public.runId))
+        .for("no key update");
+      if (
+        locked?.status !== "running" ||
+        locked.generation !== input.generation ||
+        !(await staleRunStillEligible(
+          tx,
+          scope.public.runId,
+          input.staleBefore,
+        ))
+      )
+        return null;
+      const txDb = databaseForTransaction(tx);
+      const terminal =
+        input.staleBefore === undefined &&
+        input.generation !== null &&
+        (await hasTerminalRepairProposal(
+          txDb,
+          scope.public.runId,
+          input.generation,
+        ));
+      await closeOpenRepairWork(tx, scope.public.runId);
+      if (terminal) {
+        const now = new Date();
+        await tx
+          .update(runTable)
+          .set({
+            status: "completed",
+            endedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(runTable.id, scope.public.runId));
+        return "completed" as const;
+      }
+      const { failed } = await markRunFailed(txDb, {
+        runId: scope.public.runId,
+        failureCode: "agent_failed",
+        dispatchEventId: input.generation,
+        detail:
+          input.detail ??
+          (input.staleBefore !== undefined
+            ? "Browser investigation timed out without completing"
+            : "Browser investigation ended without a terminal proposal"),
+      });
+      return failed ? ("failed" as const) : null;
+    });
+    if (outcome) {
+      return { reconciled: true as const, status: outcome };
+    }
   }
   if (scope.public.purpose === "photo_inventory") {
     const awaitingPhotoReview = await withTransaction(db, async (tx) => {

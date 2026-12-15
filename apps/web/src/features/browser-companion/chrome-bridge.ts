@@ -134,17 +134,30 @@ export function runChromeTasks(options: { vendorAccountId?: string } = {}) {
 
 export function captureUrlWithChrome(options: {
   url: string;
-  destination: "auto" | "order" | "product" | "recipe";
-  intent?: "save" | "itemize" | "enrich";
+  destination: "auto" | "product" | "recipe";
+  intent?: "save" | "enrich";
   targetProductId?: string;
-  targetPurchaseId?: string;
-  targetRecipeId?: string;
   openVisible?: boolean;
 }) {
   return sendChromeBridgeCommand<ChromeCaptureUrlResult>(
     "captureUrl",
     options,
     LONG_TIMEOUT_MS,
+  );
+}
+
+/** Nudge Chrome to start short-polling `/api/capture/commands/next` for active Pi Runs. */
+export function wakeChromeAgentCommands() {
+  if (!detectedExtensionVersion()) {
+    return Promise.resolve({
+      ok: false as const,
+      error: "Cubby Capture extension is not detected.",
+    });
+  }
+  return sendChromeBridgeCommand<{ polling: boolean }>(
+    "wakeAgentCommands",
+    {},
+    5_000,
   );
 }
 

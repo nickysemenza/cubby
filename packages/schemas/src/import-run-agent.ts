@@ -13,6 +13,7 @@ import { runPurpose } from "./run-fields";
 export const agentImportRunPurpose = runPurpose.extract([
   "mail_import",
   "photo_inventory",
+  "purchase_repair",
 ]);
 export type AgentImportRunPurpose = z.infer<typeof agentImportRunPurpose>;
 
@@ -21,6 +22,7 @@ export type AgentImportRunPurpose = z.infer<typeof agentImportRunPurpose>;
 const instancePrefix = {
   mail_import: "import-run",
   photo_inventory: "photo-inventory",
+  purchase_repair: "purchase-repair",
 } satisfies Record<AgentImportRunPurpose, string>;
 const validPrefixes = new Set<string>(Object.values(instancePrefix));
 
@@ -104,6 +106,13 @@ export const importRunAgentManifest = {
       EXTRACT_ORDER_TOOL,
       RESEARCH_WEB_TOOL,
     ],
+    workItemContext: "current",
+  },
+  purchase_repair: {
+    model: STANDARD_MODEL,
+    effort: "medium",
+    readCode: false,
+    agentTools: [],
     workItemContext: "current",
   },
 } as const satisfies Record<AgentImportRunPurpose, ImportRunAgentConfig>;

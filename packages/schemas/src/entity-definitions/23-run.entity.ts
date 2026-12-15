@@ -48,6 +48,7 @@ const RUN_PURPOSE_GLYPH = {
   agent_work: "agent",
   member_session: "person",
   photo_inventory: "camera",
+  purchase_repair: "receipt",
   ai_suggest: "ai",
   ai_refresh: "refresh",
   background: "settings",
@@ -160,6 +161,43 @@ const { definition, readSchemas } = defineEntityModel({
         liveness: {
           kind: "allow-target-deleted",
           reason: "Coverage survives retirement of the sync Run.",
+        },
+      },
+    }),
+    fkEdge({
+      column: "BrowserAgentCommand.runId",
+      from: "row:BrowserAgentCommand",
+      to: "run",
+      ownership: {
+        kind: "excluded",
+        reason: "Run-owned durable browser command execution state.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser agent commands",
+        description: "Browser observations leased by this Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "Commands cancel when a Run ends and cascade on hard delete.",
+        },
+      },
+    }),
+    fkEdge({
+      column: "BrowserRepairProposal.runId",
+      from: "row:BrowserRepairProposal",
+      to: "run",
+      ownership: {
+        kind: "excluded",
+        reason: "Run-owned purchase repair proposal record.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser repair proposals",
+        description: "Repair proposals produced by this Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Proposals expire when a Run ends and cascade on hard delete.",
         },
       },
     }),
@@ -1456,7 +1494,7 @@ const { definition, readSchemas } = defineEntityModel({
       { column: "trigger" },
       {
         name: "Run_import_party_check",
-        sql: "{purpose} NOT IN ('account_sync', 'mail_import', 'purchase_validation', 'product_enrichment', 'photo_inventory', 'mail_discovery') OR ({ledgerPartyId} IS NOT NULL AND {actorLedgerPartyShortcode} IS NOT NULL)",
+        sql: "{purpose} NOT IN ('account_sync', 'mail_import', 'purchase_validation', 'product_enrichment', 'photo_inventory', 'purchase_repair', 'mail_discovery') OR ({ledgerPartyId} IS NOT NULL AND {actorLedgerPartyShortcode} IS NOT NULL)",
       },
       {
         column: "channel",

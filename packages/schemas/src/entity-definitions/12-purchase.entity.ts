@@ -315,6 +315,39 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserRepairProposal.purchaseId",
+      from: "row:BrowserRepairProposal",
+      to: "purchase",
+      ownership: {
+        kind: "excluded",
+        reason: "Run-owned purchase repair proposal record.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser repair proposals",
+        description:
+          "Browser-backed repair proposals inspected for this Purchase.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Proposals cascade on hard delete and refuse application if the Purchase was deleted.",
+        },
+      },
+      order: 13,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Soft-deleting a Purchase keeps historical proposals readable while refusing writes.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Proposals stay bound to their original Purchase target and never silently retarget on merge.",
+      },
+    }),
+    fkEdge({
       column: "ImportSourceOrder.purchaseId",
       from: "row:ImportSourceOrder",
       to: "purchase",

@@ -22,6 +22,7 @@ const activityIconFallback = {
   agent_work: "run",
   member_session: "run",
   photo_inventory: "inventory",
+  purchase_repair: "purchase",
   ai_suggest: "run",
   ai_refresh: "run",
   background: "run",

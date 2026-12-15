@@ -13,9 +13,19 @@ import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import type {
   AgentProgressEvent,
   AgentUsageEvent,
+  applyBrowserRepairProposalInput,
+  applyBrowserRepairProposalResult,
+  enqueueBrowserCommandInput,
+  enqueueBrowserCommandResult,
   markRunFailedInput,
   purchaseAgentOperationRef,
+  PurchaseRepairContextResult,
+  readBrowserCommandInput,
+  readBrowserCommandResult,
+  readBrowserRepairProposalInput,
   reconcileSettledRunInput,
+  saveBrowserRepairProposalInput,
+  saveBrowserRepairProposalResult,
   stopForReviewInput,
 } from "@cubby/schemas/purchase-agent-services";
 import type { WorkClass } from "@cubby/schemas/run-fields";
@@ -146,6 +156,22 @@ export interface RunServices {
   reconcileSettledRun(
     input: z.input<typeof reconcileSettledRunInput>,
   ): Promise<{ reconciled: boolean; status: string }>;
+  loadPurchaseRepairContext(): Promise<PurchaseRepairContextResult>;
+  enqueueBrowserCommand(
+    input: z.input<typeof enqueueBrowserCommandInput>,
+  ): Promise<z.infer<typeof enqueueBrowserCommandResult>>;
+  readBrowserCommand(
+    input: z.input<typeof readBrowserCommandInput>,
+  ): Promise<z.infer<typeof readBrowserCommandResult>>;
+  saveBrowserRepairProposal(
+    input: z.input<typeof saveBrowserRepairProposalInput>,
+  ): Promise<z.infer<typeof saveBrowserRepairProposalResult>>;
+  readBrowserRepairProposal(
+    input: z.input<typeof readBrowserRepairProposalInput>,
+  ): Promise<z.infer<typeof saveBrowserRepairProposalResult>>;
+  applyBrowserRepairProposal(
+    input: z.input<typeof applyBrowserRepairProposalInput>,
+  ): Promise<z.infer<typeof applyBrowserRepairProposalResult>>;
 }
 
 /** Cubby's AI Gateway as the model providers call it (`AiGateway.run`). */

@@ -50,6 +50,12 @@ const RUN_PURPOSE_POLICY = {
     mailSources: null,
     successorKeepsParent: false,
   },
+  purchase_repair: {
+    capabilities: new Set(),
+    control: "owner",
+    mailSources: null,
+    successorKeepsParent: false,
+  },
   // A member's own import (a receipt, an order Email, a vendor export).
   file_import: {
     capabilities: new Set(["prepare", "commit_purchase_import"]),

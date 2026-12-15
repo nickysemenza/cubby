@@ -1,0 +1,444 @@
+import { z } from "zod";
+
+import {
+  imageShortcode,
+  purchaseShortcode,
+  runShortcode,
+} from "./identifier-fields";
+
+/**
+ * Bounded, typed contracts for the Pi-durable Browser Companion loop and
+ * member-approved `purchase_repair` Runs.
+ */
+
+export const BROWSER_COMMAND_MAX_OBSERVATIONS = 5;
+const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
+const BROWSER_COMMAND_MAX_LINKS = 40;
+const BROWSER_COMMAND_MAX_IMAGES = 12;
+export const BROWSER_COMMAND_LEASE_MS = 90_000;
+export const BROWSER_COMMAND_TTL_MS = 3 * 60_000;
+
+export const browserCommandKind = z.enum(["read", "reread", "follow"]);
+export type BrowserCommandKind = z.infer<typeof browserCommandKind>;
+
+export const browserCommandStatus = z.enum([
+  "pending",
+  "claimed",
+  "completed",
+  "failed",
+  "expired",
+  "cancelled",
+]);
+export type BrowserCommandStatus = z.infer<typeof browserCommandStatus>;
+
+const browserCommandErrorCode = z.enum([
+  "login_required",
+  "captcha",
+  "denied_domain",
+  "origin_not_approved",
+  "host_changed",
+  "not_found",
+  "timeout",
+  "tab_closed",
+  "network",
+  "other",
+]);
+
+const browserCommandLinkKind = z.enum(["receipt", "order", "product", "other"]);
+
+const browserCommandLink = z.object({
+  ref: z.string().min(1).max(32),
+  label: z.string().max(240),
+  href: z.string().url().max(2_048),
+  kind: browserCommandLinkKind,
+});
+export type BrowserCommandLink = z.infer<typeof browserCommandLink>;
+
+const browserCommandImage = z.object({
+  ref: z.string().min(1).max(32),
+  src: z.string().url().max(2_048),
+  alt: z.string().max(300),
+  width: z.number().int().nonnegative(),
+  height: z.number().int().nonnegative(),
+  stagedMediaKey: imageShortcode.nullable().optional(),
+});
+export type BrowserCommandImage = z.infer<typeof browserCommandImage>;
+
+const browserCommandTable = z.object({
+  caption: z.string().max(200).optional(),
+  rows: z.array(z.array(z.string().max(400)).max(20)).max(60),
+});
+
+/**
+ * Bounded, sanitized page observation returned by Chrome for one Pi command.
+ * Never carries raw cookies, form inputs, secrets, or arbitrary JS state.
+ */
+export const browserCommandObservation = z.object({
+  url: z.string().url().max(2_048),
+  finalUrl: z.string().url().max(2_048),
+  origin: z.string().url().max(512),
+  title: z.string().max(400),
+  kind: z.enum(["order", "order_list", "product", "recipe", "pdf", "page"]),
+  headings: z.array(z.string().max(300)).max(30),
+  text: z.string().max(BROWSER_COMMAND_MAX_TEXT_CHARS),
+  tables: z.array(browserCommandTable).max(12),
+  identifiers: z.record(z.string().max(64), z.string().max(240)),
+  jsonLdSummary: z.string().max(8_000).optional(),
+  links: z.array(browserCommandLink).max(BROWSER_COMMAND_MAX_LINKS),
+  images: z.array(browserCommandImage).max(BROWSER_COMMAND_MAX_IMAGES),
+  challenge: z.object({
+    detected: z.boolean(),
+    reason: z.enum(["login_required", "captcha"]).optional(),
+  }),
+  truncated: z.boolean(),
+  observedAt: z.iso.datetime(),
+});
+export type BrowserCommandObservation = z.infer<
+  typeof browserCommandObservation
+>;
+
+/** One leased browser command delivered to Chrome on `POST /api/capture/commands/next`. */
+const browserAgentCommandClaim = z.object({
+  id: z.uuid(),
+  /** Unique per-claim lease nonce; Chrome must echo it when reporting results. */
+  claimToken: z.uuid(),
+  runShortcode: runShortcode,
+  kind: browserCommandKind,
+  url: z.string().url().max(2_048),
+  expectedHost: z.string().min(1).max(255),
+  sectionHint: z.string().max(200).nullable(),
+  claimExpiresAt: z.iso.datetime(),
+});
+
+export const browserAgentCommandClaimOut = z.object({
+  command: browserAgentCommandClaim.nullable(),
+  pendingCount: z.number().int().nonnegative(),
+});
+export type BrowserAgentCommandClaimOut = z.infer<
+  typeof browserAgentCommandClaimOut
+>;
+
+/** Chrome posts the bounded outcome to `POST /api/capture/commands/$commandId/result`. */
+export const browserAgentCommandResultInput = z.discriminatedUnion("outcome", [
+  z.object({
+    outcome: z.literal("completed"),
+    claimToken: z.uuid(),
+    observation: browserCommandObservation,
+  }),
+  z.object({
+    outcome: z.literal("failed"),
+    claimToken: z.uuid(),
+    errorCode: browserCommandErrorCode,
+    errorMessage: z.string().trim().min(1).max(1_000),
+    /** Optional sanitized observed URL (origin + path only) for member recovery. */
+    observedUrl: z.string().url().max(2_048).optional(),
+  }),
+]);
+export type BrowserAgentCommandResultInput = z.infer<
+  typeof browserAgentCommandResultInput
+>;
+
+export const browserAgentCommandResultOut = z.object({
+  accepted: z.boolean(),
+  status: browserCommandStatus,
+});
+export type BrowserAgentCommandResultOut = z.infer<
+  typeof browserAgentCommandResultOut
+>;
+
+// ---- Purchase repair proposal & actions ----------------------------------
+
+const browserRepairFinding = z.object({
+  id: z.string().trim().min(1).max(64),
+  severity: z.enum(["info", "warning", "gap"]),
+  title: z.string().trim().min(1).max(200),
+  detail: z.string().trim().min(1).max(2_000),
+  evidenceQuote: z.string().trim().max(500).optional(),
+  sourceUrl: z.string().url().max(2_048).optional(),
+});
+
+const browserRepairAction = z.discriminatedUnion("kind", [
+  z.object({
+    id: z.string().trim().min(1).max(64),
+    kind: z.literal("link_expense_product"),
+    label: z.string().trim().min(1).max(240),
+    rationale: z.string().trim().min(1).max(1_000),
+    /** Expense shortcode (e.g. EXP-...) on the frozen target Purchase. */
+    expenseShortcode: z.string().trim().min(1).max(64),
+    /** Link to an existing Product shortcode, OR create a new Product below. */
+    existingProductShortcode: z.string().trim().min(1).max(64).optional(),
+    createProduct: z
+      .object({
+        name: z.string().trim().min(1).max(300),
+        brand: z.string().trim().max(120).optional(),
+        sku: z.string().trim().max(120).optional(),
+        productUrl: z.string().url().max(2_048).optional(),
+        stagedMediaKey: imageShortcode.optional(),
+      })
+      .optional(),
+  }),
+  z.object({
+    id: z.string().trim().min(1).max(64),
+    kind: z.literal("attach_product_cover"),
+    label: z.string().trim().min(1).max(240),
+    rationale: z.string().trim().min(1).max(1_000),
+    productShortcode: z.string().trim().min(1).max(64),
+    stagedMediaKey: imageShortcode,
+  }),
+  z.object({
+    id: z.string().trim().min(1).max(64),
+    kind: z.literal("update_purchase_metadata"),
+    label: z.string().trim().min(1).max(240),
+    rationale: z.string().trim().min(1).max(1_000),
+    /** Verified merchant order detail URL saved to BrowserOrderLocator (Purchase.orderUrl is read-only). */
+    orderLocatorUrl: z.string().url().max(2_048).optional(),
+    orderId: z.string().trim().min(1).max(160).optional(),
+    notes: z.string().trim().min(1).max(2_000).optional(),
+  }),
+  z.object({
+    id: z.string().trim().min(1).max(64),
+    kind: z.literal("record_browser_evidence"),
+    label: z.string().trim().min(1).max(240),
+    rationale: z.string().trim().min(1).max(1_000),
+    detailUrl: z.string().url().max(2_048).optional(),
+    productEvidence: z
+      .array(
+        z.object({
+          productShortcode: z.string().trim().min(1).max(64),
+          url: z.string().url().max(2_048),
+          sku: z.string().trim().max(120).optional(),
+        }),
+      )
+      .max(20)
+      .optional(),
+  }),
+  z.object({
+    id: z.string().trim().min(1).max(64),
+    kind: z.literal("note_financial_discrepancy"),
+    label: z.string().trim().min(1).max(240),
+    rationale: z.string().trim().min(1).max(1_000),
+    /** Appended to Purchase notes as an evidence-cited audit note; never mutates spend. */
+    note: z.string().trim().min(1).max(2_000),
+  }),
+]);
+export type BrowserRepairAction = z.infer<typeof browserRepairAction>;
+
+export const browserRepairProposalStatus = z.enum([
+  "proposed",
+  "approved",
+  "rejected",
+  "applied",
+  "expired",
+]);
+export type BrowserRepairProposalStatus = z.infer<
+  typeof browserRepairProposalStatus
+>;
+
+export const browserRepairProposalPayload = z
+  .object({
+    summary: z.string().trim().min(1).max(2_000),
+    findings: z.array(browserRepairFinding).max(25),
+    actions: z.array(browserRepairAction).max(25),
+    /** Server-populated SHA-256 hex digests of staged media keys bound into proposalHash & approvalHash. */
+    stagedMediaDigests: z
+      .record(imageShortcode, z.string().regex(/^[a-f0-9]{64}$/u))
+      .optional(),
+  })
+  .superRefine((value, ctx) => {
+    const findingIds = new Set<string>();
+    for (const [idx, finding] of value.findings.entries()) {
+      if (findingIds.has(finding.id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["findings", idx, "id"],
+          message: `Duplicate finding id "${finding.id}"`,
+        });
+      }
+      findingIds.add(finding.id);
+    }
+    const actionIds = new Set<string>();
+    for (const [idx, action] of value.actions.entries()) {
+      if (actionIds.has(action.id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["actions", idx, "id"],
+          message: `Duplicate action id "${action.id}"`,
+        });
+      }
+      actionIds.add(action.id);
+    }
+  });
+export type BrowserRepairProposalPayload = z.infer<
+  typeof browserRepairProposalPayload
+>;
+
+const browserRepairActionOutcome = z.object({
+  actionId: z.string(),
+  kind: z.string(),
+  status: z.enum(["applied", "skipped", "failed"]),
+  detail: z.string(),
+  entityShortcode: z.string().optional(),
+});
+export type BrowserRepairActionOutcome = z.infer<
+  typeof browserRepairActionOutcome
+>;
+
+export const browserRepairApplySummary = z.object({
+  appliedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  outcomes: z.array(browserRepairActionOutcome),
+});
+export type BrowserRepairApplySummary = z.infer<
+  typeof browserRepairApplySummary
+>;
+
+// ---- Run input & live durable state --------------------------------------
+
+export const purchaseRepairMode = z.enum(["investigate", "repair"]);
+export type PurchaseRepairMode = z.infer<typeof purchaseRepairMode>;
+
+export const purchaseRepairRunInput = z.object({
+  kind: z.literal("purchase_repair"),
+  mode: purchaseRepairMode,
+  purchaseId: z.uuid(),
+  purchaseShortcode: purchaseShortcode,
+  initialUrl: z.string().url().max(2_048).nullable(),
+  allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+});
+export type PurchaseRepairRunInput = z.infer<typeof purchaseRepairRunInput>;
+
+export const browserInterventionKind = z.enum([
+  "sign_in",
+  "captcha",
+  "missing_url",
+  "clarification",
+]);
+
+/**
+ * Live durable state projected from Pi's `BrowserInvestigationDoc` + `LiveDoc`
+ * into `AgentConversation`, so the Run & Purchase UIs render live status,
+ * sign-in interventions, and repair approval cards in real time over SSE.
+ */
+export const browserLiveStateSchema = z.object({
+  mode: purchaseRepairMode.optional(),
+  purchaseShortcode: z.string().optional(),
+  stage: z
+    .enum([
+      "inspecting_cubby",
+      "waiting_for_chrome",
+      "analyzing",
+      "awaiting_member",
+      "awaiting_approval",
+      "applying_repair",
+      "completed",
+    ])
+    .optional(),
+  stageLabel: z.string().optional(),
+  activeUrl: z.string().optional(),
+  observationsUsed: z.number().int().nonnegative(),
+  maxObservations: z.number().int().positive(),
+  visitedPages: z.array(
+    z.object({
+      pageRef: z.string(),
+      url: z.string(),
+      title: z.string(),
+      kind: z.string(),
+    }),
+  ),
+  /** Preview metadata for staged media keys observed in this Run (for approval UI). */
+  stagedImages: z
+    .record(
+      z.string(),
+      z.object({
+        src: z.string(),
+        alt: z.string(),
+        pageUrl: z.string(),
+      }),
+    )
+    .optional(),
+  pendingIntervention: z
+    .object({
+      interventionId: z.string(),
+      taskId: z.string(),
+      kind: browserInterventionKind,
+      prompt: z.string(),
+      openUrl: z.string().optional(),
+    })
+    .nullable(),
+  latestProposal: z
+    .object({
+      proposalId: z.uuid(),
+      taskId: z.string(),
+      status: browserRepairProposalStatus,
+      proposal: browserRepairProposalPayload,
+      approvedActionIds: z.array(z.string()).nullable().optional(),
+      applyResult: browserRepairApplySummary.nullable().optional(),
+    })
+    .nullable(),
+});
+export type BrowserLiveState = z.infer<typeof browserLiveStateSchema>;
+
+// ---- Member HTTP actions -------------------------------------------------
+
+export const startPurchaseRepairInput = z.object({
+  purchaseShortcode: purchaseShortcode,
+  mode: purchaseRepairMode.default("repair"),
+  url: z.string().url().max(2_048).optional(),
+});
+export type StartPurchaseRepairInput = z.infer<typeof startPurchaseRepairInput>;
+
+const startPurchaseRepairOut = z.object({
+  runId: z.uuid(),
+  runShortcode: runShortcode,
+  created: z.boolean(),
+});
+export type StartPurchaseRepairOut = z.infer<typeof startPurchaseRepairOut>;
+
+export const browserInterventionDecisionInput = z.object({
+  interventionId: z.string().trim().min(1).max(128),
+  action: z.enum(["continue", "cancel"]),
+  url: z.string().url().max(2_048).optional(),
+  note: z.string().trim().max(1_000).optional(),
+});
+export type BrowserInterventionDecisionInput = z.infer<
+  typeof browserInterventionDecisionInput
+>;
+
+export const browserApprovalDecisionInput = z
+  .object({
+    proposalId: z.uuid(),
+    decision: z.enum(["approved", "rejected"]),
+    approvedActionIds: z
+      .array(z.string().trim().min(1).max(64))
+      .max(25)
+      .optional(),
+    note: z.string().trim().max(1_000).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.decision === "approved") {
+      if (!value.approvedActionIds || value.approvedActionIds.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["approvedActionIds"],
+          message:
+            "Explicitly specify one or more approvedActionIds when approving.",
+        });
+        return;
+      }
+      const seen = new Set<string>();
+      for (const [idx, id] of value.approvedActionIds.entries()) {
+        if (seen.has(id)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["approvedActionIds", idx],
+            message: `Duplicate approvedActionId "${id}"`,
+          });
+        }
+        seen.add(id);
+      }
+    }
+  });
+export type BrowserApprovalDecisionInput = z.infer<
+  typeof browserApprovalDecisionInput
+>;

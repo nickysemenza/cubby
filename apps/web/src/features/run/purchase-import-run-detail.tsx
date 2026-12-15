@@ -75,6 +75,7 @@ import {
   summarizePhotoDescriptions,
   type AgentWorkItem,
 } from "./agent-work-summary";
+import { BrowserRepairRunView } from "./browser-repair-run-detail";
 
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
@@ -120,6 +121,9 @@ function runActions(run: RunDetail): RunAction[] {
   if (
     TERMINAL_RUN_STATUSES.has(run.status) &&
     agentImportRunPurpose.safeParse(run.purpose).success &&
+    // `purchase_repair` Runs are started from the Purchase page rather than
+    // generic target-based retry/restart controls.
+    run.purpose !== "purchase_repair" &&
     // An erased Run has no inputs or targets left to retry or copy.
     !runInputsErased(run.retirementReason)
   ) {
@@ -532,14 +536,28 @@ function AgentOverview({
 }) {
   const messages = conversation?.messages ?? [];
   const modelUsage = conversation?.modelUsage;
-  return run.purpose === "photo_inventory" ? (
-    <PhotoAgentWorkOverview
-      run={run}
-      messages={messages}
-      modelUsage={modelUsage}
-    />
-  ) : (
-    <AgentWorkOverview run={run} messages={messages} modelUsage={modelUsage} />
+  return (
+    <Stack gap="md">
+      {run.purpose === "purchase_repair" ? (
+        <BrowserRepairRunView
+          run={run}
+          browserState={conversation?.browserState}
+        />
+      ) : null}
+      {run.purpose === "photo_inventory" ? (
+        <PhotoAgentWorkOverview
+          run={run}
+          messages={messages}
+          modelUsage={modelUsage}
+        />
+      ) : (
+        <AgentWorkOverview
+          run={run}
+          messages={messages}
+          modelUsage={modelUsage}
+        />
+      )}
+    </Stack>
   );
 }
 

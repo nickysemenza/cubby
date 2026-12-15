@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -6,6 +7,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { PurchaseDetailActions } from "~/entity/entity-detail/report-slot";
+import { runHref } from "~/entity/routing/purchase-import-links";
 import { VendorAccountMailHistory } from "~/features/email/import-mail-history";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
@@ -17,6 +19,7 @@ import {
   captureUrlWithChrome,
   runChromeTasks,
   useChromeBridgeStatus,
+  wakeChromeAgentCommands,
 } from "./chrome-bridge";
 
 function isHttps(value: string | null | undefined): value is string {
@@ -196,66 +199,79 @@ export function PurchaseHeaderActions({
   );
 }
 
-/** Trigger one Purchase enrichment in Chrome when its order URL is known. */
+/** Start a Pi-durable Purchase investigation & repair Run using Chrome. */
 function PurchaseChromeEnrichAction({
   record,
 }: {
   record: DetailRecordOf<"purchase">;
 }) {
   const { status } = useChromeBridgeStatus();
-  const [running, setRunning] = useState(false);
-  const queryClient = useQueryClient();
+  const [starting, setStarting] = useState(false);
+  const navigate = useNavigate();
   const orderUrl = isHttps(record.orderUrl) ? record.orderUrl : null;
-  if (!status?.connected || status.paused || !orderUrl) return null;
+  if (!status?.connected || status.paused) return null;
 
-  const handleRun = async () => {
-    setRunning(true);
+  const handleInvestigate = async () => {
+    setStarting(true);
     try {
-      const res = await captureUrlWithChrome({
-        url: orderUrl,
-        destination: "order",
-        intent: "enrich",
-        targetPurchaseId: record.id,
+      const response = await fetch("/api/import/purchase-repair", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          purchaseShortcode: record.id,
+          mode: "repair",
+          ...(orderUrl ? { url: orderUrl } : {}),
+        }),
       });
-      if (!res.ok) {
-        reportChromeFailure(res, orderUrl);
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        toast.error(body?.error ?? "Could not start Chrome investigation.");
         return;
       }
-      if (res.data.stage === "needs_review") {
-        toast.warning(
-          formatReviewMessage(res.data.summary, res.data.reviewReasons),
-          {
-            action: {
-              label: "Open in Chrome",
-              onClick: () => {
-                void openUrlInChrome(orderUrl);
-              },
-            },
-          },
-        );
-      } else {
-        toast.success(res.data.summary || "Enriched order from Chrome.");
-      }
-      void invalidateOperationTags(
-        queryClient,
-        rippleFor(["purchase", "product", "image"]),
+      const data = (await response.json()) as {
+        runId: string;
+        runShortcode: string;
+      };
+      void wakeChromeAgentCommands();
+      toast.success("Started Chrome investigation & repair.");
+      void navigate({ to: runHref(data.runShortcode) });
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not start Chrome investigation.",
       );
     } finally {
-      setRunning(false);
+      setStarting(false);
     }
   };
 
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={running}
-      onClick={() => void handleRun()}
-    >
-      {running ? <Spinner className="mr-1.5" aria-hidden="true" /> : null}
-      {running ? "Enriching…" : "Enrich in Chrome"}
-    </Button>
+    <Row gap="xs">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={starting}
+        onClick={() => void handleInvestigate()}
+      >
+        {starting ? <Spinner className="mr-1.5" aria-hidden="true" /> : null}
+        {starting ? "Starting…" : "Investigate in Chrome"}
+      </Button>
+      {orderUrl ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => void openUrlInChrome(orderUrl)}
+        >
+          Open order
+        </Button>
+      ) : null}
+    </Row>
   );
 }
 
