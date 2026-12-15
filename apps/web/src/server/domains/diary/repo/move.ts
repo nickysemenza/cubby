@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   type DiaryLogInput,
   type DiaryMoveInput,
+  type DiarySavePreparationInput,
   diaryMoveOut,
 } from "@cubby/schemas/diary";
 import { type MealId, parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -12,6 +13,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { DrizzleTransaction } from "~/server/db";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   ledgerParty,
@@ -20,6 +22,7 @@ import {
   mealRecipePortion,
 } from "~/server/db/schema";
 import { saveMealFoodsTx } from "~/server/domains/meal/repo/food";
+import { saveMealRecipePreparation } from "~/server/domains/meal/repo/portions";
 import { lockMealSlots } from "~/server/domains/meal/repo/slot-lock";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -48,6 +51,7 @@ async function resolveTargetMeal(
   tx: DrizzleTransaction,
   actor: ActorContext,
   input: Omit<DiaryMoveInput, "entry">,
+  options?: { mealKind: "cooked" | "leftovers"; lockTarget: boolean },
 ): Promise<TargetMeal> {
   if (input.targetMealId) {
     const id = await resolveOrThrow(tx, "meal", input.targetMealId);
@@ -70,7 +74,7 @@ async function resolveTargetMeal(
     return { ...row, created: false };
   }
 
-  const rows = await tx
+  const candidates = tx
     .select({
       id: meal.id,
       shortcode: meal.shortcode,
@@ -85,8 +89,10 @@ async function resolveTargetMeal(
         notDeleted(meal),
       ),
     )
-    .orderBy(asc(meal.sortOrder), asc(meal.createdAt))
-    .for("key share");
+    .orderBy(asc(meal.sortOrder), asc(meal.createdAt));
+  const rows = await (options?.lockTarget === false
+    ? candidates
+    : candidates.for("key share"));
   if (rows.length > 1)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -100,7 +106,7 @@ async function resolveTargetMeal(
       name: null,
       sortOrder: null,
       mealType: input.mealType,
-      mealKind: "cooked" as const,
+      mealKind: options?.mealKind ?? "cooked",
     },
     "create",
   );
@@ -338,6 +344,33 @@ export async function logDiaryFoodsTx(
     actor,
   );
   return { ...result, mealId };
+}
+
+export async function saveDiaryPreparationTx(
+  tx: DrizzleTransaction,
+  { date, mealType, portions, ...preparation }: DiarySavePreparationInput,
+  actor: ActorContext,
+) {
+  const changes = [];
+  if (portions.length > 0) {
+    const slot = { date, mealType };
+    await lockSlot(tx, slot);
+    // The preparation writer locks eaters before locking the meal rows.
+    const target = await resolveTargetMeal(tx, actor, slot, {
+      mealKind: "leftovers",
+      lockTarget: false,
+    });
+    const mealId = parseShortcodeFor("meal", target.shortcode);
+    for (const portion of portions) {
+      changes.push({ ...portion, action: "set" as const, mealId });
+    }
+  }
+  return saveMealRecipePreparation(
+    databaseForTransaction(tx),
+    { ...preparation, changes },
+    actor,
+    { insertOnly: true },
+  );
 }
 
 // Take the same lock as historical writes before any source row locks.

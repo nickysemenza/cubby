@@ -215,7 +215,7 @@ async function saveHistoricalRow(
         changes: [{ ...common, action: "set", amount: food.amount }],
       },
       actor,
-      planned.confirmedAt ?? undefined,
+      { consumedAt: planned.confirmedAt ?? undefined, insertOnly: true },
     );
     const [portion] = await tx
       .select({ id: mealRecipePortion.id })

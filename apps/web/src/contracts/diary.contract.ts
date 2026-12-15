@@ -1,4 +1,5 @@
 import * as schemas from "@cubby/schemas/diary";
+import { saveMealRecipePreparationOut } from "@cubby/schemas/meal";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
@@ -38,6 +39,13 @@ export const diaryContract = defineContract(
       command: { label: "Log foods", confirmation: null },
       input: schemas.diaryLogInput,
       output: schemas.diaryLogOut,
+      invalidates: ["meal"],
+    }),
+    savePreparation: mutation({
+      note: "Serve leftover portions in a diary slot and create the meal only if a serving needs it.",
+      command: { label: "Save leftover portions", confirmation: null },
+      input: schemas.diarySavePreparationInput,
+      output: saveMealRecipePreparationOut,
       invalidates: ["meal"],
     }),
     move: mutation({
