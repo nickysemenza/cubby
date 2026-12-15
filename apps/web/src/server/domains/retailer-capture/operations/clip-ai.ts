@@ -33,6 +33,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { image as imageTable } from "~/server/db/schema";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { ClipRefusal } from "../policy/clip-refusal";
 import type { CaptureMember } from "../repo/grants";
 
 const BROWSER_CLIP_PAGE_CLASSES = [
@@ -253,8 +254,7 @@ export async function pickBestStagedHeroImage(options: {
   expectedTitle: string;
   kind: "product" | "recipe";
 }): Promise<ImageShortcode | null> {
-  const candidates = options.stagedMediaKeys.slice(0, MAX_HERO_CANDIDATES);
-  if (candidates.length === 0) return null;
+  if (options.stagedMediaKeys.length === 0) return null;
 
   const subjectLabel =
     options.kind === "recipe"
@@ -265,21 +265,35 @@ export async function pickBestStagedHeroImage(options: {
       ? "Classify the attached image as a cover photo for the expected recipe. Choose `hero_photo` ONLY when the image clearly shows the finished dish or recipe food. Choose `wrong_subject` for an unrelated dish or portrait. Choose `logo_or_banner` for a blog logo, badge, ad, or UI graphic. Choose `unusable` for blurry, blank, placeholder, or text-only images."
       : "Classify the attached image as a catalog cover photo for the expected product. Choose `hero_photo` ONLY when the image clearly depicts the expected product itself. Choose `wrong_subject` if it shows a different product. Choose `logo_or_banner` if it is a store logo, icon, promo banner, shipping badge, or UI graphic. Choose `unusable` if it is blurry, blank, placeholder, error graphic, or text-only.";
 
-  let best: { key: ImageShortcode; score: number } | null = null;
+  type ValidatedCandidate = {
+    uploadId: ImageShortcode;
+    contentType: string;
+    bytes: Uint8Array;
+  };
+  const validated: ValidatedCandidate[] = [];
 
-  for (const uploadId of candidates) {
+  // Validate ownership, reservation status, and declared byte length for EVERY
+  // submitted staged media key up front so foreign, replayed, or size-lying
+  // keys always refuse with the right HTTP error rather than being silently ignored.
+  for (const uploadId of options.stagedMediaKeys) {
     const resolvedUuid = await resolveLiveShortcode(
       options.db,
       uploadId,
       "image",
     );
-    if (!resolvedUuid) continue;
+    if (!resolvedUuid) {
+      throw new ClipRefusal(
+        "not_found",
+        "That upload is not a staged file from this browser.",
+      );
+    }
     const imageId = parseEntityId("image", resolvedUuid);
     const [row] = await repositoryQueries(options.db)
       .select({
         key: imageTable.key,
         contentType: browserMediaReservation.contentType,
         byteLength: browserMediaReservation.byteLength,
+        consumedAt: browserMediaReservation.consumedAt,
       })
       .from(browserMediaReservation)
       .innerJoin(imageTable, eq(imageTable.id, browserMediaReservation.imageId))
@@ -296,39 +310,64 @@ export async function pickBestStagedHeroImage(options: {
             options.member.ledgerPartyId,
           ),
           eq(browserMediaReservation.grantId, options.grantId),
-          isNull(browserMediaReservation.consumedAt),
           isNull(browserCompanionGrant.revokedAt),
           notDeleted(imageTable),
         ),
       )
       .limit(1);
-    if (!row) continue;
-    // PDFs are only staged via explicit right-click ("Save PDF to Cubby"),
-    // never from automatic page hero candidates, and allow up to 25 MiB.
-    if (
-      row.contentType === "application/pdf" &&
-      row.byteLength <= BROWSER_MEDIA_MAX_BYTES
-    ) {
-      return uploadId;
+    if (!row) {
+      throw new ClipRefusal(
+        "not_found",
+        "That upload is not a staged file from this browser.",
+      );
     }
-    if (row.byteLength > CLEF_MAX_BYTES) continue;
-    const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
-      row.contentType === "image/png"
-        ? "image/png"
-        : row.contentType === "image/jpeg"
-          ? "image/jpeg"
-          : row.contentType === "image/webp"
-            ? "image/webp"
-            : null;
-    if (!clefMime) continue;
+    if (row.consumedAt !== null) {
+      throw new ClipRefusal("conflict", "That upload was already attached.");
+    }
+    if (row.byteLength > BROWSER_MEDIA_MAX_BYTES) {
+      throw new ClipRefusal(
+        "invalid_payload",
+        "A Browser Companion upload is a JPEG, PNG, WebP or PDF of at most 25 MiB.",
+      );
+    }
     const objectRes = await getS3Object(row.key);
-    if (!objectRes.ok) continue;
+    if (!objectRes.ok) {
+      throw new ClipRefusal("not_found", "Staged upload bytes were not found.");
+    }
     const bytes = new Uint8Array(await objectRes.arrayBuffer());
     if (
       bytes.byteLength !== row.byteLength ||
-      bytes.byteLength > CLEF_MAX_BYTES
-    )
-      continue;
+      bytes.byteLength > BROWSER_MEDIA_MAX_BYTES
+    ) {
+      throw new ClipRefusal(
+        "invalid_payload",
+        "Staged upload size did not match the declared bytes.",
+      );
+    }
+    validated.push({ uploadId, contentType: row.contentType, bytes });
+  }
+
+  // PDFs are only staged via explicit right-click ("Save PDF to Cubby"),
+  // never from automatic page hero candidates, and allow up to 25 MiB.
+  const pdf = validated.find((item) => item.contentType === "application/pdf");
+  if (pdf) return pdf.uploadId;
+
+  const candidates = validated.slice(0, MAX_HERO_CANDIDATES);
+  const firstValidKey = candidates[0]?.uploadId ?? null;
+  let best: { key: ImageShortcode; score: number } | null = null;
+  let verdictsObtained = 0;
+
+  for (const { uploadId, contentType, bytes } of candidates) {
+    if (bytes.byteLength > CLEF_MAX_BYTES) continue;
+    const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
+      contentType === "image/png"
+        ? "image/png"
+        : contentType === "image/jpeg"
+          ? "image/jpeg"
+          : contentType === "image/webp"
+            ? "image/webp"
+            : null;
+    if (!clefMime) continue;
 
     const images = [{ content_type: clefMime, base64: bytesToBase64(bytes) }];
     const models: readonly SupportedDecisionModel[] = [
@@ -356,6 +395,7 @@ export async function pickBestStagedHeroImage(options: {
         if (model === FAST_VISION_DECISION_MODEL && result.probability < 0.65) {
           continue;
         }
+        verdictsObtained += 1;
         if (verdict === "hero_photo") {
           if (!best || result.probability > best.score) {
             best = { key: uploadId, score: result.probability };
@@ -370,7 +410,10 @@ export async function pickBestStagedHeroImage(options: {
     }
   }
 
-  return best?.key ?? null;
+  if (best) return best.key;
+  // If Clef ran and rejected every candidate (logos/banners/unusable), return
+  // null; if Clef was completely unavailable, fall back to the first validated image.
+  return verdictsObtained > 0 ? null : firstValidKey;
 }
 
 const PRODUCT_CLAIRIC_FIELDS = {

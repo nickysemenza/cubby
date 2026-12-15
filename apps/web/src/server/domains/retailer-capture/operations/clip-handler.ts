@@ -38,7 +38,12 @@ import {
   tenderClean,
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
-import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
+import { ClipRefusal } from "../policy/clip-refusal";
+import {
+  extractUrlAsin,
+  registrableDomain,
+  sameStoreOrigin,
+} from "../policy/domain-scope";
 import {
   canFirstVisitEnrich,
   decidePreReadOrderRoute,
@@ -47,7 +52,6 @@ import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
-import { extractUrlAsin } from "./context-lookup";
 
 /** The Vendor a page's host resolved to (see `resolveStoreVendor`). */
 export type ClipStoreVendor = {
@@ -251,21 +255,7 @@ export type ClipPorts = {
   }): Promise<ImageShortcode>;
 };
 
-export class ClipRefusal extends Error {
-  constructor(
-    readonly code:
-      | "invalid_payload"
-      | "domain_denied"
-      | "grant_revoked"
-      | "binding_invalid"
-      | "account_conflict"
-      | "not_found"
-      | "conflict",
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { ClipRefusal };
 
 const lineRowsOf = (lines: readonly BrowserLineEvidence[] | undefined) =>
   (lines ?? [])

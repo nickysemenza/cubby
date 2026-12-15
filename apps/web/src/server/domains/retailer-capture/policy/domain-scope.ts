@@ -64,6 +64,54 @@ const isMultiMerchantDomain = (domain: string): boolean =>
 const isHostingPlatformDomain = (domain: string): boolean =>
   HOSTING_PLATFORM_DOMAINS.has(domain);
 
+const URL_ASIN_PATH = /(?:^|\/)(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/iu;
+const AMAZON_RETAIL_DOMAINS = [
+  "amazon.com",
+  "amazon.ca",
+  "amazon.co.uk",
+  "amazon.co.jp",
+  "amazon.com.au",
+  "amazon.com.mx",
+  "amazon.com.br",
+  "amazon.de",
+  "amazon.fr",
+  "amazon.it",
+  "amazon.es",
+  "amazon.nl",
+  "amazon.se",
+  "amazon.pl",
+  "amazon.sg",
+  "amazon.ae",
+  "amazon.sa",
+  "amazon.in",
+  "amazon.eg",
+] as const;
+
+/**
+ * Extract a 10-character ASIN from `/dp/<id>` or `/gp/product/<id>` paths only
+ * on explicit Amazon retail domains so unrelated stores never collide with or
+ * mint global ASIN identities.
+ */
+export function extractUrlAsin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    const host = url.hostname.toLowerCase();
+    if (
+      !AMAZON_RETAIL_DOMAINS.some((domain) =>
+        browserHostMatchesDomain(host, domain),
+      )
+    )
+      return null;
+    const match = URL_ASIN_PATH.exec(url.pathname);
+    const code = match?.[1]?.toUpperCase();
+    return code && /^[A-Z0-9]{10}$/u.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The tenant scope of a host on a shared platform: the one label directly
  * under the platform domain (`acme.square.site` for

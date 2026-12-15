@@ -60,7 +60,8 @@ import {
   effectiveDeniedDomains,
   vendorDomainsOf,
 } from "../policy/browser-policy";
-import { sameStoreOrigin } from "../policy/domain-scope";
+import { ClipRefusal } from "../policy/clip-refusal";
+import { extractUrlAsin, sameStoreOrigin } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
 import {
   classifyOrder,
@@ -79,7 +80,6 @@ import {
   resolveStoreVendor,
   type StoreResolution,
 } from "../repo/store-resolver";
-import { ClipRefusal } from "./clip-handler";
 
 const RECENT_LIMIT = 8;
 const recipeSourceType = z.enum(recipeSourceValues);
@@ -97,53 +97,6 @@ const gtin14 = (value: string) => {
 const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
 /** Identifiers a store issues: compared only within the page's Vendor. */
 const VENDOR_SCOPED_KINDS = new Set(["sku", "variant_id", "mpn"]);
-const URL_ASIN_PATH = /(?:^|\/)(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/iu;
-const AMAZON_RETAIL_DOMAINS = [
-  "amazon.com",
-  "amazon.ca",
-  "amazon.co.uk",
-  "amazon.co.jp",
-  "amazon.com.au",
-  "amazon.com.mx",
-  "amazon.com.br",
-  "amazon.de",
-  "amazon.fr",
-  "amazon.it",
-  "amazon.es",
-  "amazon.nl",
-  "amazon.se",
-  "amazon.pl",
-  "amazon.sg",
-  "amazon.ae",
-  "amazon.sa",
-  "amazon.in",
-  "amazon.eg",
-] as const;
-
-/**
- * Extract a 10-character ASIN from `/dp/<id>` or `/gp/product/<id>` paths only
- * on explicit Amazon retail domains so unrelated stores never collide with or
- * mint global ASIN identities.
- */
-export function extractUrlAsin(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    const host = url.hostname.toLowerCase();
-    if (
-      !AMAZON_RETAIL_DOMAINS.some((domain) =>
-        browserHostMatchesDomain(host, domain),
-      )
-    )
-      return null;
-    const match = URL_ASIN_PATH.exec(url.pathname);
-    const code = match?.[1]?.toUpperCase();
-    return code && /^[A-Z0-9]{10}$/u.test(code) ? code : null;
-  } catch {
-    return null;
-  }
-}
 
 async function matchRecipe(
   db: Database,
