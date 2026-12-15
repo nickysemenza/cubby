@@ -150,13 +150,23 @@ export const sameConnection = (
   right: Pick<Connection, "origin" | "token"> | null | undefined,
 ) => left?.token === right?.token && left?.origin === right?.origin;
 
-export async function writeConnection(connection: Connection | null) {
+export async function writeConnection(
+  connection: Connection | null,
+  options: { onlyForOrigin?: string } = {},
+): Promise<boolean> {
   if (connection && !isAllowedCaptureOrigin(connection.origin))
     throw new Error("Cubby origin is not allowed by this build.");
   return writeInOrder(async () => {
     const current = await readState();
+    if (
+      options.onlyForOrigin &&
+      current.connection &&
+      !current.connection.refusedAt &&
+      current.connection.origin !== options.onlyForOrigin
+    )
+      return false;
     if (connection?.refusedAt && current.connection?.token !== connection.token)
-      return;
+      return false;
     if (!sameConnection(current.connection, connection)) {
       // Advance the monotonic sequence watermark across connection changes so
       // an A -> B -> A switch never lets a delayed response from an earlier
@@ -193,6 +203,7 @@ export async function writeConnection(connection: Connection | null) {
       ]);
     }
     if (connection) await chrome.storage.local.set({ connection });
+    return true;
   });
 }
 

@@ -42,13 +42,16 @@ test("the manifest asks for the companion's permissions and the build carries no
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["version"]).toBe("0.12.2");
+  expect(manifest["version"]).toBe("0.13.0");
   expect(manifest["name"]).toBe("Cubby Capture");
   expect(manifest["permissions"]).toEqual([
     "storage",
     "scripting",
     "activeTab",
     "alarms",
+    "tabGroups",
+    "contextMenus",
+    "nativeMessaging",
   ]);
   expect(manifest["host_permissions"]).toEqual(["https://*/*"]);
   expect(manifest["content_scripts"]).toBeUndefined();
@@ -60,7 +63,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const packageJson = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ) as { version: string };
-  expect(packageJson.version).toBe("0.12.2");
+  expect(packageJson.version).toBe("0.13.0");
   // One generic pipeline: no retailer readers, registries or validators.
   const files = await readdir(dist);
   for (const gone of [
@@ -314,7 +317,7 @@ test("Cubby turning a store off, the local pause, or disconnecting stops collect
     // Un-pausing reads the order page already open.
     await expect.poll(() => passiveClips(harness).length).toBe(1);
 
-    await options.locator("summary").click();
+    await options.locator("#settings summary").click();
     await options
       .getByRole("button", { name: "Disconnect and revoke key" })
       .click();

@@ -33,7 +33,7 @@ import {
   hostOf,
 } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
-import { sendToWorker, type Detected } from "./messages.ts";
+import { sendToWorker, type DebugSnapshot, type Detected } from "./messages.ts";
 import {
   orderListKey,
   parseConnectionCode,
@@ -299,7 +299,21 @@ async function loadContext(info: PageInfo) {
   const response = await cubby<PageContext>(connection, "context", {
     body: contextRequest(info.detected),
   }).catch(() => null);
-  if (response?.ok) info.context = response.body;
+  if (response?.ok) {
+    info.context = response.body;
+    if (info.tab.id !== undefined) {
+      const hit =
+        response.body.purchase ?? response.body.product ?? response.body.recipe;
+      if (hit) {
+        void sendToWorker({
+          type: "set-tab-badge",
+          tabId: info.tab.id,
+          badge: "known",
+          title: `In Cubby · ${hit.shortcode}`,
+        }).catch(() => {});
+      }
+    }
+  }
 }
 
 let revision = 0;
@@ -341,7 +355,174 @@ async function render() {
   await renderAccess(state);
   if (version !== revision) return;
   renderCurrent(state, session);
+  renderDebugDrawer(state);
   renderRecent(state);
+}
+
+let debugSnapshot: DebugSnapshot | null = null;
+let debugUrl: string | null = null;
+let debugLoading = false;
+
+async function loadDebugSnapshot(force = false) {
+  const info = page;
+  if (!info || info.denied || info.tab.id === undefined) return;
+  if (!force && debugUrl === info.url && debugSnapshot) return;
+  if (debugLoading) return;
+  debugLoading = true;
+  renderDebugBody();
+  try {
+    debugSnapshot = await sendToWorker<DebugSnapshot | null>({
+      type: "inspect-debug",
+      tabId: info.tab.id,
+    }).catch(() => null);
+    debugUrl = info.url;
+  } finally {
+    debugLoading = false;
+    renderDebugBody();
+  }
+}
+
+function renderDebugBody() {
+  const meta = byId("debug-meta");
+  const imagesWrap = byId("debug-images-wrap");
+  const imagesList = byId("debug-images");
+  const evidenceWrap = byId("debug-evidence-wrap");
+  const evidenceHeading = byId("debug-evidence-heading");
+  const evidencePre = byId("debug-evidence");
+  const copyBtn = byId<HTMLButtonElement>("debug-copy");
+  meta.replaceChildren();
+  imagesList.replaceChildren();
+
+  if (debugLoading) {
+    meta.append(
+      element("dt", { text: "Status" }),
+      element("dd", { text: "Reading page…" }),
+    );
+    imagesWrap.hidden = true;
+    evidenceWrap.hidden = true;
+    copyBtn.disabled = true;
+    return;
+  }
+  const snap = debugSnapshot;
+  if (!snap) {
+    meta.append(
+      element("dt", { text: "Status" }),
+      element("dd", { text: "Page could not be inspected." }),
+    );
+    imagesWrap.hidden = true;
+    evidenceWrap.hidden = true;
+    copyBtn.disabled = true;
+    return;
+  }
+  copyBtn.disabled = false;
+  const rows: [string, string][] = [
+    ["Kind", snap.kind],
+    [
+      "Order ID",
+      snap.orderId ??
+        (snap.candidateOrderIds.length
+          ? `candidates: ${snap.candidateOrderIds.join(", ")}`
+          : "—"),
+    ],
+    ["Canonical", snap.canonicalUrl ?? "—"],
+    [
+      "Identifiers",
+      snap.identifiers.length
+        ? snap.identifiers.map((id) => `${id.kind}:${id.value}`).join(", ")
+        : "—",
+    ],
+    [
+      "Signals",
+      [
+        snap.receiptSignals ? "receipt" : null,
+        snap.checkoutForm ? "checkout" : null,
+        snap.challenge ? "challenge" : null,
+        snap.conflictingOrderIds ? "conflicting-ids" : null,
+        snap.visibleOrderCount > 0 ? `orders:${snap.visibleOrderCount}` : null,
+        snap.lineEvidenceCount > 0 ? `lines:${snap.lineEvidenceCount}` : null,
+      ]
+        .filter(Boolean)
+        .join(", ") || "none",
+    ],
+    [
+      "Payload",
+      `${snap.compactTextChars.toLocaleString()} chars · ${snap.evidenceBlockCount} blocks · ${snap.evidenceLinkCount} links · ${snap.evidenceImageCount} imgs`,
+    ],
+  ];
+  const ctx = page?.context;
+  const matchLabel = ctx?.purchase
+    ? `${ctx.purchase.shortcode} (${ctx.purchase.stage})`
+    : ctx?.product
+      ? `${ctx.product.shortcode} (${ctx.product.name})`
+      : ctx?.recipe
+        ? `${ctx.recipe.shortcode} (${ctx.recipe.title})`
+        : "none";
+  rows.push(["Cubby match", matchLabel]);
+  for (const [label, value] of rows) {
+    meta.append(element("dt", { text: label }), element("dd", { text: value }));
+  }
+
+  if (snap.images.length) {
+    imagesWrap.hidden = false;
+    for (const img of snap.images) {
+      const dims = img.width && img.height ? `${img.width}×${img.height}` : "—";
+      const item = element("li");
+      item.append(
+        element("span", { text: `[${img.source} ${dims}]` }),
+        element("span", { text: img.url }),
+      );
+      imagesList.append(item);
+    }
+  } else {
+    imagesWrap.hidden = true;
+  }
+
+  const body = snap.evidencePreview || snap.compactTextPreview;
+  if (body) {
+    evidenceWrap.hidden = false;
+    evidenceHeading.textContent = snap.evidencePreview
+      ? `Evidence blocks (${snap.evidenceBlockCount})`
+      : `Compact text (${snap.compactTextChars.toLocaleString()} chars)`;
+    evidencePre.textContent = body;
+  } else {
+    evidenceWrap.hidden = true;
+  }
+}
+
+function renderDebugDrawer(state: ExtensionState) {
+  const drawer = byId<HTMLDetailsElement>("debug-drawer");
+  const usable = Boolean(
+    state.connection && !state.connection.refusedAt && !state.paused,
+  );
+  const show = usable && Boolean(page && !page.denied);
+  drawer.hidden = !show;
+  if (!show) return;
+  handle(drawer, "toggle", () => {
+    if (drawer.open) void loadDebugSnapshot();
+  });
+  handle(byId("debug-refresh"), "click", () => {
+    void loadDebugSnapshot(true);
+  });
+  handle(byId("debug-copy"), "click", () => {
+    if (!debugSnapshot) return;
+    const copyBtn = byId<HTMLButtonElement>("debug-copy");
+    void navigator.clipboard
+      .writeText(
+        JSON.stringify(
+          { ...debugSnapshot, context: page?.context ?? null },
+          null,
+          2,
+        ),
+      )
+      .then(() => {
+        copyBtn.textContent = "Copied";
+        setTimeout(() => {
+          copyBtn.textContent = "Copy JSON";
+        }, 1_500);
+      })
+      .catch(() => {});
+  });
+  if (drawer.open) renderDebugBody();
 }
 
 function targetsFor(value: string | null): ClipTargets {
@@ -756,24 +937,54 @@ function renderMemory(origin: string, info: PageInfo) {
     );
   } else if (context?.product) {
     const product = context.product;
-    const bought = [
-      `Bought ${product.purchaseCount}×`,
+    const countUnit =
+      product.stockUnit &&
+      !/^(?:each|count|unit|units|item|items)$/iu.test(product.stockUnit)
+        ? ` ${product.stockUnit}`
+        : "";
+    const qtyLabel =
+      product.stockCount != null ? `${product.stockCount}${countUnit}` : null;
+    const moreRooms =
+      product.otherLocationCount > 0
+        ? ` +${product.otherLocationCount} more`
+        : "";
+    const stock = product.primaryLocation
+      ? qtyLabel
+        ? `${product.primaryLocation} (${qtyLabel})${moreRooms}`
+        : `${product.primaryLocation}${moreRooms}`
+      : null;
+    const details = [
+      product.purchaseCount > 0 ? `Bought ${product.purchaseCount}×` : null,
       money(product.lastPrice) ? `last ${money(product.lastPrice)}` : null,
+      stock,
     ]
       .filter(Boolean)
       .join(" · ");
     memory.append(
       element("span", { className: "pill", text: "In Cubby" }),
       element("strong", { className: "memory-code", text: product.shortcode }),
-      element("p", { text: `${product.name} · ${bought}` }),
+      element("p", {
+        text: details ? `${product.name} · ${details}` : product.name,
+      }),
       entityLinks(origin, product.shortcode, "Open"),
     );
   } else if (context?.recipe) {
     const recipe = context.recipe;
+    const cooked =
+      recipe.cookCount > 0
+        ? [
+            `Cooked ${recipe.cookCount}×`,
+            shortDate(recipe.lastCookedAt)
+              ? `last ${shortDate(recipe.lastCookedAt)}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : "Not cooked yet";
     memory.append(
       element("span", { className: "pill", text: "In Cubby" }),
       element("strong", { className: "memory-code", text: recipe.shortcode }),
-      element("p", { text: recipe.title }),
+      element("p", { text: `${recipe.title} · ${cooked}` }),
     );
     if (!recipe.hasCover && info.detected?.image && info.tab.id !== undefined) {
       const actions = element("div", { className: "actions memory-actions" });

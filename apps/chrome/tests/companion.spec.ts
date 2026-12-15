@@ -115,7 +115,7 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       .poll(() => harness.mock.callsTo("heartbeat").length)
       .toBeGreaterThan(0);
     expect(harness.mock.callsTo("heartbeat")[0]!.body).toEqual({
-      extensionVersion: "0.12.2",
+      extensionVersion: "0.13.0",
       grantedOrigins: expect.arrayContaining(["https://*/*"]),
     });
     expect(harness.mock.configResponses[0]).toBe(200);
@@ -326,6 +326,10 @@ test("the popup shows live Cubby memory for a known product with its identifiers
         purchaseCount: 2,
         lastPurchasedAt: "2026-01-15",
         lastPrice: 17.99,
+        stockCount: 2,
+        stockUnit: "each",
+        primaryLocation: "Pantry",
+        otherLocationCount: 0,
         hasCover: true,
       },
       recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
@@ -336,7 +340,7 @@ test("the popup shows live Cubby memory for a known product with its identifiers
     const memory = options.locator("#memory");
     await expect(memory).toContainText("PRD-SYN27");
     await expect(memory).toContainText(
-      "Synthetic Kettle · Bought 2× · last $17.99",
+      "Synthetic Kettle · Bought 2× · last $17.99 · Pantry (2)",
     );
     await expect(options.locator("#clipper")).toBeHidden();
     expect(harness.mock.callsTo("context").at(-1)!.body).toMatchObject({

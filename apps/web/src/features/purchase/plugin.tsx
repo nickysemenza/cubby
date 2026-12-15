@@ -86,8 +86,8 @@ export const plugin = defineEntityWebPlugin("purchase")({
   },
   headerAction: headerAction<"purchase">(() =>
     named(
-      import("~/entity/entity-detail/report-slot"),
-      "PurchaseDetailActions",
+      import("../browser-companion/chrome-actions"),
+      "PurchaseHeaderActions",
     ),
   ),
   sectionActions: {

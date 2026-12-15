@@ -961,19 +961,48 @@ async function enrichExisting(
     totalLineCount?: number;
   } = {},
 ): Promise<ClipBody> {
-  if (!vendor || !existing?.state.itemized)
+  if (!vendor || !existing?.state.itemized) {
+    if (
+      existing &&
+      input.trigger === "manual" &&
+      input.targetPurchaseId === existing.shortcode &&
+      input.stagedMediaKeys?.length
+    ) {
+      const attachedMedia = await attachAll(
+        ports,
+        "purchase",
+        existing.shortcode,
+        input,
+      );
+      return {
+        stage: "attached",
+        entity: purchaseEntity(existing.shortcode),
+        preview: { summary: existing.shortcode },
+        attachedMedia,
+        reviewReasons: [],
+      };
+    }
     throw new ClipRefusal(
       "not_found",
       "Cubby has no itemized order of yours for this page to enrich. Save the order first.",
     );
-  const { attachedMedia, ...enrichment } = await ports.enrichOrder({
-    purchase: existing,
-    vendor,
-    lines,
-    pageUrl: input.pageUrl,
-    linkUnlinkedProducts:
-      input.trigger === "manual" && (input.intent ?? "save") === "enrich",
-  });
+  }
+  const { attachedMedia: lineAttachedMedia, ...enrichment } =
+    await ports.enrichOrder({
+      purchase: existing,
+      vendor,
+      lines,
+      pageUrl: input.pageUrl,
+      linkUnlinkedProducts:
+        input.trigger === "manual" && (input.intent ?? "save") === "enrich",
+    });
+  const purchaseAttachedMedia =
+    input.trigger === "manual" &&
+    input.targetPurchaseId === existing.shortcode &&
+    input.stagedMediaKeys?.length
+      ? await attachAll(ports, "purchase", existing.shortcode, input)
+      : [];
+  const attachedMedia = [...lineAttachedMedia, ...purchaseAttachedMedia];
   if (existing.orderId)
     await ports.rememberOrder({
       vendorId: vendor.vendorId,
@@ -1831,7 +1860,7 @@ async function clipRecipe(
   if (existingMatch.kind === "matched") {
     const existing = existingMatch.recipe;
     const attachedMedia =
-      !existing.hasCover && hasStagedImages
+      (!existing.hasCover || Boolean(input.targetRecipeId)) && hasStagedImages
         ? await attachAll(ports, "recipe", existing.shortcode, input)
         : [];
     return {

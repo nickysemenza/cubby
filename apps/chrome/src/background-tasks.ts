@@ -35,8 +35,10 @@
 import {
   bareUrl,
   cubby,
+  isHttpsUrl,
   type CaptureConfig,
   type CaptureTask,
+  type ClipDestination,
   type ClipIntent,
   type MissingOrdersRequest,
   type MissingOrdersResponse,
@@ -47,8 +49,14 @@ import {
   type TaskReportRequest,
   type TaskReportResponse,
 } from "./api.ts";
-import { clipTab, readBundle, type ClipResult } from "./clip.ts";
-import { isChallengePage } from "./compact-bundle.ts";
+import {
+  clipTab,
+  readBundle,
+  type ClipResult,
+  type ClipTargets,
+} from "./clip.ts";
+import { isChallengePage, waitForStableDom } from "./compact-bundle.ts";
+import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   deniedDomains,
   domainApproved,
@@ -141,6 +149,37 @@ function waitForLoad(tabId: number, url: string, timeout = LOAD_TIMEOUT) {
 }
 
 /**
+ * Tucks a background capture tab into a single collapsed green "Cubby" tab
+ * group in its window so background fetches never clutter the tab strip.
+ */
+async function tuckTabInCubbyGroup(tabId: number) {
+  if (
+    typeof chrome.tabs.group !== "function" ||
+    typeof chrome.tabGroups?.query !== "function" ||
+    typeof chrome.tabGroups?.update !== "function"
+  )
+    return;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const existing = await chrome.tabGroups.query({
+      title: "Cubby",
+      ...(tab.windowId !== undefined ? { windowId: tab.windowId } : {}),
+    });
+    const groupId = existing[0]?.id;
+    const assignedId = await chrome.tabs.group(
+      groupId !== undefined ? { tabIds: tabId, groupId } : { tabIds: tabId },
+    );
+    await chrome.tabGroups.update(assignedId, {
+      title: "Cubby",
+      color: "green",
+      collapsed: true,
+    });
+  } catch {
+    // Gracefully skip grouping where unsupported (e.g. headless or incognito).
+  }
+}
+
+/**
  * Opens `url` in a new tab by way of `about:blank`, so the tab exists (and
  * is recorded) before the site's first request. Resolves once it loads.
  */
@@ -152,6 +191,7 @@ async function openTab(
   const tab = await chrome.tabs.create({ url: "about:blank", active });
   if (tab.id === undefined) return null;
   const tabId = tab.id;
+  if (!active) await tuckTabInCubbyGroup(tabId);
   await onCreated?.(tabId);
   for (let waited = 0; waited < 1_000; waited += 50) {
     const current = await chrome.tabs.get(tabId).catch(() => null);
@@ -248,13 +288,20 @@ async function recordClaim(claimedAt: number) {
 }
 
 /** Closes a task tab left by a worker that stopped mid-task. */
-async function recoverRunner(connection: Connection | null) {
+async function recoverRunner(
+  connection: Connection | null,
+  options: { reportNetwork?: boolean } = {},
+) {
   const { runner } = await readSession();
   if (!runner) return;
   await closeTab(runner.tabId);
   await writeSession("runner", null);
   // Only a task Cubby issued is reported; its id is always a UUID.
-  if (connection && TASK_ID.test(runner.taskId))
+  if (
+    options.reportNetwork !== false &&
+    connection &&
+    TASK_ID.test(runner.taskId)
+  )
     await report(connection, runner.taskId, {
       outcome: "skipped",
       reason: "other",
@@ -289,8 +336,10 @@ export function recoverInterruptedWork(): Promise<void> {
     { ifAvailable: true },
     async (lock) => {
       if (!lock) return;
-      const { connection } = await readState();
-      await recoverRunner(connection);
+      const { connection, config } = await readState();
+      await recoverRunner(connection, {
+        reportNetwork: !isQuietHoursNow(config?.config.quietHours),
+      });
       await recoverBackfill();
     },
   );
@@ -523,27 +572,77 @@ async function runTask(
 
 let lastPoll = 0;
 
+export type BackgroundRunSummary = {
+  ran: number;
+  completed: number;
+  needsHuman: number;
+  failed: number;
+  idleReason: string | null;
+  quietHours: boolean;
+};
+
 /** One wake of the runner. Safe to call often; it runs one at a time. */
-export function runBackgroundTasks(): Promise<void> {
+export function runBackgroundTasks(
+  options: {
+    vendorAccountId?: string;
+    force?: boolean;
+    maxTasks?: number;
+  } = {},
+): Promise<BackgroundRunSummary> {
+  const empty: BackgroundRunSummary = {
+    ran: 0,
+    completed: 0,
+    needsHuman: 0,
+    failed: 0,
+    idleReason: null,
+    quietHours: false,
+  };
   return navigator.locks.request(
     RUNNER_LOCK,
     { ifAvailable: true },
-    async (lock) => {
-      if (!lock) return;
-      const { connection, paused } = await readState();
-      await recoverRunner(connection);
+    async (lock): Promise<BackgroundRunSummary> => {
+      if (!lock) return { ...empty, idleReason: "busy" };
+      const { connection, paused, config: cachedConfig } = await readState();
+      const quietBeforeSync =
+        !options.force && isQuietHoursNow(cachedConfig?.config.quietHours);
+      await recoverRunner(connection, { reportNetwork: !quietBeforeSync });
       await recoverBackfill();
-      if (!connection || connection.refusedAt || paused) return;
-      const sync = await syncConfig(connection);
-      if (sync.status !== "ok") return;
-      const { settings } = sync.config.config;
+      if (!connection || connection.refusedAt || paused)
+        return { ...empty, idleReason: "disconnected" };
+      if (quietBeforeSync)
+        return { ...empty, quietHours: true, idleReason: "quiet_hours" };
+      const sync = await syncConfig(
+        connection,
+        options.force ? { force: true } : {},
+      );
+      if (sync.status !== "ok") return { ...empty, idleReason: "unavailable" };
+      const config = sync.config.config;
+      if (!options.force && isQuietHoursNow(config.quietHours))
+        return { ...empty, quietHours: true, idleReason: "quiet_hours" };
+      const { settings } = config;
       const orders = settings.backgroundOrderFetch;
-      if (!orders && !settings.backgroundProductEnrichment) return;
+      if (!orders && !settings.backgroundProductEnrichment)
+        return { ...empty, idleReason: "disabled" };
       lastPoll = Date.now();
-      for (let index = 0; index < MAX_TASKS_PER_WAKE; index++) {
-        if ((await recentClaims()).length >= settings.backgroundDailyCap)
-          return;
-        if ((await readState()).paused) return;
+      const summary: BackgroundRunSummary = { ...empty };
+      const limit = Math.min(
+        Math.max(1, options.maxTasks ?? MAX_TASKS_PER_WAKE),
+        10,
+      );
+      for (let index = 0; index < limit; index++) {
+        if (!options.force && isQuietHoursNow(config.quietHours)) {
+          summary.quietHours = true;
+          summary.idleReason = "quiet_hours";
+          return summary;
+        }
+        if ((await recentClaims()).length >= settings.backgroundDailyCap) {
+          summary.idleReason = "daily_cap";
+          return summary;
+        }
+        if ((await readState()).paused) {
+          summary.idleReason = "paused";
+          return summary;
+        }
         // Cubby reads granted origins from the heartbeat, not from here.
         const claim: TaskClaimRequest = {
           kinds: [
@@ -552,13 +651,23 @@ export function runBackgroundTasks(): Promise<void> {
               ? ["product_enrichment" as const]
               : []),
           ],
+          ...(options.vendorAccountId
+            ? { vendorAccountId: options.vendorAccountId }
+            : {}),
         };
         const next = await cubby<TaskClaimResponse>(connection, "tasks/next", {
           body: claim,
         }).catch(() => null);
         const task = next?.ok ? next.body.task : null;
-        if (!task) return;
+        if (!task) {
+          summary.idleReason = next?.ok ? next.body.idleReason : "unavailable";
+          return summary;
+        }
         const result = await runTask(connection, task);
+        summary.ran += 1;
+        if (result.outcome === "completed") summary.completed += 1;
+        else if (result.outcome === "needs_human") summary.needsHuman += 1;
+        else summary.failed += 1;
         const reported = await report(connection, task.id, result);
         if (result.outcome === "needs_human") {
           const name = displayDomain(task.url);
@@ -574,9 +683,180 @@ export function runBackgroundTasks(): Promise<void> {
             outcome: "needs_human",
             detail: result.reason ?? "",
           });
-          if (!reported) return;
+          if (!reported) return summary;
         }
-        if (index < MAX_TASKS_PER_WAKE - 1) await pause();
+        if (index < limit - 1) await pause();
+      }
+      return summary;
+    },
+  );
+}
+
+export type DirectCaptureResult =
+  | {
+      ok: true;
+      opened?: true;
+      tabId?: number;
+      shortcode?: string | null;
+      stage?: string;
+      summary?: string;
+      attachedMediaCount?: number;
+    }
+  | { ok: false; needsHuman?: boolean; message: string };
+
+/**
+ * Member-triggered single-URL capture from the Cubby web app or local native
+ * host. Opens the page in the collapsed "Cubby" tab group (or visibly when
+ * `openVisible` is set), clips it to Cubby, and closes the background tab.
+ */
+export async function captureUrlInBackground(options: {
+  url: string;
+  destination: ClipDestination;
+  intent?: ClipIntent;
+  targets?: ClipTargets;
+  openVisible?: boolean;
+}): Promise<DirectCaptureResult> {
+  const state = await readState();
+  const { connection, paused } = state;
+  if (!connection || connection.refusedAt)
+    return { ok: false, message: "Connect Cubby Capture first." };
+  if (paused) return { ok: false, message: "Cubby Capture is paused." };
+  if (!isHttpsUrl(options.url) || isDenied(options.url, state))
+    return { ok: false, message: "Cubby doesn’t read this address." };
+  if (!(await hasHostPermission(options.url)))
+    return {
+      ok: false,
+      message: `Grant Chrome access to ${displayDomain(options.url)} in the extension first.`,
+    };
+  if (options.openVisible) {
+    const tab = await chrome.tabs.create({ url: options.url, active: true });
+    return {
+      ok: true,
+      opened: true,
+      ...(tab.id !== undefined ? { tabId: tab.id } : {}),
+    };
+  }
+  return navigator.locks.request(
+    RUNNER_LOCK,
+    { ifAvailable: true },
+    async (lock): Promise<DirectCaptureResult> => {
+      if (!lock)
+        return { ok: false, message: "Another capture is already running." };
+      let tabId: number | undefined;
+      const expectedHost = hostOf(options.url);
+      if (!expectedHost || !URL.canParse(options.url))
+        return { ok: false, message: "Invalid capture address." };
+      const requestedUrl = new URL(options.url);
+      const requireSamePath = Boolean(options.targets?.targetProductId);
+      const matchesRequested = (candidateUrl: string) => {
+        if (!URL.canParse(candidateUrl)) return false;
+        const parsed = new URL(candidateUrl);
+        if (
+          parsed.protocol !== "https:" ||
+          bareHost(parsed.hostname) !== bareHost(expectedHost)
+        )
+          return false;
+        if (requireSamePath && pagePath(parsed) !== pagePath(requestedUrl))
+          return false;
+        return true;
+      };
+      try {
+        const opened = await openTab(options.url, false, async (id) => {
+          tabId = id;
+          await writeSession("runner", {
+            tabId: id,
+            taskId: "direct-capture",
+            startedAt: Date.now(),
+          });
+        });
+        if (!opened)
+          return { ok: false, message: "Couldn’t open background tab." };
+        tabId = opened.tabId;
+        const loaded = await opened.loaded;
+        if (!loaded?.url)
+          return { ok: false, message: "The page took too long to load." };
+        const latestState = await readState();
+        if (isDenied(loaded.url, latestState))
+          return { ok: false, message: "Redirected to a denied domain." };
+        if (!matchesRequested(loaded.url))
+          return {
+            ok: false,
+            message: "Redirected away from the expected page; capture aborted.",
+          };
+        const human = humanUrl(loaded.url) ?? (await needsHuman(loaded));
+        if (human) {
+          return {
+            ok: false,
+            needsHuman: true,
+            message:
+              human === "captcha"
+                ? "The site showed a challenge. Open the page in Chrome first."
+                : "Sign in to the site in Chrome first.",
+          };
+        }
+        await chrome.scripting
+          .executeScript({
+            target: { tabId },
+            func: waitForStableDom,
+            args: [{ quietMs: 350, maxWaitMs: 3_000 }],
+          })
+          .catch(() => []);
+        const settled = await chrome.tabs.get(tabId).catch(() => null);
+        if (
+          !settled?.url ||
+          isDenied(settled.url, await readState()) ||
+          !matchesRequested(settled.url)
+        )
+          return {
+            ok: false,
+            message: "The page navigated away before capture.",
+          };
+        const landed = new URL(settled.url);
+        const targetTabId = tabId;
+        const clip = await clipTab({
+          tabId: targetTabId,
+          destination: options.destination,
+          trigger: "manual",
+          ...(options.intent ? { intent: options.intent } : {}),
+          ...(options.targets ? { targets: options.targets } : {}),
+          connection,
+          expectedHost,
+          stillValid: async (readUrl) => {
+            const liveState = await readState();
+            if (
+              liveState.paused ||
+              !sameConnection(liveState.connection, connection)
+            )
+              return "disconnected";
+            const live = await chrome.tabs.get(targetTabId).catch(() => null);
+            const urls = [live?.url, live?.pendingUrl, readUrl].filter(
+              (candidate): candidate is string => Boolean(candidate),
+            );
+            if (
+              !live?.url ||
+              urls.some((candidate) => isDenied(candidate, liveState)) ||
+              !urls.every(
+                (candidate) =>
+                  matchesRequested(candidate) && samePage(candidate, landed),
+              )
+            )
+              return "navigated";
+            return null;
+          },
+        });
+        if (!clip.ok) return { ok: false, message: clip.message };
+        return {
+          ok: true,
+          shortcode: clip.response.entity?.shortcode ?? null,
+          stage: clip.response.stage,
+          summary: clip.response.preview.summary,
+          attachedMediaCount: clip.response.attachedMedia.length,
+        };
+      } catch {
+        return { ok: false, message: "Couldn’t capture that page." };
+      } finally {
+        if (tabId !== undefined) await closeTab(tabId);
+        await writeSession("runner", null);
       }
     },
   );

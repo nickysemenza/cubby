@@ -22,7 +22,12 @@ import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
 
-import { collectionAction, detailSlot, named } from "../plugin-helpers";
+import {
+  collectionAction,
+  detailSlot,
+  headerAction,
+  named,
+} from "../plugin-helpers";
 import { createUnitMappingsColumn } from "../units/unit-mappings-column";
 import { productMedia } from "./product-editor-media";
 
@@ -166,6 +171,12 @@ export const plugin = defineEntityWebPlugin("product")({
       named(import("./slots"), "ReviewLabelNutritionAction"),
     ),
   },
+  headerAction: headerAction<"product">(() =>
+    named(
+      import("../browser-companion/chrome-actions"),
+      "ProductChromeRefreshAction",
+    ),
+  ),
   detailFieldRenderers: {
     "product-cost": implemented(productDetailFields["product-cost"]),
     "product-id": implemented(productDetailFields["product-id"]),

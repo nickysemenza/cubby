@@ -14,6 +14,11 @@ import {
   parseShortcodeFor,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
+import {
+  HOUSEHOLD_TIMEZONE,
+  QUIET_HOURS_END,
+  QUIET_HOURS_START,
+} from "@cubby/shared/client-constants";
 import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
@@ -1071,6 +1076,11 @@ export function captureDepsForDatabase(
         settings,
         approvedDomains: settings.approvedDomains,
         effectiveDeniedDomains: effectiveDeniedDomains(settings),
+        quietHours: {
+          timeZone: HOUSEHOLD_TIMEZONE,
+          startHour: QUIET_HOURS_START,
+          endHour: QUIET_HOURS_END,
+        },
       };
     },
     heartbeat: (grant, input) =>
@@ -1152,6 +1162,9 @@ export function captureDepsForDatabase(
         grant.member,
         settings,
         enabled,
+        input.vendorAccountId
+          ? { vendorAccountShortcode: input.vendorAccountId }
+          : {},
       );
       const claimed = await withGrantFence(db, grant, (tx) =>
         claimNextTask(

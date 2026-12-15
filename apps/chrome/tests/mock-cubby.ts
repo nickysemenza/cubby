@@ -181,6 +181,7 @@ export function defaultConfig(): MockConfig {
     },
     approvedDomains: [],
     effectiveDeniedDomains: ["blocked.example"],
+    quietHours: { timeZone: "UTC", startHour: 0, endHour: 0 },
   };
 }
 
@@ -612,6 +613,14 @@ export async function startMockCubby(): Promise<MockCubby> {
           bytes: bytes.length,
         });
         return send(200, {});
+      }
+
+      if (path === "/settings" && request.method === "GET") {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        response.end(
+          "<!doctype html><title>Cubby Settings</title><h1>Settings</h1>",
+        );
+        return;
       }
 
       const presented = /^CubbyCapture (\S+)$/u.exec(

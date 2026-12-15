@@ -98,6 +98,13 @@ export type PageBundle = {
   recipeHtml?: string;
   links: BundleLink[];
   candidateImageUrls: string[];
+  /** Top ranked candidate image metadata for the popup's debug inspector. */
+  candidateImageDebug?: {
+    url: string;
+    width: number;
+    height: number;
+    source: string;
+  }[];
   /** Product identifiers from JSON-LD, OpenGraph and the URL, by field name. */
   identifiers: Record<string, string>;
   /**
@@ -700,9 +707,21 @@ export function compactPageBundle(limits: {
     return out;
   };
 
-  const readImages = (): string[] => {
+  const readImages = (): {
+    urls: string[];
+    debug: { url: string; width: number; height: number; source: string }[];
+  } => {
     const images: string[] = [];
-    const addImage = (raw: unknown) => {
+    const debug: {
+      url: string;
+      width: number;
+      height: number;
+      source: string;
+    }[] = [];
+    const addImage = (
+      raw: unknown,
+      meta: { width?: number; height?: number; source?: string } = {},
+    ) => {
       if (typeof raw !== "string" || images.length >= 8) return;
       const url = safeUrl(raw, true);
       if (!url) return;
@@ -711,9 +730,22 @@ export function compactPageBundle(limits: {
       } catch {
         return;
       }
-      if (!images.includes(url)) images.push(url);
+      if (!images.includes(url)) {
+        images.push(url);
+        if (debug.length < 6) {
+          const sanitized = safeUrl(raw, false);
+          if (sanitized) {
+            debug.push({
+              url: sanitized,
+              width: meta.width ?? 0,
+              height: meta.height ?? 0,
+              source: meta.source ?? "meta",
+            });
+          }
+        }
+      }
     };
-    addImage(openGraphImages[0]);
+    addImage(openGraphImages[0], { source: "og" });
     const ldImages = (node: unknown, depth = 0) => {
       if (!node || typeof node !== "object" || depth > 4) return;
       if (Array.isArray(node))
@@ -723,6 +755,7 @@ export function compactPageBundle(limits: {
       const addLdImage = (raw: unknown) =>
         addImage(
           typeof raw === "string" ? (ldImageSources.get(raw) ?? raw) : raw,
+          { source: "jsonLd" },
         );
       const image = record["image"];
       if (typeof image === "string") addLdImage(image);
@@ -863,8 +896,13 @@ export function compactPageBundle(limits: {
       ranked.push({ image, score });
     }
     ranked.sort((left, right) => right.score - left.score);
-    for (const { image } of ranked) addImage(image.currentSrc || image.src);
-    return images;
+    for (const { image } of ranked)
+      addImage(image.currentSrc || image.src, {
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+        source: "dom",
+      });
+    return { urls: images, debug };
   };
 
   const escapeHtml = (value: string) =>
@@ -2525,6 +2563,8 @@ export function compactPageBundle(limits: {
     ? readEvidenceDocument(orderCandidates)
     : null;
 
+  const imageResult = readImages();
+
   return {
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
@@ -2536,7 +2576,8 @@ export function compactPageBundle(limits: {
     openGraph,
     ...(recipeHtml ? { recipeHtml } : {}),
     links: readLinks(),
-    candidateImageUrls: readImages(),
+    candidateImageUrls: imageResult.urls,
+    candidateImageDebug: imageResult.debug,
     identifiers,
     lines: ordersPossible ? readLines() : [],
     orderLines: orderCandidates ? readOrderLines(orderCandidates) : [],

@@ -91,10 +91,14 @@ async function orderDetailCandidates(
   db: Database,
   member: CaptureMember,
   settings: BrowserCompanionSettings,
+  vendorAccountShortcode?: string,
 ): Promise<TaskCandidate[]> {
   if (!settings.backgroundOrderFetch) return [];
-  const accounts = (await memberAccounts(db, member)).filter((row) =>
-    vendorDomainsOf(row).some((domain) => isApprovedHost(domain, settings)),
+  const accounts = (await memberAccounts(db, member)).filter(
+    (row) =>
+      vendorDomainsOf(row).some((domain) => isApprovedHost(domain, settings)) &&
+      (!vendorAccountShortcode ||
+        row.vendorAccountShortcode === vendorAccountShortcode),
   );
   if (!accounts.length) return [];
   const byShortcode = new Map(
@@ -309,12 +313,16 @@ export async function deriveTaskCandidates(
   member: CaptureMember,
   settings: BrowserCompanionSettings,
   kinds: readonly BrowserTaskKind[] = ["order_detail", "product_enrichment"],
+  options: { vendorAccountShortcode?: string } = {},
 ): Promise<TaskCandidate[]> {
+  const scopedAccount = options.vendorAccountShortcode;
   const [orders, products] = await Promise.all([
     kinds.includes("order_detail") && settings.backgroundOrderFetch
-      ? orderDetailCandidates(db, member, settings)
+      ? orderDetailCandidates(db, member, settings, scopedAccount)
       : Promise.resolve([]),
-    kinds.includes("product_enrichment") && settings.backgroundProductEnrichment
+    !scopedAccount &&
+    kinds.includes("product_enrichment") &&
+    settings.backgroundProductEnrichment
       ? productEnrichmentCandidates(db, member, settings)
       : Promise.resolve([]),
   ]);

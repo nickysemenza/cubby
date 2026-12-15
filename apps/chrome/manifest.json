@@ -1,11 +1,28 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Saves orders, products and recipes you choose to Cubby, and keeps orders from the stores you approve in sync.",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "scripting", "activeTab", "alarms"],
+  "permissions": [
+    "storage",
+    "scripting",
+    "activeTab",
+    "alarms",
+    "tabGroups",
+    "contextMenus",
+    "nativeMessaging"
+  ],
   "host_permissions": ["https://*/*"],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "Open Cubby Capture for this page"
+    }
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"
