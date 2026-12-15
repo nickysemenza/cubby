@@ -47,6 +47,13 @@ nonisolated enum HealthSpecializedReaders {
         return encoded
     }
 
+    enum HealthSeriesReadError: Error {
+        /// HealthKit returned a series point without its sample.
+        case missingOwner
+        /// A dependent read reported no data after the anchored page returned the sample.
+        case sampleVanished
+    }
+
     private static func readQuantitySeries(
         _ samples: [HKQuantitySample], healthStore: HKHealthStore
     ) async throws -> [UUID: [(DateInterval, HKQuantity)]] {
@@ -54,12 +61,13 @@ nonisolated enum HealthSpecializedReaders {
         let predicate = HKQuery.predicateForObjects(with: Set(samples.map(\.uuid)))
         let descriptor = HKQuantitySeriesSampleQueryDescriptor(
             predicate: .quantitySample(type: type, predicate: predicate),
-            options: [.orderByQuantitySampleStartDate]
+            options: [.orderByQuantitySampleStartDate, .includeSample]
         )
         var points: [UUID: [(DateInterval, HKQuantity)]] = [:]
         for try await datum in descriptor.results(for: healthStore) {
             try Task.checkCancellation()
-            guard let owner = datum.sample else { continue }
+            // A point without its owner cannot be attributed; retry rather than upload aggregates.
+            guard let owner = datum.sample else { throw HealthSeriesReadError.missingOwner }
             points[owner.uuid, default: []].append((datum.dateInterval, datum.quantity))
         }
         return points

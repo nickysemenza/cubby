@@ -120,6 +120,8 @@ public actor HealthSyncEngine {
     private var broadcastTask: Task<Void, Never>?
     private var preferredUnits: [String: String] = [:]
     private var run: RunState?
+    /// Bumped when a checkpoint is replaced outside the sync that owns it (grant widened, reset).
+    private var checkpointRevisions: [String: Int] = [:]
 
     /// One coalesced pass loop, from the first scheduled type until the queue drains.
     private struct RunState {
@@ -358,6 +360,7 @@ public actor HealthSyncEngine {
                         cp.setAnchor(nil)
                         cp.backfillComplete = false
                         cp.recentPassComplete = false
+                        checkpointRevisions[identifier, default: 0] += 1
                     }
                     cp.earliestAuthorizedDate = newDate
                     saveCheckpoint(cp, scope: scope, identifier: identifier)
@@ -475,6 +478,7 @@ public actor HealthSyncEngine {
         let targets = identifiers ?? selectedIdentifiers
         for identifier in targets {
             checkpoints[identifier] = HealthTypeCheckpoint()
+            checkpointRevisions[identifier, default: 0] += 1
         }
         pausedReason = nil
         broadcastStatus()
@@ -776,7 +780,10 @@ public actor HealthSyncEngine {
         for identifier in prioritizeIdentifiers(identifiers) where !pendingIdentifiers.contains(identifier) {
             pendingIdentifiers.append(identifier)
         }
-        if run != nil { run?.planned.formUnion(identifiers) }
+        if run != nil {
+            run?.planned.formUnion(identifiers)
+            run?.done.subtract(identifiers)
+        }
     }
 
     private func scheduleRetry() {
@@ -1042,6 +1049,7 @@ public actor HealthSyncEngine {
 
         let limits = Self.syncLimits(for: descriptor.kind)
         let preferredUnitString = preferredUnits[sampleType.identifier]
+        let revision = checkpointRevisions[identifier, default: 0]
 
         // Phase A: Fast recent-priority pass so current metrics land before multi-year history drains.
         if !checkpoint.backfillComplete && !checkpoint.recentPassComplete {
@@ -1055,6 +1063,7 @@ public actor HealthSyncEngine {
                 uploader: uploader
             )
             try verifyActiveScope(scope)
+            if checkpointReplaced(identifier, since: revision) { return }
             checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
             checkpoint.recentPassComplete = true
             checkpoint.estimatedSampleCount = estimate
@@ -1080,6 +1089,7 @@ public actor HealthSyncEngine {
                 earliestAuthorizedDate: checkpoint.earliestAuthorizedDate
             ).estimate
             checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
+            if checkpointReplaced(identifier, since: revision) { return }
             saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
         let pageLimit = limits.pageLimit
@@ -1100,6 +1110,7 @@ public actor HealthSyncEngine {
                 }
                 prefetched = nil
             } catch let hkError as HKError where hkError.code == .errorNoData {
+                if checkpointReplaced(identifier, since: revision) { return }
                 // No data is not an error; mark complete if this is initial backfill.
                 if !checkpoint.backfillComplete {
                     try await emitBatch(
@@ -1109,6 +1120,7 @@ public actor HealthSyncEngine {
                     )
                     checkpoint.backfillComplete = true
                 }
+                if checkpointReplaced(identifier, since: revision) { return }
                 checkpoint.lastSuccessAt = Date()
                 checkpoint.waitingForUnlock = false
                 checkpoint.needsAuthorization = false
@@ -1146,6 +1158,8 @@ public actor HealthSyncEngine {
                 uploader: uploader
             )
 
+            // A reset while this page uploaded makes its anchor stale: replay from the new checkpoint.
+            if checkpointReplaced(identifier, since: revision) { return }
             // Durable checkpoint commit: ONLY reached after every batch in this page succeeded.
             checkpoint.setAnchor(page.newAnchor)
             checkpoint.lastSuccessAt = Date()
@@ -1166,6 +1180,14 @@ public actor HealthSyncEngine {
         try verifyActiveScope(scope)
         // Round-robin long histories so one high-frequency stream cannot stall other types.
         enqueue([identifier])
+    }
+
+    /// True when an authorization change or reset replaced this type's checkpoint while a sync
+    /// awaited. The type is queued again so it restarts from the replacement.
+    private func checkpointReplaced(_ identifier: String, since revision: Int) -> Bool {
+        guard checkpointRevisions[identifier, default: 0] != revision else { return false }
+        enqueue([identifier])
+        return true
     }
 
     private struct SerializedPage: Sendable {
@@ -1215,9 +1237,15 @@ public actor HealthSyncEngine {
                 result.addedSamples, result.deletedObjects, result.newAnchor
             )
         }
-        let samples = try await HealthSpecializedReaders.serializePage(
-            added, descriptor: descriptor, healthStore: store,
-            preferredUnitString: preferredUnitString, expandQuantitySeries: expandQuantitySeries)
+        let samples: [HealthSyncSample]
+        do {
+            samples = try await HealthSpecializedReaders.serializePage(
+                added, descriptor: descriptor, healthStore: store,
+                preferredUnitString: preferredUnitString, expandQuantitySeries: expandQuantitySeries)
+        } catch let hkError as HKError where hkError.code == .errorNoData {
+            // Only an empty anchored query means "no data". Here the page has samples, so retry.
+            throw HealthSpecializedReaders.HealthSeriesReadError.sampleVanished
+        }
         return SerializedPage(
             samples: samples,
             deleted: deletedObjects.map { $0.uuid.uuidString },

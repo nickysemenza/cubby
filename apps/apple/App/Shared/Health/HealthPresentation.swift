@@ -209,7 +209,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
 
     /// The run stopped reporting while it still had work: the iPhone app was closed or suspended.
     func isRunStale(now: Date = .now) -> Bool {
-        guard let run, let runReportedAt, run.phase != .idle else { return false }
+        guard let run, let runReportedAt, run.phase != .idle, run.phase != .paused else { return false }
         return now.timeIntervalSince(runReportedAt) > Self.staleRunAfter
     }
 

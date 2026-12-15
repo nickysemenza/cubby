@@ -14,6 +14,7 @@ final class HealthSyncCoordinator {
     private var launch: Task<Void, Never>?
     private var lastReport: Date = .distantPast
     private var lastPhase: HealthSyncRunPhase?
+    private var progressReport: Task<Void, Never>?
 
     // Health delivery can launch the app without presenting a SwiftUI scene.
     func prepareBackgroundLaunch(_ model: AppModel) {
@@ -152,10 +153,14 @@ final class HealthSyncCoordinator {
                                 $0.rawValue == row.state.rawValue
                             } ?? .idle)
                     }
-                    _ = try? await client.reportHealthProgress(
-                        .init(
-                            generation: scope.generation, checks: checks,
-                            run: .value(HealthRun(snapshot.run))))
+                    let progress = HealthProgress(
+                        generation: scope.generation, checks: checks, run: .value(HealthRun(snapshot.run)))
+                    // One report in flight at a time, so a slow older report cannot land last.
+                    let previous = self.progressReport
+                    self.progressReport = Task {
+                        await previous?.value
+                        _ = try? await client.reportHealthProgress(progress)
+                    }
                 }
             }), runInitialSync: false)
         guard token == active else { return }

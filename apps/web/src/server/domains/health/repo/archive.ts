@@ -364,7 +364,8 @@ export function uploadHealth(
           .set({
             checks: input.checks,
             reportedAt: new Date(),
-            ...(input.run !== undefined && { run: input.run }),
+            // Builds without run reporting clear any run an earlier build left.
+            run: input.run ?? null,
           })
           .where(
             and(
