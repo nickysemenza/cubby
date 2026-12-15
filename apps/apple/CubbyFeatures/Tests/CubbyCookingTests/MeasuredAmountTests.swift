@@ -168,13 +168,82 @@ struct MeasuredAmountTests {
                     ["productId": "product-c", "name": "Silken tofu", "brandName": .null, "stocked": false],
                 ],
             ]))
-        #expect(comparison.amount("kcal", quantity: 50) == range(50, 70))
+        let evidence = try #require(comparison.evidence("kcal", quantity: 50))
+        #expect(evidence.bounds == MeasuredBounds(lower: 50, upper: 70))
         #expect(comparison.amount("protein", quantity: 50) == .missing)
-        #expect(comparison.calorieCoverage?.known == 2)
-        #expect(comparison.calorieCoverage?.total == 3)
-        #expect(comparison.meanCalories == 120)
-        #expect(comparison.lowestCalorieProduct == "Tofu by Example Mill")
-        #expect(comparison.highestCalorieProduct == "Firm tofu")
+        #expect(evidence.covered == 2)
+        #expect(evidence.total == 3)
+        #expect(evidence.mean == 60)
+        #expect(evidence.lowest.flatMap(\.packages).map(\.name) == ["Tofu by Example Mill"])
+        #expect(evidence.highest.flatMap(\.packages).map(\.name) == ["Firm tofu"])
         #expect(IngredientNutritionComparison(nil) == nil)
+    }
+
+    @Test func ingredientEndpointsUseExactMatchesAndGroupPackagesByFormulation() throws {
+        let comparison = try #require(
+            IngredientNutritionComparison([
+                "unit": "ml",
+                "per100": [
+                    "kcal": [
+                        "status": "complete", "lower": 12.004, "upper": 12.0045,
+                        "coverage": [
+                            "covered": 1, "total": 1, "alternativesCovered": 4, "alternativesTotal": 5,
+                            "mean": 12.0042, "lowerProductId": "product-a", "upperProductId": "product-d",
+                        ],
+                    ],
+                    "sodium": [
+                        "status": "complete", "lower": 8,
+                        "coverage": [
+                            "covered": 1, "total": 1, "alternativesCovered": 2, "alternativesTotal": 5,
+                        ],
+                    ],
+                ],
+                "products": [
+                    [
+                        "productId": "product-a", "formulationKey": "product-a",
+                        "lowerFor": ["kcal", "sodium"], "upperFor": ["sodium"],
+                    ],
+                    [
+                        "productId": "product-b", "formulationKey": "product-a",
+                        "lowerFor": ["kcal", "sodium"], "upperFor": ["sodium"],
+                    ],
+                    ["productId": "product-c", "formulationKey": "product-c", "lowerFor": ["kcal"]],
+                    ["productId": "product-d", "formulationKey": "product-d", "upperFor": ["kcal"]],
+                    [
+                        "productId": "product-e", "formulationKey": "product-e",
+                        "lowerFor": ["sodium"],
+                        "display": ["rows": [["key": "kcal", "label": "Calories", "amount": 12.004]]],
+                    ],
+                ],
+            ]))
+        let calories = try #require(comparison.evidence("kcal", quantity: 50))
+        #expect(calories.bounds == MeasuredBounds(lower: 6.002, upper: 6.00225))
+        #expect(
+            calories.lowest.map { $0.packages.map(\.id) } == [["product-a", "product-b"], ["product-c"]])
+        #expect(calories.highest.flatMap(\.packages).map(\.id) == ["product-d"])
+        let sodium = try #require(comparison.evidence("sodium", quantity: 50))
+        #expect(sodium.isPoint)
+        #expect(sodium.highest.isEmpty)
+        #expect(sodium.lowest.map { $0.packages.map(\.id) } == [["product-a", "product-b"], ["product-e"]])
+
+        let preview = try #require(comparison.preview(quantity: 50, unit: "mL", estimated: true))
+        #expect(preview.calories.bounds == calories.bounds)
+        #expect(preview.calories.hasProxy)
+        #expect(preview.hasEstimates)
+        #expect(comparison.preview(quantity: 50, unit: "g", estimated: false) == nil)
+    }
+
+    @Test func ingredientRecipePresetRequiresOneCommonPointAmountInTheComparisonUnit() throws {
+        let comparison = try #require(
+            IngredientNutritionComparison([
+                "unit": "g", "per100": [:], "products": [["productId": "product-a"]],
+            ]))
+        let single: JSONValue = ["amounts": [["value": 23.5, "unit": "g", "upperValue": .null]]]
+        #expect(comparison.recipeQuantity(from: .array([single, single])) == 23.5)
+        #expect(comparison.recipeQuantity(from: .array([single, ["amounts": []]])) == nil)
+        let range: JSONValue = ["amounts": [["value": 23.5, "unit": "g", "upperValue": 30]]]
+        #expect(comparison.recipeQuantity(from: .array([range])) == nil)
+        let volume: JSONValue = ["amounts": [["value": 23.5, "unit": "ml"]]]
+        #expect(comparison.recipeQuantity(from: .array([volume])) == nil)
     }
 }

@@ -47,6 +47,12 @@ enum FoodIdentityPresentation {
     }
 
     static func catalogNutrition(_ raw: JSONValue, reference: RecordSelection) -> CatalogFoodNutrition {
+        if let comparison = IngredientNutritionComparison(raw["nutritionComparison"]) {
+            return .init(
+                source: "Linked products", basis: "Per 100 \(comparison.unitLabel)", facts: [],
+                hasCalories: comparison.amount("kcal", quantity: 100).bounds != nil,
+                servingWeight: nil, reference: reference, ingredientComparison: comparison)
+        }
         let ingredientProduct = raw["nutritionProduct"]
         let display = raw["nutritionDisplay"] ?? ingredientProduct?["display"]
         let source: String? =
@@ -153,6 +159,7 @@ struct CatalogFoodNutrition {
     let hasCalories: Bool
     let servingWeight: Double?
     let reference: RecordSelection?
+    var ingredientComparison: IngredientNutritionComparison?
 }
 
 extension NutritionDiaryModel {
