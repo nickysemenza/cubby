@@ -11,14 +11,18 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { mock } from "~/lib/test/mock-schema";
 
+import { PreparationDecisionImpact } from "./decision-impact";
 import { PortionSheet } from "./portion-sheet";
 import type { PreparationTargetOption } from "./types";
+import type { PreparationDecisionReview } from "./use-meal-preparation-controller";
 
 const complete = (lower: number) => ({
   status: "complete" as const,
@@ -113,6 +117,7 @@ let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
 afterEach(() => {
   harness?.dispose();
   harness = undefined;
+  vi.restoreAllMocks();
 });
 function render(ui: ReactElement) {
   harness ??= createBrowserTestHarness();
@@ -120,6 +125,105 @@ function render(ui: ReactElement) {
 }
 
 describe("PortionSheet", () => {
+  it("reviews leftovers and saves choices only after confirming the exact batch", async () => {
+    const request: PreparationDecisionReview = {
+      mealId: source.sourceMeal.id,
+      mealRecipeId: source.mealRecipeId,
+      previous: undefined,
+      decisions: {
+        filling: { productId: testShortcode("product", "PRD-4K7M") },
+      },
+    };
+    const mutation = vi.fn(async (_request: PreparationDecisionReview) => {});
+    const batchView = {
+      ...view,
+      preparations: [
+        {
+          ...source,
+          portions: [
+            ...source.portions,
+            {
+              ...source.portions[0]!,
+              servedHere: false,
+              targetMeal: {
+                id: testShortcode("meal", "MEL-5K7M"),
+                name: "Lunch",
+                date: "2026-09-01",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const refresh = vi
+      .spyOn(meal.getPreparations, "call")
+      .mockResolvedValue(batchView);
+    const getPreparation = meal.getPreparations.queryOptions;
+    vi.spyOn(meal.getPreparations, "queryOptions").mockImplementation(
+      (input) => ({
+        ...getPreparation(input),
+        queryFn: async () => batchView,
+      }),
+    );
+    const explainCosting = recipe.explainCosting.queryOptions;
+    vi.spyOn(recipe.explainCosting, "queryOptions").mockImplementation(
+      (input) => ({
+        ...explainCosting(input),
+        queryFn: async () =>
+          mock(recipe.explainCosting.definition.output, {
+            overrides: {
+              computed: {
+                totals: nutritionTotals(10, 1500, 80),
+                complete: true,
+                diagnostics: [],
+                usdaMisses: [],
+              },
+            },
+          }),
+      }),
+    );
+    function ReviewFixture() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Review choices
+          </button>
+          {open && (
+            <PreparationDecisionImpact
+              request={request}
+              onDismiss={() => setOpen(false)}
+              onSave={mutation}
+            />
+          )}
+        </>
+      );
+    }
+
+    render(<ReviewFixture />);
+    fireEvent.click(screen.getByRole("button", { name: "Review choices" }));
+    expect(
+      await screen.findByText("Member A · Lunch · Leftovers"),
+    ).toBeVisible();
+    expect(screen.getAllByText("600 kcal")).toHaveLength(2);
+    expect(mutation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(mutation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Review choices" }));
+    const save = await screen.findByRole("button", {
+      name: "Save to this batch",
+    });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(mutation).toHaveBeenCalledExactlyOnceWith(request),
+    );
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(
+      { mealId: request.mealId },
+      { consistency: "strong" },
+    );
+  });
+
   it("sends its rendered save through the meal preparation operation contract", async () => {
     const requests: unknown[] = [];
     const saveOperation = meal.savePreparation.withTransport(

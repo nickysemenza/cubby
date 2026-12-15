@@ -16,7 +16,6 @@ import { meal as mealOperations } from "~/integrations/tanstack-query/generated/
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { formatYieldContainersLabel } from "~/lib/preparation-yield";
-import { showErrorToast } from "~/ui/primitives/error-details";
 
 import type {
   MealPreparationsView,
@@ -31,6 +30,13 @@ export type PreparationSourceChoice = {
   mealRecipeId: string;
   label: string;
   servings: number | null;
+};
+
+export type PreparationDecisionReview = {
+  mealId: MealShortcode;
+  mealRecipeId: MealRecipeId;
+  previous: RecipeDecisions | undefined;
+  decisions: RecipeDecisions;
 };
 
 function sourceChoicesFor(
@@ -95,6 +101,8 @@ export function useMealPreparationController({
   const [sourceSelectionId, setSourceSelectionId] = useState<string | null>(
     null,
   );
+  const [decisionReview, setDecisionReview] =
+    useState<PreparationDecisionReview | null>(null);
   const preparationQuery = useQuery(
     mealOperations.getPreparations.queryOptions({ mealId }),
   );
@@ -192,15 +200,9 @@ export function useMealPreparationController({
   );
   const updateDecisionsMutation = useMutation(
     mealOperations.updateRecipe.mutationOptions({
-      onSuccess: async () => {
-        await Promise.all([
-          preparationQuery.refetch(),
-          sourcePreparationQuery.refetch(),
-        ]);
+      onSuccess: () => {
+        setDecisionReview(null);
         invalidate();
-      },
-      onError: (error) => {
-        showErrorToast(error);
       },
     }),
   );
@@ -217,6 +219,8 @@ export function useMealPreparationController({
     openMealRecipeId,
     isSaving: savePreparationMutation.isPending,
     isUpdatingDecisions: updateDecisionsMutation.isPending,
+    decisionReview,
+    setDecisionReview,
     setSourcePickerOpen,
     setSourceSelectionId,
     openCurrentPreparation: (id: string) => {
@@ -236,13 +240,10 @@ export function useMealPreparationController({
     save: async (request: PreparationSaveRequest) => {
       await savePreparationMutation.mutateAsync(request);
     },
-    updateDecisions: async (
-      mealRecipeId: MealRecipeId,
-      decisions: RecipeDecisions,
-    ) => {
+    saveDecisions: async (request: PreparationDecisionReview) => {
       await updateDecisionsMutation.mutateAsync({
-        id: mealRecipeId,
-        decisions,
+        id: request.mealRecipeId,
+        decisions: request.decisions,
       });
     },
     refetchPreparations: () => preparationQuery.refetch(),
@@ -260,6 +261,8 @@ export function useMealPreparationController({
     openMealRecipeId: string | null;
     isSaving: boolean;
     isUpdatingDecisions: boolean;
+    decisionReview: PreparationDecisionReview | null;
+    setDecisionReview: typeof setDecisionReview;
     setSourcePickerOpen: typeof setSourcePickerOpen;
     setSourceSelectionId: typeof setSourceSelectionId;
     openCurrentPreparation: (id: string) => void;
@@ -267,10 +270,7 @@ export function useMealPreparationController({
     chooseSource: () => void;
     closePreparation: () => void;
     save: (request: PreparationSaveRequest) => Promise<void>;
-    updateDecisions: (
-      mealRecipeId: MealRecipeId,
-      decisions: RecipeDecisions,
-    ) => Promise<void>;
+    saveDecisions: (request: PreparationDecisionReview) => Promise<void>;
     refetchPreparations: typeof preparationQuery.refetch;
   };
 }

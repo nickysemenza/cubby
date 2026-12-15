@@ -1,6 +1,9 @@
 import type { DayCompletenessReview } from "@cubby/schemas/coaching";
 import {
   type CompactNutrientEstimate,
+  type DiaryCalorieContributor,
+  type DiaryCalorieContributors,
+  type DiaryCalorieGapReason,
   type DiaryCombinationSuggestion,
   type DiaryFoodDraft,
   type DiaryFoodSource,
@@ -20,17 +23,22 @@ import type {
   ProductShortcode,
   RecipeId,
 } from "@cubby/schemas/identifiers";
-import type { MealNutritionOut } from "@cubby/schemas/meal";
+import type { MealNutritionFood, MealNutritionOut } from "@cubby/schemas/meal";
 import type { MealType } from "@cubby/schemas/meal-classification";
 import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
-import type {
-  MeasureEstimate,
-  NutritionTotals,
+import {
+  estimateCoverage,
+  hasKnownEstimate,
+  type MeasureEstimate,
+  type NutritionTotals,
 } from "@cubby/schemas/nutrition";
 import { groupBy } from "es-toolkit";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
-import { countsAsActualIntake } from "~/lib/meal-intake";
+import {
+  countsAsActualIntake,
+  countsAsProjectedIntake,
+} from "~/lib/meal-intake";
 import {
   learnUsualServing,
   type ServingObservation,
@@ -94,6 +102,63 @@ export interface DiaryDayCoaching {
   targets: DiaryTargets | null;
 }
 
+function calorieContributor(food: MealNutritionFood): DiaryCalorieContributor {
+  const kcal = food.totals.nutrition.kcal;
+  const coverage = estimateCoverage(kcal);
+  const gapReasons: DiaryCalorieGapReason[] = [];
+  if (kcal.status === "pending") gapReasons.push(kcal.reason);
+  if (kcal.status === "unavailable" && kcal.reason !== "not_applicable") {
+    gapReasons.push(
+      kcal.reason === "yield_missing" ? "yield_missing" : "no_data",
+    );
+  }
+  if (kcal.status === "partial") gapReasons.push("partial");
+  if (
+    coverage?.alternativesCovered != null &&
+    coverage.alternativesTotal != null &&
+    coverage.alternativesCovered < coverage.alternativesTotal
+  ) {
+    gapReasons.push("missing_alternatives");
+  }
+  if (food.isEstimate) gapReasons.push("estimated");
+  return {
+    name: food.name,
+    intakeState: food.intakeState,
+    kcal: compactEstimateValue(kcal),
+    gapReasons,
+  };
+}
+
+function calorieContributors(
+  foods: readonly MealNutritionFood[],
+): DiaryCalorieContributors {
+  const lower = (food: MealNutritionFood) => {
+    const estimate = food.totals.nutrition.kcal;
+    return hasKnownEstimate(estimate) ? estimate.lower : 0;
+  };
+  const largest = foods
+    .filter((food) => lower(food) > 0)
+    .sort(
+      (a, b) =>
+        lower(b) - lower(a) ||
+        Number(countsAsActualIntake(b.intakeState)) -
+          Number(countsAsActualIntake(a.intakeState)) ||
+        a.name.localeCompare(b.name),
+    )
+    .slice(0, 3)
+    .map(calorieContributor);
+  const gaps = foods
+    .map(calorieContributor)
+    .filter((row) => row.gapReasons.length > 0)
+    .sort(
+      (a, b) =>
+        Number(a.kcal !== null && a.kcal !== "pending") -
+          Number(b.kcal !== null && b.kcal !== "pending") ||
+        a.name.localeCompare(b.name),
+    );
+  return { largest, gaps: gaps.slice(0, 3), gapCount: gaps.length };
+}
+
 /** One person's diary day from the household nutrition read for that date. */
 export function diaryDay(params: {
   date: string;
@@ -106,9 +171,13 @@ export function diaryDay(params: {
     (candidate) => candidate.eater.id === params.ledgerPartyId,
   );
   const foods = person?.foods ?? [];
-  const eaten = foods.filter((food) =>
+  const actualFoods = foods.filter((food) =>
     countsAsActualIntake(food.intakeState),
-  ).length;
+  );
+  const projectedFoods = foods.filter((food) =>
+    countsAsProjectedIntake(food.intakeState),
+  );
+  const eaten = actualFoods.length;
   const planned = foods.filter((food) => food.intakeState === "planned").length;
   const skipped = foods.filter((food) => food.intakeState === "skipped").length;
   const slotCounts = new Map<MealType | null, number>();
@@ -136,6 +205,14 @@ export function diaryDay(params: {
     projectedNutrition: person
       ? macros(person.projectedTotals)
       : UNKNOWN_MACROS,
+    ...(projectedFoods.length > 0
+      ? {
+          contributors: {
+            actual: calorieContributors(actualFoods),
+            projected: calorieContributors(projectedFoods),
+          },
+        }
+      : {}),
     mealTypes: [...slotCounts]
       .map(([mealType, entries]) => ({ mealType, entries }))
       .sort((a, b) => slotRank(a.mealType) - slotRank(b.mealType)),

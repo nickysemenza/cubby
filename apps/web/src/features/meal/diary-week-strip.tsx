@@ -1,4 +1,9 @@
-import type { DiaryWeekDay, DiaryWeekOut } from "@cubby/schemas/diary";
+import type {
+  DiaryCalorieContributors,
+  DiaryCalorieGapReason,
+  DiaryWeekDay,
+  DiaryWeekOut,
+} from "@cubby/schemas/diary";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { cn } from "cn";
 
@@ -6,6 +11,7 @@ import { REVIEW_CHOICE_LABELS } from "~/features/coaching/coaching-model";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { amountRange } from "./meal-measurement";
 
@@ -66,6 +72,62 @@ function describeDay(day: DiaryWeekDay) {
     .join(", ");
 }
 
+const CALORIE_GAP_LABELS = {
+  no_data: "Nutrition missing",
+  yield_missing: "Yield missing",
+  totals_missing: "Totals pending",
+  totals_stale: "Totals stale",
+  partial: "Known subtotal",
+  missing_alternatives: "Some alternatives lack nutrition",
+  estimated: "Rough estimate",
+} satisfies Record<DiaryCalorieGapReason, string>;
+
+function CalorieContributors({
+  heading,
+  rows,
+}: {
+  heading: string;
+  rows: DiaryCalorieContributors;
+}) {
+  if (rows.largest.length === 0 && rows.gapCount === 0) return null;
+  return (
+    <section className="grid gap-1 text-xs">
+      <h4 className="font-medium">{heading}</h4>
+      <ul className="grid gap-0.5">
+        {rows.largest.map((row, index) => (
+          // oxlint-disable-next-line react/no-array-index-key -- Snapshot rank disambiguates repeat entries of the same food.
+          <li key={`${row.name}-${index}`}>
+            {row.name} · {describeCalories(row.kcal, undefined)}
+            {row.intakeState === "planned" && " · Planned"}
+            {row.intakeState === "assumed_eaten" && " · Assumed eaten"}
+          </li>
+        ))}
+      </ul>
+      {rows.gapCount > 0 && (
+        <div className="text-muted-foreground">
+          <h5 className="font-medium">Gaps and estimates</h5>
+          <ul className="grid gap-0.5">
+            {rows.gaps.map((row, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- Snapshot rank disambiguates repeat entries of the same food.
+              <li key={`${row.name}-${index}`}>
+                {row.name} ·{" "}
+                {row.gapReasons
+                  .map((reason) => CALORIE_GAP_LABELS[reason])
+                  .join(" · ")}
+                {row.intakeState === "planned" && " · Planned"}
+                {row.intakeState === "assumed_eaten" && " · Assumed eaten"}
+              </li>
+            ))}
+          </ul>
+          {rows.gapCount > rows.gaps.length && (
+            <p>{formatCount(rows.gapCount - rows.gaps.length)} more</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function DiaryWeekStrip({
   date,
   today,
@@ -81,7 +143,13 @@ export function DiaryWeekStrip({
   from: string;
   onSelect: (date: string) => void;
 }) {
-  return (
+  const explanations = members.flatMap((member, index) => {
+    const day = weeks[index]?.data?.days.find((entry) => entry.date === date);
+    return day?.contributors
+      ? [{ member, planned: day.planned, contributors: day.contributors }]
+      : [];
+  });
+  const strip = (
     <nav
       aria-label="Diary week"
       className="grid grid-cols-7 gap-1 border-b border-border pb-2 sm:gap-2"
@@ -230,5 +298,33 @@ export function DiaryWeekStrip({
         );
       })}
     </nav>
+  );
+  return (
+    <>
+      {strip}
+      {explanations.length > 0 && (
+        <Disclosure summary="Explain selected day's calories" keepFolded>
+          <div className="grid gap-3">
+            {explanations.map(({ member, planned, contributors }) => (
+              <div key={member.id} className="grid gap-2">
+                {members.length > 1 && (
+                  <h3 className="text-sm font-medium">{member.name}</h3>
+                )}
+                <CalorieContributors
+                  heading="Largest eaten contributions"
+                  rows={contributors.actual}
+                />
+                {planned > 0 && (
+                  <CalorieContributors
+                    heading="Largest contributions with plans"
+                    rows={contributors.projected}
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        </Disclosure>
+      )}
+    </>
   );
 }
