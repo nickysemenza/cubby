@@ -556,6 +556,8 @@ function renderUpdater() {
   const bannerText = byId("update-banner-text");
   const bannerMsg = byId("update-banner-msg");
   const checkRow = byId("updater-check-row");
+  const inlineReload = byId<HTMLButtonElement>("updater-inline-reload");
+  const inlineMsg = byId("updater-inline-msg");
   const statusText = byId("updater-status-text");
   const devRow = byId("updater-dev-row");
   const devLabel = byId("updater-dev-label");
@@ -564,6 +566,8 @@ function renderUpdater() {
     banner.hidden = true;
     checkRow.hidden = true;
     devRow.hidden = true;
+    inlineReload.hidden = true;
+    inlineMsg.hidden = true;
     return;
   }
 
@@ -573,11 +577,14 @@ function renderUpdater() {
     updaterStatus.stagedVersion !== updaterStatus.runningVersion,
   );
   banner.hidden = !hasStaged;
+  inlineReload.hidden = !hasStaged;
   if (hasStaged) {
     bannerText.textContent = `Update ${updaterStatus.stagedVersion} ready`;
   }
   bannerMsg.hidden = !updaterMessage;
   bannerMsg.textContent = updaterMessage ?? "";
+  inlineMsg.hidden = !updaterMessage;
+  inlineMsg.textContent = updaterMessage ?? "";
 
   if (updaterStatus.status === "up_to_date") {
     statusText.textContent = `Up to date (v${updaterStatus.runningVersion})`;
@@ -3041,9 +3048,11 @@ connectForm.addEventListener("submit", (event) => {
   })();
 });
 
-byId("update-reload").addEventListener("click", () => {
-  const btn = byId<HTMLButtonElement>("update-reload");
-  btn.disabled = true;
+function triggerStagedUpdateReload() {
+  const bannerBtn = byId<HTMLButtonElement>("update-reload");
+  const inlineBtn = byId<HTMLButtonElement>("updater-inline-reload");
+  bannerBtn.disabled = true;
+  inlineBtn.disabled = true;
   updaterMessage = "Applying update…";
   renderUpdater();
   void sendToWorker<{ ok: boolean; deferred?: boolean; message?: string }>({
@@ -3051,13 +3060,20 @@ byId("update-reload").addEventListener("click", () => {
   })
     .catch(() => null)
     .then((res) => {
-      btn.disabled = false;
+      bannerBtn.disabled = false;
+      inlineBtn.disabled = false;
       if (!res?.ok) {
         updaterMessage = res?.message ?? "Could not reload right now.";
         renderUpdater();
       }
     });
-});
+}
+
+byId("update-reload").addEventListener("click", triggerStagedUpdateReload);
+byId("updater-inline-reload").addEventListener(
+  "click",
+  triggerStagedUpdateReload,
+);
 
 byId("updater-check").addEventListener("click", () => {
   const btn = byId<HTMLButtonElement>("updater-check");

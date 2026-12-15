@@ -188,10 +188,16 @@
         <summary>Capture settings</summary>
         <ul id="permission-settings">
           <li id="updater-check-row" class="updater-row" hidden>
-            <button id="updater-check" class="secondary" type="button">
-              Check for updates
-            </button>
-            <span id="updater-status-text" class="muted"></span>
+            <div class="updater-check-controls">
+              <button id="updater-check" class="secondary" type="button">
+                Check for updates
+              </button>
+              <button id="updater-inline-reload" type="button" hidden>
+                Reload now
+              </button>
+              <span id="updater-status-text" class="muted"></span>
+            </div>
+            <p id="updater-inline-msg" class="muted" role="status" hidden></p>
           </li>
           <li id="updater-dev-row" class="updater-dev-row" hidden>
             <strong id="updater-dev-label">Local build</strong>

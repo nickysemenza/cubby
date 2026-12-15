@@ -141,9 +141,30 @@ function setupContextMenus() {
   }
 }
 
+async function reinjectBridgeIntoCubbyTabs() {
+  if (
+    typeof chrome.tabs?.query !== "function" ||
+    typeof chrome.scripting?.executeScript !== "function"
+  )
+    return;
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  for (const tab of tabs) {
+    if (tab.id === undefined || !tab.url || !URL.canParse(tab.url)) continue;
+    const origin = new URL(tab.url).origin;
+    if (!isAllowedCaptureOrigin(origin)) continue;
+    await chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id },
+        files: ["cubby-bridge.js"],
+      })
+      .catch(() => {});
+  }
+}
+
 async function startup() {
   await prepareStorage();
   setupContextMenus();
+  await reinjectBridgeIntoCubbyTabs();
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
     await chrome.alarms.create(CONFIG_ALARM, { periodInMinutes: 15 });
   if (!(await chrome.alarms.get(TASKS_ALARM)))
@@ -1341,7 +1362,10 @@ async function runPopupQuickAction(
   return { ok: true, result: res.body };
 }
 
-async function handle(request: WorkerRequest): Promise<unknown> {
+async function handle(
+  request: WorkerRequest,
+  sender?: chrome.runtime.MessageSender,
+): Promise<unknown> {
   switch (request.type) {
     case "clip":
       if (isUpdateActivating()) {
@@ -1439,11 +1463,11 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       });
     case "updater-activate":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        allowOpenPopup: true,
+        initiatorDocumentId: sender?.documentId ?? null,
       });
     case "updater-reset-release":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        allowOpenPopup: true,
+        initiatorDocumentId: sender?.documentId ?? null,
         resetToRelease: true,
       });
   }
@@ -1481,6 +1505,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   // All other messages come strictly from the extension's own pages.
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
-  void handle(message as WorkerRequest).then(reply, () => reply(null));
+  void handle(message as WorkerRequest, sender).then(reply, () => reply(null));
   return true;
 });

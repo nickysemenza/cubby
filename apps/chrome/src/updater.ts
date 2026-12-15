@@ -56,16 +56,22 @@ function callHost(cmd: NativeCmd): Promise<UpdaterStatus | null> {
   });
 }
 
-async function hasOpenExtensionUi(allowPopup: boolean): Promise<boolean> {
+async function hasOpenExtensionUi(
+  excludeDocumentId?: string | null,
+): Promise<boolean> {
   const getContexts = (
     chrome.runtime as unknown as {
-      getContexts?: (filter: { contextTypes: string[] }) => Promise<unknown[]>;
+      getContexts?: (filter: {
+        contextTypes: string[];
+      }) => Promise<Array<{ documentId?: string }>>;
     }
   ).getContexts;
   if (typeof getContexts !== "function") return false;
-  const types = allowPopup ? ["SIDE_PANEL"] : ["POPUP", "SIDE_PANEL"];
-  const contexts = await getContexts({ contextTypes: types }).catch(() => []);
-  return contexts.length > 0;
+  const contexts = await getContexts({
+    contextTypes: ["POPUP", "SIDE_PANEL"],
+  }).catch(() => []);
+  if (!excludeDocumentId) return contexts.length > 0;
+  return contexts.some((ctx) => ctx.documentId !== excludeDocumentId);
 }
 
 async function hasActiveRun(): Promise<boolean> {
@@ -86,10 +92,13 @@ export function getUpdaterStatus(): Promise<UpdaterStatus | null> {
  */
 export async function tryActivateStagedUpdate(
   isBusy: () => boolean,
-  options: { allowOpenPopup?: boolean; resetToRelease?: boolean } = {},
+  options: {
+    initiatorDocumentId?: string | null;
+    resetToRelease?: boolean;
+  } = {},
 ): Promise<{ ok: boolean; deferred?: boolean; message?: string }> {
   if (!UPDATER_ENABLED) return { ok: false, message: "Updater disabled." };
-  const allowOpenPopup = Boolean(options.allowOpenPopup);
+  const initiatorDocumentId = options.initiatorDocumentId ?? null;
   const resetToRelease = Boolean(options.resetToRelease);
 
   return navigator.locks.request(
@@ -110,11 +119,11 @@ export async function tryActivateStagedUpdate(
           message: "Waiting for active work to finish.",
         };
       }
-      if (await hasOpenExtensionUi(allowOpenPopup)) {
+      if (await hasOpenExtensionUi(initiatorDocumentId)) {
         return {
           ok: false,
           deferred: true,
-          message: "Deferred while popup or Side Panel is open.",
+          message: "Close the other Cubby panel or popup to reload.",
         };
       }
 
@@ -154,7 +163,7 @@ export async function checkAndMaybeActivateUpdate(
     checked.stagedVersion &&
     checked.stagedVersion !== checked.runningVersion
   ) {
-    await tryActivateStagedUpdate(isBusy, { allowOpenPopup: false });
+    await tryActivateStagedUpdate(isBusy);
   }
   return checked;
 }

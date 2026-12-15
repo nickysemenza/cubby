@@ -402,29 +402,60 @@ function GrantRow({
   );
 }
 
-/** Every key this member issued, live first; revoked ones stay for the record. */
+const ACTIVE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+function isRecentlyActiveGrant(
+  grant: BrowserCompanionGrantSummary,
+  nowMs: number,
+): boolean {
+  if (grant.revokedAt !== null) return false;
+  if (!grant.lastSeenAt) return false;
+  const seenMs = Date.parse(grant.lastSeenAt);
+  return Number.isFinite(seenMs) && nowMs - seenMs <= ACTIVE_WINDOW_MS;
+}
+
+/** Active browsers first; never-synced, inactive, and revoked entries fold into history. */
 export function ConnectedBrowserList({
   grants,
 }: {
   grants: readonly BrowserCompanionGrantSummary[];
 }) {
   const revoke = useRevokeBrowserGrant();
-  const ordered = [...grants].sort(
-    (a, b) =>
-      Number(a.revokedAt !== null) - Number(b.revokedAt !== null) ||
-      b.createdAt.localeCompare(a.createdAt),
-  );
+  const displayNow = useDisplayNow();
+  const nowMs = displayNow ?? Date.now();
+  const sortRecent = (
+    a: BrowserCompanionGrantSummary,
+    b: BrowserCompanionGrantSummary,
+  ) =>
+    (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "") ||
+    b.createdAt.localeCompare(a.createdAt);
+
+  const active = grants
+    .filter((grant) => isRecentlyActiveGrant(grant, nowMs))
+    .sort(sortRecent);
+  const history = grants
+    .filter((grant) => !isRecentlyActiveGrant(grant, nowMs))
+    .sort(
+      (a, b) =>
+        Number(a.revokedAt !== null) - Number(b.revokedAt !== null) ||
+        sortRecent(a, b),
+    );
+  const hasAnyLive = grants.some((grant) => grant.revokedAt === null);
+
   return (
     <Stack gap="xs">
-      {grants.every((grant) => grant.revokedAt !== null) ? (
+      {!hasAnyLive ? (
         <EmptyState size="inline">No browser is connected yet.</EmptyState>
-      ) : null}
-      {ordered.length > 0 ? (
+      ) : active.length === 0 ? (
+        <EmptyState size="inline">
+          No recently active browser yet. Open the extension to sync.
+        </EmptyState>
+      ) : (
         <ul
           aria-label="Connected browsers"
           className="flex flex-col divide-y divide-border"
         >
-          {ordered.map((grant) => (
+          {active.map((grant) => (
             <GrantRow
               key={grant.id}
               grant={grant}
@@ -435,6 +466,28 @@ export function ConnectedBrowserList({
             />
           ))}
         </ul>
+      )}
+      {history.length > 0 ? (
+        <Disclosure
+          summary={`Inactive & history (${history.length})`}
+          keepFolded
+        >
+          <ul
+            aria-label="Inactive and revoked browsers"
+            className="mt-1 flex flex-col divide-y divide-border"
+          >
+            {history.map((grant) => (
+              <GrantRow
+                key={grant.id}
+                grant={grant}
+                revoking={
+                  revoke.isPending && revoke.variables?.grantId === grant.id
+                }
+                onRevoke={(grantId) => revoke.mutate({ grantId })}
+              />
+            ))}
+          </ul>
+        </Disclosure>
       ) : null}
       {revoke.isError ? (
         <ActionFailureNotice

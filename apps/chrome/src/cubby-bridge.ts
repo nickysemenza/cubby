@@ -7,50 +7,88 @@
  * requests from the Cubby web app to the service worker. Never reads storage or
  * tokens directly.
  */
-const BRIDGE_CHANNEL = "cubby-capture-bridge";
+(() => {
+  const BRIDGE_CHANNEL = "cubby-capture-bridge";
+  const BRIDGE_PROTOCOL = 2;
+  const CLEANUP_KEY = "__cubbyCaptureBridgeCleanup";
 
-try {
-  const version = chrome.runtime.getManifest().version;
-  document.documentElement.dataset["cubbyCaptureVersion"] = version;
-} catch {
-  // Ignore if DOM isn't ready yet.
-}
+  type BridgeEnvelope = {
+    channel?: unknown;
+    direction?: unknown;
+    requestId?: unknown;
+    command?: unknown;
+    payload?: unknown;
+  };
 
-type BridgeEnvelope = {
-  channel?: unknown;
-  direction?: unknown;
-  requestId?: unknown;
-  command?: unknown;
-  payload?: unknown;
-};
+  type BridgeWindow = Window & { [CLEANUP_KEY]?: () => void };
 
-window.addEventListener("message", (event: MessageEvent) => {
-  if (event.source !== window || event.origin !== window.location.origin)
+  let version: string | null = null;
+  try {
+    version = chrome.runtime.getManifest().version;
+    document.documentElement.dataset["cubbyCaptureVersion"] = version;
+    document.documentElement.dataset["cubbyCaptureBridgeProtocol"] =
+      String(BRIDGE_PROTOCOL);
+  } catch {
     return;
-  const data = event.data as BridgeEnvelope | null | undefined;
-  if (
-    !data ||
-    data.channel !== BRIDGE_CHANNEL ||
-    data.direction !== "web-to-ext" ||
-    typeof data.requestId !== "string" ||
-    typeof data.command !== "string"
-  )
-    return;
+  }
 
-  const requestId = data.requestId;
-  void chrome.runtime
-    .sendMessage({
-      type: "bridge",
-      command: data.command,
-      payload: data.payload,
-      origin: window.location.origin,
-    })
-    .then(
-      (response) => {
+  const hostWindow = window as BridgeWindow;
+  hostWindow[CLEANUP_KEY]?.();
+
+  const isContextInvalidated = (error: unknown): boolean => {
+    if (!chrome.runtime?.id) return true;
+    const message = error instanceof Error ? error.message : String(error);
+    return /extension context invalidated/iu.test(message);
+  };
+
+  const detach = () => {
+    window.removeEventListener("message", onMessage);
+    if (hostWindow[CLEANUP_KEY] === detach) {
+      delete hostWindow[CLEANUP_KEY];
+    }
+    if (
+      version &&
+      document.documentElement.dataset["cubbyCaptureVersion"] === version
+    ) {
+      delete document.documentElement.dataset["cubbyCaptureVersion"];
+      delete document.documentElement.dataset["cubbyCaptureBridgeProtocol"];
+    }
+  };
+
+  const onMessage = (event: MessageEvent) => {
+    if (event.source !== window || event.origin !== window.location.origin)
+      return;
+    const data = event.data as BridgeEnvelope | null | undefined;
+    if (
+      !data ||
+      data.channel !== BRIDGE_CHANNEL ||
+      data.direction !== "web-to-ext" ||
+      typeof data.requestId !== "string" ||
+      typeof data.command !== "string"
+    )
+      return;
+
+    const requestId = data.requestId;
+    const command = data.command;
+    const payload = data.payload;
+
+    void (async () => {
+      try {
+        if (!chrome.runtime?.id) {
+          detach();
+          return;
+        }
+        const response = await chrome.runtime.sendMessage({
+          type: "bridge",
+          command,
+          payload,
+          origin: window.location.origin,
+        });
         window.postMessage(
           {
             channel: BRIDGE_CHANNEL,
             direction: "ext-to-web",
+            protocol: BRIDGE_PROTOCOL,
             requestId,
             ...(response && typeof response === "object"
               ? response
@@ -58,12 +96,18 @@ window.addEventListener("message", (event: MessageEvent) => {
           },
           window.location.origin,
         );
-      },
-      (error: unknown) => {
+      } catch (error: unknown) {
+        if (isContextInvalidated(error)) {
+          // Detach silently so a freshly reinjected bridge (or clean timeout)
+          // handles the request without racing a stale error reply.
+          detach();
+          return;
+        }
         window.postMessage(
           {
             channel: BRIDGE_CHANNEL,
             direction: "ext-to-web",
+            protocol: BRIDGE_PROTOCOL,
             requestId,
             ok: false,
             error:
@@ -71,6 +115,10 @@ window.addEventListener("message", (event: MessageEvent) => {
           },
           window.location.origin,
         );
-      },
-    );
-});
+      }
+    })();
+  };
+
+  hostWindow[CLEANUP_KEY] = detach;
+  window.addEventListener("message", onMessage);
+})();
