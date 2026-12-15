@@ -17,6 +17,17 @@ function bounds(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
     : null;
 }
 
+function coverageNote(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
+  if (!value || typeof value !== "object") return "";
+  if (value.alternativesTotal != null)
+    return `${value.alternativesCovered === 1 ? "Proxy" : "Coverage"} ${value.alternativesCovered}/${value.alternativesTotal}`;
+  return value.partial
+    ? "Known subtotal"
+    : value.inferredZero
+      ? "Includes inferred zero"
+      : "";
+}
+
 function describeCalories(
   value: DiaryWeekDay["nutrition"]["kcal"],
   target: number | undefined,
@@ -25,7 +36,7 @@ function describeCalories(
   if (!interval)
     return value === "pending" ? "Calories pending" : "No calorie data";
   const result = amountRange(interval.lower, interval.upper, 0, target);
-  return `${result.spoken} kilocalories${target == null ? "" : ` of ${formatCount(target)} target`}${interval.partial ? ", known subtotal" : ""}`;
+  return `${result.spoken} kilocalories${target == null ? "" : ` of ${formatCount(target)} target`}${coverageNote(value) ? `, ${coverageNote(value)}` : ""}`;
 }
 
 const DAY_LABELS = {
@@ -200,13 +211,20 @@ export function DiaryWeekStrip({
               aria-hidden="true"
               className="hidden min-h-4 text-2xs md:block"
             >
-              {details.length === 1 && details[0]?.day
-                ? details[0].day.review
-                  ? REVIEW_CHOICE_LABELS[details[0].day.review.completeness]
-                  : DAY_LABELS[details[0].day.status]
-                : details.some(({ day }) => day != null)
-                  ? `${formatCount(details.reduce((count, { day }) => count + (day?.eaten ?? 0), 0))} eaten`
-                  : null}
+              {details
+                .map(
+                  ({ day }) =>
+                    coverageNote(day?.nutrition.kcal) ||
+                    coverageNote(day?.projectedNutrition.kcal),
+                )
+                .find(Boolean) ||
+                (details.length === 1 && details[0]?.day
+                  ? details[0].day.review
+                    ? REVIEW_CHOICE_LABELS[details[0].day.review.completeness]
+                    : DAY_LABELS[details[0].day.status]
+                  : details.some(({ day }) => day != null)
+                    ? `${formatCount(details.reduce((count, { day }) => count + (day?.eaten ?? 0), 0))} eaten`
+                    : null)}
             </span>
           </button>
         );

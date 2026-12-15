@@ -45,6 +45,9 @@ export const compactNutrientEstimate = z.union([
     lower: z.number(),
     upper: z.number().nullable(),
     partial: z.boolean(),
+    alternativesCovered: z.number().int().nonnegative().optional(),
+    alternativesTotal: z.number().int().positive().optional(),
+    inferredZero: z.number().int().nonnegative().optional(),
   }),
 ]);
 export type CompactNutrientEstimate = z.infer<typeof compactNutrientEstimate>;

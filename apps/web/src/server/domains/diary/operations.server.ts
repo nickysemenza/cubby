@@ -287,10 +287,6 @@ export async function diaryUsualAmounts(
 const distinctRecipes = (usages: readonly { recipeId: string }[]) =>
   new Set(usages.map((usage) => usage.recipeId)).size;
 
-const kcalBounds = (
-  value: number | { lower: number; upper: number | null } | null,
-) => (typeof value === "number" ? { lower: value, upper: null } : value);
-
 /** Members whose diary the caller may read; refusals narrow the breakdown. */
 async function readableMembers(
   context: DiaryContext,
@@ -354,13 +350,11 @@ export async function diaryFoodEditImpact(
           }
         : null;
   const currentKcal = proposal
-    ? kcalBounds(
-        await currentFoodKcal(
-          context.db,
-          context.usdaClient,
-          input.subject,
-          proposal.amount,
-        ),
+    ? await currentFoodKcal(
+        context.db,
+        context.usdaClient,
+        input.subject,
+        proposal.amount,
       )
     : null;
   const deltaLower =

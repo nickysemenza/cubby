@@ -3,6 +3,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { groupBy } from "es-toolkit";
 
+import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
+import { formatEstimate } from "~/lib/nutrition-format";
 import {
   preparationCue,
   productNutritionProvenance,
@@ -12,8 +14,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { ingredient } from "~/server/db/schema";
 import { selectNutritionProduct } from "~/server/domains/ingredient/repo/nutrition-product";
 import {
-  kcalFact,
-  kcalPer100g,
   loadStoredNutritionProducts,
   provenanceFact,
 } from "~/server/domains/product/repo/nutrition-facts";
@@ -62,25 +62,29 @@ export const loadIngredientFacts: SearchFactLoader = async (db, refs) => {
     rows.map((row) => {
       const { parent: source } = row;
       const conserved = source && row.nutritionMode === "conserved";
+      const candidates = productsOf(conserved ? source.id : row.id);
       const provenance = productNutritionProvenance(
-        selectNutritionProduct(productsOf(conserved ? source.id : row.id)),
+        candidates.length === 1 ? selectNutritionProduct(candidates) : null,
       );
-      const per100 = kcalPer100g({
-        kind: "ingredient",
-        ingredient: { naKinds: row.naKinds, product: productsOf(row.id) },
-        ...(source && row.yieldFactor != null && row.nutritionMode
-          ? {
-              derivedSource: {
-                ingredient: {
-                  naKinds: source.naKinds,
-                  product: productsOf(source.id),
+      const per100 = calculateFoodAmount(
+        { value: 100, unit: "g" },
+        {
+          kind: "ingredient",
+          ingredient: { naKinds: row.naKinds, product: productsOf(row.id) },
+          ...(source && row.yieldFactor != null && row.nutritionMode
+            ? {
+                derivedSource: {
+                  ingredient: {
+                    naKinds: source.naKinds,
+                    product: productsOf(source.id),
+                  },
+                  yieldFactor: row.yieldFactor,
+                  nutritionMode: row.nutritionMode,
                 },
-                yieldFactor: row.yieldFactor,
-                nutritionMode: row.nutritionMode,
-              },
-            }
-          : {}),
-      });
+              }
+            : {}),
+        },
+      ).totals.nutrition.kcal;
       // A label describes the package, not the linked USDA food's preparation.
       const state = source
         ? `${row.derivedPart ?? "made"} from ${source.name}`
@@ -91,12 +95,14 @@ export const loadIngredientFacts: SearchFactLoader = async (db, refs) => {
         row.id,
         [
           ...(state ? [state] : []),
+          ...(per100.status === "complete" || per100.status === "partial"
+            ? [formatEstimate(per100, "kcal", "kcal/100 g")]
+            : []),
           provenance
-            ? [
-                ...(per100 == null ? [] : [kcalFact(per100, "100 g")]),
-                provenanceFact(provenance),
-              ].join(" · ")
-            : "No nutrition",
+            ? provenanceFact(provenance)
+            : candidates.length > 1
+              ? `${candidates.length} linked products`
+              : "No nutrition",
         ],
       ];
     }),

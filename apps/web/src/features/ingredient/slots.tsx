@@ -57,7 +57,9 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
   const products = ingredient.product.map((p) => ({
     id: p.id,
     name: p.name,
-    stocked: (fieldValueOf(p.fields.onHandUnits) ?? 0) > 0,
+    stocked: ingredient.nutritionComparison?.products.some(
+      (source) => source.productId === p.id && source.stocked,
+    ),
     brandName: fieldValueOf(p.fields.brandName),
     price: fieldValueOf(p.fields.price),
     food: fieldValueOf(p.fields.food),

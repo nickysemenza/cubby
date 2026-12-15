@@ -30,6 +30,7 @@ import {
 import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { productEvidence } from "~/lib/label-nutrition";
 import {
   createIntakeClock,
   defaultIntakeIntentForDate,
@@ -143,13 +144,11 @@ function usdaFoodNutrients(
     basis: { value: 100, unit },
     nutritionInfo: food.nutritionInfo,
   });
+  const { nutrients } = productEvidence(null, food);
   const portion = mealFoodNutrientValues.parse(
     Object.fromEntries(
       TIER1_NUTRIENT_KEYS.flatMap((key) => {
-        const value = getNutrientValueByKey(
-          usda.nutritionInfo.nutrientsPer100,
-          key,
-        );
+        const value = getNutrientValueByKey(nutrients, key);
         return value != null && value >= 0
           ? [[key, value * (amount.value / usda.basis.value)]]
           : [];

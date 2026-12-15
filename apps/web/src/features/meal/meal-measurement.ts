@@ -6,15 +6,9 @@ import {
 
 import { formatCount } from "~/lib/number-format";
 
-type AlternativeCoverage = MeasureEstimateCoverage & {
-  alternativesCovered?: number;
-  alternativesTotal?: number;
-  mean?: number;
-};
-
 export function alternativeCoverage(
   estimate: MeasureEstimate,
-): AlternativeCoverage | undefined {
+): MeasureEstimateCoverage | undefined {
   return estimate.status === "pending" ? undefined : estimate.coverage;
 }
 
@@ -48,9 +42,8 @@ export function estimateQualification(
     }
   }
   if (hasMissingAlternatives(estimate)) {
-    return alternativeCoverage(estimate)?.alternativesCovered === 1
-      ? "Proxy"
-      : "Known alternatives only";
+    const { alternativesCovered, alternativesTotal } = estimate.coverage;
+    return `${alternativesCovered === 1 ? "Proxy" : "Coverage"} ${alternativesCovered}/${alternativesTotal}`;
   }
   if (estimate.status === "partial") return "Known subtotal";
   if ((estimate.coverage.inferredZero ?? 0) > 0)

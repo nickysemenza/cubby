@@ -90,7 +90,9 @@ describe("meal measurements", () => {
       upper: null,
       coverage,
     };
-    expect(mealEstimateText(proxy, "macro", "g").text).toBe("120 g · Proxy");
+    expect(mealEstimateText(proxy, "macro", "g").text).toBe(
+      "120 g · Proxy 1/4",
+    );
     expect(assessMealGoal(proxy, 100, supported)).toEqual({
       status: "Goal status uncertain",
       headroom: null,

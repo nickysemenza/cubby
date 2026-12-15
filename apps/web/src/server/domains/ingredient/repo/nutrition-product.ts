@@ -61,6 +61,8 @@ export function selectNutritionProduct<P extends NutritionCandidate>(
 export function buildIngredientNutritionProduct(
   products: RawProductWithMappingsAndFood[],
 ): IngredientNutritionProductOut | null {
+  // A single display cannot describe an unresolved group of substitutes.
+  if (products.length !== 1) return null;
   const product = selectNutritionProduct(products);
   if (!product) return null;
   return {
