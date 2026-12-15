@@ -6,7 +6,7 @@ Open Nutrition diary in the iPhone Library, then Health. Check the signed-in mem
 
 The phone sends recent samples first and drains older pages per type. A checkpoint advances after acknowledgement. The server checks the member, install and consent generation on uploads. Replaying the same sample is safe. An explicit deletion removes the value and leaves a tombstone against stale uploads. Large series use ordered parts in private database tables. Keep the app available during the first backfill. Large histories can take many foreground sessions.
 
-Inspect type freshness and gaps in Health. Unlock the phone and foreground Cubby after a locked-store deferral. Review Health permissions on the phone if a type unexpectedly stays empty. Empty results cannot establish that permission was denied or a value was deleted. Snapshot types can lack deletion events. Medications and clinical records are not imported. A disconnected phone stops syncing and retains history. Use erase only for an explicit member request.
+Inspect type freshness and gaps in Health. Unlock the phone and foreground Cubby after a locked-store deferral. A long import starts while Cubby is open and continues in the background while the iPhone charges. On battery it stops when Cubby leaves the screen. iOS can end it early, and a locked phone can block Health reads. The import then resumes when Cubby opens. Review Health permissions on the phone if a type unexpectedly stays empty. Empty results cannot establish that permission was denied or a value was deleted. Snapshot types can lack deletion events. Medications and clinical records are not imported. A disconnected phone stops syncing and retains history. Use erase only for an explicit member request.
 
 ## Diary and check-in
 

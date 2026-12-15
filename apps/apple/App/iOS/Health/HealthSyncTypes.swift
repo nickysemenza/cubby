@@ -116,7 +116,8 @@ public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
     /// Hard upper bound on deleted UUIDs in any emitted `HealthSyncBatch`.
     public static let maxDeletionsPerBatch = 2000
 
-    /// Number of types read and uploaded at once. The server locks each type separately.
+    /// Number of types read and uploaded at once. The server locks each type separately. Enough
+    /// that slow types (routes, heartbeat series) never hold every slot from the long ones.
     public let typeConcurrency: Int
 
     /// Number of days included in the recent-first priority pass before draining full history.
@@ -148,7 +149,7 @@ public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
         observeApplicationLifecycle: Bool = true,
         expandQuantitySeries: Bool = true,
         timeZoneIdentifier: String = TimeZone.current.identifier,
-        typeConcurrency: Int = 4
+        typeConcurrency: Int = 8
     ) {
         self.typeConcurrency = min(8, max(1, typeConcurrency))
         self.recentPriorityDays = max(1, recentPriorityDays)
@@ -356,6 +357,8 @@ public nonisolated struct HealthSyncRunProgress: Sendable, Hashable, Codable {
     public let historyTotal: Int
     public let samples: Int
     public let deletions: Int
+    /// Estimated history samples left. Nil until every unfinished type is sized.
+    public let samplesLeft: Int?
     public let samplesPerSecond: Double?
     public let etaLowSeconds: Double?
     public let etaHighSeconds: Double?

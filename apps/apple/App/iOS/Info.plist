@@ -4,9 +4,8 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>$(CUBBY_BACKGROUND_TASK_PHOTO_MATCHING)</string>
-		<string>$(CUBBY_BACKGROUND_TASK_LIBRARY_SYNC)</string>
-		<string>$(CUBBY_BACKGROUND_TASK_IMAGE_QUEUE)</string>
+		<string>$(CUBBY_BACKGROUND_TASK_DEVICE_SYNC)</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).continued-sync.*</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>

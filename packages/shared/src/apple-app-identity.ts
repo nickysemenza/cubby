@@ -21,9 +21,7 @@ export const APPLE_E2E_BUNDLE_IDENTIFIER = `${APPLE_APP_IDENTITIES.production.bu
 
 /** BGTaskScheduler identifiers; the iOS Info.plist permits exactly these. */
 export const APPLE_BACKGROUND_TASK_IDENTIFIERS = {
-  photoMatching: `${APPLE_APP_IDENTITIES.production.bundleIdentifier}.photo-matching`,
-  librarySync: `${APPLE_APP_IDENTITIES.production.bundleIdentifier}.library-sync`,
-  imageQueue: `${APPLE_APP_IDENTITIES.production.bundleIdentifier}.image-queue`,
+  deviceSync: `${APPLE_APP_IDENTITIES.production.bundleIdentifier}.device-sync`,
 } as const;
 
 export const nativeCallbackSchemeSchema = z.enum([

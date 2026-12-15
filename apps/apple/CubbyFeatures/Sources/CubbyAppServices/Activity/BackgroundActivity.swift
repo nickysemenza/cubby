@@ -11,6 +11,7 @@ package struct BackgroundActivity: Identifiable, Hashable, Sendable {
         case classificationSweep
         case metadataSync
         case upload
+        case healthImport
     }
 
     package enum Phase: String, Hashable, Sendable {
@@ -59,12 +60,21 @@ package struct BackgroundActivity: Identifiable, Hashable, Sendable {
     }
 }
 
+package extension BackgroundActivity {
+    /// The Apple Health import, whose detail is the Health screen itself.
+    static let healthImportID = "apple-health-import"
+}
+
 package extension BackgroundActivity.Kind {
     /// The device-local Photos-screen work `BackgroundActivityCenter.slice(_:)` scopes a
     /// Photos-screen strip to, so it can never phrase things differently from the iOS bar or the
     /// macOS sidebar — both read the same `primary`/`aggregateProgress`/`summary` logic, just over
     /// a filtered `visibleActivities`.
     static let photoLibrary: Set<Self> = [.libraryScan, .hashRepair, .classificationSweep, .metadataSync]
+
+    /// The work iOS keeps running together after the member leaves Cubby. Photo imports are not
+    /// here: they upload through their own background session and Live Activity.
+    static let deviceSync: Set<Self> = photoLibrary.union([.companionJob, .healthImport])
 }
 
 package func imageSkipReasonText(_ reason: String) -> String {

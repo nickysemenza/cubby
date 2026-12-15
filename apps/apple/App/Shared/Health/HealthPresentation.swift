@@ -282,6 +282,14 @@ struct HealthArchiveSummary: Equatable, Sendable {
     }
 }
 
+/// Whether this iPhone's import goes on after the member leaves Cubby.
+enum HealthImportContinuation: Sendable {
+    case continues
+    /// On battery, so it stops with the app.
+    case needsCharger
+    case stopsWithApp
+}
+
 /// Plain-language lines for the sync header: what is happening, how far along, how long,
 /// what comes next, and how fresh the data is. Mirrors `syncNarrative` on the web.
 struct HealthSyncNarrative: Equatable, Sendable {
@@ -291,10 +299,13 @@ struct HealthSyncNarrative: Equatable, Sendable {
     let nowLine: String?
     let nextLine: String?
     let freshnessLine: String?
-    /// Shown during long imports, which stop when iOS suspends the app.
+    /// Shown during long imports: how to keep iOS from suspending the app.
     var keepOpenLine: String?
 
-    init(summary: HealthArchiveSummary, now: Date) {
+    init(
+        summary: HealthArchiveSummary, continuation: HealthImportContinuation = .stopsWithApp,
+        now: Date
+    ) {
         let run = summary.run
         let freshness = (run?.lastSuccessAt ?? summary.lastCheckedAt).map {
             "Last checked \(HealthPresentation.relativeCheckedText($0, now: now))"
@@ -360,9 +371,18 @@ struct HealthSyncNarrative: Equatable, Sendable {
         freshnessLine = freshness
         if run.phase == .recent || run.phase == .history {
             keepOpenLine =
-                summary.isUsingLiveSession
-                ? "Keep this page open and the screen stays on. Importing pauses when you switch apps or lock your iPhone."
-                : "Keep Health open in Cubby on your iPhone. Importing pauses when you switch apps or lock it."
+                if !summary.isUsingLiveSession {
+                    "Importing continues in the background while your iPhone charges. If it pauses, open Cubby there."
+                } else {
+                    switch continuation {
+                    case .continues:
+                        "You can switch apps while your iPhone charges. Importing may pause while it’s locked."
+                    case .needsCharger:
+                        "Keep this page open and the screen stays on. Charge your iPhone to import in the background."
+                    case .stopsWithApp:
+                        "Keep this page open and the screen stays on. Importing pauses when you switch apps or lock your iPhone."
+                    }
+                }
         }
     }
 

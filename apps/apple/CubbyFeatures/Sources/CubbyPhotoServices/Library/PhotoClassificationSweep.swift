@@ -136,6 +136,8 @@ package final class PhotoClassificationSweep {
         @MainActor (PhotoSweepScheduler.Candidate) async throws -> Outcome
     @ObservationIgnored private var isTabActive = false
     @ObservationIgnored private var isSceneActive = true
+    /// True while an iOS background task keeps the process running, so the scene gate is bypassed.
+    @ObservationIgnored private var isBackgroundExecution = false
     @ObservationIgnored private var isPaused: Bool
     /// The master "Automatic work on this device" switch — distinct from `isPaused` (Settings'
     /// temporary "Pause analysis" toggle within library processing).
@@ -197,6 +199,12 @@ package final class PhotoClassificationSweep {
         reconcile()
     }
 
+    package func setBackgroundExecution(_ running: Bool) {
+        guard isBackgroundExecution != running else { return }
+        isBackgroundExecution = running
+        reconcile()
+    }
+
     /// The Settings analysis-window picker.
     package func setWindow(_ window: PhotoAnalysisWindow) {
         guard self.window != window else { return }
@@ -220,7 +228,8 @@ package final class PhotoClassificationSweep {
 
     private var shouldRunNow: Bool {
         Self.shouldRun(
-            isTabActive: isTabActive, isSceneActive: isSceneActive, isPaused: isPaused,
+            isTabActive: isTabActive, isSceneActive: isSceneActive || isBackgroundExecution,
+            isPaused: isPaused,
             isParticipating: isParticipating, thermalState: thermal.thermalState,
             isLowPowerModeEnabled: power.isLowPowerModeEnabled)
     }

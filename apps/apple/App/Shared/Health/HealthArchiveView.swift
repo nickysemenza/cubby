@@ -25,6 +25,15 @@ struct HealthArchiveView: View {
         status.map { HealthArchiveSummary(status: $0, live: liveProgress) }
     }
 
+    private var continuation: HealthImportContinuation {
+        #if os(iOS)
+            let sync = DeviceSyncCoordinator.shared
+            return sync.isContinuing ? .continues : sync.isCharging ? .stopsWithApp : .needsCharger
+        #else
+            return .stopsWithApp
+        #endif
+    }
+
     private var shouldPollRemoteSync: Bool {
         guard let status, let summary else { return false }
         return status.connected && !summary.isUsingLiveSession && summary.isSyncing
@@ -149,7 +158,7 @@ struct HealthArchiveView: View {
             .sunroomRowOnPhone()
 
             if summary.connected {
-                HealthSyncStatusBlock(summary: summary)
+                HealthSyncStatusBlock(summary: summary, continuation: continuation)
                     .sunroomRowOnPhone()
             }
 
@@ -345,10 +354,12 @@ struct HealthArchiveView: View {
 /// comes next, and how fresh the archive is.
 private struct HealthSyncStatusBlock: View {
     let summary: HealthArchiveSummary
+    let continuation: HealthImportContinuation
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            let story = HealthSyncNarrative(summary: summary, now: context.date)
+            let story = HealthSyncNarrative(
+                summary: summary, continuation: continuation, now: context.date)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(story.title)
                     .font(.cubbyTitle)

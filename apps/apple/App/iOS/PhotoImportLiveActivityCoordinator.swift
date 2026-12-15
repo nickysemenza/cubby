@@ -6,15 +6,16 @@ import CubbyPhotoServices
 import Foundation
 import Observation
 
-/// One coordinator owns device work and device-started imports. Local progress stays separate
-/// from per-batch ActivityKit pushes, which update sealed imports while the app is asleep.
+/// Owns the Live Activities of photo imports the member starts. ActivityKit pushes update sealed
+/// imports while the app is asleep. Everything else this device syncs shares the system activity
+/// `DeviceSyncCoordinator` requests.
 ///
 /// Starts follow `LiveActivityRequestPolicy`: only from an active scene, and a refused start (the
 /// per-app quota, a backgrounding race) backs off instead of retrying on every 5-second tick, so
 /// one refusal is one request, not hundreds of requests and Sentry events.
 @MainActor
-final class DeviceWorkLiveActivityCoordinator {
-    static let shared = DeviceWorkLiveActivityCoordinator()
+final class PhotoImportLiveActivityCoordinator {
+    static let shared = PhotoImportLiveActivityCoordinator()
     private var tokenTasks: [String: Task<Void, Never>] = [:]
     private var trackedActivities: [String: String] = [:]
     private var startedBatches: Set<String> = []
@@ -27,10 +28,6 @@ final class DeviceWorkLiveActivityCoordinator {
     private var foreground = false
     private var loop: Task<Void, Never>?
     private var observing = false
-    private var lastPublished: DeviceWorkAttributes.ContentState?
-    private var lastUpdate = Date.distantPast
-    private var progressETA = DeviceWorkProgressETA()
-    private var localStartBackoff = LiveActivityRequestPolicy.Backoff()
     private var importStartBackoff = LiveActivityRequestPolicy.Backoff()
 
     func start(model: AppModel, foreground: Bool) {
@@ -51,7 +48,6 @@ final class DeviceWorkLiveActivityCoordinator {
     private func armObservation() {
         withObservationTracking {
             _ = model?.phase
-            _ = model?.backgroundActivity.visibleActivities
             _ = model?.photoImportFlows
             for flow in model?.latestPhotoImportFlows ?? [] {
                 _ = flow.isBusy
@@ -76,10 +72,9 @@ final class DeviceWorkLiveActivityCoordinator {
                 await reconcile()
                 guard !Task.isCancelled else { break }
                 guard model?.phase == .signedIn else { break }
-                let hasWork = !(model?.backgroundActivity.visibleActivities.isEmpty ?? true)
-                let hasLiveActivity = await Self.hasRunningWorkOrImportActivity()
+                let hasLiveActivity = await !Self.activePhotoRunIDs().isEmpty
                 let hasImports = model?.hasPendingPhotoImports ?? false
-                if !hasWork && !hasLiveActivity && !hasImports { break }
+                if !hasLiveActivity && !hasImports { break }
                 try? await Task.sleep(for: .seconds(5))
             } while !Task.isCancelled
             loop = nil
@@ -89,60 +84,6 @@ final class DeviceWorkLiveActivityCoordinator {
     private func reconcile() async {
         guard let model, model.phase != .restoring else { return }
         await reconcileImports(model: model, foreground: foreground)
-        await reconcileLocalWork(model: model)
-    }
-
-    private func reconcileLocalWork(model: AppModel) async {
-        guard model.phase == .signedIn else {
-            await Self.endAllLocalActivities()
-            lastPublished = nil
-            progressETA.record(nil, at: .now)
-            return
-        }
-        let uploadsWithRunActivity = await Self.activePhotoRunIDs()
-        let handledLocally = Set(
-            model.photoImportFlows.filter {
-                $0.session.runID.map(uploadsWithRunActivity.contains) ?? false
-            }.flatMap { $0.currentActivities.map(\.id) })
-        let snapshot = DeviceWorkLiveSelection.select(
-            model.backgroundActivity.visibleActivities.filter { !handledLocally.contains($0.id) }, at: .now)
-        progressETA.record(snapshot, at: .now)
-        let activityIDs = await Self.activeLocalActivityIDs()
-        for id in activityIDs.dropFirst() { await Self.endLocalActivity(id) }
-        guard let snapshot else {
-            if let id = activityIDs.first { await Self.endLocalActivity(id) }
-            lastPublished = nil
-            return
-        }
-        let state = snapshot.contentState(
-            // The queue detail already carries the server's pace. Local percentage changes use
-            // a frozen waiting baseline and must not be extrapolated into a second ETA.
-            estimatedRemaining: snapshot.id == DeviceWorkIdentity.imageQueueActivityID
-                ? nil : progressETA.remaining(at: .now).map(PhotoStageETA.format))
-        if let id = activityIDs.first {
-            let changedTask = lastPublished?.localActivityID != state.localActivityID
-            let due = Date.now.timeIntervalSince(lastUpdate) >= 15
-            guard changedTask || (due && state != lastPublished) else { return }
-            await Self.updateLocalActivity(id, state: state)
-        } else {
-            guard foreground, LiveActivityRequestPolicy.canRequest, localStartBackoff.allows(at: .now)
-            else { return }
-            switch await Self.startLocalActivity(state: state) {
-            case .started:
-                localStartBackoff.succeeded()
-            case .disabled:
-                return
-            case .refused:
-                localStartBackoff.refused(at: .now)
-                return
-            case .failed(let error):
-                localStartBackoff.refused(at: .now)
-                Diagnostics.report(error, context: "deviceWork.liveActivity.start")
-                return
-            }
-        }
-        lastPublished = state
-        lastUpdate = .now
     }
 
     private func reconcileImports(model: AppModel, foreground: Bool) async {
@@ -315,40 +256,6 @@ final class DeviceWorkLiveActivityCoordinator {
 
     // ActivityKit's synchronous XPC calls (`activities`, `areActivitiesEnabled`, `request`) and
     // non-Sendable `Activity` handles stay off the main actor so a slow daemon reply never blocks UI.
-    @concurrent private static func hasRunningWorkOrImportActivity() async -> Bool {
-        Activity<DeviceWorkAttributes>.activities.contains {
-            $0.activityState == .active || $0.activityState == .stale
-        }
-            || Activity<PhotoRunActivityAttributes>.activities.contains {
-                $0.activityState == .active || $0.activityState == .stale
-            }
-    }
-
-    @concurrent private static func activeLocalActivityIDs() async -> [String] {
-        Activity<DeviceWorkAttributes>.activities
-            .filter { $0.activityState == .active || $0.activityState == .stale }
-            .map(\.id)
-    }
-
-    @concurrent private static func endAllLocalActivities() async {
-        for activity in Activity<DeviceWorkAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
-    }
-
-    @concurrent private static func startLocalActivity(
-        state: DeviceWorkAttributes.ContentState
-    ) async -> LiveActivityStartOutcome {
-        LiveActivityStartOutcome.run(areEnabled: ActivityAuthorizationInfo().areActivitiesEnabled) {
-            try Activity.request(
-                attributes: DeviceWorkAttributes(sessionID: UUID().uuidString),
-                content: ActivityContent(
-                    state: state, staleDate: Date.now.addingTimeInterval(90)),
-                pushType: nil
-            ).id
-        }
-    }
-
     @concurrent private static func activePhotoRunIDs() async -> Set<String> {
         Set(
             Activity<PhotoRunActivityAttributes>.activities
@@ -411,22 +318,6 @@ final class DeviceWorkLiveActivityCoordinator {
                 Diagnostics.report(error, context: "photos.import.liveActivity.register")
             }
         }
-    }
-
-    @concurrent private static func endLocalActivity(_ id: String) async {
-        guard let activity = Activity<DeviceWorkAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.end(
-            ActivityContent(state: activity.content.state.ending(), staleDate: nil),
-            dismissalPolicy: .immediate)
-    }
-
-    @concurrent private static func updateLocalActivity(
-        _ id: String, state: DeviceWorkAttributes.ContentState
-    ) async {
-        guard let activity = Activity<DeviceWorkAttributes>.activities.first(where: { $0.id == id })
-        else { return }
-        await activity.update(ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(90)))
     }
 
     @concurrent private static func endRunActivity(

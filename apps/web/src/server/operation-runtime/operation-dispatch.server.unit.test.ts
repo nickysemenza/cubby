@@ -33,6 +33,27 @@ const post = (operation: string, headers: HeadersInit = {}) =>
   });
 
 describe("operation endpoint", () => {
+  it("reads a gzipped body", async () => {
+    const handler = vi.fn(async () => ({ ok: true as const, data: null }));
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () => principal("native"),
+      loadOperationHandler: async () => handler,
+    });
+    const plain = post("entity.detail");
+    const response = await handleOperationRequest(
+      new Request(plain.url, {
+        method: "POST",
+        headers: { "content-encoding": "gzip" },
+        body: await new Response(
+          plain.body?.pipeThrough(new CompressionStream("gzip")),
+        ).arrayBuffer(),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it("answers plain JSON and refuses internal operations to API clients", async () => {
     const handler = vi.fn(async () => ({ ok: true as const, data: null }));
     const loadOperationHandler = vi.fn(async () => handler);

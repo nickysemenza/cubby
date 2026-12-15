@@ -73,8 +73,8 @@ package final class LibraryMetadataSync {
     /// the very next thermal/power notification or scene-active toggle called `reconcile()` again
     /// and undid the cancellation within seconds of the user tapping Cancel on the Activity screen.
     @ObservationIgnored private var cancelledByUser = false
-    /// True only while a `BGProcessingTask` owns the process (`runInBackground()`): the scene is
-    /// inactive then, so the scene gate is bypassed. Every other gate still applies.
+    /// True while an iOS background task keeps the process running, so the scene gate is bypassed.
+    /// Every other gate still applies.
     @ObservationIgnored private var isBackgroundExecution = false
     @ObservationIgnored private var systemConditions: PhotoSystemConditionObservation?
 
@@ -149,16 +149,19 @@ package final class LibraryMetadataSync {
     /// Progress persists per 50-item page (`markLibrarySightingSent`, keyed on `modificationDate`),
     /// so ending the window mid-page resumes from the unsent candidates next time.
     package func runInBackground() async {
-        isBackgroundExecution = true
-        reconcile()
+        setBackgroundExecution(true)
+        // `setBackgroundExecution` does nothing when a background task already holds it.
+        if runTask == nil { reconcile() }
         await runTask?.value
-        endBackgroundRun()
+        setBackgroundExecution(false)
     }
 
-    /// Leaves background mode — also the BGTask expiration path. Deliberately not `cancel()`: that
-    /// is sticky (`cancelledByUser`) and would stop foreground runs until the user re-enables sync.
-    package func endBackgroundRun() {
-        isBackgroundExecution = false
+    /// Enters or leaves background mode. Leaving is also the expiration path. Deliberately not
+    /// `cancel()`: that is sticky (`cancelledByUser`) and would stop foreground runs until the user
+    /// re-enables sync.
+    package func setBackgroundExecution(_ running: Bool) {
+        guard isBackgroundExecution != running else { return }
+        isBackgroundExecution = running
         reconcile()
     }
 
