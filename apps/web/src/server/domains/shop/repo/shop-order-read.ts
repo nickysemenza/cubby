@@ -79,7 +79,9 @@ const loadShopOrderProducts = async (
     .select({
       id: shopOrder.id,
       linkedPurchaseId: shopOrder.linkedPurchaseId,
-      rawPayload: shopOrder.rawPayload,
+      // Only `line_items` feeds the variant ids; a non-object payload stays
+      // unparseable, as the whole payload would be.
+      rawPayload: sql<unknown>`CASE WHEN jsonb_typeof(${shopOrder.rawPayload}) = 'object' THEN jsonb_build_object('line_items', ${shopOrder.rawPayload}->'line_items') ELSE 'null'::jsonb END`,
     })
     .from(shopOrder)
     .where(inArray(shopOrder.id, orderIds));

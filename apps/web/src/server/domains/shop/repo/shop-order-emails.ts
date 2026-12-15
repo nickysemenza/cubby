@@ -17,6 +17,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { columnArrayParam, textArrayParam } from "~/server/db/helpers/query";
+import { requestedRows } from "~/server/db/helpers/requested";
 import {
   email as emailTable,
   purchase,
@@ -241,6 +242,72 @@ export function emailMatchesShopOrderContent(
   return false;
 }
 
+/** A member's receivedAt range that can hold a content-matched Email. */
+export interface ShopOrderEmailWindow {
+  ledgerPartyId: LedgerPartyId;
+  from: Date;
+  to: Date;
+}
+
+/**
+ * The widest receivedAt range {@link emailMatchesShopOrderContent} accepts for
+ * each order (Shopify confirmations within minutes, Shop email leads within
+ * days, nothing for other sources), merged per member. A page's orders can
+ * span months; reading only these ranges keeps every possible match without
+ * scanning the member's whole mailbox between the oldest and newest order.
+ * Each range is padded by a millisecond because Postgres keeps microseconds
+ * that JavaScript dates drop.
+ */
+export function shopOrderContentMatchWindows(
+  orders: readonly (Pick<ShopOrderMatchCandidate, "source" | "placedAt"> & {
+    ledgerPartyId: LedgerPartyId;
+  })[],
+): ShopOrderEmailWindow[] {
+  const byParty = new Map<LedgerPartyId, [number, number][]>();
+  for (const order of orders) {
+    if (!order.placedAt) continue;
+    const placed = order.placedAt.getTime();
+    const range: [number, number] | null =
+      order.source === "shopify"
+        ? [
+            placed - SHOPIFY_CONFIRMATION_BEFORE_MS,
+            placed + SHOPIFY_CONFIRMATION_AFTER_MS,
+          ]
+        : order.source === "email"
+          ? [placed - SUBJECT_BEFORE_MS, placed + SUBJECT_AFTER_MS]
+          : null;
+    if (!range) continue;
+    const list = byParty.get(order.ledgerPartyId) ?? [];
+    list.push([range[0] - 1, range[1] + 1]);
+    byParty.set(order.ledgerPartyId, list);
+  }
+  const windows: ShopOrderEmailWindow[] = [];
+  for (const [ledgerPartyId, ranges] of byParty) {
+    ranges.sort((a, b) => a[0] - b[0]);
+    let current: [number, number] | undefined;
+    for (const range of ranges) {
+      if (current && range[0] <= current[1]) {
+        current[1] = Math.max(current[1], range[1]);
+        continue;
+      }
+      if (current)
+        windows.push({
+          ledgerPartyId,
+          from: new Date(current[0]),
+          to: new Date(current[1]),
+        });
+      current = [range[0], range[1]];
+    }
+    if (current)
+      windows.push({
+        ledgerPartyId,
+        from: new Date(current[0]),
+        to: new Date(current[1]),
+      });
+  }
+  return windows;
+}
+
 const emailPillLabel = (subject: string | null, shortcode: string): string => {
   const trimmed = subject?.trim();
   return trimmed ? trimmed : shortcode;
@@ -368,7 +435,9 @@ export async function loadEmailsByShopOrderIds(
       sellerName: shopOrder.sellerName,
       sellerDomain: shopOrder.sellerDomain,
       placedAt: shopOrder.placedAt,
-      rawPayload: shopOrder.rawPayload,
+      // Only `fulfillment` feeds the tracking numbers; a non-object payload
+      // stays unparseable, as the whole payload would be.
+      rawPayload: sql<unknown>`CASE WHEN jsonb_typeof(${shopOrder.rawPayload}) = 'object' THEN jsonb_build_object('fulfillment', ${shopOrder.rawPayload}->'fulfillment') ELSE 'null'::jsonb END`,
     })
     .from(shopOrder)
     .where(inArray(shopOrder.id, orderIds));
@@ -377,8 +446,6 @@ export async function loadEmailsByShopOrderIds(
   const partyIds = new Set<LedgerPartyId>();
   const trackingByOrder = new Map<ShopOrderId, string[]>();
   const allTracking = new Set<string>();
-  let minPlacedMs = Number.POSITIVE_INFINITY;
-  let maxPlacedMs = Number.NEGATIVE_INFINITY;
 
   for (const order of orders) {
     partyIds.add(order.ledgerPartyId);
@@ -388,15 +455,21 @@ export async function loadEmailsByShopOrderIds(
       trackingByOrder.set(order.id, tracking);
       for (const t of tracking) allTracking.add(t);
     }
-    if (order.placedAt) {
-      const ms = order.placedAt.getTime();
-      if (ms < minPlacedMs) minPlacedMs = ms;
-      if (ms > maxPlacedMs) maxPlacedMs = ms;
-    }
   }
 
   const partyList = [...partyIds];
   const trackingList = [...allTracking];
+  const contentWindows = shopOrderContentMatchWindows(orders);
+  // Dates bind as ISO text, as Drizzle binds them for this column.
+  const windowRows = requestedRows(
+    contentWindows.map((window) => ({
+      party: window.ledgerPartyId,
+      from: window.from.toISOString(),
+      to: window.to.toISOString(),
+    })),
+    { party: "uuid", from: "timestamp", to: "timestamp" },
+    "contentWindow",
+  );
 
   const [byPurchase, byShipmentRows, byTrackingRows, windowEmails] =
     await Promise.all([
@@ -441,7 +514,7 @@ export async function loadEmailsByShopOrderIds(
               AND upper(regexp_replace(coalesce(tk->>'number', ''), '[^A-Za-z0-9]', '', 'g')) = ANY(${textArrayParam(trackingList)})
           `)
         : Promise.resolve({ rows: [] }),
-      Number.isFinite(minPlacedMs)
+      contentWindows.length > 0
         ? q
             .select({
               id: emailTable.id,
@@ -457,15 +530,7 @@ export async function loadEmailsByShopOrderIds(
             .where(
               and(
                 notDeleted(emailTable),
-                inArray(emailTable.ledgerPartyId, partyList),
-                gte(
-                  emailTable.receivedAt,
-                  new Date(minPlacedMs - SUBJECT_BEFORE_MS),
-                ),
-                lte(
-                  emailTable.receivedAt,
-                  new Date(maxPlacedMs + SUBJECT_AFTER_MS),
-                ),
+                sql`EXISTS (SELECT 1 FROM ${windowRows.from} WHERE ${emailTable.ledgerPartyId} = ${windowRows.col("party")} AND ${emailTable.receivedAt} BETWEEN ${windowRows.col("from")} AND ${windowRows.col("to")})`,
               ),
             )
             .orderBy(desc(emailTable.receivedAt))

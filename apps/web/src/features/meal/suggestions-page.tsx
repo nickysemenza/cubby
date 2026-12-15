@@ -1,5 +1,5 @@
 import type { RecipeAvailability } from "@cubby/schemas/availability";
-import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
@@ -21,6 +21,7 @@ import { AddToMeal } from "./add-to-meal";
 import {
   type MealSuggestionFilter,
   mealSuggestionFilters,
+  suggestionsAtCoverage,
 } from "./meal-search";
 
 const PLACEHOLDER_CARDS = 6;
@@ -33,11 +34,13 @@ function activeSuggestionFilter(filter: MealSuggestionFilter) {
   );
 }
 
-/** The filter's read; the route loader starts the same one. */
-export function makeableQueryOptions(filter: MealSuggestionFilter) {
-  return recipeAvailability.getMakeable.queryOptions({
-    minCoverage: activeSuggestionFilter(filter).minCoverage,
-  });
+/**
+ * The one ranked read every readiness filter draws from; the route loader
+ * starts the same one. Filters narrow it locally (see `suggestionsAtCoverage`),
+ * so switching them never re-scores the candidate pool.
+ */
+export function makeableQueryOptions() {
+  return recipeAvailability.getMakeable.queryOptions({});
 }
 
 interface MealSuggestionsPageProps {
@@ -50,7 +53,6 @@ export function MealSuggestionsPage({
   onFilterChange,
 }: MealSuggestionsPageProps) {
   const activeFilter = activeSuggestionFilter(filter);
-  const options = makeableQueryOptions(filter);
 
   return (
     <Stack>
@@ -65,35 +67,37 @@ export function MealSuggestionsPage({
         }}
       />
 
-      {/* Keyed by the read: another filter shows its own placeholder, never
-          the previous filter's recipes. */}
       <QuerySection
-        key={hashKey(options.queryKey)}
         title="recipe suggestions"
         fallback={<RecipeCoveragePlaceholder />}
       >
-        <RecipeCoverageCards options={options} />
+        <RecipeCoverageCards minCoverage={activeFilter.minCoverage} />
       </QuerySection>
     </Stack>
   );
 }
 
-function RecipeCoverageCards({
-  options,
-}: {
-  options: ReturnType<typeof makeableQueryOptions>;
-}) {
-  const { data } = useSuspenseQuery(options);
-  if (data.recipes.length === 0)
+function RecipeCoverageCards({ minCoverage }: { minCoverage: number }) {
+  const { data } = useSuspenseQuery(makeableQueryOptions());
+  const recipes = suggestionsAtCoverage(data.recipes, minCoverage);
+  // A capped pool can hide matches, so the cap is stated with or without them.
+  if (recipes.length === 0)
     return (
-      <EmptyState size="page" description="Try lowering the coverage filter.">
+      <EmptyState
+        size="page"
+        description={
+          data.truncated
+            ? `Try lowering the coverage filter. Only the first ${data.candidateCap} recipes were considered.`
+            : "Try lowering the coverage filter."
+        }
+      >
         No recipes match
       </EmptyState>
     );
   return (
     <>
       <Grid cols="cards3">
-        {data.recipes.map((recipe) => (
+        {recipes.map((recipe) => (
           <RecipeCoverageCard key={recipe.recipeId} recipe={recipe} />
         ))}
       </Grid>

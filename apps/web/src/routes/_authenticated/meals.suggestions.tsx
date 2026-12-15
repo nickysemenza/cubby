@@ -12,14 +12,12 @@ import { pageTitle } from "~/lib/page-title";
 export const Route = createFileRoute("/_authenticated/meals/suggestions")({
   validateSearch: mealSuggestionsSearchSchema,
   search: { middlewares: [stripSearchParams(mealSuggestionsSearchDefaults)] },
-  loaderDeps: ({ search }) => ({ filter: search.filter }),
-  // Each card's Add to meal reads the meal metadata, so it starts beside the
-  // recipes instead of after them.
-  loader: ({ context, deps }) => {
+  // Every readiness filter narrows one ranked read, so the filter is not a
+  // loader dependency. Each card's Add to meal reads the meal metadata, so it
+  // starts beside the recipes instead of after them.
+  loader: ({ context }) => {
     void Promise.allSettled([
-      context.queryClient.prefetchQuery(
-        makeableQueryOptions(deps.filter ?? "all"),
-      ),
+      context.queryClient.prefetchQuery(makeableQueryOptions()),
       context.queryClient.prefetchQuery(entityMetadataQueryOptions("meal")),
     ]);
   },

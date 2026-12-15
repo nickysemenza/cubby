@@ -1,9 +1,11 @@
+import { testEntityId } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   emailMatchesShopOrderContent,
   extractShopTrackingNumbers,
   normalizeTrackingNumber,
+  shopOrderContentMatchWindows,
 } from "./shop-order-emails";
 
 describe("shop-order-emails matching helpers", () => {
@@ -107,5 +109,88 @@ describe("shop-order-emails matching helpers", () => {
         orderKeys: ["111-9999999-8888888"],
       }),
     ).toBe(false);
+  });
+});
+
+describe("shop order content-match windows", () => {
+  // A synthetic page spanning ~4 months for two members, with mail every 2
+  // hours plus messages right at each order's window edges.
+  const parties = [
+    testEntityId("ledgerParty", "member-a"),
+    testEntityId("ledgerParty", "member-b"),
+  ];
+  const start = Date.parse("2026-03-01T00:00:00Z");
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+  const orders = Array.from({ length: 40 }, (_, i) => ({
+    ledgerPartyId: parties[i % 2]!,
+    source: i % 5 === 4 ? "email" : i % 7 === 6 ? "shipment" : "shopify",
+    displayName: `Synthetic Order Title ${i}`,
+    sellerName: "Example Cookware",
+    sellerDomain: "examplecookware.test",
+    placedAt: i === 13 ? null : new Date(start + i * 3 * DAY + (i % 3) * HOUR),
+  }));
+  const edgeOffsets = [-5 * 60_000, 30 * 60_000, -2 * DAY, 5 * DAY, 60_000];
+  const emails = [
+    ...Array.from({ length: (130 * DAY) / (2 * HOUR) }, (_, k) => k * 2 * HOUR),
+    ...orders.flatMap((order) =>
+      order.placedAt
+        ? edgeOffsets.flatMap((offset) => [
+            order.placedAt!.getTime() + offset,
+            order.placedAt!.getTime() + offset + (offset < 0 ? -1 : 1),
+          ])
+        : [],
+    ),
+  ].flatMap((at, k) =>
+    parties.map((ledgerPartyId) => ({
+      ledgerPartyId,
+      sender: "Example Cookware <orders@examplecookware.test>",
+      subject: k % 2 ? "Order confirmed" : "synthetic order title 1 shipped",
+      receivedAt: new Date(start + at),
+      classification: k % 3 ? null : "related",
+      orderKeys: null,
+    })),
+  );
+
+  it("keeps every content match the page-wide range found", () => {
+    const placed = orders.flatMap((o) =>
+      o.placedAt ? [o.placedAt.getTime()] : [],
+    );
+    const pageFrom = Math.min(...placed) - 2 * DAY;
+    const pageTo = Math.max(...placed) + 5 * DAY;
+    const windows = shopOrderContentMatchWindows(orders);
+    const inWindows = emails.filter((email) =>
+      windows.some(
+        (w) =>
+          w.ledgerPartyId === email.ledgerPartyId &&
+          email.receivedAt >= w.from &&
+          email.receivedAt <= w.to,
+      ),
+    );
+    const inPage = emails.filter(
+      (email) =>
+        email.receivedAt.getTime() >= pageFrom &&
+        email.receivedAt.getTime() <= pageTo,
+    );
+    const matches = (pool: typeof emails) =>
+      orders.map((order) =>
+        pool
+          .filter(
+            (email) =>
+              email.ledgerPartyId === order.ledgerPartyId &&
+              emailMatchesShopOrderContent(order, email),
+          )
+          .map((email) => email.receivedAt.toISOString()),
+      );
+
+    expect(matches(inWindows)).toEqual(matches(inPage));
+    expect(matches(inPage).flat().length).toBeGreaterThan(0);
+    expect(inWindows.length).toBeLessThan(inPage.length / 4);
+    // Windows are disjoint per member, so the read returns no duplicates.
+    const overlapping = parties.flatMap((party) => {
+      const mine = windows.filter((w) => w.ledgerPartyId === party);
+      return mine.slice(1).filter((w, i) => w.from <= mine[i]!.to);
+    });
+    expect(overlapping).toEqual([]);
   });
 });

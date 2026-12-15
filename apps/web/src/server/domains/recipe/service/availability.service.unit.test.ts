@@ -11,7 +11,9 @@ import type { AvailabilityIngredient } from "~/server/domains/ingredient/repo/in
 import { evaluateAvailability } from "~/server/lib/recipe-availability";
 
 import {
+  type BatchAvailabilityGroup,
   buildAvailabilityGroupInput,
+  evaluateBatchAvailabilityGroups,
   rewriteDerivedNeedsOntoSources,
 } from "./availability.service";
 
@@ -290,5 +292,83 @@ describe("fresh vs bottled", () => {
       amount: g(50),
       coProductPart: null,
     });
+  });
+});
+
+describe("batch availability groups", () => {
+  // Recipes 0–5 share staples: identical needs evaluate once in WASM and the
+  // verdict must match evaluating every group on its own, line by line.
+  const inventoryByProduct = stock([
+    [limes, g(300)],
+    [rice, g(150)],
+  ]);
+  const productInputs = new Map();
+  const group = (
+    ing: AvailabilityIngredient,
+    lineIndex: number,
+    contributions: Contribution[],
+  ): BatchAvailabilityGroup => ({
+    ingredientId: ing.id,
+    lineIndex,
+    group: buildAvailabilityGroupInput(
+      `${lineIndex}:${ing.id}`,
+      ing.id,
+      contributions.flatMap((c) =>
+        c.amount ? [{ ...c, amount: c.amount }] : [],
+      ),
+      ingMap,
+      inventoryByProduct,
+      productInputs,
+    ),
+  });
+  const withAlternate = (c: Contribution): Contribution => ({
+    ...c,
+    alternateOptions: [
+      {
+        optionIndex: 1,
+        ingredientId: rice.id,
+        name: rice.name,
+        amount: g(100),
+        coProductPart: null,
+      },
+    ],
+  });
+  const groups = [
+    group(limes, 0, [need(limes, g(200), 0)]),
+    group(limes, 1, [need(limes, g(200), 1)]),
+    group(limes, 2, [need(limes, g(400), 2)]),
+    group(limes, 3, [need(limes, g(200), 3), need(limes, g(200), 3)]),
+    group(limes, 4, [{ ...need(limes, g(200), 4), optional: true }]),
+    group(limes, 5, [{ ...need(limes, g(20), 5), coProductPart: "zest" }]),
+    group(rice, 0, [need(rice, g(200), 0)]),
+    group(rice, 4, [need(rice, g(200), 4)]),
+    group(limes, 6, [withAlternate(need(limes, g(400), 6))]),
+    group(limes, 7, [withAlternate(need(limes, g(400), 7))]),
+  ];
+
+  it("matches evaluating each group independently", () => {
+    const independent = new Map(
+      evaluateAvailability({ groups: groups.map((g) => g.group) }).groups.map(
+        (result) => [result.key, result] as const,
+      ),
+    );
+    const batched = evaluateBatchAvailabilityGroups(groups);
+
+    expect([...batched.keys()]).toEqual([...independent.keys()]);
+    for (const [key, result] of independent) {
+      expect(batched.get(key)).toEqual(result);
+    }
+    // Shared verdicts still point at their own recipe line.
+    expect(batched.get(`1:${limes.id}`)?.sources).toEqual([
+      expect.objectContaining({ line_index: 1 }),
+    ]);
+  });
+
+  it("shares one product input per role across groups", () => {
+    const [first, second] = groups;
+    expect(first!.group.products[0]).toBe(second!.group.products[0]);
+    expect(groups[8]!.group.alternates?.[0]?.products[0]).toBe(
+      groups[9]!.group.alternates?.[0]?.products[0],
+    );
   });
 });

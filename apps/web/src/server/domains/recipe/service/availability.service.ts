@@ -3,6 +3,7 @@ import type {
   WAvailabilityGroup,
   WAvailabilityGroupResult,
   WAvailabilityNeed,
+  WAvailabilityProduct,
   WDerivedNeedItem,
   WDisplayUnit,
   WNeedsRecipe,
@@ -402,12 +403,42 @@ const toWNeed = (
   ...(coProductPart ? { co_product_part: coProductPart } : {}),
 });
 
+/**
+ * Product inputs keyed by role and product: a primary product sends its
+ * selected price (null without pricing) while an alternate's sends its stored
+ * price, so the two never share an entry. One batch reuses each entry across
+ * every group that names the product instead of rebuilding its food and
+ * conversion inputs per recipe.
+ */
+type ProductInputCache = Map<string, WAvailabilityProduct>;
+
+const productInput = (
+  cache: ProductInputCache | undefined,
+  role: "primary" | "alternate",
+  p: AvailabilityIngredient["product"][number],
+  inventoryByProduct: ReadonlyMap<string, Amount[]>,
+): WAvailabilityProduct => {
+  const cacheKey = `${role}:${p.id}`;
+  const cached = cache?.get(cacheKey);
+  if (cached) return cached;
+  const entry: WAvailabilityProduct = {
+    product:
+      role === "primary"
+        ? toWProductInput({ ...p, price: p.pricing?.effectivePrice ?? null })
+        : toWProductInput(p),
+    on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
+  };
+  cache?.set(cacheKey, entry);
+  return entry;
+};
+
 export const buildAvailabilityGroupInput = (
   key: string,
   ingredientId: IngredientShortcode,
   withAmount: AmountedContribution[],
   ingMap: ReadonlyMap<IngredientShortcode, AvailabilityIngredient>,
   inventoryByProduct: ReadonlyMap<string, Amount[]>,
+  productInputs?: ProductInputCache,
 ): WAvailabilityGroup => {
   // Distinct candidate alternate ingredients (first-appearance order),
   // carrying their option_index and per-option scaled needs when present.
@@ -442,10 +473,9 @@ export const buildAvailabilityGroupInput = (
         ingredient_id: altId,
         option_index: optionIndex,
         usually_on_hand: altEntry.usuallyOnHand,
-        products: altEntry.product.map((p) => ({
-          product: toWProductInput(p),
-          on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
-        })),
+        products: altEntry.product.map((p) =>
+          productInput(productInputs, "alternate", p, inventoryByProduct),
+        ),
         needs: altNeeds,
       },
     ];
@@ -454,13 +484,9 @@ export const buildAvailabilityGroupInput = (
     key,
     usually_on_hand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
     needs: withAmount.map((c) => toWNeed(c.amount, c, c.coProductPart)),
-    products: (ingMap.get(ingredientId)?.product ?? []).map((p) => ({
-      product: toWProductInput({
-        ...p,
-        price: p.pricing?.effectivePrice ?? null,
-      }),
-      on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
-    })),
+    products: (ingMap.get(ingredientId)?.product ?? []).map((p) =>
+      productInput(productInputs, "primary", p, inventoryByProduct),
+    ),
     ...(alternates.length > 0 ? { alternates } : {}),
   };
 };
@@ -634,6 +660,94 @@ const buildRecipeAvailability = (
     missing: resolvable.filter((i) => !i.covered).map((i) => i.name),
     unexpandedSubRecipes: blockedRows.length,
   };
+};
+
+/** One recipe's group for one ingredient in a batch availability call. */
+export type BatchAvailabilityGroup = {
+  ingredientId: IngredientShortcode;
+  /** The recipe's line; every need in the group carries it. */
+  lineIndex: number;
+  group: WAvailabilityGroup;
+};
+
+/**
+ * What makes two batch groups evaluate identically. A group's products, stock
+ * and on-hand assumption are functions of its ingredient (and each
+ * alternate's) within one batch, so the ingredient ids plus the needs decide
+ * the verdict. `line_index` is left out: `evaluate_group` only echoes it into
+ * `sources`, which is restored per recipe below.
+ */
+const batchGroupSignature = ({
+  ingredientId,
+  group,
+}: BatchAvailabilityGroup): string => {
+  const needs = (list: readonly WAvailabilityNeed[]) =>
+    list.map(({ line_index: _lineIndex, ...need }) => need);
+  return JSON.stringify([
+    ingredientId,
+    group.usually_on_hand,
+    needs(group.needs),
+    (group.alternates ?? []).map((alt) => [
+      alt.ingredient_id,
+      alt.option_index,
+      alt.usually_on_hand,
+      alt.needs ? needs(alt.needs) : null,
+    ]),
+  ]);
+};
+
+/**
+ * Evaluate a batch of independent recipe groups in one WASM call, keyed by
+ * group key. Hundreds of candidates repeat the same staple needs ("1 tsp
+ * salt"), and each group carries its products' full food and conversion
+ * inputs, so identical groups are evaluated once and the verdict is
+ * re-addressed to each recipe's key and line.
+ *
+ * Callers must build every group's products from one batch's ingredient and
+ * inventory maps; that is what lets the signature stand in for them.
+ */
+export const evaluateBatchAvailabilityGroups = (
+  groups: readonly BatchAvailabilityGroup[],
+): Map<string, WAvailabilityGroupResult> => {
+  const unique: WAvailabilityGroup[] = [];
+  const canonicalBySignature = new Map<string, string>();
+  const canonicalByKey = new Map<string, string>();
+  for (const entry of groups) {
+    const signature = batchGroupSignature(entry);
+    const canonical = canonicalBySignature.get(signature);
+    if (canonical) {
+      canonicalByKey.set(entry.group.key, canonical);
+    } else {
+      canonicalBySignature.set(signature, entry.group.key);
+      canonicalByKey.set(entry.group.key, entry.group.key);
+      unique.push(entry.group);
+    }
+  }
+  const evaluated = new Map(
+    (unique.length ? evaluateAvailability({ groups: unique }).groups : []).map(
+      (g) => [g.key, g] as const,
+    ),
+  );
+  const out = new Map<string, WAvailabilityGroupResult>();
+  for (const { lineIndex, group } of groups) {
+    const canonical = canonicalByKey.get(group.key);
+    const result = canonical ? evaluated.get(canonical) : undefined;
+    if (!result) continue;
+    out.set(
+      group.key,
+      canonical === group.key
+        ? result
+        : {
+            ...result,
+            key: group.key,
+            sources: result.sources.map((source) => ({
+              ...source,
+              line_index: lineIndex,
+            })),
+          },
+    );
+  }
+  return out;
 };
 
 export class AvailabilityService {
@@ -989,7 +1103,8 @@ export class AvailabilityService {
         withAmount: AmountedContribution[];
       }>
     >();
-    const groupsInput: WAvailabilityGroup[] = [];
+    const productInputs: ProductInputCache = new Map();
+    const batchGroups: BatchAvailabilityGroup[] = [];
     for (const [lineIndex, byIngredient] of contributionsByLine) {
       const entries = Array.from(byIngredient.entries()).map(
         ([ingredientId, all]) => {
@@ -998,15 +1113,18 @@ export class AvailabilityService {
           );
           const key = `${lineIndex}:${ingredientId}`;
           if (withAmount.length > 0) {
-            groupsInput.push(
-              buildAvailabilityGroupInput(
+            batchGroups.push({
+              ingredientId,
+              lineIndex,
+              group: buildAvailabilityGroupInput(
                 key,
                 ingredientId,
                 withAmount,
                 ingMap,
                 inventoryByProduct,
+                productInputs,
               ),
-            );
+            });
           }
           return { key, ingredientId, all, withAmount };
         },
@@ -1014,12 +1132,7 @@ export class AvailabilityService {
       evaluableByLine.set(lineIndex, entries);
     }
 
-    const byKey = new Map(
-      (groupsInput.length
-        ? evaluateAvailability({ groups: groupsInput }).groups
-        : []
-      ).map((g) => [g.key, g] as const),
-    );
+    const byKey = evaluateBatchAvailabilityGroups(batchGroups);
 
     const results: RecipeAvailability[] = [];
     for (const [lineIndex, shortcode] of recipeShortcodes.entries()) {
