@@ -1207,6 +1207,7 @@ export async function captureUrlInBackground(options: {
   destination: ClipDestination;
   intent?: ClipIntent;
   targets?: ClipTargets;
+  expectedOrderId?: string;
   openVisible?: boolean;
 }): Promise<DirectCaptureResult> {
   const state = await readState();
@@ -1240,7 +1241,10 @@ export async function captureUrlInBackground(options: {
       if (!lock)
         return { ok: false, message: "Another capture is already running." };
       let tabId: number | undefined;
-      const requireSamePath = Boolean(options.targets?.targetProductId);
+      const expectedOrderId = options.expectedOrderId?.trim() || null;
+      const requireSamePath = Boolean(
+        options.targets?.targetProductId || expectedOrderId,
+      );
       const requestedUrl = URL.canParse(options.url)
         ? new URL(options.url)
         : null;
@@ -1291,6 +1295,7 @@ export async function captureUrlInBackground(options: {
           trigger: "manual",
           ...(options.intent ? { intent: options.intent } : {}),
           ...(options.targets ? { targets: options.targets } : {}),
+          ...(expectedOrderId ? { expectedOrderId } : {}),
           connection,
           expectedHost: guarded.expectedHost,
           stillValid: async (readUrl) => {
@@ -1315,6 +1320,11 @@ export async function captureUrlInBackground(options: {
               pagePath(new URL(readUrl)) !== pagePath(requestedUrl)
             )
               return "navigated";
+            if (
+              expectedOrderId &&
+              !(await stillShowsOrder(targetTabId, expectedOrderId))
+            )
+              return "The page shows a different order.";
             return null;
           },
         });

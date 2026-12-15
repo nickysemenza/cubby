@@ -53,6 +53,39 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserRepairProposal.vendorAccountId",
+      from: "row:BrowserRepairProposal",
+      to: "vendorAccount",
+      ownership: {
+        kind: "excluded",
+        reason: "Run-owned purchase repair proposal record.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser repair proposals",
+        description:
+          "Pending and applied Chrome investigation repair proposals for this vendor account.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Proposals cascade on hard delete and refuse application if the vendor account was deleted.",
+        },
+      },
+      order: 91,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Soft-deleting a vendor account keeps historical proposals readable while refusing writes.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Repair proposals remain tied to the original vendor account Run.",
+      },
+    }),
+    fkEdge({
       column: "Purchase.vendorAccountId",
       from: "purchase",
       to: "vendorAccount",

@@ -15,15 +15,6 @@ export type ChromeBridgeStatus = {
   approvedDomains: string[];
 };
 
-export type ChromeRunTasksResult = {
-  ran: number;
-  completed: number;
-  needsHuman: number;
-  failed: number;
-  idleReason: string | null;
-  quietHours: boolean;
-};
-
 export type ChromeCaptureUrlResult = {
   ok: true;
   opened?: true;
@@ -124,19 +115,12 @@ export function connectChromeBridge(connectionCode: string) {
   }>("connect", { connectionCode }, 15_000);
 }
 
-export function runChromeTasks(options: { vendorAccountId?: string } = {}) {
-  return sendChromeBridgeCommand<ChromeRunTasksResult>(
-    "runTasks",
-    options.vendorAccountId ? { vendorAccountId: options.vendorAccountId } : {},
-    LONG_TIMEOUT_MS,
-  );
-}
-
 export function captureUrlWithChrome(options: {
   url: string;
-  destination: "auto" | "product" | "recipe";
+  destination: "auto" | "order" | "product" | "recipe";
   intent?: "save" | "enrich";
   targetProductId?: string;
+  expectedOrderId?: string;
   openVisible?: boolean;
 }) {
   return sendChromeBridgeCommand<ChromeCaptureUrlResult>(

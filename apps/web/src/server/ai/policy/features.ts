@@ -245,6 +245,14 @@ export const COOKBOOK_SECTION_TRIAGE_FEATURE = defineFeature({
 }) satisfies AiDecisionFeature;
 
 /** Vision triage for cookbook item photos (`classifier:gpt-6-luna` primary, `@cf/cloudflare/clef-flash`/`clef` fallback). */
+export const BROWSER_STAGED_IMAGE_VERIFY_FEATURE = defineFeature({
+  feature: "browser-staged-image-verify",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-15.1",
+}) satisfies AiDecisionFeature;
+
 export const COOKBOOK_IMAGE_TRIAGE_FEATURE = {
   ...defineFeature({
     prompt: cookbookImageTriagePrompt,
@@ -1001,6 +1009,7 @@ export const AI_FEATURES = [
   SUB_RECIPE_MATCH_FEATURE,
   COOKBOOK_SECTION_TRIAGE_FEATURE,
   COOKBOOK_IMAGE_TRIAGE_FEATURE,
+  BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
   COOKBOOK_CHUNK_QA_FEATURE,
   FIELD_SUGGESTION_FEATURE,
   PRODUCT_IDENTITY_FEATURE,

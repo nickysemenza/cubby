@@ -349,53 +349,106 @@ export const applyBrowserRepairProposalResult = z.object({
   summary: browserRepairApplySummary,
 });
 
+const repairExpenseContext = z.object({
+  shortcode: z.string(),
+  title: z.string(),
+  amount: z.number(),
+  quantity: z.number().nullable(),
+  kind: z.string(),
+  productShortcode: z.string().nullable(),
+  productName: z.string().nullable(),
+  productHasImage: z.boolean(),
+});
+
+const repairTransactionContext = z.object({
+  shortcode: z.string(),
+  amount: z.number(),
+  date: z.string().nullable(),
+  accountName: z.string().nullable(),
+  merchant: z.string().nullable(),
+});
+
+const repairCatalogCandidate = z.object({
+  shortcode: z.string(),
+  name: z.string(),
+  brand: z.string().nullable(),
+  hasImage: z.boolean(),
+});
+
+const repairPurchaseSnapshot = z.object({
+  id: z.uuid(),
+  shortcode: z.string(),
+  vendorName: z.string().nullable(),
+  vendorWebsite: z.string().nullable(),
+  orderId: z.string().nullable(),
+  orderUrl: z.string().nullable(),
+  purchaseDate: z.string().nullable(),
+  statedTotal: z.number().nullable(),
+  currency: z.string().nullable(),
+  notes: z.string().nullable(),
+  locatorDetailUrl: z.string().nullable(),
+  gaps: z.array(z.string()).optional(),
+  expenses: z.array(repairExpenseContext),
+  linkedTransactions: z.array(repairTransactionContext),
+  catalogCandidates: z.array(repairCatalogCandidate),
+});
+
 const purchaseRepairContextResult = z.object({
+  targetKind: z.enum(["purchase", "vendor_account", "product"]),
   mode: purchaseRepairMode,
-  purchase: z.object({
-    id: z.uuid(),
-    shortcode: z.string(),
-    vendorName: z.string().nullable(),
-    vendorWebsite: z.string().nullable(),
-    orderId: z.string().nullable(),
-    orderUrl: z.string().nullable(),
-    purchaseDate: z.string().nullable(),
-    statedTotal: z.number().nullable(),
-    currency: z.string().nullable(),
-    notes: z.string().nullable(),
-    locatorDetailUrl: z.string().nullable(),
-    expenses: z.array(
-      z.object({
-        shortcode: z.string(),
-        title: z.string(),
-        amount: z.number(),
-        quantity: z.number().nullable(),
-        kind: z.string(),
-        productShortcode: z.string().nullable(),
-        productName: z.string().nullable(),
-        productHasImage: z.boolean(),
-      }),
-    ),
-    linkedTransactions: z.array(
-      z.object({
-        shortcode: z.string(),
-        amount: z.number(),
-        date: z.string().nullable(),
-        accountName: z.string().nullable(),
-        merchant: z.string().nullable(),
-      }),
-    ),
-    catalogCandidates: z.array(
-      z.object({
-        shortcode: z.string(),
-        name: z.string(),
-        brand: z.string().nullable(),
-        hasImage: z.boolean(),
-      }),
-    ),
-  }),
+  purchase: repairPurchaseSnapshot.nullable(),
+  vendorAccount: z
+    .object({
+      id: z.uuid(),
+      shortcode: z.string(),
+      vendorName: z.string(),
+      vendorWebsite: z.string().nullable(),
+      savedOrderUrls: z.array(z.string()),
+      knownOrderIds: z.array(z.string()),
+      purchases: z.array(
+        repairPurchaseSnapshot.omit({ catalogCandidates: true }),
+      ),
+      catalogCandidates: z.array(repairCatalogCandidate),
+    })
+    .nullable(),
+  product: z
+    .object({
+      id: z.uuid(),
+      shortcode: z.string(),
+      name: z.string(),
+      brand: z.string().nullable(),
+      notes: z.string().nullable(),
+      hasImage: z.boolean(),
+      listingUrls: z.array(z.string()),
+      externalIds: z.array(
+        z.object({
+          provider: z.string(),
+          externalId: z.string(),
+          url: z.string().nullable(),
+        }),
+      ),
+    })
+    .nullable(),
   allowedOrigins: z.array(z.string()),
   initialUrl: z.string().nullable(),
   hasConnectedBrowser: z.boolean(),
+});
+
+export const verifyStagedImageInput = z.object({
+  stagedMediaKey: z.string().trim().min(1).max(64),
+  expectedProduct: z.string().trim().min(1).max(300),
+});
+
+export const verifyStagedImageResult = z.object({
+  stagedMediaKey: z.string(),
+  verdict: z.enum([
+    "product_photo",
+    "wrong_product",
+    "logo_or_banner",
+    "unusable",
+  ]),
+  confidence: z.number().nullable(),
+  model: z.string(),
 });
 export type PurchaseRepairContextResult = z.infer<
   typeof purchaseRepairContextResult

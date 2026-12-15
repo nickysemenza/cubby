@@ -1630,6 +1630,17 @@ async function seedDeletePolicyStagingRows(
         .values({
           runId,
           purchaseId: parseEntityId("purchase", ids.purchaseId),
+          ...(ids.vendorAccountId
+            ? {
+                vendorAccountId: parseEntityId(
+                  "vendorAccount",
+                  ids.vendorAccountId,
+                ),
+              }
+            : {}),
+          ...(ids.productId
+            ? { productId: parseEntityId("product", ids.productId) }
+            : {}),
           ledgerPartyId,
           userId,
           generation: "delete-policy-gen",

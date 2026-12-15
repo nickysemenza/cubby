@@ -96,6 +96,9 @@ type StoredPageRecord = {
 export type BrowserInvestigationDocState = {
   mode: PurchaseRepairMode | "";
   purchaseShortcode: string;
+  vendorAccountShortcode?: string;
+  productShortcode?: string;
+  targetLabel?: string;
   stage:
     | "inspecting_cubby"
     | "waiting_for_chrome"
@@ -138,8 +141,11 @@ export const BrowserInvestigationDoc = defineDoc<BrowserInvestigationDocState>({
   initial: (): BrowserInvestigationDocState => ({
     mode: "",
     purchaseShortcode: "",
+    vendorAccountShortcode: "",
+    productShortcode: "",
+    targetLabel: "",
     stage: "inspecting_cubby",
-    stageLabel: "Inspecting target Purchase in Cubby",
+    stageLabel: "Inspecting target in Cubby",
     activeUrl: "",
     observationsUsed: 0,
     pages: {},
@@ -176,6 +182,11 @@ export function projectBrowserLiveState(
     ...(doc.purchaseShortcode
       ? { purchaseShortcode: doc.purchaseShortcode }
       : {}),
+    ...(doc.vendorAccountShortcode
+      ? { vendorAccountShortcode: doc.vendorAccountShortcode }
+      : {}),
+    ...(doc.productShortcode ? { productShortcode: doc.productShortcode } : {}),
+    ...(doc.targetLabel ? { targetLabel: doc.targetLabel } : {}),
     stage: doc.stage,
     stageLabel: doc.stageLabel,
     ...(doc.activeUrl ? { activeUrl: doc.activeUrl } : {}),
@@ -613,6 +624,25 @@ const askMemberSchema = z.toJSONSchema(
   }),
 );
 
+const verifyStagedImageSchema = z.toJSONSchema(
+  z.object({
+    stagedMediaKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .describe(
+        "Image shortcode (IMG-...) staged by Chrome during this Run to visually verify with Clef.",
+      ),
+    expectedProduct: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .describe("Expected product title/description to verify against."),
+  }),
+);
+
 const proposeRepairSchema = z.toJSONSchema(browserRepairProposalPayload);
 
 const applyRepairSchema = z.toJSONSchema(
@@ -640,7 +670,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "inspect_target_purchase",
         description:
-          "Load the frozen target Purchase, its Expenses, linked Products, linked bank transactions, Vendor, order URLs, and existing catalog candidates in Cubby. Call this first.",
+          "Load the target Purchase, VendorAccount, or Product context in Cubby (including expenses, linked products, gaps, known order/listing URLs, allowed origins, and catalog candidates). Call this first.",
         parameters: {
           type: "object",
           properties: {},
@@ -649,21 +679,32 @@ export function browserRepairExtension(input: {
         replay: "safe",
         execute: async (_args, api, context) => {
           const data = await services().loadPurchaseRepairContext();
+          const label =
+            data.targetKind === "vendor_account" && data.vendorAccount
+              ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
+              : data.targetKind === "product" && data.product
+                ? `${data.product.shortcode} (${data.product.name})`
+                : data.purchase
+                  ? `${data.purchase.shortcode} (${data.purchase.vendorName ?? "Unknown vendor"})`
+                  : "Target";
           await api.commit(async (tx) => {
             const doc = await tx.doc(
               BrowserInvestigationDoc,
               api.conversationId,
             );
             doc.mode = data.mode;
-            doc.purchaseShortcode = data.purchase.shortcode;
+            doc.purchaseShortcode = data.purchase?.shortcode ?? "";
+            doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
+            doc.productShortcode = data.product?.shortcode ?? "";
+            doc.targetLabel = label;
             doc.stage = "analyzing";
-            doc.stageLabel = `Loaded ${data.purchase.shortcode} (${data.purchase.vendorName ?? "Unknown vendor"})`;
+            doc.stageLabel = `Loaded ${label}`;
             if (data.initialUrl) doc.activeUrl = data.initialUrl;
           }, context);
           await api.details(
             {
               stage: "inspecting_cubby",
-              label: `Loaded ${data.purchase.shortcode}`,
+              label: `Loaded ${label}`,
             },
             context,
           );
@@ -674,7 +715,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Ask the member's connected Chrome Browser Companion to open and read an approved HTTPS page (order page, receipt, or product page) in a background tab. Returns sanitized text, tables, identifiers, verified links, and staged product cover keys.",
+          "Ask the member's connected Chrome Browser Companion to open and read an approved HTTPS page (order page, order history list, receipt, or product page) in a background tab. Returns sanitized text, tables, identifiers, verified links, and staged product cover keys.",
         parameters: readSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
@@ -689,8 +730,11 @@ export function browserRepairExtension(input: {
             const ctx = await services().loadPurchaseRepairContext();
             targetUrl =
               ctx.initialUrl ??
-              ctx.purchase.orderUrl ??
-              ctx.purchase.locatorDetailUrl ??
+              ctx.purchase?.orderUrl ??
+              ctx.purchase?.locatorDetailUrl ??
+              ctx.vendorAccount?.vendorWebsite ??
+              ctx.vendorAccount?.savedOrderUrls[0] ??
+              ctx.product?.listingUrls[0] ??
               undefined;
           }
           if (!targetUrl) {
@@ -698,7 +742,7 @@ export function browserRepairExtension(input: {
               ok: false,
               errorCode: "missing_url",
               errorMessage:
-                "This Purchase has no order URL yet. Call ask_member with kind='missing_url' so the member can provide one.",
+                "This target has no URL yet. Call ask_member with kind='missing_url' so the member can provide one.",
             });
           }
           return executeParkedBrowserCommand({
@@ -710,6 +754,24 @@ export function browserRepairExtension(input: {
             api,
             context,
           });
+        },
+      }),
+
+      defineTool({
+        name: "verify_staged_image",
+        description:
+          "Use Clef vision to verify whether a Chrome-staged image (IMG-...) actually depicts the expected product rather than a store logo, banner, icon, or unrelated item. Call before proposing attach_product_cover or createProduct.stagedMediaKey whenever multiple images or uncertain alt text appear.",
+        parameters: verifyStagedImageSchema,
+        replay: "safe",
+        execute: async (rawArgs) => {
+          const parsed = z
+            .object({
+              stagedMediaKey: z.string().trim().min(1).max(64),
+              expectedProduct: z.string().trim().min(1).max(300),
+            })
+            .parse(rawArgs);
+          const result = await services().verifyStagedImage(parsed);
+          return jsonResult(result);
         },
       }),
 
@@ -886,9 +948,20 @@ export function browserRepairExtension(input: {
               if (v) allowedUrls.add(v);
             };
             addUrl(repairCtx.initialUrl);
-            addUrl(repairCtx.purchase.orderUrl);
-            addUrl(repairCtx.purchase.locatorDetailUrl);
-            addUrl(repairCtx.purchase.vendorWebsite);
+            addUrl(repairCtx.purchase?.orderUrl);
+            addUrl(repairCtx.purchase?.locatorDetailUrl);
+            addUrl(repairCtx.purchase?.vendorWebsite);
+            addUrl(repairCtx.vendorAccount?.vendorWebsite);
+            for (const url of repairCtx.vendorAccount?.savedOrderUrls ?? []) {
+              addUrl(url);
+            }
+            for (const p of repairCtx.vendorAccount?.purchases ?? []) {
+              addUrl(p.orderUrl);
+              addUrl(p.locatorDetailUrl);
+            }
+            for (const url of repairCtx.product?.listingUrls ?? []) {
+              addUrl(url);
+            }
             for (const page of Object.values(docSnap?.pages ?? {})) {
               addUrl(page.url);
               for (const link of Object.values(page.links)) addUrl(link.href);

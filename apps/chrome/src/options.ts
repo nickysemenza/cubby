@@ -18,6 +18,7 @@ import type {
 import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { MissingOrdersResult } from "./background-tasks.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
+import { CAPTURE_ORIGINS } from "./capture-origins.ts";
 import {
   BROAD_ORIGINS,
   domainApproved,
@@ -50,6 +51,9 @@ const byId = <T extends HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 
 const connectionStatus = byId("connection-status");
+const connectPanel = byId("connect-panel");
+const connectOneClick = byId<HTMLAnchorElement>("connect-one-click");
+const manualConnect = byId<HTMLDetailsElement>("manual-connect");
 const connectForm = byId<HTMLFormElement>("connect-form");
 const codeInput = byId<HTMLInputElement>("connection-code");
 const connectError = byId<HTMLParagraphElement>("connect-error");
@@ -325,7 +329,18 @@ async function render() {
   if (version !== revision) return;
   const usable = Boolean(connection && !connection.refusedAt);
   const config = state.config?.config ?? null;
-  connectForm.hidden = usable;
+  connectPanel.hidden = usable;
+  const primaryOrigin = CAPTURE_ORIGINS[0] ?? null;
+  if (primaryOrigin) {
+    connectOneClick.hidden = false;
+    connectOneClick.href = new URL(
+      "/settings/connections?connectChrome=1#browser-companion",
+      primaryOrigin,
+    ).href;
+  } else {
+    connectOneClick.hidden = true;
+    manualConnect.open = true;
+  }
   byId("settings").hidden = !connection;
   manage.hidden = !connection;
   if (connection)

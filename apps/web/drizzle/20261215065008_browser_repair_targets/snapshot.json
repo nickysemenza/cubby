@@ -1,0 +1,309 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "e8ab7d6a-8233-41eb-a378-46e928969ff9",
+  "prevIds": [
+    "a8780138-8615-4a67-81bf-072120fa39ad"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "vendorAccountId"
+      ],
+      "writes": [
+        "s|col|public.BrowserRepairProposal.vendorAccountId",
+        "n|col|public.BrowserRepairProposal.vendorAccountId",
+        "e|col|public.BrowserRepairProposal.vendorAccountId"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "productId"
+      ],
+      "writes": [
+        "s|col|public.BrowserRepairProposal.productId",
+        "n|col|public.BrowserRepairProposal.productId",
+        "e|col|public.BrowserRepairProposal.productId"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "purchaseId"
+      ],
+      "writes": [
+        "s|colprop|public.BrowserRepairProposal.purchaseId.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.purchaseId"
+      ],
+      "sqlHash": "0ebc9e15e253413a"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserRepairProposal",
+        "BrowserRepairProposal_vendorAccountId_idx"
+      ],
+      "writes": [
+        "s|idx|public.BrowserRepairProposal_vendorAccountId_idx",
+        "n|idx|public.BrowserRepairProposal_vendorAccountId_idx",
+        "e|idx|public.BrowserRepairProposal_vendorAccountId_idx",
+        "n|rel|public.BrowserRepairProposal_vendorAccountId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.vendorAccountId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserRepairProposal",
+        "BrowserRepairProposal_productId_idx"
+      ],
+      "writes": [
+        "s|idx|public.BrowserRepairProposal_productId_idx",
+        "n|idx|public.BrowserRepairProposal_productId_idx",
+        "e|idx|public.BrowserRepairProposal_productId_idx",
+        "n|rel|public.BrowserRepairProposal_productId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.productId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|fk|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk",
+        "n|fk|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk",
+        "e|fk|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|tbl|public.VendorAccount",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.vendorAccountId",
+        "n|col|public.VendorAccount.id",
+        "e|uniqueness|public.VendorAccount.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|fk|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk",
+        "n|fk|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk",
+        "e|fk|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.productId",
+        "n|col|public.Product.id",
+        "e|uniqueness|public.Product.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|ck|public.BrowserRepairProposal.BrowserRepairProposal_target_check",
+        "n|ck|public.BrowserRepairProposal.BrowserRepairProposal_target_check",
+        "e|ck|public.BrowserRepairProposal.BrowserRepairProposal_target_check",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_target_check"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.purchaseId",
+        "n|col|public.BrowserRepairProposal.vendorAccountId",
+        "n|col|public.BrowserRepairProposal.productId"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserRepairProposal",
+        "name": "vendorAccountId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserRepairProposal",
+        "name": "productId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserRepairProposal",
+        "name": "BrowserRepairProposal_vendorAccountId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vendorAccountId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserRepairProposal",
+        "name": "BrowserRepairProposal_productId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "productId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserRepairProposal",
+        "name": "BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "vendorAccountId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "VendorAccount",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserRepairProposal",
+        "name": "BrowserRepairProposal_productId_Product_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "productId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Product",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserRepairProposal",
+        "name": "BrowserRepairProposal_target_check",
+        "value": "\"purchaseId\" IS NOT NULL OR \"vendorAccountId\" IS NOT NULL OR \"productId\" IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"BrowserRepairProposal\",\"purchaseId\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

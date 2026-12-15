@@ -765,11 +765,23 @@ async function bridgeCaptureUrl(
   const targets: ClipTargets = {};
   if (typeof data["targetProductId"] === "string")
     targets.targetProductId = data["targetProductId"];
+  let expectedOrderId: string | undefined;
+  if (data["expectedOrderId"] !== undefined) {
+    if (typeof data["expectedOrderId"] !== "string") {
+      return { ok: false, error: "Invalid expectedOrderId." };
+    }
+    const trimmed = data["expectedOrderId"].trim();
+    if (trimmed.length === 0 || trimmed.length > 64) {
+      return { ok: false, error: "Invalid expectedOrderId length." };
+    }
+    expectedOrderId = trimmed;
+  }
   const outcome = await captureUrlInBackground({
     url,
     destination,
     ...(intent ? { intent } : {}),
     ...(Object.keys(targets).length ? { targets } : {}),
+    ...(expectedOrderId ? { expectedOrderId } : {}),
     openVisible: data["openVisible"] === true,
   });
   return outcome.ok

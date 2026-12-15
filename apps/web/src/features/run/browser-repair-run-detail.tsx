@@ -26,6 +26,7 @@ import { Stack } from "~/ui/surfaces/stack";
 const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   link_expense_product: "Link Product",
   attach_product_cover: "Cover photo",
+  update_product_metadata: "Product details",
   update_purchase_metadata: "Metadata",
   record_browser_evidence: "Evidence",
   note_financial_discrepancy: "Discrepancy note",
@@ -152,6 +153,30 @@ function ActionMutationPreview({
       </div>
     );
   }
+  if (action.kind === "update_product_metadata") {
+    return (
+      <div className="mt-1.5 space-y-0.5 rounded bg-muted/40 p-2 text-xs">
+        {action.name ? (
+          <div>
+            <span className="text-muted-foreground">Name: </span>
+            <span className="font-medium">{action.name}</span>
+          </div>
+        ) : null}
+        {action.brand ? (
+          <div>
+            <span className="text-muted-foreground">Brand: </span>
+            <span>{action.brand}</span>
+          </div>
+        ) : null}
+        {action.notes ? (
+          <div className="whitespace-pre-wrap">
+            <span className="text-muted-foreground">Append notes: </span>
+            {action.notes}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   if (action.kind === "update_purchase_metadata") {
     return (
       <div className="mt-1.5 space-y-0.5 rounded bg-muted/40 p-2 text-xs">
@@ -224,6 +249,18 @@ function ActionMutationPreview({
   );
 }
 
+function supportsBoundOrderImport(version: string | null | undefined): boolean {
+  if (!version) return false;
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major !== 0) return major > 0;
+  if (minor !== 14) return minor > 14;
+  return patch >= 1;
+}
+
 /**
  * Interactive workspace for a `purchase_repair` Pi Run:
  * - Streams live stage & visited pages from `BrowserInvestigationDoc`
@@ -246,6 +283,9 @@ export function BrowserRepairRunView({
   } | null>(null);
   const [interventionUrl, setInterventionUrl] = useState("");
   const [interventionNote, setInterventionNote] = useState("");
+  const [importingFindingId, setImportingFindingId] = useState<string | null>(
+    null,
+  );
   const [submitting, setSubmitting] = useState(false);
 
   const stage = browserState?.stage;
@@ -295,6 +335,63 @@ export function BrowserRepairRunView({
       openVisible: true,
     });
     if (!res.ok) toast.error(res.error);
+  };
+
+  const canImportBoundOrder =
+    Boolean(chromeStatus?.connected) &&
+    supportsBoundOrderImport(chromeStatus?.version);
+
+  const handleImportMissingOrder = async (
+    findingId: string,
+    url: string,
+    expectedOrderId: string,
+  ) => {
+    if (!canImportBoundOrder) {
+      toast.error(
+        "Update Cubby Capture to v0.14.1 or newer to import missing orders directly.",
+      );
+      return;
+    }
+    setImportingFindingId(findingId);
+    try {
+      const res = await captureUrlWithChrome({
+        url,
+        destination: "order",
+        intent: "save",
+        expectedOrderId,
+      });
+      if (!res.ok) {
+        if (res.needsHuman) {
+          toast.warning(res.error, {
+            action: {
+              label: "Open in Chrome",
+              onClick: () => void handleOpenInChrome(url),
+            },
+          });
+        } else {
+          toast.error(res.error);
+        }
+        return;
+      }
+      if (res.data.stage === "needs_review" || !res.data.shortcode) {
+        const reasons = res.data.reviewReasons?.filter(Boolean).join(" · ");
+        toast.warning(
+          reasons
+            ? `${res.data.summary || "Order held for review"} (${reasons})`
+            : res.data.summary || "Order held for review in Cubby.",
+        );
+      } else {
+        toast.success(
+          res.data.summary || "Captured missing order into Cubby via Chrome.",
+        );
+      }
+      void invalidateOperationTags(
+        queryClient,
+        rippleFor(["purchase", "product", "image"]),
+      );
+    } finally {
+      setImportingFindingId(null);
+    }
   };
 
   const handleIntervention = async (action: "continue" | "cancel") => {
@@ -417,6 +514,18 @@ export function BrowserRepairRunView({
                 <EntityRefLink
                   entity="purchase"
                   id={browserState.purchaseShortcode}
+                />
+              ) : null}
+              {browserState.vendorAccountShortcode ? (
+                <EntityRefLink
+                  entity="vendorAccount"
+                  id={browserState.vendorAccountShortcode}
+                />
+              ) : null}
+              {browserState.productShortcode ? (
+                <EntityRefLink
+                  entity="product"
+                  id={browserState.productShortcode}
                 />
               ) : null}
               <span className="text-sm text-foreground">
@@ -573,6 +682,45 @@ export function BrowserRepairRunView({
                         “{finding.evidenceQuote}”
                       </blockquote>
                     ) : null}
+                    {finding.missingOrder ? (
+                      <Row gap="xs" align="center" wrap className="mt-2">
+                        <span className="font-mono text-xs text-muted-foreground">
+                          Order #{finding.missingOrder.orderId}
+                          {finding.missingOrder.orderDate
+                            ? ` · ${finding.missingOrder.orderDate}`
+                            : ""}
+                          {finding.missingOrder.total
+                            ? ` · ${finding.missingOrder.total}`
+                            : ""}
+                        </span>
+                        {finding.sourceUrl && canImportBoundOrder ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={importingFindingId === finding.id}
+                            onClick={() =>
+                              void handleImportMissingOrder(
+                                finding.id,
+                                finding.sourceUrl!,
+                                finding.missingOrder!.orderId,
+                              )
+                            }
+                          >
+                            {importingFindingId === finding.id ? (
+                              <Spinner className="mr-1.5" aria-hidden="true" />
+                            ) : null}
+                            {importingFindingId === finding.id
+                              ? "Importing…"
+                              : "Import order in Chrome"}
+                          </Button>
+                        ) : finding.sourceUrl && chromeStatus?.connected ? (
+                          <span className="text-xs text-muted-foreground">
+                            Update Cubby Capture to v0.14.1+ to import directly.
+                          </span>
+                        ) : null}
+                      </Row>
+                    ) : null}
                   </div>
                 ))}
               </Stack>
@@ -606,6 +754,12 @@ export function BrowserRepairRunView({
                           <Badge variant="secondary">
                             {ACTION_KIND_LABELS[action.kind]}
                           </Badge>
+                          {action.purchaseShortcode ? (
+                            <EntityRefLink
+                              entity="purchase"
+                              id={action.purchaseShortcode}
+                            />
+                          ) : null}
                           <span className="font-medium">{action.label}</span>
                           {action.kind === "link_expense_product" ? (
                             <EntityRefLink
@@ -620,7 +774,8 @@ export function BrowserRepairRunView({
                               id={action.existingProductShortcode}
                             />
                           ) : null}
-                          {action.kind === "attach_product_cover" ? (
+                          {action.kind === "attach_product_cover" ||
+                          action.kind === "update_product_metadata" ? (
                             <EntityRefLink
                               entity="product"
                               id={action.productShortcode}
