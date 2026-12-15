@@ -24,6 +24,36 @@ package struct PhotoMatchInspectorSnapshot: Sendable {
     package let matchError: String?
 }
 
+/// One record a library photo is linked to (strong) or may belong to (possible).
+package struct PhotoMatchOwner: Hashable, Sendable {
+    package let shortcode: String
+    /// The record's own name from synced metadata (`PhotoMatchStore.setOwnerDisplayNames`).
+    package let displayName: String?
+    /// The record's kind ("Meal", "Task"), always available from the shortcode prefix.
+    package let kindName: String
+
+    package init(shortcode: String, displayName: String?) {
+        self.shortcode = shortcode
+        self.displayName = displayName?.isEmpty == false ? displayName : nil
+        self.kindName = PhotoGridBadge.ownerName(for: shortcode)
+    }
+
+    /// What to show a person: the record's name, else its kind. Never the raw shortcode.
+    package var label: String { displayName ?? kindName }
+}
+
+/// A photo's direct (strong) and possible owners, distinct and sorted by shortcode.
+package struct PhotoMatchOwners: Hashable, Sendable {
+    package let direct: [PhotoMatchOwner]
+    package let possible: [PhotoMatchOwner]
+
+    /// "Pantry shelf" or "Pantry shelf +2"; `nil` when there are none.
+    package static func summary(_ owners: [PhotoMatchOwner]) -> String? {
+        guard let first = owners.first else { return nil }
+        return owners.count == 1 ? first.label : "\(first.label) +\(owners.count - 1)"
+    }
+}
+
 @Observable
 package final class PhotoMatchStore {
     /// The master "Automatic work on this device" switch, set by `AppModel`. `false` stops the
@@ -89,6 +119,8 @@ package final class PhotoMatchStore {
     /// it finishes each photo (the badge tint; developer overlays' timing/label). Absent
     /// means "not looked at yet by either path".
     @ObservationIgnored private var analysisByID: [String: PhotoAssetSnapshot] = [:]
+    /// Record names by shortcode, from synced metadata. Optional: owners fall back to their kind.
+    @ObservationIgnored private var ownerDisplayNames: [String: String] = [:]
     @ObservationIgnored private var uncoalescedClassifiedCount = 0
     @ObservationIgnored private var lastClassifiedRevisionBump = Date.distantPast
 
@@ -132,6 +164,60 @@ package final class PhotoMatchStore {
 
     package func directOwnerShortcodes(for imageID: ImageCode) -> [String] {
         directOwnersByImageID[imageID.rawValue] ?? []
+    }
+
+    /// Installs record names (shortcode → name) for owner labels and suggestion hints, and
+    /// republishes the cells already on screen. Names never change match state.
+    package func setOwnerDisplayNames(_ names: [String: String]) {
+        guard names != ownerDisplayNames else { return }
+        ownerDisplayNames = names
+        publishCellStates(for: cellStateBoxes.keys)
+    }
+
+    package func owner(for shortcode: String) -> PhotoMatchOwner {
+        PhotoMatchOwner(shortcode: shortcode, displayName: ownerDisplayNames[shortcode])
+    }
+
+    /// The photo's strong and possible owners with human-readable labels.
+    package func owners(for localIdentifier: String) -> PhotoMatchOwners {
+        PhotoMatchOwners(
+            direct: PhotoGridBadge.owners(for: strongDirectOwnerShortcodes(for: localIdentifier)).map(owner),
+            possible: PhotoGridBadge.owners(for: possibleDirectOwnerShortcodes(for: localIdentifier)).map(
+                owner))
+    }
+
+    /// A value copy of the match results for off-main grid filtering. O(1): both dictionaries
+    /// are copy-on-write. Reading it inside a view body observes every match change, so take it
+    /// from `.onChange` or a model (`PhotoGridSnapshotModel.update`) instead.
+    package var membershipSnapshot: PhotoMatchMembership {
+        PhotoMatchMembership(candidates: candidates, directOwnersByImageID: directOwnersByImageID)
+    }
+
+    /// Attach mode's "Suggested for <record>" strip: photos with a possible match to the target
+    /// record first (closest hash first), then photos captured within a day of `referenceDate`
+    /// (closest capture time first). Photos already strongly linked to the target are left out.
+    package func suggestedAssetIDs(
+        forTargetShortcode shortcode: String, referenceDate: Date?, in items: [PhotoGridAssetItem]
+    ) -> [String] {
+        let membership = membershipSnapshot
+        let target = PhotoAttachTarget(shortcode: shortcode, referenceDate: referenceDate)
+        var possible: [(id: String, distance: Int)] = []
+        var nearby: [(id: String, gap: TimeInterval)] = []
+        for item in items where membership.isSuggested(item, for: target) {
+            let kind = membership.kind(for: item.id)
+            if kind == .possible, membership.owners(for: item.id, confidence: .possible).contains(shortcode) {
+                let distance =
+                    storedCandidates(for: item.id)
+                    .filter { directOwnersByImageID[$0.id.rawValue]?.contains(shortcode) == true }
+                    .map(\.distance).min() ?? .max
+                possible.append((item.id, distance))
+            } else if let referenceDate, let creationDate = item.creationDate {
+                nearby.append((item.id, abs(creationDate.timeIntervalSince(referenceDate))))
+            }
+        }
+        possible.sort { $0.distance != $1.distance ? $0.distance < $1.distance : $0.id < $1.id }
+        nearby.sort { $0.gap != $1.gap ? $0.gap < $1.gap : $0.id < $1.id }
+        return possible.map(\.id) + nearby.map(\.id)
     }
 
     /// The per-id, `@Observable` box a grid cell reads instead of this store's dictionaries
@@ -228,10 +314,11 @@ package final class PhotoMatchStore {
         let stored = storedCandidates(for: id)
         let hasPositiveMatch = !stored.isEmpty
         let matchError = matchErrorsByID[id] ?? error
+        let possibleOwners = possibleDirectOwnerShortcodes(for: id)
         return PhotoGridCellState.derive(
             storedCandidates: stored,
             strongDirectOwnerShortcodes: strongDirectOwnerShortcodes(for: id),
-            possibleDirectOwnerShortcodes: possibleDirectOwnerShortcodes(for: id),
+            possibleDirectOwnerShortcodes: possibleOwners,
             hasKnownResult: hasKnownResult(for: id) && (matchError == nil || hasPositiveMatch),
             isPending: !cancelledCheckIDs.contains(id)
                 && (checkingIDs.contains(id) || queries[id] != nil || isLoading),
@@ -239,7 +326,9 @@ package final class PhotoMatchStore {
             serverError: matchError,
             analysis: snapshot?.status ?? .pending,
             classifyMs: snapshot?.classifyMs,
-            topLabel: snapshot?.topLabels.max(by: { $0.confidence < $1.confidence })?.identifier)
+            topLabel: snapshot?.topLabels.max(by: { $0.confidence < $1.confidence })?.identifier,
+            possibleOwnerHint: PhotoMatchOwners.summary(PhotoGridBadge.owners(for: possibleOwners).map(owner))
+        )
     }
 
     private func publishCellState(for id: String) {
@@ -277,6 +366,7 @@ package final class PhotoMatchStore {
         checkedIDs = []; checkingIDs = []; cancelledCheckIDs = []; matchErrorsByID = [:]
         cellStateBoxes = [:]
         analysisByID = [:]
+        ownerDisplayNames = [:]
         uncoalescedClassifiedCount = 0; lastClassifiedRevisionBump = .distantPast
         entriesRevision += 1
         hasIndex = false; isLoading = false; isRepairing = false; repairStartedAt = nil

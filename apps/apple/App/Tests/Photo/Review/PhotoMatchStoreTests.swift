@@ -101,18 +101,104 @@ struct PhotoMatchStoreTests {
     }
 
     @Test func ownerBadgeUsesCompactCountsAndNamedOwnersWithoutRawShortcodes() {
-        #expect(PhotoGridBadge.text(for: ["MEAL-9", "PRJ-2", "TASK-2", "MEAL-9"]) == "3")
-        #expect(PhotoGridBadge.text(for: ["TASK-2"]) == "1")
+        #expect(PhotoGridBadge.text(for: ["MEL-9", "PRJ-2", "TSK-2", "MEL-9"]) == "3")
+        #expect(PhotoGridBadge.text(for: ["TSK-2"]) == "1")
         #expect(PhotoGridBadge.text(for: ["", ""]) == nil)
-        #expect(PhotoGridBadge.possibleText(for: ["MEAL-9", "PRJ-2", "MEAL-9"]) == "2?")
-        #expect(PhotoGridBadge.ownerSummary(for: ["TASK-2"]) == "Task")
-        #expect(PhotoGridBadge.ownerSummary(for: ["MEAL-9", "PRJ-2", "TASK-2", "MEAL-9"]) == "Meal +2")
+        #expect(PhotoGridBadge.possibleText(for: ["MEL-9", "PRJ-2", "MEL-9"]) == "2?")
+        #expect(PhotoGridBadge.ownerSummary(for: ["TSK-2"]) == "Task")
+        #expect(PhotoGridBadge.ownerSummary(for: ["MEL-9", "PRJ-2", "TSK-2", "MEL-9"]) == "Meal +2")
         #expect(PhotoGridBadge.ownerCountLabel(for: ["LOC-4K7M"]) == "Linked to Location")
         #expect(PhotoGridBadge.ownerCountLabel(for: ["LOC-4K7M", "PRD-2345"]) == "Linked to 2 records")
         #expect(PhotoGridBadge.accessibilityDescription(for: ["LOC-4K7M"]) == "Linked to Location")
         #expect(
-            PhotoGridBadge.accessibilityDescription(for: ["MEAL-9", "PRJ-2"])
+            PhotoGridBadge.accessibilityDescription(for: ["MEL-9", "PRJ-2"])
                 == "Linked to 2 records (Meal, Project)")
+    }
+
+    // MARK: - Grid badge states
+
+    private func gridState(
+        _ candidates: [DedupCandidate], strong: [String] = [], possible: [String] = [],
+        known: Bool = true, pending: Bool = false, serverError: String? = nil
+    ) -> PhotoGridCellState {
+        PhotoGridCellState.derive(
+            storedCandidates: candidates, strongDirectOwnerShortcodes: strong,
+            possibleDirectOwnerShortcodes: possible, hasKnownResult: known, isPending: pending,
+            indexIsComplete: true, serverError: serverError)
+    }
+
+    @Test func everyBadgeStateIsDistinct() {
+        let strong = DedupCandidate(
+            id: ImageCode("IMG-2345"), basis: .content, confidence: .strong, distance: 1)
+        let possible = DedupCandidate(
+            id: ImageCode("IMG-2345"), basis: .content, confidence: .possible, distance: 9)
+        // Checked with no match draws nothing; not checked yet draws the neutral dot.
+        #expect(gridState([]).badge == .none)
+        #expect(gridState([], known: false).badge == .unchecked)
+        #expect(gridState([], known: false, pending: true).badge == .unchecked)
+        // A failed check is not a confirmed negative.
+        #expect(gridState([], known: false, serverError: "offline").badge == .unchecked)
+        #expect(gridState([strong], strong: ["MEL-9", "MEL-9"]).badge == .imported(ownerCount: 1))
+        #expect(gridState([strong], strong: ["MEL-9", "TSK-2"]).badge == .imported(ownerCount: 2))
+        #expect(
+            gridState([possible], possible: ["TSK-2"]).badge
+                == .suggested(hint: PhotoGridBadge.ownerName(for: "TSK-2")))
+        #expect(gridState([possible]).badge == .suggested(hint: nil))
+        let all: [PhotoGridBadge] = [
+            .none, .unchecked, .imported(ownerCount: 1), .suggested(hint: nil),
+            .uploading(progress: nil), .alreadyOnTarget,
+        ]
+        #expect(Set(all.map { "\($0)" }).count == all.count)
+    }
+
+    @Test func attachModeAndUploadOverrideTheMatchBadge() {
+        let strong = DedupCandidate(
+            id: ImageCode("IMG-2345"), basis: .content, confidence: .strong, distance: 1)
+        let state = gridState([strong], strong: ["TSK-2"])
+        #expect(state.badge(targetShortcode: "TSK-2") == .alreadyOnTarget)
+        #expect(state.badge(targetShortcode: "MEL-9") == .imported(ownerCount: 1))
+        #expect(
+            state.badge(targetShortcode: "TSK-2", isUploading: true, uploadProgress: 0.4)
+                == .uploading(progress: 0.4))
+        #expect(gridState([]).badge(isUploading: true) == .uploading(progress: nil))
+    }
+
+    @Test func ownersUseSyncedNamesAndSuggestAttachCandidates() async throws {
+        let store = PhotoMatchStore()
+        await store.refresh(
+            client: try client(
+                index: """
+                    {"algorithmRevision":1,"items":[{"id":"IMG-2345","perceptualHash":"0000000000000000","sourceFingerprint":null,"width":100,"height":100,"directOwnerShortcodes":["TSK-2"]}],"repair":[]}
+                    """))
+        // Distance 4 with disagreeing aspect ratios is a possible match.
+        let possibleQuery = HashQuery(perceptualHash: .init(value: 0x0F), aspectRatio: 2)
+        await store.registerBatch(["possible": possibleQuery])
+        try #require(store.cellStateBox(for: "possible").state.matchState == .possible)
+        let box = store.cellStateBox(for: "possible")
+        #expect(box.state.badge == .suggested(hint: PhotoGridBadge.ownerName(for: "TSK-2")))
+        store.setOwnerDisplayNames(["TSK-2": "Fix the gate"])
+        #expect(box.state.badge == .suggested(hint: "Fix the gate"))
+        #expect(store.owners(for: "possible").possible.map(\.label) == ["Fix the gate"])
+        #expect(store.owners(for: "possible").direct.isEmpty)
+
+        let reference = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        let items = [
+            PhotoGridAssetItem(
+                id: "far", modificationStamp: 0, creationDate: reference.addingTimeInterval(-9 * 86_400)),
+            PhotoGridAssetItem(
+                id: "near", modificationStamp: 0, creationDate: reference.addingTimeInterval(3_600)),
+            PhotoGridAssetItem(
+                id: "possible", modificationStamp: 0, creationDate: reference.addingTimeInterval(-20 * 86_400)
+            ),
+        ]
+        #expect(
+            store.suggestedAssetIDs(forTargetShortcode: "TSK-2", referenceDate: reference, in: items)
+                == ["possible", "near"])
+        #expect(
+            store.suggestedAssetIDs(forTargetShortcode: "MEL-9", referenceDate: reference, in: items) == [
+                "near"
+            ])
+        store.reset()
     }
 
     // MARK: - markAnalysis revision coalescing
@@ -150,7 +236,7 @@ struct PhotoMatchStoreTests {
         #expect(state.represented)
         #expect(!state.possibleMatch)
         #expect(state.known)
-        #expect(state.badgeText == "PRJ")
+        #expect(state.badgeText == "1")
         #expect(state.accessibilityStatus == "Linked to Project")
 
         let ownerless = PhotoGridCellState.derive(
@@ -164,7 +250,7 @@ struct PhotoMatchStoreTests {
             id: ImageCode("IMG-1"), basis: .content, confidence: .possible, distance: 3)
         let state = PhotoGridCellState.derive(
             storedCandidates: [candidate], strongDirectOwnerShortcodes: [],
-            possibleDirectOwnerShortcodes: ["MEAL-9", "PRJ-2"], hasKnownResult: true,
+            possibleDirectOwnerShortcodes: ["MEL-9", "PRJ-2"], hasKnownResult: true,
             isPending: false, indexIsComplete: true, serverError: nil)
         #expect(!state.represented)
         #expect(state.possibleMatch)
@@ -215,7 +301,7 @@ struct PhotoMatchStoreTests {
         let possible = DedupCandidate(
             id: ImageCode("IMG-possible"), basis: .content, confidence: .possible, distance: 2)
         let state = PhotoGridCellState.derive(
-            storedCandidates: [possible, strong], strongDirectOwnerShortcodes: ["TASK-2", "MEAL-9"],
+            storedCandidates: [possible, strong], strongDirectOwnerShortcodes: ["TSK-2", "MEL-9"],
             possibleDirectOwnerShortcodes: ["PRJ-2"], hasKnownResult: true,
             isPending: false, indexIsComplete: true, serverError: nil)
         #expect(state.matchState == .strong)
@@ -313,12 +399,12 @@ struct PhotoMatchStoreTests {
 
         let strongClient = try client(
             index: """
-                {"algorithmRevision":1,"items":[{"id":"IMG-6789","perceptualHash":"0123456789abcdef","sourceFingerprint":null,"width":2,"height":2,"directOwnerShortcodes":["TASK-2"]}],"repair":[]}
+                {"algorithmRevision":1,"items":[{"id":"IMG-6789","perceptualHash":"0123456789abcdef","sourceFingerprint":null,"width":2,"height":2,"directOwnerShortcodes":["TSK-2"]}],"repair":[]}
                 """)
         let strongStore = PhotoMatchStore()
         let strongItem = try selection(hash: "0123456789abcdef")
         try await strongStore.check([strongItem], client: strongClient)
-        #expect(strongStore.ownerBadge(for: strongItem.id) == "TASK")
+        #expect(strongStore.ownerBadge(for: strongItem.id) == "1")
     }
 
     @Test func failedRefreshPreservesKnownNoMatchVerdict() async throws {
@@ -484,7 +570,7 @@ struct PhotoMatchStoreTests {
 
         #expect(store.cellStateBox(for: "touched") === touchedBox)
         #expect(touchedBox.state.represented)
-        #expect(touchedBox.state.badgeText == "PRJ")
+        #expect(touchedBox.state.badgeText == "1")
         #expect(store.cellStateBox(for: "untouched") === untouchedBox)
         #expect(untouchedBox.state == untouchedState)
     }
