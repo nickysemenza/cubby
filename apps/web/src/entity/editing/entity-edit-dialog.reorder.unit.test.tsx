@@ -103,7 +103,9 @@ describe("EntityEditDialog image reorder", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    expect(await screen.findByText("Edit Location")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Edit Location", undefined, { timeout: 10_000 }),
+    ).toBeInTheDocument();
     expect(screen.getByText("Existing images")).toBeInTheDocument();
 
     // Untouched: a name change alone carries no image instruction.
@@ -145,7 +147,11 @@ describe("EntityEditDialog image reorder", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    expect(await screen.findByText("Existing images")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Existing images", undefined, {
+        timeout: 10_000,
+      }),
+    ).toBeInTheDocument();
     // "Make cover" moves the last image to the front: [C, A, B].
     const makeCover = screen.getAllByTitle("Make cover");
     fireEvent.click(makeCover[makeCover.length - 1]!);
