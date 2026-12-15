@@ -87,14 +87,28 @@ enum FoodIdentityPresentation {
         first == last ? day(first) : "\(day(first)) – \(day(last))"
     }
 
-    static func leftovers(cookedOn: String, grams: Double?, servings: MeasuredBounds?) -> String {
+    static func leftovers(cookedOn: String, grams: MeasuredBounds?, servings: MeasuredBounds?) -> String {
         let amount =
-            grams.map { ValueFormat.amount(unit: "g", value: $0) }
+            grams.map {
+                ValueFormat.amount(unit: "g", value: $0.lower, upperValue: $0.isPoint ? nil : $0.upper)
+            }
             ?? servings.map {
                 ValueFormat.amount(unit: "serving", value: $0.lower, upperValue: $0.isPoint ? nil : $0.upper)
             }
         return ["Cooked \(day(cookedOn))", amount.map { "\($0) left" }]
             .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension DiaryRecentPreparation {
+    // A zero lower remainder travels as null so it cannot prefill an empty portion.
+    var gramsLeft: MeasuredBounds? {
+        guard remainingGrams != nil || remainingGramsUpper != nil else { return nil }
+        return MeasuredBounds(lower: remainingGrams ?? 0, upper: remainingGramsUpper)
+    }
+    var servingsLeft: MeasuredBounds? {
+        guard remainingServings != nil || remainingServingsUpper != nil else { return nil }
+        return MeasuredBounds(lower: remainingServings ?? 0, upper: remainingServingsUpper)
     }
 }
 

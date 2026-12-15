@@ -873,13 +873,14 @@ struct QuickLogFoodSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(recipe.name).font(.subheadline.weight(.medium))
                 if let kcal = recipe.kcalPerServing {
-                    Text("\(NutritionFormat.kcal(kcal)) kcal / serving")
+                    let range = MeasuredBounds(lower: kcal, upper: recipe.kcalPerServingUpper)
+                    Text("\(MeasuredText.figure(range, style: .calories)) kcal / serving")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let prep = recipe.recentPreparation {
                     let caption = FoodIdentityPresentation.leftovers(
-                        cookedOn: prep.cookedOn.rawValue, grams: prep.remainingGrams,
-                        servings: prep.remainingServings.map { MeasuredBounds($0) })
+                        cookedOn: prep.cookedOn.rawValue, grams: prep.gramsLeft,
+                        servings: prep.servingsLeft)
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         Image(.history).accessibilityHidden(true)
                         Text("Leftovers · \(caption)")
