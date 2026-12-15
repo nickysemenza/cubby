@@ -1150,4 +1150,79 @@ describe("coaching-algorithm v3 open days, baselines and diagnostics", () => {
     expect(manual.expenditureStatus).toBe("active");
     expect(manual.resumeCriteria.map((c) => c.code)).toEqual(["manual_mode"]);
   });
+
+  it("never treats non-fasting zero daily_intake records as valid 0 kcal intake", () => {
+    const from = "2026-01-01";
+    const to = "2026-01-20";
+    const weights = new Map<string, number>();
+    const baseRecords: HistoricalRecordInput[] = [];
+    for (let i = 0; i < 20; i++) {
+      const date = shiftPlainDate(from, i);
+      weights.set(date, 80);
+      if (i !== 10) {
+        baseRecords.push({
+          recordKind: "daily_intake",
+          date,
+          source: "synthetic_import",
+          externalKey: `day-${i}`,
+          sourcePrecedenceRank: 0,
+          payload: {
+            kind: "daily_intake",
+            kcal: 2400,
+            completeness: "complete",
+            isEstimate: false,
+          },
+        });
+      }
+    }
+    const withMissingDay = computeCoachingSeries({
+      from,
+      to,
+      asOfToday: "2026-01-21",
+      programs: [
+        makeProgram({ effectiveFrom: from, initialExpenditureKcal: 2400 }),
+      ],
+      healthWeightsByDate: weights,
+      diaryByDate: new Map(),
+      historicalRecords: baseRecords,
+      dayReviewsByDate: new Map(),
+    });
+    const withNonFastingZero = computeCoachingSeries({
+      from,
+      to,
+      asOfToday: "2026-01-21",
+      programs: [
+        makeProgram({ effectiveFrom: from, initialExpenditureKcal: 2400 }),
+      ],
+      healthWeightsByDate: weights,
+      diaryByDate: new Map(),
+      historicalRecords: [
+        ...baseRecords,
+        {
+          recordKind: "daily_intake",
+          date: shiftPlainDate(from, 10),
+          source: "synthetic_import",
+          externalKey: "day-10",
+          sourcePrecedenceRank: 0,
+          payload: {
+            kind: "daily_intake",
+            kcal: 0,
+            completeness: "complete",
+            isEstimate: false,
+          },
+        },
+      ],
+      dayReviewsByDate: new Map(),
+    });
+
+    const day10 = withNonFastingZero[10]!;
+    expect(day10.dayCompleteness).toBe("untracked");
+    expect(day10.intakeKcal).toBeNull();
+    expect(withNonFastingZero.at(-1)!.expenditureKcal).toBe(
+      withMissingDay.at(-1)!.expenditureKcal,
+    );
+    expect(
+      withNonFastingZero.at(-1)!.updateBreakdown?.meanValidIntakeKcal,
+    ).toBe(2400);
+  });
 });

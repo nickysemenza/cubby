@@ -255,10 +255,17 @@ export const EXPENDITURE_STATUS_LABELS: Record<
   held: "Held (paused)",
 };
 
+const MAX_BOUND_CRITERION_CODES = new Set<CoachingResumeCriterion["code"]>([
+  "partial_days",
+  "intake_recency",
+  "weigh_in_recency",
+]);
+
 export function formatResumeCriterion(
   criterion: CoachingResumeCriterion,
 ): string {
-  return `${criterion.current}/${criterion.required} · ${criterion.label} · ${criterion.actionHint}`;
+  const bound = MAX_BOUND_CRITERION_CODES.has(criterion.code) ? "max" : "min";
+  return `${criterion.current} / ${criterion.required} ${bound} · ${criterion.label} · ${criterion.actionHint}`;
 }
 
 interface ReplayComparisonRow {

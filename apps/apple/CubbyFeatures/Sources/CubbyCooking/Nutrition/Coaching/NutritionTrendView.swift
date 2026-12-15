@@ -256,10 +256,13 @@ package struct NutritionTrendView: View {
             } label: {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                        Label(
-                            pending != nil ? "Weekly check-in ready" : "Confirm uncertain days",
-                            icon: pending != nil ? .scheduled : .warning
-                        )
+                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                            Image(pending != nil ? .scheduled : .warning)
+                                .accessibilityHidden(true)
+                            Text(
+                                pending != nil ? "Weekly check-in ready" : "Confirm uncertain days"
+                            )
+                        }
                         .font(.cubbyTitle)
                         .foregroundStyle(CubbyTokens.foreground)
                         if uncertainCount > 0 {

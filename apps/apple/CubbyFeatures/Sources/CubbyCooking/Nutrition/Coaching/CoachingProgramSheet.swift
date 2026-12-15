@@ -297,7 +297,10 @@ package struct CoachingProgramEditorSheet: View {
                     #endif
                     Text(
                         hasAdaptiveExpenditureHistory
-                            ? "Changing the starting expenditure on a later program version preserves your learned expenditure history."
+                            ? (existingProgram?.effectiveFrom.rawValue
+                                == HouseholdDay.string(for: draft.effectiveFromDate)
+                                ? "Editing this starting program in place reseeds historical replay (accepted check-in targets stay unchanged). Choose a later effective date to keep learned expenditure."
+                                : "Later program versions keep learned expenditure intact.")
                             : "If provided, this estimate is the starting baseline until adaptive updates begin."
                     )
                     .font(.caption)

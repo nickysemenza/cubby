@@ -435,25 +435,40 @@ function resolveHistoricalByDate(
       const winningEntries = foodEntries.filter(
         (r) => r.source === bestFood.source,
       );
-      intake = summarizeHistoricalFoodEntries(winningEntries, bestFood.source);
+      const summarized = summarizeHistoricalFoodEntries(
+        winningEntries,
+        bestFood.source,
+      );
+      // Only explicit `fasting` records 0 kcal; non-positive sums mean missing.
+      intake =
+        summarized.kcal != null && summarized.kcal > 0
+          ? summarized
+          : {
+              ...summarized,
+              kcal: null,
+              completeness: "untracked",
+            };
     } else if (bestDaily && bestDaily.payload.kind === "daily_intake") {
       const payload = bestDaily.payload;
+      const isFasting = payload.completeness === "fasting";
+      const hasPositiveKcal = payload.kcal != null && payload.kcal > 0;
+      const effectiveCompleteness: DayCompletenessReview = isFasting
+        ? "fasting"
+        : payload.completeness === "untracked" ||
+            (payload.completeness === "complete" && !hasPositiveKcal)
+          ? "untracked"
+          : payload.completeness;
       intake = {
-        kcal:
-          payload.completeness === "fasting"
-            ? 0
-            : payload.completeness === "untracked"
-              ? null
-              : payload.kcal,
+        kcal: isFasting ? 0 : hasPositiveKcal ? payload.kcal : null,
         proteinG: payload.proteinG ?? null,
         carbsG: payload.carbsG ?? null,
         fatG: payload.fatG ?? null,
         fiberG: payload.fiberG ?? null,
-        completeness: payload.completeness,
+        completeness: effectiveCompleteness,
         hasEstimates: payload.isEstimate,
         source: bestDaily.source,
         mode: "daily_intake",
-        foodCount: payload.mealCount ?? (payload.kcal != null ? 1 : 0),
+        foodCount: payload.mealCount ?? (hasPositiveKcal ? 1 : 0),
       };
     }
 
@@ -920,9 +935,11 @@ function isValidIntakeDay(day: {
   dayCompleteness: DayCompletenessKind;
   intakeKcal: number | null;
 }): boolean {
+  if (day.dayCompleteness === "fasting") return day.intakeKcal != null;
   return (
-    (day.dayCompleteness === "complete" || day.dayCompleteness === "fasting") &&
-    day.intakeKcal != null
+    day.dayCompleteness === "complete" &&
+    day.intakeKcal != null &&
+    day.intakeKcal > 0
   );
 }
 
@@ -995,7 +1012,8 @@ function measureCoverage(
   return {
     stats,
     coverage: {
-      asOfClosedDate: states[idx]?.date ?? null,
+      asOfClosedDate:
+        evidence.firstEvidence != null ? (states[idx]?.date ?? null) : null,
       windowDays: COVERAGE_WINDOW_DAYS,
       historyAgeDays:
         evidence.firstEvidence != null ? idx - evidence.firstEvidence + 1 : 0,

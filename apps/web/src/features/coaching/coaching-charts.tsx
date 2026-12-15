@@ -1190,12 +1190,15 @@ export function ExpenditureIntakeChart({
       const exp =
         day.expenditureKcal != null ? Math.round(day.expenditureKcal) : null;
       const isComplete =
-        day.dayCompleteness === "complete" && day.intakeKcal != null;
+        day.dayCompleteness === "complete" &&
+        day.intakeKcal != null &&
+        day.intakeKcal > 0;
       const isFasting = day.dayCompleteness === "fasting";
       const isPartialOrUncertain =
         (day.dayCompleteness === "partial" ||
           day.dayCompleteness === "uncertain") &&
-        day.intakeKcal != null;
+        day.intakeKcal != null &&
+        day.intakeKcal > 0;
 
       let intake: number | null = null;
       if (isComplete) {
