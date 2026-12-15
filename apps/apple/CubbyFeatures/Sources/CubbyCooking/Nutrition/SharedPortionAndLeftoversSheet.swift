@@ -21,6 +21,7 @@ struct SharedPortionAndLeftoversSheet: View {
     @State private var yieldGramsText = ""
     @State private var sharedGramsText = "0"
     @State private var markBatchClosed = false
+    @State private var weighedRemainingText = ""
     @State private var confirmed = false
     @State private var isSaving = false
     @State private var errorMessage: String?
@@ -146,6 +147,9 @@ struct SharedPortionAndLeftoversSheet: View {
                 } else {
                     preparationPickerSection
                     if let prep = selectedPrep {
+                        if let details, details.mealRecipeId == prep.id {
+                            provenanceSection(details)
+                        }
                         batchDetailsSection(prep: prep)
                         portionsEditorSection(prep: prep)
                         if !liveBudgetImpacts.isEmpty {
@@ -244,6 +248,130 @@ struct SharedPortionAndLeftoversSheet: View {
             parts.append("\(NutritionFormat.kcal(kcal))\(prep.caloriesIsPartial ? "+" : "") kcal batch")
         }
         return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Provenance & actual remaining
+
+    private var physicalRemainingGrams: Double? {
+        details?.sourceSummary?.physicalRemainingGrams.valueIfPresent ?? nil
+    }
+
+    /// Cooked yield implied by a weighed remainder: what has left the pot plus what is still in it.
+    private var correctedYieldGrams: Int? {
+        guard let weighed = Double(weighedRemainingText.trimmingCharacters(in: .whitespaces)), weighed >= 0,
+            let yield = effectiveYieldGrams, let remaining = physicalRemainingGrams
+        else { return nil }
+        let taken = max(0, yield - remaining)
+        return Int((taken + weighed).rounded())
+    }
+
+    private func provenanceSection(_ details: GetMealPreparationsOutPreparationsItem) -> some View {
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Image(.history)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cookedLine(details))
+                        .font(.subheadline.weight(.medium))
+                    if let note = details.cookNote.valueIfPresent ?? nil, !note.isEmpty {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+
+            if let summary = details.sourceSummary {
+                remainingFigures(summary)
+            }
+
+            ForEach(Array(details.portions.enumerated()), id: \.offset) { _, portion in
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(portion.eater.name)
+                            .font(.subheadline)
+                        Text(portionWhere(portion))
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(ValueFormat.amount(unit: portion.amount.unit, value: portion.amount.value))
+                            .font(.subheadline.monospacedDigit())
+                        Text(portion.intakeState.label)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+
+            if physicalRemainingGrams != nil, effectiveYieldGrams != nil {
+                LabeledContent("Weighed what's left (g)") {
+                    TextField("Optional", text: $weighedRemainingText)
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                        .frame(maxWidth: 110)
+                }
+                if let corrected = correctedYieldGrams {
+                    Text(
+                        "Saves a cooked yield of \(NutritionFormat.kcal(Double(corrected))) g so every portion's share stays true."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+        } header: {
+            Text("Where this batch came from")
+        }
+    }
+
+    private func cookedLine(_ details: GetMealPreparationsOutPreparationsItem) -> String {
+        let date =
+            DatePresentation.format(day: details.sourceMeal.date.rawValue, as: .weekdayMonthDay)
+            ?? details.sourceMeal.date.rawValue
+        if let name = details.sourceMeal.name, !name.isEmpty {
+            return "Cooked \(date) · \(name)"
+        }
+        return "Cooked \(date)"
+    }
+
+    private func portionWhere(_ portion: GetMealPreparationsOutPreparationsItemPortionsItem) -> String {
+        let date =
+            DatePresentation.format(day: portion.targetMeal.date.rawValue, as: .weekdayMonthDay)
+            ?? portion.targetMeal.date.rawValue
+        let meal = portion.targetMeal.name.flatMap { $0.isEmpty ? nil : $0 }
+        return [date, meal].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func remainingFigures(_ summary: GetMealPreparationsOutPreparationsItemSourceSummary) -> some View
+    {
+        let consumed = summary.consumedGrams.valueIfPresent ?? nil
+        let remaining = summary.physicalRemainingGrams.valueIfPresent ?? nil
+        let items: [(String, String)] = [
+            consumed.map { ("Eaten", "\(NutritionFormat.kcal($0)) g") },
+            summary.sharedGrams > 0
+                ? ("Shared", "\(NutritionFormat.kcal(Double(summary.sharedGrams))) g") : nil,
+            remaining.map { ("Left", "\(NutritionFormat.kcal(max(0, $0))) g") },
+            summary.unassignedGrams.map { ("Unassigned", "\(NutritionFormat.kcal(max(0, $0))) g") },
+        ].compactMap { $0 }
+        return WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+            ForEach(items, id: \.0) { label, value in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(value)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foreground)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 
     private func batchDetailsSection(prep: RecipePreparationCandidate) -> some View {
@@ -360,6 +488,7 @@ struct SharedPortionAndLeftoversSheet: View {
         }
         sharedGramsText = "\(prep.sharedGrams)"
         markBatchClosed = prep.isClosed
+        weighedRemainingText = ""
 
         // Pre-populate any portions already served on today's diary for this preparation.
         var nextTexts: [String: String] = [:]
@@ -477,7 +606,7 @@ struct SharedPortionAndLeftoversSheet: View {
             portionUpdates.append((person.id, (value, portionUnit), markEaten))
         }
 
-        let parsedYield = Int(yieldGramsText.trimmingCharacters(in: .whitespaces))
+        let parsedYield = correctedYieldGrams ?? Int(yieldGramsText.trimmingCharacters(in: .whitespaces))
         let parsedShared = Int(sharedGramsText.trimmingCharacters(in: .whitespaces))
 
         do {

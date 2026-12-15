@@ -79,8 +79,11 @@ struct QuickLogFoodSheet: View {
     let onOpenPhoto: () -> Void
     let onOpenVoice: () -> Void
     let onOpenRecipePortions: (DiaryMealSlot, String, String?) -> Void
+    let onOpenCombination: (DiaryCombinationItem, DiaryMealSlot) -> Void
+    let focusSearch: Bool
 
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var searchFocused: Bool
 
     @State private var mode: Mode
     @State private var selectedSlot: DiaryMealSlot
@@ -111,16 +114,24 @@ struct QuickLogFoodSheet: View {
 
     private static let commonUnits = ["g", "oz", "serving", "each", "cup", "tbsp", "ml", "slice"]
 
+    /// Common units plus a usual portion's own unit (a patty, a packet) so it stays selectable.
+    private var unitOptions: [String] {
+        Self.commonUnits.contains(amountUnit) || amountUnit.isEmpty
+            ? Self.commonUnits : [amountUnit] + Self.commonUnits
+    }
+
     init(
         model: NutritionDiaryModel,
         initialMode: Mode = .search,
         initialSlot: DiaryMealSlot,
         initialMealID: String? = nil,
         editing: EditingContext? = nil,
+        focusSearch: Bool = false,
         onOpenBarcode: @escaping () -> Void = {},
         onOpenPhoto: @escaping () -> Void = {},
         onOpenVoice: @escaping () -> Void = {},
-        onOpenRecipePortions: @escaping (DiaryMealSlot, String, String?) -> Void = { _, _, _ in }
+        onOpenRecipePortions: @escaping (DiaryMealSlot, String, String?) -> Void = { _, _, _ in },
+        onOpenCombination: @escaping (DiaryCombinationItem, DiaryMealSlot) -> Void = { _, _ in }
     ) {
         self.model = model
         self.initialMode = initialMode
@@ -131,6 +142,8 @@ struct QuickLogFoodSheet: View {
         self.onOpenPhoto = onOpenPhoto
         self.onOpenVoice = onOpenVoice
         self.onOpenRecipePortions = onOpenRecipePortions
+        self.onOpenCombination = onOpenCombination
+        self.focusSearch = focusSearch
 
         let startMode: Mode
         if let editing {
@@ -306,6 +319,13 @@ struct QuickLogFoodSheet: View {
             .task(id: query) {
                 await runSearch()
             }
+            .task(id: "\(selectedSlot.rawValue)|\(selectedPersonID)") {
+                guard editing == nil, !selectedPersonID.isEmpty else { return }
+                await model.loadSuggestions(slot: selectedSlot, personID: selectedPersonID)
+            }
+            .onAppear {
+                if focusSearch, editing == nil, mode == .search { searchFocused = true }
+            }
         }
     }
 
@@ -337,6 +357,7 @@ struct QuickLogFoodSheet: View {
                     Label(slot.title, icon: slot.icon).tag(slot)
                 }
             }
+            .disabled(editingEntryID != nil)
             if !model.people.isEmpty {
                 Picker("For", selection: $selectedPersonID) {
                     ForEach(model.people) { person in
@@ -376,6 +397,8 @@ struct QuickLogFoodSheet: View {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     Image(.search).foregroundStyle(CubbyTokens.graphiteSecondary)
                     TextField("Search products, ingredients, recipes, USDA…", text: $query)
+                        .focused($searchFocused)
+                        .submitLabel(.search)
                         #if os(iOS)
                             .textInputAutocapitalization(.never)
                         #endif
@@ -426,7 +449,13 @@ struct QuickLogFoodSheet: View {
                 }
             }
 
-            if query.trimmingCharacters(in: .whitespaces).isEmpty, !model.recentFoods.isEmpty {
+            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                suggestionsContent
+            }
+
+            if query.trimmingCharacters(in: .whitespaces).isEmpty, !model.recentFoods.isEmpty,
+                !hasSuggestions
+            {
                 Section("Recent & frequent") {
                     ForEach(model.recentFoods.prefix(15)) { item in
                         HStack(spacing: CubbyTokens.Space.sm) {
@@ -493,7 +522,7 @@ struct QuickLogFoodSheet: View {
                         .keyboardType(.decimalPad)
                     #endif
                 Picker("Unit", selection: $amountUnit) {
-                    ForEach(Self.commonUnits, id: \.self) { unit in
+                    ForEach(unitOptions, id: \.self) { unit in
                         Text(unit).tag(unit)
                     }
                 }
@@ -513,6 +542,147 @@ struct QuickLogFoodSheet: View {
 
             Toggle("Rough estimate", isOn: $isEstimate)
         }
+    }
+
+    // MARK: - Personalized suggestions
+
+    private var suggestionsMatchSelection: Bool {
+        model.suggestionsKey == "\(selectedPersonID)|\(selectedSlot.wireMealType ?? "")|\(model.day)"
+    }
+
+    private var hasSuggestions: Bool {
+        suggestionsMatchSelection
+            && (!model.suggestionFoods.isEmpty || !model.suggestionCombinations.isEmpty)
+    }
+
+    @ViewBuilder private var suggestionsContent: some View {
+        if suggestionsMatchSelection {
+            if !model.suggestionCombinations.isEmpty {
+                Section {
+                    ForEach(model.suggestionCombinations.prefix(4)) { combination in
+                        Button {
+                            dismiss()
+                            onOpenCombination(combination, selectedSlot)
+                        } label: {
+                            combinationRow(combination)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Review amounts, then log these foods together")
+                    }
+                } header: {
+                    Text("Usual \(selectedSlot.title.lowercased()) combinations")
+                }
+            }
+            if !model.suggestionFoods.isEmpty {
+                Section {
+                    ForEach(model.suggestionFoods) { item in
+                        suggestionRow(item)
+                    }
+                } header: {
+                    Text("Suggested for \(selectedSlot.title.lowercased())")
+                } footer: {
+                    Text("Ranked by what \(selectedPersonName) logs here most; + uses the usual portion.")
+                }
+            }
+        }
+    }
+
+    private var selectedPersonName: String {
+        model.people.first(where: { $0.id == selectedPersonID })?.name ?? "this person"
+    }
+
+    private func combinationRow(_ combination: DiaryCombinationItem) -> some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            ZStack {
+                ForEach(Array(combination.drafts.prefix(3).enumerated()), id: \.element.id) { index, draft in
+                    Thumb(
+                        url: model.mark(for: draft.markKey)?.imageURL, size: 26, symbol: draft.icon,
+                        emoji: model.mark(for: draft.markKey)?.emoji, contentMode: .fill
+                    )
+                    .offset(x: CGFloat(index) * 9, y: CGFloat(index) * 3)
+                }
+            }
+            .frame(width: 46, height: 34, alignment: .topLeading)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(combination.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(2)
+                Text("\(combination.drafts.count) foods · \(combination.timesLogged)× together")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            Spacer(minLength: CubbyTokens.Space.xs)
+            Image(.chevronRight)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func suggestionRow(_ item: DiaryFoodSuggestionItem) -> some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            Button {
+                pickRecentFood(recentFood(from: item))
+            } label: {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    Thumb(
+                        url: model.mark(for: item.draft.markKey)?.imageURL, size: 32, symbol: item.draft.icon,
+                        emoji: model.mark(for: item.draft.markKey)?.emoji, contentMode: .fill
+                    )
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(CubbyTokens.foreground)
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                            Text(item.detail)
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            if item.onHand == true {
+                                StatusPill(text: "On hand", tone: .positive, symbol: .pantry)
+                            } else if item.onHand == false {
+                                StatusPill(text: "Out", tone: .neutral)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Choose a portion")
+
+            Button {
+                Task { await quickAddRecent(recentFood(from: item)) }
+            } label: {
+                Image(.add)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isSaving)
+            .accessibilityLabel(
+                item.usualAmount.map { "Log \(item.name), \($0.label)" } ?? "Log \(item.name)")
+        }
+    }
+
+    private func recentFood(from item: DiaryFoodSuggestionItem) -> RecentFrequentFood {
+        let source: RecentFrequentFood.Source =
+            switch item.draft.source {
+            case .product(let id): .product(id: id)
+            case .ingredient(let id): .ingredient(id: id)
+            case .manual(let nutrients): .manual(nutrients: nutrients)
+            }
+        let amount = item.usualAmount ?? item.draft.amount
+        return RecentFrequentFood(
+            id: item.key, name: item.name, source: source,
+            lastAmount: amount.map { ($0.value, $0.unit) }, lastEaterID: item.draft.personID,
+            count: item.timesLogged, lastDate: item.lastLoggedOn, isEstimate: item.draft.isEstimate)
     }
 
     // MARK: - Quick Macros
@@ -603,7 +773,8 @@ struct QuickLogFoodSheet: View {
                 defer { isSaving = false }
                 do {
                     let added = try await model.addRecipeToMeal(
-                        slot: selectedSlot, existingMealID: initialMealID, recipeID: recipeID)
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        recipeID: recipeID)
                     dismiss()
                     onOpenRecipePortions(selectedSlot, added.mealID, added.mealRecipeID)
                 } catch {
@@ -645,15 +816,18 @@ struct QuickLogFoodSheet: View {
             switch item.source {
             case .product(let id):
                 try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: initialMealID, sourceKind: "product",
+                    slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                    sourceKind: "product",
                     productID: id, assignments: assignments, isEstimate: item.isEstimate)
             case .ingredient(let id):
                 try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: initialMealID, sourceKind: "ingredient",
+                    slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                    sourceKind: "ingredient",
                     ingredientID: id, assignments: assignments, isEstimate: item.isEstimate)
             case .manual(let nutrients):
                 try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: initialMealID, sourceKind: "manual",
+                    slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                    sourceKind: "manual",
                     manualName: item.name, manualNutrients: nutrients,
                     assignments: assignments, isEstimate: item.isEstimate)
             }
@@ -687,7 +861,8 @@ struct QuickLogFoodSheet: View {
                 let name = manualName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let resolvedName = name.isEmpty ? "Quick macros" : name
                 try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                    slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                    editingID: editingEntryID,
                     sourceKind: "manual", manualName: resolvedName,
                     manualNutrients: quickMacrosNutrients,
                     assignments: buildAssignments(baseAmount: parsedAmount),
@@ -700,13 +875,15 @@ struct QuickLogFoodSheet: View {
                 switch hit.kind {
                 case .product(let id):
                     try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        editingID: editingEntryID,
                         sourceKind: "product", productID: id,
                         assignments: buildAssignments(baseAmount: parsedAmount),
                         isEstimate: isEstimate)
                 case .ingredient(let id):
                     try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        editingID: editingEntryID,
                         sourceKind: "ingredient", ingredientID: id,
                         assignments: buildAssignments(baseAmount: parsedAmount),
                         isEstimate: isEstimate)
@@ -728,7 +905,8 @@ struct QuickLogFoodSheet: View {
                         return
                     }
                     try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        editingID: editingEntryID,
                         sourceKind: "manual", manualName: hit.title, manualNutrients: nutrients,
                         assignments: buildAssignments(baseAmount: parsedAmount),
                         isEstimate: isEstimate)
@@ -744,15 +922,18 @@ struct QuickLogFoodSheet: View {
                 switch recent.source {
                 case .product(let id):
                     try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: initialMealID, sourceKind: "product",
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        sourceKind: "product",
                         productID: id, assignments: assignments, isEstimate: isEstimate)
                 case .ingredient(let id):
                     try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: initialMealID, sourceKind: "ingredient",
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        sourceKind: "ingredient",
                         ingredientID: id, assignments: assignments, isEstimate: isEstimate)
                 case .manual(let nutrients):
                     try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: initialMealID, sourceKind: "manual",
+                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        sourceKind: "manual",
                         manualName: recent.name, manualNutrients: nutrients,
                         assignments: assignments, isEstimate: isEstimate)
                 }

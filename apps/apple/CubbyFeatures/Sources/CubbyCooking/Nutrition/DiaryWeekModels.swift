@@ -1,0 +1,287 @@
+import CubbyDesignSystem
+import CubbyKit
+import Foundation
+
+/// A food amount as the diary edits it (`MealFoodAmount` is decode-only).
+struct DiaryAmount: Hashable, Sendable {
+    var value: Double
+    var unit: String
+
+    var label: String { ValueFormat.amount(unit: unit, value: value) }
+
+    var json: JSONValue {
+        .object(["value": .number(value), "unit": .string(unit)])
+    }
+}
+
+/// One day in the diary week strip for the person being viewed (`diary.week`).
+struct DiaryWeekDaySummary: Identifiable, Hashable, Sendable {
+    enum Status: Hashable, Sendable {
+        case empty
+        case planned
+        case logged
+        case partial
+    }
+
+    var id: String { date }
+    let date: String
+    let status: Status
+    let entries: Int
+    let eaten: Int
+    let planned: Int
+    let skipped: Int
+    /// Logged plus assumed-eaten calories (lower bound); `nil` when nothing eaten has a value.
+    let eatenKcal: Double?
+    /// Eaten plus planned calories; `nil` when unknown.
+    let projectedKcal: Double?
+    let eatenKcalIsPartial: Bool
+    let hasEstimates: Bool
+    let review: DayCompletenessReview?
+    let reviewNote: String?
+    /// That day's active calorie target, when the person has one.
+    let targetKcal: Double?
+
+    /// `true` when the stored review says the day is not a complete record.
+    var isReviewedIncomplete: Bool {
+        guard let review else { return false }
+        return review != .complete
+    }
+}
+
+/// A `meal.saveFoods` entry before its meal is known, with an editable amount.
+struct DiaryLogDraft: Identifiable, Hashable, Sendable {
+    enum Source: Hashable, Sendable {
+        case product(id: String)
+        case ingredient(id: String)
+        case manual(nutrients: [String: Double])
+    }
+
+    let id: String
+    var name: String
+    var source: Source
+    var personID: String
+    var amount: DiaryAmount?
+    var isEstimate: Bool
+
+    var icon: CubbyIcon {
+        switch source {
+        case .product: .product
+        case .ingredient: .ingredient
+        case .manual: .calories
+        }
+    }
+
+    var markKey: DiaryFoodMarkKey? {
+        switch source {
+        case .product(let id): DiaryFoodMarkKey(entity: .product, id: id)
+        case .ingredient(let id): DiaryFoodMarkKey(entity: .ingredient, id: id)
+        case .manual: nil
+        }
+    }
+
+    /// Whether the server can save it: catalog foods need an amount.
+    var isComplete: Bool {
+        switch source {
+        case .product, .ingredient:
+            guard let amount else { return false }
+            return amount.value > 0 && !amount.unit.isEmpty
+        case .manual(let nutrients):
+            return !nutrients.isEmpty
+        }
+    }
+
+    /// A serving for the chosen meal. Manual nutrients scale with an edited amount.
+    func entry(originalAmount: DiaryAmount? = nil) -> JSONValue {
+        var body: [String: JSONValue] = [
+            "amount": .null,
+            "ledgerPartyId": .string(personID),
+            "sourceKind": .string(sourceKind),
+            "isEstimate": .bool(isEstimate),
+        ]
+        switch source {
+        case .product(let id):
+            body["productId"] = .string(id)
+        case .ingredient(let id):
+            body["ingredientId"] = .string(id)
+        case .manual(let nutrients):
+            body["name"] = .string(name)
+            let factor = Self.scale(from: originalAmount, to: amount)
+            var scaled: [String: JSONValue] = [:]
+            for (key, value) in nutrients {
+                scaled[key] = .number((max(0, value * factor) * 10).rounded() / 10)
+            }
+            body["nutrients"] = .object(scaled)
+        }
+        if let amount { body["amount"] = amount.json }
+        return .object(body)
+    }
+
+    var sourceKind: String {
+        switch source {
+        case .product: "product"
+        case .ingredient: "ingredient"
+        case .manual: "manual"
+        }
+    }
+
+    private static func scale(from original: DiaryAmount?, to edited: DiaryAmount?) -> Double {
+        guard let original, let edited, original.unit == edited.unit, original.value > 0 else { return 1 }
+        return edited.value / original.value
+    }
+
+    /// The draft that re-logs a diary food as it was, or `nil` for recipe portions.
+    init?(food: MealNutritionFood, personID: String) {
+        let amount = food.amount.map { DiaryAmount(value: $0.value, unit: $0.unit) }
+        switch food {
+        case .product(let p):
+            self.init(
+                id: food.diaryKey(personID: personID), name: p.name,
+                source: .product(id: p.productId.rawValue), personID: personID,
+                amount: amount ?? DiaryAmount(value: 1, unit: "serving"), isEstimate: p.isEstimate)
+        case .ingredient(let i):
+            self.init(
+                id: food.diaryKey(personID: personID), name: i.name, source: .ingredient(id: i.ingredientId),
+                personID: personID, amount: amount ?? DiaryAmount(value: 1, unit: "serving"),
+                isEstimate: i.isEstimate)
+        case .manual(let m):
+            self.init(
+                id: food.diaryKey(personID: personID), name: m.name, source: .manual(nutrients: m.nutrients),
+                personID: personID, amount: amount, isEstimate: m.isEstimate)
+        case .recipe, .unrecognized:
+            return nil
+        }
+    }
+
+    init(
+        id: String, name: String, source: Source, personID: String, amount: DiaryAmount?,
+        isEstimate: Bool
+    ) {
+        self.id = id
+        self.name = name
+        self.source = source
+        self.personID = personID
+        self.amount = amount
+        self.isEstimate = isEstimate
+    }
+}
+
+/// A personalized food for one person's meal slot (`diary.suggestions`).
+struct DiaryFoodSuggestionItem: Identifiable, Hashable, Sendable {
+    enum Reason: Hashable, Sendable {
+        case frequent
+        case recent
+    }
+
+    var id: String { key }
+    let key: String
+    let name: String
+    let reason: Reason
+    let usualAmount: DiaryAmount?
+    let timesLogged: Int
+    let timesInMealType: Int
+    let lastLoggedOn: String
+    let onHand: Bool?
+    let stockEntries: Int?
+    let draft: DiaryLogDraft
+
+    var detail: String {
+        var parts: [String] = []
+        if let usualAmount { parts.append("Usually \(usualAmount.label)") }
+        if timesInMealType > 1 {
+            parts.append("\(timesInMealType)× here")
+        } else if timesLogged > 1 {
+            parts.append("\(timesLogged)× logged")
+        } else if let last = DatePresentation.format(day: lastLoggedOn, as: .weekdayMonthDay) {
+            parts.append("Last \(last)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Foods a person repeatedly eats together in one slot (`diary.suggestions` combinations).
+struct DiaryCombinationItem: Identifiable, Hashable, Sendable {
+    var id: String { key }
+    let key: String
+    let name: String
+    let timesLogged: Int
+    let lastLoggedOn: String
+    let drafts: [DiaryLogDraft]
+}
+
+struct DiaryFoodMarkKey: Hashable, Sendable {
+    let entity: EntityKey
+    let id: String
+}
+
+/// A food's cover or emoji for the diary's leading thumbnail.
+struct DiaryFoodMark: Hashable, Sendable {
+    let imageURL: URL?
+    let emoji: String?
+}
+
+extension MealNutritionFood {
+    /// Record whose cover and emoji label this diary row.
+    var markKey: DiaryFoodMarkKey? {
+        switch self {
+        case .product(let p): DiaryFoodMarkKey(entity: .product, id: p.productId.rawValue)
+        case .ingredient(let i): DiaryFoodMarkKey(entity: .ingredient, id: i.ingredientId)
+        case .recipe(let r): DiaryFoodMarkKey(entity: .recipe, id: r.recipeId)
+        case .manual, .unrecognized: nil
+        }
+    }
+
+    var diaryIcon: CubbyIcon {
+        switch self {
+        case .product: .product
+        case .ingredient: .ingredient
+        case .recipe: .recipe
+        case .manual: .calories
+        case .unrecognized: .food
+        }
+    }
+
+    /// Direct food entry ID, or `nil` for recipe portions.
+    var foodEntryID: String? {
+        switch self {
+        case .product(let p): p.id
+        case .ingredient(let i): i.id
+        case .manual(let m): m.id
+        case .recipe, .unrecognized: nil
+        }
+    }
+
+    /// Stable identity of one diary line for one person (selection, list identity).
+    func diaryKey(personID: String) -> String {
+        switch self {
+        case .product(let p): "food:\(p.id)"
+        case .ingredient(let i): "food:\(i.id)"
+        case .manual(let m): "food:\(m.id)"
+        case .recipe(let r): "portion:\(r.mealRecipeId):\(r.meal.id):\(personID)"
+        case .unrecognized: "unknown:\(personID):\(name)"
+        }
+    }
+}
+
+/// A diary line together with the person it belongs to.
+struct DiaryEntrySelection: Identifiable, Hashable {
+    var id: String { food.diaryKey(personID: personID) }
+    let food: MealNutritionFood
+    let personID: String
+}
+
+enum DiaryWeekMath {
+    /// First day of the week holding `day` for the viewer's calendar, in the household time zone.
+    static func weekStart(for day: String, firstWeekday: Int = Calendar.current.firstWeekday) -> String? {
+        guard let date = HouseholdDay.date(from: day) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = HouseholdDay.timeZone
+        calendar.firstWeekday = firstWeekday
+        let weekday = calendar.component(.weekday, from: date)
+        let offset = (weekday - firstWeekday + 7) % 7
+        return NutritionFormat.shiftDay(day, by: -offset)
+    }
+
+    static func days(from start: String) -> [String] {
+        (0..<7).compactMap { NutritionFormat.shiftDay(start, by: $0) }
+    }
+}

@@ -2,27 +2,19 @@ import { plainDate } from "@cubby/schemas/base-entity";
 import { dateTime } from "@cubby/schemas/codec";
 import { mealFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/meal";
 import {
+  compactNutrientEstimate,
+  compactNutrition,
+} from "@cubby/schemas/diary";
+import {
   ledgerPartyShortcode,
   mealShortcode,
 } from "@cubby/schemas/identifiers";
 import * as schemas from "@cubby/schemas/meal";
-import { nutrientKey } from "@cubby/schemas/nutrition";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
 /** An estimate as one number when exact, `pending`, null when unavailable, else bounds. */
-export const compactEstimate = z.union([
-  z.number(),
-  z.null(),
-  z.literal("pending"),
-  z.object({
-    lower: z.number(),
-    upper: z.number().nullable(),
-    partial: z.boolean(),
-  }),
-]);
-const compactNutrition = z.partialRecord(nutrientKey, compactEstimate);
 
 export const addRecipeNutritionDetail = z
   .enum(["none", "kcal", "macros", "full"])
@@ -35,8 +27,8 @@ const planRecipeOut = z.object({
   ),
   name: z.string(),
   coverage: z.object({
-    cost: compactEstimate,
-    kcal: compactEstimate,
+    cost: compactNutrientEstimate,
+    kcal: compactNutrientEstimate,
   }),
   nutrition: compactNutrition.optional(),
 });

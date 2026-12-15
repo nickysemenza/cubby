@@ -1,4 +1,5 @@
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { FoodHistory } from "~/features/nutrition/food-history";
 import { FullNutrientBreakdown } from "~/features/nutrition/full-nutrient-breakdown";
 import { NutrientDensityStats } from "~/features/nutrition/nutrient-density-stats";
 import { ProductNutritionLabel } from "~/features/nutrition/product-nutrition-label";
@@ -27,10 +28,15 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     : food?.nutritionInfo?.nutrientsPer100;
   if (!product || !nutrients)
     return (
-      <Description>
-        No nutrition on file — none of this ingredient&apos;s products carries a
-        USDA food or a package label.
-      </Description>
+      <Stack gap="sm">
+        <FoodHistory
+          subject={{ kind: "ingredient", ingredientId: ingredient.id }}
+        />
+        <Description>
+          No nutrition on file — none of this ingredient&apos;s products carries
+          a USDA food or a package label.
+        </Description>
+      </Stack>
     );
   const mappings = getAllUnitMappingsFromProduct({
     ...product,
@@ -39,6 +45,9 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
   });
   return (
     <Stack gap="md">
+      <FoodHistory
+        subject={{ kind: "ingredient", ingredientId: ingredient.id }}
+      />
       <ProductNutritionLabel
         nutrients={nutrients}
         mappings={mappings}
