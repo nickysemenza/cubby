@@ -261,7 +261,11 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
         />
       </div>
       <Button type="submit" variant="outline" disabled={create.isPending}>
-        {create.isPending ? "Connecting…" : "Connect another browser"}
+        {create.isPending
+          ? "Connecting…"
+          : bridge.status?.connected
+            ? "Connect another browser"
+            : "Connect a browser"}
       </Button>
     </form>
   );
