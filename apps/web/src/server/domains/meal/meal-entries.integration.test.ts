@@ -555,6 +555,22 @@ describe("diary entries over MCP", () => {
     expect(await liveFoods()).toHaveLength(2);
   });
 
+  it("replays a keyed multi-food log over MCP without duplicating intake", async () => {
+    const world = await setup();
+    const input = {
+      idempotencyKey: crypto.randomUUID(),
+      foods: Array.from({length:16}, () => manual(world.first.code)),
+    };
+    const [first, replay] = await Promise.all([log(input), log(input)]);
+    expect(replay).toEqual(first);
+    expect(first.foods).toHaveLength(16);
+    expect(await liveFoods()).toHaveLength(16);
+    await refused("nutrition", "log_meal", {
+      ...input, date: DAY, mealType:"lunch", foods: input.foods.slice(1)
+    });
+    expect(await liveFoods()).toHaveLength(16);
+  });
+
   it("walks a range in stable pages at one instant", async () => {
     const world = await setup();
     const dates = ["2024-03-07", DAY, "2024-03-06"];
@@ -576,7 +592,10 @@ describe("diary entries over MCP", () => {
       });
     const range = { partyId: world.first.code, from: DAY, to: "2024-03-07" };
     const read = async (input: object) =>
-      rangeOut.parse(await ok("nutrition_read", "intake_range", input));
+      {
+      const data = JSON.stringify(await ok("nutrition_read","intake_range",input));
+      return rangeOut.parse(JSON.parse(data));
+    };
     const pages: z.output<typeof rangeOut>[] = [];
     let cursor: string | null = null;
     do {

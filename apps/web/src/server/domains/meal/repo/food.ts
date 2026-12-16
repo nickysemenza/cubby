@@ -65,6 +65,7 @@ import {
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import {
   resolveAllOrThrow,
@@ -80,7 +81,11 @@ export const saveMealFood = async (
   usdaClient?: UsdaFoodBatchPort,
 ) => {
   const sources = await resolveUsdaSources([input], usdaClient);
-  return withTransaction(db, (tx) => writeFood(tx, input, actor, sources));
+  return withTransaction(db, async (tx) => {
+    const saved = await writeFood(tx, input, actor, sources);
+    await recordChange(tx, { kind: "source", categories: ["meal"] });
+    return saved;
+  });
 };
 
 export const saveMealFoods = async (
@@ -96,6 +101,7 @@ export const saveMealFoods = async (
       entries.map((entry) => entry.ledgerPartyId),
     );
     for (const entry of entries) await writeFood(tx, entry, actor, sources);
+    await recordChange(tx, { kind: "source", categories: ["meal"] });
     return { saved: entries.length };
   });
 };
@@ -511,6 +517,7 @@ export const removeMealFood = (
       entityId: mealId,
       action: "update",
     });
+    await recordChange(tx, { kind: "source", categories: ["meal"] });
     return mealFoodMutationOut.parse({ mealId: input.mealId, id: removed.id });
   });
 

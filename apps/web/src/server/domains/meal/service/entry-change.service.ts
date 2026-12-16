@@ -570,27 +570,6 @@ async function planEntryChange(
           nutrition: food.totals.nutrition,
         }
       : null;
-  const fingerprint = await sha256CanonicalJson(
-    jsonSnapshot.parse({
-      version: 1,
-      kind: change.kind,
-      keep: change.kind === "resolveDuplicates" ? selected[0]!.key : null,
-      target: target && {
-        kind: target.kind,
-        id: target.id,
-        ...targetInputs(target, hydrated),
-      },
-      // Sorted, so the order entries were picked in is not part of the review.
-      rows: states
-        .map((state) => ({
-          ...state,
-          before: measured(beforeFoods.get(state.key)?.food),
-          after: measured(afterFoods.get(state.key)?.food),
-        }))
-        .sort((a, b) => (a.key < b.key ? -1 : 1)),
-    }),
-  );
-
   const impact = [
     ...new Map(
       outRows.map((row) => [`${row.eater.id}:${row.date}`, row]),
@@ -620,12 +599,38 @@ async function planEntryChange(
     },
   }));
 
+  const fingerprint = await sha256CanonicalJson(
+    jsonSnapshot.parse({
+      version: 2,
+      impact: [...impact].sort((a,b) =>
+        (a.eater.id + a.date).localeCompare(b.eater.id+b.date),
+      ),
+      kind: change.kind,
+      keep: change.kind === "resolveDuplicates" ? selected[0]!.key : null,
+      target: target && {
+        kind: target.kind,
+        id: target.id,
+        ...targetInputs(target, hydrated),
+      },
+      // Sorted, so the order entries were picked in is not part of the review.
+      rows: states
+        .map((state) => ({
+          ...state,
+          before: measured(beforeFoods.get(state.key)?.food),
+          after: measured(afterFoods.get(state.key)?.food),
+        }))
+        .sort((a, b) => (a.key < b.key ? -1 : 1)),
+    }),
+  );
+
   return {
     out: {
       kind: change.kind,
       fingerprint,
       asOf: clock.asOf,
-      canApply: outRows.every((row) => row.blocked === null),
+      canApply: outRows.every((row) =>
+        row.blocked === null && !row.warnings.includes("amount_not_convertible"),
+      ),
       rows: outRows,
       impact,
     } satisfies EntryChangeOut,
