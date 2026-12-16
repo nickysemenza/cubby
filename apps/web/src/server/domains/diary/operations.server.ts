@@ -25,6 +25,7 @@ import {
 import {
   readPersonRecipeRows,
   readRecentPreparations,
+  readRecipeBases,
 } from "~/server/domains/diary/repo/recipe-reads";
 import { readRecipeUsages } from "~/server/domains/diary/repo/recipe-usages";
 import {
@@ -218,7 +219,8 @@ export async function diarySuggestions(
     date,
     limit: input.limit,
   });
-  const [stock, preparations] = await Promise.all([
+  const recipeIds = rankedRecipes.map((ranked) => ranked.recipeRowId);
+  const [stock, preparations, bases] = await Promise.all([
     readStockCounts(context.db, {
       productIds: ranked.flatMap((food) =>
         food.source.sourceKind === "product" ? [food.source.productId] : [],
@@ -230,10 +232,11 @@ export async function diarySuggestions(
       ),
     }),
     readRecentPreparations(context.db, {
-      recipeIds: rankedRecipes.map((ranked) => ranked.recipeRowId),
+      recipeIds,
       from: shiftPlainDate(date, -LEFTOVER_WINDOW_DAYS),
       to: date,
     }),
+    readRecipeBases(context.db, recipeIds),
   ]);
   const foods = ranked.map((food) => {
     const entries =
@@ -263,7 +266,9 @@ export async function diarySuggestions(
     }),
     recipeSuggestions: rankedRecipes.map(({ recipeRowId, suggestion }) => ({
       ...suggestion,
-      recentPreparation: preparations.get(recipeRowId) ?? null,
+      baseRecipeId: bases.get(recipeRowId) ?? suggestion.recipeId,
+      recentPreparations: preparations.get(recipeRowId) ?? [],
+      recentPreparation: preparations.get(recipeRowId)?.[0] ?? null,
     })),
   };
 }

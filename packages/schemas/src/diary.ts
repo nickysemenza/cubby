@@ -587,6 +587,13 @@ const diaryRecipeSuggestion = z
       .nonnegative()
       .nullable()
       .describe("Null unless every ingredient's calories are known"),
+    baseRecipeId: recipeShortcode
+      .optional()
+      .describe("Group variations by this ancestor. Log the chosen recipeId."),
+    recentPreparations: z
+      .array(diaryRecentPreparation)
+      .optional()
+      .describe("Open cooks for this exact variation, newest first"),
     recentPreparation: diaryRecentPreparation
       .nullable()
       .describe("Newest open batch with food left; log from it before cooking"),

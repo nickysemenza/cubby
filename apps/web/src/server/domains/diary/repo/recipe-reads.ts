@@ -326,12 +326,60 @@ function remainingOf(batch: {
   };
 }
 
-/** Each recipe's newest open batch cooked in `[from, to]` that has food left. */
+/** Follow explicit forks only. Fetch each generation together and stop at missing parents. */
+export async function readRecipeBases(db: Database, ids: readonly RecipeId[]) {
+  const nodes = new Map<
+    RecipeId,
+    { code: RecipeShortcode; parent: RecipeId | null }
+  >();
+  let pending = [...new Set(ids)];
+  while (pending.length) {
+    const generation = await getDb(db)
+      .select({
+        id: recipe.id,
+        code: recipe.shortcode,
+        parent: recipe.forkedFromRecipeId,
+      })
+      .from(recipe)
+      .where(and(inArray(recipe.id, pending), notDeleted(recipe)));
+    for (const row of generation) {
+      nodes.set(row.id, {
+        code: parseShortcodeFor("recipe", row.code),
+        parent: row.parent,
+      });
+    }
+    pending = [
+      ...new Set(
+        generation.flatMap(({ parent }) =>
+          parent && !nodes.has(parent) ? [parent] : [],
+        ),
+      ),
+    ];
+  }
+  const bases = new Map<RecipeId, RecipeShortcode>();
+  for (const id of ids) {
+    const seen = new Set<RecipeId>();
+    let current = id;
+    while (!seen.has(current)) {
+      seen.add(current);
+      const node = nodes.get(current);
+      if (!node) break;
+      if (!node.parent || !nodes.has(node.parent)) {
+        bases.set(id, node.code);
+        break;
+      }
+      current = node.parent;
+    }
+  }
+  return bases;
+}
+
+/** All open cooks with food left in the suggestion window, newest first. */
 export async function readRecentPreparations(
   db: Database,
   params: { recipeIds: readonly RecipeId[]; from: string; to: string },
-): Promise<Map<RecipeId, DiaryRecentPreparation>> {
-  const found = new Map<RecipeId, DiaryRecentPreparation>();
+): Promise<Map<RecipeId, DiaryRecentPreparation[]>> {
+  const found = new Map<RecipeId, DiaryRecentPreparation[]>();
   if (params.recipeIds.length === 0) return found;
   const batches = await getDb(db)
     .select({
@@ -369,7 +417,7 @@ export async function readRecentPreparations(
         isNull(mealRecipe.closedAt),
       ),
     )
-    .orderBy(desc(meal.date), desc(mealRecipe.createdAt));
+    .orderBy(desc(meal.date), desc(mealRecipe.createdAt), desc(mealRecipe.id));
   if (batches.length === 0) return found;
   const portions = await getDb(db)
     .select({ portion: mealRecipePortion })
@@ -389,20 +437,22 @@ export async function readRecentPreparations(
     );
   const amounts = groupBy(portions, (row) => row.portion.mealRecipeId);
   for (const batch of batches) {
-    if (found.has(batch.recipeId)) continue;
     const remaining = remainingOf({
       ...batch,
       portions: (amounts[batch.id] ?? []).map((row) =>
         optionalAmountFromColumns(row.portion),
       ),
     });
-    if (remaining)
-      found.set(batch.recipeId, {
+    if (remaining) {
+      const cooks = found.get(batch.recipeId) ?? [];
+      cooks.push({
         mealRecipeId: batch.id,
         mealId: parseShortcodeFor("meal", batch.mealShortcode),
         cookedOn: batch.cookedOn,
         ...remaining,
       });
+      found.set(batch.recipeId, cooks);
+    }
   }
   return found;
 }
