@@ -95,6 +95,8 @@ const RANGE_OPTIONS = [
   { days: 30, label: "30D" },
   { days: 90, label: "90D" },
   { days: 180, label: "6M" },
+  { days: 365, label: "1Y" },
+  { days: 3650, label: "All" },
 ] as const;
 
 type RangeDays = (typeof RANGE_OPTIONS)[number]["days"];
@@ -118,6 +120,23 @@ function MacroHead({
       </span>
     </TableHead>
   );
+}
+
+function trimOverviewForAllTime(
+  overview: CoachingOverviewOut,
+): CoachingOverviewOut {
+  const firstIdx = overview.series.findIndex(
+    (s) =>
+      s.trendWeightKg !== null ||
+      s.scaleWeightKg !== null ||
+      s.expenditureKcal !== null ||
+      s.intakeKcal !== null,
+  );
+  if (firstIdx <= 0) return overview;
+  return {
+    ...overview,
+    series: overview.series.slice(firstIdx),
+  };
 }
 
 function distributionSummary(program: CoachingProgramOut): string {
@@ -840,7 +859,11 @@ export function NutritionTrend({
           key={selectedMember ?? "current"}
           unit={unit}
           healthConnected={healthStatus.data?.connected ?? null}
-          overview={overviewQuery.data}
+          overview={
+            rangeDays === 3650
+              ? trimOverviewForAllTime(overviewQuery.data)
+              : overviewQuery.data
+          }
           onRefresh={() => void overviewQuery.refetch()}
         />
       )}

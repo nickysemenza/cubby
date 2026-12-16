@@ -39,6 +39,7 @@ describe("plot-trendline", () => {
   });
 
   it("selects appropriate rolling windows by granularity", () => {
+    expect(rollingWindowForGranularity("day", 900).label).toBe("30d avg");
     expect(rollingWindowForGranularity("day", 365).label).toBe("14d avg");
     expect(rollingWindowForGranularity("day", 14).label).toBe("7d avg");
     expect(rollingWindowForGranularity("week", 26).label).toBe("4w avg");

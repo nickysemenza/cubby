@@ -813,7 +813,7 @@ export type CoachingOverviewOut = z.infer<typeof coachingOverviewOutSchema>;
 export const getCoachingOverviewInputSchema = z.object({
   memberId: ledgerPartyShortcode.optional(),
   asOfDate: plainDate.optional(),
-  rangeDays: z.number().int().min(7).max(365).default(30),
+  rangeDays: z.number().int().min(7).max(3650).default(30),
 });
 export type GetCoachingOverviewInput = z.infer<
   typeof getCoachingOverviewInputSchema

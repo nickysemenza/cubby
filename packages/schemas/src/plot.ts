@@ -184,7 +184,7 @@ function calendarDaysBetween(from: string, to: string): number {
   );
 }
 
-const MAX_PLOT_SPAN_DAYS = 3660;
+const MAX_PLOT_SPAN_DAYS = 7305;
 
 const plainDateSchema = z
   .string()
@@ -197,6 +197,8 @@ export const plotQueryInputSchema = z
     dateTo: plainDateSchema,
     granularity: plotGranularitySchema.default("month"),
     compare: plotCompareModeSchema.default("none"),
+    /** When true, trims leading empty buckets and advances `dateFrom` to the first populated bucket. */
+    trimLeadingEmpty: z.boolean().optional(),
     series: z.array(plotSeriesRequestSchema).min(1).max(6),
   })
   .superRefine((input, ctx) => {

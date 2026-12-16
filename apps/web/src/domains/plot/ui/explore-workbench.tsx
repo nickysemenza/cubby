@@ -47,7 +47,12 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import type { ExploreSearch } from "./explore-search";
 import { PlotCanvas } from "./plot-canvas";
-import { formatHumanDateRange, plotUnitLabel } from "./plot-format";
+import {
+  ALL_TIME_LOOKBACK_DAYS,
+  ALL_TIME_SEARCH_VALUE,
+  formatHumanDateRange,
+  plotUnitLabel,
+} from "./plot-format";
 import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
 import type { PlotTrendlineMode } from "./plot-trendline";
 
@@ -69,6 +74,7 @@ const RANGE_PRESETS = [
   { id: "180d", label: "6M", days: 180 },
   { id: "ytd", label: "YTD", days: 0 },
   { id: "365d", label: "1Y", days: 365 },
+  { id: "all", label: "All", days: 0 },
 ] as const;
 
 const LAYOUT_OPTIONS: ReadonlyArray<{ id: PlotLayoutMode; label: string }> = [
@@ -150,13 +156,16 @@ export function ExploreWorkbench({
   );
 
   const today = householdLocalDate();
+  const isAllTime = search.from === ALL_TIME_SEARCH_VALUE;
   const dateTo = search.to ?? today;
-  const dateFrom =
-    search.from ?? householdDaysAgo((activePreset?.defaultDays ?? 365) - 1);
+  const dateFrom = isAllTime
+    ? householdDaysAgo(ALL_TIME_LOOKBACK_DAYS)
+    : (search.from ?? householdDaysAgo((activePreset?.defaultDays ?? 365) - 1));
   const granularity: PlotGranularity =
     search.granularity ?? activePreset?.granularity ?? "month";
-  const compare: PlotCompareMode =
-    search.compare ?? activePreset?.compare ?? "none";
+  const compare: PlotCompareMode = isAllTime
+    ? "none"
+    : (search.compare ?? activePreset?.compare ?? "none");
   const layout: PlotLayoutMode =
     search.layout ?? activePreset?.layout ?? "auto";
   const trendline: PlotTrendlineMode =
@@ -175,15 +184,20 @@ export function ExploreWorkbench({
       dateTo,
       granularity,
       compare,
+      trimLeadingEmpty: isAllTime || undefined,
       series,
     }),
-    [compare, dateFrom, dateTo, granularity, series],
+    [compare, dateFrom, dateTo, granularity, isAllTime, series],
   );
 
   const plotQuery = useQuery({
     ...plot.query.queryOptions(queryInput),
     placeholderData: (prev) => prev,
   });
+
+  const displayedDateFrom =
+    (isAllTime ? plotQuery.data?.dateFrom : undefined) ?? dateFrom;
+  const displayedDateTo = plotQuery.data?.dateTo ?? dateTo;
 
   const applyPreset = (preset: PlotPreset) => {
     onSearchChange({
@@ -588,19 +602,31 @@ export function ExploreWorkbench({
                 compact
                 label="Explore date range"
                 value={
-                  dateTo === today
-                    ? (RANGE_PRESETS.find((r) => {
-                        const targetFrom =
-                          r.id === "ytd"
-                            ? `${today.slice(0, 4)}-01-01`
-                            : householdDaysAgo(r.days - 1);
-                        return dateFrom === targetFrom;
-                      })?.id ?? "")
-                    : ""
+                  isAllTime && dateTo === today
+                    ? "all"
+                    : dateTo === today
+                      ? (RANGE_PRESETS.find((r) => {
+                          if (r.id === "all") return false;
+                          const targetFrom =
+                            r.id === "ytd"
+                              ? `${today.slice(0, 4)}-01-01`
+                              : householdDaysAgo(r.days - 1);
+                          return dateFrom === targetFrom;
+                        })?.id ?? "")
+                      : ""
                 }
                 onValueChange={(id) => {
                   const preset = RANGE_PRESETS.find((r) => r.id === id);
                   if (!preset) return;
+                  if (preset.id === "all") {
+                    onSearchChange({
+                      ...search,
+                      from: ALL_TIME_SEARCH_VALUE,
+                      to: undefined,
+                      compare: "none",
+                    });
+                    return;
+                  }
                   const targetFrom =
                     preset.id === "ytd"
                       ? `${today.slice(0, 4)}-01-01`
@@ -617,25 +643,27 @@ export function ExploreWorkbench({
                 }))}
               />
 
-              <div className="w-[152px]">
-                <DatePickerInput
-                  value={dateFrom}
-                  onChange={(val) =>
-                    val && onSearchChange({ ...search, from: val })
-                  }
-                  placeholder="From"
-                />
-              </div>
-              <span className="text-xs text-muted-foreground">→</span>
-              <div className="w-[152px]">
-                <DatePickerInput
-                  value={dateTo}
-                  onChange={(val) =>
-                    val && onSearchChange({ ...search, to: val })
-                  }
-                  placeholder="To"
-                />
-              </div>
+              <Row gap="xs" align="center" className="flex-wrap">
+                <div className="w-[176px] sm:w-[152px]">
+                  <DatePickerInput
+                    value={displayedDateFrom}
+                    onChange={(val) =>
+                      val && onSearchChange({ ...search, from: val })
+                    }
+                    placeholder="From"
+                  />
+                </div>
+                <span className="text-xs text-muted-foreground">→</span>
+                <div className="w-[176px] sm:w-[152px]">
+                  <DatePickerInput
+                    value={dateTo}
+                    onChange={(val) =>
+                      val && onSearchChange({ ...search, to: val })
+                    }
+                    placeholder="To"
+                  />
+                </div>
+              </Row>
             </Row>
 
             <Row gap="xs" align="center" className="flex-wrap">
@@ -658,7 +686,7 @@ export function ExploreWorkbench({
                 ]}
               />
 
-              <div className="w-[132px]">
+              <div className="w-[164px] sm:w-[144px]">
                 <Picker
                   mode="choose"
                   options={COMPARE_OPTIONS.map((c) => ({
@@ -676,7 +704,7 @@ export function ExploreWorkbench({
                 />
               </div>
 
-              <div className="w-[132px]">
+              <div className="w-[164px] sm:w-[144px]">
                 <Picker
                   mode="choose"
                   options={LAYOUT_OPTIONS.map((opt) => ({
@@ -735,7 +763,7 @@ export function ExploreWorkbench({
                     )
                     .join(" · ")
             }
-            subtitle={`${formatHumanDateRange(dateFrom, dateTo)} · ${granularity} buckets${
+            subtitle={`${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${granularity} buckets${
               plotQuery.data.compareRange
                 ? ` · vs ${formatHumanDateRange(plotQuery.data.compareRange.dateFrom, plotQuery.data.compareRange.dateTo)}`
                 : ""
@@ -744,7 +772,7 @@ export function ExploreWorkbench({
             showNetLine={series.some(
               (s) => s.metric === "spending_net" && s.groupBy,
             )}
-            csvFilename={`cubby-explore-${dateFrom}-${dateTo}.csv`}
+            csvFilename={`cubby-explore-${displayedDateFrom}-${displayedDateTo}.csv`}
           />
         </Stack>
       ) : null}

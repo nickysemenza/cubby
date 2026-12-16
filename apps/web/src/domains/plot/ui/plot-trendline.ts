@@ -9,6 +9,9 @@ export function rollingWindowForGranularity(
   bucketCount: number,
 ): { window: number; minSamples: number; label: string } {
   if (granularity === "day") {
+    if (bucketCount > 400) {
+      return { window: 30, minSamples: 2, label: "30d avg" };
+    }
     if (bucketCount >= 21) {
       return { window: 14, minSamples: 2, label: "14d avg" };
     }

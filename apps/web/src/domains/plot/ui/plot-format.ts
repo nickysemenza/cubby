@@ -233,6 +233,11 @@ export function downloadPlotCsv(
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** URL search token for "All time" presets across analytics hubs. */
+export const ALL_TIME_SEARCH_VALUE = "all";
+/** Lookback days for "All time" queries (~20 years; stays within 240 monthly buckets). */
+export const ALL_TIME_LOOKBACK_DAYS = 7270;
+
 /** Encode compact URL search parameters for `/explore` deep-links. */
 export function buildExploreSearch(params: {
   preset?: string;

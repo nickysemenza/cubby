@@ -114,6 +114,8 @@ function projectToSpine(
   };
 }
 
+const MAX_COACHING_PLOT_DAYS = 3650;
+
 export async function runCoachingPlotSource(
   ctx: PlotSourceContext,
   loadOverview: LoadCoachingOverview,
@@ -125,10 +127,10 @@ export async function runCoachingPlotSource(
     7,
     plainDateDaysBetween(ctx.dateFrom, ctx.dateTo) + 1,
   );
-  const clampedDays = Math.min(365, requestedDays);
-  if (requestedDays > 365) {
+  const clampedDays = Math.min(MAX_COACHING_PLOT_DAYS, requestedDays);
+  if (requestedDays > MAX_COACHING_PLOT_DAYS) {
     warnings.push(
-      `Coaching replay window capped to 365 days ending ${ctx.dateTo}.`,
+      `Coaching replay window capped to ${MAX_COACHING_PLOT_DAYS} days ending ${ctx.dateTo}.`,
     );
   }
 
@@ -152,7 +154,7 @@ export async function runCoachingPlotSource(
 
   if (ctx.compareRange && ctx.compareSpine && ctx.descriptor.supportsCompare) {
     const compareDays = Math.min(
-      365,
+      MAX_COACHING_PLOT_DAYS,
       Math.max(
         7,
         plainDateDaysBetween(
