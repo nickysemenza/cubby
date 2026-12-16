@@ -6,7 +6,7 @@ import boots from "../../tests/e2e/fixtures/synthetic-wardrobe-boots.png?inline"
 import label from "../../tests/e2e/fixtures/synthetic-wardrobe-label.png?inline";
 import shirt from "../../tests/e2e/fixtures/synthetic-wardrobe-shirt.png?inline";
 import type { FixtureImageReader } from "../scenarios/corpus";
-import { ensureDevUser, seedFixturePack, type AuthPost } from "./fixture-pack";
+import { seedFixturePack, type AuthPost } from "./fixture-pack";
 
 const images = { boots, label, shirt };
 
@@ -44,19 +44,20 @@ export async function seedCoreFixtures(options: {
         `Reading fixture image failed: ${present.status} ${await present.text()}`,
       );
   }
-  await seedFixturePack(options.databaseUrl, "core", async (pool) => {
+  await seedFixturePack(options.databaseUrl, "core", options.post, async () => {
     const { seedCorpus } = await import("../scenarios/corpus");
-    const userId = await ensureDevUser(options.post);
-    await seedCorpus(
-      pool,
-      userId,
-      {
-        storageOrigin: `${options.origin}/__local-storage/s3`,
-        bucket: options.bucket,
-        keyPrefix: options.keyPrefix,
-      },
-      readBundledImage,
-    );
-    await seedUpcLookupFixture(pool);
+    return async (pool, userId) => {
+      await seedCorpus(
+        pool,
+        userId,
+        {
+          storageOrigin: `${options.origin}/__local-storage/s3`,
+          bucket: options.bucket,
+          keyPrefix: options.keyPrefix,
+        },
+        readBundledImage,
+      );
+      await seedUpcLookupFixture(pool);
+    };
   });
 }

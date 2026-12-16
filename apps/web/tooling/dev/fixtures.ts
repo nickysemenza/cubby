@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { ensureDevUser, seedFixturePack } from "./fixture-pack";
+import { seedFixturePack } from "./fixture-pack";
 
 const LOCAL_FIXTURE_PACKS = [
   "core",
@@ -30,22 +30,32 @@ export async function seedDevDatabase(options: {
       "Local fixtures require an already-running localhost auth runtime",
     );
   }
-  await seedFixturePack(options.databaseUrl, options.pack, async (pool) => {
-    const { buildScenarioDatabase } = await import("../scenarios/context");
-    const { installScenarioBackgroundQueue } =
-      await import("../scenarios/background-queue");
-    installScenarioBackgroundQueue(
-      buildScenarioDatabase(pool),
-      options.baseURL,
-    );
-    const userId = await ensureDevUser((path, body) =>
+  await seedFixturePack(
+    options.databaseUrl,
+    options.pack,
+    (path, body) =>
       fetch(new URL(path, options.baseURL), {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: base.origin },
         body: JSON.stringify(body),
       }),
-    );
-    const { seedLocalFixturePack } = await import("./scenarios");
-    await seedLocalFixturePack(pool, userId, options.pack, options.baseURL);
-  });
+    async () => {
+      const [
+        { buildScenarioDatabase },
+        { installScenarioBackgroundQueue },
+        { seedLocalFixturePack },
+      ] = await Promise.all([
+        import("../scenarios/context"),
+        import("../scenarios/background-queue"),
+        import("./scenarios"),
+      ]);
+      return async (pool, userId) => {
+        installScenarioBackgroundQueue(
+          buildScenarioDatabase(pool),
+          options.baseURL,
+        );
+        await seedLocalFixturePack(pool, userId, options.pack, options.baseURL);
+      };
+    },
+  );
 }
