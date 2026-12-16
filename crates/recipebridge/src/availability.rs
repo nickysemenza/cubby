@@ -213,8 +213,8 @@ pub struct WAvailabilityGroupResult {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub shortfall: Option<f64>,
-    /// The most the group could be short, when its need is a range and stock
-    /// does not cover the high bound. With `shortfall` at zero, buying is optional.
+    /// The most the group could be short given a ranged need or an uncertain
+    /// earlier stock draw. With `shortfall` at zero, buying is optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub shortfall_upper: Option<f64>,
@@ -1187,57 +1187,81 @@ fn combine_co_products(
     whole_sum + parts_max
 }
 
-/// One on-hand entry's share of a group's stock, in the basis unit.
+struct Bounds {
+    least: f64,
+    most: f64,
+}
+
+/// One on-hand entry's full amount in the basis unit, when convertible.
 struct StockEntry {
     product: usize,
     entry: usize,
-    value: f64,
+    value: Option<f64>,
 }
 
-/// What is left of each product's on-hand entries after earlier groups drew on
-/// them, as a fraction so it holds in whatever unit the next group reads.
+/// Bounds on what is left of each entry, stored as fractions so they hold in
+/// whatever unit the next group reads.
 #[derive(Default)]
 struct StockLedger {
-    left: HashMap<(String, usize), f64>,
+    left: HashMap<(String, usize), Bounds>,
 }
 
 impl StockLedger {
-    fn left(&self, product_id: &str, entry: usize) -> f64 {
+    fn left(&self, product_id: &str, entry: usize) -> &Bounds {
         self.left
             .get(&(product_id.to_string(), entry))
-            .copied()
-            .unwrap_or(1.0)
+            .unwrap_or(&Bounds {
+                least: 1.0,
+                most: 1.0,
+            })
     }
 
-    /// Take the evaluated need out of the stock it was scored against. A range
-    /// takes its high bound, so stock it may use is not promised twice.
     fn draw(&mut self, products: &[WAvailabilityProduct], evaluation: &Evaluation) {
-        let result = &evaluation.result;
-        let mut wanted = result.need_upper_value.or(result.need_value).unwrap_or(0.0);
+        let mut least_wanted = evaluation.need.least.max(0.0);
+        let mut most_wanted = evaluation.need.most;
         for stock in &evaluation.stock {
-            if wanted <= 0.0 {
+            if most_wanted <= 0.0 {
                 break;
             }
-            let Some(product) = products.get(stock.product) else {
+            let Some(value) = stock.value.filter(|value| *value > 0.0) else {
                 continue;
             };
-            // Without an id there is nothing to recognize the product by.
-            if stock.value <= 0.0 || product.product.id.is_empty() {
+            let id = &products[stock.product].product.id;
+            if id.is_empty() {
                 continue;
             }
-            let taken = stock.value.min(wanted);
-            wanted -= taken;
-            let left = self.left(&product.product.id, stock.entry);
-            self.left.insert(
-                (product.product.id.clone(), stock.entry),
-                left * (1.0 - taken / stock.value),
-            );
+            let left = self.left(id, stock.entry);
+            // The most stock remains when the least demand meets the most
+            // available stock. The opposite bounds give the least left.
+            let least = (left.least - most_wanted / value).max(0.0);
+            let most = (left.most - least_wanted / value).max(0.0);
+            most_wanted = (most_wanted - left.least * value).max(0.0);
+            least_wanted = (least_wanted - left.most * value).max(0.0);
+            self.left
+                .insert((id.clone(), stock.entry), Bounds { least, most });
+        }
+        // After drawing comparable stock, any remaining demand could use
+        // some or all of an entry that could not be converted.
+        if most_wanted > COVERAGE_EPSILON {
+            for stock in evaluation
+                .stock
+                .iter()
+                .filter(|stock| stock.value.is_none())
+            {
+                let id = &products[stock.product].product.id;
+                if !id.is_empty() {
+                    let most = self.left(id, stock.entry).most;
+                    self.left
+                        .insert((id.clone(), stock.entry), Bounds { least: 0.0, most });
+                }
+            }
         }
     }
 }
 
 struct Evaluation {
     result: WAvailabilityGroupResult,
+    need: Bounds,
     stock: Vec<StockEntry>,
 }
 
@@ -1314,7 +1338,12 @@ fn evaluate_against(
     );
 
     let any_entries = products.iter().any(|p| !p.on_hand.is_empty());
-    let mut have_total = 0.0_f64;
+    // Only the stock that could remain can rule out a mandatory purchase.
+    // The least stock that could remain determines the high shortfall.
+    let mut have = Bounds {
+        least: 0.0,
+        most: 0.0,
+    };
     let mut any_convertible = false;
     let mut stock = Vec::new();
     for (i, p) in products.iter().enumerate() {
@@ -1326,10 +1355,16 @@ fn evaluate_against(
                 Basis::Unit(unit) => (on_hand.unit == *unit).then_some(on_hand.value),
                 Basis::Incoherent => None,
             };
-            if let Some(v) = value.and_then(finite) {
-                let value = v * ledger.left(&p.product.id, entry);
-                have_total += value;
+            let value = value.and_then(finite);
+            if let Some(value) = value {
+                let left = ledger.left(&p.product.id, entry);
+                let a = value * left.least;
+                let b = value * left.most;
+                have.least += a.min(b);
+                have.most += a.max(b);
                 any_convertible = true;
+            }
+            if value.is_some() || (on_hand.value.is_finite() && on_hand.value > 0.0) {
                 stock.push(StockEntry {
                     product: i,
                     entry,
@@ -1357,10 +1392,10 @@ fn evaluate_against(
             )
         }
         Basis::Weight(unit) | Basis::Unit(unit) => (
-            resolve_status(need_total, have_total, any_entries, any_convertible),
+            resolve_status(need_total, have.most, any_entries, any_convertible),
             unit.clone(),
             Some(need_total),
-            any_convertible.then_some(have_total),
+            any_convertible.then_some(have.most),
         ),
     };
 
@@ -1370,8 +1405,14 @@ fn evaluate_against(
     let need_upper_value = need_value
         .filter(|need| need_upper_total > need + COVERAGE_EPSILON)
         .map(|_| need_upper_total);
-    let shortfall_upper = need_upper_value
-        .and_then(|need| shortfall_for(need, have_value, status))
+    let shortfall_upper = need_value
+        .and_then(|need| {
+            shortfall_for(
+                need_upper_value.unwrap_or(need),
+                have_value.map(|_| have.least),
+                status,
+            )
+        })
         .filter(|most| shortfall.is_some_and(|least| *most > least + COVERAGE_EPSILON));
     let to_buy = shortfall_upper.or(shortfall);
     let prices: Vec<Option<f64>> = products.iter().map(|p| p.product.price).collect();
@@ -1417,7 +1458,14 @@ fn evaluate_against(
         satisfied_by_option_index,
         alternate_splits: Vec::new(),
     };
-    Evaluation { result, stock }
+    Evaluation {
+        result,
+        need: Bounds {
+            least: need_total,
+            most: need_upper_value.or(need_value).unwrap_or(need_upper_total),
+        },
+        stock,
+    }
 }
 
 fn is_required_need(n: &WAvailabilityNeed) -> bool {
@@ -3296,6 +3344,127 @@ mod tests {
         assert_eq!(pinned.status, WAvailabilityStatus::Ok);
         assert!(close(flexible.have_value, 50.0));
         assert!(close(flexible.shortfall, 50.0));
+    }
+
+    #[rstest]
+    #[case(None, None, 0.0, Some(100.0))]
+    #[case(Some(80.0), Some(0.0), 80.0, None)]
+    #[case(Some(120.0), Some(20.0), 100.0, None)]
+    fn pinned_cup_consumes_shared_stock(
+        #[case] grams_per_cup: Option<f64>,
+        #[case] pinned_shortfall: Option<f64>,
+        #[case] flexible_shortfall: f64,
+        #[case] flexible_upper: Option<f64>,
+    ) {
+        let tomatoes = || {
+            let mut item = tomato_pack(Some(2.0), 100.0);
+            if let Some(grams) = grams_per_cup {
+                item.product
+                    .unit_mappings
+                    .push(mapping(1.0, "cup", grams, "g"));
+            }
+            item
+        };
+        let flexible = || {
+            group(
+                "flexible",
+                false,
+                vec![need(100.0, "g", 0)],
+                vec![tomatoes()],
+            )
+        };
+        let out = evaluate_availability(WAvailabilityInput {
+            groups: vec![
+                scoped(flexible()),
+                WAvailabilityGroup {
+                    pinned: true,
+                    ..scoped(group(
+                        "pinned",
+                        false,
+                        vec![need(1.0, "cup", 1)],
+                        vec![tomatoes()],
+                    ))
+                },
+                WAvailabilityGroup {
+                    stock_scope: Some("other-plan".into()),
+                    ..flexible()
+                },
+                scoped(group(
+                    "other-product",
+                    false,
+                    vec![need(100.0, "g", 2)],
+                    vec![product("other-product", vec![], vec![amt(100.0, "g")])],
+                )),
+            ],
+        });
+        let [flexible, pinned, other_scope, other_product] = out.groups.as_slice() else {
+            panic!("four groups in input order");
+        };
+        match pinned_shortfall {
+            Some(expected) => assert!(close(pinned.shortfall, expected)),
+            None => assert_eq!(pinned.shortfall, None),
+        }
+        assert!(close(flexible.shortfall, flexible_shortfall));
+        assert_eq!(flexible.shortfall_upper, flexible_upper);
+        assert_eq!(flexible.need_upper_value, None);
+        assert!(close(
+            flexible.estimated_cost,
+            flexible_upper.unwrap_or(flexible_shortfall) * 0.01,
+        ));
+        assert_eq!(flexible.checkout_cost, Some(2.0));
+        if grams_per_cup.is_none() {
+            assert_eq!(pinned.status, WAvailabilityStatus::Unconvertible);
+            assert_eq!(flexible.status, WAvailabilityStatus::Ok);
+            assert!(flexible.covered);
+        }
+        for independent in [other_scope, other_product] {
+            assert_eq!(independent.shortfall, Some(0.0));
+            assert_eq!(independent.shortfall_upper, None);
+            assert_eq!(independent.checkout_cost, None);
+        }
+    }
+
+    #[test]
+    fn a_ranged_draw_preserves_both_bounds_for_later_groups() {
+        let stock = || product("a", vec![], vec![amt(100.0, "g")]);
+        let out = evaluate_availability(WAvailabilityInput {
+            groups: vec![
+                WAvailabilityGroup {
+                    pinned: true,
+                    ..scoped(group(
+                        "pinned",
+                        false,
+                        vec![ranged(20.0, 80.0, "g", 0)],
+                        vec![stock()],
+                    ))
+                },
+                scoped(group(
+                    "first",
+                    false,
+                    vec![need(40.0, "g", 1)],
+                    vec![stock()],
+                )),
+                scoped(group(
+                    "second",
+                    false,
+                    vec![need(50.0, "g", 2)],
+                    vec![stock()],
+                )),
+            ],
+        });
+        let [pinned, first, second] = out.groups.as_slice() else {
+            panic!("three groups in input order");
+        };
+        assert_eq!(
+            (pinned.shortfall, pinned.shortfall_upper),
+            (Some(0.0), None)
+        );
+        assert_eq!(first.status, WAvailabilityStatus::Ok);
+        assert_eq!(first.shortfall, Some(0.0));
+        assert!(close(first.shortfall_upper, 20.0));
+        assert_eq!(second.status, WAvailabilityStatus::Short);
+        assert!(close(second.shortfall, 10.0));
+        assert!(close(second.shortfall_upper, 50.0));
     }
 
     #[test]
