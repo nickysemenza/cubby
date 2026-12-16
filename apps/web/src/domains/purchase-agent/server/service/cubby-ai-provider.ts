@@ -212,6 +212,7 @@ interface AgentFetchOptions extends Pick<
   ) => Promise<Response>;
   funding?: InferenceFunding;
   fundingFallback?: boolean;
+  allowPaid?: () => boolean;
   fixedModel?: PurchaseAgentEnvironment["fixedModel"];
   /**
    * An explicit coordinator model override (a harness or replay comparison):
@@ -407,7 +408,7 @@ export function cubbyAgentProviders(
     input.fundingFallback && !input.fixedModel
       ? (fetchFor: GatewayFetchFor, onRefused?: FundingRefusal) =>
           fundedCubbyPiProviders(fetchFor, onRefused, {
-            paid: true,
+            paid: input.allowPaid ?? true,
             pinned: input.pinnedModel,
           })
       : cubbyPiProviders;

@@ -498,6 +498,16 @@ export type PurchaseRepairContextResult = z.infer<
 
 export const productResearchFocus = z.enum(["listing", "specifications"]);
 
+export const productResearchRefusal = z.enum([
+  "no_exact_identifier",
+  "already_attempted",
+  "call_conflict",
+  "no_cited_source",
+  "funding_unavailable",
+  "source_unverified",
+  "stale_target",
+]);
+
 export const productResearchResult = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("verified"),
@@ -510,13 +520,6 @@ export const productResearchResult = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.literal("unverified"),
-    reason: z.enum([
-      "no_exact_identifier",
-      "already_attempted",
-      "call_conflict",
-      "no_cited_source",
-      "source_unverified",
-      "stale_target",
-    ]),
+    reason: productResearchRefusal,
   }),
 ]);

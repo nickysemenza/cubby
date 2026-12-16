@@ -491,6 +491,12 @@ async function resolveVendorAccountFocusTargets(
   };
 }
 
+function productResearchKind(includedOnly?: boolean) {
+  return includedOnly
+    ? ("included_product_research" as const)
+    : ("public_product_research" as const);
+}
+
 function validateResearch(
   input: { publicResearch?: boolean; mode: string; url?: string | null },
   targetGrantId?: string,
@@ -703,7 +709,7 @@ export async function startPurchaseRepairRun(
     runInput = {
       ...(publicResearch
         ? {
-            kind: "public_product_research" as const,
+            kind: productResearchKind(input.includedOnly),
             publicResearch: true as const,
           }
         : { kind: "purchase_repair" as const }),

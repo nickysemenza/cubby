@@ -132,6 +132,7 @@ export interface RunServices {
     agentId: string;
     generation: string | null;
     publicProductResearch?: boolean;
+    includedOnly?: boolean;
   }>;
   canDispatchCoordinator(eventId: string): Promise<boolean>;
   acknowledgeCoordinator(eventId: string): Promise<boolean>;

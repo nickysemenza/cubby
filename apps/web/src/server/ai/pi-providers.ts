@@ -626,6 +626,7 @@ export function fundedCubbyPiProviders(
             await onRefusedAttempt?.(result, { local });
             continue;
           }
+          if (failed && quota) exhaustedMessages.add(result);
           for (const event of events) output.push(event);
           output.end(result);
           return;
@@ -671,6 +672,11 @@ export function fundedCubbyPiProviders(
 }
 
 const creditMessages = new WeakSet<object>();
+const exhaustedMessages = new WeakSet<object>();
+
+/** Only explicit funding refusals can release a reserved public search. */
+export const exhaustedFunding = (message: object) =>
+  exhaustedMessages.has(message);
 
 /** Keep forced tool selection while translating the two provider vocabularies. */
 function fundingOptions(

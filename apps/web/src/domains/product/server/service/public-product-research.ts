@@ -39,6 +39,7 @@ type ResearchTransaction = {
   /** Read at most two attempts for the current target and revision. */
   list(revision: string): Promise<readonly PublicProductResearchAttempt[]>;
   insert(attempt: PublicProductResearchAttempt): Promise<void>;
+  recordReuse(attempt: PublicProductResearchAttempt): Promise<void>;
   complete(
     attempt: PublicProductResearchAttempt & { result: ProductResearchResult },
   ): Promise<void>;
@@ -206,6 +207,18 @@ export function publicProductResearchService(
           const attempts = await tx.list(exact.revision);
           const existing =
             replay ?? attempts.find((entry) => entry.focus === call.focus);
+          if (
+            existing?.result &&
+            (existing.ownerRunId !== tx.ownerRunId ||
+              existing.generation !== call.generation)
+          )
+            await tx.recordReuse({
+              ...call,
+              revision: exact.revision,
+              ownerRunId: tx.ownerRunId,
+              grantId: tx.grantId,
+              result: existing.result,
+            });
           if (existing || attempts.length >= 2)
             return {
               kind: "settled",
@@ -226,17 +239,15 @@ export function publicProductResearchService(
         })) ?? { kind: "settled", result: unverified("stale_target") }
       );
     },
-    async verify({ sources, revision, ...call }) {
+    async verify({ sources, revision, fundingRefused, ...call }) {
       const check = (tx: ResearchTransaction) =>
         findAttempt(tx, call, revision);
       const active = await host.withTarget(call.generation, check);
       if (!active) return unverified("stale_target");
       if (active.attempt.result) return active.attempt.result;
-      const result = await verifyPublicProductSources(
-        active.exact,
-        sources,
-        ports,
-      );
+      const result = fundingRefused
+        ? unverified("funding_unavailable")
+        : await verifyPublicProductSources(active.exact, sources, ports);
       return (
         (await host.withTarget(call.generation, async (tx) => {
           const current = await check(tx);

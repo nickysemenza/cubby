@@ -477,7 +477,11 @@ export const purchaseRepairRunInput = z.union([
   }),
   z
     .object({
-      kind: z.enum(["purchase_repair", "public_product_research"]),
+      kind: z.enum([
+        "purchase_repair",
+        "public_product_research",
+        "included_product_research",
+      ]),
       targetKind: z.literal("product"),
       mode: purchaseRepairMode,
       productId: z.uuid(),
@@ -490,7 +494,7 @@ export const purchaseRepairRunInput = z.union([
       targetGrantId: z.uuid().optional(),
     })
     .refine((input) =>
-      input.kind === "public_product_research"
+      input.kind !== "purchase_repair"
         ? input.publicResearch === true &&
           input.mode === "investigate" &&
           !input.targetGrantId &&
@@ -600,9 +604,11 @@ export const startPurchaseRepairInput = z.union([
     .strictObject({
       productShortcode,
       mode: z.literal("public_product_research"),
+      includedOnly: z.literal(true).optional(),
     })
-    .transform(({ productShortcode }) => ({
+    .transform(({ productShortcode, includedOnly }) => ({
       productShortcode,
+      ...(includedOnly && { includedOnly }),
       mode: "investigate" as const,
       publicResearch: true as const,
       url: undefined,
@@ -619,12 +625,15 @@ export const startPurchaseRepairInput = z.union([
     focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
   }),
-  z.object({
-    productShortcode: productShortcode,
-    mode: purchaseRepairMode.default("repair"),
-    url: z.string().url().max(2_048).optional(),
-    publicResearch: z.literal(true).optional(),
-  }),
+  z
+    .object({
+      productShortcode: productShortcode,
+      mode: purchaseRepairMode.default("repair"),
+      url: z.string().url().max(2_048).optional(),
+      publicResearch: z.literal(true).optional(),
+      includedOnly: z.literal(true).optional(),
+    })
+    .refine((input) => !input.includedOnly || input.publicResearch),
 ]);
 export type StartPurchaseRepairInput = z.infer<typeof startPurchaseRepairInput>;
 

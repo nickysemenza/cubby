@@ -38,6 +38,7 @@ import { claimPhotoInventoryWork } from "~/domains/photo-import/server/repo/run/
 import {
   publicProductResearchHost,
   publicResearchProductId,
+  publicResearchScope,
 } from "~/domains/product/server/repo/public-product-research";
 import { publicProductResearchService } from "~/domains/product/server/service/public-product-research";
 import type {
@@ -510,6 +511,7 @@ export function runServicesFor(
     loadScope: () =>
       withDatabase(async (db, service) => {
         const scope = await service.loadRunScope(db, runId);
+        const research = publicResearchScope(scope.repairInput);
         return {
           purpose: agentImportRunPurpose.parse(scope.public.purpose),
           // A retired historical model name keeps the purpose's manifest model.
@@ -518,8 +520,9 @@ export function runServicesFor(
           ).data,
           agentId: scope.public.agentId,
           generation: scope.public.dispatchEventId,
-          ...(publicResearchProductId(scope.repairInput) && {
+          ...(research && {
             publicProductResearch: true,
+            includedOnly: research.includedOnly,
           }),
         };
       }),
