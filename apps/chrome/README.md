@@ -236,6 +236,15 @@ and prints the zip path, SHA-256 and version. The private trusted-testers
 listing, submission copy and update flow are in
 [Chrome Web Store release](../../docs/guide/chrome-web-store-release.md).
 
+For a parcel reader change, reproduce the layout with synthetic HTML in
+`tests/parcel-reader.spec.ts`. Run the injected function directly while
+iterating, then check the built extension once for navigation and reporting.
+
+```sh
+pnpm --dir apps/chrome exec playwright test tests/parcel-reader.spec.ts
+pnpm --dir apps/chrome test tests/browser-evidence.spec.ts --workers=1 -g 'parcel disclosure|repeated tracking'
+```
+
 Playwright uses synthetic pages and a local mock of every capture endpoint
 (`tests/mock-cubby.ts`). Every request is parsed with the server's own schema
 from `@cubby/schemas/browser-companion`, and every mock answer with the server's output schema, so contract drift fails
