@@ -1,6 +1,6 @@
 import type { UsdaFoodListRow, USDAFoodSortField } from "@cubby/schemas/usda";
 import { usdaListInput } from "@cubby/schemas/usda";
-import { type DataType, dataTypeLabel } from "@cubby/usda";
+import { type DataType, dataTypeLabel } from "@cubby/schemas/usda-food";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
 

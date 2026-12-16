@@ -1,5 +1,5 @@
 import type { BrowserClipInput } from "@cubby/schemas/browser-companion";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 

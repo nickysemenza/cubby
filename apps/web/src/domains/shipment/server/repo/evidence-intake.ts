@@ -22,7 +22,7 @@ import {
   shipmentPurpose,
   type ShipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 

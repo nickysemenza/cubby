@@ -2,7 +2,7 @@ import {
   type CalendarDayTotals,
   sumCalendarDays,
 } from "@cubby/schemas/calendar";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 

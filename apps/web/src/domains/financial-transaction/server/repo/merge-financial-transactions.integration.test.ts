@@ -6,7 +6,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, isNull } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

@@ -1,7 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { fieldSuggestionContextKeys } from "@cubby/schemas/field-suggestion";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 

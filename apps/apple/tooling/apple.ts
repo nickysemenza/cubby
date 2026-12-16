@@ -24,11 +24,11 @@
 // use the regular `Cubby-*` schemes with ~/.lldbinit-Xcode (apps/apple/AGENTS.md
 // "Debugging on device"). This covers the "just put it on the phone" case the
 // `-NoDebugger` schemes exist for.
-import { APPLE_MARKETING_VERSION } from "@cubby/shared/apple-client-version";
+import { APPLE_MARKETING_VERSION } from "@cubby/schemas/values/apple-client-version";
 import {
   APPLE_APP_IDENTITIES,
   APPLE_DEVELOPMENT_TEAM,
-} from "@cubby/shared/apple-app-identity";
+} from "@cubby/schemas/values/apple-app-identity";
 import { installedApprovalVerifier } from "./lib/mac-app-approval.ts";
 import { installMacApp, stopMacAppProcesses } from "./lib/mac-app-install.ts";
 import { spawnSync } from "node:child_process";

@@ -14,7 +14,6 @@ import {
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, not, or, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -58,6 +57,7 @@ import {
   WorkPausedError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

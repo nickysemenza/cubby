@@ -5,7 +5,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { inventoryEntry } from "~/server/db/retained-tables";

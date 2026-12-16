@@ -1,4 +1,4 @@
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 
 import type { financialTransactionAllocation } from "~/server/db/schema";
 

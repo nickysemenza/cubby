@@ -1,7 +1,7 @@
 import {
   CURRENT_MEMBER_FILTER,
   UNRESOLVABLE_ENTITY_FILTER,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/filter";
 import { z } from "zod";
 
 import type { EntityKernelContext } from "./adapter";

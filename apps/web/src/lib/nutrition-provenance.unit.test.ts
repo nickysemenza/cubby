@@ -1,4 +1,4 @@
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import { mock } from "~/lib/test/mock-schema";

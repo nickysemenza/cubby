@@ -21,7 +21,7 @@ import type {
   IngestRetailerCaptureOut,
   RetailerCaptureOrderInput,
 } from "@cubby/schemas/retailer-capture";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 

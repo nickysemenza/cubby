@@ -4,7 +4,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { purchaseLinkProductCandidate } from "@cubby/schemas/purchase";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { RowSelectionState, Updater } from "@tanstack/react-table";

@@ -2,7 +2,7 @@ import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_START,
   QUIET_HOURS_END,
-} from "@cubby/shared/client-constants";
+} from "@cubby/schemas/values/client-constants";
 import { TZDate } from "@date-fns/tz";
 import { addMonths } from "date-fns";
 

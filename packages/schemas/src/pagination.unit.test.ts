@@ -1,4 +1,5 @@
-import { productShortcode, UNRESOLVABLE_ENTITY_FILTER } from "@cubby/shared";
+import { productShortcode } from "@cubby/schemas/values/shortcode";
+import { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/schemas/values/filter";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import {

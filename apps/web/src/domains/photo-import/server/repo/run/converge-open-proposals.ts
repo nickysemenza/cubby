@@ -38,7 +38,6 @@ import {
   type PhotoGroupProposalOrigin,
   type PhotoGroupReview,
 } from "@cubby/schemas/photo-import-run";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import {
@@ -78,6 +77,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson } from "~/server/lib/canonical-json";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("photo-proposal-convergence");
 

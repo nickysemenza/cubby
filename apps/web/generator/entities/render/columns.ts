@@ -1,4 +1,4 @@
-import { SHORTCODE_PREFIX } from "@cubby/shared";
+import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { compactLiteral } from "../../artifacts.ts";
 import { z } from "zod";
 import type {

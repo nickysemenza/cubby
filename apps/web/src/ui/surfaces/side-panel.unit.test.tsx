@@ -1,6 +1,6 @@
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import { ICONS } from "@cubby/shared/icons";
+import { ICONS } from "@cubby/schemas/values/icons";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 

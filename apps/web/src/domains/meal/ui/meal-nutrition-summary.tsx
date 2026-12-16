@@ -8,7 +8,7 @@ import type {
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";

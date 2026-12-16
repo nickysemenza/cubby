@@ -27,7 +27,7 @@ import {
 } from "./generated/entity-field-envelope-fields.project.gen";
 import { withFieldEnvelopes } from "./field-envelope";
 import { storedDateRangeSchema } from "./date-range";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { valueListFilterFields } from "./filter-sentinel-fields";
 import { z } from "zod";
 import { dateTime } from "./codec";

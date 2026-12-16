@@ -24,7 +24,7 @@ A chat call names a **tier** — what it needs from a model, not which model:
 | `standard` | Evidence that writes money                | `gpt-6.1-terra` | `claude-sonnet-5-5` |
 | `quality`  | Calls whose accuracy outweighs their cost | `gpt-6.1-sol`   | `claude-sonnet-5-5` |
 
-`CHAT_TIER_MODELS` in `packages/shared/src/ai/models.ts` is the only table.
+`CHAT_TIER_MODELS` in `packages/schemas/src/values/ai/models.ts` is the only table.
 Callers keep naming a tier by its OpenAI model (feature records, agent manifests,
 cache keys), and the ladder substitutes each route's model, so changing a tier's
 model is one edit. Anthropic has no model priced like Terra; Sonnet serves both

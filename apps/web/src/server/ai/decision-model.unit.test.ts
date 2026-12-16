@@ -1,5 +1,4 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { runProviderGateway } from "@cubby/shared/ai/gateway-request";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   afterEach,
@@ -17,6 +16,7 @@ import {
   type DecisionPort,
   runDecisionChoice,
 } from "~/server/ai/decision-model";
+import { runProviderGateway } from "~/server/ai/gateway-request";
 import { type DecisionImage } from "~/server/ai/policy/decision-choice";
 import * as cfEnv from "~/server/cf-env";
 

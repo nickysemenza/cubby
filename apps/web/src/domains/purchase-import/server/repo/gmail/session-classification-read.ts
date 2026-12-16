@@ -10,7 +10,7 @@ import {
   retainedMailClassificationWait,
   UNCERTAIN_MAIL_PROMPT_VERSION,
 } from "@cubby/schemas/mailbox-research";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 

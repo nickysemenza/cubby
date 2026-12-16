@@ -14,7 +14,7 @@ import {
 } from "@cubby/schemas/meal";
 import type { MealKind } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";

@@ -3,7 +3,7 @@ import {
   cookbookBundleManifestSchema,
   cookbookBundleMetadataSchema,
 } from "@cubby/schemas/import-recipe";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 const READ_CHUNK = 64 * 1024;
 const MAX_DIRECTORY = 8 * 1024 * 1024;

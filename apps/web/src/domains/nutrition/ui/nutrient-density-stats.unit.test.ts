@@ -1,5 +1,5 @@
 import { manualUnitMapping } from "@cubby/schemas/unitmapping";
-import { buildNutrients } from "@cubby/usda";
+import { buildNutrients } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

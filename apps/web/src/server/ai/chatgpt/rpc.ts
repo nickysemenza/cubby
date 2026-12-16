@@ -5,8 +5,9 @@ import type {
   ChatGptStatus,
 } from "@cubby/schemas/chatgpt";
 import type { ChatGptPlanAvailability } from "@cubby/schemas/mail-import-settings";
-import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { z } from "zod";
+
+import type { GatewayQuery } from "~/server/ai/gateway-request";
 
 const MAX_INFERENCE_MS = 5 * 60_000;
 const chatGptInferenceOptions = z.object({

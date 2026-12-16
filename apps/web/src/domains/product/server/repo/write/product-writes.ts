@@ -21,7 +21,7 @@ import type {
   RawProductDetail,
   RawProductOutput,
 } from "@cubby/schemas/product-raw-read";
-import type { FoodSummary } from "@cubby/usda";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { eq, and } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";

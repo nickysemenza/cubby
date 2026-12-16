@@ -6,7 +6,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { EMAIL_RECLASSIFY_LIMIT } from "@cubby/schemas/mailbox-research";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Fragment, useState } from "react";
 import { z } from "zod";
 

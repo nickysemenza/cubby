@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useState } from "react";

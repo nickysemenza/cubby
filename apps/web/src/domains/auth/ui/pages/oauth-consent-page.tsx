@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 

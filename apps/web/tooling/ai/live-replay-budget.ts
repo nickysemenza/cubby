@@ -8,12 +8,12 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { AI_MODELS } from "@cubby/shared/ai/models";
+import { AI_MODELS } from "@cubby/schemas/values/ai/models";
 import {
   createAiModelPricing,
   quoteAiChatRequest,
   quoteAiDecisionRequest,
-} from "@cubby/shared/ai/pricing";
+} from "@cubby/schemas/values/ai/pricing";
 import { z } from "zod";
 
 const ledgerSchema = z.object({

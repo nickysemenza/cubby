@@ -12,7 +12,7 @@ import {
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { EmailId } from "@cubby/schemas/identifiers";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";

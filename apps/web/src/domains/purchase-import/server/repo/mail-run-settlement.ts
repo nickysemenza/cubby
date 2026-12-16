@@ -6,7 +6,7 @@ import {
   runTargetOutcomeReceipt,
 } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 

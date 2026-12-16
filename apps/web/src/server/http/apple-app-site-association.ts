@@ -1,11 +1,11 @@
+import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import {
   LEGACY_SHORTCODE_PREFIX,
   LEGACY_SHORTCODE_BODY_LENGTH,
   SHORTCODE_BODY_LENGTH,
   SHORTCODE_PREFIX,
   SHORTCODE_TYPES,
-} from "@cubby/shared";
-import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
+} from "@cubby/schemas/values/shortcode";
 
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 

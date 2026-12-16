@@ -6,7 +6,7 @@ import {
   MAIL_ATTACHMENT_MAX_BYTES,
   MAIL_READ_RESPONSE_MAX_BYTES,
 } from "@cubby/schemas/mailbox-research";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

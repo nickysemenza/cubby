@@ -7,7 +7,7 @@ import {
   productCategoryFeature,
   type ProductCategoryFeature,
 } from "@cubby/schemas/product-category-fields";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, asc, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";

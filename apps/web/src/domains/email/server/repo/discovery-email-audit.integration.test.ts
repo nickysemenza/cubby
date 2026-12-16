@@ -4,7 +4,7 @@ import {
   MAILBOX_RESEARCH_VERSION,
   mailFinancialAssociation,
 } from "@cubby/schemas/mailbox-research";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, inArray } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";

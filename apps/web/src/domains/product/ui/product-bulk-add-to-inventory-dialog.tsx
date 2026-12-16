@@ -28,7 +28,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { positiveAmount } from "@cubby/schemas/inventory";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type FC, useEffect } from "react";

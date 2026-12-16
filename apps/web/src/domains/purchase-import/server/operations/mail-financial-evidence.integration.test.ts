@@ -12,8 +12,8 @@ import {
   type MailFinancialEventModelOutput,
 } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { workflowCommandBody } from "@cubby/schemas/workflow-command";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, like } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

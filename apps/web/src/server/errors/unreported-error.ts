@@ -1,11 +1,10 @@
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
-
 import { findErrorCause } from "~/lib/error-diagnostics";
 import {
   WorkDeferredError,
   WorkRetryableError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { ExternalFetchError } from "~/server/external-fetch";
 
 import { isExpectedAppError } from "./app-error";
 

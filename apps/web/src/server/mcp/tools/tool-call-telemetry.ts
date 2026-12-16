@@ -4,7 +4,6 @@ import {
   mcpToolCallEventSchema,
   type McpToolErrorKind,
 } from "@cubby/schemas/telemetry";
-import { createLogger } from "@cubby/worker-tracing";
 import {
   type McpServer,
   type CallToolRequest,
@@ -14,6 +13,7 @@ import { z } from "zod";
 
 import { getSourceRelease } from "~/server/cf-env";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getRegisteredTool } from "./tool-catalog";

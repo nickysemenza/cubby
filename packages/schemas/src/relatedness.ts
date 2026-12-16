@@ -1,4 +1,4 @@
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { suggestionReviewReference } from "./suggestion-reference";
 import { z } from "zod";
 import { entitySchema, type Entity } from "./entity-core";

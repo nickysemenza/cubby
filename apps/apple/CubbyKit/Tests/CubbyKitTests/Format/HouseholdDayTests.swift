@@ -5,7 +5,7 @@ import Testing
 @testable import CubbyKitCore
 
 /// Shared with `apps/web/src/lib/household-date.unit.test.ts`: both clients cut the household's
-/// day at the same instants (`packages/shared/golden-vectors/household-day.json`).
+/// day at the same instants (`packages/schemas/golden-vectors/household-day.json`).
 @Suite("HouseholdDay")
 struct HouseholdDayTests {
     private struct Day: Decodable {

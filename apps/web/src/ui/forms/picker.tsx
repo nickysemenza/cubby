@@ -3,7 +3,7 @@ import {
   Combobox as ComboboxPrimitive,
   Select as SelectPrimitive,
 } from "@base-ui/react";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { cn } from "cn";
 import * as React from "react";

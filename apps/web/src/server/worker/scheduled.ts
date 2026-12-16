@@ -1,4 +1,3 @@
-import { createLogger, withLogContext } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
@@ -7,6 +6,7 @@ import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { CronGateTickResult } from "~/server/machinery/cron-gate/rpc";
 import { liveScheduledJobDescriptor } from "~/server/machinery/schedule-descriptors";
+import { createLogger, withLogContext } from "~/server/observability/log";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";

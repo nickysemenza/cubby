@@ -7,7 +7,8 @@ import {
   rawLocationOutput,
   type RawLocationOutput,
 } from "@cubby/schemas/location-raw-read";
-import { parseShortcode, UNSPECIFIED_MANUFACTURER } from "@cubby/shared";
+import { UNSPECIFIED_MANUFACTURER } from "@cubby/schemas/values/constants";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
   arrayOverlaps,

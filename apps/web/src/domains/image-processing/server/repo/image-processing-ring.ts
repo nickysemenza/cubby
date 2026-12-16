@@ -1,10 +1,10 @@
-import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, sql } from "drizzle-orm";
 
 import { getExecutionCtx } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, runAfterCommit } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

@@ -1,5 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { parseShortcodeFor } from "@cubby/shared";
+import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { and, asc, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";

@@ -3,7 +3,7 @@ import type {
   CookbookIngredientLine,
   CookbookRecipe,
 } from "@cubby/schemas/cookbook";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueries } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import pluralize from "pluralize";

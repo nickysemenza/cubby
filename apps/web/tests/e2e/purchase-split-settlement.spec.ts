@@ -1,5 +1,5 @@
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 
 import { getDb } from "~/server/db/helpers/core";

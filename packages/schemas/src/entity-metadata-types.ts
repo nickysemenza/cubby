@@ -1,5 +1,5 @@
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
-import type { ShortcodeType } from "@cubby/shared";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
 import type { z } from "zod";
 import type { ConnectedView } from "./connected-view-definitions";
 import type { Entity } from "./entity-core";
@@ -211,7 +211,7 @@ export type EntityRosterData = Record<
   {
     singular: string;
     plural: string | null;
-    /** The registry icon named by the entity key (`packages/shared/src/icons.ts`). */
+    /** The registry icon named by the entity key (`packages/schemas/src/values/icons.ts`). */
     icon: CrossPlatformIconName;
     icons: { emoji: string };
     domain: string | null;

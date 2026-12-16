@@ -1,5 +1,5 @@
 import type { SearchDestination, SearchHit } from "@cubby/schemas/search";
-import { locationTypeValues } from "@cubby/shared";
+import { locationTypeValues } from "@cubby/schemas/values/location-type-theme";
 import { cn } from "cn";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";

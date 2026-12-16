@@ -11,7 +11,6 @@ import {
   type UserId,
   userId,
 } from "@cubby/schemas/identifiers";
-import type { SpanAttr } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 
 import type { ExpenseLineRoleClassifier } from "~/domains/expense/server/repo/line-role-classifier";
@@ -41,6 +40,7 @@ import { getAuth } from "~/server/http/auth";
 import { deferredService } from "~/server/http/deferred-service";
 import { memoizeInRequest } from "~/server/http/request-memo";
 import type { RequestOrigin } from "~/server/http/workload";
+import type { SpanAttr } from "~/server/observability/span";
 import { annotateActiveSpan } from "~/server/observability/tracing";
 
 const deferredRecipeCosting = (

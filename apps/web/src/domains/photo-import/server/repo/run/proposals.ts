@@ -33,8 +33,7 @@ import {
   type PhotoGroupProposalOrigin,
   type ProposePhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
-import { brandNameKey } from "@cubby/schemas/vendor";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * Review queue in front of the photo-inventory writer: an agent proposes item
  * groups for a run, a household member edits and approves them on the run
@@ -53,7 +52,8 @@ import { getErrorMessage } from "@cubby/shared";
  *    groupKey leaves them untouched and reports it as frozen;
  *  - a discard commits the group's images as `skip` so the run can complete.
  */
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { brandNameKey } from "@cubby/schemas/vendor";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 

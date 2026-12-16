@@ -4,7 +4,6 @@ import type {
   FieldSuggestionsInput,
   FieldSuggestionsOut,
 } from "@cubby/schemas/ai";
-import { sleep } from "@cubby/shared/retry";
 import {
   act,
   fireEvent,
@@ -33,6 +32,7 @@ import type { z } from "zod";
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { sleep } from "~/lib/retry";
 
 import {
   FIELD_SUGGEST_DEBOUNCE_MS,

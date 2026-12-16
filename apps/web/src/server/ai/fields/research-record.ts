@@ -15,14 +15,14 @@ import {
   type fieldResearchInput,
   type fieldResearchOut,
 } from "@cubby/schemas/field-authority";
-import { decodeBase64UrlText, encodeBase64Url } from "@cubby/shared/base64";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, getTableColumns } from "drizzle-orm";
 import { z } from "zod";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { verifyMemberSessionRun } from "~/domains/run/server/repo/member-session";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { decodeBase64UrlText, encodeBase64Url } from "~/lib/base64";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { fieldJson } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";

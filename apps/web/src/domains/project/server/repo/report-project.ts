@@ -12,9 +12,9 @@ import {
   type ExpenseAnalyticsOut,
   type ExpenseProjectAggregate,
 } from "@cubby/schemas/project";
+import { cents, dollars } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { rawTaskListItemOut } from "@cubby/schemas/work-raw-read";
-import { cents, dollars } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
 
 import { projectContribution } from "~/domains/household-contribution/server/repo/reports";
 import {

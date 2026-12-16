@@ -10,8 +10,7 @@ import {
   MAIL_ATTACHMENT_MAX_BYTES,
   MAILBOX_RESEARCH_VERSION,
 } from "@cubby/schemas/mailbox-research";
-import { encodeBase64 } from "@cubby/shared/base64";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq } from "drizzle-orm";
 
 import { writeUnreconciledEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
@@ -37,6 +36,7 @@ import {
 } from "~/domains/purchase-import/server/repo/gmail/types";
 import { hasExcludedGmailLabel } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
+import { encodeBase64 } from "~/lib/base64";
 import type { Database } from "~/server/db";
 import {
   getDb,

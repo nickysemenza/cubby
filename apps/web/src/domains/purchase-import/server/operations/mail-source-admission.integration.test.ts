@@ -30,7 +30,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { testUserId } from "@cubby/schemas/testing";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";

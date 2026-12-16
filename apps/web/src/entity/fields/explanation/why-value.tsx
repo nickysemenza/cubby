@@ -12,7 +12,7 @@ import {
   fieldExplanationInput,
   type FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";

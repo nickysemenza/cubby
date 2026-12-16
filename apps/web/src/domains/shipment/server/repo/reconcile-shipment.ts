@@ -4,7 +4,7 @@ import {
   shipmentExtraTrackingNumbers,
   shipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
-import { generateShortcode } from "@cubby/shared";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 

@@ -30,7 +30,7 @@ struct ScanCodeTests {
     }
 
     /// The canonical rule lives in recipebridge; the web wasm wrapper and the pure-TS normalizer
-    /// read the same vectors (`packages/shared/golden-vectors/gtin.json`).
+    /// read the same vectors (`packages/schemas/golden-vectors/gtin.json`).
     @Test func gtin14MatchesTheSharedGoldenVectors() throws {
         struct Vector: Decodable {
             let input: String

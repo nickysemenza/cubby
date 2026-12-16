@@ -5,7 +5,7 @@ import {
   type ProvenanceFactRow,
 } from "@cubby/schemas/field-explanation";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, sql } from "drizzle-orm";
 
 import { loadAttributionsForExpenses } from "~/domains/expense/server/repo/provenance";

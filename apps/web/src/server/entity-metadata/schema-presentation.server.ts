@@ -13,7 +13,7 @@ import {
   entitySummary,
   type EntitySummary,
 } from "@cubby/schemas/entity-summary";
-import { LEGACY_SHORTCODE_PREFIX } from "@cubby/shared";
+import { LEGACY_SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 
 import { entityOverrideComparisons } from "~/entity/generated/entity-override-comparisons.gen";
 import {

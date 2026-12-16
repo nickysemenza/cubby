@@ -19,8 +19,11 @@ import type {
   DeleteExpensesWithPurchaseEffectsOut,
   ExpenseCreateInput,
 } from "@cubby/schemas/project";
+import {
+  nullableMinorToMoney,
+  nullableWholeCentToMinor,
+} from "@cubby/schemas/values/money";
 import { rawExpenseOut } from "@cubby/schemas/work-raw-read";
-import { nullableMinorToMoney, nullableWholeCentToMinor } from "@cubby/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";

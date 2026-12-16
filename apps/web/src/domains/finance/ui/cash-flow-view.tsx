@@ -6,7 +6,7 @@ import {
   CASH_FLOW_MAX_SCENARIOS,
   cashFlowScenarioSchema,
 } from "@cubby/schemas/cash-flow";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";

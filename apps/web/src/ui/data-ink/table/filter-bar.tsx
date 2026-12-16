@@ -21,7 +21,7 @@ import {
   RELATIVE_DATE_TODAY,
   relativeDateToken,
   UNRESOLVABLE_ENTITY_FILTER,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/filter";
 
 import "./table.css";
 import { cn } from "cn";

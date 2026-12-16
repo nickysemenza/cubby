@@ -5,7 +5,8 @@ import type {
   AiUsageTransport,
 } from "@cubby/schemas/ai";
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
-import { mapRecord, parseShortcode, recordKeys } from "@cubby/shared";
+import { mapRecord, recordKeys } from "@cubby/schemas/values/record";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import {
   hashKey,

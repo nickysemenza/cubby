@@ -1,5 +1,5 @@
 import { presentIdentifier } from "@cubby/schemas/external-id";
-import gtinVectors from "@cubby/shared/golden-vectors/gtin.json";
+import gtinVectors from "@cubby/schemas/golden-vectors/gtin.json";
 import { describe, expect, it } from "vite-plus/test";
 
 import { wasm } from "~/lib/wasm";

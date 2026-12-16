@@ -9,7 +9,7 @@ import {
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
   PRODUCT_DECISION_REASON_MAX,
-} from "@cubby/shared/client-constants";
+} from "@cubby/schemas/values/client-constants";
 import { tradeSchema } from "./task-fields";
 import { z } from "zod";
 import { agentImportRunPurpose } from "./import-run-agent";

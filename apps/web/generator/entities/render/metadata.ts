@@ -879,7 +879,7 @@ export const renderEntityMetadataArtifacts = (
       ],
       exports: [
         {
-          from: "@cubby/shared/entity-keys",
+          from: "@cubby/schemas/values/entity-identities",
           names: ["ENTITY_KEYS as entityKeys"],
         },
       ],
@@ -934,7 +934,7 @@ export const renderEntityMetadataArtifacts = (
           names: ["WayfindingDomain"],
         },
         {
-          from: "@cubby/shared/entity-keys",
+          from: "@cubby/schemas/values/entity-identities",
           names: ["ENTITY_KEYS as entityKeys"],
         },
       ],

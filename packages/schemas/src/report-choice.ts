@@ -1,8 +1,8 @@
 import {
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
-} from "@cubby/shared/client-constants";
-import { countLabel } from "@cubby/shared/pluralize";
+} from "@cubby/schemas/values/client-constants";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { z } from "zod";
 
 import type { CommitPreparedRequest, ReportChoice } from "./entity-report";

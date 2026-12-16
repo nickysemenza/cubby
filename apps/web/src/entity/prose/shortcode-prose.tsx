@@ -1,4 +1,4 @@
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";

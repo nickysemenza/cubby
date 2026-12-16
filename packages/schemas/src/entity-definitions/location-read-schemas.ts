@@ -1,4 +1,4 @@
-import { fdcId } from "@cubby/usda";
+import { fdcId } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { timestampedFields } from "../base-entity";
 import { amount } from "../codec";

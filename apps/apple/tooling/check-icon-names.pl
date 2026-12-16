@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # Every SF Symbol an Apple view draws comes from the generated `CubbyIcon`
-# (packages/shared/src/icons.ts). A `systemName:` or `systemImage:` argument must
+# (packages/schemas/src/values/icons.ts). A `systemName:` or `systemImage:` argument must
 # therefore end in `.systemName`; prefer `Image(_ icon:)` and `Label(_:icon:)`.
 # `AppShortcut(systemImageName:)` takes a `_const String`, so it keeps literals and
 # this check does not match its label. Usage: check-icon-names.pl FILE...

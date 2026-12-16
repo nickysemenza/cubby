@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { pollUntil } from "@cubby/shared/retry";
+import { pollUntil } from "../../src/lib/retry.ts";
 import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
 

@@ -1,7 +1,7 @@
 import type { UserId } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { getCalendarFeedNamespace, getExecutionCtx } from "~/server/cf-env";
+import { createLogger } from "~/server/observability/log";
 import { withTrace } from "~/server/observability/tracing";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,

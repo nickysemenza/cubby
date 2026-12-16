@@ -8,8 +8,8 @@ import {
   mealTypeValues,
   type MealType,
 } from "@cubby/schemas/meal-classification";
-import { getErrorMessage } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";

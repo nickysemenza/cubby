@@ -11,7 +11,7 @@ import {
   TRADE_LABELS,
   tradeSchema,
 } from "@cubby/schemas/task-fields";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { TZDate } from "@date-fns/tz";
 import ICAL from "ical.js";
 import { z } from "zod";

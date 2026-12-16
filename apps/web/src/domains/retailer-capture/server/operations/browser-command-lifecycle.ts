@@ -24,7 +24,7 @@ import {
   browserHostMatchesDomain,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
-} from "@cubby/shared/browser-domains";
+} from "@cubby/schemas/values/browser-domains";
 import {
   and,
   asc,

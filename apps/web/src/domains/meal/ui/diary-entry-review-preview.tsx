@@ -11,7 +11,7 @@ import {
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
   type NutrientKey,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";

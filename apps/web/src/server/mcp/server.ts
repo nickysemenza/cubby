@@ -1,5 +1,5 @@
 import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
-import { SHORTCODE_PREFIX } from "@cubby/shared";
+import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { Client } from "@modelcontextprotocol/client";
 import {
   InMemoryTransport,

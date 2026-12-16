@@ -4,7 +4,7 @@ import {
   type ProductId,
 } from "@cubby/schemas/identifiers";
 import type { NutritionProvenance } from "@cubby/schemas/nutrition";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { and, inArray } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 

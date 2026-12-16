@@ -1,8 +1,8 @@
-import { retryAfterMs, retryWithBackoff } from "@cubby/shared/retry";
 import { z } from "zod";
 
 import { env } from "~/env";
 import { GOOGLE_CALENDAR_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import { retryAfterMs, retryWithBackoff } from "~/lib/retry";
 import { getGmailOAuthCredentials } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {

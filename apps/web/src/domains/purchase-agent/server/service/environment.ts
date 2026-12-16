@@ -33,14 +33,15 @@ import type {
   verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
 import type { WorkClass } from "@cubby/schemas/run-fields";
-import type { AiGatewayEnvironment } from "@cubby/shared/ai/gateway-metadata";
+import type { SupportedChatModel } from "@cubby/schemas/values/ai/models";
+import type { JSONType, z } from "zod";
+
+import type { AiGatewayEnvironment } from "~/server/ai/gateway-metadata";
 import type {
   ChatGptInference,
   GatewayFetchRequest,
   UniversalGateway,
-} from "@cubby/shared/ai/gateway-request";
-import type { SupportedChatModel } from "@cubby/shared/ai/models";
-import type { JSONType, z } from "zod";
+} from "~/server/ai/gateway-request";
 
 import type { ProductResearchService } from "./product-research";
 import type { AgentSignal } from "./signals";
@@ -191,9 +192,9 @@ export interface RunServices {
 /** Cubby's AI Gateway as the model providers call it (`AiGateway.run`). */
 export interface AgentGateway extends UniversalGateway {
   coordinatedFetch?: (
-    provider: import("@cubby/shared/ai/models").GatewayProvider,
+    provider: import("@cubby/schemas/values/ai/models").GatewayProvider,
     request: GatewayFetchRequest,
-    controls: import("@cubby/shared/ai/gateway-request").GatewayControls,
+    controls: import("~/server/ai/gateway-request").GatewayControls,
   ) => Promise<Response>;
   readonly id: string;
   /** The runtime's `environment` label for every call's metadata. */

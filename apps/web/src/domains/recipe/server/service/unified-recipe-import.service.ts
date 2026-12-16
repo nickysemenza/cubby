@@ -5,9 +5,7 @@ import {
   type ImportRecipe,
   importRecipeSchema,
 } from "@cubby/schemas/import-recipe";
-import { getErrorMessage } from "@cubby/shared";
-import { validateExternalHttpUrl } from "@cubby/shared/external-fetch";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { ReadonlyDeep } from "type-fest";
 
 import {
@@ -47,6 +45,8 @@ import {
   scrapedToImportRecipe,
   type ScraperFetchOptions,
 } from "~/server/clients/scraper";
+import { validateExternalHttpUrl } from "~/server/external-fetch";
+import { createLogger } from "~/server/observability/log";
 import { wasm } from "~/server/wasm";
 import { htmlWasm } from "~/server/wasm-html";
 

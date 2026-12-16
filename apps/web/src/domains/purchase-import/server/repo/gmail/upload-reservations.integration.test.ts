@@ -2,7 +2,7 @@
  * Only the Gmail and object-store boundaries are replaced; ownership, transactions,
  * orphan discovery and current-original reads use persisted production paths. */
 import { correctEmailRelevanceInput } from "@cubby/schemas/email-actions";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { withMcpRequestDatabase } from "tooling/test/mcp-request-database";
 import { withTestDb } from "tooling/test/test-setup";

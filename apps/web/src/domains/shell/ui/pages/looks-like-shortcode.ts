@@ -1,7 +1,7 @@
 import {
   LEGACY_SHORTCODE_PREFIX,
   PUBLIC_SHORTCODE_PREFIXES,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/shortcode";
 
 export function looksLikeShortcode(value: string) {
   const upper = value.toUpperCase();

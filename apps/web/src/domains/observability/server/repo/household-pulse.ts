@@ -4,7 +4,7 @@ import {
   householdPulseData,
   healthDigestData,
 } from "@cubby/schemas/observability";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { z } from "zod";
 
 import { countOpenNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";

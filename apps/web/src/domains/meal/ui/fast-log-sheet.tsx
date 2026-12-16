@@ -26,8 +26,8 @@ import {
 } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { productLookupUpcOut } from "@cubby/schemas/product";
-import { getErrorMessage } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   skipToken,
   useMutation,

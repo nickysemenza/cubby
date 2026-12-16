@@ -2,7 +2,7 @@ import { cookbookRunReportSchema } from "@cubby/schemas/cookbook";
 import type { ReportBlock, ReportCommand } from "@cubby/schemas/entity-report";
 import { cookbookShortcode, type CookbookId } from "@cubby/schemas/identifiers";
 import { COOKBOOK_COMMAND_CHUNK } from "@cubby/schemas/import-recipe";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, sql } from "drizzle-orm";
 
 import { getCookbookSourceCoverage } from "~/domains/cookbook/server/repo/cookbook";

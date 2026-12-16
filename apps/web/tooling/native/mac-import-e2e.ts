@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pollUntil } from "@cubby/shared/retry";
+import { pollUntil } from "../../src/lib/retry.ts";
 import { z } from "zod";
-import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
+import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import { withKitPackageResolution } from "./apple-package-resolution";
 import { localTestEnvironment } from "../e2e/e2e-process-env";
 import { writeE2ERunBundle } from "../e2e/e2e-run-bundle";

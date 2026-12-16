@@ -2,7 +2,7 @@ import {
   DEFAULT_EMBEDDING_MODEL,
   getEmbeddingModelConfig,
   type SupportedEmbeddingModel,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 
 export interface SemanticEmbeddingConfig {
   provider: "cloudflare";

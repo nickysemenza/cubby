@@ -1,5 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
-import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
+import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 
 import { readCandidateOwnerEmail } from "~/domains/purchase-import/server/repo/gmail/candidate-source";
 import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";

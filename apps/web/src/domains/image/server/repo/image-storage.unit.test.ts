@@ -5,8 +5,9 @@ import {
   type McpAttachFileInput,
 } from "@cubby/schemas/image";
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { ExternalFetchError } from "~/server/external-fetch";
 
 import {
   createImageStorageService,

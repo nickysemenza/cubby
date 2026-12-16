@@ -9,7 +9,11 @@ import {
   productFieldEnvelopeFields,
   productPublicReadFields,
 } from "./generated/entity-field-envelope-fields.product.gen";
-import { cents, currencyMinorDigits, dollars } from "@cubby/shared";
+import {
+  cents,
+  currencyMinorDigits,
+  dollars,
+} from "@cubby/schemas/values/money";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import {

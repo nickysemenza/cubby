@@ -1,4 +1,4 @@
-import vectors from "@cubby/shared/golden-vectors/date-presentation.json";
+import vectors from "@cubby/schemas/golden-vectors/date-presentation.json";
 import { TZDate } from "@date-fns/tz";
 import { describe, expect, it } from "vite-plus/test";
 

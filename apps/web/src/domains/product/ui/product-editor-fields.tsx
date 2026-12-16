@@ -6,8 +6,7 @@ import {
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
-import { redundantTokens } from "@cubby/shared/redundant-tokens";
-import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/usda";
+import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useRef, useState } from "react";
 import {
@@ -35,6 +34,7 @@ import { UsdaFoodSearchField } from "~/entity/picker/with-usda-food-search";
 import { basisValueOf } from "~/entity/suggestions/field-suggestion";
 import { upc as upcLookup } from "~/integrations/tanstack-query/generated/domains/upc.gen";
 import { barcodeForLookup } from "~/lib/barcode";
+import { redundantTokens } from "~/lib/redundant-tokens";
 import { Image } from "~/ui/domain/image";
 import { ChipsInput } from "~/ui/forms/chips-input";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";

@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { ErrorIcon } from "~/ui/icons/error.gen";
 import { OfflineIcon } from "~/ui/icons/offline.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";

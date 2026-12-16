@@ -7,7 +7,7 @@ import type {
   NeedsYouQuestionWire,
   NeedsYouUrgency,
 } from "@cubby/schemas/needs-you";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";

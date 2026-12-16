@@ -11,8 +11,8 @@ import {
   type DeviceInstallId,
 } from "@cubby/schemas/identifiers";
 import { shipmentTimeBasis } from "@cubby/schemas/shipment-evidence";
-import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
-import { countLabel } from "@cubby/shared/pluralize";
+import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";

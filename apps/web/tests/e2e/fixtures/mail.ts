@@ -1,4 +1,4 @@
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Page } from "@playwright/test";
 import * as schema from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";

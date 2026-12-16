@@ -4,7 +4,7 @@ import { sweepFieldTargets } from "@cubby/schemas/run-fields";
 import {
   supportedDecisionModelSchema,
   type SupportedDecisionModel,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { spendingClassificationRevision } from "~/domains/expense/server/repo/expense-category-resolution";

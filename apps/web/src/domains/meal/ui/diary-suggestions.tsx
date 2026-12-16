@@ -4,7 +4,7 @@ import type {
   DiarySuggestionsOut,
 } from "@cubby/schemas/diary";
 import type { MealFoodAmount } from "@cubby/schemas/meal";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useState } from "react";
 
 import { formatCount } from "~/lib/number-format";

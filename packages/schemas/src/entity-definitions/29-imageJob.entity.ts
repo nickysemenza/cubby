@@ -7,7 +7,7 @@ import {
   timestampField,
 } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
-import type { EnumIcon } from "@cubby/shared/enum-palette";
+import type { EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
@@ -74,8 +74,8 @@ const stateOptions = [
 ] satisfies {
   value: string;
   label: string;
-  color?: import("@cubby/shared/enum-palette").ColorToken;
-  glyph?: import("@cubby/shared/enum-palette").EnumIcon;
+  color?: import("@cubby/schemas/values/enum-palette").ColorToken;
+  glyph?: import("@cubby/schemas/values/enum-palette").EnumIcon;
   stage?: import("../field-provenance").RecordStage;
 }[];
 

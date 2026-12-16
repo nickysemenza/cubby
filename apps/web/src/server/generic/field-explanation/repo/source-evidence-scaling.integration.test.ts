@@ -1,4 +1,4 @@
-import { generateShortcode } from "@cubby/shared";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";

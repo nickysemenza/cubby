@@ -1,6 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
-import { dataTypeLabel } from "@cubby/usda";
+import { dataTypeLabel } from "@cubby/schemas/usda-food";
 import { useMemo } from "react";
 
 import { FullNutrientBreakdown } from "~/domains/nutrition/ui/full-nutrient-breakdown";

@@ -9,13 +9,13 @@ import {
   type DocumentSearchOut,
   type DocumentSearchScoringDetails,
 } from "@cubby/schemas/search";
-import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import { env } from "~/env";
 import { getDocsSearch } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { resolveDocumentSearchKeys } from "~/server/generic/search/repo/document-search";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { SearchTimings } from "./search-diagnostics";

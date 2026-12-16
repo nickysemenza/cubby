@@ -1,6 +1,9 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { imageId } from "@cubby/schemas/identifiers";
-import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
+import {
+  generateShortcode,
+  parseShortcodeFor,
+} from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

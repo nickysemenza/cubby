@@ -29,7 +29,7 @@ const isTracingWrapperFrame = (frame: SentryFrame): boolean => {
   if (frame.function === "runInTraceSpan") return true;
   const path = `${frame.filename ?? ""} ${frame.abs_path ?? ""}`;
   return (
-    path.includes("worker-tracing/src/span") ||
+    path.includes("server/observability/span") ||
     path.includes("server/observability/tracing")
   );
 };

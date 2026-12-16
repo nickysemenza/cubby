@@ -2,7 +2,7 @@ import type {
   RecipeDecisions,
   RecipeLineDecision,
 } from "@cubby/schemas/recipe-shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import {
   hasNutritionAffectingDecisions,

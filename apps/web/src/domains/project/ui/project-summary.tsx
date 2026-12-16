@@ -9,7 +9,7 @@ import { contributionGapLabels } from "@cubby/schemas/household-contribution-lab
 import type { projectImageSummarySchema } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";

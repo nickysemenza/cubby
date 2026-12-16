@@ -9,7 +9,7 @@ import {
   TIER1_NUTRIENTS,
   type NutrientsPer100,
   type NutrientKey,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 import { formatCurrency } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";

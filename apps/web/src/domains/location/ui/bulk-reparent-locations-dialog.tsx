@@ -3,7 +3,7 @@ import {
   locationShortcode,
   type LocationShortcode,
 } from "@cubby/schemas/identifiers";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";

@@ -22,7 +22,10 @@ import {
   type StandingRuleStatus,
   type StandingRuleUpdateInput,
 } from "@cubby/schemas/standing-rule";
-import { SHORTCODE_BODY_LENGTH, SHORTCODE_CHARS } from "@cubby/shared";
+import {
+  SHORTCODE_BODY_LENGTH,
+  SHORTCODE_CHARS,
+} from "@cubby/schemas/values/shortcode";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import {

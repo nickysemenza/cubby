@@ -24,8 +24,7 @@ import {
   shopSyncInput,
 } from "@cubby/schemas/run-fields";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
-import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -94,6 +93,7 @@ import {
   type CronGateNamespaceLike,
 } from "~/server/machinery/cron-gate/client";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

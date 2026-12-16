@@ -1,4 +1,4 @@
-import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/usda";
+import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
 
 // Core nutrients we surface an at-a-glance coverage row for. Code + tooltip name
 // derive from TIER1_NUTRIENTS by key (no raw nutrient_nbr here); `short` is the

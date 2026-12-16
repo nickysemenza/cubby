@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { userId } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { parse } from "basic-auth";
 
 import type { CalendarSqlStore } from "../repo/sql-store";

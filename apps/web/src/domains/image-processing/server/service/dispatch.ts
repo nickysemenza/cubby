@@ -6,12 +6,7 @@ import {
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
   imageProcessingCommand,
 } from "@cubby/schemas/image-processing";
-import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "@cubby/shared/ai/funding-refusal";
-import type { InferenceFunding } from "@cubby/shared/ai/gateway-request";
-import { providerFor } from "@cubby/shared/ai/models";
+import { providerFor } from "@cubby/schemas/values/ai/models";
 
 import {
   assertImageLeaseHeld,
@@ -31,7 +26,12 @@ import { readImageWorkRequester } from "~/domains/run/server/repo/execution-cont
 import { describeErrorCauses, findErrorCause } from "~/lib/error-diagnostics";
 import { fundingResumeAt } from "~/server/ai/budget-window";
 import { readAiFundingStatus } from "~/server/ai/funding";
+import {
+  classifyFundingRefusal,
+  paidFundingRefusal,
+} from "~/server/ai/funding-refusal";
 import { aiGatewayRateLimitDelayMs } from "~/server/ai/gateway-error";
+import type { InferenceFunding } from "~/server/ai/gateway-request";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { getImages } from "~/server/cf-env";
 import {

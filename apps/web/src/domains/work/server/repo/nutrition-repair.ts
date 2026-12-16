@@ -1,6 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { unitMappingInput } from "@cubby/schemas/unitmapping";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, asc } from "drizzle-orm";
 import { z } from "zod";
 

@@ -8,7 +8,7 @@ import {
   TIER1_NUTRIENTS,
   TIER1_NUTRIENT_KEYS,
   type NutrientKey,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { useState } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";

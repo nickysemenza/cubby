@@ -1,5 +1,5 @@
 import type { IngredientUsageRow } from "@cubby/schemas/ingredient-usage";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { RankedBarBreakdown } from "~/ui/data-ink/kit";
 import { IngredientIcon } from "~/ui/icons/ingredient.gen";

@@ -2,7 +2,7 @@ import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { ExpandedState } from "@tanstack/react-table";
 import { cn } from "cn";
 import { Fragment, useEffect, useMemo, useState } from "react";

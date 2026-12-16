@@ -2,7 +2,7 @@ import {
   currencyMinorDigits,
   sourceMajorToMinor,
   sourceMinorToMajor,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/money";
 import { useEffect, useState } from "react";
 
 import { NumberInput } from "~/ui/forms/number-input";

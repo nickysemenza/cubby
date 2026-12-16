@@ -19,7 +19,7 @@ import {
   generateShortcode,
   parseShortcodeFor,
   SHORTCODE_PREFIX,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, expectTypeOf, it, vi } from "vite-plus/test";

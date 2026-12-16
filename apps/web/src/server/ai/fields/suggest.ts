@@ -43,7 +43,7 @@ import {
   isFinanceReviewEntity,
 } from "@cubby/schemas/field-suggestion-policy";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
+import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";

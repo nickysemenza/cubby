@@ -5,7 +5,7 @@ import {
   shortcode,
 } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
-import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/shared/client-constants";
+import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";

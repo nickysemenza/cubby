@@ -1,8 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { MealShortcode } from "@cubby/schemas/identifiers";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
-import { getErrorMessage } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";

@@ -1,7 +1,7 @@
 import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
+import vectors from "@cubby/schemas/golden-vectors/display-format.json";
 import { measureEstimate } from "@cubby/schemas/nutrition";
-import { formatFxRate, formatSourceMoney } from "@cubby/shared";
-import vectors from "@cubby/shared/golden-vectors/display-format.json";
+import { formatFxRate, formatSourceMoney } from "@cubby/schemas/values/money";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 

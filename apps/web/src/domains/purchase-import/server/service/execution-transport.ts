@@ -1,11 +1,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
-import {
-  type GatewayFetchRoutes,
-  type GatewayFetchRequest,
-} from "@cubby/shared/ai/gateway-request";
-import { supportedChatModelSchema } from "@cubby/shared/ai/models";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 
 import {
   assertSelectedMailSources,
@@ -19,6 +15,10 @@ import {
   assertRunExecutable,
 } from "~/domains/run/server/repo/execution-context";
 import { quietHoursEnd } from "~/lib/household-date";
+import {
+  type GatewayFetchRoutes,
+  type GatewayFetchRequest,
+} from "~/server/ai/gateway-request";
 import type { Database } from "~/server/db";
 
 function runningOwnerMatches(

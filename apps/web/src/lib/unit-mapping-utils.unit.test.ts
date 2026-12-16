@@ -1,5 +1,5 @@
 import { testShortcode } from "@cubby/schemas/testing";
-import type { FoodSummary } from "@cubby/usda";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import { convertAmountToPrice, safeConvertAmount } from "~/lib/recipe-costing";

@@ -5,7 +5,7 @@ import {
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
 import { fxStatusSchema } from "@cubby/schemas/money";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, inArray, type SQL, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";

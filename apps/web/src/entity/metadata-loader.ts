@@ -1,6 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { entityMetadataDependencies } from "@cubby/schemas/entity-roster";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 
 import { freezeMetadata } from "~/entity/immutable-metadata";
 import type {

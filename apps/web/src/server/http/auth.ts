@@ -1,7 +1,6 @@
 import { apiKey } from "@better-auth/api-key";
 import { electron } from "@better-auth/electron";
 import { oauthProvider } from "@better-auth/oauth-provider";
-import { createLogger } from "@cubby/worker-tracing";
 import { betterAuth, type BetterAuthAdvancedOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError, createAuthMiddleware } from "better-auth/api";
@@ -29,6 +28,7 @@ import {
   type AuthConfiguration,
 } from "~/server/lib/auth-configuration";
 import { localGoogleProviderOrigin } from "~/server/lib/local-google-provider-origin";
+import { createLogger } from "~/server/observability/log";
 
 const betterAuthLog = createLogger("Better Auth");
 

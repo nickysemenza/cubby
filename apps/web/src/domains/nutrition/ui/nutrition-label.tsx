@@ -7,7 +7,7 @@ import {
   isNutrientKey,
   type NutrientKey,
   TIER1_NUTRIENTS,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 

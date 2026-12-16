@@ -2,9 +2,9 @@ import type {
   ToastDiningOption,
   ToastReceiptExtraction,
 } from "@cubby/schemas/message-intake";
-import { validateExternalHttpUrl } from "@cubby/shared/external-fetch";
 
 import { formatCurrency } from "~/lib/number-format";
+import { validateExternalHttpUrl } from "~/server/external-fetch";
 
 /**
  * A receipt link is `/receipts/<restaurant>/<check>`: the restaurant segment

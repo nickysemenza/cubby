@@ -1,12 +1,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import { getErrorMessage } from "@cubby/shared";
-import {
-  gatewayBaseURL,
-  type GatewayResponseInfo,
-} from "@cubby/shared/ai/gateway-request";
-import { DEFAULT_RERANKER_MODEL } from "@cubby/shared/ai/models";
-import { createLogger } from "@cubby/worker-tracing";
+import { DEFAULT_RERANKER_MODEL } from "@cubby/schemas/values/ai/models";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
 import {
@@ -15,10 +10,15 @@ import {
   gatewayFetch,
   type GatewayMetadata,
 } from "~/server/ai/gateway";
+import {
+  gatewayBaseURL,
+  type GatewayResponseInfo,
+} from "~/server/ai/gateway-request";
 import { SEARCH_RERANK_FEATURE } from "~/server/ai/policy/features";
 import { recordFeatureUsage } from "~/server/ai/usage";
 import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("search-rerank");

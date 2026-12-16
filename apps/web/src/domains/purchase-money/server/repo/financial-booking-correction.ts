@@ -7,7 +7,7 @@ import {
   type FinancialBookingCorrectionPreview,
 } from "@cubby/schemas/financial-booking";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { cents } from "@cubby/shared";
+import { cents } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 

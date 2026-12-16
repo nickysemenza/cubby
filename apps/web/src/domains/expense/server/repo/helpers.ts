@@ -11,9 +11,9 @@ import {
   type ImageRenderStatus,
   type ImageStorageStatus,
 } from "@cubby/schemas/image";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
-import { minorToMoney } from "@cubby/shared";
 
 import { parseExpenseCategoryResolution } from "~/domains/expense/server/repo/expense-category-resolution";
 import {

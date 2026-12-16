@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { createLogger } from "@cubby/worker-tracing";
 import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 
 import { mergeDatabaseChanges, type DatabaseChanges } from "~/lib/doorbell";
@@ -18,6 +17,7 @@ import {
   noteDatabaseWriteTiming,
   transactionGateAdmissions,
 } from "~/server/errors/db-errors";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const transactionLog = createLogger("db-transaction");

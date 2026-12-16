@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/image";
 import { mcpResultDetail } from "@cubby/schemas/mcp-detail";
 import type { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";

@@ -3,7 +3,8 @@ import type {
   CalendarFeedInspection,
 } from "@cubby/schemas/calendar";
 import type { UserId } from "@cubby/schemas/identifiers";
-import { encodeBase64Url } from "@cubby/shared/base64";
+
+import { encodeBase64Url } from "~/lib/base64";
 
 import type {
   CalDavCollection,

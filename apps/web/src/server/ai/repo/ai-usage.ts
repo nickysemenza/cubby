@@ -12,7 +12,7 @@ import { photoRunProcessor } from "@cubby/schemas/photo-run-input";
 import {
   type AiCostEvidence,
   aiCostEvidenceSchema,
-} from "@cubby/shared/ai/pricing";
+} from "@cubby/schemas/values/ai/pricing";
 import {
   type AnyColumn,
   type SQL,

@@ -4,8 +4,9 @@ import type {
   SqlStorageCursor,
   SqlStorageValue,
 } from "@cloudflare/workers-types";
-import { createLogger } from "@cubby/worker-tracing";
 import { DurableObject } from "cloudflare:workers";
+
+import { createLogger } from "~/server/observability/log";
 
 const sqlDoLog = createLogger("durable-sql-object");
 

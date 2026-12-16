@@ -1,4 +1,7 @@
-import { OWNER_FILTER_HOUSEHOLD, OWNER_FILTER_UNKNOWN } from "@cubby/shared";
+import {
+  OWNER_FILTER_HOUSEHOLD,
+  OWNER_FILTER_UNKNOWN,
+} from "@cubby/schemas/values/filter";
 import { historicalDateRangePresets } from "../../date-range";
 import { defineEntityFilters } from "../definition.js";
 import {

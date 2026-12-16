@@ -1,6 +1,5 @@
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { acceptedSourceOrder } from "@cubby/schemas/purchase-import";
-import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -16,6 +15,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { entityLink } from "~/server/db/schema";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("product-identity-claims");
 

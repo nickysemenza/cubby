@@ -1,4 +1,4 @@
-import { APPLE_CLIENT_MINIMUM_VERSION } from "@cubby/shared/apple-client-version";
+import { APPLE_CLIENT_MINIMUM_VERSION } from "@cubby/schemas/values/apple-client-version";
 
 const dottedVersion = /^\d+(?:\.\d+){0,2}$/u;
 

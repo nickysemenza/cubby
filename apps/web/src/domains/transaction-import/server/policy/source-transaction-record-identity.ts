@@ -1,5 +1,5 @@
 import type { SourceTransactionRecordInput } from "@cubby/schemas/source-transaction-record";
-import { cents } from "@cubby/shared";
+import { cents } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
 import { sha256Text as sha256Hex } from "~/server/lib/sha256-text";

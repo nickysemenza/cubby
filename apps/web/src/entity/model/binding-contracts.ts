@@ -10,7 +10,7 @@ import {
   listChildCountSchema,
   paginatedMetaSchema,
 } from "@cubby/schemas/pagination";
-import type { ShortcodeFor } from "@cubby/shared";
+import type { ShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 type SchemaBindingEntry = Readonly<{

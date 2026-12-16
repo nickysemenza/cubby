@@ -1,5 +1,5 @@
 import type { CalendarOverviewDay } from "@cubby/schemas/calendar";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import {
   formatCompactCurrency,

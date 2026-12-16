@@ -1,5 +1,5 @@
-import { getErrorMessage } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";

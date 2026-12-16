@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { SHORTCODE_TYPES, capitalize, mapRecord } from "@cubby/shared";
-import type { ShortcodeType as ShortcodeEntity } from "@cubby/shared";
+import { SHORTCODE_TYPES } from "@cubby/schemas/values/shortcode";
+import { capitalize } from "@cubby/schemas/values/text-case";
+import { mapRecord } from "@cubby/schemas/values/record";
+import type { ShortcodeType as ShortcodeEntity } from "@cubby/schemas/values/shortcode";
 
 export const id = z.uuid().describe("entity identifier");
 
@@ -212,8 +214,8 @@ export {
   deviceInstallShortcode,
   plantShortcode,
   emailShortcode,
-} from "@cubby/shared";
-export { shipmentShortcode } from "@cubby/shared";
+} from "@cubby/schemas/values/shortcode";
+export { shipmentShortcode } from "@cubby/schemas/values/shortcode";
 export type {
   CookbookShortcode,
   ExpenseShortcode,
@@ -241,6 +243,6 @@ export type {
   DeviceInstallShortcode,
   PlantShortcode,
   EmailShortcode,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/shortcode";
 
 export type SpendingCategoryId = EntityId<"spendingCategory">;

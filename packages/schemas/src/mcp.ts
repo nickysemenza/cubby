@@ -9,7 +9,7 @@ import {
   ndb,
   nutrientSummary,
   nutrientsPer100,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { recipeAvailabilityListOut } from "./availability";
 import { createPaginatedResponseSchema } from "./pagination";
 

@@ -5,7 +5,7 @@ import {
   listNestingSchema,
   paginatedMetaSchema,
 } from "@cubby/schemas/pagination";
-import type { ShortcodeType as ShortcodeEntity } from "@cubby/shared";
+import type { ShortcodeType as ShortcodeEntity } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import {

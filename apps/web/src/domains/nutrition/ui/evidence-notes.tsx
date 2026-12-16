@@ -1,4 +1,4 @@
-import { TIER1_NUTRIENTS } from "@cubby/usda";
+import { TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
 
 import type { productEvidence } from "~/lib/label-nutrition";
 import { trimAmount } from "~/lib/nutrition-format";

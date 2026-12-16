@@ -6,7 +6,7 @@ import {
   FILTER_NOT_PREFIX,
   splitExcluded,
 } from "@cubby/schemas/filter-sentinel-fields";
-import type { NumberRange } from "@cubby/shared";
+import type { NumberRange } from "@cubby/schemas/values/filter";
 import type { ColumnFiltersState } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 

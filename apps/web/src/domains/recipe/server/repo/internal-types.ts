@@ -124,4 +124,4 @@ export interface RecipeFilters {
   totalMinutesMax?: number;
 }
 
-import type { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/shared";
+import type { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/schemas/values/filter";

@@ -4,7 +4,11 @@ import {
   productLabelNutrition,
   type ProductLabelNutrition,
 } from "@cubby/schemas/nutrition";
-import { TIER1_NUTRIENTS, isNutrientKey, type NutrientKey } from "@cubby/usda";
+import {
+  TIER1_NUTRIENTS,
+  isNutrientKey,
+  type NutrientKey,
+} from "@cubby/schemas/usda-food";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 

@@ -1,6 +1,5 @@
 /** Async discovery must yield to explicit admission; member locks follow owner order. */
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { pollUntil } from "@cubby/shared/retry";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -9,6 +8,7 @@ import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-m
 import { resolveOrderMailContent } from "~/domains/mail/server/repo/retained-mail";
 import { startMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { pollUntil } from "~/lib/retry";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { account } from "~/server/db/auth.schema";
 import {

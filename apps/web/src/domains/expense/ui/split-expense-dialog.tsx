@@ -15,8 +15,8 @@ import {
   formatSourceMoney,
   sourceMajorToMinor,
   sourceMinorToMajor,
-} from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+} from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import {
   keepPreviousData,

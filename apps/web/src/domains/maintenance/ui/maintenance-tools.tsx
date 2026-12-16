@@ -5,8 +5,8 @@ import type {
 } from "@cubby/schemas/maintenance";
 import type { MaintenanceCounts } from "@cubby/schemas/problems";
 import { DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE } from "@cubby/schemas/recipe";
-import { getErrorMessage } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,

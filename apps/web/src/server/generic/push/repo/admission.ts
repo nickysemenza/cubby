@@ -6,7 +6,7 @@ import {
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
-import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";

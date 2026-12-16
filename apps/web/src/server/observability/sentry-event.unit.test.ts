@@ -1,5 +1,3 @@
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
-import { withLogContext } from "@cubby/worker-tracing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { stripChunkHash } from "~/lib/sentry-frames";
@@ -9,6 +7,8 @@ import {
   WorkRetryableError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { ExternalFetchError } from "~/server/external-fetch";
+import { withLogContext } from "~/server/observability/log";
 
 import { prepareWorkerSentryEvent } from "./sentry-event";
 
@@ -190,7 +190,7 @@ describe("prepareWorkerSentryEvent", () => {
     mock.exception.values[0]?.stacktrace.frames.push(
       {
         module: "span",
-        filename: "assets/packages/worker-tracing/src/span.js",
+        filename: "assets/apps/web/src/server/observability/span.js",
         function: "runInTraceSpan",
         in_app: true,
       },
@@ -209,7 +209,7 @@ describe("prepareWorkerSentryEvent", () => {
       { module: "mail-attempts" },
       {
         module: "span",
-        filename: "assets/packages/worker-tracing/src/span.js",
+        filename: "assets/apps/web/src/server/observability/span.js",
         function: "runInTraceSpan",
         in_app: false,
       },

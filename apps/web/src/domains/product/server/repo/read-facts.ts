@@ -1,6 +1,6 @@
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { productReadFacts } from "@cubby/schemas/product-read-fields";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { and, getTableColumns, sql } from "drizzle-orm";
 
 import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";

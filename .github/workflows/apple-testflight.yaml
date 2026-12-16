@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [packages/shared/src/apple-client-version.ts]
+    paths: [packages/schemas/src/values/apple-client-version.ts]
 
 # One publisher at a time; a newer request waits in the single pending slot.
 concurrency:
@@ -97,11 +97,11 @@ jobs:
               - "Cargo.{toml,lock}"
               - "packages/design-tokens/**"
               - "scripts/design-tokens.ts"
-              - "packages/shared/src/apple-*.ts"
+              - "packages/schemas/src/values/apple-*.ts"
               - "packages/schemas/src/{browser-evidence,identifier-fields}.ts"
-              - "packages/shared/src/browser-domains.ts"
-              - "packages/shared/src/browser-capture.ts"
-              - "packages/shared/src/sha256.ts"
+              - "packages/schemas/src/values/browser-domains.ts"
+              - "packages/schemas/src/values/browser-capture.ts"
+              - "packages/schemas/src/values/sha256.ts"
               - "apps/web/cloudflare.config.ts"
               - "apps/web/tooling/workerd/cloudflare-public-config.ts"
               - "apps/web/tooling/dev/config.ts"
@@ -110,7 +110,7 @@ jobs:
             codegen:
               - "apps/web/src/**"
               - "apps/web/generator/**"
-              - "packages/{schemas,shared}/**"
+              - "packages/schemas/**"
               - *notMarkdown
       - name: Classify generation need
         id: preflight

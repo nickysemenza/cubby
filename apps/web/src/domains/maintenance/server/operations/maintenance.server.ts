@@ -3,7 +3,6 @@ import {
   providerGateProvider,
   type ProviderGateState,
 } from "@cubby/schemas/provider-gate";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { repairImageDimensions } from "~/domains/image/server/service/image-dimension-repair.service";
 import { classifyImageProvenance } from "~/domains/image/server/service/image-provenance-classify.service";
@@ -28,6 +27,7 @@ import {
   getCronGateStub,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateProviderState } from "~/server/machinery/cron-gate/rpc";
+import { createLogger } from "~/server/observability/log";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const maintenanceHandlers = implementOperationDomain(

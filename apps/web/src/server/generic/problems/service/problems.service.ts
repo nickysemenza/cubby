@@ -17,7 +17,8 @@ import {
   type ProblemKey,
   productWithIslandedMappingsSchema,
 } from "@cubby/schemas/problems-raw-read";
-import { isMiscProduct, isNonFoodCategory } from "@cubby/shared";
+import { isNonFoodCategory } from "@cubby/schemas/values/category-theme";
+import { isMiscProduct } from "@cubby/schemas/values/constants";
 import { sum, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 

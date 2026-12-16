@@ -1,8 +1,9 @@
 import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import { aiGatewayMetadataSchema } from "@cubby/shared/ai/gateway-metadata";
-import { gatewayProviderSchema } from "@cubby/shared/ai/models";
+import { gatewayProviderSchema } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
+
+import { aiGatewayMetadataSchema } from "~/server/ai/gateway-metadata";
 
 // Checked 2026-10-20: Unified Billing is 200 requests/60s/gateway (BYOK
 // excluded); Cubby reserves 20 for other clients. Workers AI defaults are

@@ -1,7 +1,7 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { ChatGptAuthorization } from "@cubby/schemas/chatgpt";
-import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 
+import type { GatewayQuery } from "~/server/ai/gateway-request";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import {

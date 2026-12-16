@@ -29,7 +29,6 @@ import type {
 } from "@cubby/schemas/image-processing";
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
 import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
-import { retryWithBackoff } from "@cubby/shared/retry";
 import {
   and,
   asc,
@@ -70,6 +69,7 @@ import {
 import { readConfirmedDescription } from "~/domains/image/server/repo/image-description-read";
 import { MAIL_UPLOAD_REASONS } from "~/domains/mail/server/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/domains/photo-import/server/repo/run/photo-run-advance";
+import { retryWithBackoff } from "~/lib/retry";
 import {
   generateImageKey,
   PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,

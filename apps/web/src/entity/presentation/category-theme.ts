@@ -1,5 +1,5 @@
 import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
-import { getFeatureColor } from "@cubby/shared";
+import { getFeatureColor } from "@cubby/schemas/values/category-theme";
 
 import { CATEGORY_ICONS } from "~/entity/generated/category-icons.gen";
 import type { Icon } from "~/ui/icon";

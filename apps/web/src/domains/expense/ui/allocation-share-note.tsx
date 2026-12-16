@@ -1,5 +1,5 @@
 import type { ExpenseFilters } from "@cubby/schemas/project";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";

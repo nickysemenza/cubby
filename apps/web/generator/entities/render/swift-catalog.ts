@@ -6,7 +6,7 @@ import {
   assertCrossPlatformIcon,
   entityIconName,
 } from "../../icons.ts";
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import {
   fieldDisplayWire,
   manifestWire,
@@ -15,7 +15,7 @@ import {
   wireDefault,
 } from "@cubby/schemas/compiler/manifest-wire";
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
-import { capitalize } from "@cubby/shared/text-case";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import {
   excludedFilterValue,
   FILTER_ALL,
@@ -58,7 +58,7 @@ import { SECTION_ACTION_IDS } from "@cubby/schemas/entity-section-actions";
 import { presenceFilter } from "@cubby/schemas/pagination";
 import { generatedHeader } from "../../artifacts.ts";
 import { recordFact } from "./metadata.ts";
-import { parseRangeBounds } from "@cubby/shared/filter";
+import { parseRangeBounds } from "@cubby/schemas/values/filter";
 import {
   type CompiledEntity,
   dateRangeBounds,

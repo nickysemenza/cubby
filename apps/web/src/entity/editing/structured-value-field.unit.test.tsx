@@ -1,5 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import nativeVectors from "@cubby/shared/golden-vectors/structured-roundtrip.json";
+import nativeVectors from "@cubby/schemas/golden-vectors/structured-roundtrip.json";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { type FieldValues, FormProvider, useForm } from "react-hook-form";
 import { describe, expect, it, vi } from "vite-plus/test";

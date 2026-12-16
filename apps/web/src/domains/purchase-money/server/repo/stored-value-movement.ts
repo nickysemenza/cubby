@@ -12,7 +12,7 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";

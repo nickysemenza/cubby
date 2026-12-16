@@ -24,7 +24,7 @@ import {
   relatedViewPaths,
   relatedViewRegistry,
 } from "@cubby/schemas/related-view-registry";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, or, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";

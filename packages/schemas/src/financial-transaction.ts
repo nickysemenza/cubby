@@ -8,7 +8,7 @@ import {
   postedRequiresDate,
   purchaseSettlementKinds,
 } from "./financial-transaction-fields";
-import { cents, moneyToMinor } from "@cubby/shared";
+import { cents, moneyToMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
 import { financialTransactionFilterFields as financialTransactionBaseFilterFields } from "@cubby/schemas/entities/financialTransaction";
 import {

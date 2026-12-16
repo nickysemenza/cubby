@@ -1,6 +1,6 @@
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import type { EntityGraphNode } from "@cubby/schemas/entity-graph";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";

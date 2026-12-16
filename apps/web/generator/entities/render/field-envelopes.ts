@@ -1,4 +1,4 @@
-import { pascalCase } from "@cubby/shared/text-case";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import {
   generatedHeader,

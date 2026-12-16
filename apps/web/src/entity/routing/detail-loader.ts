@@ -1,4 +1,7 @@
-import { parseShortcode, type ShortcodeType } from "@cubby/shared";
+import {
+  parseShortcode,
+  type ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
 import type {
   EnsureQueryDataOptions,
   QueryClient,

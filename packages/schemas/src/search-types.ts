@@ -1,4 +1,4 @@
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import type { SearchableEntity } from "./entity-manifest";
 import { z } from "zod";
 import { searchableEntities } from "./generated/entity-roster.gen";

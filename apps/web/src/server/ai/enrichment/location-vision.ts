@@ -21,8 +21,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
 import { rawProductCategorySummary } from "@cubby/schemas/product-category-fields";
-import { getMiscDisplayName, isMiscProduct } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import {
+  getMiscDisplayName,
+  isMiscProduct,
+} from "@cubby/schemas/values/constants";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
@@ -76,6 +78,7 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 type Publication = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;

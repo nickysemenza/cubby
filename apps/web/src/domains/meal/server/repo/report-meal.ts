@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/meal";
 import { MEAL_KIND_LABELS } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, asc, inArray } from "drizzle-orm";
 
 import { operationCommandRequest } from "~/contracts/define";

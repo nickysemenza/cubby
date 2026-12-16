@@ -4,7 +4,10 @@ import {
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
-import { getLocationTypeColor, type LocationType } from "@cubby/shared";
+import {
+  getLocationTypeColor,
+  type LocationType,
+} from "@cubby/schemas/values/location-type-theme";
 
 import { LOCATION_ICONS } from "~/entity/generated/location-icons.gen";
 import type { Icon } from "~/ui/icon";

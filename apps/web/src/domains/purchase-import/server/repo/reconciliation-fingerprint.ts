@@ -1,4 +1,4 @@
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
 import { jsonSnapshot } from "~/server/lib/canonical-json";

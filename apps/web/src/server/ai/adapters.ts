@@ -2,14 +2,7 @@ import {
   getChatModelConfig,
   type OpenAiEffort,
   type SupportedChatModel,
-} from "@cubby/shared/ai/models";
-import {
-  cubbyPiProviders,
-  fundedCubbyPiProviders,
-  type GatewayFetchFor,
-  type RefusedAttempt,
-} from "@cubby/shared/ai/pi-providers";
-import { piTelemetry } from "@cubby/worker-tracing/pi";
+} from "@cubby/schemas/values/ai/models";
 import {
   createModels,
   type Api,
@@ -23,6 +16,13 @@ import {
 
 import type { UnparsedError } from "~/lib/error-utils";
 import { type GatewayCallOptions, gatewayFetch } from "~/server/ai/gateway";
+import {
+  cubbyPiProviders,
+  fundedCubbyPiProviders,
+  type GatewayFetchFor,
+  type RefusedAttempt,
+} from "~/server/ai/pi-providers";
+import { piTelemetry } from "~/server/observability/pi";
 
 /** A chat model resolved against pi-ai's catalog, plus a `complete()` bound to it. */
 export interface PiCallTarget {

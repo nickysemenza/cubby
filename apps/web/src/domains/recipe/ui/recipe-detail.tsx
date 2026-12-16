@@ -7,7 +7,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type { RecipeGraphOut } from "@cubby/schemas/recipe";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";

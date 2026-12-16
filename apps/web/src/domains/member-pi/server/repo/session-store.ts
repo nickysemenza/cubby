@@ -10,7 +10,7 @@ import {
   memberPiChange,
   memberPiMessage,
 } from "@cubby/schemas/member-pi";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 

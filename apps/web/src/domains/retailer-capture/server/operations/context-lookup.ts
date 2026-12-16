@@ -14,8 +14,8 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
-import { sourceMinorToMajor } from "@cubby/shared";
-import { DECISION_MODEL } from "@cubby/shared/ai/models";
+import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
+import { sourceMinorToMajor } from "@cubby/schemas/values/money";
 import {
   and,
   asc,

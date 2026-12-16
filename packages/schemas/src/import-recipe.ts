@@ -2,7 +2,7 @@ import { entityIdSchema } from "./identifier-fields";
 import { cookbookOut as cookbookSummary } from "@cubby/schemas/entities/cookbook";
 import { z } from "zod";
 import { batchProgressEvent } from "./batch";
-import { MAX_EXTERNAL_HTML_BYTES } from "@cubby/shared";
+import { MAX_EXTERNAL_HTML_BYTES } from "./values/constants";
 import {
   densityQualifier,
   edibleState,

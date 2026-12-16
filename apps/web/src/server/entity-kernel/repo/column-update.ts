@@ -8,7 +8,7 @@ import type {
   AuditableEntity,
   ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, getTableColumns, sql } from "drizzle-orm";
 import {
   getTableConfig,

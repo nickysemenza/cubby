@@ -3,7 +3,7 @@ import {
   parseEntityId,
   type LedgerTransferId,
 } from "@cubby/schemas/identifiers";
-import { generateShortcode } from "@cubby/shared";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, desc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";

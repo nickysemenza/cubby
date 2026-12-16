@@ -89,7 +89,7 @@ describe("purchase import run admission", () => {
   ) => {
     const { retainedMailFixture } =
       await import("../operations/order-import.fixtures");
-    const { sha256Hex } = await import("@cubby/shared/sha256");
+    const { sha256Hex } = await import("@cubby/schemas/values/sha256");
     return Promise.all(
       subjects.map(async (subject) =>
         retainedMailFixture(ctx.db, {

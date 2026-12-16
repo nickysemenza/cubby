@@ -1,4 +1,4 @@
-import { pascalCase } from "@cubby/shared/text-case";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { tsModule, tsReference } from "../../artifacts.ts";
 import { entityContractName } from "../contracts.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";

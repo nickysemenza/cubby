@@ -1,7 +1,7 @@
 import { type SearchIndexRepairEvent } from "@cubby/schemas/maintenance";
-import { sleep } from "@cubby/shared/retry";
 
 import { abortError } from "~/lib/concurrency-limiter";
+import { sleep } from "~/lib/retry";
 import type { Database } from "~/server/db";
 
 import {

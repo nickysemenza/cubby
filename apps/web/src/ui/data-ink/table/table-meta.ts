@@ -1,7 +1,7 @@
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
-import { type NumberRange } from "@cubby/shared";
+import { type NumberRange } from "@cubby/schemas/values/filter";
 import type { CellData, RowData } from "@tanstack/react-table";
 import { type ReactNode, useEffect } from "react";
 

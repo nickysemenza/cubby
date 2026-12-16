@@ -1,5 +1,5 @@
 import { financialBookingInput } from "@cubby/schemas/financial-booking";
-import { nullableWholeCentToMinor } from "@cubby/shared";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { eq, and, isNull } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";

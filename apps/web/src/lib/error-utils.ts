@@ -2,7 +2,11 @@ import {
   type PublicImpactItem,
   publicImpactItemSchema,
 } from "@cubby/schemas/entity-integrity";
-import { AppErrors, getErrorMessage, type AppErrorReason } from "@cubby/shared";
+import {
+  AppErrors,
+  getErrorMessage,
+  type AppErrorReason,
+} from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
 import type { PublicStartValidationIssue } from "~/lib/operation-result";

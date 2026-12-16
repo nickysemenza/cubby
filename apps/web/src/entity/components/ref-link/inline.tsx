@@ -11,9 +11,13 @@ import type {
   TaskStatus,
 } from "@cubby/schemas/project";
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
-import type { ProductCategory } from "@cubby/shared";
-import { getMiscDisplayName, isMiscProduct, capitalize } from "@cubby/shared";
-import type { DataType } from "@cubby/usda";
+import type { DataType } from "@cubby/schemas/usda-food";
+import type { ProductCategory } from "@cubby/schemas/values/category-theme";
+import {
+  getMiscDisplayName,
+  isMiscProduct,
+} from "@cubby/schemas/values/constants";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import type { ReactNode } from "react";
 import { match } from "ts-pattern";
 import { z } from "zod";

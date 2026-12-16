@@ -9,7 +9,7 @@ import {
   type sweepFieldTargets,
 } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, useQueryClient, useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";

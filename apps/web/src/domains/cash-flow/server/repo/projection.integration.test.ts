@@ -8,7 +8,7 @@ import {
   type SpendingCategoryId,
 } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
-import { nullableWholeCentToMinor } from "@cubby/shared";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 

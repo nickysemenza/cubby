@@ -10,7 +10,7 @@ import {
   getNutrientUnitString,
   KEY_NUTRIENT_KEYS,
   type NutrientKey,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { useId, useMemo, useState } from "react";
 
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";

@@ -2,7 +2,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import { type ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { canClearExpenseDate } from "@cubby/schemas/expense-fields";
 import type { StructuredValueSchema } from "@cubby/schemas/structured-value-schema";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import {

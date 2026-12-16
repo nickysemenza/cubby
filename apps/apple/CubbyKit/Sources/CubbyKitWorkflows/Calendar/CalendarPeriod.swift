@@ -1,5 +1,5 @@
 /// The calendar's periods and their windows, mirroring
-/// `packages/shared/src/calendar-layout/period.ts` (pinned by `calendar-period.json`).
+/// `packages/schemas/src/values/calendar-layout/period.ts` (pinned by `calendar-period.json`).
 import CubbyKitCore
 
 public enum CalendarViewPeriod: String, CaseIterable, Codable, Hashable, Sendable {

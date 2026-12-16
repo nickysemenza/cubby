@@ -4,7 +4,7 @@ import { join } from "node:path";
 import {
   knownIndexHash,
   normalizeKnownUrl,
-} from "@cubby/shared/browser-domains";
+} from "@cubby/schemas/values/browser-domains";
 import { expect, test } from "@playwright/test";
 
 import {

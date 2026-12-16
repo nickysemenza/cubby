@@ -24,9 +24,8 @@ import {
   problemDetectors,
 } from "@cubby/schemas/problems-raw-read";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
-import { isMiscProduct } from "@cubby/shared";
-import { isGtin } from "@cubby/shared/upc";
-import { createLogger } from "@cubby/worker-tracing";
+import { isMiscProduct } from "@cubby/schemas/values/constants";
+import { isGtin } from "@cubby/schemas/values/upc";
 import {
   and,
   eq,
@@ -69,6 +68,7 @@ import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image
 import { gapCondition } from "~/server/generic/data-quality/repo/sql";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { sizeUnitAlternation } from "~/server/lib/title-unit-size";
+import { createLogger } from "~/server/observability/log";
 
 const principalLine = sqlEnumConstant(
   expenseLineKindSchema,

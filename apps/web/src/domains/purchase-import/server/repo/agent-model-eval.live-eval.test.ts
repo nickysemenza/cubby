@@ -2,7 +2,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { runEntityId, parseEntityId } from "@cubby/schemas/identifiers";
-import { sleep } from "@cubby/shared/retry";
 import { and, eq, inArray } from "drizzle-orm";
 import {
   type EvalCandidate,
@@ -27,6 +26,7 @@ import {
 } from "~/domains/run/server/repo/agent-auth";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { formatCurrency } from "~/lib/number-format";
+import { sleep } from "~/lib/retry";
 import { getDb } from "~/server/db/helpers/core";
 import {
   aiAnalysis,

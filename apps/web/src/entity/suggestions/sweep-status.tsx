@@ -1,6 +1,6 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { runShortcode } from "@cubby/schemas/identifiers";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 

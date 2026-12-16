@@ -7,7 +7,7 @@ import {
   createPostgresPool,
   terminateOtherPostgresConnections,
 } from "../db/postgres-pool";
-import { pollUntil } from "@cubby/shared/retry";
+import { pollUntil } from "../../src/lib/retry.ts";
 import {
   type DatabaseLease,
   leaseDatabase,

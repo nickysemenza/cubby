@@ -1,4 +1,7 @@
-import { type ParsedShortcode, parseShortcode } from "@cubby/shared";
+import {
+  type ParsedShortcode,
+  parseShortcode,
+} from "@cubby/schemas/values/shortcode";
 
 interface PastedShortcodeInput {
   currentValue: string;

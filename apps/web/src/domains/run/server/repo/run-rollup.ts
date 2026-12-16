@@ -6,7 +6,7 @@ import {
 import type { RunId } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
-import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
+import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
 import { inArray, sql, type SQL } from "drizzle-orm";
 
 import {

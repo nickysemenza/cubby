@@ -1,4 +1,4 @@
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { BrowserRoutedEntity } from "./entity-manifest";
 import type { WayfindingDomain } from "./entity-definitions/definition/primitives";
 

@@ -1,6 +1,6 @@
 import type { HouseholdContributionGapOut } from "@cubby/schemas/household-contribution";
 import { contributionGapLabels } from "@cubby/schemas/household-contribution-labels";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCurrency } from "~/lib/number-format";

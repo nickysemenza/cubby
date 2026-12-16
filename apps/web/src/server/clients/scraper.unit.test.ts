@@ -1,11 +1,11 @@
 import type { BrowserRunCommonOptions } from "@cloudflare/workers-types";
 import type { WScrapedRecipe } from "@cubby/recipebridge/html";
+import { describe, expect, it, vi } from "vite-plus/test";
+
 import {
   ExternalFetchError,
   type ExternalFetchOptions,
-} from "@cubby/shared/external-fetch";
-import { describe, expect, it, vi } from "vite-plus/test";
-
+} from "~/server/external-fetch";
 import { extractHtmlStructuredMetadata } from "~/server/generic/web-fetch/service/readable-markdown";
 
 import {

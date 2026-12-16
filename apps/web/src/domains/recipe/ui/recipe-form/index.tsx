@@ -7,8 +7,8 @@ import {
   recipeYieldSchema,
   type RecipeServingBounds,
 } from "@cubby/schemas/recipe-shared";
-import { getErrorMessage } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useMutation, useQuery } from "@tanstack/react-query";

@@ -5,7 +5,10 @@ import {
 } from "@cubby/schemas/purchase";
 import { rawPurchaseListItemOut } from "@cubby/schemas/purchase-raw-read";
 import { testShortcode } from "@cubby/schemas/testing";
-import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
+import {
+  moneyToMinor,
+  nullableWholeCentToMinor,
+} from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

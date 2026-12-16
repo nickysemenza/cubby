@@ -1,5 +1,5 @@
 import type { diaryFoodEditImpactInput } from "@cubby/schemas/diary";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import type { z } from "zod";
 

@@ -1,6 +1,6 @@
 import type { EntityImage } from "@cubby/schemas/entity";
 import { ALLOWED_IMAGE_TYPES } from "@cubby/schemas/image";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useCallback, useEffect, useRef, useState } from "react";

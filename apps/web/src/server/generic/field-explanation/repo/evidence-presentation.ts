@@ -10,7 +10,7 @@ import type {
   FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
 import { type FieldResolution } from "@cubby/schemas/field-resolution";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";

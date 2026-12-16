@@ -1,5 +1,4 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { sleep } from "@cubby/shared/retry";
 import { and, eq } from "drizzle-orm";
 import {
   type ScriptedScenario,
@@ -18,6 +17,7 @@ import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
 } from "~/domains/run/server/repo/agent-auth";
 import { importReviewGap as runFinding } from "~/domains/run/server/repo/import-review-read";
+import { sleep } from "~/lib/retry";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {

@@ -5,7 +5,7 @@ import type {
   EntityGraphNode,
   EntityGraphPathsOutput,
 } from "@cubby/schemas/entity-graph";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState } from "react";

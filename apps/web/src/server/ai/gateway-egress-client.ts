@@ -1,19 +1,19 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
-import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "@cubby/shared/ai/funding-refusal";
-import {
-  isSubscriptionRefusal,
-  type GatewayControls,
-  type GatewayFetchRequest,
-} from "@cubby/shared/ai/gateway-request";
-import type { GatewayProvider } from "@cubby/shared/ai/models";
-import { retryAfterMs, sleep } from "@cubby/shared/retry";
+import type { GatewayProvider } from "@cubby/schemas/values/ai/models";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
+import { retryAfterMs, sleep } from "~/lib/retry";
+import {
+  classifyFundingRefusal,
+  paidFundingRefusal,
+} from "~/server/ai/funding-refusal";
+import {
+  isSubscriptionRefusal,
+  type GatewayControls,
+  type GatewayFetchRequest,
+} from "~/server/ai/gateway-request";
 import {
   markTransmitted,
   recordProviderResponse,

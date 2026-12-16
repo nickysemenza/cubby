@@ -11,7 +11,7 @@ import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/pg-core/async";
 
-import { retryWithBackoff } from "@cubby/shared/retry";
+import { retryWithBackoff } from "../../src/lib/retry.ts";
 import { z } from "zod";
 
 import { ensureDbExtensions } from "./db-extensions";

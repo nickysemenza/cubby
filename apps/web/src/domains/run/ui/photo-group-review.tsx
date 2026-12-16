@@ -22,8 +22,8 @@ import {
   photoRunReviewResponse,
   type PhotoRunDefaults,
 } from "@cubby/schemas/photo-import-run";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { brandNameKey } from "@cubby/schemas/vendor";
-import { countLabel } from "@cubby/shared/pluralize";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   skipToken,

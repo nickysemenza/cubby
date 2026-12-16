@@ -1,5 +1,5 @@
 import type { RunShortcode } from "@cubby/schemas/identifiers";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatMinutesSeconds } from "~/lib/format-duration";

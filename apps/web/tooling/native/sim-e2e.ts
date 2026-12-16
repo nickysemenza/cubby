@@ -2,7 +2,7 @@ import { registerSeedWasm } from "../scenarios/seed-wasm";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { createPostgresPool } from "../db/postgres-pool";
 import { execFileSync, spawn } from "node:child_process";
-import { pollUntil, retryWithBackoff } from "@cubby/shared/retry";
+import { pollUntil, retryWithBackoff } from "../../src/lib/retry.ts";
 import { nativeSourceFingerprint } from "./native-source-fingerprint.ts";
 import { holdLock, NATIVE_DEVICE_LOCK } from "../dev-services/harness-lock.ts";
 import { sharedDeviceCommand } from "./shared-device-command";

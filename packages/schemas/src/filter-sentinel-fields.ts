@@ -10,7 +10,7 @@
  * input schemas never see them. Nullable Exclude keys explicitly accept
  * FILTER_NONE to negate the same missing-value predicate.
  */
-import { humanize } from "@cubby/shared/text-case";
+import { humanize } from "@cubby/schemas/values/text-case";
 
 /** One label rule for compiled field facts and ad-hoc filter adapters. */
 export const filterFieldLabel = (spec: {

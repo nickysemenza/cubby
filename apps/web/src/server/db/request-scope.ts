@@ -1,8 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { createLogger } from "@cubby/worker-tracing";
-
 import { observeResponseBody } from "~/lib/response-body-observer";
+import { createLogger } from "~/server/observability/log";
 
 import {
   afterExecutionTasks,

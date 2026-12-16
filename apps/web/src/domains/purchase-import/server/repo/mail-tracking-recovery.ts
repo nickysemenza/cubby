@@ -3,7 +3,7 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research";
 import type { RecoverMailTrackingInput } from "@cubby/schemas/maintenance";
 import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
-import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 

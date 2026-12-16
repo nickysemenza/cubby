@@ -1,6 +1,5 @@
 import type { SearchableEntity, SearchHit } from "@cubby/schemas/search";
-import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
   markPreparationIncomplete,
@@ -26,6 +25,7 @@ import {
   readSearchHitRefs,
   type InternalSearchCandidate,
 } from "~/server/generic/search/service/search.service";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("semantic-search");

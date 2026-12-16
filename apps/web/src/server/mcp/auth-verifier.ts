@@ -1,8 +1,9 @@
 import { type UserId, userId } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
-import { decodeBase64UrlText } from "@cubby/shared/base64";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { verifyJwsAccessToken } from "better-auth/oauth2";
 import { z } from "zod";
+
+import { decodeBase64UrlText } from "~/lib/base64";
 
 const verifiedMcpClaimsSchema = z.object({
   sub: z.string().min(1).optional(),

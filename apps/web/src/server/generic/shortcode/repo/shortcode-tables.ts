@@ -1,4 +1,4 @@
-import type { ShortcodeType } from "@cubby/shared";
+import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";

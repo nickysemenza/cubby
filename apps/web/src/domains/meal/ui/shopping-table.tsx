@@ -5,7 +5,7 @@ import type {
   ShoppingListDecisionNode,
 } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { ExpandedState } from "@tanstack/react-table";
 import { cn } from "cn";
 import { useEffect, useMemo, useState } from "react";

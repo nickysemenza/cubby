@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { capturedFieldInput } from "@cubby/schemas/ai-evaluation";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";

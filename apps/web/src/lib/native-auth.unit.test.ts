@@ -1,4 +1,4 @@
-import { nativeCallbackSchemeSchema } from "@cubby/shared/apple-app-identity";
+import { nativeCallbackSchemeSchema } from "@cubby/schemas/values/apple-app-identity";
 import { defaultParseSearch } from "@tanstack/react-router";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { ZodError } from "zod";

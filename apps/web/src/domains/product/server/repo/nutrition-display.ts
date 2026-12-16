@@ -7,7 +7,7 @@ import {
   type FoodSummary,
   type NutrientKey,
   type NutritionInfo,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 import { productEvidence } from "~/lib/label-nutrition";
 import { usdaFoodSourceOf } from "~/lib/nutrition-provenance";

@@ -47,7 +47,7 @@ export { positiveAmount } from "./codec";
  * placement, not about a product type — the same 150-pack of wire nuts is
  * stock in the garage and consumed in the wall.
  */
-export type { InventoryPlacement } from "@cubby/shared";
+export type { InventoryPlacement } from "@cubby/schemas/values/category-theme";
 export const inventoryPlacement = cycleSafeInventoryPlacement;
 
 export const inventoryFilterFields = {

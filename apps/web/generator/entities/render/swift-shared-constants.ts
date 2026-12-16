@@ -13,14 +13,14 @@ import {
   PRODUCT_DECISION_REASON_MAX,
   TASK_BOARD_INBOX_LABEL,
   TASK_BOARD_UNTITLED_PROJECT_LABEL,
-} from "@cubby/shared/client-constants";
-import { APPLE_MARKETING_VERSION } from "@cubby/shared/apple-client-version";
+} from "@cubby/schemas/values/client-constants";
+import { APPLE_MARKETING_VERSION } from "@cubby/schemas/values/apple-client-version";
 import {
   APPLE_APP_IDENTITIES,
   APPLE_BACKGROUND_TASK_IDENTIFIERS,
   APPLE_DEVELOPMENT_TEAM,
   APPLE_E2E_BUNDLE_IDENTIFIER,
-} from "@cubby/shared/apple-app-identity";
+} from "@cubby/schemas/values/apple-app-identity";
 import { IMPORT_REPORT_RUN_PURPOSES } from "@cubby/schemas/compiler/activity-fields";
 import { identifierKindPresentation } from "@cubby/schemas/external-id";
 import {
@@ -162,7 +162,7 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
       relativePath: "apps/apple/Generated/AppleVersion.xcconfig",
       source:
         generatedHeader +
-        "// APPLE_MARKETING_VERSION (packages/shared/src/apple-client-version.ts).\n" +
+        "// APPLE_MARKETING_VERSION (packages/schemas/src/values/apple-client-version.ts).\n" +
         `MARKETING_VERSION = ${APPLE_MARKETING_VERSION}\n` +
         `CUBBY_APP_BUNDLE_IDENTIFIER = ${APPLE_APP_IDENTITIES.production.bundleIdentifier}\n` +
         `CUBBY_APP_PRODUCT_NAME = ${APPLE_APP_IDENTITIES.production.productName}\n` +
@@ -181,7 +181,7 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
       source:
         generatedHeader +
         "// swift-format-ignore-file\n\n" +
-        "/// Constants declared once in TypeScript (`packages/shared/src/client-constants.ts`,\n" +
+        "/// Constants declared once in TypeScript (`packages/schemas/src/values/client-constants.ts`,\n" +
         "/// `apps/web/cloudflare.config.ts`) and shared with the web client.\n" +
         "public enum SharedConstants {\n" +
         "    /// Cloudflare image-transform rungs (`IMAGE_WIDTHS`).\n" +

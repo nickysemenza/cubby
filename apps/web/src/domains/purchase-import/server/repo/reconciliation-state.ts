@@ -4,8 +4,10 @@ import type {
   ProposedImportFix,
   SourceOrderReconciliationResolution,
 } from "@cubby/schemas/purchase-import";
-import { minorToMoney, nullableMinorToMoney } from "@cubby/shared";
-import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
+import {
+  minorToMoney,
+  nullableMinorToMoney,
+} from "@cubby/schemas/values/money";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
@@ -22,6 +24,7 @@ import { sourceObservationIdentitySql } from "~/domains/purchase-money/server/re
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { lockImportReview } from "~/domains/run/server/repo/import-review-gaps";
 import { importReviewHistory as runFinding } from "~/domains/run/server/repo/import-review-read";
+import { normalizeEvidenceText } from "~/lib/evidence-text";
 import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";

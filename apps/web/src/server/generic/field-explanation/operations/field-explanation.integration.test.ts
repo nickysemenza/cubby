@@ -3,7 +3,7 @@ import { fieldResolutionSchema } from "@cubby/schemas/field-resolution";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import type { VendorSpendingProfile } from "@cubby/schemas/spending-classification";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql, eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyId } from "tooling/test/product-category-fixtures";

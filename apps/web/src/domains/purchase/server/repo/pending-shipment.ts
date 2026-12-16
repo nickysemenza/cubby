@@ -2,7 +2,7 @@ import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";

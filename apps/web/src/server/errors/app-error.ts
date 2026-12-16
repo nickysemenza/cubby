@@ -2,10 +2,13 @@ import {
   type PublicImpactItem,
   publicImpactItemSchema,
 } from "@cubby/schemas/entity-integrity";
-import { type AppErrorReason, AppErrors } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import {
+  type AppErrorReason,
+  AppErrors,
+} from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
+import { createLogger } from "~/server/observability/log";
 import { annotateActiveSpanError } from "~/server/observability/tracing";
 
 export type AppErrorCode = (typeof AppErrors)[AppErrorReason];

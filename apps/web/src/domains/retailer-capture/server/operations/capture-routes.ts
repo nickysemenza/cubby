@@ -19,7 +19,7 @@ import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_END,
   QUIET_HOURS_START,
-} from "@cubby/shared/client-constants";
+} from "@cubby/schemas/values/client-constants";
 import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 
 import {

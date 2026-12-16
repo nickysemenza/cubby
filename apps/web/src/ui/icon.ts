@@ -9,7 +9,7 @@ import {
 
 /**
  * Cubby's icon contract. Call sites import a semantic icon module
- * (`~/ui/icons/<name>.gen`, generated from `packages/shared/src/icons.ts`) and
+ * (`~/ui/icons/<name>.gen`, generated from `packages/schemas/src/values/icons.ts`) and
  * type icon slots with `Icon`; only this file and the generated modules know
  * the glyph library.
  *

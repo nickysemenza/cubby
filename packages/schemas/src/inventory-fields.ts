@@ -1,5 +1,5 @@
 import { productCategoryFeature } from "./product-category-fields";
-import { inventoryPlacementValues } from "@cubby/shared";
+import { inventoryPlacementValues } from "@cubby/schemas/values/category-theme";
 import { z } from "zod";
 import { moneyNullable } from "./money";
 import { amount } from "./codec";
@@ -26,7 +26,7 @@ export const inventoryValuationStatus = z.enum([
   "unpriceable",
 ]);
 
-import { fdcId } from "@cubby/usda";
+import { fdcId } from "@cubby/schemas/usda-food";
 import { productShortcode } from "./identifier-fields";
 import { storedGtin, externalIdOut } from "./external-id";
 import { timestampedFields } from "./base-entity";

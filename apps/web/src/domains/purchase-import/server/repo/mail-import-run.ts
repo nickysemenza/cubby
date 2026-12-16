@@ -35,8 +35,8 @@ import {
 } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
-import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
-import { sha256Hex, sha256Uuid } from "@cubby/shared/sha256";
+import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
+import { sha256Hex, sha256Uuid } from "@cubby/schemas/values/sha256";
 import {
   and,
   asc,

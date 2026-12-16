@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 
 /** The scalar shapes the entity compiler can persist and project. */
 /** One `model.derived.<key>.stored.inputs` row (ADR 0021), for shared input lists. */

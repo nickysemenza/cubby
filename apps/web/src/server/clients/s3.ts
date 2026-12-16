@@ -1,5 +1,10 @@
 import type { R2Bucket, R2ObjectBody } from "@cloudflare/workers-types";
 import { ALLOWED_IMAGE_TYPES } from "@cubby/schemas/image";
+
+import { env } from "~/env";
+import { getMediaBucket } from "~/server/cf-env";
+import { getR2PublicUrl } from "~/server/clients/r2-public-url";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   assertResponseContentType,
   ExternalFetchError,
@@ -7,18 +12,13 @@ import {
   MAX_EXTERNAL_IMAGE_BYTES,
   readResponseWithLimit,
   sanitizeExternalUrl,
-} from "@cubby/shared/external-fetch";
-import { createLogger } from "@cubby/worker-tracing";
-
-import { env } from "~/env";
-import { getMediaBucket } from "~/server/cf-env";
-import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { AppError, createAppError } from "~/server/errors/app-error";
+} from "~/server/external-fetch";
 import {
   cacheControlForObjectKey,
   signR2DownloadGrant,
   signR2UploadGrant,
 } from "~/server/http/r2-grants";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("fetchAndStoreImage");
 

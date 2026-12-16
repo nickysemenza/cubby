@@ -1,5 +1,5 @@
 import type { QualityOverview } from "@cubby/schemas/observability";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";

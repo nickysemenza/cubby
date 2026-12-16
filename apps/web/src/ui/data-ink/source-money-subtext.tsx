@@ -1,4 +1,4 @@
-import { formatFxRate, formatSourceMoney } from "@cubby/shared";
+import { formatFxRate, formatSourceMoney } from "@cubby/schemas/values/money";
 import { cn } from "cn";
 import { z } from "zod";
 

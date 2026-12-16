@@ -4,7 +4,7 @@ import {
   productShortcode,
   type LocationShortcode,
 } from "@cubby/schemas/identifiers";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { uniq } from "es-toolkit";
 import { Suspense, useState } from "react";

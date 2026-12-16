@@ -23,7 +23,7 @@ import {
   runTrigger,
 } from "@cubby/schemas/purchase-import";
 import { runTargetEntityKind } from "@cubby/schemas/run-fields";
-import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/shared/client-constants";
+import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 
 import {

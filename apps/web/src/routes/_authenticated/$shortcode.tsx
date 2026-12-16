@@ -10,7 +10,7 @@
  * The prefix alone names the entity; the detail route owns lookup and 404s.
  */
 
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 
 import { looksLikeShortcode } from "~/domains/shell/ui/pages/looks-like-shortcode";

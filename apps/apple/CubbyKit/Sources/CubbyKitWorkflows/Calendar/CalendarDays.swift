@@ -3,9 +3,9 @@ import CubbyKitCore
 import Foundation
 
 /// Calendar days as integers: whole days since 1970-01-01, mirroring
-/// `packages/shared/src/calendar-layout/days.ts`. The layout engine and period maths work on
+/// `packages/schemas/src/values/calendar-layout/days.ts`. The layout engine and period maths work on
 /// these so they never touch a time zone or a `Date` instant. Pinned with the web by
-/// `packages/shared/golden-vectors/calendar-period.json` and `calendar-layout.json`.
+/// `packages/schemas/golden-vectors/calendar-period.json` and `calendar-layout.json`.
 public typealias EpochDay = Int
 
 /// A half-open run of days: `start` is the first day, `end` the day after the last.

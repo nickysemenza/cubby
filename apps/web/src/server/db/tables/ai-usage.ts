@@ -3,7 +3,7 @@ import {
   aiUsageTransportValues,
   type AiUsageTransport,
 } from "@cubby/schemas/telemetry";
-import type { AiCostEvidence } from "@cubby/shared/ai/pricing";
+import type { AiCostEvidence } from "@cubby/schemas/values/ai/pricing";
 import { sql } from "drizzle-orm";
 import {
   bigint,

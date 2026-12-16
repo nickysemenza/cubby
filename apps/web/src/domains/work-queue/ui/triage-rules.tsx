@@ -9,8 +9,8 @@ import {
   type StandingRuleRecord,
   type StandingRuleStatus,
 } from "@cubby/schemas/standing-rule";
-import { countLabel } from "@cubby/shared/pluralize";
-import { sentenceCase } from "@cubby/shared/text-case";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useId, useState } from "react";

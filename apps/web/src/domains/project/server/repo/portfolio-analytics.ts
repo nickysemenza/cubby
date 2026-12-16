@@ -25,7 +25,7 @@ import type {
   ProjectPortfolioAnalyticsOut,
   Trade,
 } from "@cubby/schemas/project";
-import { dollars } from "@cubby/shared";
+import { dollars } from "@cubby/schemas/values/money";
 import {
   and,
   asc,

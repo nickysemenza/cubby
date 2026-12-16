@@ -8,7 +8,7 @@ import {
 /** Repository/compiler projections. Public entity reads use generated field envelopes. */
 import { readSchemas as productDefinitionSchemas } from "./entity-definitions/00-product.entity";
 import { z } from "zod";
-import { foodSummary, foodSummaryCompact } from "@cubby/usda";
+import { foodSummary, foodSummaryCompact } from "@cubby/schemas/usda-food";
 import { unitMappingOut } from "./unitmapping";
 import { externalIdOut } from "./external-id";
 import { recipeUsageMcpEntityOut } from "./recipe-fields";

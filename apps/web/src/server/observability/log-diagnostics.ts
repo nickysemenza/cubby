@@ -1,0 +1,96 @@
+export type SerializedLogValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | SerializedLogValue[]
+  | { [key: string]: SerializedLogValue };
+
+const originalErrors = new WeakMap<object, Error>();
+
+/** Console interception still needs the original exception for Sentry and HTTP diagnostics. */
+export function originalLoggedError<T>(value: T): Error | undefined {
+  if (value instanceof Error) return value;
+  return typeof value === "object" && value !== null
+    ? originalErrors.get(value)
+    : undefined;
+}
+
+/** Workers' JSON log sink omits non-enumerable Error properties. */
+export function serializeLogFields<T extends object>(
+  value: T,
+): Record<string, SerializedLogValue> {
+  const ancestors = new Set<object>();
+  let remaining = 1000;
+  const visit = <TEntry>(entry: TEntry, depth: number): SerializedLogValue => {
+    if (remaining-- <= 0) return "[Truncated]";
+    if (typeof entry === "string") return entry;
+    if (typeof entry === "bigint" || typeof entry === "symbol")
+      return String(entry);
+    if (entry === null) return null;
+    if (entry === undefined) return undefined;
+    if (typeof entry === "boolean") return entry;
+    if (typeof entry === "number")
+      return Number.isFinite(entry) ? entry : String(entry);
+    if (typeof entry === "function") return "[Function]";
+    if (ancestors.has(entry)) return "[Circular]";
+    if (depth >= 16) return "[Truncated]";
+    ancestors.add(entry);
+    try {
+      if (entry instanceof Date) return entry.toISOString();
+      if (entry instanceof URL) return entry.href;
+      if (Array.isArray(entry)) {
+        const result: SerializedLogValue[] = [];
+        for (const item of entry) {
+          if (remaining <= 0) {
+            result.push("[Truncated]");
+            break;
+          }
+          result.push(visit(item, depth + 1));
+        }
+        return result;
+      }
+      const keys =
+        entry instanceof Error
+          ? new Set([
+              "name",
+              "message",
+              "stack",
+              ...Object.getOwnPropertyNames(entry),
+            ])
+          : ownEnumerableKeys(entry);
+      const entries: [string, SerializedLogValue][] = [];
+      for (const key of keys) {
+        if (remaining <= 0) {
+          entries.push(["[Truncated]", "[Truncated]"]);
+          break;
+        }
+        try {
+          // Error subclasses can carry diagnostic fields outside the Error interface.
+          entries.push([key, visit(Reflect.get(entry, key), depth + 1)]);
+        } catch {
+          // SILENT: A throwing field getter should leave a placeholder in the log.
+          remaining--;
+          entries.push([key, "[Unreadable]"]);
+        }
+      }
+      const result = Object.fromEntries(entries);
+      if (entry instanceof Error) originalErrors.set(result, entry);
+      return result;
+    } catch {
+      return "[Unreadable]";
+    } finally {
+      ancestors.delete(entry);
+    }
+  };
+  // The root is the logger's ordinary fields bag, never a throwing proxy.
+  const root = visit(value, 0);
+  return root && typeof root === "object" && !Array.isArray(root) ? root : {};
+}
+
+function* ownEnumerableKeys<T extends object>(value: T): Generator<string> {
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) yield key;
+  }
+}

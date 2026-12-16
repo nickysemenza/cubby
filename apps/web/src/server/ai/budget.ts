@@ -1,11 +1,12 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
 import type { AiBudgetStatus } from "@cubby/schemas/mail-import-settings";
-import { paidFundingRefusal } from "@cubby/shared/ai/funding-refusal";
-import { AI_MODELS } from "@cubby/shared/ai/models";
+import { AI_MODELS, aiProviderSchema } from "@cubby/schemas/values/ai/models";
+import { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
 import { and, gte, inArray, sql } from "drizzle-orm";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
+import { paidFundingRefusal } from "~/server/ai/funding-refusal";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { aiUsage } from "~/server/db/schema";
@@ -53,8 +54,9 @@ export const findFundingWait = (error: UnparsedError) =>
       cause.reason === executionWaitReason.enum.ai_funding_window,
   );
 
-const creditUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = 'subscriber_credit'`;
-const planUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = 'plan'`;
+const billingReason = aiCostEvidenceSchema.shape.billingReason.enum;
+const creditUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = ${billingReason.subscriber_credit}`;
+const planUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = ${billingReason.plan}`;
 
 /** Spend reads the `AiUsage` ledger, which the telemetry queue writes after each call. */
 export async function readAiBudget(
@@ -64,8 +66,8 @@ export async function readAiBudget(
   const window = aiBudgetWindow(now);
   const [row] = await getDb(db)
     .select({
-      credit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = 'anthropic'), 0)::double precision`,
-      openaiCredit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = 'openai'), 0)::double precision`,
+      credit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = ${aiProviderSchema.enum.anthropic}), 0)::double precision`,
+      openaiCredit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = ${aiProviderSchema.enum.openai}), 0)::double precision`,
       plan: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${planUsageRow}), 0)::double precision`,
       paid: sql<number>`COALESCE(sum(COALESCE(${aiUsage.chargedCost}, ${aiUsage.standardCost}, 0)) FILTER (WHERE (${creditUsageRow}) IS NOT TRUE), 0)::double precision`,
     })

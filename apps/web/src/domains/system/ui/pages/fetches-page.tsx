@@ -1,5 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity-core";
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import { SHORTCODE_TYPES } from "@cubby/schemas/values/shortcode";
 import {
   type WebFetchAttempt,
   type WebFetchAttemptFilter,
@@ -11,7 +12,6 @@ import {
   webFetchTierChoice,
   type WebFetchTierChoice,
 } from "@cubby/schemas/web-fetch";
-import { SHORTCODE_TYPES } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useMemo, useState } from "react";
 

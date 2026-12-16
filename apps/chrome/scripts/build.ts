@@ -1,11 +1,11 @@
 /**
- * Build the unpacked extension with Node 24+: each source file has its types
- * stripped. Bundle the evidence protocol separately so Chrome can resolve
- * the shared runtime validators without loading unrelated app code.
+ * Build the unpacked extension with esbuild. Keep extension modules separate
+ * so they share one instance per page or worker, and bundle the evidence
+ * protocol separately from the broader browser repair contract.
  *
  * The worker's post-DOM logic is the `cubby-capture` Rust crate built for the
  * web (`packages/wasm/capture-web`, made by `node scripts/ensure.ts wasm
- * --build`); its bindings and `.wasm` are copied into `dist/wasm/`.
+ * --build`); esbuild bundles its bindings. Only the binary is copied.
  *
  * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins) names the Cubby
  * deployments a connection code may point at. Unset, only a local development
@@ -14,7 +14,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,28 +47,6 @@ const isSafari = target === "safari";
 const dist = outOverride ?? join(root, isSafari ? "dist-safari" : "dist");
 const captureWeb = join(repo, "packages/wasm/capture-web");
 const CAPTURE_FILES = ["cubby_capture.js", "cubby_capture_bg.wasm"] as const;
-const toJs = async (file: string) =>
-  stripTypeScriptTypes(await readFile(file, "utf8"), {
-    mode: "strip",
-  })
-    .replaceAll(
-      'from "@cubby/schemas/browser-repair"',
-      'from "./browser-evidence.js"',
-    )
-    .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2")
-    .replaceAll(/(from\s+["']\.\/sha256)(["'])/gu, "$1.js$2")
-    .replaceAll(
-      /from\s+["']@cubby\/shared\/browser-domains["']/gu,
-      'from "./browser-domains.js"',
-    )
-    .replaceAll(
-      /from\s+["']@cubby\/shared\/browser-capture["']/gu,
-      'from "./browser-capture.js"',
-    )
-    .replaceAll(
-      /from\s+["'](?:\.\.\/)+packages\/wasm\/capture-web\/cubby_capture\.js["']/gu,
-      'from "./wasm/cubby_capture.js"',
-    );
 
 function gitBuildLabel() {
   const git = (...args: string[]) =>
@@ -128,6 +105,66 @@ if (missing.length)
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
+const sourceFiles = await readdir(src);
+const moduleEntries = sourceFiles.filter(
+  (name) =>
+    name.endsWith(".ts") &&
+    !name.endsWith(".d.ts") &&
+    name !== "cubby-bridge.ts",
+);
+const sharedEntries = {
+  "browser-domains": "@cubby/schemas/values/browser-domains",
+  "browser-capture": "@cubby/schemas/values/browser-capture",
+};
+const runtimeImports = new Map([
+  ...moduleEntries.map(
+    (name) => [join(src, name), `./${name.slice(0, -3)}.js`] as const,
+  ),
+  ...Object.entries(sharedEntries).map(
+    ([name, specifier]) => [specifier, `./${name}.js`] as const,
+  ),
+  ["@cubby/schemas/browser-repair", "./browser-evidence.js"],
+]);
+await build({
+  absWorkingDir: root,
+  entryPoints: {
+    ...Object.fromEntries(
+      moduleEntries
+        .filter((name) => name !== "capture-origins.ts")
+        .map((name) => [name.slice(0, -3), join(src, name)]),
+    ),
+    ...sharedEntries,
+  },
+  outdir: dist,
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  // Serialized scripting.executeScript callbacks must stay self-contained.
+  target: "esnext",
+  plugins: [
+    {
+      name: "extension-runtime-imports",
+      setup({ onResolve }) {
+        onResolve({ filter: /.*/ }, ({ kind, path, resolveDir }) => {
+          if (kind === "entry-point") return;
+          const specifier = path.startsWith(".")
+            ? resolve(resolveDir, path)
+            : path;
+          const emitted = runtimeImports.get(specifier);
+          if (emitted) return { path: emitted, external: true };
+        });
+      },
+    },
+  ],
+});
+// Chrome injects this file as a classic script, including into open Cubby tabs.
+await build({
+  entryPoints: [join(src, "cubby-bridge.ts")],
+  outfile: join(dist, "cubby-bridge.js"),
+  bundle: true,
+  format: "iife",
+  platform: "browser",
+});
 await build({
   entryPoints: [join(repo, "packages/schemas/src/browser-evidence.ts")],
   outfile: join(dist, "browser-evidence.js"),
@@ -136,33 +173,16 @@ await build({
   platform: "browser",
   minify: true,
 });
-for (const name of await readdir(src)) {
+for (const name of sourceFiles) {
   const from = join(src, name);
-  if (name.endsWith(".d.ts")) continue;
-  if (name.endsWith(".ts"))
-    await writeFile(
-      join(dist, name.replace(/\.ts$/u, ".js")),
-      await toJs(from),
-    );
-  else if (name === "options.html")
+  if (name.endsWith(".ts")) continue;
+  if (name === "options.html")
     await writeFile(
       join(dist, name),
       (await readFile(from, "utf8")).replace("__CUBBY_BUILD__", buildLabel),
     );
   else await cp(from, join(dist, name));
 }
-await writeFile(
-  join(dist, "browser-domains.js"),
-  await toJs(join(repo, "packages/shared/src/browser-domains.ts")),
-);
-await writeFile(
-  join(dist, "browser-capture.js"),
-  await toJs(join(repo, "packages/shared/src/browser-capture.ts")),
-);
-await writeFile(
-  join(dist, "sha256.js"),
-  await toJs(join(repo, "packages/shared/src/sha256.ts")),
-);
 const allowLocalOrigins = process.env["CUBBY_CAPTURE_RELEASE"] !== "1";
 const updaterEnabled =
   !isSafari &&
@@ -180,8 +200,10 @@ await writeFile(
   ].join("\n") + "\n",
 );
 await mkdir(join(dist, "wasm"));
-for (const file of CAPTURE_FILES)
-  await cp(join(captureWeb, file), join(dist, "wasm", file));
+await cp(
+  join(captureWeb, "cubby_capture_bg.wasm"),
+  join(dist, "wasm/cubby_capture_bg.wasm"),
+);
 const manifestObj: Record<string, unknown> = {
   ...rawManifest,
   version,

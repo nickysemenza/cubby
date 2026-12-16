@@ -13,8 +13,7 @@
  * re-read before the fetch, and again under the money lock at publication.
  */
 import { systemActor } from "@cubby/schemas/context";
-import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
   discardStagedCatalogImage,
@@ -39,6 +38,7 @@ import {
 import { runCatalogPage } from "~/domains/product/server/service/catalog-identity";
 import { createUpcLookupService } from "~/domains/product/server/service/upc-lookup";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("product-cover-lookup");
 

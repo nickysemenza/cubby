@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { DEFAULT_EMBEDDING_MODEL, FAST_MODEL } from "@cubby/shared/ai/models";
-import * as externalFetch from "@cubby/shared/external-fetch";
+import {
+  DEFAULT_EMBEDDING_MODEL,
+  FAST_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import {
   createModels,
   fauxAssistantMessage,
@@ -26,6 +28,7 @@ import {
   WorkDeferredError,
   withWorkContext,
 } from "~/server/errors/work-errors";
+import * as externalFetch from "~/server/external-fetch";
 
 import {
   PURCHASE_IMPORT_REPAIR_FEATURE,

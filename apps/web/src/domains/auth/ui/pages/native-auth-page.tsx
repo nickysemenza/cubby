@@ -1,4 +1,4 @@
-import type { NativeCallbackScheme } from "@cubby/shared/apple-app-identity";
+import type { NativeCallbackScheme } from "@cubby/schemas/values/apple-app-identity";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 

@@ -22,7 +22,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { Cause, Effect, Exit } from "effect";
-import { pollUntil, retryWithBackoff } from "@cubby/shared/retry";
+import { pollUntil, retryWithBackoff } from "../../src/lib/retry.ts";
 import {
   groupIsAlive,
   runOrThrow,

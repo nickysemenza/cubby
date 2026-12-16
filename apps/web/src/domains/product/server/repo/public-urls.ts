@@ -7,8 +7,7 @@ import {
   shopifyVariantId,
   type ProductFetchPageMarkdownOut,
 } from "@cubby/schemas/product";
-import { getErrorMessage } from "@cubby/shared";
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
@@ -16,6 +15,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityExternalId } from "~/server/db/schema";
+import { ExternalFetchError } from "~/server/external-fetch";
 
 const isHttpUrl = (value: string | null | undefined): value is string => {
   if (!value) return false;

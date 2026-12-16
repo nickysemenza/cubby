@@ -13,7 +13,7 @@ import { z } from "zod";
 import {
   APPLE_DEVELOPMENT_TEAM,
   APPLE_E2E_BUNDLE_IDENTIFIER,
-} from "@cubby/shared/apple-app-identity";
+} from "@cubby/schemas/values/apple-app-identity";
 
 import { digestTree } from "cubby/tooling/tree-digest";
 

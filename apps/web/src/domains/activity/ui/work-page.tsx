@@ -1,8 +1,8 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { capitalize, sentenceCase } from "@cubby/schemas/values/text-case";
 import type { WorkStatus } from "@cubby/schemas/work-status";
-import { countLabel } from "@cubby/shared/pluralize";
-import { capitalize, sentenceCase } from "@cubby/shared/text-case";
 import {
   useInfiniteQuery,
   useQuery,

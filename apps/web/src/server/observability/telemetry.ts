@@ -2,11 +2,11 @@ import {
   type TelemetryMessageV1,
   telemetryMessageV1Schema,
 } from "@cubby/schemas/telemetry";
-import { createLogger } from "@cubby/worker-tracing";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import { getExecutionCtx, getTelemetryQueue } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 import { persistTelemetryMessages } from "~/server/observability/telemetry-repo";
 
 const log = createLogger("telemetry");

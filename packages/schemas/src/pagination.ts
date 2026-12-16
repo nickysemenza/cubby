@@ -1,8 +1,8 @@
 import {
   CURRENT_MEMBER_FILTER,
   UNRESOLVABLE_ENTITY_FILTER,
-} from "../../shared/src/filter.ts";
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+} from "./values/filter.ts";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 
 /** The one page-size ceiling and default every list boundary shares. */

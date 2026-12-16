@@ -34,9 +34,9 @@ import type {
   RawProductOutput,
 } from "@cubby/schemas/product-raw-read";
 import type { ScanAtLocationCode } from "@cubby/schemas/scan";
-import { UNSPECIFIED_MANUFACTURER, getErrorMessage } from "@cubby/shared";
-import { isGtin } from "@cubby/shared/upc";
-import { createLogger } from "@cubby/worker-tracing";
+import { UNSPECIFIED_MANUFACTURER } from "@cubby/schemas/values/constants";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { isGtin } from "@cubby/schemas/values/upc";
 import { uniq } from "es-toolkit";
 
 import { importImageFromUPC } from "~/domains/image/server/repo/image-import";
@@ -70,6 +70,7 @@ import {
   runWithConflictRecovery,
 } from "~/server/errors/db-errors";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { createLogger } from "~/server/observability/log";
 
 import type {
   ProductWriteActions,

@@ -3,15 +3,11 @@ import type {
   TrackingPageExtraction,
 } from "@cubby/schemas/shipment-evidence";
 import { normalizeShipmentTrackingNumber as normalizeTrackingNumber } from "@cubby/schemas/shipment-fields";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type {
   WebFetchAttempt,
   WebFetchReplayTarget,
 } from "@cubby/schemas/web-fetch";
-import { getErrorMessage } from "@cubby/shared";
-import {
-  ExternalFetchError,
-  type fetchExternalResponse,
-} from "@cubby/shared/external-fetch";
 import { isValid, parseISO } from "date-fns";
 import type { z } from "zod";
 
@@ -29,6 +25,10 @@ import {
 import { TRACKING_PAGE_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
+import {
+  ExternalFetchError,
+  type fetchExternalResponse,
+} from "~/server/external-fetch";
 import type { WebFetchEgressClient } from "~/server/generic/web-fetch/repo/egress-client";
 import type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
 import {

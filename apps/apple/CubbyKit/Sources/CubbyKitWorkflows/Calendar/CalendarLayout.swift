@@ -1,4 +1,4 @@
-/// The calendar's layout engine, mirroring `packages/shared/src/calendar-layout/layout.ts`: where
+/// The calendar's layout engine, mirroring `packages/schemas/src/values/calendar-layout/layout.ts`: where
 /// each day sits, how a multi-day span breaks across rows, which lane each bar and chip takes, and
 /// how many lanes each row can afford. Pure functions over day integers and column indexes; text
 /// widths come in as a number of columns (`want`). Pinned by `calendar-layout.json`.

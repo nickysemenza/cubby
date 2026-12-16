@@ -1,7 +1,10 @@
 /** Synthetic seeds pass field assignments through the same boundary as writers. */
 import { systemActor } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { parseShortcodeFor, type ShortcodeType } from "@cubby/shared";
+import {
+  parseShortcodeFor,
+  type ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
 import { eq } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 

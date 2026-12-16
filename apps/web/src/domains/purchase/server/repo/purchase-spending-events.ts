@@ -8,7 +8,7 @@
 //     totals use it (README tenet: spend is always SUM Expense.cost), so a
 //     settlement-only or stated-total event never inflates ledger spend.
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
-import { cents, dollars } from "@cubby/shared";
+import { cents, dollars } from "@cubby/schemas/values/money";
 
 export type PurchaseSpendingPurchaseInput = {
   date: string | null;

@@ -1,5 +1,5 @@
-import { parseShortcode } from "@cubby/shared";
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type React from "react";
 import { createElement } from "react";
 
@@ -25,7 +25,7 @@ export interface PickerOption {
   color?: string;
   role?: string;
   /**
-   * The option's semantic glyph (`packages/shared/src/icons.ts` name).
+   * The option's semantic glyph (`packages/schemas/src/values/icons.ts` name).
    * The compiler supplies declared presentation; UI-only choices declare their own.
    */
   glyph?: CrossPlatformIconName;

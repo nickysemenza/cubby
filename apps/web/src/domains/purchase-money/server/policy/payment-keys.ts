@@ -1,5 +1,5 @@
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
 import { paymentAmountKey } from "~/domains/financial-transaction/server/policy/payment-amount-key";

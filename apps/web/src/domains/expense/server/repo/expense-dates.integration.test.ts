@@ -1,5 +1,5 @@
 import { expenseCreateInput } from "@cubby/schemas/project";
-import { wholeCentToMinor } from "@cubby/shared";
+import { wholeCentToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

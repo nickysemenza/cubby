@@ -1,5 +1,5 @@
 import type { RecordStage } from "~/ui/primitives/record-stage";
-import type { EnumIcon } from "@cubby/shared/enum-palette";
+import type { EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { cn } from "cn";
 import {

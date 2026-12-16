@@ -1,6 +1,6 @@
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
-import { sentenceCase } from "@cubby/shared/text-case";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
 import { formatInstant } from "~/lib/date-format";

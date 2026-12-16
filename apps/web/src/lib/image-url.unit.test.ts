@@ -1,5 +1,5 @@
-import { IMAGE_WIDTHS } from "@cubby/shared/client-constants";
-import imageVectors from "@cubby/shared/golden-vectors/image-url.json";
+import imageVectors from "@cubby/schemas/golden-vectors/image-url.json";
+import { IMAGE_WIDTHS } from "@cubby/schemas/values/client-constants";
 import { describe, expect, it } from "vite-plus/test";
 
 import { transformWidth, transformedImageUrl } from "./image-url";

@@ -1,5 +1,5 @@
 import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
-import { formatFxRate, formatSourceMoney } from "@cubby/shared";
+import { formatFxRate, formatSourceMoney } from "@cubby/schemas/values/money";
 
 import {
   optionColor,

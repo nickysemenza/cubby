@@ -1,7 +1,6 @@
-import { createLogger } from "@cubby/worker-tracing";
-
 import { mergeDatabaseChanges, type DatabaseChanges } from "~/lib/doorbell";
 import { afterResponse, getDatabaseFreshnessNamespace } from "~/server/cf-env";
+import { createLogger } from "~/server/observability/log";
 
 import { requestMutationOrigin } from "./member-marker";
 

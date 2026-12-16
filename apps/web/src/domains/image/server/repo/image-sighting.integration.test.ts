@@ -4,7 +4,7 @@ import {
   type LedgerPartyShortcode,
 } from "@cubby/schemas/identifiers";
 import type { ImageSightingRecordItem } from "@cubby/schemas/image-sighting";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

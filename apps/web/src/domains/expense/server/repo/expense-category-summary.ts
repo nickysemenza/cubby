@@ -8,7 +8,7 @@ import {
   spendingCategorySummarySchema,
   type SpendingCategorySummary,
 } from "@cubby/schemas/spending-classification";
-import { cents, dollars } from "@cubby/shared";
+import { cents, dollars } from "@cubby/schemas/values/money";
 import { and, eq, inArray } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";

@@ -474,7 +474,7 @@ fn format_amount_for_display(
 
 /// [`format_amount`] for display, with the shared bare-count rule.
 /// Web and native amount cells both render through this; pinned by the `amount`
-/// cases in `packages/shared/golden-vectors/display-format.json`.
+/// cases in `packages/schemas/golden-vectors/display-format.json`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_amount_labeled(amount: WAmount) -> String {
     format_amount_for_display(amount, |measure| measure.to_string())

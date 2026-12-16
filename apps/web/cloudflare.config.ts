@@ -25,7 +25,7 @@ const backgroundQueueConsumer = z
     JSON.parse(
       readFileSync(
         new URL(
-          "../../packages/shared/src/background-queue-consumer.json",
+          "./src/server/worker/background-queue-consumer.json",
           import.meta.url,
         ),
         "utf8",

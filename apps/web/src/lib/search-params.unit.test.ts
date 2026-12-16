@@ -1,4 +1,4 @@
-import { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/shared";
+import { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/schemas/values/filter";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 

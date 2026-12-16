@@ -83,8 +83,8 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
 ### C. Moves from TypeScript and Swift into Rust + Active Drift Fixes
 
 1. **Multi-currency source money, FX rate, and micro-dollar cost formatting:**
-   - Move `packages/shared/src/money.ts:67-190` (`currencyMinorDigits`, `formatSourceMoney`, `formatFxRate`) and micro-dollar machinery cost formatting into `crates/recipebridge/src/display_format.rs` and `crates/cubby-ffi/src/display.rs`.
-   - Extend `packages/shared/golden-vectors/display-format.json` to pin all currencies (`CHF`, `CNY`, `INR`, `USD`, `SGD`, `UYI`), inverted 4-sig-fig grouped FX rates, and micro-dollar formatting.
+   - Move `packages/schemas/src/values/money.ts:67-190` (`currencyMinorDigits`, `formatSourceMoney`, `formatFxRate`) and micro-dollar machinery cost formatting into `crates/recipebridge/src/display_format.rs` and `crates/cubby-ffi/src/display.rs`.
+   - Extend `packages/schemas/golden-vectors/display-format.json` to pin all currencies (`CHF`, `CNY`, `INR`, `USD`, `SGD`, `UYI`), inverted 4-sig-fig grouped FX rates, and micro-dollar formatting.
    - Replace `apps/apple/CubbyKit/Sources/CubbyKit/Format/SourceMoneyFormat.swift` and `FieldEnvelopePresentation.costLabel` with `CubbyFFI` calls (closing all 3 live money/FX drifts and removing per-call `NumberFormatter`). Keep web-shell TS mirror only where WASM must stay out of the initial client chunk, pinned by unit tests against the same golden vectors.
 2. **Unified Worker image inspection (`inspect_image_bytes`):**
    - Consolidate `apps/web/src/domains/image/server/service/image-metadata.ts` (765 LOC binary TIFF/EXIF/HEIC/PNG/WebP parser), `apps/web/src/domains/image/server/policy/blank-capture.ts` (208 LOC PNG Paeth unfilter + ink scan + PDF stream inflate), and `apps/web/src/domains/image/server/repo/image-integrity.ts` (magic-byte sniffing + header dimensions + `probe_image_render`) into `crates/recipebridge` under `model-images`.
@@ -94,7 +94,7 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
 4. **Perceptual hash 2D DCT and Hamming matcher (Swift -> Rust via `cubby-ffi`):**
    - Move `PerceptualHash64` 32x32 luminance DCT (as separable 1D+1D) and `HashIndex.candidates` (indexed Hamming search such as multi-index hashing or VP-tree plus `PhotoMatchVerdict`) from `apps/apple/CubbyKit/Sources/CubbyKit/Photo/{PerceptualHash.swift,HashIndex.swift}` into Rust exposed via `cubby-ffi`, preserving exact tiebreak ordering and verifying speedup on synthetic 90k x 6k data.
 5. **Credential and diagnostic secret scrubber (TS + Swift -> Rust):**
-   - Move `packages/worker-tracing/src/scrub-error-message.ts` and `apps/apple/CubbyKit/Sources/CubbyKit/API/DiagnosticScrubber.swift` into one linear-time Rust `regex` module shared by Worker WASM and `cubby-ffi` (eliminating `CUBBY-APPLE-AF` main-thread ICU regex hangs and redaction drift). Keep browser Sentry `beforeSend` independent so it works before WASM loads.
+   - Move the Worker error-message scrubbing policy and `apps/apple/CubbyKit/Sources/CubbyKit/API/DiagnosticScrubber.swift` into one linear-time Rust `regex` module shared by Worker WASM and `cubby-ffi` (eliminating `CUBBY-APPLE-AF` main-thread ICU regex hangs and redaction drift). Keep browser Sentry `beforeSend` independent so it works before WASM loads.
 6. **Single-owner culinary/nutrition consolidation:**
    - Export batched `resolve_recipe_decisions` from `crates/recipebridge/src/decisions.rs` and remove the hand-mirrored `resolveLineChoice` logic in `apps/web/src/lib/recipe-decisions.ts`.
    - Fold `apps/web/src/lib/label-nutrition.ts` and `usdaFoodState`/`servingBasisUnit` (`apps/web/src/lib/unit-mapping-utils.ts`) into `crates/recipebridge/src/food_mappings.rs`.

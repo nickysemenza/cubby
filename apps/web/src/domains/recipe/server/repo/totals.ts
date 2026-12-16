@@ -9,9 +9,9 @@ import {
   toStoredTotals,
 } from "@cubby/schemas/nutrition";
 import type { StoredRecipeTotals } from "@cubby/schemas/recipe-shared";
-import { retryWithBackoff } from "@cubby/shared/retry";
 import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 
+import { retryWithBackoff } from "~/lib/retry";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";

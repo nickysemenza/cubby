@@ -1,14 +1,14 @@
 import {
   epochDayOf,
   plainDateOfEpochDay,
-} from "@cubby/shared/calendar-layout/days";
+} from "@cubby/schemas/values/calendar-layout/days";
 import {
   type LayoutSpan,
   placeWeeks,
   segment,
   type SpanRun,
   stackRow,
-} from "@cubby/shared/calendar-layout/layout";
+} from "@cubby/schemas/values/calendar-layout/layout";
 import { TZDate } from "@date-fns/tz";
 import {
   addDays,

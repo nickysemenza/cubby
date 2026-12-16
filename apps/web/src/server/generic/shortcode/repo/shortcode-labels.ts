@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 

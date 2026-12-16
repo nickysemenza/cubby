@@ -1,7 +1,7 @@
 import {
   openAiChatModelSchema,
   openAiEffortSchema,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 /**

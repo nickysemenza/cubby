@@ -1,7 +1,7 @@
 import type { ImageSuggestionSnapshot } from "@cubby/schemas/image";
-import { parseShortcode } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
-import { sentenceCase } from "@cubby/shared/text-case";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatInstant } from "~/lib/date-format";

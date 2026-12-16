@@ -1,5 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { nullableWholeCentToMinor } from "@cubby/shared";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";

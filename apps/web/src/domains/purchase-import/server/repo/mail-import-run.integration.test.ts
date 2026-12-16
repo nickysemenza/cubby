@@ -5,8 +5,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
-import { gatewayFetchThrough } from "@cubby/shared/ai/gateway-request";
-import { pollUntil } from "@cubby/shared/retry";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -33,7 +31,9 @@ import {
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
+import { pollUntil } from "~/lib/retry";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { gatewayFetchThrough } from "~/server/ai/gateway-request";
 import { account } from "~/server/db/auth.schema";
 import {
   databaseForTransaction,

@@ -3,7 +3,7 @@ import type {
   NeedsYouQuestionWire,
   NeedsYouUrgency,
 } from "@cubby/schemas/needs-you";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";

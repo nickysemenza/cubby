@@ -9,7 +9,7 @@ import {
   mailAttemptResult,
 } from "@cubby/schemas/purchase-agent-services";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 

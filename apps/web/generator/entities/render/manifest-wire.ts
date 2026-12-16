@@ -1,4 +1,4 @@
-import { ICONS } from "@cubby/shared/icons";
+import { ICONS } from "@cubby/schemas/values/icons";
 import { z } from "zod";
 import {
   manifestWire,

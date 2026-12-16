@@ -25,8 +25,8 @@ import type {
   DeviceInstallId,
   LedgerPartyId,
 } from "@cubby/schemas/identifiers";
-import { generateShortcode } from "@cubby/shared";
-import { COMPANION_DEVICE_SYNC_MS } from "@cubby/shared/client-constants";
+import { COMPANION_DEVICE_SYNC_MS } from "@cubby/schemas/values/client-constants";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";

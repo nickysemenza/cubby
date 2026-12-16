@@ -3,7 +3,7 @@ import { filterSpecFromDescriptor } from "@cubby/schemas/entity-definitions/filt
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { filterFieldLabel } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import type { QueryClient } from "@tanstack/react-query";
 import { match } from "ts-pattern";
 

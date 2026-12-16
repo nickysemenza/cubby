@@ -2,7 +2,7 @@ import { financialTransactionFiltersSchema } from "@cubby/schemas/financial-tran
 import type { ExpenseFlowSankeyOut } from "@cubby/schemas/project";
 import { splitExpenseInput } from "@cubby/schemas/purchase";
 import { spendingCategorySummarySchema } from "@cubby/schemas/spending-classification";
-import { nullableWholeCentToMinor } from "@cubby/shared";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity, createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

@@ -1,14 +1,11 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import { getErrorMessage } from "@cubby/shared";
-import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
-import type { GatewayResponseInfo } from "@cubby/shared/ai/gateway-request";
 import {
   type ChatTier,
   providerFor,
   type SupportedChatModel,
   workersAiNeuronsPerMillionInputTokens,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import {
   atFlexTier,
   accountAiUsage,
@@ -16,12 +13,14 @@ import {
   type AiCostEvidence,
   WORKERS_AI_DAILY_INCLUDED_NEURONS,
   WORKERS_AI_USD_PER_NEURON,
-} from "@cubby/shared/ai/pricing";
-import { createLogger } from "@cubby/worker-tracing";
+} from "@cubby/schemas/values/ai/pricing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
 import type { DirectAnswerOwner } from "~/server/ai/direct-answer";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
+import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
+import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
 import type { AiFeature } from "~/server/ai/policy/features";
 import { insideProduce, recordProducedCost } from "~/server/ai/produce-ledger";
 import type { ApplicationCacheStatus } from "~/server/ai/response-cache";
@@ -33,6 +32,7 @@ import {
 import type { Database } from "~/server/db";
 import { recordAskCallMetric } from "~/server/observability/analytics-engine";
 import { usageModelTier } from "~/server/observability/execution-tier";
+import { createLogger } from "~/server/observability/log";
 import { emitTelemetry } from "~/server/observability/telemetry";
 import { persistTelemetryMessages } from "~/server/observability/telemetry-repo";
 

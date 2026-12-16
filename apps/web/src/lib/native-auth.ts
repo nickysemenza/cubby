@@ -2,7 +2,7 @@ import {
   APPLE_APP_IDENTITIES,
   nativeCallbackSchemeSchema,
   type NativeCallbackScheme,
-} from "@cubby/shared/apple-app-identity";
+} from "@cubby/schemas/values/apple-app-identity";
 import { z } from "zod";
 
 import { urlStringParam } from "./search-params";

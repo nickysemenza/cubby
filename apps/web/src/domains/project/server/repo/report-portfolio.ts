@@ -5,8 +5,8 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { projectDashboardFiltersSchema } from "@cubby/schemas/project";
-import { cents, dollars } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { cents, dollars } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sumBy } from "es-toolkit";
 
 import { projectPortfolioAnalytics } from "~/domains/project/server/repo/portfolio-analytics";

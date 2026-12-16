@@ -3,7 +3,7 @@ import {
   type EmailImportOutcomeDetail,
 } from "@cubby/schemas/email-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";

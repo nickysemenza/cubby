@@ -1,6 +1,6 @@
 import type { ImageShortcode } from "@cubby/schemas/identifiers";
 import type { PhotoRunReview } from "@cubby/schemas/photo-import-run";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
 

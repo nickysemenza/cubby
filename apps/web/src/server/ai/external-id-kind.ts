@@ -17,7 +17,7 @@ import {
   externalIdKind,
   type ExternalIdKind,
 } from "@cubby/schemas/external-id";
-import { isGtin } from "@cubby/shared/upc";
+import { isGtin } from "@cubby/schemas/values/upc";
 
 import { classifyWithDecisionModel } from "~/server/ai/classify";
 import type { DecisionPort } from "~/server/ai/decision-model";

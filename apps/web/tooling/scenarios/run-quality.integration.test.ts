@@ -3,7 +3,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { costTypeSchema } from "@cubby/schemas/expense-fields";
 import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
-import { SHORTCODE_PREFIX } from "@cubby/shared";
+import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { sql, type SQL } from "drizzle-orm";
 import { expect, it } from "vite-plus/test";
 

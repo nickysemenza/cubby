@@ -1,5 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { sentenceCase } from "@cubby/shared/text-case";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import { RunSentryAction } from "~/entity/entity-detail/report-slot";

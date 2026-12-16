@@ -1,7 +1,7 @@
 //! Value display formats shared by web (wasm) and native (UniFFI): fixed en-US
 //! shapes, independent of any device locale and free of `Intl`/`NumberFormatter`.
 //!
-//! Pinned by `packages/shared/golden-vectors/display-format.json`, which the
+//! Pinned by `packages/schemas/golden-vectors/display-format.json`, which the
 //! tests below read directly (its amounts render through
 //! [`crate::format_amount_labeled`]); the web and Swift suites read the same file
 //! as binding checks. Plain dates are Gregorian calendar components, with no
@@ -664,7 +664,7 @@ mod tests {
     fn vectors() -> Vectors {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../packages/shared/golden-vectors/display-format.json"
+            "/../../packages/schemas/golden-vectors/display-format.json"
         );
         let text = std::fs::read_to_string(path).unwrap();
         serde_json::from_str(&text).unwrap()

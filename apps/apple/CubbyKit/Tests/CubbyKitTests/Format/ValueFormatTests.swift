@@ -5,7 +5,7 @@ import Testing
 @testable import CubbyKitCore
 
 /// Shared with `apps/web/src/lib/display-format.unit.test.ts`: both clients render a field's
-/// display format identically (`packages/shared/golden-vectors/display-format.json`).
+/// display format identically (`packages/schemas/golden-vectors/display-format.json`).
 /// The Rust tests own the rules; these check the UniFFI bindings against the same vectors.
 @Suite("ValueFormat")
 struct ValueFormatTests {

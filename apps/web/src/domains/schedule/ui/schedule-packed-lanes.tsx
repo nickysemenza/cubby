@@ -1,4 +1,4 @@
-import { stackIntervals } from "@cubby/shared/calendar-layout/layout";
+import { stackIntervals } from "@cubby/schemas/values/calendar-layout/layout";
 import { cn } from "cn";
 import { memo, type CSSProperties, type ReactNode } from "react";
 

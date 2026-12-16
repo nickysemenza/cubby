@@ -1,4 +1,4 @@
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 
 /** Up to 20 per photo, five visible batch matches and the chosen record. */

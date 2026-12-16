@@ -16,8 +16,8 @@ import {
 } from "@cubby/schemas/project";
 import type { ProjectEstimateMode } from "@cubby/schemas/project-fields";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
+import { cents, dollars } from "@cubby/schemas/values/money";
 import type { RawProjectOut } from "@cubby/schemas/work-raw-read";
-import { cents, dollars } from "@cubby/shared";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 

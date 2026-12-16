@@ -16,7 +16,7 @@ import {
   type MailTriagePreviewOut,
   type MailImageEvidence,
 } from "@cubby/schemas/mailbox-research";
-import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
+import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import { groupBy } from "es-toolkit";
 
 import { normalizeMessage } from "~/domains/purchase-import/server/repo/gmail/normalize";

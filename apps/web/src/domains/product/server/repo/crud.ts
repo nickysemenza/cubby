@@ -54,7 +54,7 @@ import {
   rawProductOutput,
 } from "@cubby/schemas/product-raw-read";
 import { productReadFacts } from "@cubby/schemas/product-read-fields";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import {
   and,
   asc,

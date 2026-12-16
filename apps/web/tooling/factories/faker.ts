@@ -8,7 +8,7 @@ import { en, Faker } from "@faker-js/faker";
  * Faker fills fields nothing asserts on (a product's brandName, a vendor's
  * website). It never produces a name a locator or assertion depends on — those
  * stay `${label} ${deterministicToken(...)}` — and never produces shortcodes or
- * UPCs, which come from `@cubby/shared` generators or known-valid literals.
+ * UPCs, which come from `@cubby/schemas` generators or known-valid literals.
  *
  * Dev tooling only: `@faker-js/faker` is a devDependency and must never reach
  * the Worker bundle (`tooling/factories/worker-bundle-guard.unit.test.ts`).

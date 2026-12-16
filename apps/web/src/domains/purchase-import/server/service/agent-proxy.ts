@@ -4,7 +4,7 @@ import { runShortcode } from "@cubby/schemas/purchase-import";
 import {
   ACTIVE_RUN_STATUSES,
   AGENT_OBSERVATION_HEADER,
-} from "@cubby/shared/client-constants";
+} from "@cubby/schemas/values/client-constants";
 import { z } from "zod";
 
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";

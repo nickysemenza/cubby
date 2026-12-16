@@ -3,7 +3,6 @@ import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { UserId } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { HYPERDRIVE_CACHE_POLICY } from "~/lib/hyperdrive-cache-policy";
 import { MEMBER_WRITE_COOKIE } from "~/lib/read-consistency";
@@ -12,6 +11,7 @@ import {
   getAuthConfiguration,
   getAuthSecret,
 } from "~/server/lib/auth-configuration";
+import { createLogger } from "~/server/observability/log";
 
 export type FreshnessMember = { userId: UserId; sessionId: string | null };
 type MarkerPayload = {

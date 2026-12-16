@@ -9,7 +9,10 @@ import {
   type RawProductOutput,
   rawProductOutput,
 } from "@cubby/schemas/product-raw-read";
-import { type FoodLookupParam, foodLookupParam } from "@cubby/usda";
+import {
+  type FoodLookupParam,
+  foodLookupParam,
+} from "@cubby/schemas/usda-food";
 import {
   and,
   isNull,

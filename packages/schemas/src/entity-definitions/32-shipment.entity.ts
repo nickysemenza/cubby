@@ -1,8 +1,8 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { readField, readOnly, timestampField } from "./field-policy";
-import type { ColorToken, EnumIcon } from "@cubby/shared/enum-palette";
-import { capitalize } from "@cubby/shared/text-case";
+import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { shortcodeSchema } from "../identifier-fields";
 import {

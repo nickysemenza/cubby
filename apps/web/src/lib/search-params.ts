@@ -1,8 +1,8 @@
+import { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/schemas/values/filter";
 import {
   type ShortcodeType,
   shortcodeSchema,
-  UNRESOLVABLE_ENTITY_FILTER,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 /**

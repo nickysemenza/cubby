@@ -20,7 +20,7 @@ import {
   type SupportedEmbeddingModel,
   type SupportedExtractionModel,
   type SupportedRerankerModel,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import type { z } from "zod";
 
 // Request shapes stay with declarations so repository policy never imports execution.
@@ -37,7 +37,7 @@ export interface AiImagePart {
 }
 /** A document (e.g. a PDF receipt). Resolved the same way as an image — see
  * the runner's media resolution — since pi-ai's `Message` has no document
- * content type; the shared OpenAI provider (`@cubby/shared/ai/pi-providers`)
+ * content type; the shared OpenAI provider (`~/server/ai/pi-providers`)
  * rewrites the resulting PDF image block into the Responses `input_file`. */
 export interface AiDocumentPart {
   type: "document";

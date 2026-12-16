@@ -1,6 +1,6 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { financialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { eq, or, sql, type SQL } from "drizzle-orm";
 import { TEST_ACTOR } from "tooling/test/test-setup";
 

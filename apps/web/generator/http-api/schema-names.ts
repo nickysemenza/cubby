@@ -1,5 +1,5 @@
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
-import { pascalCase } from "@cubby/shared/text-case";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -21,7 +21,7 @@ import { childSchemas, discriminatorOf } from "../../src/lib/operation-wire.ts";
 
 /**
  * Package export subpaths that hold test helpers or transport contracts, not
- * schemas (`@cubby/usda/contract` is a generated operation contract).
+ * schemas.
  */
 const EXCLUDED_SUBPATHS = new Set(["./testing", "./contract"]);
 
@@ -55,11 +55,7 @@ interface SchemaModule {
  * real path names the same module instance the contract imports, because
  * Node keys ESM modules by their symlink-resolved path.
  */
-const packageModules = (
-  name: string,
-  packageJsonUrl: URL,
-  rootQualifier = name.split("/").at(-1)!,
-): SchemaModule[] => {
+const packageModules = (packageJsonUrl: URL): SchemaModule[] => {
   const { exports } = packageExports.parse(
     JSON.parse(readFileSync(packageJsonUrl, "utf8")),
   );
@@ -68,6 +64,8 @@ const packageModules = (
       // Compiler inputs are authoring metadata, not HTTP schema-name owners.
       .filter(
         ([subpath]) =>
+          !subpath.startsWith("./values/") &&
+          !subpath.startsWith("./golden-vectors/") &&
           !subpath.startsWith("./compiler/") &&
           !subpath.startsWith("./entity-contracts/") &&
           !EXCLUDED_SUBPATHS.has(subpath),
@@ -78,7 +76,7 @@ const packageModules = (
         const [prefix, suffix] = path.replace(/^\.\//, "").split("*");
         if (prefix === undefined || suffix === undefined)
           throw new Error(
-            `Pattern export ${name}/${subpath} requires a pattern target.`,
+            `Pattern export @cubby/schemas/${subpath} requires a pattern target.`,
           );
         return (
           globSync(path, {
@@ -115,22 +113,13 @@ const packageModules = (
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([subpath, target]) => ({
         specifier: new URL(z.string().parse(target), packageJsonUrl).href,
-        qualifier: pascal(subpath === "." ? rootQualifier : subpath.slice(2)),
+        qualifier: pascal(subpath.slice(2)),
       }))
   );
 };
 
 const schemaModules = (srcUrl: URL): SchemaModule[] => [
-  ...packageModules(
-    "@cubby/schemas",
-    new URL("../../../packages/schemas/package.json", srcUrl),
-  ),
-  ...packageModules(
-    "@cubby/usda",
-    new URL("../../../packages/usda/package.json", srcUrl),
-    // Pinned: renaming it would requalify colliding Native model names.
-    "usda-schemas",
-  ),
+  ...packageModules(new URL("../../../packages/schemas/package.json", srcUrl)),
   ...WEB_SCHEMA_MODULES.map((path) => ({
     specifier: new URL(path, srcUrl).href,
     qualifier: pascal(path.replace(/\.gen\.ts$|\.ts$/u, "")),

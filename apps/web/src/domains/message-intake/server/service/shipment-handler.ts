@@ -3,7 +3,7 @@ import type { UserId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { MessageIntakeEntityRef } from "@cubby/schemas/message-intake";
 import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import type { SmsShipmentParse } from "~/domains/message-intake/server/repo/sms-shipment-parser";
 import {

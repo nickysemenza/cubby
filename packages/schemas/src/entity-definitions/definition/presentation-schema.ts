@@ -881,7 +881,7 @@ export type CompiledEntityPresentation = Omit<
   "detail" | "list" | "edit" | "recordGlyph"
 > & {
   /**
-   * The entity's icon is the `packages/shared/src/icons.ts` entry named by
+   * The entity's icon is the `packages/schemas/src/values/icons.ts` entry named by
    * its key; `emoji` is that entry's text fallback, copied in at compile time.
    */
   icons: { emoji: string };

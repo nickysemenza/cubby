@@ -29,7 +29,7 @@ import {
 } from "@cubby/schemas/field-resolution";
 import { imageProvenanceEvidence } from "@cubby/schemas/image-capture-fields";
 import { spendingCategoryAllocationsSchema } from "@cubby/schemas/spending-classification";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 

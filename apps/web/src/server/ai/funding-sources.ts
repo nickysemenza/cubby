@@ -3,8 +3,8 @@ import type {
   FundingAvailability,
   FundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
-import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 
+import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import { getAiGatewayEgress } from "~/server/cf-env";
 
 import { chatGptPlanAvailability } from "./chatgpt/client";

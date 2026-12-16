@@ -14,8 +14,8 @@ import {
   type BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { browserHostMatchesDomain } from "@cubby/shared/browser-domains";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, eq, isNull, sql, type SQL } from "drizzle-orm";
 
 import {

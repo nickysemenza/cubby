@@ -3,8 +3,7 @@ import {
   mailAttachmentOriginal,
   type MailAttachmentOriginal,
 } from "@cubby/schemas/mailbox-research";
-import { readResponseWithLimit } from "@cubby/shared/external-fetch";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq } from "drizzle-orm";
 
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
@@ -14,6 +13,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { image, orderMailAttachment } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { readResponseWithLimit } from "~/server/external-fetch";
 
 export type MailAttachmentReader = (
   key: string,

@@ -1,5 +1,5 @@
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
-import type { EnumIcon, EnumRole } from "@cubby/shared/enum-palette";
+import type { EnumIcon, EnumRole } from "@cubby/schemas/values/enum-palette";
 import { createElement, type ReactNode } from "react";
 
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";

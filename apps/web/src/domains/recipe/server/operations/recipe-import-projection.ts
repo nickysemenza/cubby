@@ -3,7 +3,7 @@ import {
   type RecipeId,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import type { UpsertedRecipe } from "~/domains/recipe/server/repo/crud";
 

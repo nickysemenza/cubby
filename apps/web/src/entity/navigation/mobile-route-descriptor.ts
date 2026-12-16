@@ -1,4 +1,4 @@
-import { capitalize } from "@cubby/shared";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import type { LinkProps } from "@tanstack/react-router";
 
 import { entityIdentity } from "~/entity/entity-identity";

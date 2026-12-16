@@ -1,4 +1,4 @@
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   Background,
   BackgroundVariant,

@@ -5,8 +5,7 @@ import type {
   WAmount,
   WIngredient,
 } from "@cubby/recipebridge";
-import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { ReadonlyDeep } from "type-fest";
 
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
@@ -19,6 +18,7 @@ import {
 } from "~/server/ai/policy/prompts/recipe-import";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
+import { createLogger } from "~/server/observability/log";
 import { wasm } from "~/server/wasm";
 
 const log = createLogger("recipe.hybrid-ingredient-parser");

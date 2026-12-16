@@ -5,7 +5,7 @@ import {
   importSourceIdentity,
   type CommitAcceptedSourceOrderReconciliationInput,
 } from "@cubby/schemas/purchase-import";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 
 import { assertReviewedPreparationOriginal } from "~/domains/purchase-import/server/repo/import-scope";

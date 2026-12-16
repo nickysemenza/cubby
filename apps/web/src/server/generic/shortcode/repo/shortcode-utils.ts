@@ -13,8 +13,14 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import type { ShortcodeFor, ShortcodeType } from "@cubby/shared";
-import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
+import type {
+  ShortcodeFor,
+  ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
+import {
+  generateShortcode,
+  parseShortcodeFor,
+} from "@cubby/schemas/values/shortcode";
 import {
   eq,
   getTableColumns,

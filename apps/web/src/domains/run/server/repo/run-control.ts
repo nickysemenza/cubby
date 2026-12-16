@@ -29,7 +29,7 @@ import {
   isExecutedRunPurpose,
   isMemberStartedRun,
 } from "@cubby/schemas/run-fields";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import {
   and,
   count,

@@ -1,6 +1,4 @@
 import { operationReceiptKey } from "@cubby/schemas/base-entity";
-import { retryWithBackoff } from "@cubby/shared/retry";
-import { createLogger, setLogContext } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
@@ -29,6 +27,7 @@ import type {
   OperationResult,
 } from "~/lib/operation-result";
 import { isShellBadgeRead } from "~/lib/read-consistency";
+import { retryWithBackoff } from "~/lib/retry";
 import { getSourceRelease } from "~/server/cf-env";
 import { noteRequestOperation } from "~/server/db/db-observability";
 import {
@@ -72,6 +71,7 @@ import {
 import type { RequestOrigin, Workload } from "~/server/http/workload";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 import { recordMcpToolCall } from "~/server/observability/analytics-engine";
+import { createLogger, setLogContext } from "~/server/observability/log";
 import {
   type ObservedFailure,
   type OperationObservation,

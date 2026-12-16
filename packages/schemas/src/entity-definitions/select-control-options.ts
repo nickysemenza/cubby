@@ -1,5 +1,5 @@
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
-import { locationTypeValues } from "@cubby/shared/location-type-theme";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import { locationTypeValues } from "@cubby/schemas/values/location-type-theme";
 import { COST_TYPE_LABELS, costTypeValues } from "../expense-fields.js";
 import {
   EXPENSE_LINE_BASIS_LABELS,
@@ -120,7 +120,7 @@ const meal_kindDescriptions = {
 };
 type Presentation = {
   role: "status" | "category";
-  color: import("@cubby/shared/enum-palette").ColorToken;
+  color: import("@cubby/schemas/values/enum-palette").ColorToken;
   glyph?: Glyph;
   /** The expected value native rows leave unsaid. */
   quiet?: true;
@@ -158,7 +158,7 @@ const labeled = <Value extends string>(
 
 type Glyph = CrossPlatformIconName;
 
-/** Attaches each value's glyph (a cross-platform `packages/shared/src/icons.ts` name). */
+/** Attaches each value's glyph (a cross-platform `packages/schemas/src/values/icons.ts` name). */
 const withGlyphs = <Value extends string, Option extends { value: Value }>(
   options: readonly Option[],
   glyphs: Record<Value, Glyph>,

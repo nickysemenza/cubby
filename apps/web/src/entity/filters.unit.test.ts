@@ -1,9 +1,9 @@
 import { splitTypedList } from "@cubby/schemas/filter-sentinel-fields";
-import { workQueueInput, workQueueList } from "@cubby/schemas/work-queue";
 import {
   CURRENT_MEMBER_FILTER,
   UNRESOLVABLE_ENTITY_FILTER,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/filter";
+import { workQueueInput, workQueueList } from "@cubby/schemas/work-queue";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

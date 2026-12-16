@@ -1,9 +1,8 @@
+import { env } from "~/env";
 import {
   type AiGatewayEnvironment,
   aiGatewayEnvironment,
-} from "@cubby/shared/ai/gateway-metadata";
-
-import { env } from "~/env";
+} from "~/server/ai/gateway-metadata";
 
 /** This runtime's `environment` label, from runtime variables only. */
 export function gatewayEnvironment(): AiGatewayEnvironment {

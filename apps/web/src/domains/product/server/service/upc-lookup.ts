@@ -1,18 +1,5 @@
 import { systemActor } from "@cubby/schemas/context";
 import type { ActorContext } from "@cubby/schemas/context";
-/**
- * UPC identity lookups served from Postgres `UpcLookupCache`, with upcitemdb
- * as the upstream fallback. Replaces the retired `upc-lookup` Worker.
- *
- * - `lookup`: cached hit, else (unless a fresh checked miss) one upstream call.
- * - `lookupBatch`: the provider function under `readCachedUpcLookups`; reuses
- *   cached hits, then asks upstream for the rest, stopping at the first
- *   transient failure so a rate limit is not hammered. A 429 defers the
- *   remainder (completed UPCs are kept); other failures reject the pass.
- * - `search`: substring search over cached identities (hand-entered and
- *   previously looked-up products).
- */
-import { createLogger } from "@cubby/worker-tracing";
 
 import {
   getCachedUpcRows,
@@ -36,6 +23,19 @@ import type { DecideOfferComparability } from "~/server/clients/upc/price";
 import type { ExternalLookupResult } from "~/server/clients/upc/types";
 import { lookupUPCitemdb } from "~/server/clients/upc/upcitemdb";
 import type { Database } from "~/server/db";
+/**
+ * UPC identity lookups served from Postgres `UpcLookupCache`, with upcitemdb
+ * as the upstream fallback. Replaces the retired `upc-lookup` Worker.
+ *
+ * - `lookup`: cached hit, else (unless a fresh checked miss) one upstream call.
+ * - `lookupBatch`: the provider function under `readCachedUpcLookups`; reuses
+ *   cached hits, then asks upstream for the rest, stopping at the first
+ *   transient failure so a rate limit is not hammered. A 429 defers the
+ *   remainder (completed UPCs are kept); other failures reject the pass.
+ * - `search`: substring search over cached identities (hand-entered and
+ *   previously looked-up products).
+ */
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("UPC Lookup");

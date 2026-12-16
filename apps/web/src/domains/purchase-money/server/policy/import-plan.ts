@@ -2,7 +2,7 @@ import {
   isBrowserReviewHeld,
   type ImportWriterInput,
 } from "@cubby/schemas/purchase-import";
-import { sourceMajorToMinor } from "@cubby/shared";
+import { sourceMajorToMinor } from "@cubby/schemas/values/money";
 
 /** ISO-4217 codes that are funds, metals or test codes, never a fiat price. */
 const NON_FIAT_CURRENCIES = new Set([

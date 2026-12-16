@@ -1,4 +1,4 @@
-import { APPLE_CLIENT_MINIMUM_VERSION } from "@cubby/shared/apple-client-version";
+import { APPLE_CLIENT_MINIMUM_VERSION } from "@cubby/schemas/values/apple-client-version";
 import { describe, expect, it } from "vite-plus/test";
 
 import { appleAppVersionTooOld } from "~/server/lib/apple-app-version";

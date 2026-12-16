@@ -19,13 +19,13 @@ import {
   CURRENT_MEMBER_FILTER,
   describeNumberRangeBounds,
   describeRangeBounds,
-  humanize,
   type NumberRange,
   parseNumberRangeBounds,
   parseRangeBounds,
   UNRESOLVABLE_ENTITY_FILTER,
-} from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+} from "@cubby/schemas/values/filter";
+import { humanize } from "@cubby/schemas/values/text-case";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { partition } from "es-toolkit";
 import { match } from "ts-pattern";
 import { z } from "zod";

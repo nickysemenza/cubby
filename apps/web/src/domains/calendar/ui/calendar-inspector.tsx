@@ -5,7 +5,7 @@ import {
   type CalendarEventItem,
   type CalendarRangeInput,
 } from "@cubby/schemas/calendar";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,

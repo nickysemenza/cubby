@@ -7,8 +7,8 @@ import type {
 } from "@cubby/schemas/entity-report";
 import type { ImageAssociation } from "@cubby/schemas/image";
 import type { RunSummary } from "@cubby/schemas/run";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { countLabel } from "@cubby/shared/pluralize";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 /**
  * Rows for declared record detail sections.

@@ -1,27 +1,18 @@
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import { getErrorMessage } from "@cubby/shared";
-import { prepareEmbeddingText } from "@cubby/shared/ai/embedding-input";
-import { paidFundingRefusal } from "@cubby/shared/ai/funding-refusal";
-import {
-  type GatewayResponseFailure,
-  type GatewayResponseInfo,
-  type GatewayResponseWire,
-} from "@cubby/shared/ai/gateway-request";
-import type { ChatTier, OpenAiEffort } from "@cubby/shared/ai/models";
+import type { ChatTier, OpenAiEffort } from "@cubby/schemas/values/ai/models";
 import {
   getChatModelConfig,
   providerFor,
   supportedChatModelSchema,
   type SupportedChatModel,
   type SupportedEmbeddingModel,
-} from "@cubby/shared/ai/models";
-import { piTokenUsage } from "@cubby/shared/ai/pi-providers";
-import type { AiAvoidedUsage, AiCostEvidence } from "@cubby/shared/ai/pricing";
-import {
-  fetchExternalResponse,
-  readResponseWithLimit,
-} from "@cubby/shared/external-fetch";
-import { sha256Hex } from "@cubby/shared/sha256";
+} from "@cubby/schemas/values/ai/models";
+import type {
+  AiAvoidedUsage,
+  AiCostEvidence,
+} from "@cubby/schemas/values/ai/pricing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 /**
  * The one runner for structured AI calls.
  *
@@ -54,6 +45,7 @@ import { z } from "zod";
 
 import { getVerifiedImageRendition } from "~/domains/image/server/repo/image-identification";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
+import { prepareEmbeddingText } from "~/lib/embedding-input";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
@@ -67,6 +59,7 @@ import {
 } from "~/server/ai/adapters";
 import { withPlanAvailability } from "~/server/ai/budget";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
+import { paidFundingRefusal } from "~/server/ai/funding-refusal";
 import { stopForFunding } from "~/server/ai/funding-wait";
 import {
   cachedCall,
@@ -74,6 +67,12 @@ import {
   type GatewayMetadata,
 } from "~/server/ai/gateway";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
+import {
+  type GatewayResponseFailure,
+  type GatewayResponseInfo,
+  type GatewayResponseWire,
+} from "~/server/ai/gateway-request";
+import { piTokenUsage } from "~/server/ai/pi-providers";
 import {
   MODEL_FOR_TIER,
   type AiChatRequest,
@@ -108,6 +107,10 @@ import {
 } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
 import { WorkDeferredError } from "~/server/errors/work-errors";
+import {
+  fetchExternalResponse,
+  readResponseWithLimit,
+} from "~/server/external-fetch";
 import { call, traced, Wave } from "~/server/lib/effect-runtime";
 
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";

@@ -1,6 +1,6 @@
 import type { AuditEntityKind, AuditLogListOut } from "@cubby/schemas/audit";
 import type { AuditChannel } from "@cubby/schemas/context";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
 import { Fragment, type ReactNode, useMemo } from "react";

@@ -1,5 +1,5 @@
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
-import { TIER1_NUTRIENTS, isNutrientKey } from "@cubby/usda";
+import { TIER1_NUTRIENTS, isNutrientKey } from "@cubby/schemas/usda-food";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";

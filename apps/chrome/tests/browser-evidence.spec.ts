@@ -6,7 +6,7 @@ import {
   type BrowserEvidenceResult,
   type BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { expect, test } from "@playwright/test";
 
 import { connect, launch } from "./harness.ts";

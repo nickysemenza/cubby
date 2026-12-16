@@ -8,7 +8,7 @@ import {
   FAST_VISION_DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { runClairicWithEscalation } from "~/server/ai/clairic-model";

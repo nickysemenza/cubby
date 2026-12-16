@@ -1,7 +1,8 @@
-import { cubbyPiProviders } from "@cubby/shared/ai/pi-providers";
 import { createModels } from "@earendil-works/pi-ai";
 import { expect, it } from "vite-plus/test";
 import { z } from "zod";
+
+import { cubbyPiProviders } from "~/server/ai/pi-providers";
 
 import { chatGptRequest } from "./transport";
 

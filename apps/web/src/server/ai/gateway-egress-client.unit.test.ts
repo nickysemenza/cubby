@@ -1,9 +1,9 @@
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
 import type {
   GatewayFetchRequest,
   GatewayControls,
-} from "@cubby/shared/ai/gateway-request";
-import { afterEach, expect, it, vi } from "vite-plus/test";
-
+} from "~/server/ai/gateway-request";
 import { rejectsContent, runProduce } from "~/server/ai/produce-ledger";
 
 import { AiWorkDeferredError, withCooperativeAiWork } from "./cooperative-work";

@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useQuery } from "@tanstack/react-query";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";

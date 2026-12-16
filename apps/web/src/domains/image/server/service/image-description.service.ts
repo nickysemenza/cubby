@@ -10,10 +10,10 @@ import {
   type ImageDescriptionResult,
   imageDescriptionResult,
 } from "@cubby/schemas/image-processing";
-import type { InferenceFunding } from "@cubby/shared/ai/gateway-request";
-import { providerFor, type SupportedChatModel } from "@cubby/shared/ai/models";
-import { encodeBase64 } from "@cubby/shared/base64";
-import { readResponseWithLimit } from "@cubby/shared/external-fetch";
+import {
+  providerFor,
+  type SupportedChatModel,
+} from "@cubby/schemas/values/ai/models";
 
 import {
   findCachedImageDescriptionAnalysis,
@@ -30,8 +30,10 @@ import {
 import { fetchAnalysisRendition } from "~/domains/image/server/repo/analysis-rendition";
 import { readImageIdentification } from "~/domains/image/server/repo/image-identification";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
+import { encodeBase64 } from "~/lib/base64";
 import { transformedImageUrl } from "~/lib/image-url";
 import { runDecisionChoice } from "~/server/ai/decision-model";
+import type { InferenceFunding } from "~/server/ai/gateway-request";
 import type { DecisionImage } from "~/server/ai/policy/decision-choice";
 import {
   IMAGE_DESCRIPTION_FEATURE,
@@ -42,6 +44,7 @@ import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { getS3Object, imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { readResponseWithLimit } from "~/server/external-fetch";
 import {
   recordImageDescriptionInput,
   reserveImageAnalysisInput,

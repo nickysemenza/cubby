@@ -1,4 +1,4 @@
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useId, useMemo } from "react";
 
 import { EntityIcon } from "~/entity/entities";

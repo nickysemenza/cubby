@@ -9,8 +9,7 @@ import {
   searchPlacementSummarySchema,
   searchEntityScope,
 } from "@cubby/schemas/search";
-import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -66,6 +65,7 @@ import type {
 } from "~/server/generic/search/repo/search-read-port";
 import { liveAliasSql } from "~/server/lib/live-row";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { SearchTimings } from "./search-diagnostics";

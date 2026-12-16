@@ -18,8 +18,7 @@ import {
   type PhotoRunLifecyclePhase,
 } from "@cubby/schemas/photo-import-run";
 import { runPurpose, runStatus } from "@cubby/schemas/purchase-import";
-import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/shared/client-constants";
-import { createLogger } from "@cubby/worker-tracing";
+import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { imageJobDisplayStateSql } from "~/domains/image-processing/server/repo/image-job-state";
@@ -36,6 +35,7 @@ import {
   photoRunImage,
   run as runTable,
 } from "~/server/db/schema";
+import { createLogger } from "~/server/observability/log";
 
 import {
   photoDescriptionReadySql,

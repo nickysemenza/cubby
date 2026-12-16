@@ -53,7 +53,7 @@ grids **A** with phone agenda **B**, long periods **A + Schedule lanes**, Apple 
   glyph and card presentation.
 - **Shared layout module** (pure; dates as day integers): placement (weeks-aligned and month rows), span
   segmentation, lane stacking with label spill and overflow counts, row fitting. Golden vectors in
-  `packages/shared/golden-vectors/` (same pattern as `household-day.json`), asserted by vitest and by Swift tests
+  `packages/schemas/golden-vectors/` (same pattern as `household-day.json`), asserted by vitest and by Swift tests
   in `CubbyKit/Tests/CubbyKitTests`. Period maths (ranges incl. quarter/half-year ending at the anchor month,
   366-day cap with render-only padding) shared the same way.
 - **Heat steps** as tokens in `packages/design-tokens/tokens.json` (light 10/22/34/46/58%, Warm Dark

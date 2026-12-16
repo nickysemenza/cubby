@@ -11,11 +11,11 @@
  * particular store or order (`expectedHost`, `expectedOrderId`) gets nothing
  * sent when the page shows another.
  */
-import { isErrorPageTitle } from "@cubby/shared/browser-capture";
+import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
 import {
   MARKETPLACE_DOMAINS,
   SHARED_COMMERCE_PLATFORM_DOMAINS,
-} from "@cubby/shared/browser-domains";
+} from "@cubby/schemas/values/browser-domains";
 
 import {
   bareUrl,

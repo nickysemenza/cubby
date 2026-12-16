@@ -6,8 +6,8 @@ import type {
   FinanceReviewEntity,
   FinanceReviewField,
 } from "./field-suggestion-policy";
-import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { productPackageFormSchema } from "./product-fields";

@@ -1,6 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { generateShortcode } from "@cubby/shared";
-import type { AiModelPricing } from "@cubby/shared/ai/pricing";
+import type { AiModelPricing } from "@cubby/schemas/values/ai/pricing";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {

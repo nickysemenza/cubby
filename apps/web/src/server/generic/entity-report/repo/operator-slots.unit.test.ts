@@ -4,7 +4,7 @@ import {
   reportSlot,
   worseOperatorHealth,
 } from "@cubby/schemas/entity-report";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import { describe, expect, it } from "vite-plus/test";
 
 import { ENTITY_REPORT_BINDINGS } from "~/server/entity-kernel/plugins";

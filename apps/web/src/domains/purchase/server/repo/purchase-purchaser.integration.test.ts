@@ -6,7 +6,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
 import { importWriterInput } from "@cubby/schemas/purchase-import";
-import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { eq } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";

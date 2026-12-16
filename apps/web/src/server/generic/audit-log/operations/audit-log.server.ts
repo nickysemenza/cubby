@@ -4,7 +4,7 @@ import {
   runEntityId,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { z } from "zod";
 
 import { auditLogContract } from "~/contracts/audit-log.contract";

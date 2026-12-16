@@ -2,7 +2,7 @@ import type {
   NeedsYouActionWire,
   NeedsYouQuestionWire,
 } from "@cubby/schemas/needs-you";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";

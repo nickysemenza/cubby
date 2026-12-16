@@ -4,7 +4,7 @@ import {
   importRunAgentManifest,
 } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput, runCause } from "@cubby/schemas/run-fields";
-import { parseShortcodeFor } from "@cubby/shared";
+import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { eq, inArray } from "drizzle-orm";
 
 import { waitForMailImportPermission } from "~/domains/purchase-import/server/repo/controlled-mail-import";

@@ -22,7 +22,8 @@ import {
 import { retailerIntakeKey } from "@cubby/schemas/retailer-intake";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { tradeSchema } from "@cubby/schemas/task-fields";
-import { generateShortcode, minorToMoney, moneyToMinor } from "@cubby/shared";
+import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
   desc,

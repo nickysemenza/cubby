@@ -12,7 +12,6 @@ import type {
   startCookbookExtractionRunInput,
   startCookbookExtractionRunOut,
 } from "@cubby/schemas/import-recipe";
-import { getErrorMessage } from "@cubby/shared";
 import {
   DECISION_MODEL,
   FAST_MODEL,
@@ -21,9 +20,9 @@ import {
   type SupportedChatModel,
   type SupportedDecisionModel,
   VISION_DECISION_MODEL,
-} from "@cubby/shared/ai/models";
-import type { AiAvoidedUsage } from "@cubby/shared/ai/pricing";
-import { createLogger } from "@cubby/worker-tracing";
+} from "@cubby/schemas/values/ai/models";
+import type { AiAvoidedUsage } from "@cubby/schemas/values/ai/pricing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
 import {
@@ -64,6 +63,7 @@ import {
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("cookbook.ai-transport");
 

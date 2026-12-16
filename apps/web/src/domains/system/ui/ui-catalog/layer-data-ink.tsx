@@ -1,6 +1,6 @@
 import type { QuantityPresentation } from "@cubby/schemas/availability";
 import type { NutritionEstimate } from "@cubby/schemas/nutrition";
-import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
 import { useEffect, useId, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";

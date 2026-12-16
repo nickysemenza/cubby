@@ -99,7 +99,7 @@
       // Cargo, rustfmt, and Clippy read configuration from ancestor directories.
       "{workspaceRoot}/.cargo/**/*",
       "{workspaceRoot}/{.rustfmt,rustfmt,.clippy,clippy}.toml",
-      "{workspaceRoot}/packages/shared/golden-vectors/**/*",
+      "{workspaceRoot}/packages/schemas/golden-vectors/**/*",
       "{workspaceRoot}/.github/workflows/ci.yaml",
       "{workspaceRoot}/.github/actions/**/*",
       { "runtime": "rustc -V" },

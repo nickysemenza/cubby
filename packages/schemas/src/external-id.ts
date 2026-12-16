@@ -2,7 +2,7 @@ import {
   BARCODE_CHECK_DIGIT_MESSAGE,
   BARCODE_RE,
   isGtin,
-} from "@cubby/shared/upc";
+} from "@cubby/schemas/values/upc";
 import { z } from "zod";
 import { dateTime } from "./codec";
 
@@ -217,7 +217,7 @@ export const isGtinKind = (kind: ExternalIdKind): boolean => kind === GTIN_KIND;
  * Pure-TS half of one rule: `recipebridge`'s `scan_code_gtin14` (wasm, and FFI
  * for Swift) is canonical and additionally resolves ISBN-10 and strips
  * separators, which this package cannot do without wasm. Both read
- * `packages/shared/golden-vectors/gtin.json`; a caller that may receive an
+ * `packages/schemas/golden-vectors/gtin.json`; a caller that may receive an
  * ISBN-10 or a hyphenated code must use the wasm function, not this one.
  */
 export const normalizeGtin = (value: string): string | null =>
@@ -235,7 +235,7 @@ export const displayGtin = (value: string): string =>
  * two to agree (see `externalIdValueFields.isPrimary`). A transform from string
  * to string leaves them identical, so the form resolver is unaffected.
  *
- * Distinct from `upc` in `@cubby/shared/upc`, which is the barcode being
+ * Distinct from `upc` in `@cubby/schemas/values/upc`, which is the barcode being
  * LOOKED UP against USDA and the UPC provider — those index their own
  * encodings and must not be normalized.
  */

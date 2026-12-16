@@ -2,7 +2,7 @@ import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   updateMemberBrowserCompanionSettingsInput,
 } from "@cubby/schemas/browser-companion";
-import { originCoversDomain } from "@cubby/shared/browser-domains";
+import { originCoversDomain } from "@cubby/schemas/values/browser-domains";
 import { describe, expect, it } from "vite-plus/test";
 
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";

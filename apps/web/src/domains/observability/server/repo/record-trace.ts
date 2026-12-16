@@ -2,7 +2,7 @@ import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { parseEntityRef, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { recordTrace, type RecordTrace } from "@cubby/schemas/observability";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 

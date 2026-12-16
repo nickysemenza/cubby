@@ -10,8 +10,8 @@ import {
   mailCoverageState,
   mailCoverageStatePresentation,
 } from "@cubby/schemas/mail-coverage";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { countLabel } from "@cubby/shared/pluralize";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";

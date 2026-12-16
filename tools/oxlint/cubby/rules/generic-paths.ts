@@ -1,5 +1,5 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
-import { ENTITY_IDENTITIES } from "@cubby/shared/entity-keys";
+import { ENTITY_IDENTITIES } from "@cubby/schemas/values/entity-identities";
 
 /**
  * Enforcement for AGENTS.md generic-by-default constraints: each rule flags a
@@ -1177,13 +1177,12 @@ function createUrlLiteralRule({
   });
 }
 
-/** Sentry DSN is defined once in `packages/worker-tracing/src/sentry-dsn.ts`. */
+/** Sentry DSN is defined once in `apps/web/src/lib/sentry-dsn.ts`. */
 export const noHardcodedSentryDsnRule = createUrlLiteralRule({
-  description:
-    "Keep the Sentry DSN single-sourced in worker-tracing/sentry-dsn.",
+  description: "Keep the Sentry DSN single-sourced in lib/sentry-dsn.",
   messageId: "hardcodedDsn",
   message:
-    "Import the Sentry DSN from `@cubby/worker-tracing/sentry-dsn` instead of hardcoding it.",
+    "Import the Sentry DSN from `~/lib/sentry-dsn` instead of hardcoding it.",
   pattern: /ingest\.[^/\s"']*\.sentry\.io/iu,
 });
 
@@ -1193,7 +1192,7 @@ export const noDirectAiProviderUrlRule = createUrlLiteralRule({
     "Route AI provider requests through shared gateway/session helpers.",
   messageId: "directAiUrl",
   message:
-    "Use `@cubby/shared/ai/gateway-request` (or `server/ai/chatgpt/session.ts`) instead of hardcoding AI provider URLs.",
+    "Use `~/server/ai/gateway-request` (or `server/ai/chatgpt/session.ts`) instead of hardcoding AI provider URLs.",
   pattern:
     /https?:\/\/(?:gateway\.ai\.cloudflare\.com|api\.openai\.com|api\.anthropic\.com)/iu,
 });

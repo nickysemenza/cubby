@@ -1,4 +1,7 @@
-import { LEGACY_SHORTCODE_PREFIX, SHORTCODE_PREFIX } from "@cubby/shared";
+import {
+  LEGACY_SHORTCODE_PREFIX,
+  SHORTCODE_PREFIX,
+} from "@cubby/schemas/values/shortcode";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { type Entity } from "./entity";

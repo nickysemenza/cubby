@@ -18,7 +18,7 @@ FoodData Central release, most branded rows are superseded food revisions: the
 ## Decision
 
 - Each USDA release is one SQLite-backed Durable Object hosted by the web
-  worker and called over typed RPC. The query logic lives in `packages/usda`;
+  worker and called over typed RPC. The query logic lives in `apps/web/src/domains/usda-release/server/repo`;
   the separate `usda-api` Worker, its HTTP/OpenAPI surface, D1 database, and
   every USDA cache layer are deleted.
 - The DO is named by the release plus a schema generation (`2026-04.g1`), and

@@ -8,7 +8,7 @@ import {
 } from "@cubby/schemas/image-summary";
 import { recipeMeta, recipeSource } from "@cubby/schemas/recipe-shared";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
-import { dataTypeLabel } from "@cubby/usda";
+import { dataTypeLabel } from "@cubby/schemas/usda-food";
 import {
   useQuery,
   useQueryClient,

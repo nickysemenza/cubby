@@ -23,7 +23,7 @@ import type {
   searchableEntities,
   shortcodeEntities,
 } from "./generated/entity-roster.gen";
-import { mapRecord } from "@cubby/shared";
+import { mapRecord } from "@cubby/schemas/values/record";
 export {
   photoCategories,
   type ImageDisplayBinding,

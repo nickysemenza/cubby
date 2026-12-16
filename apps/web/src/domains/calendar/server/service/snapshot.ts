@@ -1,5 +1,5 @@
 import type { CalendarItem } from "@cubby/schemas/calendar";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { uniq } from "es-toolkit";
 
 import { visitCalendarFeedItems } from "~/domains/calendar/server/repo/calendar";

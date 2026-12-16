@@ -3,7 +3,7 @@ import type {
   RecipeLineOptionOut,
   RecipeSectionLineRead,
 } from "@cubby/schemas/recipe";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { and, asc, inArray, sql } from "drizzle-orm";
 import { groupBy, keyBy, uniq } from "es-toolkit";
 import { z } from "zod";

@@ -24,8 +24,8 @@ import {
   TASK_STATUS_LABELS,
   type TaskStatus,
 } from "@cubby/schemas/task-fields";
-import { capitalize } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { differenceInCalendarDays } from "date-fns";
 
 import { mealTypeIcon } from "~/domains/meal/ui/meal-options";

@@ -13,7 +13,7 @@ import {
 import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { cents, dollars } from "@cubby/shared";
+import { cents, dollars } from "@cubby/schemas/values/money";
 import {
   useQueries,
   useQueryClient,

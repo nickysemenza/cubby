@@ -3,7 +3,7 @@
 
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
-import { fitRows } from "@cubby/shared/calendar-layout/layout";
+import { fitRows } from "@cubby/schemas/values/calendar-layout/layout";
 import { cn } from "cn";
 // oxlint-disable-next-line cubby/no-inline-display-format -- caller-supplied calendar patterns
 import { addDays, format } from "date-fns";

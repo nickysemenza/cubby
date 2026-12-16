@@ -10,7 +10,7 @@ import {
   publicImageUrl,
   publicImageUrlSummary,
 } from "@cubby/schemas/image-summary";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";

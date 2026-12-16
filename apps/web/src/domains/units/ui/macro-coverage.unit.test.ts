@@ -1,5 +1,5 @@
 import { manualUnitMapping } from "@cubby/schemas/unitmapping";
-import { getNutrientUnitString } from "@cubby/usda";
+import { getNutrientUnitString } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import { macroCoverage } from "./macro-coverage";

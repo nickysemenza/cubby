@@ -1,5 +1,4 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { initiateImageUploadWithoutEntity } from "~/domains/image/server/repo/image-storage";
 import type {
@@ -9,6 +8,7 @@ import type {
 import { findReusableImagesBySha256 } from "~/domains/photo-import/server/repo/photo-import";
 import type { Database } from "~/server/db";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("photo-import");
 

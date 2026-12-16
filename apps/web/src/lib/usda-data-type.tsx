@@ -1,4 +1,4 @@
-import { type DataType, dataTypeLabel } from "@cubby/usda";
+import { type DataType, dataTypeLabel } from "@cubby/schemas/usda-food";
 import { cn } from "cn";
 
 // Color per USDA data_type, encoding BOTH identity and the generic/branded

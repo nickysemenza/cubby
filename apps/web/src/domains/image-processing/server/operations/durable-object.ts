@@ -2,7 +2,7 @@ import type {
   DurableObjectStorage,
   WebSocket as CfWebSocket,
 } from "@cloudflare/workers-types";
-import { COMPANION_DEVICE_SYNC_MS } from "@cubby/shared/client-constants";
+import { COMPANION_DEVICE_SYNC_MS } from "@cubby/schemas/values/client-constants";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";

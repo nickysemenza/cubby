@@ -1,6 +1,7 @@
 import type { BatchOut } from "@cubby/schemas/batch";
-import { sleep } from "@cubby/shared/retry";
 import { describe, expect, it, vi } from "vite-plus/test";
+
+import { sleep } from "~/lib/retry";
 
 import { createRequestBatcher } from "./request-batcher";
 

@@ -2,7 +2,7 @@ import type {
   BookMetadataInput,
   PageInput,
 } from "@cubby/recipebridge/cookbook";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 /** Minimum non-whitespace text characters required to treat a PDF as having a text layer. */
 export const MIN_TEXT_LAYER_CHARS = 80;

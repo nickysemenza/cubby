@@ -32,8 +32,8 @@ import type {
   RecipeDecisions,
   RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
-import { sha256Hex } from "@cubby/shared/sha256";
-import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { isEqual, keyBy, uniq } from "es-toolkit";
 import { z } from "zod";
 

@@ -1,7 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { MailTriagePreviewInput } from "@cubby/schemas/mailbox-research";
 import { MAILBOX_CLASSIFICATION_LABEL } from "@cubby/schemas/mailbox-research";
-import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
+import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 

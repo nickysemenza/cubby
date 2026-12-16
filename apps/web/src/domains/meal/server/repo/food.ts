@@ -34,7 +34,7 @@ import {
   getNutrientValueByKey,
   TIER1_NUTRIENT_KEYS,
   type FoodSummary,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 

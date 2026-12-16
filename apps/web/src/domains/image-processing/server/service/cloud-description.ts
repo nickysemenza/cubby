@@ -3,7 +3,7 @@ import {
   IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION,
   IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-processing";
-import { providerFor } from "@cubby/shared/ai/models";
+import { providerFor } from "@cubby/schemas/values/ai/models";
 
 import { completeImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing";
 import { describeOriginalImage } from "~/domains/image/server/service/image-description.service";

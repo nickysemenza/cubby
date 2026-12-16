@@ -242,10 +242,10 @@ jobs:
               apps/chrome/scripts/ \
               apps/chrome/src/ \
               crates/cubby-capture/ \
-              packages/shared/src/browser-domains.ts \
-              packages/shared/src/browser-capture.ts \
-              packages/shared/src/sha256.ts \
-              packages/shared/src/apple-client-version.ts \
+              packages/schemas/src/values/browser-domains.ts \
+              packages/schemas/src/values/browser-capture.ts \
+              packages/schemas/src/values/sha256.ts \
+              packages/schemas/src/values/apple-client-version.ts \
               packages/design-tokens/brand.css; then
               changed="false"
             fi
@@ -259,7 +259,7 @@ jobs:
 
           base_ver="$(node -e '
             const fs = require("node:fs");
-            const src = fs.readFileSync("packages/shared/src/apple-client-version.ts", "utf8");
+            const src = fs.readFileSync("packages/schemas/src/values/apple-client-version.ts", "utf8");
             const m = /APPLE_MARKETING_VERSION\s*=\s*"([^"]+)"/.exec(src);
             if (!m) process.exit(1);
             process.stdout.write(m[1]);

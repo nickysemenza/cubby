@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useCallback, useEffect, useState } from "react";
 
 import type { EntityEditResultFor } from "./intent-types";

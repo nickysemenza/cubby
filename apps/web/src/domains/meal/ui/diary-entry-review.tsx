@@ -14,7 +14,7 @@ import {
   mealFoodAmount,
   type MealFoodAmount,
 } from "@cubby/schemas/meal-shared";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   useInfiniteQuery,
   useMutation,

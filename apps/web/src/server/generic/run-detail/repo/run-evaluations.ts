@@ -1,4 +1,4 @@
-import { humanize } from "@cubby/shared/text-case";
+import { humanize } from "@cubby/schemas/values/text-case";
 import { sql } from "drizzle-orm";
 
 import type { RunEvaluationsOut } from "~/contracts/run-detail.contract";

@@ -1,5 +1,5 @@
 import { SETTLEMENT_CANDIDATE_LIMIT } from "@cubby/schemas/financial-transaction";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 import { and, eq, inArray } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";

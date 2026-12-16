@@ -1,4 +1,4 @@
-import { getShortcodeUrl } from "@cubby/shared";
+import { getShortcodeUrl } from "@cubby/schemas/values/shortcode";
 
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Description } from "~/ui/primitives/description";

@@ -1,5 +1,5 @@
 import { chatGptStatus, chatGptModel } from "@cubby/schemas/chatgpt";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";

@@ -10,7 +10,7 @@ import {
   type SpendingCategoryId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { nullableWholeCentToMinor } from "@cubby/shared";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { sql, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";

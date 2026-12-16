@@ -11,7 +11,7 @@ import {
   recordStage as kernelStage,
   type RecordStage as KernelStage,
 } from "@cubby/schemas/field-provenance";
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";

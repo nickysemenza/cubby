@@ -4,7 +4,7 @@
  * out of `product-category-fields` because entity declarations import that
  * module, and these helpers read the policies generated from them.
  */
-import { capitalize } from "@cubby/shared/text-case";
+import { capitalize } from "@cubby/schemas/values/text-case";
 
 import {
   classificationValuesWhere,

@@ -1,6 +1,6 @@
 import { z } from "zod";
-export { aiCostEvidenceSchema } from "@cubby/shared/ai/pricing";
-import { aiCostEvidenceSchema } from "@cubby/shared/ai/pricing";
+export { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
+import { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
 export const aiCallCostFields = {
   standardCost: z.number().nullable(),
   chargedCost: z.number().nullable(),

@@ -21,7 +21,7 @@ import {
   type PurchaseId,
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
-import { minorToMoney, moneyToMinor } from "@cubby/shared";
+import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
 import { capitalize, sortBy, uniq } from "es-toolkit";
 import { z } from "zod";

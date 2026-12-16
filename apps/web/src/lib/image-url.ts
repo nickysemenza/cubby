@@ -1,4 +1,4 @@
-import { IMAGE_WIDTHS } from "@cubby/shared/client-constants";
+import { IMAGE_WIDTHS } from "@cubby/schemas/values/client-constants";
 
 // Cloudflare Image Transformations URL rewriting (client-safe, pure).
 //

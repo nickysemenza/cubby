@@ -1,5 +1,5 @@
 import { commitPurchaseImportInput } from "@cubby/schemas/purchase-import";
-import { sha256Hex, sha256Uuid } from "@cubby/shared/sha256";
+import { sha256Hex, sha256Uuid } from "@cubby/schemas/values/sha256";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

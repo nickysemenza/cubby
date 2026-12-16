@@ -15,9 +15,9 @@ import {
   parseEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
-import { parseShortcode } from "@cubby/shared";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 

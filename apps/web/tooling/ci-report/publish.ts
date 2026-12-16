@@ -10,7 +10,7 @@
  */
 import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, sep } from "node:path";
-import { retryWithBackoff } from "@cubby/shared/retry";
+import { retryWithBackoff } from "../../src/lib/retry.ts";
 
 const [directory] = process.argv.slice(2);
 if (!directory) throw new Error("usage: publish.ts <dir>");

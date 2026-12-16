@@ -1,6 +1,6 @@
 import type { EdibleState } from "@cubby/recipebridge";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
-import { type DataType } from "@cubby/usda";
+import { type DataType } from "@cubby/schemas/usda-food";
 
 import type { USDAService } from "~/domains/usda-food/server/service/usda.service";
 /**

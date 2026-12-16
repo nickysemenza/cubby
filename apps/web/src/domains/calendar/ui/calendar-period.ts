@@ -3,14 +3,14 @@ import {
   addMonthsToEpochDay,
   civilOfEpochDay,
   epochDayOfCivil,
-} from "@cubby/shared/calendar-layout/days";
+} from "@cubby/schemas/values/calendar-layout/days";
 import {
   CALENDAR_PERIOD_MONTHS,
   CALENDAR_PERIOD_WEEKS,
   type CalendarViewPeriod,
   calendarPeriodRange,
   shiftCalendarPeriodAnchor,
-} from "@cubby/shared/calendar-layout/period";
+} from "@cubby/schemas/values/calendar-layout/period";
 import { TZDate } from "@date-fns/tz";
 import { addDays, isSameMonth, isSameYear } from "date-fns";
 
@@ -48,7 +48,7 @@ export const WEEK_ALIGNED_SPAN: ReadonlyMap<CalendarViewPeriod, number> =
     }),
   );
 
-// The period maths is `@cubby/shared/calendar-layout/period`, shared with the
+// The period maths is `@cubby/schemas/values/calendar-layout/period`, shared with the
 // Apple client. This module only converts between its day integers and the
 // household-zone dates the web calendar renders.
 const epochDayOfDate = (date: Date): EpochDay =>

@@ -1,6 +1,10 @@
 import type { ProductNutritionDisplay } from "@cubby/schemas/product-read-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import type { FoodPortion, NutrientsPer100, NutrientKey } from "@cubby/usda";
+import type {
+  FoodPortion,
+  NutrientsPer100,
+  NutrientKey,
+} from "@cubby/schemas/usda-food";
 import { useMemo, useState } from "react";
 
 import { sourceNutritionEstimate, trimAmount } from "~/lib/nutrition-format";

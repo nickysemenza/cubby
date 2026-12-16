@@ -4,11 +4,10 @@ import type {
   ImageShortcode,
   ProductId,
 } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
-import { encodeBase64 } from "@cubby/shared/base64";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { chunk } from "es-toolkit";
 
+import { encodeBase64 } from "~/lib/base64";
 import { analysisImageUrl } from "~/lib/image-url";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
@@ -38,6 +37,7 @@ import {
   productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
+import { createLogger } from "~/server/observability/log";
 import type {
   DirectPageClaim,
   DirectPageResult,

@@ -1,12 +1,23 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
+import { count, eq, gt, inArray, lt, lte, max, min, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/durable-sqlite";
+
+import { retryAfterMs } from "~/lib/retry";
+import { aiBudgetWindow } from "~/server/ai/budget-window";
 import {
   classifyFundingRefusal,
   type FundingRefusal,
   paidFundingRefusal,
-} from "@cubby/shared/ai/funding-refusal";
-import { aiGatewayId, CF_ACCOUNT_ID } from "@cubby/shared/ai/gateway-metadata";
+} from "~/server/ai/funding-refusal";
+import {
+  GATEWAY_EGRESS_LIMITS,
+  isByokJevEndpoint,
+  gatewayEgressInput,
+  type GatewayAdmission,
+} from "~/server/ai/gateway-egress-contract";
+import { aiGatewayId, CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
 import {
   creditRefusedResponse,
   creditFundingFor,
@@ -15,18 +26,7 @@ import {
   runProviderGateway,
   workersAiModel,
   workersAiRunRequest,
-} from "@cubby/shared/ai/gateway-request";
-import { retryAfterMs } from "@cubby/shared/retry";
-import { count, eq, gt, inArray, lt, lte, max, min, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/durable-sqlite";
-
-import { aiBudgetWindow } from "~/server/ai/budget-window";
-import {
-  GATEWAY_EGRESS_LIMITS,
-  isByokJevEndpoint,
-  gatewayEgressInput,
-  type GatewayAdmission,
-} from "~/server/ai/gateway-egress-contract";
+} from "~/server/ai/gateway-request";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 import { reportServerError } from "~/server/errors/report-error";
 

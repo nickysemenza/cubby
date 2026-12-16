@@ -1,5 +1,5 @@
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { MACRO_KEYS } from "@cubby/usda";
+import { MACRO_KEYS } from "@cubby/schemas/usda-food";
 
 import { BASE_KINDS } from "~/lib/conversion-coverage";
 import { CheckIcon } from "~/ui/icons/check.gen";

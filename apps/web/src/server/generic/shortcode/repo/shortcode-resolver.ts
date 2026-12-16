@@ -13,7 +13,7 @@ import {
   parseShortcode,
   parseShortcodeFor,
   type ShortcodeFor,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/shortcode";
 import {
   and,
   eq,

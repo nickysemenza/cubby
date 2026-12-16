@@ -23,7 +23,7 @@ import {
   productMergePairInput,
   productMergePreview,
 } from "@cubby/schemas/recommendations";
-import { upc } from "@cubby/shared/upc";
+import { upc } from "@cubby/schemas/values/upc";
 import { z } from "zod";
 
 import {

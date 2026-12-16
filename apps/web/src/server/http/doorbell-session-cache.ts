@@ -1,11 +1,11 @@
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { getDatabaseFreshnessNamespace } from "~/server/cf-env";
 import type {
   CachedDoorbellSession,
   DoorbellSessionEntry,
 } from "~/server/db/freshness/rpc";
+import { createLogger } from "~/server/observability/log";
 
 /**
  * Doorbell subscribers reconnect every few minutes, and a socket upgrade

@@ -16,7 +16,7 @@ import {
   isNutrientKey,
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 import { wasm } from "~/lib/wasm";
 

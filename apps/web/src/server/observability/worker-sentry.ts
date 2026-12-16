@@ -1,18 +1,18 @@
-import {
-  isStructuredLogPayload,
-  setLogObserver,
-  type ObservedLogEntry,
-} from "@cubby/worker-tracing";
-import { SENTRY_DATA_COLLECTION } from "@cubby/worker-tracing/sentry-data-collection";
-import { CUBBY_SENTRY_DSN } from "@cubby/worker-tracing/sentry-dsn";
 import * as Sentry from "@sentry/cloudflare";
 
+import { SENTRY_DATA_COLLECTION } from "~/lib/sentry-data-collection";
+import { CUBBY_SENTRY_DSN } from "~/lib/sentry-dsn";
 import {
   resolveWorkerSentryEnvironment,
   workerSentryEnabled,
 } from "~/lib/sentry-environment";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
 import { getSourceRelease } from "~/server/cf-env";
+import {
+  isStructuredLogPayload,
+  setLogObserver,
+  type ObservedLogEntry,
+} from "~/server/observability/log";
 import { prepareWorkerSentryEvent } from "~/server/observability/sentry-event";
 
 /** Share of Worker requests, queue and cron events traced in Sentry. */
@@ -86,7 +86,7 @@ const forwardLogToSentry = (entry: ObservedLogEntry): void => {
 };
 
 /**
- * Connect `@cubby/worker-tracing` logs to Sentry: `debug`/`info` attach as
+ * Connect structured Worker logs to Sentry: `debug`/`info` attach as
  * breadcrumbs on active scopes; `warn`/`error` also emit structured Sentry
  * Logs correlated with the active trace and user.
  */

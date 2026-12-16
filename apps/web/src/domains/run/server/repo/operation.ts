@@ -1,5 +1,5 @@
 import { type RunId, runEntityId } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
 import {

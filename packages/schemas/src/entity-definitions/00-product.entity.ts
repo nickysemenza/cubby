@@ -55,7 +55,7 @@ import {
   productQuantityVarianceState,
 } from "@cubby/schemas/product-fields";
 import { unitMappingInput } from "@cubby/schemas/unitmapping";
-import { fdcId, foodSummary } from "@cubby/usda";
+import { fdcId, foodSummary } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import {
   productCategorySummary,

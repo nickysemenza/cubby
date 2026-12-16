@@ -1,5 +1,8 @@
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { getNutrientValueByKey, type NutrientsPer100 } from "@cubby/usda";
+import {
+  getNutrientValueByKey,
+  type NutrientsPer100,
+} from "@cubby/schemas/usda-food";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {

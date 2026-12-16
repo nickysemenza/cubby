@@ -28,7 +28,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
-import { providerFor } from "@cubby/shared/ai/models";
+import { providerFor } from "@cubby/schemas/values/ai/models";
 import type { Database } from "~/server/db";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";

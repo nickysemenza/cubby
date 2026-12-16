@@ -8,7 +8,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MessageIntakeEntityRef } from "@cubby/schemas/message-intake";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, inArray } from "drizzle-orm";
 
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";

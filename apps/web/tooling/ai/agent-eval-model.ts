@@ -3,11 +3,11 @@ import {
   type AiGatewayEnvironment,
   CUBBY_AI_GATEWAY_ID,
   proxiedAiGatewayMetadata,
-} from "@cubby/shared/ai/gateway-metadata";
+} from "../../src/server/ai/gateway-metadata";
 import {
   gatewayProviderUrl,
   strippedHeaders,
-} from "@cubby/shared/ai/gateway-request";
+} from "../../src/server/ai/gateway-request";
 import { z } from "zod";
 import { describeErrorCauses } from "../../src/lib/error-diagnostics";
 import {

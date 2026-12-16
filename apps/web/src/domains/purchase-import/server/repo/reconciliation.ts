@@ -33,7 +33,7 @@ import {
   minorToMoney,
   moneyToMinor,
   nullableWholeCentToMinor,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/money";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 

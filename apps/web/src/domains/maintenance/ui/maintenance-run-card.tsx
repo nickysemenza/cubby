@@ -2,7 +2,7 @@ import type {
   MaintenanceRunSummary,
   MaintenanceStatus,
 } from "@cubby/schemas/maintenance";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import pluralize from "pluralize";

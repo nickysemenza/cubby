@@ -1,19 +1,19 @@
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import {
   ICONS,
   type CrossPlatformIconName,
   type IconName,
   type IconSpec,
-} from "@cubby/shared/icons";
+} from "@cubby/schemas/values/icons";
 import { recordEmojiInput } from "@cubby/schemas/emoji";
 import { generatedHeader } from "./artifacts.ts";
 import type { EntityArtifacts } from "./entities/declarations.ts";
 
 /**
- * Renders `packages/shared/src/icons.ts` into one web module per used icon
+ * Renders `packages/schemas/src/values/icons.ts` into one web module per used icon
  * (`apps/web/src/ui/icons/<kebab-name>.gen.ts`) and the Swift `CubbyIcon`
  * enum. One module per icon keeps Phosphor's per-icon chunking: a barrel
  * would pull every glyph into each importer's dev graph.
@@ -52,7 +52,7 @@ export const entityEmoji = (entityKey: string): string => {
     !recordEmojiInput.unwrap().safeParse(emoji).success
   )
     throw new Error(
-      `packages/shared/src/icons.ts: entity ${entityKey} needs one emoji on ${name} (found ${JSON.stringify(emoji)})`,
+      `packages/schemas/src/values/icons.ts: entity ${entityKey} needs one emoji on ${name} (found ${JSON.stringify(emoji)})`,
     );
   return emoji;
 };
@@ -135,7 +135,7 @@ const validateIconRegistry = (): void => {
   }
   if (problems.length > 0)
     throw new Error(
-      `packages/shared/src/icons.ts:\n${problems.map((problem) => `- ${problem}`).join("\n")}`,
+      `packages/schemas/src/values/icons.ts:\n${problems.map((problem) => `- ${problem}`).join("\n")}`,
     );
 };
 
@@ -227,7 +227,7 @@ const renderSwift = (): EntityArtifacts => {
       `// swift-format-ignore-file
 
 /// Cubby's icon vocabulary on Apple platforms, named for meaning
-/// (\`packages/shared/src/icons.ts\`). Draw one with \`Image(_ icon:)\` or
+/// (\`packages/schemas/src/values/icons.ts\`). Draw one with \`Image(_ icon:)\` or
 /// \`systemImage: icon.systemName\`. Depends on nothing, so app extensions that
 /// do not link CubbyKit compile this file directly.
 nonisolated public enum CubbyIcon: String, Codable, Sendable, CaseIterable {
@@ -258,7 +258,7 @@ export const renderIconArtifacts = async (
   const unknown = [...used].filter((module) => !byModule.has(module)).sort();
   if (unknown.length > 0)
     throw new Error(
-      `Web source imports icon modules with no registry entry (packages/shared/src/icons.ts): ${unknown.join(", ")}`,
+      `Web source imports icon modules with no registry entry (packages/schemas/src/values/icons.ts): ${unknown.join(", ")}`,
     );
   const web: EntityArtifacts[] = [];
   for (const module of [...used].sort()) {

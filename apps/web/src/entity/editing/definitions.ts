@@ -12,7 +12,7 @@ import {
 import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
 import { unitMappingInput } from "@cubby/schemas/unitmapping";
-import { isNutrientKey } from "@cubby/usda";
+import { isNutrientKey } from "@cubby/schemas/usda-food";
 import type { QueryClient } from "@tanstack/react-query";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";

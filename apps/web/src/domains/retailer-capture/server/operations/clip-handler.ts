@@ -11,8 +11,8 @@ import {
   type BrowserLineEvidence,
 } from "@cubby/schemas/browser-companion";
 import type { ImageShortcode, VendorId } from "@cubby/schemas/identifiers";
-import { isErrorPageTitle } from "@cubby/shared/browser-capture";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import {
   canonicalOrderId,

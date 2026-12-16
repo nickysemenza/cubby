@@ -1,4 +1,4 @@
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import { expenseEconomicRoleSchema } from "./expense-fields";
 import {

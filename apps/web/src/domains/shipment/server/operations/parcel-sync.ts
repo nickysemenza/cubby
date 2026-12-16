@@ -12,8 +12,7 @@ import {
   type ParcelSyncMode,
   type ShipmentTrackingRegistrationStatus,
 } from "@cubby/schemas/parcel";
-import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -63,6 +62,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountState } from "~/server/generic/external-account/rpc";
+import { createLogger } from "~/server/observability/log";
 
 import {
   cronGateParcelHouseholdDefault,

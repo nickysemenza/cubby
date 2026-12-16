@@ -11,7 +11,7 @@ import {
   getNutrientKey,
   getNutrientUnitString,
   isTier1Nutrient,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import type { ReadonlyDeep } from "type-fest";
 
 import { labelNutritionMappings, productEvidence } from "~/lib/label-nutrition";

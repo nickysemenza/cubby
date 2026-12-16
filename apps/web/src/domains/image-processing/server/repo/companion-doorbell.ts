@@ -1,8 +1,7 @@
-import { createLogger } from "@cubby/worker-tracing";
-
 import { getImageProcessingNamespace } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
+import { createLogger } from "~/server/observability/log";
 
 import type { ImageProcessingCompanionRpc } from "../operations/rpc";
 

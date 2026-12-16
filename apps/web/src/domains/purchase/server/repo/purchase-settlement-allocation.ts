@@ -8,7 +8,7 @@ import {
   purchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import type { SettlementAllocationDraft } from "@cubby/schemas/purchase";
-import { cents, dollars } from "@cubby/shared";
+import { cents, dollars } from "@cubby/schemas/values/money";
 
 import { formatCurrency } from "~/lib/number-format";
 

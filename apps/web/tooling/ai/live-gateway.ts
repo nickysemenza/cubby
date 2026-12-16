@@ -2,14 +2,14 @@ import {
   type AiGatewayEnvironment,
   CUBBY_AI_GATEWAY_ID,
   proxiedAiGatewayMetadata,
-} from "@cubby/shared/ai/gateway-metadata";
-import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
+} from "../../src/server/ai/gateway-metadata";
+import { classifyFundingRefusal } from "../../src/server/ai/funding-refusal";
 import {
   gatewayProviderUrl,
   strippedHeaders,
   workersAiModel,
   workersAiRunRequest,
-} from "@cubby/shared/ai/gateway-request";
+} from "../../src/server/ai/gateway-request";
 import { z } from "zod";
 import { isModelPricingRead } from "./model-pricing-transport";
 import { modelSwapSchema, swapResponsesModel } from "./responses-model-swap";

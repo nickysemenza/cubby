@@ -24,7 +24,7 @@ import {
   type ListResultMembership,
   type PaginationParams,
 } from "@cubby/schemas/pagination";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";

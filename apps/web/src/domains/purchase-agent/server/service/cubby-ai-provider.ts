@@ -1,9 +1,18 @@
 import { isAdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
+  type ChatGatewayProvider,
+  type SupportedChatModel,
+  getChatModelConfig,
+  QUALITY_MODEL,
+} from "@cubby/schemas/values/ai/models";
+import type { AssistantMessage, Provider } from "@earendil-works/pi-ai";
+import { z } from "zod";
+
+import {
   type AiGatewayCallMetadata,
   aiGatewayMetadataSchema,
-} from "@cubby/shared/ai/gateway-metadata";
+} from "~/server/ai/gateway-metadata";
 import {
   type ChatGptInference,
   type GatewayQuery,
@@ -15,21 +24,13 @@ import {
   requestUrl,
   runUniversalGateway,
   type InferenceFunding,
-} from "@cubby/shared/ai/gateway-request";
-import {
-  type ChatGatewayProvider,
-  type SupportedChatModel,
-  getChatModelConfig,
-  QUALITY_MODEL,
-} from "@cubby/shared/ai/models";
+} from "~/server/ai/gateway-request";
 import {
   cubbyPiProviders,
   fundedCubbyPiProviders,
   type GatewayFetchFor,
   type RefusedAttempt,
-} from "@cubby/shared/ai/pi-providers";
-import type { AssistantMessage, Provider } from "@earendil-works/pi-ai";
-import { z } from "zod";
+} from "~/server/ai/pi-providers";
 
 import { type ContextRecorder, withContextCapture } from "./context-breakdown";
 import type { AgentGateway, PurchaseAgentEnvironment } from "./environment";

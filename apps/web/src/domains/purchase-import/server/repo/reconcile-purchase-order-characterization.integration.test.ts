@@ -1,5 +1,5 @@
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { asc } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

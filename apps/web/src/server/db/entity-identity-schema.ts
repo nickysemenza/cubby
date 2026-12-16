@@ -1,4 +1,7 @@
-import { SHORTCODE_PREFIX, type ShortcodeType } from "@cubby/shared";
+import {
+  SHORTCODE_PREFIX,
+  type ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
 import { type SQL, sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
