@@ -1,14 +1,17 @@
 /**
  * Pure tree-rollup for per-location inventory valuation — no DB/IO, so it's
- * unit-testable in isolation. `repo/location/valuation.ts`'s
- * `computeLocationValuations` feeds it the repo's read, on demand, on every
- * call — there is no persisted result.
+ * unit-testable in isolation. The location drain publishes its rollup from
+ * the latest inventory snapshots.
  *
  * `direct` = items placed at a location; `total` = direct + all descendants.
  */
 
 import type { LocationId } from "@cubby/schemas/identifiers";
-import type { LocationValuation } from "@cubby/schemas/location";
+import type { InventoryValuationBasis } from "@cubby/schemas/inventory";
+import type {
+  LocationValuation,
+  LocationValuationBasisEvidence,
+} from "@cubby/schemas/location";
 import { isMiscProduct } from "@cubby/schemas/values/constants";
 import { round2 } from "@cubby/schemas/values/money";
 
@@ -19,6 +22,8 @@ interface DirectAgg {
   valuation: number;
   itemCount: number;
   priced: number;
+  receipt: number;
+  averagePaid: number;
   missingPricing: number;
   missingConversion: number;
   unknownValuation: number;
@@ -39,6 +44,8 @@ const emptyAgg = (): DirectAgg => ({
   valuation: 0,
   itemCount: 0,
   priced: 0,
+  receipt: 0,
+  averagePaid: 0,
   missingPricing: 0,
   missingConversion: 0,
   unknownValuation: 0,
@@ -57,6 +64,7 @@ export function rollupLocationValuations(
   entries: {
     locationId: LocationId;
     valuation: number | null;
+    valuationBasis?: InventoryValuationBasis | null;
     valuationGap?: "price" | "conversion" | "unknown";
     placement?: "stock" | "installed";
     productName: string;
@@ -67,7 +75,10 @@ export function rollupLocationValuations(
     /** Effective price of the SKU this location IS, when it is one. */
     productPrice?: number | null;
   }[],
-): Map<LocationId, LocationValuation> {
+): Map<
+  LocationId,
+  LocationValuation & { basis: LocationValuationBasisEvidence }
+> {
   const direct = new Map<LocationId, DirectAgg>();
   for (const e of entries) {
     let agg = direct.get(e.locationId);
@@ -89,6 +100,8 @@ export function rollupLocationValuations(
     if (e.valuation !== null) {
       agg.valuation += e.valuation;
       agg.priced += 1;
+      if (e.valuationBasis === "receipt") agg.receipt += 1;
+      if (e.valuationBasis === "average_paid") agg.averagePaid += 1;
     } else if (e.valuationGap === "conversion") {
       agg.missingConversion += 1;
     } else if (e.valuationGap === "unknown") {
@@ -127,15 +140,18 @@ export function rollupLocationValuations(
     }
   }
 
-  const rollups = new Map<LocationId, LocationValuation>();
+  type Rollup = LocationValuation & { basis: LocationValuationBasisEvidence };
+  const rollups = new Map<LocationId, Rollup>();
   const visiting = new Set<LocationId>();
-  const computeTotal = (id: LocationId): LocationValuation => {
+  const computeTotal = (id: LocationId): Rollup => {
     const memo = rollups.get(id);
     if (memo) return memo;
     const d = direct.get(id) ?? emptyAgg();
     let totalValuation = d.valuation;
     let totalItemCount = d.itemCount;
     let tPriced = d.priced;
+    let tReceipt = d.receipt;
+    let tAveragePaid = d.averagePaid;
     let tMissing = d.missingPricing;
     let tConversion = d.missingConversion;
     let tUnknown = d.unknownValuation;
@@ -153,6 +169,8 @@ export function rollupLocationValuations(
         totalValuation += ct.totalValuation;
         totalItemCount += ct.totalItemCount;
         tPriced += ct.total.priced;
+        tReceipt += ct.basis.total.receipt;
+        tAveragePaid += ct.basis.total.averagePaid;
         tMissing += ct.total.missingPricing;
         tConversion += ct.total.missingConversion ?? 0;
         tUnknown += ct.total.unknownValuation ?? 0;
@@ -164,7 +182,11 @@ export function rollupLocationValuations(
       }
       visiting.delete(id);
     }
-    const v: LocationValuation = {
+    const v: Rollup = {
+      basis: {
+        direct: { receipt: d.receipt, averagePaid: d.averagePaid },
+        total: { receipt: tReceipt, averagePaid: tAveragePaid },
+      },
       directValuation: round2(d.valuation),
       totalValuation: round2(totalValuation),
       directItemCount: d.itemCount,

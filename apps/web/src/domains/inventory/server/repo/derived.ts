@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/values/filter";
 import { and, inArray } from "drizzle-orm";
 
+import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product } from "~/server/db/schema";
@@ -25,43 +26,48 @@ import {
 } from "./ownership";
 import { loadInventoryValuationFacts } from "./valuation";
 
-const inventoryValuationCompute: DerivedCompute = async (db, ids) => {
-  const rows = await unwrapDb(db)
-    .select({
-      id: inventoryEntry.id,
-      productId: inventoryEntry.productId,
-      amountValue: inventoryEntry.amountValue,
-      amountUnit: inventoryEntry.amountUnit,
-    })
-    .from(inventoryEntry)
-    .where(
-      and(
-        // SAFETY: the drain passes ids of `inventory.valuation` marks only.
-        inArray(inventoryEntry.id, ids as InventoryId[]),
-        notDeleted(inventoryEntry),
-      ),
-    );
-  const valuations = await loadInventoryValuationFacts(db, rows);
-  const out = new Map<string, DerivedComputed>();
-  for (const row of rows) {
-    const facts = valuations.get(row.id);
-    if (!facts) throw new Error("Inventory valuation omitted an admitted row");
-    const value = facts.value;
-    out.set(row.id, {
-      value,
-      sort: value,
-      decision: {
-        outcome:
-          value === null
-            ? { kind: "empty", reason: "unset" }
-            : { kind: "value" },
-        provenance: { kind: "computed" },
-        evidence: facts.evidence,
-      },
-    });
-  }
-  return out;
-};
+export const inventoryValuationCompute =
+  (usdaClient?: UsdaFoodBatchPort): DerivedCompute =>
+  async (db, ids) => {
+    const rows = await unwrapDb(db)
+      .select({
+        id: inventoryEntry.id,
+        productId: inventoryEntry.productId,
+        amountValue: inventoryEntry.amountValue,
+        amountUnit: inventoryEntry.amountUnit,
+        sourceExpenseId: inventoryEntry.sourceExpenseId,
+        sourcePurchaseId: inventoryEntry.sourcePurchaseId,
+      })
+      .from(inventoryEntry)
+      .where(
+        and(
+          // SAFETY: the drain passes ids of `inventory.valuation` marks only.
+          inArray(inventoryEntry.id, ids as InventoryId[]),
+          notDeleted(inventoryEntry),
+        ),
+      );
+    const valuations = await loadInventoryValuationFacts(db, rows, usdaClient);
+    const out = new Map<string, DerivedComputed>();
+    for (const row of rows) {
+      const facts = valuations.get(row.id);
+      if (!facts)
+        throw new Error("Inventory valuation omitted an admitted row");
+      const value = facts.value;
+      out.set(row.id, {
+        value,
+        sort: value,
+        decision: {
+          outcome:
+            value === null
+              ? { kind: "empty", reason: "unset" }
+              : { kind: "value" },
+          provenance: { kind: "computed" },
+          evidence: facts.evidence,
+        },
+      });
+    }
+    return out;
+  };
 
 const inventoryOwnershipCompute: DerivedCompute = async (db, ids) => {
   const rows = await unwrapDb(db)
@@ -165,5 +171,5 @@ export const productOwnershipCompute: DerivedCompute = async (db, ids) => {
 
 export const inventoryDerivedComputes = {
   "inventory.ownership": inventoryOwnershipCompute,
-  "inventory.valuation": inventoryValuationCompute,
+  "inventory.valuation": inventoryValuationCompute(),
 };

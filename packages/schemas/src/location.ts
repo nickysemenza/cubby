@@ -85,6 +85,18 @@ export const locationPickerSortableFields = [
  */
 export type LocationValuation = z.infer<typeof locationValuation>;
 
+const locationValuationBasisCounts = z.object({
+  receipt: z.number().int().nonnegative(),
+  averagePaid: z.number().int().nonnegative(),
+});
+export const locationValuationBasisEvidence = z.object({
+  direct: locationValuationBasisCounts,
+  total: locationValuationBasisCounts,
+});
+export type LocationValuationBasisEvidence = z.infer<
+  typeof locationValuationBasisEvidence
+>;
+
 export const locationValuationSummaryOut = z.object({
   total: money,
   locations: z.array(locationRefOut.extend({ value: money })),
