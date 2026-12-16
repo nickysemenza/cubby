@@ -220,6 +220,8 @@ describe("shipment settlement", () => {
     await intake((await invoice(first, 40, "SYNTHETIC-TRACK-1")).id);
     expect((await read()).financialReconciliation).toMatchObject({
       status: "pending",
+      pendingShipmentAmount: 40,
+      projectedTotal: 0,
       expectedRemainder: 60,
       postedTotal: 0,
     });
@@ -229,6 +231,9 @@ describe("shipment settlement", () => {
     });
     expect((await reconcile(posting.id)).kind).toBe("allocated_existing");
     expect((await reconcile(posting.id)).kind).toBe("noop");
+    expect(
+      (await read()).financialReconciliation?.pendingShipmentAmount,
+    ).toBeUndefined();
     expect((await read()).financialReconciliation).toMatchObject({
       status: "partly_settled",
       expectedRemainder: 20,
@@ -439,6 +444,23 @@ describe("shipment settlement", () => {
       expectedRemainder: 60,
       postedTotal: 0,
     });
+  });
+
+  it("hides a pending amount when another bank row or shipment fits", async () => {
+    const { book, invoice, statement, intake } = await fixture();
+    const purchase = await book();
+    const pending = async () =>
+      (await readPurchaseById(ctx.db, purchase.id)).financialReconciliation
+        ?.pendingShipmentAmount;
+    await intake((await invoice(first, 40, "SYNTHETIC-A")).id);
+    await statement(40, "pending");
+    expect(await pending()).toBe(40);
+    const duplicate = await statement(40, "pending");
+    expect(await pending()).toBeUndefined();
+    await updateSeedBankTransaction(ctx.db, duplicate.id, { status: "void" });
+    expect(await pending()).toBe(40);
+    await intake((await invoice(first, 40, "SYNTHETIC-B")).id);
+    expect(await pending()).toBeUndefined();
   });
 
   it("leaves a posting unallocated when independent shipments both fit", async () => {

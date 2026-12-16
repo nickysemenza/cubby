@@ -86,6 +86,14 @@ function FinancialSettlement({
           </span>
         </Row>
       )}
+      {settlement.pendingShipmentAmount != null && (
+        <p className="text-sm text-muted-foreground">
+          {formatCurrency(settlement.pendingShipmentAmount, 2, {
+            fixedCents: true,
+          })}{" "}
+          of the remainder is pending at the bank.
+        </p>
+      )}
       {settlement.status === "mismatch" && settlement.delta != null && (
         <Row align="center" justify="between">
           <span className="text-sm text-muted-foreground">Delta</span>

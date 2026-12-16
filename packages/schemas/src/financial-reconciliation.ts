@@ -31,6 +31,8 @@ const financialReconciliationFields = {
 
 export const financialReconciliationSummary = z.object({
   status: financialReconciliationStatus,
+  /** Unallocated bank evidence included within the remainder. */
+  pendingShipmentAmount: money.finite().positive().optional(),
   ...financialReconciliationFields,
   /** Difference against linked bank evidence, when comparable. */
   delta: money.finite().nullable(),
