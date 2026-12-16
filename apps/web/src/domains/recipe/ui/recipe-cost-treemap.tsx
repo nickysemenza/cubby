@@ -1,11 +1,15 @@
+import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
+import {
+  escapeTooltipHtml,
+  orchardBaseOption,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { formatCurrency, formatPercent } from "~/lib/number-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
-import { ResponsiveTreeMap } from "~/ui/data-ink/nivo-responsive";
+import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -13,11 +17,7 @@ interface TreemapNode {
   name: string;
   /** The ingredient's public id — null for a sub-recipe row (nothing to link). */
   ingredientId: string | null;
-  // Unique identity per rendered cell: the recipeSectionIngredient row id.
-  // `ingredientId` is NOT unique here — the same
-  // ingredient can legitimately appear in multiple sections (or twice in one),
-  // so keying cells by it produced React "duplicate key" warnings. The public
-  // id is kept for the ingredient link; `rowKey` is the stable per-row key.
+  /** Unique per-row key (the recipeSectionIngredient row id). */
   rowKey: string;
   value: number; // Cost in dollars
   percentage: number;
@@ -47,7 +47,6 @@ export default function RecipeCostTreemap({
             : "Unknown";
 
       const ingredientId = ing.type === "ingredient" ? ing.ingredient.id : null;
-      // ing.id is the recipeSectionIngredient row id — unique per rendered cell.
       const rowKey = ing.id;
 
       const priceResult = ing.priceInfo?.price;
@@ -104,43 +103,73 @@ export default function RecipeCostTreemap({
 }
 
 function Treemap({ data }: { data: TreemapNode }) {
-  const pricedData = useMemo(
-    () => ({
-      ...data,
-      children: data.children?.filter((node) => node.hasPrice),
-    }),
+  const tokens = useChartTokens();
+  const pricedItems = useMemo(
+    () => (data.children ?? []).filter((node) => node.hasPrice),
     [data],
   );
+
+  const option = useMemo((): EChartsCoreOption => {
+    const tileFill = tokens.resolveColor("var(--chart-seq-5)");
+    return {
+      ...orchardBaseOption(tokens),
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const raw = (params as { data?: { label?: string; value?: number; percentage?: number } })?.data;
+          if (!raw?.label) return "";
+          const pct = formatPercent((raw.percentage ?? 0) / 100, {
+            maximumFractionDigits: 1,
+          });
+          return `${escapeTooltipHtml(raw.label)}: <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(raw.value ?? 0))}</strong> (${escapeTooltipHtml(pct)})`;
+        },
+      },
+      series: [
+        {
+          type: "treemap",
+          roam: false,
+          nodeClick: false,
+          breadcrumb: { show: false },
+          left: 4,
+          right: 4,
+          top: 4,
+          bottom: 4,
+          itemStyle: {
+            borderColor: tokens.border,
+            borderWidth: 1,
+            gapWidth: 2,
+          },
+          label: {
+            show: true,
+            color: tokens.background,
+            fontFamily: tokens.fontSans,
+            fontSize: 11,
+            formatter: (params: unknown) => {
+              const raw = (params as { data?: { label?: string } })?.data;
+              return raw?.label ?? "";
+            },
+          },
+          // Key each tile by unique `rowKey` (`id`), preserving display text in `label`
+          // so duplicate ingredient names across sections never collide.
+          data: pricedItems.map((node) => ({
+            id: node.rowKey,
+            name: node.rowKey,
+            label: node.name,
+            value: node.value,
+            percentage: node.percentage,
+            itemStyle: { color: tileFill },
+          })),
+        },
+      ],
+    };
+  }, [tokens, pricedItems]);
+
   return (
     <div>
       <div style={{ height: 300 }}>
-        <ResponsiveTreeMap
-          data={pricedData}
-          identity="rowKey"
-          value="value"
-          leavesOnly
-          innerPadding={2}
-          outerPadding={4}
-          label={(node) => node.data.name}
-          labelSkipSize={36}
-          labelTextColor="var(--background)"
-          colors={() => "var(--chart-seq-5)"}
-          // Nivo's default 0.33 opacity washes out the surface behind light labels.
-          nodeOpacity={1}
-          borderWidth={1}
-          borderColor="var(--border)"
-          theme={nivoChartTheme}
-          {...nivoMotion}
-          tooltip={({ node }) => (
-            <ChartTooltip>
-              {node.data.name}: {formatCurrency(node.value)} (
-              {formatPercent(node.data.percentage / 100, {
-                maximumFractionDigits: 1,
-              })}
-              )
-            </ChartTooltip>
-          )}
-
+        <EChart
+          option={option}
           ariaLabel="Recipe cost by ingredient. Unpriced ingredients are listed separately and excluded from tile areas."
         />
       </div>

@@ -2,10 +2,7 @@ import type { ExpenseFilters } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import {
-  RecordChartLabel,
-  RecordChartTick,
-} from "~/entity/components/record-mark";
+import { RecordChartLabel } from "~/entity/components/record-mark";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCurrency } from "~/lib/number-format";
@@ -45,6 +42,7 @@ export function SpendingCategoryBreakdown({
         ? ready.rows.map((row) => ({
             key: row.key,
             label: row.label,
+            emoji: row.emoji ?? null,
             net:
               ready.cells.find((cell) => cell.rowKey === row.key)?.current
                 .net ?? 0,
@@ -100,7 +98,7 @@ export function SpendingCategoryBreakdown({
         labelKey="label"
         idKey="key"
         topN={14}
-        margin={{ top: 10, right: 40, bottom: 40, left: 180 }}
+        margin={{ top: 10, right: 40, bottom: 32, left: 180 }}
         color={(row) =>
           row.net < 0
             ? "var(--chart-negative)"
@@ -108,16 +106,10 @@ export function SpendingCategoryBreakdown({
               ? "var(--chart-neutral)"
               : "var(--chart-1)"
         }
-        // Uncategorized and Unclassified are unreconciled gaps, not spend
-        // classes: they draw hatched in the chart and its rows.
         pattern={(row) => (UNRESOLVED.has(row.key) ? "hatch" : undefined)}
-        renderTick={(tick) => (
-          <RecordChartTick
-            entity="spendingCategory"
-            {...tick}
-            identityById={identityByKey}
-          />
-        )}
+        formatAxisLabel={(row) =>
+          row.emoji ? `${row.emoji} ${row.label}` : row.label
+        }
         renderLabel={(row) => (
           <RecordChartLabel
             entity="spendingCategory"

@@ -1,17 +1,19 @@
 import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
-import { useMemo } from "react";
+import type { EChartsCoreOption } from "echarts/core";
+import { useCallback, useMemo } from "react";
 
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
-  nivoBarChrome,
-  nivoChartTheme,
-  nivoCurrencyAxis,
-  sunroomHatchDefs,
-} from "~/lib/nivo-theme";
+  escapeTooltipHtml,
+  formatCurrencyAxisTick,
+  orchardAxisStyle,
+  orchardBaseOption,
+  patternedItemStyle,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
-import { ChartSwatch, NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
-import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
+import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
+import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
 
@@ -28,21 +30,10 @@ type MonthDatum = {
 const COMMITTED_COLOR = "var(--chart-6)";
 
 /**
- * Net spend bucketed by calendar month — the "cadence" lens over the filtered
- * set, sourced from `expense.analytics`'s server-side `monthly` aggregate
- * (grouped SQL sums), not a client-side reduction over a raw expense fetch.
- * Recurring installments (a hotel payment N/11, a recurring subscription) and
- * seasonal rhythm show up as a repeating pattern across the x-axis in a way a
- * flat total or a cumulative curve can't surface.
- *
- * Each bar stacks the settled part (`actual - credits`) under the committed
- * part, which is hatched: planned spend is not money that has left yet. The
- * two always add to the server's `net`.
- *
- * Expenses are real-world negative sometimes (refunds, a large family
- * contribution) — a month's *net* can legitimately be negative, so it is
- * never filtered out; it renders as a bar below the zero line, colored
- * distinctly from positive spend.
+ * Net spend bucketed by calendar month — sourced from `expense.analytics`'s
+ * server-side `monthly` aggregate. Each bar stacks settled (`actual - credits`)
+ * with hatched committed (`future`) spend using `stackStrategy: "samesign"` so
+ * negative net months hang cleanly below zero.
  */
 export function MonthlySpend({
   monthly,
@@ -52,6 +43,7 @@ export function MonthlySpend({
   /** Home dashboards need the same honest aggregate in a shorter, quieter frame. */
   compact?: boolean;
 }) {
+  const tokens = useChartTokens();
   const data = useMemo(
     (): MonthDatum[] =>
       monthly.map((row) => ({
@@ -64,6 +56,111 @@ export function MonthlySpend({
     [monthly],
   );
 
+  const currentMonth = data.at(-1)?.month;
+  const settledColor = useCallback(
+    (d: MonthDatum) => {
+      if (d.settled < 0) return "var(--chart-negative)";
+      if (!compact) return "var(--chart-1)";
+      return d.month === currentMonth ? "var(--chart-1)" : "var(--chart-2)";
+    },
+    [compact, currentMonth],
+  );
+  const hasCommitted = data.some((d) => d.committed !== 0);
+
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    const stride = Math.max(1, Math.ceil(data.length / 12));
+    const committedStyle = patternedItemStyle(COMMITTED_COLOR, "hatch", tokens);
+
+    return {
+      ...orchardBaseOption(tokens),
+      grid: compact
+        ? { top: 8, right: 8, bottom: 26, left: 48 }
+        : { top: 10, right: 16, bottom: 48, left: 64 },
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : [params];
+          const first = items[0] as { dataIndex?: number } | undefined;
+          const d =
+            typeof first?.dataIndex === "number"
+              ? data[first.dataIndex]
+              : undefined;
+          if (!d) return "";
+          const netColor = tokens.resolveColor(
+            d.net < 0 ? "var(--chart-negative)" : "var(--chart-1)",
+          );
+          return [
+            `<div style="margin-bottom:3px;font-weight:500;">${escapeTooltipHtml(d.label)}</div>`,
+            `<div>Net <strong style="color:${netColor};font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(d.net))}</strong></div>`,
+            d.committed !== 0
+              ? `<div style="margin-top:2px;color:${tokens.mutedForeground};font-size:11px;">incl. <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(d.committed))}</strong> committed</div>`
+              : "",
+          ].join("");
+        },
+      },
+      xAxis: {
+        type: "category",
+        data: data.map((d) => d.label),
+        ...axis,
+        splitLine: { show: false },
+        axisLabel: {
+          ...axis.axisLabel,
+          rotate: compact ? 0 : -45,
+          interval: (index: number) =>
+            index % stride === 0 || index === data.length - 1,
+        },
+      },
+      yAxis: {
+        type: "value",
+        ...axis,
+        splitNumber: 5,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (val: number) => formatCurrencyAxisTick(val),
+        },
+      },
+      series: [
+        {
+          name: "Settled",
+          type: "bar",
+          stack: "monthly",
+          stackStrategy: "samesign",
+          barMaxWidth: 28,
+          data: data.map((d) => ({
+            value: d.settled,
+            itemStyle: {
+              color: tokens.resolveColor(settledColor(d)),
+              borderColor: tokens.card,
+              borderWidth: 1,
+              borderRadius: d.settled < 0 ? [0, 0, 2, 2] : [2, 2, 0, 0],
+            },
+          })),
+        },
+        ...(hasCommitted
+          ? [
+              {
+                name: "Committed",
+                type: "bar",
+                stack: "monthly",
+                stackStrategy: "samesign",
+                barMaxWidth: 28,
+                data: data.map((d) => ({
+                  value: d.committed,
+                  itemStyle: {
+                    ...committedStyle,
+                    borderRadius: [2, 2, 0, 0],
+                  },
+                })),
+              },
+            ]
+          : []),
+      ],
+    };
+  }, [tokens, data, compact, hasCommitted, settledColor]);
+
   if (data.length === 0) {
     return (
       <Visualization
@@ -74,28 +171,8 @@ export function MonthlySpend({
     );
   }
 
-  // Thin the month axis to ~12 labels — every bar labeled overlaps once the
-  // range spans years.
-  const stride = Math.ceil(data.length / 12);
-  const monthTicks = data
-    .map((d) => d.label)
-    .filter((_, i) => i % stride === 0);
-
-  // On a dashboard this chart sits beside other panels, so every bar in the
-  // accent made the accent mean nothing. Compact mode paints the quiet ramp and
-  // spends the accent on the single current month — which is also the figure
-  // the card headlines. The full-page chart is its own page's subject and
-  // keeps the accent.
-  const currentMonth = data.at(-1)?.month;
-  const settledColor = (d: MonthDatum) => {
-    if (d.settled < 0) return "var(--chart-negative)";
-    if (!compact) return "var(--chart-1)";
-    return d.month === currentMonth ? "var(--chart-1)" : "var(--chart-2)";
-  };
-  const hasCommitted = data.some((d) => d.committed !== 0);
-
   return (
-    <NivoChartCard
+    <ChartCard
       rows={[...data].reverse().map((d) => ({
         key: d.month,
         label: d.label,
@@ -123,59 +200,8 @@ export function MonthlySpend({
       }
     >
       <div className={compact ? "h-40" : "h-[300px]"}>
-        <ResponsiveBar
-          data={data}
-          keys={["settled", "committed"]}
-          indexBy="label"
-          margin={
-            compact
-              ? { top: 8, right: 8, bottom: 28, left: 46 }
-              : { top: 10, right: 20, bottom: 50, left: 70 }
-          }
-          padding={0.3}
-          colors={({ id, data: d }) =>
-            id === "committed" ? COMMITTED_COLOR : settledColor(d)
-          }
-          {...sunroomHatchDefs([
-            { key: "committed", color: COMMITTED_COLOR, pattern: "hatch" },
-          ])}
-          {...nivoBarChrome}
-          axisBottom={{
-            tickSize: 0,
-            tickPadding: compact ? 5 : 8,
-            tickRotation: compact ? 0 : -45,
-            tickValues: monthTicks,
-          }}
-          axisLeft={nivoCurrencyAxis}
-          // Per-bar value labels collide on narrow bars; the tooltip carries
-          // the exact figure on hover, and ⇄ Rows lists every month.
-          enableLabel={false}
-          enableGridX={false}
-          enableGridY
-          tooltip={({ data: d }) => (
-            <ChartTooltip>
-              <div className="mb-0.5 font-medium">{d.label}</div>
-              <div>
-                Net{" "}
-                <strong
-                  style={{
-                    color:
-                      d.net < 0 ? "var(--chart-negative)" : "var(--chart-1)",
-                  }}
-                >
-                  {formatCurrency(d.net)}
-                </strong>
-              </div>
-              {d.committed !== 0 ? (
-                <div className="text-muted-foreground">
-                  incl. <strong>{formatCurrency(d.committed)}</strong> committed
-                </div>
-              ) : null}
-            </ChartTooltip>
-          )}
-          theme={nivoChartTheme}
-        />
+        <EChart option={option} ariaLabel="Net spend by month" />
       </div>
-    </NivoChartCard>
+    </ChartCard>
   );
 }

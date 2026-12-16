@@ -91,7 +91,7 @@ const trackerStatusSchema = z.union([projectStatusSchema, taskStatusSchema]);
 
 /**
  * Project/task status -> chart fill color, using the warm chart tokens.
- * Single source of truth for SVG/nivo charts (which can't use Tailwind classes).
+ * Single source of truth for Canvas/SVG charts (which can't use Tailwind classes).
  */
 export function getStatusChartColor(value: string | null | undefined): string {
   const tone = statusTone(

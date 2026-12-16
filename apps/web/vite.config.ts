@@ -542,7 +542,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
     // schema.shape during Product startup. Keep its default initialization graph.
     //   - @base-ui was tried and reverted: its grouped chunk is 243KB (80KB gzip)
     //     but the landing page only uses ~7KB of it, so grouping would drag
-    //     lazy-route dialog/sheet code into first paint. Lazy-only deps (@nivo,
+    //     lazy-route dialog/sheet code into first paint. Lazy-only deps (echarts,
     //     markdown, cmdk) remain split for the same reason.
     // Scoped to `client` so it never reshapes the CF Worker SSR bundle (single entry).
     environments: {

@@ -1,14 +1,20 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import type { EChartsCoreOption } from "echarts/core";
+import { useCallback, useMemo, useState } from "react";
 
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
+import {
+  escapeTooltipHtml,
+  orchardAxisStyle,
+  orchardBaseOption,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { nivoChartTheme } from "~/lib/nivo-theme";
 import { formatCount } from "~/lib/number-format";
-import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
-import { ResponsiveLine } from "~/ui/data-ink/nivo-responsive";
+import { ChartCard } from "~/ui/data-ink/chart-card";
+import { EChart } from "~/ui/data-ink/echarts";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
@@ -25,6 +31,7 @@ export function MeasurementChart({
   active: boolean;
 }) {
   const [days, setDays] = useState(30);
+  const tokens = useChartTokens();
   const result = useQuery({
     ...health.series.queryOptions({ type, member, days }),
     gcTime: 0,
@@ -38,8 +45,10 @@ export function MeasurementChart({
   }));
   const latest = points.at(-1);
   const unit = displayUnit(type, rawUnit);
-  const format = (v: number) =>
-    [formatCount(v, 2), unit].filter(Boolean).join(" ");
+  const format = useCallback(
+    (v: number) => [formatCount(v, 2), unit].filter(Boolean).join(" "),
+    [unit],
+  );
   const today = householdLocalDate();
   const byDay = new Map(points.map((p) => [p.day, p.value]));
   const data = Array.from({ length: days }, (_, i) => {
@@ -47,11 +56,86 @@ export function MeasurementChart({
     return { x, y: byDay.get(x) ?? null };
   });
   const values = points.map((p) => p.value);
-  const low = Math.min(...values);
-  const high = Math.max(...values);
+  const low = values.length ? Math.min(...values) : 0;
+  const high = values.length ? Math.max(...values) : 1;
   const pad = (high - low) * 0.12 || Math.abs(low) * 0.02 || 1;
+
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    const primary = tokens.resolveColor("var(--chart-1)");
+    const mid = Math.floor(days / 2);
+
+    return {
+      ...orchardBaseOption(tokens),
+      grid: { top: 14, right: 24, bottom: 32, left: 56 },
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "axis",
+        axisPointer: {
+          type: "line",
+          lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
+        },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : [params];
+          const first = items[0] as
+            | { dataIndex?: number; value?: number | null }
+            | undefined;
+          const pt =
+            typeof first?.dataIndex === "number"
+              ? data[first.dataIndex]
+              : undefined;
+          if (!pt || pt.y == null) return "";
+          return `${escapeTooltipHtml(formatCalendarDay(pt.x, "dateShort"))} · <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(format(pt.y))}</strong>`;
+        },
+      },
+      xAxis: {
+        type: "category",
+        boundaryGap: false,
+        data: data.map((p) => p.x),
+        ...axis,
+        splitLine: { show: false },
+        axisLabel: {
+          ...axis.axisLabel,
+          interval: (index: number) =>
+            index === 0 || index === mid || index === data.length - 1,
+          formatter: (v: string) => formatCalendarDay(v, "monthDay"),
+        },
+      },
+      yAxis: {
+        type: "value",
+        min: low - pad,
+        max: high + pad,
+        splitNumber: 4,
+        ...axis,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (v: number) => formatCount(v, 2),
+        },
+      },
+      series: [
+        {
+          name: "Daily reading",
+          type: "line",
+          connectNulls: false,
+          data: data.map((p) => p.y),
+          symbol: "circle",
+          symbolSize: days === 90 ? 4 : 6,
+          itemStyle: {
+            color: primary,
+            borderColor: tokens.card,
+            borderWidth: days === 90 ? 0 : 1,
+          },
+          lineStyle: {
+            color: primary,
+            width: 2,
+          },
+        },
+      ],
+    };
+  }, [tokens, data, days, low, high, pad, format]);
+
   return (
-    <NivoChartCard
+    <ChartCard
       title={latest ? format(latest.value) : "Daily readings"}
       meta={
         latest
@@ -96,53 +180,9 @@ export function MeasurementChart({
         </Description>
       ) : (
         <div className="h-64 min-w-0">
-          <ResponsiveLine
-            data={[{ id: "Daily reading", data }]}
-            theme={nivoChartTheme}
-            animate={false}
-            margin={{ top: 14, right: 33, bottom: 34, left: 56 }}
-            xScale={{ type: "point" }}
-            yScale={{
-              type: "linear",
-              min: low - pad,
-              max: high + pad,
-              stacked: false,
-            }}
-            enableGridX={false}
-            gridYValues={4}
-            colors={["var(--chart-1)"]}
-            lineWidth={2}
-            pointSize={days === 90 ? 4 : 6}
-            pointColor="var(--chart-1)"
-            pointBorderColor="var(--card)"
-            pointBorderWidth={days === 90 ? 0 : 1}
-            useMesh
-            axisLeft={{
-              tickValues: 4,
-              tickSize: 0,
-              tickPadding: 8,
-              format: (v) => formatCount(Number(v), 2),
-            }}
-            axisBottom={{
-              tickSize: 0,
-              tickPadding: 9,
-              tickValues: data
-                .filter(
-                  (_, i) =>
-                    i === 0 || i === Math.floor(days / 2) || i === days - 1,
-                )
-                .map((p) => p.x),
-              format: (v) => formatCalendarDay(String(v), "monthDay"),
-            }}
-            tooltip={({ point }) => (
-              <div className="rounded-md border bg-card px-3 py-2 text-sm shadow-sm">
-                {formatCalendarDay(String(point.data.x), "dateShort")} ·{" "}
-                {format(Number(point.data.y))}
-              </div>
-            )}
-          />
+          <EChart option={option} ariaLabel="Daily measurements" />
         </div>
       )}
-    </NivoChartCard>
+    </ChartCard>
   );
 }

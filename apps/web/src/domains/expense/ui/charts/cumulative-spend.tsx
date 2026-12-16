@@ -9,8 +9,7 @@ import { TrendIcon } from "~/ui/icons/trend.gen";
 /**
  * Monthly cumulative net spend — the analytics-view lens over
  * `expense.analytics`'s `cumulative` aggregate (a running sum the server
- * already computed over `monthly`). Point scale (not time scale) since the
- * server buckets by calendar month, same axis convention as `MonthlySpend`.
+ * already computed over `monthly`).
  */
 export function CumulativeSpend({
   cumulative,
@@ -37,24 +36,11 @@ export function CumulativeSpend({
   const minY = Math.min(0, ...ys);
   const maxY = Math.max(0, ...ys);
 
-  const stride = Math.ceil(points.length / 12);
-  const monthTicks = points.map((p) => p.x).filter((_, i) => i % stride === 0);
-
   return (
     <SpendTrend
-      data={[{ id: "Cumulative net", data: points }]}
-      margin={{ top: 20, right: 30, bottom: 50, left: 70 }}
-      xScale={{ type: "point" }}
-      yScale={{
-        type: "linear",
-        min: minY < 0 ? minY * 1.1 : 0,
-        max: Math.max(maxY * 1.1, 10),
-      }}
-      axisBottom={{
-        tickRotation: -45,
-        tickValues: monthTicks,
-      }}
-      colors={["var(--chart-1)"]}
+      data={[{ id: "Cumulative net", color: "var(--chart-1)", data: points }]}
+      yMin={minY < 0 ? minY * 1.1 : 0}
+      yMax={Math.max(maxY * 1.1, 10)}
       rows={[...cumulative].reverse().map((p) => ({
         key: p.month,
         label: monthLabel(p.month),
@@ -62,7 +48,6 @@ export function CumulativeSpend({
         color: p.cumulativeNet < 0 ? "var(--chart-negative)" : "var(--chart-1)",
       }))}
       rowsLabel="Cumulative net spend by month"
-      // A running total: its last row already is the total.
       total={null}
     />
   );

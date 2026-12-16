@@ -1,5 +1,5 @@
-/* oxlint-disable jsx-a11y/prefer-tag-over-role -- Nivo forwards this role to SVG; grouping keeps nested links and buttons accessible. */
-import type { NodeComponentProps } from "@nivo/tree";
+import { useNavigate } from "@tanstack/react-router";
+import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
 import {
@@ -15,14 +15,15 @@ import {
   type LocationHierarchyNode,
   useLocationHierarchy,
 } from "~/entity/hooks/use-location-hierarchy";
-import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
-import { formatCount } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
-import { ChartSwatch } from "~/ui/data-ink/nivo-chart-card";
 import {
-  ResponsiveSunburst,
-  ResponsiveTree,
-} from "~/ui/data-ink/nivo-responsive";
+  CHART_PALETTE_VARS,
+  escapeTooltipHtml,
+  orchardBaseOption,
+  useChartTokens,
+} from "~/lib/chart-theme";
+import { formatCount } from "~/lib/number-format";
+import { ChartSwatch } from "~/ui/data-ink/chart-card";
+import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Grid } from "~/ui/surfaces/grid";
@@ -30,18 +31,6 @@ import { Grid } from "~/ui/surfaces/grid";
 export type HierarchyEntity = "location" | "productCategory";
 
 const NEUTRAL_INK = "var(--chart-neutral)";
-
-/** Categorical stops for branches that declare no ink of their own. */
-const BRANCH_PALETTE = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-6)",
-  "var(--chart-7)",
-  "var(--chart-8)",
-] as const;
 
 /** One node of any parent-linked entity's rolled-up count tree. */
 interface HierarchyNode {
@@ -58,7 +47,6 @@ interface HierarchyNode {
   children?: HierarchyNode[];
 }
 
-/** A category's feature ink, or null when it has none and takes its branch hue. */
 function declaredCategoryColor(node: CategoryHierarchyNode): string | null {
   if (node.id === CATEGORY_HIERARCHY_ROOT_ID) return null;
   const color = categoryNodeColor(node);
@@ -93,7 +81,6 @@ type HierarchyStateProps = {
   children: (data: HierarchyNode) => React.ReactNode;
 };
 
-/** Each entity's own query, so a page only fetches the tree it shows. */
 function HierarchyState(props: HierarchyStateProps) {
   return props.entity === "location" ? (
     <LocationHierarchyState {...props} />
@@ -155,11 +142,6 @@ function HierarchyResult({
 
 const hierarchyColor = (node: HierarchyNode) => node.color ?? NEUTRAL_INK;
 
-/**
- * The first level that actually branches: a single household root (or a
- * synthetic "all" root over one top place) would otherwise paint every arc
- * one hue.
- */
 function branchingLevel(root: HierarchyNode): HierarchyNode {
   let node = root;
   while (node.children?.length === 1 && node.children[0])
@@ -167,11 +149,6 @@ function branchingLevel(root: HierarchyNode): HierarchyNode {
   return node;
 }
 
-/**
- * Gives each top branch its own categorical hue, inherited by its
- * descendants, unless a node declares its own ink. Neighbouring slices never
- * share one monochrome ramp, and the legend names each hue.
- */
 function withBranchHues(root: HierarchyNode): {
   data: HierarchyNode;
   branches: HierarchyNode[];
@@ -181,7 +158,7 @@ function withBranchHues(root: HierarchyNode): {
   const hues = new Map(
     ranked.map((child, index) => [
       child.id,
-      BRANCH_PALETTE[index % BRANCH_PALETTE.length],
+      CHART_PALETTE_VARS[index % CHART_PALETTE_VARS.length],
     ]),
   );
   const paint = (
@@ -205,52 +182,6 @@ function withBranchHues(root: HierarchyNode): {
   return {
     data,
     branches: ranked.flatMap((child) => painted.get(child.id) ?? []),
-  };
-}
-
-interface HierarchyTreeDatum extends HierarchyNode {
-  entity: HierarchyEntity;
-  children?: HierarchyTreeDatum[];
-}
-
-function TreeNode({ node }: NodeComponentProps<HierarchyTreeDatum>) {
-  return (
-    <g transform={`translate(${node.x}, ${node.y})`}>
-      <circle
-        r={4.5}
-        fill={node.data.total ? hierarchyColor(node.data) : "var(--background)"}
-        stroke="var(--muted-foreground)"
-      />
-      <foreignObject x={8} y={-12} width={180} height={24}>
-        <div className="flex h-6 items-center gap-1.5 truncate bg-background/80 pr-1 text-xs">
-          {node.data.linked ? (
-            <EntityRefLink
-              entity={node.data.entity}
-              id={node.data.id}
-              name={node.data.name}
-              bare
-              className="truncate"
-            />
-          ) : (
-            <span>{node.data.name}</span>
-          )}
-          <span className="text-muted-foreground tabular-nums">
-            {node.data.total}
-          </span>
-        </div>
-      </foreignObject>
-    </g>
-  );
-}
-
-function treeData(
-  node: HierarchyNode,
-  entity: HierarchyEntity,
-): HierarchyTreeDatum {
-  return {
-    ...node,
-    entity,
-    children: node.children?.map((child) => treeData(child, entity)),
   };
 }
 
@@ -291,15 +222,77 @@ function HierarchyLinks({
   );
 }
 
-function TidyTree({
-  data,
-  entity,
-}: {
-  data: HierarchyNode;
-  entity: HierarchyEntity;
-}) {
-  const prepared = useMemo(() => treeData(data, entity), [data, entity]);
-  // Nivo defaults to a dendrogram, which aligns leaves instead of preserving parent depth.
+interface EChartTreeNode {
+  name: string;
+  id: string;
+  linked: boolean;
+  total: number;
+  itemStyle: { color: string; borderColor: string; borderWidth: number };
+  children?: EChartTreeNode[];
+}
+
+function TidyTree({ data }: { data: HierarchyNode }) {
+  const tokens = useChartTokens();
+  const navigate = useNavigate();
+
+  const option = useMemo((): EChartsCoreOption => {
+    const toTree = (node: HierarchyNode): EChartTreeNode => ({
+      id: node.id,
+      name: `${node.name} (${formatCount(node.total)})`,
+      linked: node.linked,
+      total: node.total,
+      itemStyle: {
+        color: node.total
+          ? tokens.resolveColor(hierarchyColor(node))
+          : tokens.background,
+        borderColor: tokens.mutedForeground,
+        borderWidth: 1.5,
+      },
+      children: node.children?.map(toTree),
+    });
+
+    return {
+      ...orchardBaseOption(tokens),
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const raw = (params as { data?: { name?: string } })?.data;
+          return raw?.name ? escapeTooltipHtml(raw.name) : "";
+        },
+      },
+      series: [
+        {
+          type: "tree",
+          layout: "orthogonal",
+          orient: "LR",
+          initialTreeDepth: -1,
+          expandAndCollapse: false,
+          symbol: "circle",
+          symbolSize: 9,
+          top: 20,
+          bottom: 20,
+          left: 24,
+          right: 180,
+          lineStyle: {
+            color: tokens.border,
+            width: 1.25,
+          },
+          label: {
+            position: "right",
+            verticalAlign: "middle",
+            align: "left",
+            distance: 8,
+            color: tokens.foreground,
+            fontFamily: tokens.fontSans,
+            fontSize: 12,
+          },
+          data: [toTree(data)],
+        },
+      ],
+    };
+  }, [data, tokens]);
+
   return (
     <div className="max-h-[600px] overflow-auto">
       <div
@@ -308,19 +301,20 @@ function TidyTree({
           minWidth: Math.max(640, treeDepth(data) * 200 + 220),
         }}
       >
-        <ResponsiveTree
-          data={prepared}
-          identity="id"
-          mode="tree"
-          layout="left-to-right"
-          margin={{ top: 24, right: 200, bottom: 24, left: 20 }}
-          nodeComponent={TreeNode}
-          enableLabel={false}
-          linkColor="var(--border)"
-          theme={nivoChartTheme}
-          {...nivoMotion}
-          role="group"
-          ariaLabel={`${data.name} hierarchy; counts include descendants. Linked nodes open their records.`}
+        <EChart
+          option={option}
+          ariaLabel={`${data.name} hierarchy; counts include descendants.`}
+          interactive
+          onClick={(event) => {
+            const raw = event.data as
+              | { id?: string; linked?: boolean }
+              | undefined;
+            if (!raw?.linked || !raw.id) return;
+            void navigate({
+              to: "/$shortcode",
+              params: { shortcode: raw.id },
+            });
+          }}
         />
       </div>
     </div>
@@ -335,6 +329,13 @@ export function HierarchySunburst({ entity }: { entity: HierarchyEntity }) {
   );
 }
 
+interface EChartSunburstNode {
+  name: string;
+  value: number;
+  itemStyle: { color: string };
+  children?: EChartSunburstNode[];
+}
+
 function Sunburst({
   data: raw,
   entity,
@@ -342,28 +343,63 @@ function Sunburst({
   data: HierarchyNode;
   entity: HierarchyEntity;
 }) {
+  const tokens = useChartTokens();
   const { data, branches } = useMemo(() => withBranchHues(raw), [raw]);
   const populated = branches.filter((branch) => branch.total > 0);
+
+  const option = useMemo((): EChartsCoreOption => {
+    const toSunburst = (node: HierarchyNode): EChartSunburstNode | null => {
+      if (node.total <= 0) return null;
+      const children = (node.children ?? [])
+        .map(toSunburst)
+        .filter((c): c is EChartSunburstNode => c !== null);
+      return {
+        name: node.name,
+        value: node.total,
+        itemStyle: { color: tokens.resolveColor(hierarchyColor(node)) },
+        ...(children.length > 0 ? { children } : {}),
+      };
+    };
+
+    const rings = (data.children ?? [])
+      .map(toSunburst)
+      .filter((c): c is EChartSunburstNode => c !== null);
+
+    return {
+      ...orchardBaseOption(tokens),
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const item = params as { name?: string; value?: number };
+          if (!item.name) return "";
+          return `${escapeTooltipHtml(item.name)}: <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCount(Number(item.value ?? 0)))}</strong> ${UNIT[entity]}`;
+        },
+      },
+      series: [
+        {
+          type: "sunburst",
+          radius: ["18%", "94%"],
+          nodeClick: "rootToNode",
+          label: { show: false },
+          itemStyle: {
+            borderColor: tokens.background,
+            borderWidth: 1,
+          },
+          data: rings,
+        },
+      ],
+    };
+  }, [data, entity, tokens]);
+
   return (
     <div className="@container">
       <div className="grid items-center gap-3 py-2 @md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <div className="h-52 min-w-0 @lg:h-60">
-          <ResponsiveSunburst
-            data={data}
-            id="id"
-            value="own"
-            colors={(node) => hierarchyColor(node.data)}
-            inheritColorFromParent={false}
-            borderWidth={1}
-            borderColor="var(--background)"
-            enableArcLabels={false}
-            theme={nivoChartTheme}
-            {...nivoMotion}
-            tooltip={(node) => (
-              <ChartTooltip>
-                {node.data.name}: {node.value} {UNIT[entity]}
-              </ChartTooltip>
-            )}
+          <EChart
+            option={option}
+            ariaLabel={`${data.name} sunburst breakdown`}
+            interactive
           />
         </div>
         <div className="min-w-0">
@@ -378,8 +414,8 @@ function Sunburst({
               : UNIT[entity]}
           </p>
           <p className="sr-only">
-            Each ring shows a deeper level. Expand counts and record links for a
-            text alternative.
+            Each ring shows a deeper level. Click a ring to zoom in, or expand
+            counts and record links for a text alternative.
           </p>
           {populated.length > 0 ? (
             <ul
@@ -427,13 +463,13 @@ export function HierarchyView({ entity }: { entity: HierarchyEntity }) {
         description={`Each count includes the ${unit} in every node below it; hollow dots have none. Scroll to explore.`}
       >
         <HierarchyState entity={entity} height={600}>
-          {(data) => <TidyTree data={data} entity={entity} />}
+          {(data) => <TidyTree data={data} />}
         </HierarchyState>
       </Visualization>
       <Visualization
         state={{ status: "ready" }}
         title="Sunburst"
-        description={`Rings go one level deeper each, sized by ${unit}.`}
+        description={`Inner rings are parents, outer rings are children, sized by ${unit}. Click a slice to drill in.`}
       >
         <HierarchySunburst entity={entity} />
       </Visualization>

@@ -8,26 +8,29 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { cn } from "cn";
+import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
 import {
-  nivoBarChrome,
-  nivoChartTheme,
-  nivoCurrencyAxis,
-} from "~/lib/nivo-theme";
+  escapeTooltipHtml,
+  formatCurrencyAxisTick,
+  orchardAxisStyle,
+  orchardBaseOption,
+  tooltipSwatchHtml,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
+import { EChart } from "~/ui/data-ink/echarts";
 import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
-import { HorizontalBarChart } from "~/ui/data-ink/kit";
 import {
   cellMono,
   EMPTY_MARK,
   emptyCell,
   totalCell,
 } from "~/ui/data-ink/matrix-chrome";
-import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
 import { getCostTypeColor } from "~/ui/data-ink/status-tone";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { PurchasesIcon } from "~/ui/icons/purchases.gen";
@@ -73,6 +76,7 @@ export function TradeBarsAggregate({
 }: {
   tradeCostMatrix: ExpenseTradeCostAggregate[];
 }) {
+  const tokens = useChartTokens();
   const { rows, hiddenCount } = useMemo(() => {
     const { rows } = buildAggregatePivot(tradeCostMatrix);
     const positive = rows
@@ -89,6 +93,85 @@ export function TradeBarsAggregate({
     };
   }, [tradeCostMatrix]);
 
+  const tradeLabelForKey = (value: string) => {
+    if (value === UNASSIGNED_TRADE_KEY) return "Unassigned trade";
+    const trade = tradeForKey(value);
+    return trade ? TRADE_LABELS[trade] : value;
+  };
+
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    return {
+      ...orchardBaseOption(tokens),
+      grid: { top: 10, right: 32, bottom: 32, left: 190 },
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : [params];
+          const first = items[0] as { axisValueLabel?: string } | undefined;
+          const header = first?.axisValueLabel
+            ? `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(first.axisValueLabel)}</div>`
+            : "";
+          const lines = items
+            .map((raw) => {
+              const item = raw as {
+                seriesName?: string;
+                value?: number;
+                color?: string;
+              };
+              const val = Number(item.value ?? 0);
+              if (!val) return "";
+              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(String(item.color ?? tokens.palette[0]))}<span>${escapeTooltipHtml(String(item.seriesName ?? ""))}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(val))}</strong></div>`;
+            })
+            .filter(Boolean);
+          return header + lines.join("");
+        },
+      },
+      xAxis: {
+        type: "value",
+        ...axis,
+        splitNumber: 5,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (val: number) => formatCurrencyAxisTick(val),
+        },
+      },
+      yAxis: {
+        type: "category",
+        data: rows.map((row) => tradeLabelForKey(row.trade)),
+        ...axis,
+        splitLine: { show: false },
+        axisLabel: {
+          color: tokens.foreground,
+          fontFamily: tokens.fontSans,
+          fontSize: 11,
+          width: 176,
+          overflow: "truncate",
+        },
+      },
+      series: COST_KEYS.map((key) => {
+        const costType = costTypeForKey(key);
+        const resolved = tokens.resolveColor(
+          costType ? getCostTypeColor(costType) : "var(--slate)",
+        );
+        return {
+          name: capitalize(key),
+          type: "bar",
+          stack: "trade-cost",
+          barMaxWidth: 22,
+          itemStyle: {
+            color: resolved,
+            borderColor: tokens.card,
+            borderWidth: 1,
+          },
+          data: rows.map((row) => Number(row[key] ?? 0)),
+        };
+      }),
+    };
+  }, [tokens, rows]);
+
   if (rows.length === 0) {
     return (
       <Visualization
@@ -99,12 +182,6 @@ export function TradeBarsAggregate({
     );
   }
 
-  const tradeLabel = (value: string) => {
-    if (value === UNASSIGNED_TRADE_KEY) return "Unassigned trade";
-    const trade = tradeForKey(value);
-    return trade ? TRADE_LABELS[trade] : value;
-  };
-
   const breakdown = (row: (typeof rows)[number]) =>
     COST_KEYS.flatMap((key) => {
       const value = Number(row[key] ?? 0);
@@ -113,66 +190,39 @@ export function TradeBarsAggregate({
         : [];
     }).join(" · ");
 
+  const chartHeight = Math.max(300, rows.length * 32 + 56);
+
   return (
-    <NivoChartCard
+    <ChartCard
       rows={[...rows].reverse().map((row) => ({
         key: row.trade,
-        label: tradeLabel(row.trade),
+        label: tradeLabelForKey(row.trade),
         value: row.total,
         detail: breakdown(row),
       }))}
       rowsLabel="Net spend by trade"
       totalLabel={hiddenCount > 0 ? "Total of positive trades" : "Total"}
+      legend={
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
+          {COST_KEYS.map((key) => (
+            <span key={key} className="inline-flex items-center gap-1.5">
+              <ChartSwatch color={getCostTypeColor(key)} />
+              {capitalize(key)}
+            </span>
+          ))}
+        </p>
+      }
     >
-      <HorizontalBarChart
-        data={rows}
-        minHeight={300}
-        keys={[...COST_KEYS]}
-        indexBy="trade"
-        margin={{ top: 10, right: 60, bottom: 40, left: 200 }}
-        padding={0.25}
-        colors={(bar) => {
-          const costType = costTypeForKey(String(bar.id));
-          return costType ? getCostTypeColor(costType) : "var(--slate)";
-        }}
-        {...nivoBarChrome}
-        axisBottom={nivoCurrencyAxis}
-        axisLeft={{ tickSize: 0, tickPadding: 8, format: tradeLabel }}
-        label={(d) =>
-          d.value && d.value > 0 ? formatCurrency(d.value, 0) : ""
-        }
-        labelSkipWidth={40}
-        labelTextColor="var(--background)"
-        enableGridX
-        enableGridY={false}
-        tooltip={({ id, value, indexValue, color }) => (
-          <ChartTooltip>
-            <strong>{tradeLabel(String(indexValue))}</strong> — {id}:{" "}
-            <span style={{ color }}>{formatCurrency(value)}</span>
-          </ChartTooltip>
-        )}
-        legends={[
-          {
-            dataFrom: "keys",
-            anchor: "bottom",
-            direction: "row",
-            translateY: 40,
-            itemWidth: 100,
-            itemHeight: 20,
-            symbolSize: 12,
-            symbolShape: "circle",
-            itemTextColor: "var(--muted-foreground)",
-          },
-        ]}
-        theme={nivoChartTheme}
-      />
+      <div style={{ height: chartHeight }}>
+        <EChart option={option} ariaLabel="Net spend by trade and cost type" />
+      </div>
       {hiddenCount > 0 && (
         <p className="text-xs text-muted-foreground">
           {countLabel(hiddenCount, "trade")} with net ≤ $0 hidden
           (refunds/credits).
         </p>
       )}
-    </NivoChartCard>
+    </ChartCard>
   );
 }
 

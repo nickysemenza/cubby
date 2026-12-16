@@ -69,7 +69,7 @@ import { NeedsAttention } from "./needs-attention";
 import type { ProjectPortfolioAnalyticsViewProps } from "./project-portfolio-analytics-view";
 import { StatusIcon } from "./shared";
 
-// Portfolio analytics is one optional interaction: keep all of its Nivo/d3
+// Portfolio analytics is one optional interaction: keep its charting code out
 // charts in one lazy module so selecting Analytics has one predictable fetch.
 const ProjectAnalytics = lazy(() =>
   import("./project-portfolio-analytics-view").then((m) => ({

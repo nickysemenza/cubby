@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useId, useState } from "react";
 
-import type { SunroomPattern } from "~/lib/nivo-theme";
+import type { SunroomPattern } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
 import { Button } from "~/ui/primitives/button";
@@ -22,7 +22,7 @@ export type ChartRowsDatum = {
   onSelect?: () => void;
 };
 
-/** A swatch or bar fill: solid, or the hatch/dot texture the chart's defs draw. */
+/** A swatch or bar fill: solid, or the hatch/dot texture the chart draws. */
 function patternFill(color: string, pattern?: SunroomPattern): CSSProperties {
   if (pattern === "hatch") {
     return {
@@ -90,7 +90,6 @@ function ChartRows({
   const mostPositive = Math.max(0, ...rows.map((row) => row.value));
   const mostNegative = Math.max(0, ...rows.map((row) => -row.value));
   const mixed = mostPositive > 0 && mostNegative > 0;
-  // Zero line as a share of the track from the left, for mixed-sign rows.
   const zero = mixed ? (mostNegative / (mostNegative + mostPositive)) * 100 : 0;
   const span = mixed ? mostNegative + mostPositive : maximum;
   const grid =
@@ -222,12 +221,12 @@ function ChartRows({
 }
 
 /**
- * Sunroom chart card: a sheet with a header (title, meta, controls) and the
- * universal Rows/Chart flip, which swaps the nivo chart for its exact tabular
+ * Orchard chart card: a sheet with a header (title, meta, controls) and the
+ * universal Rows/Chart flip, which swaps the chart for its exact tabular
  * breakdown with a total. The chart stays the default; the rows view is the
  * accessible, copyable twin, not a summary.
  */
-export function NivoChartCard({
+export function ChartCard({
   title,
   meta,
   controls,
@@ -243,7 +242,7 @@ export function NivoChartCard({
 }: {
   title?: ReactNode;
   meta?: ReactNode;
-  /** Segmented pickers or filters beside the flip. */
+  /** Segmented pickers, filters, or "Open in Explore" action beside the flip. */
   controls?: ReactNode;
   rows: readonly ChartRowsDatum[];
   /** Accessible name of the rows list, such as "Net spend by vendor". */
@@ -265,7 +264,7 @@ export function NivoChartCard({
     total === undefined ? rows.reduce((sum, row) => sum + row.value, 0) : total;
   return (
     <SunroomSheet
-      data-slot="nivo-chart-card"
+      data-slot="chart-card"
       data-view={view}
       className={cn("flex min-w-0 flex-col gap-2 p-3", className)}
     >
