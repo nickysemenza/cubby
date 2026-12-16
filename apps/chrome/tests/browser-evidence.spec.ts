@@ -762,3 +762,58 @@ test("an automatic history challenge stops further checks on that profile", asyn
     await fixture.harness.cleanup();
   }
 });
+
+for (const ambiguous of ["", "multiple", "account"]) {
+  test(`parcel disclosure rechecks the visible identity (ambiguous controls: ${ambiguous})`, async () => {
+    const trackingNumber = "999000000001";
+    const fixture = await setup(
+      { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
+      `<header>Search for ${trackingNumber}</header><main><button aria-label="Copy tracking number">Copy</button><progress value="1" max="3"></progress><p>Label created On the way Delivered</p>
+    ${ambiguous === "account" ? "<aside>" : ""}<button onclick="document.querySelector('template').replaceWith(document.querySelector('template').content.cloneNode(true)); this.parentElement.hidden=true">View more details</button>
+    ${ambiguous === "account" ? "</aside>" : ambiguous ? "<button>Show details</button>" : ""}</main>
+    <template><article><div>Tracking ID: <b>${trackingNumber}</b><button>Copy</button><button>Share</button></div>
+    <section>Travel history <p>On the way</p></section><section>Shipment facts <p>${trackingNumber}</p></section></article></template>`,
+      { parcelReview: true },
+    );
+    try {
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results)
+        .toEqual(
+          ambiguous
+            ? [{ kind: "refused", reason: "unavailable" }]
+            : [
+                expect.objectContaining({
+                  kind: "parcel_page",
+                  trackingNumber,
+                  excerpt: expect.stringContaining("On the way"),
+                }),
+              ],
+        );
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+
+test("a repeated tracking number cannot widen a parcel result", async () => {
+  const trackingNumber = "999000000001";
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
+    `<main><div><b>${trackingNumber}</b><p>On the way</p></div><section>Other shipment delivered to private address</section><p>${trackingNumber}</p></main>`,
+    { parcelReview: true },
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([
+        expect.objectContaining({
+          kind: "parcel_page",
+          excerpt: trackingNumber + " On the way",
+        }),
+      ]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});

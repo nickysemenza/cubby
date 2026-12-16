@@ -957,7 +957,19 @@ describe("browser evidence acquisition", () => {
     if (fresh.action !== "claim" || !fresh.claim)
       throw new Error("Expected parcel review after carrier re-enable");
     expect(fresh.claim.target).toMatchObject({ trackingNumber: reviewNumber });
-    expect(await refuse(fresh.claim, reenabledAt, "challenge")).toMatchObject({
+    expect(await refuse(fresh.claim, reenabledAt, "unavailable")).toMatchObject(
+      {
+        accepted: true,
+      },
+    );
+    expect(await review(reenabledAt)).toMatchObject({ claim: null });
+    const manual = await resume(["ups"], fresh.claim.run);
+    if (manual.action !== "claim" || !manual.claim)
+      throw new Error("Expected targeted retry after missing parcel evidence");
+    expect(await resume(["ups"], fresh.claim.run)).toMatchObject({
+      claim: null,
+    });
+    expect(await refuse(manual.claim, reenabledAt, "challenge")).toMatchObject({
       accepted: true,
     });
     const renewedAt = at("2026-12-18T18:00:00Z");

@@ -20,6 +20,7 @@ type DomRead =
       nextPageUrl: string | null;
       receipt?: Receipt;
     }
+  | { kind: "expanded" }
   | { kind: "parcel_page"; trackingNumber: string; excerpt: string }
   | { kind: "tracking"; trackingNumber: string; status: BrowserTrackingStatus }
   | (Extract<BrowserEvidenceResult, { kind: "refused" }> & {
@@ -37,6 +38,7 @@ export async function readEvidenceDocument(
     | { kind: "inspect_access" },
   allowReceipt = false,
   parcelReview = false,
+  allowDisclosure = false,
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -510,7 +512,7 @@ export async function readEvidenceDocument(
           );
           if (
             control &&
-            /^(?:copy|add to|subscribe|remove)\b/iu.test(
+            /^(?:copy|share|back|add to|subscribe|remove)\b/iu.test(
               control.innerText.trim(),
             )
           )
@@ -522,7 +524,12 @@ export async function readEvidenceDocument(
             .length >= 6 &&
           candidate.children.length >= 2
         ) {
-          if (block && block !== candidate)
+          if (
+            block?.contains(candidate) ||
+            (block && candidate.contains(block))
+          )
+            break;
+          if (block)
             return {
               kind: "refused",
               reason: "unavailable",
@@ -536,6 +543,65 @@ export async function readEvidenceDocument(
         candidate = candidate.parentElement;
       }
     }
+    // Some summaries paint a number without exposing it as text. Open one
+    // unambiguous tracking disclosure, then reauthorize the resulting page.
+    const openTrackingDetails = () => {
+      const controls = [
+        ...document.querySelectorAll<HTMLElement>('button,[role="button"]'),
+      ].filter(show);
+      const label = (el: HTMLElement) =>
+        (el.getAttribute("aria-label") || el.innerText).trim();
+      const copies = controls.filter((el) =>
+        /^copy tracking (?:number|id)$/iu.test(label(el)),
+      );
+      const details = controls.filter((el) =>
+        /^(?:view|show) (?:more |tracking |shipment |package )?details$/iu.test(
+          label(el),
+        ),
+      );
+      const [button] = details;
+      const [copy] = copies;
+      const boundary =
+        "main,article,section,aside,li,[role=region],[role=article]";
+      const bars = [
+        ...document.querySelectorAll("progress,[role=progressbar]"),
+      ].filter(show);
+      const [bar] = bars;
+      // The smallest tracking panel containing identity and progress must
+      // itself contain the action. Never climb to find a nearby account action.
+      if (
+        !bar ||
+        !copy ||
+        !button ||
+        bars.length !== 1 ||
+        copies.length !== 1 ||
+        details.length !== 1
+      )
+        return false;
+      let panel = bar.parentElement;
+      while (panel && !panel.contains(copy) && !panel.matches(boundary))
+        panel = panel.parentElement;
+      if (
+        panel &&
+        panel !== document.body &&
+        panel.contains(copy) &&
+        panel.contains(button) &&
+        button.closest(boundary) === copy.closest(boundary) &&
+        !exact.test(panel.innerText) &&
+        !button.closest(
+          "a,form,header,footer,nav,[contenteditable],[aria-disabled=true],[aria-expanded=true]",
+        ) &&
+        !button.matches(":disabled,[form],[formaction],[popovertarget]") &&
+        (!button.innerText.trim() ||
+          label(button).toLowerCase() === button.innerText.trim().toLowerCase())
+      ) {
+        button.click();
+        return true;
+      }
+      return false;
+    };
+    if (!block && allowDisclosure && openTrackingDetails())
+      return { kind: "expanded" };
     if (!block || excerpt.length > 6000)
       return { kind: "refused", reason: "unavailable", parcelIssue: "missing" };
     return { kind: "parcel_page", trackingNumber: id, excerpt };
