@@ -25,6 +25,7 @@ import {
   type MailSearchState,
 } from "@cubby/schemas/mailbox-research";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
+import { vendorSpendingProfile } from "@cubby/schemas/spending-classification";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import type {
   MergeVendorsInput,
@@ -435,7 +436,11 @@ export const vendorScaffold = listScaffold("vendor", vendor, {
     mailSearch: vendorMailSearch.value(vendorMailSearchSql, {
       projection: "binding",
     }),
-    needsClassification: isNull(vendor.defaultSpendingCategoryId),
+    needsClassification: sql<boolean>`CASE ${vendor.spendingProfile}
+      WHEN ${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.unspecified)} THEN TRUE
+      WHEN ${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.mixed_retail)} THEN FALSE
+      ELSE ${isNull(vendor.defaultSpendingCategoryId)}
+    END`,
     hasLogo: sql`${vendorHasDisplayableLogo}`,
   },
   read: {
