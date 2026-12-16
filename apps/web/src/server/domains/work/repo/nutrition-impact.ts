@@ -1,5 +1,5 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { type ProductId, parseEntityId } from "@cubby/schemas/identifiers";
+import { and, asc, desc, eq, gte, inArray, or, lte } from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
@@ -8,6 +8,9 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   meal,
+  mealFoodEntry,
+  product,
+  ingredient,
   mealRecipe,
   mealRecipePortion,
   recipe,
@@ -29,6 +32,7 @@ export type NutritionImpact = {
 export async function nutritionImpact(
   db: Database,
   ingredientId: string,
+  productIds: ProductId[],
 ): Promise<NutritionImpact> {
   const database = getDb(db);
   const matches = and(
@@ -50,7 +54,7 @@ export async function nutritionImpact(
     .innerJoin(recipe, eq(recipe.id, recipeSection.recipeId))
     .where(matches);
   const clock = createIntakeClock();
-  const [lines, rows, formatAmount] = await Promise.all([
+  const [lines, rows, direct, formatAmount] = await Promise.all([
     database
       .select({
         id: recipe.shortcode,
@@ -111,6 +115,36 @@ export async function nutritionImpact(
         asc(mealRecipePortion.id),
       )
       .limit(4000),
+    database
+      .select({
+        id: mealFoodEntry.id,
+        date: meal.date,
+        mealId: meal.shortcode,
+        mealType: meal.mealType,
+        productName: product.name,
+        ingredientName: ingredient.name,
+        intakeIntent: mealFoodEntry.intakeIntent,
+      })
+      .from(mealFoodEntry)
+      .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), notDeleted(meal)))
+      .leftJoin(product, eq(product.id, mealFoodEntry.productId))
+      .leftJoin(ingredient, eq(ingredient.id, mealFoodEntry.ingredientId))
+      .where(
+        and(
+          notDeleted(mealFoodEntry),
+          or(
+            eq(
+              mealFoodEntry.ingredientId,
+              parseEntityId("ingredient", ingredientId),
+            ),
+            inArray(mealFoodEntry.productId, productIds),
+          ),
+          gte(meal.date, shiftPlainDate(clock.today, -89)),
+          lte(meal.date, clock.today),
+        ),
+      )
+      .orderBy(desc(meal.date), asc(mealFoodEntry.id))
+      .limit(4000),
     amountFormatter(),
   ]);
   const recipes = new Map<string, NutritionImpact["recipes"][number]>();
@@ -124,25 +158,34 @@ export async function nutritionImpact(
     else if (recipes.size < 10)
       recipes.set(line.id, { id: line.id, name: line.name, amount });
   }
-  const portions = rows.flatMap((row) => {
-    const intake = resolveMealIntake({
-      mealDate: row.date,
-      mealType: row.mealType,
-      intakeIntent: row.intakeIntent,
-      confirmedAt: row.confirmedAt,
-      asOf: clock.asOf,
-      today: clock.today,
+  const portions = [
+    ...rows,
+    ...direct.map((r) => ({
+      ...r,
+      name: r.productName ?? r.ingredientName ?? "Diary entry",
+      confirmedAt: null,
+    })),
+  ]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .flatMap((row) => {
+      const intake = resolveMealIntake({
+        mealDate: row.date,
+        mealType: row.mealType,
+        intakeIntent: row.intakeIntent,
+        confirmedAt: row.confirmedAt,
+        asOf: clock.asOf,
+        today: clock.today,
+      });
+      return intake.countsAsActual
+        ? [
+            {
+              id: row.id,
+              date: row.date,
+              mealId: row.mealId,
+              name: `${row.name} (${intake.state === "logged" ? "logged" : "assumed eaten"})`,
+            },
+          ]
+        : [];
     });
-    return intake.countsAsActual
-      ? [
-          {
-            id: row.id,
-            date: row.date,
-            mealId: row.mealId,
-            name: `${row.name} (${intake.state === "logged" ? "logged" : "assumed eaten"})`,
-          },
-        ]
-      : [];
-  });
   return { recipes: [...recipes.values()], portions: portions.slice(0, 10) };
 }

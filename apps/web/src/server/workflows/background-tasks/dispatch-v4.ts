@@ -514,7 +514,13 @@ async function runScheduledJob(
           kind: "derived_catch_up",
         });
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
-        await discoverNutritionRepairs(db);
+        const { USDAClient } = await import("~/server/clients/usda");
+        const { requestUsdaRelease } =
+          await import("~/server/domains/usda-release/service/client");
+        await discoverNutritionRepairs(
+          db,
+          new USDAClient(requestUsdaRelease()),
+        );
         break;
       }
       case "retention": {
