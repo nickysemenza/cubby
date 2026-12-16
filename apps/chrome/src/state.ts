@@ -278,7 +278,7 @@ export const sameConnection = (
 
 export async function writeConnection(
   connection: Connection | null,
-  options: { onlyForOrigin?: string } = {},
+  options: { onlyForOrigin?: string; onlyForGrantId?: string } = {},
 ): Promise<boolean> {
   if (connection && !isAllowedCaptureOrigin(connection.origin))
     throw new Error("Cubby origin is not allowed by this build.");
@@ -289,6 +289,11 @@ export async function writeConnection(
       current.connection &&
       !current.connection.refusedAt &&
       current.connection.origin !== options.onlyForOrigin
+    )
+      return false;
+    if (
+      options.onlyForGrantId &&
+      (current.config?.config.grant.id ?? null) !== options.onlyForGrantId
     )
       return false;
     if (

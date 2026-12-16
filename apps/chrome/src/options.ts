@@ -723,6 +723,7 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   statementManualOverrideKey = null;
   recipeMealDrafts.clear();
   clipKey = "";
+  ++clipSaveSeq;
   headerKey = "";
   const clipNoteEl = document.getElementById(
     "clip-note",
@@ -3607,6 +3608,7 @@ function renderPageHeader(info: PageInfo) {
 }
 
 let clipKey = "";
+let clipSaveSeq = 0;
 /** The primary save action for an unseen page (shown only after context resolves unmatched). */
 function renderClipper(state: ExtensionState, info: PageInfo) {
   const clipper = byId("clipper");
@@ -3629,6 +3631,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   const key = `${info.connKey ?? ""}|${info.grantId ?? ""}|${info.tab.id ?? ""}|${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}`;
   if (clipKey === key) return;
   clipKey = key;
+  ++clipSaveSeq;
   byId<HTMLInputElement>("clip-note").value = "";
 
   const modeField = byId<HTMLFieldSetElement>("clip-mode");
@@ -3711,6 +3714,8 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
 
   handle(save, "click", () => {
     if (!info.tab.id) return;
+    const reqSeq = ++clipSaveSeq;
+    const reqClipKey = key;
     save.disabled = true;
     const targets: ClipTargets = {
       ...targetsFor(chosen),
@@ -3730,6 +3735,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       targets,
       ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
     }).then((outcome) => {
+      if (reqSeq !== clipSaveSeq || clipKey !== reqClipKey) return;
       save.disabled = false;
       clipResult.replaceChildren();
       if (!outcome?.ok) {
@@ -4761,42 +4767,66 @@ byId("statement-manual-toggle").addEventListener("click", () => {
   });
 });
 
+let disconnectPending = false;
 byId("disconnect").addEventListener("click", () => {
+  if (disconnectPending) return;
+  const disconnectBtn = byId<HTMLButtonElement>("disconnect");
   const initiatingGrantId = activeSearchGrantId;
-  activeSearchConnection = null;
-  activeSearchGrantId = null;
-  clearSearch();
+  if (!initiatingGrantId) {
+    showError("Sync Cubby before disabling this browser.");
+    return;
+  }
+  disconnectPending = true;
+  disconnectBtn.disabled = true;
   void (async () => {
-    const { connection, config } = await readState();
-    const liveGrantId = config?.config.grant.id ?? null;
-    if (initiatingGrantId && liveGrantId !== initiatingGrantId) {
-      showError("Signed-in Cubby account changed; sync before disabling.");
-      await render();
-      return;
-    }
-    page = null;
-    liveRunStatus = null;
-    liveRunStatusByCode.clear();
-    lastRunProposalStatusByCode.clear();
-    if (connection) {
+    try {
+      const { connection, config } = await readState();
+      const liveGrantId = config?.config.grant.id ?? null;
+      if (liveGrantId !== initiatingGrantId) {
+        showError("Signed-in Cubby account changed; sync before disabling.");
+        await render();
+        return;
+      }
+      if (!connection) {
+        await render();
+        return;
+      }
       const res = await cubby(connection, "grant", {
         method: "DELETE",
         timeout: 8_000,
-        ...(initiatingGrantId ? { expectedGrantId: initiatingGrantId } : {}),
+        expectedGrantId: initiatingGrantId,
       }).catch(() => null);
       if (res && res.status === 409) {
         showError("Signed-in Cubby account changed; sync before disabling.");
         await render();
         return;
       }
-      await writeConnection({
-        ...connection,
-        signedOut: false,
-        refusedAt: new Date().toISOString(),
-        refusal: "Disabled on this browser.",
-      });
+      const wrote = await writeConnection(
+        {
+          ...connection,
+          signedOut: false,
+          refusedAt: new Date().toISOString(),
+          refusal: "Disabled on this browser.",
+        },
+        { onlyForGrantId: initiatingGrantId },
+      );
+      if (!wrote) {
+        showError("Signed-in Cubby account changed; sync before disabling.");
+        await render();
+        return;
+      }
+      activeSearchConnection = null;
+      activeSearchGrantId = null;
+      clearSearch();
+      page = null;
+      liveRunStatus = null;
+      liveRunStatusByCode.clear();
+      lastRunProposalStatusByCode.clear();
+      await render();
+    } finally {
+      disconnectPending = false;
+      disconnectBtn.disabled = false;
     }
-    await render();
   })();
 });
 

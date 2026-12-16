@@ -3677,6 +3677,32 @@ const EXPENSE_TITLE_STOP_WORDS = new Set([
   "qty",
 ]);
 
+const EXPENSE_TITLE_UNIT_TOKENS = new Set([
+  "oz",
+  "fl",
+  "ml",
+  "lb",
+  "lbs",
+  "kg",
+  "mg",
+  "qt",
+  "pt",
+  "ct",
+  "pk",
+  "pc",
+  "pcs",
+  "ea",
+  "in",
+  "ft",
+  "cm",
+  "mm",
+  "gb",
+  "tb",
+  "mb",
+  "count",
+  "size",
+]);
+
 function hasAsciiDigit(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     if (isAsciiDigit(text.charCodeAt(i))) return true;
@@ -3684,41 +3710,45 @@ function hasAsciiDigit(text: string): boolean {
   return false;
 }
 
-function significantTitleTokens(text: string): string[] {
-  return [
-    ...new Set(
-      extractAlnumTokens(text).filter(
-        (tok) =>
-          (tok.length >= 2 || hasAsciiDigit(tok)) &&
-          !EXPENSE_TITLE_STOP_WORDS.has(tok),
-      ),
-    ),
-  ];
-}
-
 function tokenSetCorroboratesTitle(
   tokenSet: ReadonlySet<string>,
   title: string,
 ): boolean {
-  const tokens = significantTitleTokens(title);
-  if (tokens.length === 0) return false;
-  let hits = 0;
-  for (const tok of tokens) {
-    if (tokenSet.has(tok)) {
-      hits++;
-    } else if (hasAsciiDigit(tok)) {
-      // Never corroborate across mismatched quantities, sizes, or model numbers
-      // (e.g. "Mug 12 oz" vs "Mug 16 oz", "2-pack" vs "4-pack").
-      return false;
+  const uniqueTokens = [...new Set(extractAlnumTokens(title))];
+  const numericTokens: string[] = [];
+  const wordTokens: string[] = [];
+  for (const tok of uniqueTokens) {
+    if (hasAsciiDigit(tok)) {
+      numericTokens.push(tok);
+      continue;
+    }
+    if (
+      tok.length >= 2 &&
+      !EXPENSE_TITLE_STOP_WORDS.has(tok) &&
+      !EXPENSE_TITLE_UNIT_TOKENS.has(tok)
+    ) {
+      wordTokens.push(tok);
     }
   }
-  // Require all tokens on 1-2 word titles (so "Red Mug" never corroborates
-  // "Blue Mug" on the shared noun), and >= 75% (at least 2 tokens) on longer
-  // titles.
+  if (numericTokens.length === 0 && wordTokens.length === 0) return false;
+  // Require every quantity/size/model number token (e.g. "12" vs "16", "2pk" vs "4pk").
+  for (const numTok of numericTokens) {
+    if (!tokenSet.has(numTok)) return false;
+  }
+  if (wordTokens.length === 0) return true;
+  // Evaluate distinguishing word tokens independently of shared quantities/units
+  // so "Red Mug 12 oz" requires both "red" and "mug" and cannot match "Blue Mug 12 oz".
+  let hits = 0;
+  for (const tok of wordTokens) {
+    if (tokenSet.has(tok)) hits++;
+  }
   const required =
-    tokens.length <= 2
-      ? tokens.length
-      : Math.min(tokens.length, Math.max(2, Math.ceil(tokens.length * 0.75)));
+    wordTokens.length <= 2
+      ? wordTokens.length
+      : Math.min(
+          wordTokens.length,
+          Math.max(2, Math.ceil(wordTokens.length * 0.75)),
+        );
   return hits >= required;
 }
 
