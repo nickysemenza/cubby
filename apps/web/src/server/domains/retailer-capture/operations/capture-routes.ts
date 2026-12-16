@@ -2,6 +2,8 @@ import {
   BROWSER_COMPANION_CONFIG_VERSION,
   BROWSER_MEDIA_CONTENT_TYPES,
   BROWSER_MEDIA_MAX_BYTES,
+  isDeniedBrowserHost,
+  normalizeBrowserDomain,
   type BrowserClipInput,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
@@ -10,6 +12,7 @@ import {
   parseEntityId,
   parseEntityRef,
   parseShortcodeFor,
+  userId as userIdSchema,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
 import {
@@ -43,6 +46,7 @@ import {
   addRecipeToMeal,
   createMealWithEntityId,
 } from "~/server/domains/meal/repo/crud";
+import { attachProjectResources } from "~/server/domains/project/repo/tools";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
@@ -62,9 +66,12 @@ import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   ledgerParty,
+  meal,
+  project,
   purchase,
+  recipe,
+  task,
 } from "~/server/generated/entity-table-definitions.gen";
-import { meal } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 import {
   computeChanges,
@@ -74,6 +81,8 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { setEntityCoverPreference } from "~/server/generic/entity-links/repo/entity-media";
 import { findSearchHits } from "~/server/generic/search/service/search.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { getAuth } from "~/server/http/auth";
+import { authenticateHttpSession } from "~/server/http/http-session-cache";
 import {
   buildCrudServices,
   createRequestContext,
@@ -85,12 +94,12 @@ import { effectiveDeniedDomains } from "../policy/browser-policy";
 import {
   fenceGrant,
   lockCapture,
-  lookupGrant,
   memberAccounts,
   orderAccountConflict,
   recordGrantCapture,
   recordHeartbeat,
-  revokeGrantByToken,
+  resolveBrowserInstance,
+  revokeBrowserInstance,
   touchGrant,
   toBinding,
   withGrantFence,
@@ -155,6 +164,7 @@ import {
   matchProduct,
 } from "./context-lookup";
 import { enrichOrderLines } from "./order-enrichment";
+import { compareStatementTransactionsForMember } from "./statement-diff";
 
 const actorFor = (member: CaptureMember) =>
   buildActorContext(member.userId, "api");
@@ -262,7 +272,7 @@ const clipPurchaseOf = (known: KnownPurchase | null): ClipPurchase | null =>
 async function attachTarget(
   db: Database,
   member: CaptureMember,
-  entityKind: "product" | "purchase" | "project" | "recipe",
+  entityKind: "product" | "purchase" | "project" | "recipe" | "task",
   shortcode: string,
 ) {
   if (entityKind === "purchase") {
@@ -302,7 +312,7 @@ async function attachStagedMedia(
   grant: ActiveGrant,
   actor: ActorContext,
   input: {
-    entityKind: "product" | "purchase" | "project" | "recipe";
+    entityKind: "product" | "purchase" | "project" | "recipe" | "task";
     entityId: string;
     uploadId: ImageShortcode;
     sourcePageUrl: string;
@@ -1015,13 +1025,48 @@ type ClipReaders = Partial<
   >
 >;
 
+const sessionDataCookieName =
+  /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
+
 export function captureDepsForDatabase(
   db: Database,
   readers: ClipReaders = {},
+  options: {
+    authenticateSession?: CaptureDeps["authenticateSession"];
+  } = {},
 ): CaptureDeps {
   return {
-    lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
-    revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
+    authenticateSession:
+      options.authenticateSession ??
+      (async (request, { fresh }) => {
+        // Capture routes authenticate exclusively via Better Auth's session
+        // cookie — strip any foreign Authorization header so bearer tokens
+        // cannot bypass cookie-session semantics here.
+        const headers = new Headers(request.headers);
+        headers.delete("authorization");
+        const auth = getAuth();
+        const result = await authenticateHttpSession({
+          headers,
+          getSession: (opts) => auth.api.getSession(opts),
+          fresh,
+        });
+        const session = result.response;
+        if (!session) return null;
+        const setCookies = result.headers.getSetCookie().filter((cookie) => {
+          const sep = cookie.indexOf("=");
+          return (
+            sep > 0 && sessionDataCookieName.test(cookie.slice(0, sep).trim())
+          );
+        });
+        return {
+          userId: userIdSchema.parse(session.user.id),
+          ...(setCookies.length > 0 ? { setCookies } : {}),
+        };
+      }),
+    resolveInstance: (uid, installationId, opts) =>
+      resolveBrowserInstance(db, uid, installationId, opts),
+    revokeInstance: (uid, installationId) =>
+      revokeBrowserInstance(db, uid, installationId),
 
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
@@ -1132,12 +1177,30 @@ export function captureDepsForDatabase(
           let insufficientCount = 0;
           let unknownCount = 0;
           const missingNames: string[] = [];
+          const shortfalls: Array<{ name: string; needed: string | null }> = [];
           for (const row of ingredients) {
             if (row.status === "ok" || row.covered) availableCount++;
             else if (row.status === "unconvertible") unknownCount++;
             else {
               insufficientCount++;
               if (missingNames.length < 6) missingNames.push(row.name);
+              if (shortfalls.length < 8) {
+                let needed: string | null = null;
+                if (row.needValue !== null && row.basisUnit) {
+                  const diff = Math.max(
+                    0,
+                    row.needValue - (row.haveValue ?? 0),
+                  );
+                  if (diff > 0) {
+                    const rounded = Math.round(diff * 100) / 100;
+                    needed = `${rounded} ${row.basisUnit}`;
+                  }
+                } else if (row.need) {
+                  const rounded = Math.round(row.need.value * 100) / 100;
+                  needed = `${rounded} ${row.need.unit}`;
+                }
+                shortfalls.push({ name: row.name, needed });
+              }
             }
           }
           const totalCount = ingredients.length;
@@ -1158,6 +1221,7 @@ export function captureDepsForDatabase(
             unknownCount,
             totalCount,
             missingNames,
+            shortfalls,
           };
         },
       });
@@ -1176,33 +1240,50 @@ export function captureDepsForDatabase(
       attachBrowserRunScreenshotForGrant(db, grant, shortcode, input),
     search: async (grant, input) => {
       const pattern = `%${input.query.replace(/[%_\\]/gu, "\\$&")}%`;
+      const requestedKinds = input.kinds ?? [
+        "product",
+        "recipe",
+        "project",
+        "task",
+        "location",
+        "purchase",
+      ];
+      const searchEntityKinds = requestedKinds.filter(
+        (k): k is "product" | "recipe" | "project" | "task" | "location" =>
+          k !== "purchase",
+      );
+      const includePurchases = requestedKinds.includes("purchase");
       const [householdHits, ownedPurchases] = await Promise.all([
-        findSearchHits(db, {
-          query: input.query,
-          limit: input.limit,
-          entityKinds: ["product", "recipe", "project", "location"],
-        }),
-        repositoryQueries(db)
-          .select({
-            shortcode: purchase.shortcode,
-            displayLabel: purchase.displayLabel,
-            orderId: purchase.orderId,
-            date: purchase.date,
-          })
-          .from(purchase)
-          .where(
-            and(
-              isNull(purchase.deletedAt),
-              memberOwnsPurchase(grant.member),
-              or(
-                ilike(purchase.displayLabel, pattern),
-                ilike(purchase.shortcode, pattern),
-                ilike(purchase.orderId, pattern),
-              ),
-            ),
-          )
-          .orderBy(desc(purchase.date))
-          .limit(input.limit),
+        searchEntityKinds.length > 0
+          ? findSearchHits(db, {
+              query: input.query,
+              limit: input.limit,
+              entityKinds: searchEntityKinds,
+            })
+          : Promise.resolve([]),
+        includePurchases
+          ? repositoryQueries(db)
+              .select({
+                shortcode: purchase.shortcode,
+                displayLabel: purchase.displayLabel,
+                orderId: purchase.orderId,
+                date: purchase.date,
+              })
+              .from(purchase)
+              .where(
+                and(
+                  isNull(purchase.deletedAt),
+                  memberOwnsPurchase(grant.member),
+                  or(
+                    ilike(purchase.displayLabel, pattern),
+                    ilike(purchase.shortcode, pattern),
+                    ilike(purchase.orderId, pattern),
+                  ),
+                ),
+              )
+              .orderBy(desc(purchase.date))
+              .limit(input.limit)
+          : Promise.resolve([]),
       ]);
       const purchaseHits = ownedPurchases.map((row) => ({
         kind: "purchase",
@@ -1241,58 +1322,363 @@ export function captureDepsForDatabase(
     },
     quickAction: async (grant, input) => {
       const actor = actorFor(grant.member);
+      if (input.action === "save_page_to_project") {
+        const settings = await readMemberSettings(db, grant.member);
+        const host = normalizeBrowserDomain(input.url);
+        if (
+          !host ||
+          isDeniedBrowserHost(host, effectiveDeniedDomains(settings))
+        ) {
+          throw new ClipRefusal(
+            "domain_denied",
+            "Cubby does not save pages from this site.",
+          );
+        }
+        const safeTitle = input.title
+          .replace(/[\r\n[\]]+/gu, " ")
+          .trim()
+          .slice(0, 200);
+        const noteText = input.note?.replace(/[\r\n]+/gu, " ").trim() || null;
+        const stagedKeys = input.stagedMediaKeys ?? [];
+        const attachedMedia: ImageShortcode[] = [];
+        try {
+          for (const key of stagedKeys) {
+            const attached = await attachStagedMedia(db, grant, actor, {
+              entityKind: input.target.kind,
+              entityId: input.target.shortcode,
+              uploadId: key,
+              sourcePageUrl: input.url,
+            });
+            attachedMedia.push(attached);
+          }
+
+          if (input.target.kind === "project") {
+            const projectShortcode = input.target.shortcode;
+            let linkedTool = false;
+            const summaryLabel = await withGrantFence(db, grant, async (tx) => {
+              const [proj] = await repositoryQueries(tx)
+                .select({
+                  id: project.id,
+                  shortcode: project.shortcode,
+                  name: project.name,
+                  notes: project.notes,
+                })
+                .from(project)
+                .where(
+                  and(
+                    eq(project.shortcode, projectShortcode),
+                    isNull(project.deletedAt),
+                  ),
+                )
+                .for("no key update")
+                .limit(1);
+              if (!proj) {
+                throw new ClipRefusal(
+                  "not_found",
+                  `Project ${projectShortcode} was not found.`,
+                );
+              }
+              const currentNotes = proj.notes?.trim() ?? "";
+              const exactLinkMarker = `](${input.url})`;
+              const hasExactLink = currentNotes.includes(exactLinkMarker);
+              const refLine = `- [${safeTitle || input.url}](${input.url})${noteText ? ` — ${noteText}` : ""}`;
+              if (!hasExactLink || noteText) {
+                const nextNotes = currentNotes
+                  ? `${currentNotes}\n${refLine}`
+                  : refLine;
+                await executeEntity(
+                  kernelContext(tx, actor),
+                  entityBrowserMutationCommandSchema.parse({
+                    action: "update",
+                    entity: "project",
+                    id: projectShortcode,
+                    data: { notes: nextNotes },
+                  }),
+                );
+              }
+              if (input.productShortcode) {
+                const prodId = await resolveLiveShortcode(
+                  tx,
+                  input.productShortcode,
+                  "product",
+                );
+                if (prodId) {
+                  try {
+                    await attachProjectResources(
+                      tx,
+                      proj.id,
+                      [parseEntityId("product", prodId)],
+                      actor,
+                    );
+                    linkedTool = true;
+                  } catch {
+                    // SILENT: consumables or non-tool products stay noted on the project without failing the save.
+                  }
+                }
+              }
+              await recordChange(tx, {
+                kind: "source",
+                categories: ["project"],
+              });
+              return proj.name;
+            });
+            const extras = [
+              attachedMedia.length > 0
+                ? `${attachedMedia.length} file${attachedMedia.length === 1 ? "" : "s"} attached`
+                : null,
+              linkedTool ? "tool linked" : null,
+            ].filter(Boolean);
+            return {
+              ok: true as const,
+              summary:
+                extras.length > 0
+                  ? `Saved to ${summaryLabel} (${extras.join(" · ")})`
+                  : `Saved link to ${summaryLabel}`,
+              entityUrl: `/${projectShortcode}`,
+            };
+          }
+
+          // Task target: attach staged media, link subjectProductId when empty,
+          // and append the page link to the owning Project's notes when present.
+          const taskShortcode = input.target.shortcode;
+          const outcome = await withGrantFence(db, grant, async (tx) => {
+            const [tRow] = await repositoryQueries(tx)
+              .select({
+                id: task.id,
+                shortcode: task.shortcode,
+                name: task.name,
+                projectId: task.projectId,
+                subjectProductId: task.subjectProductId,
+              })
+              .from(task)
+              .where(
+                and(eq(task.shortcode, taskShortcode), isNull(task.deletedAt)),
+              )
+              .for("no key update")
+              .limit(1);
+            if (!tRow) {
+              throw new ClipRefusal(
+                "not_found",
+                `Task ${taskShortcode} was not found.`,
+              );
+            }
+            let linkedProduct = false;
+            if (input.productShortcode && !tRow.subjectProductId) {
+              const prodId = await resolveLiveShortcode(
+                tx,
+                input.productShortcode,
+                "product",
+              );
+              if (prodId) {
+                await executeEntity(
+                  kernelContext(tx, actor),
+                  entityBrowserMutationCommandSchema.parse({
+                    action: "update",
+                    entity: "task",
+                    id: taskShortcode,
+                    data: { subjectProductId: input.productShortcode },
+                  }),
+                );
+                linkedProduct = true;
+              }
+            }
+            let notedOnProject = false;
+            if (tRow.projectId) {
+              const [proj] = await repositoryQueries(tx)
+                .select({
+                  shortcode: project.shortcode,
+                  notes: project.notes,
+                })
+                .from(project)
+                .where(
+                  and(
+                    eq(project.id, tRow.projectId),
+                    isNull(project.deletedAt),
+                  ),
+                )
+                .for("no key update")
+                .limit(1);
+              if (proj) {
+                const currentNotes = proj.notes?.trim() ?? "";
+                const exactTaskLink = `](${input.url}) (${taskShortcode})`;
+                const hasExactTaskLink = currentNotes.includes(exactTaskLink);
+                const refLine = `- [${safeTitle || input.url}](${input.url}) (${taskShortcode})${noteText ? ` — ${noteText}` : ""}`;
+                if (!hasExactTaskLink || noteText) {
+                  await executeEntity(
+                    kernelContext(tx, actor),
+                    entityBrowserMutationCommandSchema.parse({
+                      action: "update",
+                      entity: "project",
+                      id: proj.shortcode,
+                      data: {
+                        notes: currentNotes
+                          ? `${currentNotes}\n${refLine}`
+                          : refLine,
+                      },
+                    }),
+                  );
+                }
+                notedOnProject = true;
+              }
+            }
+            if (!notedOnProject && noteText) {
+              throw new ClipRefusal(
+                "invalid_payload",
+                "This standalone Task has no Project notes to save your note — pick a Project instead.",
+              );
+            }
+            if (
+              attachedMedia.length === 0 &&
+              !linkedProduct &&
+              !notedOnProject
+            ) {
+              throw new ClipRefusal(
+                "invalid_payload",
+                "This standalone Task has no Project notes — pick a Project, attach a file, or link a Product.",
+              );
+            }
+            await recordChange(tx, { kind: "source", categories: ["task"] });
+            return {
+              name: tRow.name,
+              linkedProduct,
+              notedOnProject,
+            };
+          });
+          const parts = [
+            attachedMedia.length > 0
+              ? `${attachedMedia.length} file${attachedMedia.length === 1 ? "" : "s"}`
+              : null,
+            outcome.linkedProduct ? "Product linked" : null,
+            outcome.notedOnProject
+              ? "link noted on Project"
+              : "page URL not saved (Task has no Project)",
+          ].filter(Boolean);
+          return {
+            ok: true as const,
+            summary: `Saved to ${outcome.name}${parts.length ? ` (${parts.join(" · ")})` : ""}`,
+            entityUrl: `/${taskShortcode}`,
+          };
+        } finally {
+          if (stagedKeys.length > 0) {
+            await releaseUnusedBrowserUploads(
+              db,
+              {
+                userId: grant.member.userId,
+                ledgerPartyId: grant.member.ledgerPartyId,
+                grantId: grant.grantId,
+              },
+              stagedKeys,
+            ).catch(() => undefined);
+          }
+        }
+      }
+
       const date = input.date ?? householdLocalDate();
       const mealType = input.mealType;
-      const mealShortcode = await withGrantFence(db, grant, async (tx) => {
-        const [existing] = await repositoryQueries(tx)
-          .select({ id: meal.id, shortcode: meal.shortcode })
-          .from(meal)
-          .where(
-            and(
-              eq(meal.date, date),
-              eq(meal.mealType, mealType),
-              isNull(meal.deletedAt),
-            ),
-          )
-          .limit(1);
-        let code: string;
-        if (existing) {
-          const updated = await addRecipeToMeal(
-            tx,
-            existing.id,
-            { recipeId: input.recipeShortcode, scale: 1 },
-            actor,
-          );
-          code = updated.meal.id;
-        } else {
-          const created = await createMealWithEntityId(
-            tx,
-            {
-              date,
-              mealType,
-              recipes: [{ recipeId: input.recipeShortcode, scale: 1 }],
-            },
-            actor,
-          );
-          code = created.output.id;
-        }
-        await recordChange(tx, { kind: "source", categories: ["meal"] });
-        return code;
-      });
+      const { mealShortcode, appliedScale, recipeServings } =
+        await withGrantFence(db, grant, async (tx) => {
+          const [recipeRow] = await repositoryQueries(tx)
+            .select({ id: recipe.id, servings: recipe.servings })
+            .from(recipe)
+            .where(
+              and(
+                eq(recipe.shortcode, input.recipeShortcode),
+                isNull(recipe.deletedAt),
+              ),
+            )
+            .limit(1);
+          if (!recipeRow) {
+            throw new ClipRefusal(
+              "not_found",
+              `Recipe ${input.recipeShortcode} was not found.`,
+            );
+          }
+          if (
+            input.servings !== undefined &&
+            input.scale === undefined &&
+            (!recipeRow.servings || recipeRow.servings <= 0)
+          ) {
+            throw new ClipRefusal(
+              "invalid_payload",
+              "This recipe has no recorded serving yield yet — leave servings blank to add at 1×.",
+            );
+          }
+          const rawScale =
+            input.scale ??
+            (input.servings && recipeRow.servings && recipeRow.servings > 0
+              ? input.servings / recipeRow.servings
+              : 1);
+          if (rawScale < 0.05 || rawScale > 20) {
+            throw new ClipRefusal(
+              "invalid_payload",
+              "Requested servings are outside the supported scaling range (0.05× to 20×).",
+            );
+          }
+          const scale = Math.round(rawScale * 1000) / 1000;
+          const [existing] = await repositoryQueries(tx)
+            .select({ id: meal.id, shortcode: meal.shortcode })
+            .from(meal)
+            .where(
+              and(
+                eq(meal.date, date),
+                eq(meal.mealType, mealType),
+                isNull(meal.deletedAt),
+              ),
+            )
+            .limit(1);
+          let code: string;
+          if (existing) {
+            const updated = await addRecipeToMeal(
+              tx,
+              existing.id,
+              { recipeId: input.recipeShortcode, scale },
+              actor,
+            );
+            code = updated.meal.id;
+          } else {
+            const created = await createMealWithEntityId(
+              tx,
+              {
+                date,
+                mealType,
+                recipes: [{ recipeId: input.recipeShortcode, scale }],
+              },
+              actor,
+            );
+            code = created.output.id;
+          }
+          await recordChange(tx, { kind: "source", categories: ["meal"] });
+          return {
+            mealShortcode: code,
+            appliedScale: scale,
+            recipeServings: recipeRow.servings,
+          };
+        });
+      const scaleNote =
+        input.scale === undefined && input.servings !== undefined
+          ? ` (${input.servings} servings)`
+          : appliedScale !== 1
+            ? ` (${appliedScale}×${recipeServings ? ` · ${Math.round(recipeServings * appliedScale * 10) / 10} servings` : ""})`
+            : "";
       return {
         ok: true as const,
-        summary: `Added to ${mealType} on ${date}`,
+        summary: `Added to ${mealType} on ${date}${scaleNote}`,
         entityUrl: `/${mealShortcode}`,
       };
     },
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),
+    statementDiff: (grant, input) =>
+      compareStatementTransactionsForMember(db, grant.member, input),
   };
 }
 
-export function captureForDatabase(db: Database) {
-  return createCaptureHandlers(captureDepsForDatabase(db));
+export function captureForDatabase(
+  db: Database,
+  options?: { authenticateSession?: CaptureDeps["authenticateSession"] },
+) {
+  return createCaptureHandlers(captureDepsForDatabase(db, {}, options));
 }
 
 export const captureHandlers = captureForDatabase(productionDb);

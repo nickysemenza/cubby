@@ -1,10 +1,10 @@
 /**
  * Cubby's browser-companion wire contract, and the one function that calls it.
  *
- * Every request carries `Authorization: CubbyCapture <token>`, omits
- * credentials (no Cubby cookies), refuses redirects and times out. A refusal
- * that means the key is gone (`unauthorized`, `grant_revoked`,
- * `binding_invalid`) stops the connection until the member pastes a new code.
+ * Every request carries Better Auth's ambient session cookie
+ * (`credentials: "include"`) plus a non-secret `X-Cubby-Browser-Instance` UUID,
+ * refuses redirects, and times out. A `401` marks the browser signed out until
+ * the member signs back in; a `403 grant_revoked` stops sync until re-enabled.
  *
  * Every request and response type is the server's own schema from
  * `@cubby/schemas/browser-companion` (type-only, so the build strips it), so a
@@ -28,6 +28,7 @@ import type {
   BrowserRunStatusOut,
   BrowserRunUndoOut,
   BrowserSearchOut,
+  BrowserStatementDiffOut,
   browserClipInput,
   browserCompanionHeartbeatInput,
   browserContextInput,
@@ -38,6 +39,7 @@ import type {
   browserRunInterventionInput,
   browserRunScreenshotInput,
   browserRunUndoInput,
+  browserStatementDiffInput,
 } from "@cubby/schemas/browser-companion";
 
 import {
@@ -86,6 +88,8 @@ export type RunScreenshotResponse = BrowserRunScreenshotOut;
 export type SearchResponse = BrowserSearchOut;
 export type QuickActionRequest = WireInput<typeof browserQuickActionInput>;
 export type QuickActionResponse = BrowserQuickActionOut;
+export type StatementDiffRequest = WireInput<typeof browserStatementDiffInput>;
+export type StatementDiffResponse = BrowserStatementDiffOut;
 
 /** Content types `POST /api/capture/media-upload` accepts. */
 export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [
@@ -176,27 +180,33 @@ export function bareUrl(value: string | null | undefined): string | null {
 }
 
 const REQUEST_TIMEOUT = 25_000;
-const TERMINAL_REFUSALS = new Set([
-  "unauthorized",
-  "grant_revoked",
-  "binding_invalid",
-]);
+const TERMINAL_REFUSALS = new Set(["grant_revoked", "binding_invalid"]);
 
 export type ApiResult<T> = {
   ok: boolean;
   status: number;
   body: T & { error?: string; message?: string };
   etag: string | null;
-  /** True when this answer revoked the connection. */
+  /** True when this browser installation is explicitly disabled or unbound. */
   revoked: boolean;
+  /** True when the Chrome profile is signed out of Cubby (recovers on sign-in). */
+  signedOut: boolean;
 };
 
 export class CubbyUnavailable extends Error {}
 
+function defaultBrowserLabel(): string {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  if (/Macintosh|Mac OS X/iu.test(ua)) return "Mac Chrome";
+  if (/Windows/iu.test(ua)) return "Windows Chrome";
+  if (/Linux/iu.test(ua)) return "Linux Chrome";
+  return "Chrome";
+}
+
 async function connected(connection: Connection) {
   const { connection: latest } = await readState();
   return (
-    latest?.token === connection.token &&
+    latest?.installationId === connection.installationId &&
     latest.origin === connection.origin &&
     !latest.refusedAt
   );
@@ -206,12 +216,26 @@ async function stopRevoked(connection: Connection, message: string) {
   if (await connected(connection))
     await writeConnection({
       ...connection,
+      signedOut: false,
       refusedAt: new Date().toISOString(),
       refusal: message,
     });
 }
 
-/** Calls `<origin>/api/capture/<path>` with the capture key. */
+async function markSignedOut(connection: Connection) {
+  const { connection: latest } = await readState();
+  if (
+    latest &&
+    latest.installationId === connection.installationId &&
+    latest.origin === connection.origin &&
+    !latest.refusedAt &&
+    !latest.signedOut
+  ) {
+    await writeConnection({ ...latest, signedOut: true });
+  }
+}
+
+/** Calls `<origin>/api/capture/<path>` using Better Auth's ambient session cookie. */
 export async function cubby<T>(
   connection: Connection,
   path: string,
@@ -230,14 +254,16 @@ export async function cubby<T>(
     response = await fetch(connection.origin + "/api/capture/" + path, {
       method,
       headers: {
-        authorization: "CubbyCapture " + connection.token,
+        "x-cubby-browser-instance": connection.installationId,
+        "x-cubby-browser-label":
+          connection.deviceLabel?.trim() || defaultBrowserLabel(),
         ...(init.body === undefined
           ? {}
           : { "content-type": "application/json" }),
         ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      credentials: "omit",
+      credentials: "include",
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(init.timeout ?? REQUEST_TIMEOUT),
@@ -259,19 +285,23 @@ export async function cubby<T>(
       body = {} as ApiResult<T>["body"];
     }
   const revoked =
-    response.status === 401 ||
     TERMINAL_REFUSALS.has(body.error ?? "") ||
     (body as { status?: string }).status === "revoked";
-  if (revoked)
+  const signedOut = !revoked && response.status === 401;
+  if (revoked) {
     await stopRevoked(
       connection,
-      body.message ?? "This capture key was revoked.",
+      body.message ?? "This browser was disabled in Cubby.",
     );
+  } else if (signedOut) {
+    await markSignedOut(connection);
+  }
   return {
     ok: response.ok,
     status: response.status,
     body,
     etag: response.headers.get("etag"),
     revoked,
+    signedOut,
   };
 }

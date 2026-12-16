@@ -37,28 +37,22 @@
       <section id="connection" class="connection-meta" aria-label="Connection">
         <p id="account" hidden></p>
         <div id="connect-panel" hidden>
-          <a
-            id="connect-one-click"
-            class="primary-link"
-            target="_blank"
-            rel="noreferrer"
-            hidden
-            >Connect to Cubby →</a
-          >
-          <details id="manual-connect">
-            <summary>Use a connection code</summary>
-            <form id="connect-form">
-              <label for="connection-code">Connection code from Cubby</label>
-              <input
-                type="password"
-                id="connection-code"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="cubbycap1.…"
-              />
-              <button type="submit">Connect</button>
-            </form>
-          </details>
+          <div class="actions">
+            <a
+              id="signin-link"
+              class="primary-link"
+              target="_blank"
+              rel="noreferrer"
+              hidden
+              >Sign in to Cubby →</a
+            >
+            <button id="retry-sync" class="secondary" type="button" hidden>
+              Retry sync
+            </button>
+            <button id="reenable-browser" type="button" hidden>
+              Re-enable this browser
+            </button>
+          </div>
         </div>
       </section>
       <p id="connect-error" role="alert" hidden></p>
@@ -138,6 +132,83 @@
             </div>
             <p id="clip-result" role="status" hidden></p>
           </div>
+
+          <details id="project-save-drawer" class="sub-drawer" hidden>
+            <summary>Save to Project or Task</summary>
+            <div class="sub-drawer-body">
+              <div id="project-save-quick" class="quick-chips"></div>
+              <input
+                id="project-save-search"
+                type="search"
+                placeholder="Search Projects or Tasks…"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <ul id="project-save-results" class="search-results" hidden></ul>
+              <input
+                id="project-save-note"
+                type="text"
+                maxlength="300"
+                placeholder="Optional note…"
+              />
+              <div class="actions">
+                <button
+                  id="project-save-btn"
+                  type="button"
+                  class="secondary"
+                  disabled
+                >
+                  Pick a Project or Task
+                </button>
+              </div>
+              <p
+                id="project-save-status"
+                class="memory-result"
+                role="status"
+                hidden
+              ></p>
+            </div>
+          </details>
+
+          <details id="statement-diff-drawer" class="sub-drawer" hidden>
+            <summary>Compare bank statement</summary>
+            <div class="sub-drawer-body">
+              <div class="statement-controls">
+                <select
+                  id="statement-account"
+                  aria-label="Cubby financial account"
+                >
+                  <option value="">Select account…</option>
+                </select>
+                <select id="statement-sign" aria-label="Amount sign mode">
+                  <option value="auto">Sign: Auto</option>
+                  <option value="card">Card (+ charge)</option>
+                  <option value="depository">Checking (- charge)</option>
+                </select>
+              </div>
+              <div class="actions">
+                <button
+                  id="statement-compare-btn"
+                  type="button"
+                  class="secondary"
+                  disabled
+                >
+                  Compare visible transactions
+                </button>
+              </div>
+              <p
+                id="statement-status"
+                class="memory-result"
+                role="status"
+                hidden
+              ></p>
+              <div
+                id="statement-results"
+                class="statement-results"
+                hidden
+              ></div>
+            </div>
+          </details>
         </div>
         <div id="similar" class="card" hidden></div>
       </section>
@@ -188,10 +259,16 @@
         <summary>Capture settings</summary>
         <ul id="permission-settings">
           <li id="updater-check-row" class="updater-row" hidden>
-            <button id="updater-check" class="secondary" type="button">
-              Check for updates
-            </button>
-            <span id="updater-status-text" class="muted"></span>
+            <div class="updater-check-controls">
+              <button id="updater-check" class="secondary" type="button">
+                Check for updates
+              </button>
+              <button id="updater-inline-reload" type="button" hidden>
+                Reload now
+              </button>
+              <span id="updater-status-text" class="muted"></span>
+            </div>
+            <p id="updater-inline-msg" class="muted" role="status" hidden></p>
           </li>
           <li id="updater-dev-row" class="updater-dev-row" hidden>
             <strong id="updater-dev-label">Local build</strong>
@@ -199,9 +276,20 @@
               Reset to release
             </button>
           </li>
+          <li id="dev-origin-row" class="updater-row" hidden>
+            <form id="dev-origin-form" class="updater-check-controls">
+              <input
+                id="dev-origin-input"
+                type="url"
+                placeholder="http://localhost:3000"
+                aria-label="Local Cubby origin"
+              />
+              <button type="submit" class="secondary">Use server</button>
+            </form>
+          </li>
           <li>
             <button id="disconnect" class="secondary" type="button">
-              Disconnect and revoke key
+              Disable this browser
             </button>
           </li>
         </ul>

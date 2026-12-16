@@ -25,6 +25,7 @@ import {
   type BrowserAgentCommandClaimOut,
   type BrowserAgentCommandResultInput,
   type BrowserAgentCommandResultOut,
+  type BrowserCommandObservation,
   type BrowserApprovalDecisionInput,
   type BrowserInterventionDecisionInput,
   type BrowserRepairAction,
@@ -49,6 +50,7 @@ import {
   type LedgerPartyId,
   type ProductId,
   type PurchaseId,
+  type PurchaseShortcode,
   type RunId,
   type UserId,
   type VendorAccountId,
@@ -93,6 +95,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  or,
   sql,
 } from "drizzle-orm";
 import type { z } from "zod";
@@ -147,6 +150,7 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/server/domains/product/repo/product-identifier-source";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -184,6 +188,7 @@ import { recordProductEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
+import { findProductMatch } from "./context-lookup";
 
 const CUBBY_FORBIDDEN_HOSTS = new Set([
   "cubby.nickysemenza.com",
@@ -625,6 +630,7 @@ async function hasConnectedBrowserGrant(
         eq(browserCompanionGrant.userId, member.userId),
         eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
         isNull(browserCompanionGrant.revokedAt),
+        isNotNull(browserCompanionGrant.lastSeenAt),
       ),
     )
     .limit(1);
@@ -660,6 +666,98 @@ async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
 
 // ---- Start a purchase_repair Run -----------------------------------------
 
+async function maybeInsertSeedObservationInTx(args: {
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0];
+  seeded: BrowserCommandObservation | undefined;
+  runId: RunId;
+  ledgerPartyId: LedgerPartyId;
+  userId: UserId;
+  generation: string;
+  targetGrantId?: string;
+  allowedOrigins: readonly string[];
+  settings: Awaited<ReturnType<typeof readMemberSettings>>;
+}) {
+  const { seeded } = args;
+  if (!seeded || seeded.challenge.detected || seeded.incomplete) return;
+  const seedUrl = parseVerifiedBrowserUrl(seeded.finalUrl);
+  if (
+    !seedUrl ||
+    !isOriginAllowedForRun(seedUrl.hostname, args.allowedOrigins, args.settings)
+  ) {
+    return;
+  }
+  const now = new Date();
+  await args.tx.insert(browserAgentCommand).values({
+    id: crypto.randomUUID(),
+    runId: args.runId,
+    ledgerPartyId: args.ledgerPartyId,
+    userId: args.userId,
+    generation: args.generation,
+    piTaskId: "seed",
+    kind: "read",
+    url: seedUrl.toString(),
+    expectedHost: seedUrl.hostname.toLowerCase(),
+    sectionHint: null,
+    status: "completed",
+    targetGrantId: args.targetGrantId ?? null,
+    claimedByGrantId: args.targetGrantId ?? null,
+    observation: {
+      ...seeded,
+      url: seedUrl.toString(),
+      finalUrl: seedUrl.toString(),
+      origin: seedUrl.origin,
+    },
+    expiresAt: new Date(now.getTime() + BROWSER_COMMAND_TTL_MS),
+    createdAt: now,
+    updatedAt: now,
+    completedAt: now,
+  });
+}
+
+async function resolveVendorAccountFocusTargets(
+  db: Database,
+  member: CaptureMember,
+  vendorAccountId: VendorAccountId,
+  vendorId: VendorId,
+  focusOrderIds?: readonly string[],
+  focusPurchaseShortcodes?: readonly PurchaseShortcode[],
+): Promise<{
+  focusOrderIds: string[];
+  focusPurchaseShortcodes: PurchaseShortcode[];
+}> {
+  let validatedFocusPurchases: PurchaseShortcode[] = [];
+  if (focusPurchaseShortcodes?.length) {
+    const owned = await repositoryQueries(db)
+      .select({ shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(
+        and(
+          inArray(purchase.shortcode, focusPurchaseShortcodes),
+          eq(purchase.vendorAccountId, vendorAccountId),
+          eq(purchase.vendorId, vendorId),
+          memberOwnsPurchase(member),
+          notDeleted(purchase),
+        ),
+      );
+    validatedFocusPurchases = owned
+      .map((r) => parseShortcodeFor("purchase", r.shortcode))
+      .slice(0, 20);
+  }
+  const dedupedFocusOrderIds: string[] = [];
+  const seenFocusKeys = new Set<string>();
+  for (const rawId of focusOrderIds ?? []) {
+    const k = normalizeOrderKey(rawId);
+    if (k && !seenFocusKeys.has(k)) {
+      seenFocusKeys.add(k);
+      dedupedFocusOrderIds.push(rawId.trim());
+    }
+  }
+  return {
+    focusOrderIds: dedupedFocusOrderIds.slice(0, 30),
+    focusPurchaseShortcodes: validatedFocusPurchases,
+  };
+}
+
 export async function startPurchaseRepairRun(
   db: Database,
   actor: {
@@ -669,7 +767,11 @@ export async function startPurchaseRepairRun(
   },
   party: CurrentParty,
   rawInput: StartPurchaseRepairInput,
-  options?: { beforeWrite?: (tx: Database) => Promise<void> },
+  options?: {
+    beforeWrite?: (tx: Database) => Promise<void>;
+    targetGrantId?: string;
+    initialObservation?: BrowserCommandObservation;
+  },
 ): Promise<StartPurchaseRepairOut> {
   const input = startPurchaseRepairInput.parse(rawInput);
   const member: CaptureMember = {
@@ -756,6 +858,15 @@ export async function startPurchaseRepairRun(
     ]);
     runVendorId = accountRow.vendorId;
     runVendorAccountId = accountRow.id;
+    // Revalidate focused Purchase shortcodes against member-owned live rows on this account.
+    const focus = await resolveVendorAccountFocusTargets(
+      db,
+      member,
+      accountRow.id,
+      accountRow.vendorId,
+      input.focusOrderIds,
+      input.focusPurchaseShortcodes,
+    );
     runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${accountRow.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
     runInput = {
       kind: "purchase_repair",
@@ -770,6 +881,12 @@ export async function startPurchaseRepairRun(
       vendorName: vendorRow?.name ?? accountRow.shortcode,
       initialUrl: initialParsed?.toString() ?? null,
       allowedOrigins,
+      ...(focus.focusOrderIds.length > 0
+        ? { focusOrderIds: focus.focusOrderIds }
+        : {}),
+      ...(focus.focusPurchaseShortcodes.length > 0
+        ? { focusPurchaseShortcodes: focus.focusPurchaseShortcodes }
+        : {}),
     };
   } else if ("productShortcode" in input) {
     const [productRow] = await q
@@ -915,6 +1032,9 @@ export async function startPurchaseRepairRun(
     }
     const id = runEntityId.parse(crypto.randomUUID());
     const eventId = crypto.randomUUID();
+    const persistedRunInput: PurchaseRepairRunInput = options?.targetGrantId
+      ? { ...runInput, targetGrantId: options.targetGrantId }
+      : runInput;
     const row = await insertWithShortcode(tx, "run", {
       id,
       ledgerPartyId: party.id,
@@ -934,7 +1054,7 @@ export async function startPurchaseRepairRun(
       dispatchEventId: eventId,
       agentSessionId: importRunAgentIdentity(id, "purchase_repair"),
       notes: runNotes,
-      input: runInput,
+      input: persistedRunInput,
     });
     await scheduleCoordinatorExecution(databaseForTransaction(tx), {
       runId: row.id,
@@ -943,6 +1063,20 @@ export async function startPurchaseRepairRun(
       trigger: runTrigger.enum.manual,
       memberRequested: true,
       isNewRun: true,
+    });
+    // Persist a validated fresh tab observation as completed seed command
+    // evidence so Pi's first read_page returns instantly without reopening
+    // the active tab, while preserving follow_link provenance and limits.
+    await maybeInsertSeedObservationInTx({
+      tx,
+      seeded: options?.initialObservation,
+      runId: row.id,
+      ledgerPartyId: party.id,
+      userId: actor.userId,
+      generation: eventId,
+      targetGrantId: options?.targetGrantId,
+      allowedOrigins: persistedRunInput.allowedOrigins,
+      settings,
     });
     return {
       runId: row.id,
@@ -1385,6 +1519,75 @@ async function loadProductRepairContextBranch(
   };
 }
 
+function mergeUniquePurchases<T extends { id: string }>(
+  focused: readonly T[],
+  recent: readonly T[],
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of focused) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  for (const row of recent) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  return out;
+}
+
+async function loadVendorAccountContextPurchases(
+  db: Database,
+  member: CaptureMember,
+  vendorAccountId: VendorAccountId,
+  vendorId: VendorId,
+  focusPurchaseShortcodes?: readonly string[],
+) {
+  const q = repositoryQueries(db);
+  const cols = {
+    id: purchase.id,
+    shortcode: purchase.shortcode,
+    orderId: purchase.orderId,
+    date: purchase.date,
+    statedTotal: purchase.statedTotal,
+    sourceCurrency: purchase.sourceCurrency,
+    notes: purchase.notes,
+  };
+  const [recent, focused] = await Promise.all([
+    q
+      .select(cols)
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.vendorAccountId, vendorAccountId),
+          eq(purchase.vendorId, vendorId),
+          memberOwnsPurchase(member),
+          notDeleted(purchase),
+        ),
+      )
+      .orderBy(desc(purchase.date), desc(purchase.createdAt))
+      .limit(25),
+    focusPurchaseShortcodes?.length
+      ? q
+          .select(cols)
+          .from(purchase)
+          .where(
+            and(
+              inArray(purchase.shortcode, focusPurchaseShortcodes),
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+            ),
+          )
+          .limit(20)
+      : Promise.resolve([]),
+  ]);
+  return mergeUniquePurchases(focused, recent);
+}
+
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
@@ -1444,27 +1647,13 @@ export async function loadPurchaseRepairContext(
           )
           .orderBy(desc(browserOrderLocator.updatedAt))
           .limit(40),
-        q
-          .select({
-            id: purchase.id,
-            shortcode: purchase.shortcode,
-            orderId: purchase.orderId,
-            date: purchase.date,
-            statedTotal: purchase.statedTotal,
-            sourceCurrency: purchase.sourceCurrency,
-            notes: purchase.notes,
-          })
-          .from(purchase)
-          .where(
-            and(
-              eq(purchase.vendorAccountId, vendorAccountId),
-              eq(purchase.vendorId, vendorId),
-              memberOwnsPurchase(member),
-              notDeleted(purchase),
-            ),
-          )
-          .orderBy(desc(purchase.date), desc(purchase.createdAt))
-          .limit(25),
+        loadVendorAccountContextPurchases(
+          db,
+          member,
+          vendorAccountId,
+          vendorId,
+          input.focusPurchaseShortcodes,
+        ),
         q
           .select({ orderId: purchase.orderId })
           .from(purchase)
@@ -1669,6 +1858,12 @@ export async function loadPurchaseRepairContext(
         vendorWebsite,
         savedOrderUrls,
         knownOrderIds,
+        ...(input.focusOrderIds?.length
+          ? { focusOrderIds: input.focusOrderIds }
+          : {}),
+        ...(input.focusPurchaseShortcodes?.length
+          ? { focusPurchaseShortcodes: input.focusPurchaseShortcodes }
+          : {}),
         purchases,
         catalogCandidates,
       },
@@ -2295,6 +2490,31 @@ export async function enqueueBrowserCommand(
       };
     }
 
+    // Instant Pi: if Chrome seeded a fresh, verified observation of this exact
+    // URL when launching the Run, return it immediately without parking.
+    if (input.kind === "read") {
+      const [seeded] = await tx
+        .select()
+        .from(browserAgentCommand)
+        .where(
+          and(
+            eq(browserAgentCommand.runId, runId),
+            eq(browserAgentCommand.generation, input.generation),
+            eq(browserAgentCommand.piTaskId, "seed"),
+            eq(browserAgentCommand.status, "completed"),
+            eq(browserAgentCommand.url, normalizedTarget),
+          ),
+        )
+        .limit(1);
+      if (seeded?.observation) {
+        return {
+          status: "already_completed" as const,
+          commandId: seeded.id,
+          observation: seeded.observation,
+        };
+      }
+    }
+
     const [countRow] = await tx
       .select({ count: sql<number>`count(*)::int` })
       .from(browserAgentCommand)
@@ -2320,6 +2540,7 @@ export async function enqueueBrowserCommand(
       expectedHost: parsedUrl.hostname.toLowerCase(),
       sectionHint: input.sectionHint ?? null,
       status: "pending",
+      targetGrantId: loaded.input.targetGrantId ?? null,
       expiresAt,
       createdAt: now,
       updatedAt: now,
@@ -2500,6 +2721,10 @@ export async function claimNextBrowserCommand(
           eq(browserAgentCommand.userId, grant.member.userId),
           eq(browserAgentCommand.status, "pending"),
           gt(browserAgentCommand.expiresAt, now),
+          or(
+            isNull(browserAgentCommand.targetGrantId),
+            eq(browserAgentCommand.targetGrantId, grant.grantId),
+          ),
           isNull(runTable.deletedAt),
           isNull(runTable.retiredAt),
         ),
@@ -2959,12 +3184,132 @@ async function validateProposalScopeAndExpenses(
   return expensesByPurchase;
 }
 
-async function collectRunObservedUrls(
+type RunObservedPageEvidence = {
+  urls: Set<string>;
+  corpusLower: string;
+  corpusTokens: Set<string>;
+  gtinSpans: Set<string>;
+  rawIdentifierValues: Set<string>;
+  gtinIdentifierValues: Set<string>;
+};
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return isAsciiDigit(code) || isAsciiLetter(code);
+}
+
+function extractAlnumTokens(text: string): string[] {
+  const lower = text.toLowerCase();
+  const out: string[] = [];
+  let start = -1;
+  for (let i = 0; i <= lower.length; i++) {
+    const alnum = i < lower.length && isAsciiAlnum(lower.charCodeAt(i));
+    if (alnum && start === -1) {
+      start = i;
+    } else if (!alnum && start !== -1) {
+      out.push(lower.slice(start, i));
+      start = -1;
+    }
+  }
+  return out;
+}
+
+function digitsOnlyFromText(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isAsciiDigit(code)) out += text[i];
+  }
+  return out;
+}
+
+/** True when `raw` is a bare GTIN barcode (digits/spaces/hyphens only + valid GS1 check digit). */
+function isBareGtinValue(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    const code = trimmed.charCodeAt(i);
+    if (!isAsciiDigit(code) && ch !== "-" && ch !== " ") return false;
+  }
+  return isValidGs1CheckDigit(digitsOnlyFromText(trimmed));
+}
+
+/** Extracts contiguous bounded digit/hyphen/space spans (8–14 digits) for exact GTIN checks. */
+function extractDigitGroupSpans(text: string): Set<string> {
+  const spans = new Set<string>();
+  let i = 0;
+  while (i < text.length) {
+    if (!isAsciiDigit(text.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    let digits = "";
+    let j = i;
+    while (j < text.length) {
+      const ch = text[j]!;
+      const code = text.charCodeAt(j);
+      if (isAsciiDigit(code)) {
+        digits += ch;
+        j++;
+      } else if (
+        (ch === "-" || ch === " ") &&
+        j + 1 < text.length &&
+        isAsciiDigit(text.charCodeAt(j + 1))
+      ) {
+        j++;
+      } else {
+        break;
+      }
+    }
+    if (digits.length >= 8 && digits.length <= 14) {
+      spans.add(digits);
+    }
+    i = j;
+  }
+  return spans;
+}
+
+/** True when `needleLower` appears in `haystackLower` bounded by non-alnum chars. */
+function containsBoundedToken(
+  haystackLower: string,
+  needleLower: string,
+): boolean {
+  if (!needleLower) return false;
+  let from = 0;
+  while (from <= haystackLower.length - needleLower.length) {
+    const idx = haystackLower.indexOf(needleLower, from);
+    if (idx === -1) return false;
+    const beforeOk =
+      idx === 0 || !isAsciiAlnum(haystackLower.charCodeAt(idx - 1));
+    const end = idx + needleLower.length;
+    const afterOk =
+      end === haystackLower.length ||
+      !isAsciiAlnum(haystackLower.charCodeAt(end));
+    if (beforeOk && afterOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+type RunObservedEvidence = {
+  urls: Set<string>;
+  pages: RunObservedPageEvidence[];
+};
+
+async function collectRunObservedEvidence(
   db: Database,
   runId: RunId,
   generation: string,
   initialUrl?: string | null,
-): Promise<Set<string>> {
+): Promise<RunObservedEvidence> {
   const rows = await repositoryQueries(db)
     .select({
       url: browserAgentCommand.url,
@@ -2979,20 +3324,67 @@ async function collectRunObservedUrls(
       ),
     );
   const urls = new Set<string>();
-  const add = (raw: string | null | undefined) => {
+  const addTo = (set: Set<string>, raw: string | null | undefined) => {
     const parsed = parseVerifiedBrowserUrl(raw);
-    if (parsed) urls.add(parsed.toString());
+    if (parsed) set.add(parsed.toString());
   };
-  add(initialUrl);
+  addTo(urls, initialUrl);
+  const pages: RunObservedPageEvidence[] = [];
   for (const row of rows) {
-    add(row.url);
-    add(row.observation?.url);
-    add(row.observation?.finalUrl);
-    for (const link of row.observation?.links ?? []) {
-      add(link.href);
+    const pageUrls = new Set<string>();
+    addTo(urls, row.url);
+    addTo(pageUrls, row.url);
+    const obs = row.observation;
+    if (!obs) continue;
+    addTo(urls, obs.url);
+    addTo(urls, obs.finalUrl);
+    addTo(pageUrls, obs.url);
+    addTo(pageUrls, obs.finalUrl);
+    for (const link of obs.links ?? []) {
+      addTo(urls, link.href);
+      addTo(pageUrls, link.href);
     }
+    const rawIdentifierValues = new Set<string>();
+    const gtinIdentifierValues = new Set<string>();
+    for (const rawVal of Object.values(obs.identifiers ?? {})) {
+      const trimmed = rawVal.trim();
+      if (!trimmed) continue;
+      rawIdentifierValues.add(trimmed.toLowerCase());
+      if (isBareGtinValue(trimmed)) {
+        gtinIdentifierValues.add(digitsOnlyFromText(trimmed));
+      }
+    }
+    const corpusParts: string[] = [
+      obs.title ?? "",
+      ...(obs.headings ?? []),
+      obs.text ?? "",
+      obs.jsonLdSummary ?? "",
+      ...(obs.tables ?? []).flatMap((t) => [
+        ...(t.caption ? [t.caption] : []),
+        ...(t.rows ?? []).flat(),
+      ]),
+    ];
+    const corpusLower = corpusParts.join("\n").toLowerCase();
+    pages.push({
+      urls: pageUrls,
+      corpusLower,
+      corpusTokens: new Set(extractAlnumTokens(corpusLower)),
+      gtinSpans: extractDigitGroupSpans(corpusLower),
+      rawIdentifierValues,
+      gtinIdentifierValues,
+    });
   }
-  return urls;
+  return { urls, pages };
+}
+
+async function collectRunObservedUrls(
+  db: Database,
+  runId: RunId,
+  generation: string,
+  initialUrl?: string | null,
+): Promise<Set<string>> {
+  return (await collectRunObservedEvidence(db, runId, generation, initialUrl))
+    .urls;
 }
 
 function resolveProposalTerminalStatus(
@@ -3185,11 +3577,185 @@ async function loadPartitionLookupMaps(
   return { purchaseInfoByCode, prodInfoByCode };
 }
 
-async function isUniqueExactProductMatchForTitle(
-  db: Database,
+function isValidGs1CheckDigit(digits: string): boolean {
+  if (!/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/u.test(digits)) return false;
+  const padded = digits.padStart(14, "0");
+  let sum = 0;
+  for (let i = 0; i < 13; i++) {
+    const d = padded.charCodeAt(i) - 48;
+    sum += i % 2 === 0 ? d * 3 : d;
+  }
+  const expected = (10 - (sum % 10)) % 10;
+  return expected === padded.charCodeAt(13) - 48;
+}
+
+type LineProductEvidence = {
+  gtin?: string;
+  sku?: string;
+  productUrl?: string;
+};
+
+const EXPENSE_TITLE_STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "pack",
+  "item",
+  "order",
+  "purchase",
+  "qty",
+]);
+
+function significantTitleTokens(text: string): string[] {
+  return [
+    ...new Set(
+      extractAlnumTokens(text).filter(
+        (tok) => tok.length >= 3 && !EXPENSE_TITLE_STOP_WORDS.has(tok),
+      ),
+    ),
+  ];
+}
+
+function pageCorroboratesExpenseTitle(
+  page: RunObservedPageEvidence,
   expenseTitle: string,
-  existingShortcode: string,
+): boolean {
+  const tokens = significantTitleTokens(expenseTitle);
+  if (tokens.length === 0) return false;
+  let hits = 0;
+  for (const tok of tokens) {
+    if (page.corpusTokens.has(tok)) hits++;
+  }
+  const required = Math.min(
+    tokens.length,
+    Math.max(1, Math.ceil(tokens.length * 0.5)),
+  );
+  return hits >= required;
+}
+
+function pageContainsIdentifier(
+  page: RunObservedPageEvidence,
+  kind: "gtin" | "sku",
+  value: string,
+): boolean {
+  if (kind === "gtin") {
+    return page.gtinIdentifierValues.has(value) || page.gtinSpans.has(value);
+  }
+  const lower = value.toLowerCase();
+  return (
+    page.rawIdentifierValues.has(lower) ||
+    containsBoundedToken(page.corpusLower, lower)
+  );
+}
+
+async function isVerifiedUniqueProductMatch(
+  db: Database,
+  member: CaptureMember,
+  options: {
+    expenseTitle: string;
+    existingShortcode: string;
+    vendorId: VendorId | null;
+    evidence?: LineProductEvidence;
+    observedEvidence?: RunObservedEvidence;
+  },
 ): Promise<boolean> {
+  const {
+    expenseTitle,
+    existingShortcode,
+    vendorId,
+    evidence,
+    observedEvidence,
+  } = options;
+  const identifiers: Array<{
+    kind: "gtin" | "sku";
+    value: string;
+  }> = [];
+  if (evidence?.gtin) {
+    if (!isBareGtinValue(evidence.gtin)) {
+      // Invalid or malformed GTIN cannot support automatic linking.
+      return false;
+    }
+    identifiers.push({
+      kind: "gtin",
+      value: digitsOnlyFromText(evidence.gtin),
+    });
+  }
+  if (evidence?.sku) {
+    const sku = evidence.sku.trim();
+    if (sku) {
+      // Refuse automatic linking when a bare GTIN barcode is placed in the SKU
+      // slot instead of silently skipping verification.
+      if (isBareGtinValue(sku)) {
+        return false;
+      }
+      identifiers.push({ kind: "sku", value: sku });
+    }
+  }
+  const normalizedUrl = evidence?.productUrl
+    ? (parseVerifiedBrowserUrl(evidence.productUrl)?.toString() ?? undefined)
+    : undefined;
+  if (evidence?.productUrl && !normalizedUrl) {
+    return false;
+  }
+
+  // Every proposal-supplied identifier or URL must actually appear on a
+  // completed browser observation from this Run that also corroborates the
+  // target expense's title — never trust unverified LLM-supplied IDs for Tier 2.
+  const hasEvidence = identifiers.length > 0 || Boolean(normalizedUrl);
+  if (hasEvidence) {
+    if (!observedEvidence || observedEvidence.pages.length === 0) {
+      return false;
+    }
+    const corroboratingPages = observedEvidence.pages.filter((p) =>
+      pageCorroboratesExpenseTitle(p, expenseTitle),
+    );
+    if (corroboratingPages.length === 0) {
+      return false;
+    }
+    for (const id of identifiers) {
+      if (
+        !corroboratingPages.some((p) =>
+          pageContainsIdentifier(p, id.kind, id.value),
+        )
+      ) {
+        return false;
+      }
+    }
+    if (
+      normalizedUrl &&
+      !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
+    ) {
+      return false;
+    }
+
+    const scope = vendorId
+      ? { vendorIds: [vendorId], exactVendorIds: [vendorId] }
+      : { vendorIds: [], exactVendorIds: [] };
+    const matched = await findProductMatch(
+      db,
+      member,
+      {
+        ...(normalizedUrl ? { url: normalizedUrl } : {}),
+        ...(identifiers.length > 0 ? { identifiers } : {}),
+      },
+      scope,
+    );
+    if (matched.kind === "matched") {
+      // Unique identifier/listing match: accept only if it agrees with the target
+      // Product; reject immediately on conflict!
+      return matched.shortcode === existingShortcode;
+    }
+    if (matched.kind === "ambiguous") {
+      return false;
+    }
+    // Strong identifiers provided but matched nothing — fall through to exact
+    // title check only when no GTIN was provided (a valid GTIN absent from the
+    // existing Product's identifiers should go to review rather than auto-link).
+    if (identifiers.some((id) => id.kind === "gtin")) return false;
+  }
+
   const trimmedTitle = expenseTitle.trim();
   if (!trimmedTitle) return false;
   const bulk = await lookupBulkProductCandidates(db, {
@@ -3208,21 +3774,75 @@ async function isUniqueExactProductMatchForTitle(
 
 async function classifyExistingProductLinkTier(
   db: Database,
+  member: CaptureMember,
   expenseTitle: string,
   existingShortcode: string,
   prodInfo: PartitionProductInfo | undefined,
+  vendorId: VendorId | null,
+  evidence: LineProductEvidence | undefined,
+  observedEvidence: RunObservedEvidence,
 ): Promise<2 | 3> {
   if (!prodInfo) return 3;
-  const uniqueExact = await isUniqueExactProductMatchForTitle(
-    db,
+  const uniqueExact = await isVerifiedUniqueProductMatch(db, member, {
     expenseTitle,
     existingShortcode,
-  );
+    vendorId,
+    evidence,
+    observedEvidence,
+  });
   return uniqueExact ? 2 : 3;
+}
+
+function isObservedCreateProductEvidence(options: {
+  expenseTitle: string;
+  createProduct: NonNullable<
+    Extract<
+      BrowserRepairAction,
+      { kind: "link_expense_product" }
+    >["createProduct"]
+  >;
+  observedEvidence?: RunObservedEvidence;
+}): boolean {
+  const { expenseTitle, createProduct, observedEvidence } = options;
+  if (!observedEvidence || observedEvidence.pages.length === 0) {
+    return false;
+  }
+  const corroboratingPages = observedEvidence.pages.filter(
+    (p) =>
+      pageCorroboratesExpenseTitle(p, expenseTitle) &&
+      pageCorroboratesExpenseTitle(p, createProduct.name),
+  );
+  if (corroboratingPages.length === 0) {
+    return false;
+  }
+  const sku = createProduct.sku?.trim();
+  if (sku) {
+    if (isBareGtinValue(sku)) {
+      return false;
+    }
+    if (
+      !corroboratingPages.some((p) => pageContainsIdentifier(p, "sku", sku))
+    ) {
+      return false;
+    }
+  }
+  if (createProduct.productUrl) {
+    const normalizedUrl = parseVerifiedBrowserUrl(
+      createProduct.productUrl,
+    )?.toString();
+    if (
+      !normalizedUrl ||
+      !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function classifyCreateProductTier(
   db: Database,
+  expenseTitle: string,
   createProduct: NonNullable<
     Extract<
       BrowserRepairAction,
@@ -3231,7 +3851,17 @@ async function classifyCreateProductTier(
   >,
   vendorId: VendorId | null,
   vendorSlug: string | null,
+  observedEvidence: RunObservedEvidence,
 ): Promise<2 | 3> {
+  if (
+    !isObservedCreateProductEvidence({
+      expenseTitle,
+      createProduct,
+      observedEvidence,
+    })
+  ) {
+    return 3;
+  }
   const sku = createProduct.sku?.trim();
   const skuSources = sku
     ? await resolveCandidateSkuSources(db, vendorId, vendorSlug)
@@ -3274,11 +3904,13 @@ async function classifyCreateProductTier(
 
 async function classifyActionAutoTier(
   db: Database,
+  member: CaptureMember,
   action: BrowserRepairAction,
   pInfo: PartitionPurchaseInfo | undefined,
   prodInfoByCode: ReadonlyMap<string, PartitionProductInfo>,
-  observedUrls: ReadonlySet<string>,
+  observedEvidence: RunObservedEvidence,
 ): Promise<1 | 2 | 3 | 4> {
+  const observedUrls = observedEvidence.urls;
   if (action.kind === "note_financial_discrepancy") return 4;
 
   if (action.kind === "record_browser_evidence") {
@@ -3331,17 +3963,23 @@ async function classifyActionAutoTier(
   if (action.existingProductShortcode) {
     return classifyExistingProductLinkTier(
       db,
+      member,
       exp.title,
       action.existingProductShortcode,
       prodInfoByCode.get(action.existingProductShortcode),
+      pInfo?.vendorId ?? null,
+      action.evidenceIdentifiers,
+      observedEvidence,
     );
   }
   if (!action.createProduct) return 3;
   return classifyCreateProductTier(
     db,
+    exp.title,
     action.createProduct,
     pInfo?.vendorId ?? null,
     pInfo?.vendorSlug ?? null,
+    observedEvidence,
   );
 }
 
@@ -3349,7 +3987,7 @@ async function partitionAutoApproveActions(
   db: Database,
   loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
   actions: readonly BrowserRepairAction[],
-  observedUrls: ReadonlySet<string>,
+  observedEvidence: RunObservedEvidence,
 ): Promise<{
   autoActionIds: string[];
   reviewActionIds: string[];
@@ -3395,10 +4033,11 @@ async function partitionAutoApproveActions(
     const pInfo = pCode ? purchaseInfoByCode.get(pCode) : undefined;
     let tier = await classifyActionAutoTier(
       db,
+      loaded.member,
       action,
       pInfo,
       prodInfoByCode,
-      observedUrls,
+      observedEvidence,
     );
     if (
       tier === 2 &&
@@ -3588,9 +4227,9 @@ export async function saveBrowserRepairProposal(
     input.proposal.actions,
   );
 
-  const [observedStagedKeys, observedUrls, settings] = await Promise.all([
+  const [observedStagedKeys, observedEvidence, settings] = await Promise.all([
     collectRunObservedStagedKeys(db, runId, input.generation),
-    collectRunObservedUrls(
+    collectRunObservedEvidence(
       db,
       runId,
       input.generation,
@@ -3598,6 +4237,7 @@ export async function saveBrowserRepairProposal(
     ),
     readMemberSettings(db, loaded.member),
   ]);
+  const observedUrls = observedEvidence.urls;
 
   validateProposalActionReferences(
     input.proposal.actions,
@@ -3672,7 +4312,7 @@ export async function saveBrowserRepairProposal(
         db,
         loaded,
         boundProposal.actions,
-        observedUrls,
+        observedEvidence,
       );
 
   // Prebind any staged images needed for immediate Tier 1-2 auto-apply outside the DB transaction.
@@ -3794,6 +4434,7 @@ export async function saveBrowserRepairProposal(
           decisionSource: "auto",
           tierByActionId: partition.tierByActionId,
           requireUnlinkedForAuto: true,
+          observedEvidence,
           autoApprovedActionIds: partition.autoActionIds,
           pendingReviewActionIds: partition.reviewActionIds,
         });
@@ -5003,6 +5644,7 @@ type ApplyRepairContext = {
   decisionSource: "auto" | "member";
   tier?: 1 | 2 | 3 | 4;
   requireUnlinkedForAuto: boolean;
+  observedEvidence?: RunObservedEvidence;
 };
 
 async function createProductForLinkAction(
@@ -5228,18 +5870,41 @@ async function applyLinkExpenseProductAction(
       return failOutcome(`Existing Product ${productShortcode} was not found.`);
     }
     if (ctx.requireUnlinkedForAuto) {
-      const stillUniqueExact = await isUniqueExactProductMatchForTitle(
+      const stillUniqueExact = await isVerifiedUniqueProductMatch(
         ctx.db,
-        targetExpense.name,
-        productShortcode,
+        ctx.member,
+        {
+          expenseTitle: targetExpense.name,
+          existingShortcode: productShortcode,
+          vendorId: ctx.vendorId,
+          evidence: action.evidenceIdentifiers,
+          observedEvidence: ctx.observedEvidence,
+        },
       );
       if (!stillUniqueExact) {
         return failOutcome(
-          `Existing Product ${productShortcode} is no longer a unique exact match for ${action.expenseShortcode}; refusing automatic link.`,
+          `Existing Product ${productShortcode} is no longer a verified unique match for ${action.expenseShortcode}; refusing automatic link.`,
         );
       }
     }
   } else if (action.createProduct) {
+    if (ctx.requireUnlinkedForAuto) {
+      if (
+        !ctx.observedEvidence ||
+        (await classifyCreateProductTier(
+          ctx.db,
+          targetExpense.name,
+          action.createProduct,
+          ctx.vendorId,
+          ctx.vendorSlug,
+          ctx.observedEvidence,
+        )) !== 2
+      ) {
+        return failOutcome(
+          `New Product "${action.createProduct.name}" lacks verified Run observation evidence or conflicts with the catalog; refusing automatic creation.`,
+        );
+      }
+    }
     const created = await createProductForLinkAction(ctx, action.createProduct);
     if (!created.ok) return failOutcome(created.detail);
     productShortcode = created.productShortcode;
@@ -6211,6 +6876,7 @@ async function executeProposalActionsInTx(opts: {
   decisionSource: "auto" | "member";
   tierByActionId?: ReadonlyMap<string, 1 | 2 | 3 | 4>;
   requireUnlinkedForAuto: boolean;
+  observedEvidence?: RunObservedEvidence;
   priorOutcomes?: readonly BrowserRepairActionOutcome[];
   autoApprovedActionIds?: string[];
   pendingReviewActionIds?: string[];
@@ -6227,6 +6893,7 @@ async function executeProposalActionsInTx(opts: {
     decisionSource,
     tierByActionId,
     requireUnlinkedForAuto,
+    observedEvidence,
     priorOutcomes,
     autoApprovedActionIds,
     pendingReviewActionIds,
@@ -6375,6 +7042,7 @@ async function executeProposalActionsInTx(opts: {
             ? { tier: tierByActionId.get(action.id) }
             : {}),
           requireUnlinkedForAuto,
+          ...(observedEvidence ? { observedEvidence } : {}),
         };
         return applySingleRepairAction(spCtx, action);
       });
@@ -7403,6 +8071,12 @@ export async function startBrowserInvestigateFromGrant(
             vendorAccountShortcode: rawInput.shortcode,
             mode: rawInput.mode,
             ...(rawInput.url ? { url: rawInput.url } : {}),
+            ...(rawInput.focusOrderIds?.length
+              ? { focusOrderIds: rawInput.focusOrderIds }
+              : {}),
+            ...(rawInput.focusPurchaseShortcodes?.length
+              ? { focusPurchaseShortcodes: rawInput.focusPurchaseShortcodes }
+              : {}),
           }
         : {
             productShortcode: rawInput.shortcode,
@@ -7418,7 +8092,13 @@ export async function startBrowserInvestigateFromGrant(
     },
     party,
     startInput,
-    { beforeWrite: (tx) => fenceGrant(tx, grant) },
+    {
+      beforeWrite: (tx) => fenceGrant(tx, grant),
+      targetGrantId: grant.grantId,
+      ...(rawInput.initialObservation
+        ? { initialObservation: rawInput.initialObservation }
+        : {}),
+    },
   );
   return {
     runId: started.runId,

@@ -91,17 +91,6 @@ struct BrowserCompanionTests {
         #expect(overview.settings.deniedDomains.isEmpty)
     }
 
-    @Test func createGrantDecodes() throws {
-        let created = """
-            {"grant":{"id":"g1","deviceLabel":"Example","extensionVersion":null,"grantedOrigins":[],
-            "createdAt":"2026-12-01T10:00:00.000Z","revokedAt":null,"lastSeenAt":null,"lastCaptureAt":null,
-            "captureCount":0},"connectionCode":"cubbycap1.synthetic"}
-            """
-        let result = try JSONDecoder.cubby().decode(
-            CreateBrowserCompanionGrantOut.self, from: Data(created.utf8))
-        #expect(result.connectionCode == "cubbycap1.synthetic")
-    }
-
     @Test func settingsUpdateDecodesTopLevelBody() throws {
         // `browserCompanion.updateSettings` answers with the settings themselves, not a wrapper.
         let settings = try JSONDecoder.cubby().decode(

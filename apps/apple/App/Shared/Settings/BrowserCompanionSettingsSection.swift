@@ -10,9 +10,9 @@ import SwiftUI
     import UIKit
 #endif
 
-/// Browser Companion: the Chrome installations connected to this member and a one-time connection
-/// code for another. The Mac Settings window shows it as the Browser pane; iOS shows it in
-/// Settings and as a sheet for `cubby://settings/browser`.
+/// Browser Companion: Chrome installations syncing with this member's Cubby session
+/// and the one-time macOS setup command. The Mac Settings window shows it as the
+/// Browser pane; iOS shows it in Settings and as a sheet for `cubby://settings/browser`.
 struct BrowserCompanionSettingsSection: View {
     @Environment(AppModel.self) private var model
     @State private var overview: BrowserCompanionOverview?
@@ -20,27 +20,25 @@ struct BrowserCompanionSettingsSection: View {
     @State private var actionError: String?
     @State private var loading = false
     @State private var busyIDs: Set<String> = []
-    @State private var deviceLabel = Self.defaultDeviceLabel
-    @State private var issuing = false
-    @State private var issued: CreateBrowserCompanionGrantOut?
+    @State private var copiedInstallCommand = false
     @State private var pendingRevoke: BrowserCompanionGrantSummary?
 
     var body: some View {
         Group {
             connectedSection
-            connectSection
+            installSection
             webSettingsSection
         }
         .task(id: "\(model.phase)-\(model.host)") { await load() }
         .confirmationDialog(
-            "Revoke this browser?", isPresented: revokePrompt, presenting: pendingRevoke
+            "Disable this browser?", isPresented: revokePrompt, presenting: pendingRevoke
         ) { grant in
-            Button("Revoke \(grant.deviceLabel)", role: .destructive) {
+            Button("Disable \(grant.deviceLabel)", role: .destructive) {
                 Task { await revoke(grant) }
             }
             Button("Cancel", role: .cancel) { pendingRevoke = nil }
         } message: { _ in
-            Text("Its extension stops capturing until you connect it again with a new code.")
+            Text("Its extension stops syncing until you re-enable it from Chrome.")
         }
     }
 
@@ -78,7 +76,7 @@ struct BrowserCompanionSettingsSection: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            Button("Revoke", role: .destructive) { pendingRevoke = grant }
+            Button("Disable", role: .destructive) { pendingRevoke = grant }
                 .foregroundStyle(CubbyTokens.destructive)
                 .disabled(busyIDs.contains(grant.id))
                 .accessibilityIdentifier("settings.browser.revoke.\(grant.id)")
@@ -86,52 +84,30 @@ struct BrowserCompanionSettingsSection: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var connectSection: some View {
+    private var installSection: some View {
         Section {
-            if let issued {
-                LabeledContent("Connection code") {
-                    Text(issued.connectionCode)
-                        .font(.cubbyCode)
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Button("Copy code", systemImage: CubbyIcon.copy.systemName) {
-                    Self.copy(issued.connectionCode)
-                }
-                .accessibilityIdentifier("settings.browser.copyCode")
-                Button("Copy setup command", systemImage: CubbyIcon.copy.systemName) {
-                    Self.copy(Self.installCommand)
-                }
-                Text(
-                    """
-                    1. Run the setup command in Terminal (one time on macOS).
-                    2. Load the revealed Extension folder in chrome://extensions (Developer mode → Load unpacked).
-                    3. Open Cubby Capture and click Connect to Cubby (or paste this code).
-                    """
-                )
-                .font(.cubbyLabel)
-                .foregroundStyle(.secondary)
-                Button("Done") { self.issued = nil }
-            } else {
-                TextField("Browser name", text: $deviceLabel)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("settings.browser.deviceLabel")
-                if issuing {
-                    LoadingIndicator(label: "Creating code")
-                } else {
-                    Button("Create connection code", systemImage: CubbyIcon.key.systemName) {
-                        Task { await issueCode() }
-                    }
-                    .disabled(deviceLabel.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .accessibilityIdentifier("settings.browser.createCode")
-                }
+            Button(
+                copiedInstallCommand ? "Copied setup command" : "Copy setup command",
+                systemImage: CubbyIcon.copy.systemName
+            ) {
+                Self.copy(Self.installCommand)
+                copiedInstallCommand = true
             }
+            .accessibilityIdentifier("settings.browser.copySetupCommand")
+            Text(
+                """
+                1. Run the setup command once in Terminal on macOS.
+                2. Load the revealed Extension folder in chrome://extensions (Developer mode → Load unpacked).
+                3. Sign in to Cubby in Chrome — Cubby Capture syncs automatically using your session.
+                """
+            )
+            .font(.cubbyLabel)
+            .foregroundStyle(.secondary)
         } header: {
             #if os(macOS)
-                Text("Connect this Mac's Chrome")
+                Text("Install on this Mac")
             #else
-                Text("Connect a browser")
+                Text("Install on macOS")
             #endif
         }
     }
@@ -145,7 +121,7 @@ struct BrowserCompanionSettingsSection: View {
                 Label("All browser settings on the web", systemImage: CubbyIcon.externalLink.systemName)
             }
         } footer: {
-            Text("Approved stores and capture defaults are managed on the web.")
+            Text("Denied sites and browser status are managed on the web.")
         }
     }
 
@@ -170,21 +146,6 @@ struct BrowserCompanionSettingsSection: View {
         } catch {}
     }
 
-    private func issueCode() async {
-        let label = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty else { return }
-        issuing = true
-        defer { issuing = false }
-        do {
-            issued = try await model.client.createBrowserCompanionGrant(
-                CreateBrowserCompanionGrantInput(deviceLabel: label))
-            actionError = nil
-            await load()
-        } catch {
-            actionError = error.userMessage
-        }
-    }
-
     private func revoke(_ grant: BrowserCompanionGrantSummary) async {
         pendingRevoke = nil
         busyIDs.insert(grant.id)
@@ -204,14 +165,10 @@ struct BrowserCompanionSettingsSection: View {
     private static let installCommand =
         "curl -fsSL https://raw.githubusercontent.com/nickysemenza/cubby/main/apps/chrome/updater/install.sh | bash"
 
-    static var defaultDeviceLabel: String {
-        "\(AppModel.suggestedDeviceName) Chrome"
-    }
-
-    /// "Extension 0.12.0 · Seen 3 hours ago · 12 captures · 2 sites".
+    /// "Extension 2.72.0 · Seen 3 hours ago · 12 captures · 2 sites".
     static func grantDetail(_ grant: BrowserCompanionGrantSummary, now: Date = .now) -> String {
         var parts: [String] = []
-        parts.append(grant.extensionVersion.map { "Extension \($0)" } ?? "Not connected yet")
+        parts.append(grant.extensionVersion.map { "Extension \($0)" } ?? "Not synced yet")
         if let seen = grant.lastSeenAt {
             parts.append("Seen \(DatePresentation.relativeInstant(seen, now: now))")
         }

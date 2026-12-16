@@ -9,13 +9,16 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 
-import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
-  insertMemberGrant,
   listMemberGrants,
+  resolveBrowserInstance,
   revokeMemberGrant,
 } from "../repo/grants";
-import { createCaptureHandlers } from "./capture-endpoint";
+import {
+  BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+} from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { printedReceiptReader } from "./printed-receipt.fixtures";
 
@@ -48,21 +51,31 @@ describe("Member-bound capture", () => {
       identity: { kind: "cash" },
       ledgerPartyId: party.id,
     });
-    const member = { userId: actor.userId, ledgerPartyId: party.id };
-    const token = mintCaptureToken();
-    const grant = await insertMemberGrant(
+    const installationId = crypto.randomUUID();
+    const resolved = await resolveBrowserInstance(
       db,
-      member,
-      "Synthetic browser",
-      await captureTokenHash(token),
+      actor.userId,
+      installationId,
+      { autoRegister: true, deviceLabel: "Synthetic browser" },
     );
+    if (resolved.kind !== "active") throw new Error("Failed to register grant");
+    const grant = resolved.grant;
     // Each page prints its receipt, card payment amount included, as text;
     // the synthetic model reads it (a `paymentMethod` alone never pays).
     const printed = new Map<string, Record<string, unknown>>();
     const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(db, {
-        extractOrder: printedReceiptReader(printed),
-      }),
+      captureDepsForDatabase(
+        db,
+        {
+          extractOrder: printedReceiptReader(printed),
+        },
+        {
+          authenticateSession: async (req) =>
+            req.headers.get("cookie") === `session=${actor.userId}`
+              ? { userId: actor.userId }
+              : null,
+        },
+      ),
     );
     const clip = (orderId: string, total = "10.00") => {
       const pageUrl = `https://${SHOP_HOST}/orders/${orderId}`;
@@ -85,8 +98,9 @@ describe("Member-bound capture", () => {
         request: new Request("https://cubby.example.test/api/capture/clip", {
           method: "POST",
           headers: {
-            Authorization: "CubbyCapture " + token,
-            origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            cookie: `session=${actor.userId}`,
+            [BROWSER_INSTANCE_HEADER]: installationId,
+            origin: PINNED_CHROME_EXTENSION_ORIGIN,
             "content-type": "application/json",
           },
           body: JSON.stringify({

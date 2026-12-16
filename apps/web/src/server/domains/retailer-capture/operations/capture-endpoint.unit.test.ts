@@ -7,7 +7,6 @@ import {
   parseEntityId,
   userId as userIdSchema,
 } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createAppError } from "~/server/errors/app-error";
@@ -19,15 +18,17 @@ import {
   type GrantRow,
 } from "../repo/grants";
 import {
+  BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
   MAX_CLIP_BODY_BYTES,
+  PINNED_CHROME_EXTENSION_ORIGIN,
   type CaptureEndpointDeps,
 } from "./capture-endpoint";
 import { ClipRefusal } from "./clip-handler";
 
 const ORIGIN = "https://cubby.example.test";
-const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
-const TOKEN = `cct_${"A".repeat(43)}`;
+const EXTENSION = PINNED_CHROME_EXTENSION_ORIGIN;
+const INSTANCE_ID = "00000000-0000-4000-8000-0000000000bb";
 const GRANT_ID = "00000000-0000-4000-8000-0000000000aa";
 
 const memberUser = userIdSchema.parse("user-synthetic-1");
@@ -43,13 +44,13 @@ const grantRow: GrantRow = {
   id: GRANT_ID,
   userId: memberUser,
   ledgerPartyId: member.ledgerPartyId,
+  installationId: INSTANCE_ID,
   deviceLabel: "Synthetic laptop",
   extensionVersion: null,
-  tokenHash: "a".repeat(64),
   grantedOrigins: [],
   createdAt: new Date(0),
   revokedAt: null,
-  lastSeenAt: null,
+  lastSeenAt: new Date(0),
   lastCaptureAt: null,
   captureCount: 0,
 };
@@ -93,22 +94,30 @@ const unexpected = () => {
 function harness(initial: GrantLookup["kind"] = "active") {
   const state = { kind: initial, captured: new Set<string>() };
   const deps = {
-    lookupGrant: vi.fn(async (tokenHash: string): Promise<GrantLookup> => {
-      if (tokenHash !== (await sha256Hex(TOKEN))) return { kind: "missing" };
-      if (state.kind === "active")
-        return {
-          kind: "active",
-          grant: grantRow,
-          member,
-          memberName: "Synthetic member",
-        };
-      if (state.kind === "missing") return { kind: "missing" };
-      return {
-        kind: state.kind,
-        grant: { ...grantRow, revokedAt: new Date(1) },
-      };
+    authenticateSession: vi.fn(async (request: Request) => {
+      const cookie = request.headers.get("cookie") ?? "";
+      return cookie.includes("cubby-session=valid")
+        ? { userId: memberUser }
+        : null;
     }),
-    revokeGrantByToken: vi.fn(async () => {
+    resolveInstance: vi.fn(
+      async (_uid, installationId: string): Promise<GrantLookup> => {
+        if (installationId !== INSTANCE_ID) return { kind: "missing" };
+        if (state.kind === "active")
+          return {
+            kind: "active",
+            grant: grantRow,
+            member,
+            memberName: "Synthetic member",
+          };
+        if (state.kind === "missing") return { kind: "missing" };
+        return {
+          kind: state.kind,
+          grant: { ...grantRow, revokedAt: new Date(1) },
+        };
+      },
+    ),
+    revokeInstance: vi.fn(async () => {
       state.kind = "revoked";
       return true;
     }),
@@ -128,7 +137,11 @@ function harness(initial: GrantLookup["kind"] = "active") {
   return { deps, state, handlers: createCaptureHandlers(deps) };
 }
 
-const keyed = { authorization: `CubbyCapture ${TOKEN}`, origin: EXTENSION };
+const keyed = {
+  cookie: "cubby-session=valid",
+  [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+  origin: EXTENSION,
+};
 
 const capture = (body: unknown, headers: Record<string, string> = keyed) =>
   new Request(`${ORIGIN}/api/capture/clip`, {
@@ -169,19 +182,27 @@ describe("POST /api/capture/clip with a browser key", () => {
     });
   });
 
-  it("refuses without a key, with an unknown key, and after revocation", async () => {
+  it("refuses without a session cookie, with missing instance header, and after disablement", async () => {
     const { handlers, deps } = harness();
     expect(
-      (await post(handlers, capture(submission, { origin: EXTENSION }))).status,
+      (
+        await post(
+          handlers,
+          capture(submission, {
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            origin: EXTENSION,
+          }),
+        )
+      ).status,
     ).toBe(401);
-    const unknown = await post(
+    const noInstance = await post(
       handlers,
       capture(submission, {
-        authorization: `CubbyCapture cct_${"B".repeat(43)}`,
+        cookie: "cubby-session=valid",
         origin: EXTENSION,
       }),
     );
-    expect(unknown.status).toBe(401);
+    expect(noInstance.status).toBe(422);
     const revoke = await handlers.grant.DELETE({
       request: new Request(`${ORIGIN}/api/capture/grant`, {
         method: "DELETE",
@@ -215,7 +236,8 @@ describe("POST /api/capture/clip with a browser key", () => {
     const foreign = await post(
       handlers,
       capture(submission, {
-        authorization: `CubbyCapture ${TOKEN}`,
+        cookie: "cubby-session=valid",
+        [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
         origin: "https://evil.example.test",
       }),
     );
@@ -258,7 +280,7 @@ describe("POST /api/capture/clip with a browser key", () => {
     expect(JSON.stringify(result.body)).not.toContain("shop.example.test");
   });
 
-  it("answers the extension's preflight only, allowing If-None-Match", async () => {
+  it("answers the pinned extension's preflight only, with credentials and If-None-Match", async () => {
     const { handlers } = harness();
     const ok = await handlers.clip.OPTIONS({
       request: new Request(`${ORIGIN}/api/capture/clip`, {
@@ -270,8 +292,21 @@ describe("POST /api/capture/clip with a browser key", () => {
     expect(ok.headers.get("access-control-allow-headers")).toContain(
       "if-none-match",
     );
+    expect(ok.headers.get("access-control-allow-headers")).toContain(
+      BROWSER_INSTANCE_HEADER,
+    );
     expect(ok.headers.get("access-control-expose-headers")).toBe("ETag");
-    expect(ok.headers.get("access-control-allow-credentials")).toBeNull();
+    expect(ok.headers.get("access-control-allow-credentials")).toBe("true");
+    const otherExt = await handlers.clip.OPTIONS({
+      request: new Request(`${ORIGIN}/api/capture/clip`, {
+        method: "OPTIONS",
+        headers: {
+          origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+        },
+      }),
+      params: {},
+    });
+    expect(otherExt.headers.get("access-control-allow-origin")).toBeNull();
     const web = await handlers.clip.OPTIONS({
       request: new Request(`${ORIGIN}/api/capture/clip`, {
         method: "OPTIONS",
@@ -282,17 +317,31 @@ describe("POST /api/capture/clip with a browser key", () => {
     expect(web.headers.get("access-control-allow-origin")).toBeNull();
   });
 
-  it("rejects a native session bearer and an unauthenticated request", async () => {
+  it("rejects a native session bearer and missing Origin on mutations", async () => {
     const { handlers, deps } = harness();
     expect(
       (
         await post(
           handlers,
-          capture(submission, { authorization: "Bearer native-session" }),
+          capture(submission, {
+            authorization: "Bearer native-session",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            origin: EXTENSION,
+          }),
         )
       ).status,
     ).toBe(401);
-    expect((await post(handlers, capture(submission, {}))).status).toBe(401);
+    expect(
+      (
+        await post(
+          handlers,
+          capture(submission, {
+            cookie: "cubby-session=valid",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+          }),
+        )
+      ).status,
+    ).toBe(403);
     expect(deps.clip).not.toHaveBeenCalled();
   });
 });

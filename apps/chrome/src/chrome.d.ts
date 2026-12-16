@@ -16,7 +16,12 @@ declare namespace chrome {
     const onStartup: {
       addListener(callback: () => void): void;
     };
-    type MessageSender = { id?: string; url?: string; tab?: tabs.Tab };
+    type MessageSender = {
+      id?: string;
+      url?: string;
+      documentId?: string;
+      tab?: tabs.Tab;
+    };
     const onMessage: {
       addListener(
         callback: (
@@ -51,6 +56,7 @@ declare namespace chrome {
       contextType?: string;
       windowId?: number;
       tabId?: number;
+      documentId?: string;
       documentUrl?: string;
     }
     const getContexts:
@@ -161,6 +167,11 @@ declare namespace chrome {
     interface InjectionResult<T> {
       result?: T;
     }
+    function executeScript(injection: {
+      target: { tabId: number; allFrames?: false };
+      files: string[];
+      world?: "ISOLATED";
+    }): Promise<InjectionResult<unknown>[]>;
     function executeScript<Args extends unknown[], T>(injection: {
       target: { tabId: number; allFrames?: false };
       func: (...args: Args) => T;

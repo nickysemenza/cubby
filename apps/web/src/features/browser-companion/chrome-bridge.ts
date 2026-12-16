@@ -9,6 +9,7 @@ export type ChromeBridgeStatus = {
   version: string | null;
   connected: boolean;
   origin: string | null;
+  grantId?: string | null;
   deviceLabel: string | null;
   memberName: string | null;
   paused: boolean;
@@ -36,6 +37,13 @@ function detectedExtensionVersion(): string | null {
   return document.documentElement.dataset["cubbyCaptureVersion"] ?? null;
 }
 
+function detectedBridgeProtocol(): number {
+  if (typeof document === "undefined") return 1;
+  const raw = document.documentElement.dataset["cubbyCaptureBridgeProtocol"];
+  const parsed = raw ? Number.parseInt(raw, 10) : 1;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
 /** Sends one typed command over the same-origin `cubby-bridge` content script. */
 function sendChromeBridgeCommand<T>(
   command: string,
@@ -58,6 +66,7 @@ function sendChromeBridgeCommand<T>(
       window.removeEventListener("message", onMessage);
       resolve(reply);
     };
+    const expectedProtocol = detectedBridgeProtocol();
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window || event.origin !== window.location.origin)
         return;
@@ -69,6 +78,7 @@ function sendChromeBridgeCommand<T>(
         msg["requestId"] !== requestId
       )
         return;
+      if (expectedProtocol >= 2 && msg["protocol"] !== expectedProtocol) return;
       if (msg["ok"] === true) {
         finish({ ok: true, data: msg["data"] as T });
       } else {
@@ -83,7 +93,11 @@ function sendChromeBridgeCommand<T>(
       }
     };
     const timer = window.setTimeout(() => {
-      finish({ ok: false, error: "Cubby Capture extension did not respond." });
+      finish({
+        ok: false,
+        error:
+          "Cubby Capture extension did not respond. If it just updated, refresh this Cubby tab.",
+      });
     }, timeoutMs);
     window.addEventListener("message", onMessage);
     window.postMessage(
@@ -104,15 +118,6 @@ function pingChromeBridge(): Promise<ChromeBridgeStatus | null> {
   return sendChromeBridgeCommand<ChromeBridgeStatus>("ping", {}, 2_500).then(
     (res) => (res.ok ? res.data : null),
   );
-}
-
-export function connectChromeBridge(connectionCode: string) {
-  return sendChromeBridgeCommand<{
-    connected: boolean;
-    version: string;
-    deviceLabel: string | null;
-    memberName: string | null;
-  }>("connect", { connectionCode }, 15_000);
 }
 
 export function captureUrlWithChrome(options: {

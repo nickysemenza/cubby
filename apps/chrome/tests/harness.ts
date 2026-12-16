@@ -172,16 +172,29 @@ export async function openOptions(harness: Harness): Promise<Page> {
 }
 
 export async function connect(harness: Harness) {
+  await harness.context.addCookies([
+    {
+      name: harness.mock.sessionCookieName,
+      value: harness.mock.sessionCookieValue,
+      url: harness.mock.origin,
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
   const options = await openOptions(harness);
-  await options
-    .getByLabel("Connection code from Cubby")
-    .fill(harness.mock.connectionCode);
-  await options.getByRole("button", { name: "Connect" }).click();
+  await options.locator("#settings > summary").click();
+  await options.locator("#dev-origin-input").fill(harness.mock.origin);
+  await options.getByRole("button", { name: "Use server" }).click();
+  await expect(
+    options.getByRole("button", { name: "Use server" }),
+  ).toBeEnabled();
   await expect(options.locator("#connection-status")).toHaveText("Connected");
-  await expect(options.locator("#connect-form")).toBeHidden();
   await expect(options.locator("#account")).toHaveText(
     "Test Chrome · Example Member",
   );
+  await expect
+    .poll(() => harness.mock.callsTo("heartbeat").length)
+    .toBeGreaterThanOrEqual(1);
   return options;
 }
 

@@ -6,13 +6,17 @@ import {
 } from "@cubby/shared/browser-domains";
 import { z } from "zod";
 
+import { browserCommandObservation } from "./browser-repair";
 import {
+  financialAccountShortcode,
+  financialTransactionShortcode,
   imageShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
   recipeShortcode,
   runShortcode,
+  taskShortcode,
   vendorAccountShortcode,
   vendorShortcode,
 } from "./identifier-fields";
@@ -101,11 +105,7 @@ export type BrowserCompanionGrantSummary = z.infer<
   typeof browserCompanionGrantSummary
 >;
 
-export const createBrowserCompanionGrantInput = z.strictObject({
-  deviceLabel: z.string().trim().min(1).max(80),
-});
-
-/** `browserCompanion.revokeGrant`: one of the member's own keys. */
+/** `browserCompanion.revokeGrant`: disable one of the member's Chrome instances. */
 export const revokeBrowserCompanionGrantInput = z.strictObject({
   grantId: z.uuid(),
 });
@@ -114,13 +114,7 @@ export const revokeBrowserCompanionGrantOut = z.object({
   revoked: z.boolean(),
 });
 
-export const createBrowserCompanionGrantOut = z.object({
-  grant: browserCompanionGrantSummary,
-  /** Shown once; the server keeps only the token's hash. */
-  connectionCode: z.string(),
-});
-
-/** `GET /api/capture/grant`: what the extension may learn about its own key. */
+/** `GET /api/capture/grant`: what the extension may learn about its own browser instance. */
 export const browserCompanionGrantStatus = z.object({
   status: z.enum(["active", "revoked"]),
   deviceLabel: z.string(),
@@ -579,21 +573,52 @@ const browserStockLocation = z.object({
   unit: z.string().nullable(),
 });
 
+const browserProductMaintenance = z.object({
+  name: z.string(),
+  lastCompletedOn: z.string().nullable(),
+  completionCount: z.int().nonnegative(),
+  medianIntervalDays: z.number().nullable(),
+});
+
+const browserProductProjectTool = z.object({
+  projectShortcode,
+  projectName: z.string(),
+  projectStatus: z.string(),
+});
+
 const browserMatchedProduct = z.object({
   shortcode: productShortcode,
   name: z.string(),
+  productKind: z.enum(["consumable", "durable"]).nullable(),
+  packageForm: z.string().nullable(),
   purchaseCount: z.int().nonnegative(),
   lastPurchasedAt: z.string().nullable(),
   lastPrice: z.number().nullable(),
-  /** Unit-normalized last price when the latest expense had an unambiguous quantity. */
+  /** ISO-4217 currency of the latest recorded purchase price (e.g. "USD"). */
+  lastPriceCurrency: z.string().nullable(),
+  /** Unit-normalized last price ONLY when the latest expense had an explicit positive quantity. */
   lastUnitPrice: z.number().nullable(),
+  /** Quantity recorded on the latest purchase line (when known). */
+  lastUnitQuantity: z.number().nullable(),
   lastPurchaseShortcode: purchaseShortcode.nullable(),
   stockCount: z.number().nullable(),
   stockUnit: z.string().nullable(),
+  /** Most recent inventory verification/update date (YYYY-MM-DD) for this Product's stock. */
+  stockUpdatedAt: z.string().nullable(),
+  /** True when recorded stock hasn't been verified/updated recently (>60 days) or lacks a count date. */
+  stockStale: z.boolean(),
   primaryLocation: z.string().nullable(),
   otherLocationCount: z.int().nonnegative(),
   stockLocations: z.array(browserStockLocation).max(8),
+  maintenanceHistory: z.array(browserProductMaintenance).max(6),
+  projectTools: z.array(browserProductProjectTool).max(6),
   hasCover: z.boolean(),
+});
+
+const browserRecipeShortfall = z.object({
+  name: z.string(),
+  /** Human-readable shortfall quantity + unit (e.g. "200 g"), or null when amount-less. */
+  needed: z.string().nullable(),
 });
 
 const browserRecipePantry = z.object({
@@ -603,11 +628,13 @@ const browserRecipePantry = z.object({
   unknownCount: z.int().nonnegative(),
   totalCount: z.int().nonnegative(),
   missingNames: z.array(z.string()).max(6),
+  shortfalls: z.array(browserRecipeShortfall).max(8),
 });
 
 const browserMatchedRecipe = z.object({
   shortcode: recipeShortcode,
   title: z.string(),
+  servings: z.number().positive().nullable(),
   cookCount: z.int().nonnegative(),
   lastCookedAt: z.string().nullable(),
   hasCover: z.boolean(),
@@ -706,18 +733,23 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
     shortcode: purchaseShortcode,
     url: httpsUrl.optional(),
     mode: z.enum(["investigate", "repair"]).default("repair"),
+    initialObservation: browserCommandObservation.optional(),
   }),
   z.strictObject({
     targetKind: z.literal("vendor_account"),
     shortcode: vendorAccountShortcode,
     url: httpsUrl.optional(),
     mode: z.enum(["investigate", "repair"]).default("repair"),
+    focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
+    focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    initialObservation: browserCommandObservation.optional(),
   }),
   z.strictObject({
     targetKind: z.literal("product"),
     shortcode: productShortcode,
     url: httpsUrl.optional(),
     mode: z.enum(["investigate", "repair"]).default("repair"),
+    initialObservation: browserCommandObservation.optional(),
   }),
 ]);
 export type BrowserInvestigateInput = z.infer<typeof browserInvestigateInput>;
@@ -892,9 +924,19 @@ export type BrowserRunInterventionOut = z.infer<
 >;
 
 /** `POST /api/capture/search`: instant `⌘⇧Y` household search from the popup. */
+const browserSearchEntityKind = z.enum([
+  "product",
+  "recipe",
+  "project",
+  "task",
+  "location",
+  "purchase",
+]);
+
 export const browserSearchInput = z.strictObject({
   query: z.string().trim().min(1).max(120),
   limit: z.int().min(1).max(12).default(8),
+  kinds: z.array(browserSearchEntityKind).min(1).max(6).optional(),
 });
 export type BrowserSearchInput = z.infer<typeof browserSearchInput>;
 
@@ -923,6 +965,28 @@ export const browserQuickActionInput = z.discriminatedUnion("action", [
     mealType: z
       .enum(["breakfast", "lunch", "dinner", "snack"])
       .default("dinner"),
+    /** Desired servings; server derives `scale = servings / recipe.servings` when recipe yield is known. */
+    servings: z.number().finite().positive().max(40).optional(),
+    /** Explicit scale override (takes precedence over `servings` when both are provided). */
+    scale: z.number().finite().positive().max(20).optional(),
+  }),
+  z.strictObject({
+    action: z.literal("save_page_to_project"),
+    target: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("project"),
+        shortcode: projectShortcode,
+      }),
+      z.strictObject({
+        kind: z.literal("task"),
+        shortcode: taskShortcode,
+      }),
+    ]),
+    url: httpsUrl,
+    title: z.string().trim().min(1).max(300),
+    note: z.string().trim().max(500).optional(),
+    productShortcode: productShortcode.optional(),
+    stagedMediaKeys: z.array(imageShortcode).max(4).optional(),
   }),
 ]);
 export type BrowserQuickActionInput = z.infer<typeof browserQuickActionInput>;
@@ -933,6 +997,68 @@ export const browserQuickActionOut = z.object({
   entityUrl: z.string(),
 });
 export type BrowserQuickActionOut = z.infer<typeof browserQuickActionOut>;
+
+// ---------------------------------------------------------------------------
+// On-demand read-only bank/card statement diff (zero writes, zero raw DOM)
+// ---------------------------------------------------------------------------
+
+const browserStatementTransactionRow = z.strictObject({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  description: z.string().trim().min(1).max(240),
+  /** Signed amount printed on the visible statement row. */
+  amount: z.number().finite().min(-1_000_000).max(1_000_000),
+  currency: z.string().trim().length(3).optional(),
+  pending: z.boolean().default(false),
+  /** True when the row carried an explicit credit/refund marker (e.g. "+", "CR"). */
+  isCredit: z.boolean().optional(),
+});
+export type BrowserStatementTransactionRow = z.infer<
+  typeof browserStatementTransactionRow
+>;
+
+/** `POST /api/capture/statement-diff`: scoped read-only comparison against Cubby transactions. */
+export const browserStatementDiffInput = z.strictObject({
+  /** Omit to fetch the member's authorized FinancialAccounts for the picker. */
+  accountShortcode: financialAccountShortcode.optional(),
+  /** How to interpret positive vs negative numbers; "auto" uses the account kind. */
+  signMode: z.enum(["auto", "card", "depository"]).default("auto"),
+  transactions: z.array(browserStatementTransactionRow).max(150).default([]),
+});
+export type BrowserStatementDiffInput = z.infer<
+  typeof browserStatementDiffInput
+>;
+
+const browserStatementAccountOption = z.object({
+  shortcode: financialAccountShortcode,
+  name: z.string(),
+  kind: z.string(),
+});
+
+const browserStatementDiffItem = z.object({
+  date: z.string(),
+  description: z.string(),
+  amount: z.number(),
+  pending: z.boolean(),
+  matchedTransactionShortcode: financialTransactionShortcode.nullable(),
+  matchedDate: z.string().nullable(),
+  matchedMerchant: z.string().nullable(),
+  matchedStatus: z.string().nullable(),
+  candidateShortcodes: z.array(financialTransactionShortcode).max(5),
+  note: z.string().nullable(),
+});
+export type BrowserStatementDiffItem = z.infer<typeof browserStatementDiffItem>;
+
+export const browserStatementDiffOut = z.object({
+  accounts: z.array(browserStatementAccountOption),
+  selectedAccount: browserStatementAccountOption.nullable(),
+  visibleCount: z.int().nonnegative(),
+  matched: z.array(browserStatementDiffItem),
+  missingFromCubby: z.array(browserStatementDiffItem),
+  pendingHolds: z.array(browserStatementDiffItem),
+  refunds: z.array(browserStatementDiffItem),
+  ambiguous: z.array(browserStatementDiffItem),
+});
+export type BrowserStatementDiffOut = z.infer<typeof browserStatementDiffOut>;
 
 /** Refusals every capture route can answer with. */
 const browserCompanionErrorCode = z.enum([
