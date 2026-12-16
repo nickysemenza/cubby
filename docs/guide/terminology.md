@@ -249,6 +249,10 @@ The household project tracker is a self-contained module:
   Kind follows the work: standalone home maintenance, repair, and replacement
   are Household; remodeling a room or structure is Renovation. A room name
   alone does not make maintenance a renovation.
+  A **Residence project** groups the costs of living at one address during
+  an occupancy period. Use the move-in and move-out dates even when a deposit
+  or refund falls outside that window. Keep rent, utilities, and deposits in
+  their own spending categories.
   A **Standing household project** is an ongoing Project for routine
   consumption. Its scope is separate from
   [automatic Expense project routing](#inheritance-and-explicit-choices), which
