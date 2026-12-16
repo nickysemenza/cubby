@@ -662,7 +662,7 @@ export function SplitExpenseDialog({
                   );
                 }}
                 label="Household attribution"
-                placeholder="Choose what happens to the household attribution"
+                placeholder="Choose household attribution"
                 compact
               />
             ) : null}

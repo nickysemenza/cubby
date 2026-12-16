@@ -1,6 +1,5 @@
 import { recipeSchemaBindings } from "~/entity/generated/entity-schema-bindings.recipe.gen";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
-import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { createRecipe, recipeScaffold, updateRecipe } from "./crud";
@@ -38,6 +37,4 @@ export const recipeRepository = defineRepository("recipe", {
     });
     return result;
   },
-  afterDelete: (ctx) =>
-    recordChange(ctx.db, { kind: "source", categories: ["recipe"] }),
 });

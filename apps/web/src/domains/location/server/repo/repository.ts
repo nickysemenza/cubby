@@ -2,7 +2,6 @@ import { locationSchemaBindings } from "~/entity/generated/entity-schema-binding
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { registerLocationImageChange } from "~/server/entity-kernel/repo/mutation-side-effects";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
-import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { createLocationRecord, locationScaffold, updateLocation } from "./crud";
@@ -51,6 +50,4 @@ export const locationRepository = defineRepository("location", {
       return result;
     });
   },
-  afterDelete: (ctx) =>
-    recordChange(ctx.db, { kind: "source", categories: ["location"] }),
 });

@@ -3,7 +3,6 @@ import { type ReactNode, useState } from "react";
 
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { Image } from "~/ui/domain/image";
-import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -813,119 +812,37 @@ export function StackedBreakdown({
 export interface ReceiptLine {
   id: string;
   label: ReactNode;
-  sublabel?: ReactNode;
   value: ReactNode;
 }
 
-/** The slip's reconciliation or status stamp. */
-export interface ReceiptStamp {
-  label: ReactNode;
-  tone: Extract<
-    BadgeVariant,
-    "positive" | "warning" | "urgency" | "destructive" | "secondary" | "info"
-  >;
-}
-
-function ReceiptRows({ lines }: { lines: readonly ReceiptLine[] }) {
-  return lines.map((line) => (
-    <div
-      key={line.id}
-      className="flex min-w-0 items-baseline justify-between gap-4 py-1.5"
-    >
-      <dt className="min-w-0">
-        <span className="block text-foreground">{line.label}</span>
-        {line.sublabel ? (
-          <span className="block text-xs text-muted-foreground">
-            {line.sublabel}
-          </span>
-        ) : null}
-      </dt>
-      <dd className="min-w-0 text-right font-mono [overflow-wrap:anywhere] text-foreground tabular-nums">
-        {line.value}
-      </dd>
-    </div>
-  ));
-}
-
-/**
- * A hairline itemized slip: rows of label, sublabel and a right-aligned
- * figure, an optional subtotal block, a ruled total and a quiet stamp. The
- * `spec` variant draws the same rows between solid hairlines, for a spec or
- * key-facts sheet.
- */
 export function ReceiptLedger({
   title,
-  variant = "receipt",
   lines,
-  subtotals = [],
-  total,
-  stamp,
-  footnote,
-  className,
 }: {
   title?: ReactNode;
-  variant?: "receipt" | "spec";
   lines: readonly ReceiptLine[];
-  subtotals?: readonly ReceiptLine[];
-  total?: { label: ReactNode; value: ReactNode };
-  stamp?: ReceiptStamp;
-  footnote?: ReactNode;
-  className?: string;
 }) {
-  if (lines.length === 0 && subtotals.length === 0 && !total) return null;
+  if (!lines.length) return null;
   return (
-    <div
-      className={cn(
-        "min-w-0 py-2 text-sm",
-        variant === "receipt"
-          ? "border-y border-dashed border-hairline-strong"
-          : "border-t border-border",
-        className,
-      )}
-    >
-      {title || stamp ? (
-        <div className="flex min-w-0 items-center justify-between gap-3 pb-1.5">
-          {title ? (
-            <Eyebrow className="tracking-[0.06em] uppercase">{title}</Eyebrow>
-          ) : (
-            <span />
-          )}
-          {stamp ? (
-            <Badge
-              variant={stamp.tone}
-              size="lg"
-              className="tracking-[0.04em] uppercase"
-            >
-              {stamp.label}
-            </Badge>
-          ) : null}
-        </div>
+    <div className="min-w-0 border-t border-border py-2 text-sm">
+      {title ? (
+        <Eyebrow className="pb-1.5 tracking-[0.06em] uppercase">
+          {title}
+        </Eyebrow>
       ) : null}
-      {lines.length > 0 ? (
-        <dl className="divide-y divide-hairline-soft">
-          <ReceiptRows lines={lines} />
-        </dl>
-      ) : null}
-      {subtotals.length > 0 ? (
-        <dl className="mt-1 border-t border-border text-muted-foreground">
-          <ReceiptRows lines={subtotals} />
-        </dl>
-      ) : null}
-      {total ? (
-        <dl className="mt-1 border-t border-hairline-strong">
-          <div className="flex min-w-0 items-baseline justify-between gap-4 pt-2">
-            <dt className="font-semibold text-foreground-strong">
-              {total.label}
-            </dt>
-            <dd className="shrink-0 text-right font-mono text-base text-foreground-strong tabular-nums">
-              {total.value}
+      <dl className="divide-y divide-hairline-soft">
+        {lines.map((line) => (
+          <div
+            key={line.id}
+            className="flex min-w-0 items-baseline justify-between gap-4 py-1.5"
+          >
+            <dt className="min-w-0 text-foreground">{line.label}</dt>
+            <dd className="min-w-0 text-right font-mono [overflow-wrap:anywhere] text-foreground tabular-nums">
+              {line.value}
             </dd>
           </div>
-        </dl>
-      ) : null}
-      {footnote ? (
-        <p className="pt-2 text-xs text-muted-foreground">{footnote}</p>
-      ) : null}
+        ))}
+      </dl>
     </div>
   );
 }

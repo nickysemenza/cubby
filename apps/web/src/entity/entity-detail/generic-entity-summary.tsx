@@ -486,18 +486,13 @@ function KeyFacts({
   if (facts.length === 0) return null;
   return (
     <>
-      <ReceiptLedger
-        variant="spec"
-        title={title}
-        lines={toLines(facts.slice(0, limit))}
-      />
+      <ReceiptLedger title={title} lines={toLines(facts.slice(0, limit))} />
       {facts.length > limit ? (
         <Disclosure
           keepFolded
           summary={`${facts.length - limit} more ${facts.length - limit === 1 ? "field" : "fields"}`}
         >
           <ReceiptLedger
-            variant="spec"
             title="More fields"
             lines={toLines(facts.slice(limit))}
           />
@@ -583,10 +578,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
                 <div className="flex min-w-0 flex-col gap-4 empty:hidden has-[>div:only-child:empty]:hidden @2xl:flex-[1.2]">
                   {figures}
                   {primaryFacts.length ? (
-                    <ReceiptLedger
-                      variant="spec"
-                      lines={toLines(primaryFacts)}
-                    />
+                    <ReceiptLedger lines={toLines(primaryFacts)} />
                   ) : null}
                   <SummaryReports
                     entity={entity}
@@ -594,11 +586,11 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
                     model={model}
                     columns={1}
                   />
-                  <SummaryNotes
+                  <SummaryNotes model={model} dropCap={editorial} />
+                  <SummaryAi
                     model={model}
-                    dropCap={editorial && !model.ai}
+                    dropCap={editorial && !model.notes.length}
                   />
-                  <SummaryAi model={model} dropCap={editorial} />
                 </div>
                 <div className="flex min-w-0 flex-col gap-4 empty:hidden @2xl:flex-1">
                   <KeyFacts

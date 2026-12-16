@@ -617,12 +617,8 @@ function SummaryBlocksSpecimen() {
               label: f.productName,
               value: <CurrencyValue value={12} />,
             },
-          ]}
-          subtotals={[
             { id: "tax", label: "Tax", value: <CurrencyValue value={1} /> },
           ]}
-          total={{ label: "Total", value: <CurrencyValue value={13} /> }}
-          stamp={{ label: "Filed", tone: "positive" }}
         />
       </SummarySection>
       <FullRecordBridgeFooter

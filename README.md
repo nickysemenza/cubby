@@ -257,21 +257,18 @@ Declare a stored field once in `model.fields`, as in
   [Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
 - Group controls in `presentation.edit.sections`. Unassigned fields lead unless
   you place `{ id: "main" }`. Filled, required or invalid groups open on both clients.
-- Singular stored references ending in `Id` supply navigation in field order.
-  Plant's `ingredientId` supplies the Ingredient link. Use `r.field` for
-  a different key, label, view or inverse rule. Name custom inverses on
-  the target for hierarchies or multiple paths like Ledger Transfer.
-  Drizzle infers ordinary joins. Keep aliases and ambiguous joins explicit.
-- Plant's ingredient filter follows the inverse relationship. Specify filters
-  for custom order, scope or labels. Keep delete and merge decisions on edges.
+- Singular stored `*Id` references supply navigation in field order.
+  Use `r.field` for custom keys, labels, views or inverse rules. Name
+  ambiguous inverses on the target. Keep aliases and ambiguous joins explicit.
+- Plant's ingredient filter follows the inverse. Specify custom filters.
 - With `storedKeywords` in the search query, mark public text or enum
   columns `searchKeyword: true` for lexical search. Keep joins in domain SQL.
 
-Run `pnpm generate` and check migrations. Register identities once in
-`values/entity-identities.ts`. Use `extensions.ports.repository: "stored"`
-for plain stored create and update, or a module exporting `<key>Repository`
-for custom reads, writes, search, reports or merges. Override `createEntityCrud`'s
-`auditUpdateFields` only for snapshots that differ from the field model.
+Register identities in `values/entity-identities.ts`. Use
+`extensions.ports.repository: "stored"` for plain writes. Otherwise export
+`<key>Repository`. Bind one method per write with `asActor(writer.read)` or
+return the saved ID and requested fields after domain checks. Override
+`auditUpdateFields` only for custom snapshots. Run `pnpm generate` and check migrations.
 
 The generator wires reads, writes and [reports](docs/guide/operator-inspector.md#deep-inspectors).
 Declare delete and merge policies on the edges. Web plugins load on demand
