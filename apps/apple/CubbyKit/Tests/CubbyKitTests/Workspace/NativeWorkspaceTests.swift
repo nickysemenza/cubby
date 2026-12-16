@@ -116,6 +116,24 @@ struct NativeWorkspaceTests {
                 URL(string: "https://other.example.invalid/work?nativeWorkspace=work")!, surface: surface))
     }
 
+    @Test func workWorkspaceOpensTheExactQuestionWithAnEncodedCluster() throws {
+        let question = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+        let cluster = "nutrition-repair:example +A&B#C"
+        let surface = NativeWorkspaceSurface.work(cluster: cluster, question: question)
+        let policy = NativeWorkspacePolicy(baseURL: base)
+        let url = policy.workspaceURL(surface)
+        let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(parts.path == "/work")
+        #expect(
+            parts.queryItems == [
+                URLQueryItem(name: "nativeWorkspace", value: "work"),
+                URLQueryItem(name: "question", value: question.uuidString.lowercased()),
+                URLQueryItem(name: "cluster", value: cluster),
+            ])
+        #expect(parts.percentEncodedQuery?.contains("%2B") == true)
+        #expect(policy.isWorkspaceEntry(url, surface: surface))
+    }
+
     @Test func credentialRevisionDetectsLogoutAndSameTokenSignIn() async throws {
         let provider = CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore())
         try await provider.set(.bearer("synthetic"))

@@ -12,11 +12,17 @@ actions in place. Stuck work shows one calm line on Needs you and its
 diagnostics, retry and give-up actions in System → Pipelines.
 See [open work](#open-work) for routing.
 
-An exact approval previews the writes and Ask costs for one proposal or the
-visible group with the same change shape. Confirmation covers only the
-previewed proposals. The server skips any whose inputs or effects changed.
-From eligible record machinery, **Reconcile in a Sweep** opens a Run for
-review under the accepted-history rule.
+Work loads **Priority** first and groups optional questions below it. The
+inbox requests 50 groups at a time and keeps loading while you review. You
+can skip a group for this visit. Open **Record checks** to see missing
+evidence by cause. Opening one cause loads the affected records. A partial
+read leaves a retry option.
+
+Use **Review in Work** on a record to open its exact question. If that
+question closes or you lose access, the link stops there. **Copy for MCP**
+copies a read-only request with the question ID. The receiving client must
+sign in and read the current question with its own access. Copying the
+request grants no permissions.
 
 | Surface                                  | Purpose                                                                                           |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -220,12 +226,12 @@ publication. Resolved work leaves actionable views and stays in record history.
 
 ## Open work
 
-Scope gaps, Asks, Passes, and Runs derive open work, while Run receipts and
-record Decisions preserve completed outcomes. Needs you surfaces only
-duplicates, settlement conflicts, and identity ambiguity when an offered answer
-exists. A Member session requires both an accessible source and an executable
-action, and Evidence waits name the blocking producer or prerequisite; optional
-fields without either create no Work.
+Each domain supplies its own checks. `workQueue.causes` groups the checks
+visible to the signed-in member and pages results for a selected cause.
+The record can appear under several causes. A missing fact becomes a
+question when the domain has an answer to offer. A Run that needs an
+external source records what it is waiting for. Run receipts and record
+decisions preserve completed outcomes.
 
 ## Session authority
 
@@ -234,5 +240,11 @@ ownerless records within current source access, writing through the owning
 writer, verifying read-back receipts, and preserving retired evidence across
 merges. Two actions require explicit member instruction: deleting household
 data (including marking a kept Email unrelated) and resuming a member-paused or
-stopped Run. Metered reads and paid web search apply only inside a Member
-session.
+stopped Run.
+
+The funding ladder chooses how to pay for an eligible request. Source access
+and purpose determine whether Cubby can make the request. Public product
+research uses a registered barcode and a fixed search question. A matching
+quote on a fetched public page can support a preview. A search result alone
+cannot verify a product. Each material revision allows two discovery calls,
+including failed calls across Runs. Mail keeps its separate allowance.

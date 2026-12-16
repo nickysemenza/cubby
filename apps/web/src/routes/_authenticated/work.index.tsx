@@ -5,7 +5,11 @@ import { z } from "zod";
 
 import { ClusterRecords } from "~/entity/machinery/needs-you";
 import { Page } from "~/entity/page/page";
-import { prefetchWorkPage, WorkPage } from "~/features/activity/work-page";
+import {
+  prefetchWorkPage,
+  WorkPage,
+  WorkQuestion,
+} from "~/features/activity/work-page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({
@@ -22,40 +26,51 @@ export const Route = createFileRoute("/_authenticated/work/")({
       .optional()
       .catch(undefined),
     /** A Needs you cluster key to review question by question. */
+    question: z.uuid().optional(),
     cluster: z.string().min(1).max(512).optional().catch(undefined),
     /** Arrived from a retired Jobs link, which the page explains once. */
     from: z.literal("jobs").optional().catch(undefined),
   }),
   loaderDeps: ({ search }) => ({
     cluster: search.cluster,
+    question: search.question,
     decide:
       !search.piRecord &&
       !search.piRun &&
       (!search.tab || search.tab === "decide"),
   }),
   loader: ({ context, deps }) => {
-    if (!deps.cluster) void prefetchWorkPage(context.queryClient, deps.decide);
+    if (!deps.cluster && !deps.question)
+      void prefetchWorkPage(context.queryClient, deps.decide);
   },
   head: () => ({ meta: [{ title: pageTitle("Work") }] }),
   component: WorkRoute,
 });
 
 function WorkRoute() {
-  const { from, cluster, tab, piRecord, piRun } = Route.useSearch();
+  const { from, cluster, question, tab, piRecord, piRun } = Route.useSearch();
   const navigate = Route.useNavigate();
   return (
     <Page
       variant="list"
-      title={cluster ? "Review group" : "Work"}
+      title={question ? "Review question" : cluster ? "Review group" : "Work"}
       layout="full"
       bodyGutter="standard"
     >
-      {cluster ? (
+      {question || cluster ? (
         <>
           <Link to="/work" search={{}} className="text-link hover:underline">
             Back to Needs you
           </Link>
-          <ClusterRecords key={cluster} cluster={cluster} />
+          {question ? (
+            <WorkQuestion
+              key={question}
+              question={question}
+              cluster={cluster}
+            />
+          ) : (
+            cluster && <ClusterRecords key={cluster} cluster={cluster} />
+          )}
         </>
       ) : (
         <WorkPage

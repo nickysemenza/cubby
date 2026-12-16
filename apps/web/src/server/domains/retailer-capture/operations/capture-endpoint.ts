@@ -54,7 +54,12 @@ import {
   type BrowserStatementDiffOut,
 } from "@cubby/schemas/browser-companion";
 import {
+  evidenceClaimRequest,
   browserAgentCommandClaimOut,
+  browserEvidenceRequest,
+  browserEvidenceResponse,
+  type BrowserEvidenceRequest,
+  type BrowserEvidenceResponse,
   browserAgentCommandResultInput,
   browserAgentCommandResultOut,
   type BrowserAgentCommandClaimOut,
@@ -179,6 +184,10 @@ export type CaptureEndpointDeps = {
     input: BrowserStatementDiffInput,
   ): Promise<BrowserStatementDiffOut>;
   claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
+  browserEvidence?(
+    grant: ActiveGrant,
+    request: BrowserEvidenceRequest,
+  ): Promise<BrowserEvidenceResponse>;
   reportAgentCommand?(
     grant: ActiveGrant,
     commandId: string,
@@ -759,12 +768,81 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
 
   const commandsNext = tokenPost(
-    z.object({}).optional(),
-    browserAgentCommandClaimOut,
-    async (grant) =>
-      deps.claimAgentCommand
-        ? deps.claimAgentCommand(grant)
-        : { command: null, pendingCount: 0 },
+    z.object({ evidence: evidenceClaimRequest.optional() }).optional(),
+    browserAgentCommandClaimOut.extend({
+      evidence: browserEvidenceResponse.optional(),
+    }),
+    async (grant, input, request, headers) => {
+      const evidence = input?.evidence;
+      if (
+        evidence &&
+        request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId
+      )
+        return refuse(
+          "conflict",
+          "Sync the approved Browser Companion grant first.",
+          headers,
+        );
+      const pending = (await deps.claimAgentCommand?.(grant)) ?? {
+        command: null,
+        pendingCount: 0,
+      };
+      if (pending.command || !evidence || !deps.browserEvidence) return pending;
+      if (!request.headers.get("origin")?.startsWith("chrome-extension://"))
+        return refuse(
+          "origin_forbidden",
+          "Only Chrome can claim browser evidence.",
+          headers,
+        );
+      return {
+        ...pending,
+        evidence: await deps.browserEvidence(grant, evidence),
+      };
+    },
+  );
+
+  // A distinct route makes check and report fail closed on Worker rollback:
+  // an old Worker cannot interpret either request as a legacy command poll.
+  const evidence = tokenPost(
+    browserEvidenceRequest,
+    browserEvidenceResponse,
+    (grant, input, request, headers) => {
+      if (!deps.browserEvidence)
+        return Promise.resolve(
+          refuse("not_found", "Browser evidence is unavailable.", headers),
+        );
+      if (request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId)
+        return Promise.resolve(
+          refuse(
+            "conflict",
+            "Sync the approved Browser Companion grant first.",
+            headers,
+          ),
+        );
+      if (input.action === "claim")
+        return Promise.resolve(
+          refuse(
+            "invalid_payload",
+            "Use the command poll to claim browser evidence.",
+            headers,
+          ),
+        );
+      const origin = request.headers.get("origin");
+      const isWorker = input.action === "check" || input.action === "report";
+      if (
+        isWorker
+          ? !origin?.startsWith("chrome-extension://")
+          : origin !== new URL(request.url).origin
+      )
+        return Promise.resolve(
+          refuse(
+            "origin_forbidden",
+            "This browser evidence action is unavailable from this origin.",
+            headers,
+          ),
+        );
+      return deps.browserEvidence(grant, input);
+    },
   );
 
   /** `POST /api/capture/commands/$commandId/result`. */
@@ -986,6 +1064,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     quickAction,
     statementDiff,
     commandsNext,
+    evidence,
     commandResult,
   };
 }

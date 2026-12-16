@@ -32,7 +32,9 @@ struct ActivityView: View {
     var body: some View {
         List {
             Group {
-                if let needsYou, needsYou.showsAlertsOrStatus { needsYouSection(needsYou) }
+                if let needsYou, needsYou.showsAlertsOrStatus || needsYou.hasMissingFacts {
+                    needsYouSection(needsYou)
+                }
                 if isQuietRunList(attention), isQuietRunList(inProgress) {
                     Section {
                         Text("No runs in progress or needing attention.")
@@ -46,9 +48,6 @@ struct ActivityView: View {
                     if !isQuietRunList(inProgress) {
                         runSection("In progress", phase: "active", model: inProgress)
                     }
-                }
-                if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
-                    needsYouSection(needsYou)
                 }
                 localExecution()
                 Section {
@@ -102,11 +101,14 @@ struct ActivityView: View {
             inProgress = nil
             attention = nil
         }
+        .onChange(of: needsYou?.badgeCount) { _, count in
+            if let count { appModel.needsYouCount = count }
+        }
         .task(id: activePollInterval) {
             guard let interval = activePollInterval else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: interval) } catch { return }
-                await load()
+                await loadRuns()
             }
         }
         #if os(macOS)
@@ -141,14 +143,14 @@ struct ActivityView: View {
         }
     #endif
 
-    /// Alerts lead with the warning badge; missing facts stay folded and never count toward it.
+    /// Priority groups lead with the warning badge. Optional groups follow in the same queue.
     private func needsYouSection(_ needsYou: TodayNeedsYouModel) -> some View {
         Section {
-            TodayNeedsYouRows(model: needsYou)
+            TodayNeedsYouRows(model: needsYou, expanded: true)
         } header: {
             if needsYou.showsAlertsOrStatus {
                 HStack {
-                    Text("Needs you")
+                    Text((needsYou.badgeCount ?? 0) > 0 ? "Priority" : "Needs you")
                     Spacer()
                     if let count = needsYou.badgeCount, count > 0 {
                         LiveCountBadge(count: count, attention: true)
@@ -161,10 +163,13 @@ struct ActivityView: View {
 
     private func load() async {
         guard appModel.phase == .signedIn else { return }
-        if needsYou == nil { needsYou = TodayNeedsYouModel(client: appModel.client) }
+        if needsYou == nil { needsYou = TodayNeedsYouModel(client: appModel.client, scope: .work) }
         await needsYou?.refresh()
-        if let count = needsYou?.badgeCount { appModel.needsYouCount = count }
-        guard !Task.isCancelled else { return }
+        await loadRuns()
+    }
+
+    private func loadRuns() async {
+        guard !Task.isCancelled, appModel.phase == .signedIn else { return }
         if inProgress == nil { inProgress = Self.runs(phase: "active", client: appModel.client) }
         if attention == nil { attention = Self.runs(phase: "needs", client: appModel.client) }
         // The active rows set the next polling interval, which can restart the polling task.
