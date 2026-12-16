@@ -59,6 +59,7 @@ import { Textarea } from "~/ui/primitives/textarea";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 
+import { secondColumnStart } from "./editor-columns";
 import {
   type EntityFieldExtensions,
   lazyEntityFieldExtensions,
@@ -77,6 +78,8 @@ import {
   entityEditValueBagSchema,
   type EntityEditValueBag,
 } from "./value-schema";
+
+import "./entity-editor.css";
 
 const LazyLedgerAttributionsField = lazy(() =>
   import("./ledger-attributions-field").then((module) => ({
@@ -638,20 +641,24 @@ export interface SpecializedIntentRendererProps {
 function AmountField({ field, form }: SpecializedIntentRendererProps) {
   return (
     <SideBySideFields>
-      <NullableNumericField
-        form={form}
-        name={`${field.key}.value`}
-        label="Amount Value"
-        placeholder="Enter amount"
-        fraction
-      />
-      <UnifiedTextField
-        form={form}
-        name={`${field.key}.unit`}
-        label="Amount Unit"
-        placeholder="Enter unit"
-        nullable={false}
-      />
+      <div data-slot="editor-field">
+        <NullableNumericField
+          form={form}
+          name={`${field.key}.value`}
+          label="Amount Value"
+          placeholder="Enter amount"
+          fraction
+        />
+      </div>
+      <div data-slot="editor-field">
+        <UnifiedTextField
+          form={form}
+          name={`${field.key}.unit`}
+          label="Amount Unit"
+          placeholder="Enter unit"
+          nullable={false}
+        />
+      </div>
     </SideBySideFields>
   );
 }
@@ -813,7 +820,7 @@ function renderSingularReference({
   const SingularReferenceField = extensions.SingularReferenceField;
   const Provenance = extensions.FieldProvenance;
   return (
-    <div key={field.key} className="space-y-1">
+    <div key={field.key} data-slot="editor-field" className="space-y-1">
       <SingularReferenceField
         field={field}
         form={form}
@@ -907,6 +914,7 @@ export function renderIntentFieldCore({
     return (
       <fieldset
         key={field.key}
+        data-slot="editor-field"
         className="space-y-1"
         aria-label={field.label}
         aria-describedby={provenanceId}
@@ -953,7 +961,12 @@ export function renderIntentFieldCore({
     extensions,
   });
   return (
-    <div key={field.key} className="space-y-1">
+    <div
+      key={field.key}
+      data-slot="editor-field"
+      data-control={presentation.control.kind}
+      className="space-y-1"
+    >
       {rendered}
       <IntentFieldResolution
         entity={entity}
@@ -1044,15 +1057,28 @@ function hasEditorValue(value: unknown): boolean {
   return value !== undefined && value !== null;
 }
 
+/** A group holding a required field never folds. */
+function isEssentialGroup(
+  group: FieldGroup,
+  required: readonly string[],
+): boolean {
+  return group.fields.some(
+    (field) =>
+      required.includes(field.key) ||
+      (field.control?.required ?? field.requiredOnCreate),
+  );
+}
+
 function EditorSection({
   group,
   required,
-  first,
+  flush,
   children,
 }: {
   group: FieldGroup;
   required: readonly string[];
-  first: boolean;
+  /** The editor stylesheet, or being first, already spaces this group. */
+  flush: boolean;
   children: ReactNode;
 }) {
   const { control, setFocus } = useFormContext<FieldValues>();
@@ -1060,11 +1086,7 @@ function EditorSection({
   const values: unknown[] = useWatch({ control, name: keys });
   const { errors, defaultValues, submitCount } = useFormState({ control });
   const invalid = keys.find((key) => errors[key]);
-  const essential = group.fields.some(
-    (field) =>
-      required.includes(field.key) ||
-      (field.control?.required ?? field.requiredOnCreate),
-  );
+  const essential = isEssentialGroup(group, required);
   // Keep an opened group in place while its last field is being cleared.
   const [expanded, setExpanded] = useState<boolean>();
   const open =
@@ -1086,7 +1108,9 @@ function EditorSection({
     <Section
       headingAs="h4"
       title={group.title}
-      className={first ? undefined : "!mt-4"}
+      data-slot="editor-group"
+      data-open={essential || open}
+      className={flush ? undefined : "!mt-4"}
       caption={
         !essential &&
         !open &&
@@ -1110,11 +1134,15 @@ export function EntityIntentFieldsCore({
   intent,
   mode = "create",
   record,
+  columns,
 }: {
   entity: Entity;
   intent: string;
   mode?: EditMode;
   record?: EntityEditRecord | undefined;
+  /** The record editor's own columns (`entity-editor.css`): `media` closes the
+   * last one, and `spread` lets a wide editor use two. */
+  columns?: { spread: boolean; media: ReactNode };
 }) {
   const form = useFormContext<FieldValues>();
   const fieldScope = useContext(EntityEditFieldScopeContext);
@@ -1249,23 +1277,40 @@ export function EntityIntentFieldsCore({
     )?.[1] ?? [];
   const groups = buildFieldGroups(declaredSections, fields);
 
-  return (
-    <>
-      {groups.map((group, index) => {
-        const renderField = (field: PrimitiveFieldModel) => {
-          return renderIntentFieldCore({
-            queryClient,
-            entity,
-            field,
-            form,
-            idPrefix,
-            mode,
-            record,
-            scopedValueRecord,
-            extensions,
-          });
-        };
-        const nodes = pairHalfWidthFields(group.fields).map((row) =>
+  const [secondStart] = useState(() => {
+    if (!columns?.spread) return undefined;
+    const values = form.getValues();
+    return secondColumnStart(
+      groups.map((group) => ({
+        id: group.id,
+        rows:
+          isEssentialGroup(group, required) ||
+          group.fields.some((field) => hasEditorValue(values[field.key]))
+            ? group.fields.length + 1
+            : 1,
+      })),
+      columns.media !== null,
+    );
+  });
+
+  const renderField = (field: PrimitiveFieldModel) =>
+    renderIntentFieldCore({
+      queryClient,
+      entity,
+      field,
+      form,
+      idPrefix,
+      mode,
+      record,
+      scopedValueRecord,
+      extensions,
+    });
+  const renderGroup = (group: FieldGroup) => {
+    const titled = group.title !== null && !fieldScope && groups.length > 1;
+    // The ledger gives every field its own row on the shared control edge.
+    const nodes = columns
+      ? group.fields.map(renderField)
+      : pairHalfWidthFields(group.fields).map((row) =>
           row.length === 2 ? (
             <SideBySideFields
               key={`${row[0].key}-${row[1].key}`}
@@ -1282,19 +1327,59 @@ export function EntityIntentFieldsCore({
             renderField(row[0])
           ),
         );
-        if (group.title === null || fieldScope || groups.length === 1)
-          return nodes;
-        return (
-          <EditorSection
-            key={group.id}
-            group={group}
-            first={index === 0}
-            required={required}
-          >
-            {nodes}
-          </EditorSection>
-        );
-      })}
-    </>
+    if (titled)
+      return (
+        <EditorSection
+          key={group.id}
+          group={group}
+          flush={columns !== undefined || group === groups[0]}
+          required={required}
+        >
+          {nodes}
+        </EditorSection>
+      );
+    return columns ? (
+      <div
+        key={group.id}
+        data-slot="editor-group"
+        className="space-y-(--section-body-gap)"
+      >
+        {nodes}
+      </div>
+    ) : (
+      nodes
+    );
+  };
+  if (!columns) return <>{groups.map(renderGroup)}</>;
+
+  // A conditional field can add or remove a group mid-edit, so each group
+  // takes its column from its declared place, not from its current index.
+  const placeOf = (id: string) =>
+    declaredSections.findIndex((section) => section.id === id);
+  const inSecond = (group: FieldGroup) =>
+    secondStart !== undefined && placeOf(group.id) >= placeOf(secondStart);
+  const media = columns.media ? (
+    <div data-slot="editor-group" className="space-y-3">
+      {columns.media}
+    </div>
+  ) : null;
+  return (
+    <div className="entity-editor">
+      <div
+        className="entity-editor-columns"
+        data-spread={secondStart !== undefined}
+      >
+        <div className="entity-editor-column">
+          {groups.filter((group) => !inSecond(group)).map(renderGroup)}
+          {secondStart === undefined ? media : null}
+        </div>
+        {secondStart === undefined ? null : (
+          <div className="entity-editor-column">
+            {groups.filter(inSecond).map(renderGroup)}
+            {media}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

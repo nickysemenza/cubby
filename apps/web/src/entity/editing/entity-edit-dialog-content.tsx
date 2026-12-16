@@ -28,6 +28,7 @@ import {
   preloadEntityFieldExtensions,
   warmLazyModule,
 } from "./dialog-lazy-loaders";
+import { editorSpreads } from "./editor-columns";
 import { getEntityEditorPresentation } from "./editor-presentations";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
 import {
@@ -197,10 +198,34 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     if (!next) session.reset();
     onOpenChange(next);
   };
+  // A presentation with its own fields, and a one-field popover, place their
+  // controls themselves; everything else is the shared ledger.
+  const ledger =
+    !anchored && Boolean(request.fieldScope || !presentation.Fields);
+  const spread =
+    ledger &&
+    !request.fieldScope &&
+    editorSpreads(
+      entityMetadata(queryClient, request.entity).summary.edit.sections,
+      intentFields,
+    );
+  const media = showPendingImageUpload ? (
+    <LazyEntityEditorImages
+      entity={request.entity}
+      operation={request.operation}
+      presentation={presentation}
+      session={session}
+      record={record}
+      withRemoval={showImageRemoval}
+      withReorder={showImageReorder}
+      withPurposes={showImagePurposes}
+    />
+  ) : null;
   const fieldsNode = (
     <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
       {request.fieldScope || !presentation.Fields ? (
         <EntityIntentFields
+          columns={ledger ? { spread, media } : undefined}
           entity={request.entity}
           intent={request.intent}
           mode={request.operation === "create" ? "create" : "edit"}
@@ -213,6 +238,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           record={record}
         />
       )}
+      {ledger ? null : media}
     </EntityEditFieldScopeProvider>
   );
   const form = (
@@ -272,7 +298,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       }}
       submitButtonText={presentation.submitLabel ?? "Create"}
       footerMode={anchored ? "inline" : "dialog"}
-      fieldLayout="ledger"
+      fieldLayout={ledger ? undefined : "ledger"}
     >
       {evidence}
       {needsSuggestions ? (
@@ -292,18 +318,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         </LazyDialogFieldSuggestionProvider>
       ) : (
         fieldsNode
-      )}
-      {showPendingImageUpload && (
-        <LazyEntityEditorImages
-          entity={request.entity}
-          operation={request.operation}
-          presentation={presentation}
-          session={session}
-          record={record}
-          withRemoval={showImageRemoval}
-          withReorder={showImageReorder}
-          withPurposes={showImagePurposes}
-        />
       )}
     </FormWrapper>
   );
@@ -337,7 +351,9 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       size={
         request.fieldScope
           ? "md"
-          : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"))
+          : spread
+            ? "2xl"
+            : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"))
       }
       bodyMode="form"
       pending={pending}
