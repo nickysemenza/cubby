@@ -6,6 +6,7 @@ import { globSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseSync } from "oxc-parser";
 
+import { isServerModule } from "../web-paths.ts";
 import { typeChecker } from "cubby/tooling/type-checker";
 
 // An implementation reached through this global script invalidates the whole
@@ -40,15 +41,16 @@ if (process.argv.includes("--check")) {
     ],
     { encoding: "utf8" },
   ).split("\n");
-  const server = resolve(import.meta.dirname, "../../src/server") + "/";
+  const src = resolve(web, "src") + "/";
   const implementationFiles = files.filter((file) => {
-    if (!file.startsWith(server)) return false;
-    const relative = file.slice(server.length);
+    if (!file.startsWith(src)) return false;
+    const relative = file.slice(src.length);
+    if (!isServerModule(relative)) return false;
     return (
       relative.includes("/repo/") ||
-      relative === "db.ts" ||
-      relative === "db/database.ts" ||
-      relative.startsWith("generated/")
+      relative === "server/db.ts" ||
+      relative === "server/db/database.ts" ||
+      relative.startsWith("server/generated/")
     );
   });
   if (implementationFiles.length) {

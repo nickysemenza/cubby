@@ -72,6 +72,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   buildCheckInProposal,
   DEFAULT_SOURCE_PRECEDENCE,
@@ -140,7 +141,6 @@ import {
   sourceOrderObservationFixture,
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/run-outcome.fixtures";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import {
   ENTITY_KERNEL_ENTITIES,

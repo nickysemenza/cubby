@@ -4,6 +4,7 @@ import type {
   ToastReceiptExtraction,
 } from "@cubby/schemas/message-intake";
 
+import { normalizeTrackingNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
@@ -17,7 +18,6 @@ import {
   type SmsShipmentObservation,
   type SmsShipmentParse,
 } from "~/server/domains/message-intake/repo/sms-shipment-parser";
-import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 
 /** The text holds `value` literally, ignoring case and spacing. */
 function appearsVerbatim(value: string, content: string): boolean {

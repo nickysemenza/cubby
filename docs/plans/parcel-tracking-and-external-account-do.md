@@ -34,13 +34,13 @@ Consolidated execution plan for replacing `ShopAccountDurableObject` with a unif
    - **Never call `add-delivery` for `amzlus`** (verified live to return `HTTP 400`, which burns daily quota). Never retry any `HTTP 400` format/carrier rejection; mark `ShipmentTrackingRegistration.status = "rejected"` with `lastError`.
    - **200-delivery cap guardrails:** Because `GET /external/deliveries/?filter_mode=recent` is a lower bound on Parcel's 200 total stored deliveries, warn in Settings & `/system/sources` when `recentDeliveryCount >= 160` **and** detect cap-exceeded `error_message` responses on `add-delivery` to pause auto-add (`status = "paused_cap"`) and surface a clear `"Clear completed deliveries in Parcel (web.parcelapp.net)"` banner.
 6. **Existing Pipeline Demotion:**
-   - Demote [`tracking-page-scraper.ts`](../../apps/web/src/server/domains/shipment/service/tracking-page-scraper.ts) to **fallback-only**: skip periodic portal scraping whenever the linked `Shipment` has an active Parcel registration (`registered` or `synced_from_provider`), continuing to scrape only for unsupported carriers or ESP tracking links that have not yet revealed a tracking number.
+   - Demote [`tracking-page-scraper.ts`](../../apps/web/src/domains/shipment/server/service/tracking-page-scraper.ts) to **fallback-only**: skip periodic portal scraping whenever the linked `Shipment` has an active Parcel registration (`registered` or `synced_from_provider`), continuing to scrape only for unsupported carriers or ESP tracking links that have not yet revealed a tracking number.
    - Keep Shop MCP active for order/item/price/tracking discovery and keep deterministic Gmail parsers (USPS Informed Delivery, UPS My Choice, FedEx Delivery Manager, Schema.org JSON-LD) running alongside Parcel.
 7. **Evidence Normalization, Unmatched Deliveries & Notifications:**
    - Add `kind: "carrier_api"` to `shipmentEvidenceSource` in [`packages/schemas/src/shipment-evidence.ts`](../../packages/schemas/src/shipment-evidence.ts).
    - Parse all 4 live-verified Parcel `events[].date` formats (FedEx `"December 9, 2026 11:51"`, UPS/OnTrac ISO local `YYYY-MM-DD HH:mm` / `YYYY-MM-DD HH:mm:ss`, USPS `"December 8, 2026 11:13 AM"`, and Amazon yearless `"Tuesday, December 8 5:06 PM"` / date-only `"Sunday, December 6 "`). For Amazon yearless dates, resolve the exact year using **weekday + month + day** constrained to `<= capturedAt + 2d` so Dec → Jan rollovers are exact.
    - **`status_code: 0` with empty `events: []`:** Do **not** blindly emit a `delivered` observation when `events[]` is empty (guards against manually completed placeholders); instead record a warning surfaced in `shipment.operator`.
-   - **Unmatched Parcel deliveries:** Auto-create standalone `Shipment`s via `recordShipmentEvidence` (mirroring Shop `standaloneShipments`). For `amzlus`, index `(tracking_number === amazonOrderId, extra_information === amazonShipmentId)` as `sourceShipmentKey` + `EntityExternalId` so Gmail receipts converge 1:1 with [`carrier-recognition.ts`](../../apps/web/src/server/domains/shipment/repo/carrier-recognition.ts) `vendorPackageLink`.
+   - **Unmatched Parcel deliveries:** Auto-create standalone `Shipment`s via `recordShipmentEvidence` (mirroring Shop `standaloneShipments`). For `amzlus`, index `(tracking_number === amazonOrderId, extra_information === amazonShipmentId)` as `sourceShipmentKey` + `EntityExternalId` so Gmail receipts converge 1:1 with [`carrier-recognition.ts`](../../apps/web/src/domains/shipment/server/repo/carrier-recognition.ts) `vendorPackageLink`.
    - Trigger Cubby's existing `out_for_delivery` / `delivered` push notifications and Apple Delivery Live Activity updates on Parcel-sourced transitions.
 
 ---
@@ -122,7 +122,7 @@ flowchart LR
    - [`apps/web/src/server/db/tables/shipments.ts`](../../apps/web/src/server/db/tables/shipments.ts): add `shipmentTrackingRegistration` table (`id`, `shipmentId` FK, `provider`, `ledgerPartyId`, `carrierCode`, `trackingNumber`, `status`, `registeredAt`, `lastSyncedAt`, `lastParcelStatusCode`, `emptyDeliveredWarning`, `lastError`, `attemptCount`, `createdAt`, `updatedAt`; unique on `(shipmentId, provider)`).
    - [`apps/web/src/server/db/observability-schema.ts`](../../apps/web/src/server/db/observability-schema.ts): add `parcelSyncReceipt` table (`id`, `ledgerPartyId`, `runId`, `mode`, `deliveriesSeen`, `registeredCount`, `updatedShipments`, `standaloneShipments`, `upstream429Count`, `localDeferralCount`, `capWarning`, `error`, `completedAt`).
    - Generate one consolidated Drizzle migration.
-3. **Parcel Provider & Normalization (`apps/web/src/server/domains/shipment/service/parcel/`):**
+3. **Parcel Provider & Normalization (`apps/web/src/domains/shipment/server/service/parcel/`):**
    - `provider.ts`: Thin `TrackingProvider` interface (`registerShipment`, `pullDeliveries`, `carrierCodeFor`) implemented by `ParcelTrackingProvider`.
    - `repo/parcel-carrier-map.ts` (pure, beside `carrier-recognition.ts`): Pure mapping from Cubby's canonical carrier names/patterns (`carrier-recognition.ts`) → Parcel `carrier_code` (`usps`, `ups`, `upsmi`, `fedex`, `dhl`, `dhlgm`, `gofous`, `cirro`, `uniuni`, `speedx`, `ont`, `laser`, `veho`, `bettert`, `gso`, `pbi`, `aliex`, `swiship`). Explicitly returns `null` for `amzlus` on registration (read-only via pull).
    - `client.ts`: Calls `https://api.parcel.app/external/deliveries/?filter_mode=recent` and `POST https://api.parcel.app/external/add-delivery/` (`send_push_confirmation: false`) after atomically reserving quota + checking `rate_gate` in `ExternalAccountDO`; records redacted attempt in `WebFetchEgressDO`; reports `429`/`401`/cap-exceeded outcomes back to `ExternalAccountDO`.
@@ -132,21 +132,21 @@ flowchart LR
      - Enforces the `status_code === 0 && events.length === 0` safeguard (flags `emptyDeliveredWarning = true`, does not synthesize a fake delivered scan).
      - For `amzlus`, populates `sourceShipmentKey = amazon:${orderId}:${shipmentId}` and attaches `(orderId, shipmentId)` external IDs so Gmail receipts converge automatically.
 4. **Sync Orchestrator, Auto-Registration & Fallback Demotion:**
-   - `apps/web/src/server/domains/shipment/operations/parcel-sync.ts`:
+   - `apps/web/src/domains/shipment/server/operations/parcel-sync.ts`:
      - Pulls `GET /external/deliveries/?filter_mode=recent` for every connected `ExternalAccountDO(parcel:*)`.
      - Matches deliveries against existing `Shipment`s (by normalized tracking number, `extraTrackingNumbers`, or Amazon `(orderId, shipmentId)`), or creates standalone `Shipment`s via `recordShipmentEvidence`.
      - Computes whether any non-delivered shipment is `out_for_delivery` or expected today; arms or disarms the 15-minute daytime burst alarm on `ExternalAccountDO`.
      - Finds active non-Amazon shipments (undelivered, last event `<= 14d`, recognized `carrier_code`, no `ShipmentTrackingRegistration` yet) and registers them under the 15/day `parcel:add` quota via the purchaser's account or `isHouseholdDefault`.
      - Writes `ParcelSyncReceipt` and triggers existing push + Apple Live Activity notifications on `out_for_delivery` / `delivered` transitions.
    - Wire `"parcel-sync"` into `CronGateDO` (`HOURLY_JOBS`), `schedule-descriptors.ts`, and `background-jobs.ts` (plus `"parcel_burst_sync"` and `"parcel_register_shipment"` jobs).
-   - Update [`apps/web/src/server/domains/shipment/operations/tracking-links.ts`](../../apps/web/src/server/domains/shipment/operations/tracking-links.ts): skip periodic tracking-page scraping when the linked `Shipment` already has an active Parcel registration (`registered` or `synced_from_provider`).
+   - Update [`apps/web/src/domains/shipment/server/operations/tracking-links.ts`](../../apps/web/src/domains/shipment/server/operations/tracking-links.ts): skip periodic tracking-page scraping when the linked `Shipment` already has an active Parcel registration (`registered` or `synced_from_provider`).
 
 ---
 
 ### Wave 3 — Contracts & Full 4-Surface UI Parity (Web + Apple)
 
 1. **Contracts & Codegen:**
-   - New `apps/web/src/contracts/parcel.contract.ts` (`status`, `connect`, `setHouseholdDefault`, `syncNow`, `clearRateLimit`, `disconnect`, `registerShipment`), registered in the operation router.
+   - New `apps/web/src/domains/shipment/parcel.contract.ts` (`status`, `connect`, `setHouseholdDefault`, `syncNow`, `clearRateLimit`, `disconnect`, `registerShipment`), registered in the operation router.
    - Run `pnpm generate` to update TanStack Query clients, OpenAPI, and Apple generated contracts.
 2. **Surface 1 — Account Settings (`apps/web/src/features/account/parcel-connection.tsx`):**
    - Mirrors [`shop-connection.tsx`](../../apps/web/src/features/account/shop-connection.tsx) using the shared `SourceSyncStrip`!
@@ -156,7 +156,7 @@ flowchart LR
    - Add `ParcelSyncPanel` right below `ShopSyncTimeline` (connected accounts, upstream 429s, local deferrals, read/add quota meters, 200-cap warning banner, recent `ParcelSyncReceipt` table).
 4. **Surface 3 — `/system/fetches` (`apps/web/src/features/system/pages/fetches-page.tsx`):**
    - Automatically displays `"tracking api"` and `"shop mcp"` in the `CALLER_OPTIONS` filter dropdown via `webFetchCaller.options`, with redacted URLs, HTTP statuses, durations, and `<EntityRefLink />` pills for linked shipments.
-5. **Surface 4 — `shipment.operator` ([`report-shipment-operator.ts`](../../apps/web/src/server/domains/shipment/repo/report-shipment-operator.ts)):**
+5. **Surface 4 — `shipment.operator` ([`report-shipment-operator.ts`](../../apps/web/src/domains/shipment/server/repo/report-shipment-operator.ts)):**
    - Render a `Tracking API` row alongside `trackingLinkRow` (both Web and Apple render it automatically via the shared `EntityReport` contract):
      - Shows provider (`Parcel`), `carrierCode`, status badge (`Registered` / `Synced` / `Rejected` / `Paused: 200 cap` / `Unsupported`), last synced timestamp, warning if `emptyDeliveredWarning` (`status_code=0` with no scans), and auto-expands Operator on any warning/failure.
      - Exposes one-click operator command (`Register in Parcel` / `Sync Parcel now`).

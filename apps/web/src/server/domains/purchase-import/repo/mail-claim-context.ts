@@ -1,6 +1,10 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 
+import {
+  loadShipmentDeliveryStates,
+  orderShipmentIds,
+} from "~/domains/shipment/server/repo/delivery-state";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -12,10 +16,6 @@ import {
   shopOrder as shopOrderTable,
 } from "~/server/db/schema";
 import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
-import {
-  loadShipmentDeliveryStates,
-  orderShipmentIds,
-} from "~/server/domains/shipment/repo/delivery-state";
 
 /**
  * What else the household already holds around one claimed Email, so the

@@ -12,6 +12,7 @@
         // declarations and contracts import, and the web app (contracts,
         // routes, list sources). Handwritten Swift is never read here.
         "{workspaceRoot}/apps/web/generator/**/*",
+        "{workspaceRoot}/apps/web/tooling/web-paths.ts",
         "!{workspaceRoot}/apps/web/generator/publish.ts",
         "!{workspaceRoot}/apps/web/generator/playbooks.ts",
         "!{workspaceRoot}/apps/web/generator/playbook-skills.ts",

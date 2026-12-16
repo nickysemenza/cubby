@@ -5,12 +5,12 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { householdDaysAgo } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { task } from "~/server/db/schema";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { workQueueComposition } from "~/server/domains/work/service/work-queue-composition";
 
 import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";

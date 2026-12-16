@@ -11,6 +11,7 @@ import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 
+import { recordRetainedShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -21,7 +22,6 @@ import {
   readUnchangedMailSource,
   retainedMailSource,
 } from "~/server/domains/purchase-import/repo/import-scope";
-import { recordRetainedShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 
 /** The order writer already owns the transaction; verify the original again inside it. */

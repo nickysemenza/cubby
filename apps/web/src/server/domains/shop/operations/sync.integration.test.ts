@@ -3,12 +3,12 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it } from "vite-plus/test";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { shopOrder, shipmentSourceCapture, run } from "~/server/db/schema";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 
 import { mapShopOrder } from "../policy/order";
 import { shopShipmentCaptures } from "../policy/shipments";

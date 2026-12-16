@@ -5,17 +5,17 @@ import type {
 import type { z } from "zod";
 
 import {
-  HOUSEHOLD_TIMEZONE,
-  householdLocalDate,
-  shiftPlainDate,
-} from "~/lib/household-date";
-import {
   carrierFamilyName,
   carrierFromHost,
   carrierFromNumberInContext,
   normalizeTrackingNumber,
   prefixedTrackingInText,
-} from "~/server/domains/shipment/repo/carrier-recognition";
+} from "~/domains/shipment/server/repo/carrier-recognition";
+import {
+  HOUSEHOLD_TIMEZONE,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 
 type EventKind = ShipmentObservationInput["kind"];
 type TimeBasis = z.infer<typeof shipmentTimeBasis>;

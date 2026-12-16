@@ -17,8 +17,16 @@ import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { shipmentDisplayName } from "~/domains/shipment/labels";
+import {
+  etaCandidateSchema,
+  resolveDeliveryEstimate,
+  shipmentEventKindPrecedenceSql,
+  shipmentObservationDaySql,
+  shipmentObservationEtaCandidatesSql,
+  shipmentObservationEtaDaySql,
+} from "~/domains/shipment/server/repo/delivery-state";
 import { householdLocalDate } from "~/lib/household-date";
-import { shipmentDisplayName } from "~/lib/shipment-label";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -31,14 +39,6 @@ import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lif
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
-import {
-  etaCandidateSchema,
-  resolveDeliveryEstimate,
-  shipmentEventKindPrecedenceSql,
-  shipmentObservationDaySql,
-  shipmentObservationEtaCandidatesSql,
-  shipmentObservationEtaDaySql,
-} from "~/server/domains/shipment/repo/delivery-state";
 import { readCronGate } from "~/server/domains/work/repo/read-cron-gate";
 import {
   type EntityDisplayImageRef,

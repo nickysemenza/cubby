@@ -2,7 +2,6 @@ import type { EmailCarrierFeed } from "@cubby/schemas/email-fields";
 import type { shipmentEventKind } from "@cubby/schemas/shipment-evidence";
 import type { z } from "zod";
 
-import { shiftPlainDate } from "~/lib/household-date";
 import {
   carrierFromNumberInContext,
   normalizeTrackingNumber,
@@ -11,7 +10,8 @@ import {
   TRACKING_TOKEN,
   trackingIdentityNumber,
   USPS_NUMBER,
-} from "~/server/domains/shipment/repo/carrier-recognition";
+} from "~/domains/shipment/server/repo/carrier-recognition";
+import { shiftPlainDate } from "~/lib/household-date";
 
 type ShipmentEventKind = z.infer<typeof shipmentEventKind>;
 

@@ -44,7 +44,7 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
   }
   if (entity === "shipment") {
     const { appendShipmentHeader } =
-      await import("~/server/domains/shipment/repo/shipment-mutations");
+      await import("~/domains/shipment/server/repo/shipment-mutations");
     // SAFETY: this entity literal selects the Shipment insert model and result.
     const data = values as ShortcodeInsertValues<"shipment">;
     const row = await appendShipmentHeader(db, {

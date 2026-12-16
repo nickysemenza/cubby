@@ -36,6 +36,7 @@ import {
 import { chunk } from "es-toolkit";
 import { z } from "zod";
 
+import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/operations/tracking-links";
 import type { UnparsedError } from "~/lib/error-utils";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -89,7 +90,6 @@ import {
   runPassWorking,
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
-import { registerDiscoveredTrackingLinks } from "~/server/domains/shipment/operations/tracking-links";
 import { createAppError } from "~/server/errors/app-error";
 import {
   WorkDeferredError,

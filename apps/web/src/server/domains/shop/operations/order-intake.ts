@@ -37,6 +37,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -70,7 +71,6 @@ import {
   retainUnclaimedOrderAliases,
 } from "~/server/domains/purchase-money/repo/order-aliases";
 import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { vendorPair } from "~/server/domains/vendor/policy/vendor-identity";
 import { vendorIdentityMatches } from "~/server/domains/vendor/repo/vendor";
 import { readDistinctVendorPairs } from "~/server/domains/vendor/repo/vendor-name-match";

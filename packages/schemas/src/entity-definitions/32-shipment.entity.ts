@@ -902,11 +902,11 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/shipment/repo/report-bindings",
+        module: "~/domains/shipment/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/shipment/repo/entity-repository",
+        module: "~/domains/shipment/server/repo/entity-repository",
         export: "shipmentRepository",
       },
     },

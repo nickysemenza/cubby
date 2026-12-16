@@ -11,12 +11,13 @@ import {
 } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { alg, Graph } from "@dagrejs/graphlib";
 import { parseSync } from "oxc-parser";
 import { test } from "vite-plus/test";
+import { isServerModule } from "../web-paths.ts";
 import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
 import { SKILLS_ROOT } from "../../generator/playbook-skills.ts";
 
@@ -273,14 +274,19 @@ function importCycles(graph: Graph, rootDir: string) {
     .findCycles(graph)
     .map((component) =>
       component
-        .map((file) => file.slice(rootDir.length + 1).replaceAll("\\", "/"))
+        .map((file) => relative(rootDir, file).replaceAll("\\", "/"))
         .sort(),
     );
 }
 
 function findServerStaticImportCycles(serverRoot: string, webSrc: string) {
   const generatedTablesRel = "generated/entity-table-definitions.gen.ts";
-  const graph = staticImportGraph({ rootDir: serverRoot, webSrc });
+  const graph = staticImportGraph({
+    rootDir: webSrc,
+    webSrc,
+    includeFile: (file) =>
+      isServerModule(relative(webSrc, file).replaceAll("\\", "/")),
+  });
   const nonSchemaCycles = importCycles(graph, serverRoot).filter(
     (component) =>
       !component.every(
@@ -296,7 +302,7 @@ function findServerStaticImportCycles(serverRoot: string, webSrc: string) {
   return { nonSchemaCycles, handWrittenCycles };
 }
 
-test("apps/web/src/server non-schema modules have no static import cycles", () => {
+test("Web server non-schema modules have no static import cycles", () => {
   const webSrc = join(repoRoot, "apps/web/src");
   const serverRoot = join(webSrc, "server");
   const { nonSchemaCycles, handWrittenCycles } = findServerStaticImportCycles(
@@ -306,7 +312,7 @@ test("apps/web/src/server non-schema modules have no static import cycles", () =
   assert.deepEqual(
     nonSchemaCycles,
     [],
-    `Found static import cycles in apps/web/src/server: ${JSON.stringify(nonSchemaCycles)}`,
+    `Found static import cycles in web server modules: ${JSON.stringify(nonSchemaCycles)}`,
   );
   assert.deepEqual(
     handWrittenCycles,
@@ -347,14 +353,11 @@ test("two-pass cycle guard catches hand-written schema cycles hidden inside a ge
 
 test("apps/web/src non-server modules have no static import cycles", () => {
   const webSrc = join(repoRoot, "apps/web/src");
-  const serverPrefix = `${join(webSrc, "server")}/`;
   const graph = staticImportGraph({
     rootDir: webSrc,
     webSrc,
     includeFile: (file) =>
-      !file
-        .replaceAll("\\", "/")
-        .startsWith(serverPrefix.replaceAll("\\", "/")),
+      !isServerModule(relative(webSrc, file).replaceAll("\\", "/")),
   });
   const cycles = importCycles(graph, webSrc);
   assert.deepEqual(

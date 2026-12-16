@@ -9,7 +9,8 @@ const repoRoot = resolve(ruleDir, "../../../..");
 
 const SERVER_CORE_PATH =
   /^apps\/web\/src\/server\/(?:entity-kernel|generic|mcp)\//u;
-const DOMAIN_PATH = /^apps\/web\/src\/server\/domains\//u;
+const DOMAIN_PATH =
+  /^apps\/web\/src\/(?:server\/domains|domains\/[^/]+\/server)\//u;
 const EXEMPT = /\.(?:test|spec)\.tsx?$|\.fixtures\.tsx?$|\.live-eval\.ts$/u;
 
 // Explicitly sanctioned plugin-registry composition points that dispatch lazily
@@ -62,7 +63,7 @@ export const noServerCoreDomainImportRule = defineRule({
 
     const check = (node: ESTree.Node, source: string | undefined) => {
       if (!source) return;
-      const target = targetPath(context.filename, source);
+      const target = targetPath(file, source);
       if (!target || !DOMAIN_PATH.test(target)) return;
       context.report({
         node,
