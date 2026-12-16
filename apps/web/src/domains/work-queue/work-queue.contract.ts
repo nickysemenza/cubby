@@ -56,6 +56,8 @@ export const workQueueContract = defineContract(
         "Groups of outstanding record checks visible to the current member. Open one group to page its evidence.",
       input: workCauseQueueInput.pick({
         cause: true,
+        reason: true,
+        order: true,
         cursor: true,
         limit: true,
       }),

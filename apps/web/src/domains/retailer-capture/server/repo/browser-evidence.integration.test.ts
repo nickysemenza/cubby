@@ -257,7 +257,8 @@ describe("browser evidence acquisition", () => {
   });
 
   async function missingOrder() {
-    const { db, party, actor, send, account } = await setup("amazon.com");
+    const { db, party, actor, send, account, vendor } =
+      await setup("amazon.com");
     const q = repositoryQueries(db);
     const orderId = "123-1234567-1234567";
     const mail = await retainedMailFixture(db, {
@@ -324,8 +325,36 @@ describe("browser evidence acquisition", () => {
       accountIdentityDigest: request.amazonProfile,
       vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
     };
-    return { db, q, mail, send, orderId, request, approval };
+    return { db, q, mail, send, orderId, request, approval, vendor, account };
   }
+
+  it("prioritizes a shipped mail wait over an unshipped order without authorizing parcel-only reads", async () => {
+    const { db, send, orderId, request, account, vendor } =
+      await missingOrder();
+    await insert(db, "shipment", {
+      name: "Parcel",
+      purpose: "incoming",
+      orderId,
+    });
+    await insert(db, "shipment", {
+      name: "Unverified",
+      purpose: "incoming",
+      orderId: "444-1111111-2222222",
+    });
+    await insert(db, "purchase", {
+      displayLabel: "Unitemized",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "234-2222222-3333333",
+    });
+    expect(await send(request)).toMatchObject({
+      claim: {
+        automatic: true,
+        target: { kind: "missing_order", orderNumber: orderId },
+      },
+    });
+  });
 
   it("leaves unattended orders asleep on a manual overnight wake", async () => {
     const { send, request } = await missingOrder();
