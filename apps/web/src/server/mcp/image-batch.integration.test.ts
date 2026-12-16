@@ -16,6 +16,7 @@ import {
 
 import { getDb } from "~/server/db/helpers/core";
 import { entityAttachment, image } from "~/server/db/schema";
+import { productionImageStoragePorts } from "~/server/domains/image/repo/image-storage";
 import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
@@ -25,18 +26,23 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { batchOutputSchema } from "./batch";
 import { createMcpServer } from "./server";
 
-const storage = vi.hoisted(() => ({
+const storage = {
   objects: new Map<string, Buffer>(),
   download: vi.fn<(key: string) => Promise<void>>(),
   upload: vi.fn<(key: string) => Promise<void>>(),
-}));
+};
 
-vi.mock(import("~/server/clients/s3"), async (original) => ({
-  ...(await original()),
-  generateImageKey: (filename) => `tests/${crypto.randomUUID()}/${filename}`,
-  generatePresignedUploadUrl: async ({ key }) =>
-    `https://uploads.example.test/${key}`,
-  getS3Object: async (key) => {
+// Integration files share a module graph. The service may already hold the
+// storage methods by reference when this file loads.
+function stubStorage() {
+  const ports = productionImageStoragePorts.objectStorage;
+  vi.spyOn(ports, "generateImageKey").mockImplementation(
+    (filename) => `tests/${crypto.randomUUID()}/${filename}`,
+  );
+  vi.spyOn(ports, "generatePresignedUploadUrl").mockImplementation(
+    async ({ key }) => `https://uploads.example.test/${key}`,
+  );
+  vi.spyOn(ports, "getObject").mockImplementation(async (key) => {
     await storage.download(key);
     const bytes = storage.objects.get(key);
     return bytes
@@ -44,15 +50,15 @@ vi.mock(import("~/server/clients/s3"), async (original) => ({
           headers: { "content-length": String(bytes.length) },
         })
       : new Response(null, { status: 404 });
-  },
-  uploadToS3: async ({ key, body }) => {
+  });
+  vi.spyOn(ports, "upload").mockImplementation(async ({ key, body }) => {
     await storage.upload(key);
     storage.objects.set(key, Buffer.from(body));
-  },
-  deleteS3Object: async (key) => {
+  });
+  vi.spyOn(ports, "deleteObject").mockImplementation(async (key) => {
     storage.objects.delete(key);
-  },
-}));
+  });
+}
 
 const photo = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=",
@@ -66,12 +72,16 @@ describe("MCP file batches", () => {
   let queue: ReturnType<typeof captureBackgroundQueue>;
 
   beforeEach(() => {
+    stubStorage();
     storage.objects.clear();
     storage.download.mockReset();
     storage.upload.mockReset();
     queue = captureBackgroundQueue();
   });
-  afterEach(() => queue.restore());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    queue.restore();
+  });
 
   it("overlaps staged meal photos, publishes in order, and replays by index", async () => {
     const meal = await createMealWithEntityId(
