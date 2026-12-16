@@ -5,6 +5,7 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import { account } from "~/server/db/auth.schema";
 import { type Database } from "~/server/db/database";
@@ -27,6 +28,7 @@ export type GmailSyncTarget = {
   userId: string;
   mailboxId: string;
   scopedQueries: MailboxScopedQuery[];
+  recentChargeKeys?: string[];
 };
 
 /**
@@ -67,6 +69,8 @@ export const listUnallocatedCharges = (db: Database) =>
       kind: financialTransaction.kind,
       status: financialTransaction.status,
       amount: financialTransaction.amount,
+      transactionDate: financialTransaction.transactionDate,
+      postedDate: financialTransaction.postedDate,
     })
     .from(financialTransaction)
     .innerJoin(
@@ -116,6 +120,32 @@ export function chargeSearchKey(charge: {
   if (merchant) return `merchant:${merchant}`;
   const descriptor = parseBankDescriptor(charge.rawDescription).merchant;
   return descriptor ? `descriptor:${descriptor}` : null;
+}
+
+/** A card lead can move an already authorized search forward, never add a query. */
+export function recentChargeSearchKeys(
+  charges: readonly UnallocatedCharge[],
+  memberId: string,
+  today = householdLocalDate(),
+) {
+  const since = shiftPlainDate(today, -29);
+  const latest = new Map<string, string>();
+  for (const charge of charges) {
+    if (
+      charge.ledgerPartyId !== memberId ||
+      charge.kind !== "purchase" ||
+      (charge.status !== "pending" && charge.status !== "posted") ||
+      charge.amount <= 0n
+    )
+      continue;
+    const day = charge.transactionDate ?? charge.postedDate;
+    if (!day || day < since || day > today) continue;
+    const key = chargeSearchKey(charge);
+    if (key && day > (latest.get(key) ?? "")) latest.set(key, day);
+  }
+  return [...latest]
+    .sort(([a, x], [b, y]) => y.localeCompare(x) || a.localeCompare(b))
+    .map(([key]) => key);
 }
 
 /** Each member mailbox with the targeted searches discovery runs in it. */
@@ -184,6 +214,10 @@ export async function listGmailSyncTargets(
             ledgerPartyId: row.ledgerPartyId,
             userId: row.userId,
             mailboxId: row.mailboxId,
+            recentChargeKeys: recentChargeSearchKeys(
+              charges,
+              row.ledgerPartyId,
+            ),
             scopedQueries: [
               ...vendorQueries,
               ...[

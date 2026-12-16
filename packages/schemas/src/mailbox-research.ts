@@ -182,12 +182,16 @@ export type MailboxCoverage = z.infer<typeof mailboxCoverage>;
 export function mergeMailboxQueries(
   coverage: MailboxCoverage,
   queries: readonly MailboxScopedQuery[],
+  scope: "roster" | "selection" = "roster",
 ): MailboxCoverage {
   const next = mailboxCoverage.parse(coverage);
   const current = new Set(queries.map((query) => query.key));
   const byKey = new Map(
     next.scoped
-      .filter((query) => query.completed || current.has(query.key))
+      .filter(
+        (query) =>
+          scope === "selection" || query.completed || current.has(query.key),
+      )
       .map((query) => [query.key, query]),
   );
   for (const query of queries) {
@@ -1201,20 +1205,44 @@ export const mailSearchProgress = z.strictObject({
 });
 export type MailSearchProgress = z.infer<typeof mailSearchProgress>;
 
-/**
- * Counts and the search queue for one mailbox. Stored entries that are no
- * longer targets (kept so a returning target is not rescanned) are ignored;
- * targets not yet merged into the cursor queue after the stored ones, as the
- * next merge appends them.
- */
+/** Rank only existing targets. Keep page continuations first and retain cursor
+ * order for the backlog. Charge rank is transient and never enters Gmail or a Run. */
+export function orderedMailSearches<Q extends MailboxScopedQuery>(
+  coverage: MailboxCoverage | null,
+  targets: readonly Q[],
+  recentChargeKeys: readonly string[] = [],
+) {
+  const stored = new Map(
+    (coverage?.scoped ?? []).map((entry, index) => [
+      entry.key,
+      { entry, index },
+    ]),
+  );
+  const ranks = new Map(recentChargeKeys.map((key, index) => [key, index]));
+  return targets
+    .map((query) => {
+      const saved = stored.get(query.key);
+      const position =
+        saved?.entry.query === query.query ? saved.entry : undefined;
+      const state = scopedPositionState(position);
+      const rank =
+        state === "in_progress" ? -1 : (ranks.get(query.key) ?? ranks.size);
+      return {
+        query,
+        state,
+        rank,
+        order: saved?.index ?? Number.MAX_SAFE_INTEGER,
+      };
+    })
+    .sort((a, b) => a.rank - b.rank || a.order - b.order);
+}
+
 export const summarizeMailSearchProgress = (
   coverage: MailboxCoverage | null,
   targets: readonly MailboxScopedQuery[],
+  recentChargeKeys?: readonly string[],
 ): MailSearchProgress => {
-  const states = targets.map((query) => ({
-    query,
-    state: scopedPositionState(currentScopedPosition(coverage, query)),
-  }));
+  const states = orderedMailSearches(coverage, targets, recentChargeKeys);
   const count = (kind: "vendor" | "charge" | "sender") => {
     const group = states.filter(({ query }) =>
       kind === "vendor"
@@ -1229,25 +1257,14 @@ export const summarizeMailSearchProgress = (
       total: group.length,
     };
   };
-  const stored = new Map(
-    (coverage?.scoped ?? []).map((entry, index) => [entry.key, index]),
-  );
-  const queue = states
-    .filter(({ state }) => state !== "done")
-    .map(({ query, state }) => ({
-      query: { key: query.key, query: query.query },
-      state,
-      order: stored.get(query.key) ?? Number.MAX_SAFE_INTEGER,
-    }))
-    .sort((left, right) => left.order - right.order);
   const inProgress =
-    queue.find(({ state }) => state === "in_progress")?.query ?? null;
+    states.find(({ state }) => state === "in_progress")?.query ?? null;
   return {
     vendors: count("vendor"),
     charges: count("charge"),
     senders: count("sender"),
     inProgress,
-    nextPending: queue
+    nextPending: states
       .filter(({ state }) => state === "not_started")
       .slice(0, PENDING_SAMPLE)
       .map(({ query }) => query),

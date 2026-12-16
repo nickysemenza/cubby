@@ -10,6 +10,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   mailboxDiscoveryInput,
   mergeMailboxQueries,
+  orderedMailSearches,
   mailboxDiscoveryProgress,
   type MailboxDiscoveryProgress,
   type MailboxCoverage,
@@ -294,17 +295,23 @@ async function discoveryPassScopes(
         ? [newMail]
         : [];
   }
-  if (!coverage) return [{ kind: "mailbox" }];
-  const queries: MailboxDiscoveryScope[] = coverage.scoped
-    .filter(
-      (query) =>
-        !query.completed &&
-        input.frozen.scopedQueries.some(
-          (selected) =>
-            selected.key === query.key && selected.query === query.query,
-        ),
+  // A bounded selection has its own order and never starts a history pass.
+  if (input.frozen.backfillStep) {
+    return orderedMailSearches(
+      coverage,
+      input.frozen.scopedQueries,
+      input.frozen.scopedQueries.map((q) => q.key),
     )
-    .map((query) => ({ kind: "query", key: query.key }));
+      .filter(({ state }) => state !== "done")
+      .map(({ query }) => ({ kind: "query", key: query.key }));
+  }
+  if (!coverage) return [{ kind: "mailbox" }];
+  const selected = new Map(
+    input.frozen.scopedQueries.map((q) => [q.key, q.query]),
+  );
+  const queries: MailboxDiscoveryScope[] = coverage.scoped
+    .filter((q) => !q.completed && selected.get(q.key) === q.query)
+    .map((q) => ({ kind: "query", key: q.key }));
   return input.planning || discoveryMode(coverage) === "new_mail"
     ? [newMail, ...queries]
     : queries;
@@ -364,6 +371,7 @@ async function createDiscoveryPasses(
     notes: string;
     clientKey?: string;
     planning: boolean;
+    recentChargeKeys?: readonly string[];
     broad?: boolean;
     mayRestartBroad?: boolean;
     scheduledBroad?: boolean;
@@ -419,7 +427,18 @@ async function createDiscoveryPasses(
       (input.planning || input.frozen.backfillStep) &&
       allowHistoryQueries
     ) {
-      const merged = mergeMailboxQueries(coverage, input.frozen.scopedQueries);
+      const merged = mergeMailboxQueries(
+        coverage,
+        input.frozen.scopedQueries,
+        input.frozen.backfillStep ? "selection" : "roster",
+      );
+      // Slim catch-up Runs carry no roster. Their successor reads this order.
+      if (input.planning && !input.frozen.backfillStep)
+        merged.scoped = orderedMailSearches(
+          coverage,
+          merged.scoped,
+          input.recentChargeKeys,
+        ).map(({ query }) => query);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
         if (
           !(await checkpointMailboxCoverage(tx, {
@@ -453,7 +472,7 @@ async function createDiscoveryPasses(
       // individual non-controlled Runs only need their own scope's query (0 or 1),
       // avoiding duplicating the entire vendor query roster onto every Run row.
       const runFrozen: z.output<typeof mailboxDiscoveryInput> =
-        coverage && !input.frozen.controlled
+        coverage && !input.frozen.controlled && !input.frozen.backfillStep
           ? {
               ...input.frozen,
               scopedQueries:
@@ -475,7 +494,8 @@ async function createDiscoveryPasses(
         const canQueue =
           scope.kind === "mailbox"
             ? Boolean(coverage || input.broad)
-            : Boolean(
+            : input.frozen.backfillStep ||
+              Boolean(
                 await findQueuedDiscoveryScope(tx, {
                   ...identity,
                   scope: broadDiscoveryScope,
@@ -805,6 +825,7 @@ export async function startMailDiscovery(
             ? "Member-requested Gmail discovery"
             : "Scheduled Gmail discovery",
         planning: !options.broad,
+        recentChargeKeys: target.recentChargeKeys,
         broad: options.broad,
         scheduledBroad: options.scheduledBroad,
         mayRestartBroad:
@@ -818,7 +839,11 @@ export async function startMailDiscovery(
         frozen: {
           ...(!options.broad && { emailAuditVersion: 1 as const }),
           mailboxId: target.mailboxId,
-          scopedQueries: target.scopedQueries,
+          scopedQueries: orderedMailSearches(
+            null,
+            target.scopedQueries,
+            target.recentChargeKeys,
+          ).map(({ query }) => query),
           executionPolicy: (await mailImportEnabled(db, target.mailboxId))
             ? "import"
             : "classification_only",
@@ -860,23 +885,14 @@ export async function advanceMailBackfill(
     ledgerPartyId: target.ledgerPartyId,
     mailboxId: target.mailboxId,
   });
-  const merged = coverage
-    ? mergeMailboxQueries(coverage, target.scopedQueries)
-    : null;
-  const completedKeys = new Set(
-    (merged?.scoped ?? []).filter((q) => q.completed).map((q) => q.key),
-  );
-  const inProgressKeys = new Set(
-    (merged?.scoped ?? [])
-      .filter((q) => !q.completed && q.pageToken !== null)
-      .map((q) => q.key),
-  );
-  const pending = target.scopedQueries.filter((q) => !completedKeys.has(q.key));
-  const ordered = [
-    ...pending.filter((q) => inProgressKeys.has(q.key)),
-    ...pending.filter((q) => !inProgressKeys.has(q.key)),
-  ];
-  const chosen = ordered.slice(0, limit);
+  const chosen = orderedMailSearches(
+    coverage,
+    target.scopedQueries,
+    target.recentChargeKeys,
+  )
+    .filter(({ state }) => state !== "done")
+    .slice(0, limit)
+    .map(({ query }) => query);
   if (chosen.length === 0) {
     return { started: 0, running: 0, selectedQueries: [] };
   }
@@ -1094,9 +1110,10 @@ export async function listMailDiscovery(
         ? coverage
         : mergeMailboxQueries(
             coverage,
-            claimed.input.controlled
-              ? [...coverage.scoped, ...claimed.input.scopedQueries]
-              : claimed.input.scopedQueries,
+            claimed.input.scopedQueries,
+            claimed.input.controlled || claimed.input.backfillStep
+              ? "selection"
+              : "roster",
           );
     if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
       if (
@@ -1642,26 +1659,25 @@ async function continueMailDiscoveryFrom(
   const clientKey = `mailbox-continuation:${previous.id}`;
   const { coverage } = await loadGmailCursor(db, target);
   const { historyEnabledAt } = await readMailImportSettings(db);
-  // Slim non-controlled Runs only keep their own scope's query (0 or 1);
-  // derive remaining pending searches from the merged MailboxCursor.coverage roster.
-  const coveragePending =
-    historyEnabledAt && coverage
+  // A bounded step retains at most five exact queries. It never continues
+  // into mailbox history or any other saved position, even when history is on.
+  const scopedQueries = input.backfillStep
+    ? input.scopedQueries.filter((query) =>
+        coverage?.scoped.some(
+          (current) =>
+            !current.completed &&
+            current.key === query.key &&
+            current.query === query.query,
+        ),
+      )
+    : historyEnabledAt && coverage
       ? coverage.scoped
-          .filter((current) => !current.completed)
+          .filter((q) => !q.completed)
           .map(({ key, query }) => ({ key, query }))
       : [];
-  const scopedQueries =
-    coveragePending.length > 0
-      ? coveragePending
-      : input.scopedQueries.filter((query) =>
-          coverage?.scoped.some(
-            (current) =>
-              current.key === query.key && current.query === query.query,
-          ),
-        );
   if (
-    !coverage?.history.pageToken &&
-    !scopedQueriesPending(coverage, scopedQueries)
+    !scopedQueries.length &&
+    (input.backfillStep || !coverage?.history.pageToken)
   )
     return true;
   await createDiscoveryPasses(db, {
@@ -1671,6 +1687,7 @@ async function continueMailDiscoveryFrom(
       mailboxId: input.mailboxId,
       executionPolicy: input.executionPolicy,
       scopedQueries,
+      ...(input.backfillStep && { backfillStep: true }),
       emailAuditVersion: 1,
     },
     notes: "Continue Gmail history coverage",

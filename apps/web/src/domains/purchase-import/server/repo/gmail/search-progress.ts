@@ -22,12 +22,14 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
         ledgerPartyId,
         mailboxId: mailbox.mailboxId,
       });
-      const queries =
-        targets.find((target) => target.mailboxId === mailbox.mailboxId)
-          ?.scopedQueries ?? [];
+      const target = targets.find((row) => row.mailboxId === mailbox.mailboxId);
       return {
         ...mailbox,
-        searches: summarizeMailSearchProgress(coverage, queries),
+        searches: summarizeMailSearchProgress(
+          coverage,
+          target?.scopedQueries ?? [],
+          target?.recentChargeKeys,
+        ),
       };
     }),
   );
