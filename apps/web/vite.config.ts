@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sentryTanstackStart } from "@sentry/tanstackstart-react/vite";
@@ -15,6 +14,8 @@ import {
   lazyPlugins,
 } from "vite-plus";
 import wasm from "vite-plugin-wasm";
+import { prepareWebArtifacts } from "../../tools/ensure.ts";
+import { routeFileIgnorePattern } from "./tooling/web-paths.ts";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
 import { precomputeMcpCatalogs } from "./tooling/workerd/mcp-catalogs.ts";
@@ -629,18 +630,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         // Task discovery skips lazy plugins. Dev and build need the generated
         // routes before TanStack scans them in configResolved.
         config() {
-          if (
-            process.env.CUBBY_VITE_ENSURED === undefined &&
-            process.env.NX_TASK_TARGET_PROJECT === undefined
-          ) {
-            execFileSync(process.execPath, ["../../tools/ensure.ts", "web"], {
-              cwd: import.meta.dirname,
-              stdio: "inherit",
-            });
-            // The dev supervisor also sets this after preparing the inputs.
-            // cf build can resolve the Vite config more than once.
-            process.env.CUBBY_VITE_ENSURED = "1";
-          }
+          // The dev supervisor sets the marker after preparing the inputs.
+          prepareWebArtifacts("CUBBY_VITE_ENSURED");
         },
       } satisfies Plugin,
       precomputeMcpCatalogs(),
@@ -700,11 +691,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
               ["loader", "component", "errorComponent", "notFoundComponent"],
             ],
           },
-          // Colocated unit tests (e.g. projects.index.unit.test.ts, which imports
-          // the route's search schema) are not routes. Without this the generator
-          // warns "does not export a Route" on every build/HMR pass. Matched
-          // against the file's basename.
-          routeFileIgnorePattern: "\\.(test|spec)\\.[jt]sx?$",
+          routeFileIgnorePattern,
         },
       }),
       viteReact(),

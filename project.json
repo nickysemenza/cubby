@@ -1,6 +1,17 @@
 {
   "$schema": "./node_modules/nx/schemas/project-schema.json",
   "name": "cubby-checks",
+  "namedInputs": {
+    "wasmInputs": [
+      "{workspaceRoot}/tools/{ensure,wasm,rust-fingerprint}.ts",
+      "{workspaceRoot}/tools/lib/tree-digest.ts",
+      "{workspaceRoot}/packages/wasm/*.{js,json}",
+      "{workspaceRoot}/packages/wasm/.gitignore",
+      {
+        "externalDependencies": []
+      }
+    ]
+  },
   "targets": {
     // Nx restores by unlinking outputs. Only cache the private snapshot so
     // concurrent restores cannot remove files under running dev servers.
@@ -53,7 +64,7 @@
     "types": {
       "command": "pnpm -r --workspace-concurrency=2 typecheck && node tools/tsc.ts --noEmit -p tsconfig.json",
       "cache": true,
-      "dependsOn": ["wasm", "generate"],
+      "dependsOn": ["wasm", "capture-web", "generate"],
       "inputs": [
         "repo",
         "generatedContent",
@@ -76,7 +87,7 @@
     "lint": {
       "command": "vp lint .",
       "cache": true,
-      "dependsOn": ["wasm", "generate"],
+      "dependsOn": ["wasm", "capture-web", "generate"],
       "inputs": [
         "lintable",
         "generatedContent",
@@ -96,7 +107,7 @@
       // so stale knip.json entries are removed when they stop matching.
       "command": "knip --no-gitignore --treat-config-hints-as-errors --cache && pnpm knip:production",
       // Knip loads vitest.config.ts, whose ensures defer to this graph.
-      "dependsOn": ["wasm", "generate"],
+      "dependsOn": ["wasm", "capture-web", "generate"],
       "cache": true,
       "inputs": ["repo", "generatedContent"]
     },
@@ -109,7 +120,7 @@
     "safari-extension": {
       "command": "CUBBY_CAPTURE_ORIGINS=https://cubby.nickysemenza.com node apps/chrome/scripts/build.ts --target safari --out apps/apple/App/SafariExtension/dist",
       "cache": true,
-      "dependsOn": ["wasm"],
+      "dependsOn": ["capture-web"],
       "inputs": [
         "{workspaceRoot}/apps/chrome/manifest.json",
         "{workspaceRoot}/apps/chrome/scripts/build.ts",
@@ -128,22 +139,36 @@
       ],
       "outputs": ["{workspaceRoot}/apps/apple/App/SafariExtension/dist"]
     },
+    // On a cold runner two wasm-pack processes race to install the same target.
+    "wasm-target": {
+      "command": "rustup target add wasm32-unknown-unknown",
+      "cache": false
+    },
     "wasm": {
       "command": "node tools/ensure.ts wasm --build",
+      "dependsOn": ["wasm-target"],
       "cache": true,
       "inputs": [
-        "{workspaceRoot}/tools/{ensure,wasm,rust-fingerprint}.ts",
-        "{workspaceRoot}/tools/lib/tree-digest.ts",
-        "{workspaceRoot}/packages/wasm/*.{js,json}",
-        "{workspaceRoot}/packages/wasm/.gitignore",
-        {
-          "externalDependencies": []
-        },
+        "wasmInputs",
         {
           "runtime": "node tools/ensure.ts wasm --fingerprint"
         }
       ],
-      "outputs": ["{workspaceRoot}/packages/wasm/*/**/*"]
+      "outputs": [
+        "{workspaceRoot}/packages/wasm/{recipebridge,media,html,capture,cookbook}/**/*"
+      ]
+    },
+    // Extensions consume only wasm-pack's browser target. Keep it independent
+    // so Safari generation never waits on image codecs or the cookbook.
+    "capture-web": {
+      "command": "node tools/ensure.ts capture-web --build",
+      "dependsOn": ["wasm-target"],
+      "cache": true,
+      "inputs": [
+        "wasmInputs",
+        { "runtime": "node tools/ensure.ts capture-web --fingerprint" }
+      ],
+      "outputs": ["{workspaceRoot}/packages/wasm/capture-web"]
     },
     "apple-ffi": {
       "command": "node tools/ensure.ts apple-ffi --build",

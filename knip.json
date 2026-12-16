@@ -134,7 +134,7 @@
   },
   // System tools, never npm dependencies: the Apple test-service runtime, the
   // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.
-  "ignoreBinaries": ["container", "screencapture", "wasm-pack"],
+  "ignoreBinaries": ["container", "rustup", "screencapture", "wasm-pack"],
   // wasm-pack output; packages/design-tokens is CSS and JSON with no code.
   "ignoreWorkspaces": ["packages/wasm", "packages/design-tokens"],
   // With no direct `typescript`/`tsrs` dependency (`tsrs` comes from `vite-plus`),

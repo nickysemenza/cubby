@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Generator, getConfig } from "@tanstack/router-generator";
+import { routeFileIgnorePattern } from "../tooling/web-paths.ts";
 
 /**
  * `apps/web/src/routeTree.gen.ts`, written the way the TanStack Start Vite
@@ -15,7 +16,7 @@ export const writeRouteTree = async (root: string) => {
       target: "react",
       routesDirectory: "./src/routes",
       generatedRouteTree: "./src/routeTree.gen.ts",
-      routeFileIgnorePattern: "\\.(test|spec)\\.[jt]sx?$",
+      routeFileIgnorePattern,
       routeTreeFileFooter: [
         `import type { getRouter } from './router.tsx'
 import type { startInstance } from './start.ts'

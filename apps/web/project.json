@@ -3,6 +3,15 @@
   "name": "@cubby/web",
   "implicitDependencies": ["cubby-rust"],
   "namedInputs": {
+    // Desktop tests exercise the built Worker, never the extension or native
+    // clients. webGate already keys the compiled Rust artifacts by content.
+    "browserGate": [
+      "webGate",
+      "!{workspaceRoot}/apps/{apple,chrome}/**/*",
+      "!{workspaceRoot}/crates/**/*",
+      "!{workspaceRoot}/tools/oxlint/**/*",
+      "!{workspaceRoot}/packages/**/*.test.{ts,tsx}"
+    ],
     // Runtime identity comes from gate; web-only settings and artifacts add
     // the inputs the browser/database/Worker lanes actually consume.
     "webGate": [
@@ -52,13 +61,21 @@
       "cache": true,
       "inputs": ["webGate"]
     },
-    // Every CI Vitest project in one run. CUBBY_VITEST_SHARD (`index/count`)
-    // splits the files across CI runners; each shard's blob feeds the merged
-    // report. No Vitest project needs the built Worker.
+    // Local verification runs both tiers together. CI starts Chromium and
+    // workerd once, reserving three runners for database tests.
     "vitest-ci": {
-      "command": "pnpm exec node tooling/dev-services/test-services.ts -- vp test run --project unit --project mcp-contract --project ui --project capability --project scripts --project packages --project integration --project workers --shard=${CUBBY_VITEST_SHARD:-1/1}",
+      "executor": "nx:run-commands",
       "options": {
-        "cwd": "apps/web"
+        "cwd": "apps/web",
+        "command": "node tooling/dev-services/test-services.ts -- pnpm run test --project workers --project integration"
+      },
+      "configurations": {
+        "browser": {
+          "command": "pnpm run test --project workers"
+        },
+        "integration": {
+          "command": "pnpm run test:postgres --shard=${CUBBY_VITEST_SHARD:-1/1}"
+        }
       },
       "cache": true,
       "dependsOn": [
@@ -100,11 +117,14 @@
       ],
       "inputs": [
         "default",
-        "^default",
-        // Browser specs and their support never reach the bundle.
+        // Package sources and compiled WASM are tracked below. Native FFI
+        // sources and lint rules never reach the bundle. Keep colocated web
+        // tests in scope because Tailwind scans the app for class names.
         "!{projectRoot}/tests/**/*",
         "{workspaceRoot}/tools/**",
+        "!{workspaceRoot}/tools/oxlint/**",
         "{workspaceRoot}/packages/**",
+        "!{workspaceRoot}/packages/**/*.test.{ts,tsx}",
         "{workspaceRoot}/*.{json,jsonc,yaml,yml,toml,lock}",
         "{workspaceRoot}/.npmrc",
         "{workspaceRoot}/docs/guide/**/*.md",
@@ -143,7 +163,7 @@
         },
         "build-cf"
       ],
-      "inputs": ["webGate", { "env": "CUBBY_E2E_SHARD" }],
+      "inputs": ["browserGate", { "env": "CUBBY_E2E_SHARD" }],
       "outputs": [
         "{projectRoot}/playwright-report",
         "{projectRoot}/blob-report"

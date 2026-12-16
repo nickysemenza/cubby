@@ -1,5 +1,5 @@
 import { shopTestUpstream } from "./tooling/workerd/shop-test-upstream.ts";
-import { execFileSync } from "node:child_process";
+import { prepareWebArtifacts } from "../../tools/ensure.ts";
 import { ICONS, type IconSpec } from "@cubby/schemas/values/icons";
 import { join } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
@@ -17,22 +17,12 @@ import { testWorker } from "./tooling/workerd/workers-test.cloudflare.config.ts"
 // independently. Prepare generated files and the @cubby/recipebridge WASM
 // before any test imports. Nx tasks declare these inputs
 // as prerequisites. Vitest can evaluate this file more than once per run.
-if (
-  process.env.CUBBY_VITEST_ENSURED === undefined &&
-  process.env.NX_TASK_TARGET_PROJECT === undefined
-) {
-  try {
-    execFileSync(process.execPath, ["../../tools/ensure.ts", "web"], {
-      cwd: import.meta.dirname,
-      stdio: "inherit",
-    });
-  } catch {
-    // The child printed the cause. Exit rather than throw: Knip loads this
-    // file, continues past a thrown error and reports every importer of the
-    // missing output as unused.
-    process.exit(1);
-  }
-  process.env.CUBBY_VITEST_ENSURED = "1";
+try {
+  prepareWebArtifacts("CUBBY_VITEST_ENSURED");
+} catch {
+  // The child printed the cause. Knip would continue past a thrown error
+  // and report importers of the missing output as unused.
+  process.exit(1);
 }
 
 /**

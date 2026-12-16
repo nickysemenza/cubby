@@ -159,7 +159,15 @@ runs:
         done
         if ((${#triples[@]})); then rustup target add "${triples[@]}"; fi
 
-    # Journeys install Nx. PR and archive jobs build without JS dependencies.
+    # A PR cannot see another PR's Actions cache. On a miss, let Nx reuse
+    # the same fingerprinted framework across branches. Archives stay isolated.
+    - name: Install Nx for PR framework reuse
+      if: steps.ffi-cache.outputs.cache-hit != 'true' && github.event_name == 'pull_request' && env.NX_CACHE_TOKEN != '' && env.NX_SELF_HOSTED_REMOTE_CACHE_SERVER == ''
+      uses: ./.github/actions/setup-node-with-deps
+      with:
+        workspace-filter: cubby
+        ignore-scripts: "true"
+
     - name: Build target-specific Apple FFI
       id: ffi-build
       if: steps.ffi-cache.outputs.cache-hit != 'true'

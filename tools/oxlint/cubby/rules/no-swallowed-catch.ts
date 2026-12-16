@@ -234,13 +234,14 @@ export const noSwallowedCatchRule = defineRule({
   },
   createOnce(context) {
     // `createOnce` runs once for the plugin's whole lifetime, not per file
-    // (mirrors `no-unsafe-identifiers.ts`'s `catalog`) — every mutable piece
-    // of state here is reset in `Program`, and `context.sourceCode` itself is
-    // only reachable from inside a visitor callback, never at this point.
-    let allComments: readonly ESTree.Comment[] = [];
+    // so reset the per-file state in Program.
+    let comments: readonly ESTree.Comment[] | undefined;
     let stack: CatchContext[] = [];
     let pendingCatchCallbacks = new Map<CatchCallback, ESTree.CallExpression>();
     let functionDepth = 0;
+
+    const allComments = () =>
+      (comments ??= context.sourceCode.getAllComments());
 
     function evaluate(ctx: CatchContext) {
       if (ctx.hasEscape) return;
@@ -248,8 +249,8 @@ export const noSwallowedCatchRule = defineRule({
       if (ctx.binding.kind === "named" && ctx.referenced) return;
       if (
         hasLeadingSilentComment(context.sourceCode, ctx.reportNode) ||
-        hasTrailingSameLineSilentComment(allComments, ctx.reportNode) ||
-        hasSilentCommentInsideBody(allComments, ctx.reportNode)
+        hasTrailingSameLineSilentComment(allComments(), ctx.reportNode) ||
+        hasSilentCommentInsideBody(allComments(), ctx.reportNode)
       )
         return;
       context.report({ node: ctx.reportNode, messageId: "swallowedCatch" });
@@ -281,7 +282,7 @@ export const noSwallowedCatchRule = defineRule({
 
     return {
       Program() {
-        allComments = context.sourceCode.getAllComments();
+        comments = undefined;
         stack = [];
         pendingCatchCallbacks = new Map();
         functionDepth = 0;
@@ -319,7 +320,7 @@ export const noSwallowedCatchRule = defineRule({
             isNothingLiteral(callback.body) &&
             isDiscardedResult(node) &&
             !hasLeadingSilentComment(context.sourceCode, node) &&
-            !hasTrailingSameLineSilentComment(allComments, node)
+            !hasTrailingSameLineSilentComment(allComments(), node)
           )
             context.report({ node, messageId: "swallowedCatch" });
           return;

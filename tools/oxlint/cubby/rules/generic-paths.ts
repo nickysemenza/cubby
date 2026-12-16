@@ -891,13 +891,13 @@ function createClassTextRule({
           check(node);
         },
         Property(node) {
-          if (!isNestedInClassSource(node) && isClassRecipe(node)) check(node);
+          if (isClassRecipe(node) && !isNestedInClassSource(node)) check(node);
         },
         VariableDeclarator(node) {
-          if (!isNestedInClassSource(node) && isClassRecipe(node)) check(node);
+          if (isClassRecipe(node) && !isNestedInClassSource(node)) check(node);
         },
         CallExpression(node) {
-          if (!isNestedInClassSource(node) && isClassBuilder(node)) check(node);
+          if (isClassBuilder(node) && !isNestedInClassSource(node)) check(node);
         },
       };
     },
@@ -976,6 +976,7 @@ export const preferSizeUtilityRule = defineRule({
   },
   createOnce(context) {
     const checkLiteral = (node: ESTree.Node, text: string) => {
+      if (!text.includes("h-") || !text.includes("w-")) return;
       const tokens = text.trim().split(/\s+/u);
       const tokenSet = new Set(tokens);
       for (const token of tokens) {

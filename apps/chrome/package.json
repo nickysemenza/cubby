@@ -12,7 +12,7 @@
     "sync": "node scripts/sync.ts",
     "test": "node scripts/build.ts && playwright test",
     "test:ci": "playwright install --no-shell chromium && pnpm test",
-    "typecheck": "node ../../tools/ensure.ts wasm && node ../../tools/tsc.ts --noEmit -p tsconfig.json",
+    "typecheck": "node ../../tools/ensure.ts capture-web && node ../../tools/tsc.ts --noEmit -p tsconfig.json",
     "native-host:install": "node native-host/install.mjs",
     "native-host:call": "node native-host/client.mjs"
   },
@@ -25,14 +25,50 @@
   },
   "nx": {
     "targets": {
+      "build": {
+        "dependsOn": [
+          "cubby-checks:capture-web"
+        ]
+      },
+      "build:prod": {
+        "dependsOn": [
+          "cubby-checks:capture-web"
+        ]
+      },
+      "build:safari": {
+        "dependsOn": [
+          "cubby-checks:capture-web"
+        ]
+      },
+      "package": {
+        "dependsOn": [
+          "cubby-checks:capture-web"
+        ]
+      },
+      "sync": {
+        "dependsOn": [
+          "cubby-checks:capture-web"
+        ]
+      },
+      "test:ci": {
+        "dependsOn": [
+          "cubby-checks:capture-web"
+        ]
+      },
+      "test": {
+        "dependsOn": [
+          "cubby-checks:capture-web"
+        ],
+        "inputs": [
+          "gate",
+          {
+            "dependentTasksOutputFiles": "packages/wasm/capture-web/**/*"
+          }
+        ]
+      },
       "typecheck": {
         "dependsOn": [
-          {
-            "projects": [
-              "cubby-checks"
-            ],
-            "target": "wasm"
-          }
+          "cubby-checks:capture-web"
         ]
       }
     }

@@ -39,7 +39,7 @@
     "test:e2e:local": "pnpm --dir apps/web exec vpx tooling/e2e/local-e2e.ts",
     "test:e2e:sim": "pnpm --dir apps/web exec vpx tooling/native/sim-e2e.ts",
     "apple": "node apps/apple/tooling/apple.ts",
-    "wasm": "node tools/ensure.ts wasm --build",
+    "wasm": "NX_DAEMON=false nx run-many --projects=cubby-checks --targets=wasm,capture-web",
     "deploy:prod": "pnpm --filter @cubby/web run deploy:prod",
     "prepare": "[ ! -e .git ] || vp config --no-agent",
     "test:services:down": "node apps/web/tooling/dev-services/test-services.ts --down",

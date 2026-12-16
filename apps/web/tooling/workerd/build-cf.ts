@@ -11,6 +11,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { prepareWebArtifacts } from "../../../../tools/ensure.ts";
 import { runOrThrow } from "cubby/tooling/run";
 import { walkFiles } from "cubby/tooling/tree-digest";
 import { checkClientBundle } from "../checks/check-client-bundle.ts";
@@ -128,13 +129,8 @@ async function prepareSentrySourcemaps(): Promise<void> {
 }
 
 async function buildCloudflare() {
-  if (
-    process.env.NX_TASK_TARGET_PROJECT === undefined &&
-    process.env.CUBBY_VITE_ENSURED === undefined
-  ) {
-    run(process.execPath, ["../../tools/ensure.ts", "web"]);
-    process.env.CUBBY_VITE_ENSURED = "1";
-  }
+  // Prepare before clearing the previous build. Vite shares the same marker.
+  prepareWebArtifacts("CUBBY_VITE_ENSURED");
   rmSync(path.join(webRoot, ".cloudflare/output"), {
     recursive: true,
     force: true,
@@ -182,16 +178,12 @@ async function buildCloudflare() {
  * in place) and any input change rebuilds the complete client/Worker pair.
  */
 export const buildWebWorker = (signal?: AbortSignal) =>
-  runOrThrow(
-    "pnpm",
-    ["exec", "nx", "run", "@cubby/web:build-cf", "--outputStyle=stream"],
-    {
-      cwd: repoRoot,
-      stdio: "inherit",
-      signal,
-      describe: (status) => `Web build failed with exit ${status}`,
-    },
-  );
+  runOrThrow("pnpm", ["run", "build"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+    signal,
+    describe: (status) => `Web build failed with exit ${status}`,
+  });
 
 if (
   process.argv[1] &&
