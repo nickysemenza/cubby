@@ -353,6 +353,14 @@ export function browserEvidenceUrlMatches(
     return false;
   if (target.kind === "carrier_tracking") return true;
   if (landed.hash) return false;
+  // The signed-in navigation link opens the same first page with a menu
+  // attribution parameter. Never accept a search, filter or another page.
+  if (
+    expected.hostname === "www.amazon.com" &&
+    landed.pathname === "/gp/css/order-history"
+  ) {
+    return !landed.search || /^\?ref_=[a-z0-9_-]{1,64}$/iu.test(landed.search);
+  }
   if (expected.pathname !== landed.pathname) return false;
   landed.searchParams.sort();
   expected.searchParams.sort();

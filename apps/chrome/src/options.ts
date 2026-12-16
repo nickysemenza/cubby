@@ -49,6 +49,7 @@ import {
   type ActivityRecord,
   type ExtensionState,
   type SessionState,
+  verificationTabs,
   orderProfile,
   enabledCarriers,
 } from "./state.ts";
@@ -847,6 +848,48 @@ function connectionStatusText(options: {
   return options.offline ? "Cubby unavailable" : "Connected";
 }
 
+async function renderHandoff(grantId: string | null, signal: AbortSignal) {
+  const row = byId("access-handoff");
+  row.hidden = true;
+  if (!grantId) return;
+  const targets = await verificationTabs(grantId);
+  if (signal.aborted) return;
+  const controls = byId("open-handoff");
+  controls.replaceChildren();
+  row.hidden = !targets.length;
+  for (const target of targets) {
+    const button = element("button", {
+      className: "secondary",
+      text: "Open " + displayDomain(target.origin),
+    });
+    button.type = "button";
+    button.addEventListener(
+      "click",
+      () => {
+        void (async () => {
+          const live = (await verificationTabs(grantId)).find(
+            (t) => t.tabId === target.tabId && t.page === target.page,
+          );
+          if (signal.aborted) return;
+          if (live) {
+            const tab = await chrome.tabs
+              .update(live.tabId, { active: true })
+              .catch(() => null);
+            if (tab?.windowId !== undefined)
+              await chrome.windows
+                .update(tab.windowId, { focused: true })
+                .catch(() => null);
+          }
+          button.remove();
+          row.hidden = !controls.childElementCount;
+        })();
+      },
+      { signal },
+    );
+    controls.append(button);
+  }
+}
+
 let evidenceControls = new AbortController();
 let discoveryCheck: { grantId: string; pending: boolean } | null = null;
 
@@ -858,6 +901,7 @@ async function renderEvidenceControls(
   signal: AbortSignal,
 ) {
   if (!supportsBrowserEvidence) return;
+  void renderHandoff(currentGrantId, signal);
   for (const site of ["amazon", "ebay"] as const) {
     const section = byId(site + "-profile");
     section.hidden = !currentGrantId;
