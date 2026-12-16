@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { registerSeedWasm } from "../scenarios/seed-wasm";
 import { seedFixturePack } from "./fixture-pack";
 
 const LOCAL_FIXTURE_PACKS = [
@@ -30,6 +31,7 @@ export async function seedDevDatabase(options: {
       "Local fixtures require an already-running localhost auth runtime",
     );
   }
+  const hooks = registerSeedWasm();
   await seedFixturePack(
     options.databaseUrl,
     options.pack,
@@ -57,5 +59,5 @@ export async function seedDevDatabase(options: {
         await seedLocalFixturePack(pool, userId, options.pack, options.baseURL);
       };
     },
-  );
+  ).finally(() => hooks.deregister());
 }
