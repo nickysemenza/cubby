@@ -1,7 +1,7 @@
 //! Recipe yield ratios shared by meal logging on the web and native previews.
 
 use ingredient::unit::{
-    ConversionTarget, MeasureConversions, MeasureKind, Unit, convert_with_fallback, make_graph,
+    ConversionTarget, MeasureConversions, MeasureKind, Unit, convert_measure_with_graph, make_graph,
 };
 
 use crate::needs::{yield_ratio_measure, yield_ratio_measure_multi};
@@ -16,24 +16,11 @@ pub fn convert_recipe_amount(amount: &WAmount, target_unit: &str) -> Option<WAmo
     let target = target_unit.trim().parse::<Unit>().ok()?;
     let amount = WAmount {
         unit: amount.unit.trim().to_string(),
-        ..amount.clone()
+        ..*amount
     };
     MeasureConversions::new(&[])
         .convert(&amount.to_measure(), ConversionTarget::Unit(target))
         .map(WAmount::from)
-}
-
-fn ratio_from_yield(amount: &WAmount, recipe_yield: &WAmount) -> Option<(f64, Option<f64>)> {
-    let ratio = yield_ratio_measure(recipe_yield, std::slice::from_ref(amount))?;
-    Some((ratio.value(), ratio.upper_value()))
-}
-
-fn scale_amount(amount: &WAmount, factor: f64) -> WAmount {
-    WAmount {
-        value: amount.value * factor,
-        upper_value: amount.upper_value.map(|upper| upper * factor),
-        unit: amount.unit.clone(),
-    }
 }
 
 fn weight_yield_bounds_from_amounts(
@@ -52,8 +39,8 @@ fn weight_yield_bounds_from_amounts(
         if !candidate.value.is_finite() || candidate.value <= 0.0 {
             continue;
         }
-        let measures = [candidate.to_measure()];
-        let Some(weight) = convert_with_fallback(&measures, &empty_graph, MeasureKind::Weight)
+        let Some(weight) =
+            convert_measure_with_graph(&candidate.to_measure(), MeasureKind::Weight, &empty_graph)
         else {
             continue;
         };
@@ -97,7 +84,8 @@ pub fn recipe_factor(
 
     // Distinguish `recipe` (1x the unscaled base recipe = 1/scale of the
     // scaled batch) from `batch` (100% of the scaled preparation).
-    if ingredient::unit::singular(amount.unit.trim()).eq_ignore_ascii_case("recipe") {
+    let unit = ingredient::unit::singular(amount.unit.trim());
+    if unit.eq_ignore_ascii_case("recipe") {
         let lower = amount.value / scale;
         let upper = amount
             .upper_value
@@ -110,16 +98,17 @@ pub fn recipe_factor(
         return Err(WUnavailableReason::NoData);
     }
 
+    let amounts = std::slice::from_ref(amount);
     let one_batch = WAmount {
         value: 1.0,
         upper_value: None,
-        unit: "batch".to_string(),
+        unit: "batch".into(),
     };
-    if let Some(factor) = ratio_from_yield(amount, &one_batch) {
-        return Ok(factor);
+    if let Some(ratio) = yield_ratio_measure(&one_batch, amounts) {
+        return Ok((ratio.value(), ratio.upper_value()));
     }
 
-    if ingredient::unit::singular(amount.unit.trim()).eq_ignore_ascii_case("serving")
+    if unit.eq_ignore_ascii_case("serving")
         && let Some((lower, upper)) = servings
     {
         let current_lower = lower * scale;
@@ -139,8 +128,9 @@ pub fn recipe_factor(
         return Err(WUnavailableReason::NoData);
     }
 
-    let measures = [amount.to_measure()];
-    if let Some(weight) = convert_with_fallback(&measures, &make_graph(&[]), MeasureKind::Weight) {
+    if let Some(weight) =
+        convert_measure_with_graph(&amount.to_measure(), MeasureKind::Weight, &make_graph(&[]))
+    {
         let Some((lower, upper)) =
             effective_weight_bounds(yield_basis, recipe_yield, recipe_yield_equivalents, scale)
         else {
@@ -160,12 +150,16 @@ pub fn recipe_factor(
     let scaled_yields: Vec<WAmount> = recipe_yield
         .into_iter()
         .chain(recipe_yield_equivalents.iter())
-        .map(|y| scale_amount(y, scale))
+        .map(|y| WAmount {
+            value: y.value * scale,
+            upper_value: y.upper_value.map(|upper| upper * scale),
+            unit: y.unit.clone(),
+        })
         .collect();
     if scaled_yields.is_empty() {
         return Err(WUnavailableReason::YieldMissing);
     }
-    yield_ratio_measure_multi(&scaled_yields, std::slice::from_ref(amount))
+    yield_ratio_measure_multi(&scaled_yields, amounts)
         .map(|r| (r.value(), r.upper_value()))
         .ok_or(WUnavailableReason::NoData)
 }

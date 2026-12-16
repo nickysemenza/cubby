@@ -1,3 +1,4 @@
+import type { AggregatedNeed } from "@cubby/schemas/availability";
 import type { ShoppingListItem } from "@cubby/schemas/meal";
 
 import type { DualCostItemInput } from "./quantity-presentation-core";
@@ -12,30 +13,16 @@ const TAP_WATER_NAMES = new Set([
   "ice water",
 ]);
 
+type ShoppingNeed = Omit<AggregatedNeed, "sources">;
+
 /** Assume access to tap water only when no specific product or stock is recorded. */
-export const isAssumedTapWaterItem = (
-  item: Pick<
-    ShoppingListItem,
-    "name" | "alternateName" | "product" | "haveValue"
-  >,
-): boolean =>
+export const isAssumedTapWaterItem = (item: ShoppingNeed): boolean =>
   item.product == null &&
   item.haveValue == null &&
   TAP_WATER_NAMES.has((item.alternateName ?? item.name).trim().toLowerCase());
 
 export const shoppingMembership = (
-  item: Pick<
-    ShoppingListItem,
-    | "name"
-    | "alternateName"
-    | "product"
-    | "haveValue"
-    | "usuallyOnHand"
-    | "covered"
-    | "status"
-    | "quantityIssues"
-    | "shortfallUpper"
-  >,
+  item: ShoppingNeed,
 ): ShoppingListItem["membership"] => {
   // A pantry assumption for the ingredient cannot cover an exact product pin.
   if (item.product == null && item.usuallyOnHand) return "usuallyOnHand";
@@ -51,9 +38,7 @@ export const shoppingMembership = (
 };
 
 /** A fully resolved range whose low end is covered can be made without a purchase. */
-export const isOptionalPurchase = (
-  item: Pick<ShoppingListItem, "status" | "shortfallUpper" | "quantityIssues">,
-): boolean =>
+export const isOptionalPurchase = (item: ShoppingNeed): boolean =>
   item.status === "ok" &&
   item.shortfallUpper != null &&
   item.shortfallUpper > 0 &&

@@ -61,7 +61,7 @@ struct IngredientNutritionComparison {
 
     let unit: String
     let products: [Product]
-    private let per100: [String: MeasuredAmount]
+    private let estimates: [String: MeasureEstimate]
     private let servingRaw: JSONValue?
     private var basisQuantity: Double { unit == "serving" ? 1 : 100 }
 
@@ -77,23 +77,22 @@ struct IngredientNutritionComparison {
         self.unit = unit
         servingRaw = raw["serving"]
         self.products = products
-        per100 = estimates.mapValues { MeasuredAmount(json: $0) }
+        self.estimates = estimates.mapValues { MeasureEstimate(recordJSON: $0) }
     }
 
     func amount(_ key: String, quantity: Double) -> MeasuredAmount {
-        (per100[key] ?? .missing).scaled(by: quantity / basisQuantity)
+        MeasuredAmount(estimates[key]).scaled(by: quantity / basisQuantity)
     }
 
     /// Scale the visible nutrient table together so rendering and its evidence sheet share one result.
     func amounts(quantity: Double, keys: [String]? = nil) -> [String: MeasuredAmount] {
         let selected = keys.map { Set($0) }
-        let estimates = per100.filter { selected?.contains($0.key) ?? true }.compactMapValues(\.estimate)
-        guard !estimates.isEmpty else { return [:] }
+        var nutrition = estimates.filter { selected?.contains($0.key) ?? true }
         let factor = quantity / basisQuantity
-        if factor == 1 { return estimates.mapValues { MeasuredAmount($0) } }
-        let result = RecipeScaling.scaleNutritionTotals(
-            cost: .unavailable(.init(reason: .notApplicable)), nutrition: estimates, by: factor)
-        return result.nutrition.mapValues { MeasuredAmount($0) }
+        if factor != 1, !nutrition.isEmpty {
+            nutrition = RecipeScaling.scaleNutritionTotals(nutrition: nutrition, by: factor).nutrition
+        }
+        return nutrition.mapValues { MeasuredAmount($0) }
     }
 
     func evidence(_ key: String, quantity: Double) -> Evidence? {
@@ -101,18 +100,21 @@ struct IngredientNutritionComparison {
     }
 
     func evidence(_ key: String, amount nutrient: MeasuredAmount) -> Evidence? {
-        guard let basis = per100[key]?.bounds, let bounds = nutrient.bounds else { return nil }
+        guard let basis = MeasuredAmount(estimates[key]).bounds, let bounds = nutrient.bounds else {
+            return nil
+        }
+        let coverage = nutrient.coverage
         let lower = products.filter {
             $0.lowerFor.contains(key) || (basis.isPoint && $0.upperFor.contains(key))
         }
         let upper = basis.isPoint ? [] : products.filter { $0.upperFor.contains(key) }
-        let lowerID = nutrient.coverage?.lowerProductId
-        let upperID = nutrient.coverage?.upperProductId
+        let lowerID = coverage?.lowerProductId
+        let upperID = coverage?.upperProductId
         return Evidence(
             bounds: bounds, isPoint: basis.isPoint,
             lowest: formulations(lower, representative: lowerID ?? (basis.isPoint ? upperID : nil)),
             highest: basis.isPoint ? [] : formulations(upper, representative: upperID),
-            mean: nutrient.coverage?.mean, covered: nutrient.covered,
+            mean: coverage?.mean, covered: nutrient.covered,
             total: nutrient.alternatives, basisQuantity: basisQuantity)
     }
 
@@ -173,10 +175,11 @@ struct IngredientNutritionComparison {
         rollup.hasEstimates = estimated
         let nutrients = DiaryNutrient.allCases
         let amounts = comparison.amounts(quantity: quantity, keys: nutrients.map(\.manualKey))
+        guard amounts.values.contains(where: { $0.bounds != nil }) else { return nil }
         for nutrient in nutrients {
             rollup[nutrient] = amounts[nutrient.manualKey] ?? .missing
         }
-        return DiaryNutrient.allCases.contains { rollup[$0].bounds != nil } ? rollup : nil
+        return rollup
     }
 }
 

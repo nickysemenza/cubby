@@ -314,32 +314,19 @@ const presentShoppingRequirements = ({
 }: ReturnType<typeof selectShoppingRequirements> &
   Awaited<ReturnType<AvailabilityService["getAggregatedNeeds"]>>) => {
   const items = needs
-    .map((n: AggregatedNeed): ShoppingListItem => {
+    .map(({ sources, ...n }: AggregatedNeed): ShoppingListItem => {
       const membership = shoppingMembership(n);
       return {
-        key: n.key,
+        ...n,
         product: n.product ?? null,
         alternateName: n.alternateName ?? null,
-        ingredientId: n.ingredientId,
-        name: n.name,
-        categoryName: n.categoryName,
-        basisUnit: n.basisUnit,
-        needValue: n.needValue,
         needUpperValue: n.needUpperValue ?? null,
-        haveValue: n.haveValue,
-        shortfall: n.shortfall,
         shortfallUpper: n.shortfallUpper ?? null,
-        status: n.status,
-        usuallyOnHand: n.usuallyOnHand,
-        covered: n.covered,
-        availabilitySource: n.availabilitySource,
-        quantityIssues: n.quantityIssues,
         satisfiedByOptionIndex: n.satisfiedByOptionIndex ?? null,
         membership,
         estimatedCost: membership === "usuallyOnHand" ? null : n.estimatedCost,
         checkoutCost: membership === "usuallyOnHand" ? null : n.checkoutCost,
-        presentation: n.presentation,
-        perMeal: n.sources.flatMap((s) => {
+        perMeal: sources.flatMap((s) => {
           const meta = lineMeta[s.lineIndex];
           if (!meta) return [];
           const { currentDecisions: _decisions, ...contributionMeta } = meta;

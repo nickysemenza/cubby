@@ -25,13 +25,14 @@ pub fn recipe_portion_factor(
     {
         return None;
     }
-    amount.unit = amount.unit.trim().to_string();
+    let unit = amount.unit.trim();
     // Native diary records also use "portion" as a serving alias.
     if servings.is_some()
-        && (amount.unit.eq_ignore_ascii_case("portion")
-            || amount.unit.eq_ignore_ascii_case("portions"))
+        && (unit.eq_ignore_ascii_case("portion") || unit.eq_ignore_ascii_case("portions"))
     {
         amount.unit = "serving".into();
+    } else if unit != amount.unit {
+        amount.unit = unit.to_owned();
     }
     let yield_basis = WFoodYieldBasis {
         kind: if yield_grams.is_some() {
@@ -46,7 +47,7 @@ pub fn recipe_portion_factor(
     let (primary, equivalents) = yields
         .split_first()
         .map_or((None, &[][..]), |(first, rest)| (Some(first), rest));
-    recipebridge::recipe_factor(
+    let (lower, upper) = recipebridge::recipe_factor(
         &amount.into(),
         &yield_basis,
         primary,
@@ -54,8 +55,8 @@ pub fn recipe_portion_factor(
         servings.map(|count| (count.lower, count.upper)),
         scale,
     )
-    .ok()
-    .map(|(lower, upper)| RecipePortionBounds { lower, upper })
+    .ok()?;
+    Some(RecipePortionBounds { lower, upper })
 }
 
 #[uniffi::export]

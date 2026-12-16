@@ -6,6 +6,7 @@ import {
   type RecipeYield,
 } from "@cubby/schemas/recipe-shared";
 
+import { toWAmount } from "./recipe-costing";
 import { wasm } from "./wasm";
 
 function bounds(
@@ -18,13 +19,7 @@ function bounds(
     inherited,
     y?.servings?.min,
     y?.servings?.max,
-    y
-      ? [y, ...(y.equivalents ?? [])].map((a) => ({
-          value: a.value,
-          unit: a.unit,
-          upper_value: a.upperValue ?? undefined,
-        }))
-      : [],
+    y ? [y, ...(y.equivalents ?? [])].map(toWAmount) : [],
   );
   if (!result) return null;
   return result.upper_value == null

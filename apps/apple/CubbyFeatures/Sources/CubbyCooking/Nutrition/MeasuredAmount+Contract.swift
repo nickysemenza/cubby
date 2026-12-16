@@ -24,36 +24,32 @@ extension MeasuredAmount {
 
     /// The same estimate read from a record payload that has not been decoded.
     init(json: JSONValue?) {
-        let status = json?["status"]?.stringValue
-        let rawCoverage = json?["coverage"]
-        func count(_ key: String) -> Int? {
-            rawCoverage?[key]?.doubleValue.flatMap { Int(exactly: $0) }.flatMap { $0 >= 0 ? $0 : nil }
+        self.init(MeasureEstimate(recordJSON: json))
+    }
+}
+
+extension MeasureEstimate {
+    /// Older records can omit contributor counts, even for known estimates.
+    nonisolated init(recordJSON json: JSONValue?) {
+        guard var fields = json?.objectValue else {
+            self = .unavailable(.init(reason: .noData))
+            return
         }
-        let inferredZero = count("inferredZero")
-        let covered = count("covered") ?? (status == "unavailable" ? 0 : max(1, inferredZero ?? 0))
-        let coverage = MeasureEstimateCoverage(
-            covered: covered, total: count("total") ?? max(1, covered),
-            inferredZero: inferredZero, alternativesCovered: count("alternativesCovered"),
-            alternativesTotal: count("alternativesTotal"), mean: rawCoverage?["mean"]?.doubleValue,
-            lowerProductId: rawCoverage?["lowerProductId"]?.stringValue,
-            upperProductId: rawCoverage?["upperProductId"]?.stringValue)
-        let upper = json?["upper"]?.doubleValue
-        let estimate: MeasureEstimate =
-            switch (status, json?["lower"]?.doubleValue) {
-            case ("complete", let lower?): .complete(.init(lower: lower, upper: upper, coverage: coverage))
-            case ("partial", let lower?): .partial(.init(lower: lower, upper: upper, coverage: coverage))
-            case ("pending", _):
-                .pending(
-                    .init(
-                        reason: json?["reason"]?.stringValue == "totals_stale" ? .totalsStale : .totalsMissing
-                    ))
-            case ("unavailable", _):
-                .unavailable(
-                    .init(
-                        reason: .init(rawValue: json?["reason"]?.stringValue ?? "no_data"),
-                        coverage: rawCoverage == nil || rawCoverage == .null ? nil : coverage))
-            default: .unavailable(.init(reason: .noData))
-            }
-        self.init(estimate: estimate)
+        let status = fields["status"]?.stringValue
+        if status == "pending" { fields["reason"] = fields["reason"] ?? "totals_missing" }
+        if status == "unavailable" { fields["reason"] = fields["reason"] ?? "no_data" }
+        let known = status == "complete" || status == "partial"
+        if known { fields["upper"] = fields["upper"] ?? .null }
+        if known || fields["coverage"]?.objectValue != nil {
+            var coverage = fields["coverage"]?.objectValue ?? [:]
+            let inferred = coverage["inferredZero"]?.doubleValue ?? 0
+            let covered = coverage["covered"]?.doubleValue ?? (known ? max(1, inferred) : 0)
+            coverage["covered"] = .number(covered)
+            coverage["total"] = coverage["total"] ?? .number(max(1, covered))
+            fields["coverage"] = .object(coverage)
+        }
+        self =
+            (try? JSONValue.object(fields).decoded(MeasureEstimate.self))
+            ?? .unavailable(.init(reason: .noData))
     }
 }
