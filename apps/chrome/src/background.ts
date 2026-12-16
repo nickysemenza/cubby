@@ -32,6 +32,8 @@ import {
   type RunUndoRequest,
   type RunUndoResponse,
   type SearchResponse,
+  type StatementDiffRequest,
+  type StatementDiffResponse,
 } from "./api.ts";
 import {
   buildSeedObservationForTab,
@@ -63,6 +65,10 @@ import { hostOf, isDeniedUrl, safeOrderDetailUrl } from "./deny-list.ts";
 import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
+import {
+  extractVisibleStatementRows,
+  type ExtractedStatementRow,
+} from "./statement-extract.ts";
 import {
   dismissActiveRun,
   ensureDefaultConnection,
@@ -1354,6 +1360,75 @@ async function runPopupQuickAction(
   return { ok: true, result: res.body };
 }
 
+async function runPopupStatementDiff(request: {
+  tabId?: number;
+  accountShortcode?: string;
+  signMode?: "auto" | "card" | "depository";
+}): Promise<
+  { ok: true; result: StatementDiffResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection)
+    return { ok: false, message: "Cubby is paused or disconnected." };
+
+  let transactions: ExtractedStatementRow[] = [];
+  if (request.accountShortcode && request.tabId !== undefined) {
+    let state = await readState();
+    if (!isConfigFresh(state.config)) {
+      await refreshConfig();
+      state = await readState();
+    }
+    const tab = await chrome.tabs.get(request.tabId).catch(() => null);
+    if (
+      !tab?.url ||
+      !isHttpsUrl(tab.url) ||
+      onCubby(tab.url, connection.origin) ||
+      isDenied(tab.url, state)
+    ) {
+      return {
+        ok: false,
+        message: "Cubby cannot read transactions from this tab.",
+      };
+    }
+    try {
+      const injected = await chrome.scripting.executeScript({
+        target: { tabId: request.tabId },
+        func: extractVisibleStatementRows,
+      });
+      const rows = injected?.[0]?.result;
+      if (Array.isArray(rows)) {
+        transactions = rows.slice(0, 150) as ExtractedStatementRow[];
+      }
+    } catch {
+      return {
+        ok: false,
+        message: "Could not read visible transactions from this page.",
+      };
+    }
+  }
+
+  const body: StatementDiffRequest = {
+    ...(request.accountShortcode
+      ? { accountShortcode: request.accountShortcode }
+      : {}),
+    signMode: request.signMode ?? "auto",
+    transactions,
+  };
+  const res = await cubby<StatementDiffResponse>(connection, "statement-diff", {
+    method: "POST",
+    body,
+    timeout: 15_000,
+  }).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Could not compare transactions.",
+    };
+  return { ok: true, result: res.body };
+}
+
 async function handle(
   request: WorkerRequest,
   sender?: chrome.runtime.MessageSender,
@@ -1432,6 +1507,8 @@ async function handle(
       );
     case "quick-action":
       return runPopupQuickAction(request.action);
+    case "statement-diff":
+      return runPopupStatementDiff(request);
     case "open-url-tab": {
       const state = await readState();
       if (

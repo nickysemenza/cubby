@@ -25,6 +25,7 @@ import type {
   RunUndoResponse,
   SearchResponse,
   Stage,
+  StatementDiffResponse,
 } from "./api.ts";
 import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
@@ -3210,6 +3211,7 @@ function renderCurrent(state: ExtensionState) {
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
     byId("project-save-drawer").hidden = true;
+    byId("statement-diff-drawer").hidden = true;
     byId("similar").hidden = true;
     result.textContent = info.denied
       ? "Cubby doesn’t read this page."
@@ -3222,6 +3224,7 @@ function renderCurrent(state: ExtensionState) {
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
     byId("project-save-drawer").hidden = true;
+    byId("statement-diff-drawer").hidden = true;
     byId("similar").hidden = true;
     result.replaceChildren();
     const row = element("div", { className: "row-actions" });
@@ -3255,6 +3258,7 @@ function renderCurrent(state: ExtensionState) {
   renderMemory(connection.origin, info);
   renderClipper(state, info);
   renderProjectSaveDrawer(state, info);
+  renderStatementDiffDrawer(state, info);
   renderSimilar(connection.origin, info);
 }
 
@@ -3445,6 +3449,291 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
             "order-link",
           ),
         );
+      });
+  };
+}
+
+let statementDrawerKey = "";
+let statementAccountsLoadedForConn: string | null = null;
+let statementAccountsCache: StatementDiffResponse["accounts"] = [];
+
+function renderStatementBucket(
+  origin: string,
+  title: string,
+  items: StatementDiffResponse["missingFromCubby"],
+  openByDefault: boolean,
+): HTMLElement | null {
+  if (items.length === 0) return null;
+  const wrap = element("details", { className: "statement-group" });
+  wrap.open = openByDefault;
+  wrap.append(
+    element("summary", {
+      className: "statement-group-title",
+      text: `${title} (${items.length})`,
+    }),
+  );
+  const ul = element("ul", { className: "statement-row-list" });
+  for (const item of items.slice(0, 25)) {
+    const li = element("li", { className: "statement-row" });
+    const top = element("div", { className: "statement-row-top" });
+    top.append(
+      element("span", {
+        className: "statement-row-desc",
+        text: item.description,
+      }),
+      element("span", {
+        className: "statement-row-amt",
+        text: `${item.amount < 0 ? "-" : ""}$${Math.abs(item.amount).toFixed(2)}`,
+      }),
+    );
+    const meta = element("div", { className: "statement-row-meta" });
+    meta.append(element("span", { text: item.date }));
+    if (item.matchedTransactionShortcode) {
+      meta.append(
+        link(
+          new URL("/" + item.matchedTransactionShortcode, origin).href,
+          `${item.matchedTransactionShortcode} ↗`,
+          "order-link",
+        ),
+      );
+    } else if (item.candidateShortcodes.length > 0) {
+      for (const code of item.candidateShortcodes.slice(0, 3)) {
+        meta.append(
+          link(new URL("/" + code, origin).href, `${code} ↗`, "order-link"),
+        );
+      }
+    }
+    if (item.note) {
+      meta.append(element("span", { text: item.note }));
+    }
+    li.append(top, meta);
+    ul.append(li);
+  }
+  if (items.length > 25) {
+    ul.append(
+      element("li", {
+        className: "statement-row-meta",
+        text: `+${items.length - 25} more rows`,
+      }),
+    );
+  }
+  wrap.append(ul);
+  return wrap;
+}
+
+function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
+  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
+  const connection = state.connection;
+  const safeUrl = info.detected?.pageUrl ?? bareUrl(info.url);
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    info.tab.id === undefined ||
+    !safeUrl ||
+    !isHttpsUrl(safeUrl)
+  ) {
+    drawer.hidden = true;
+    return;
+  }
+  drawer.hidden = false;
+
+  const accountSelect = byId<HTMLSelectElement>("statement-account");
+  const signSelect = byId<HTMLSelectElement>("statement-sign");
+  const compareBtn = byId<HTMLButtonElement>("statement-compare-btn");
+  const statusEl = byId("statement-status");
+  const resultsEl = byId("statement-results");
+
+  const connKey = `${connection.origin}|${connection.installationId}`;
+  const populateAccounts = (accounts: StatementDiffResponse["accounts"]) => {
+    const prev = accountSelect.value;
+    accountSelect.replaceChildren(
+      element("option", { text: "Select account…" }),
+    );
+    (accountSelect.options[0] as HTMLOptionElement).value = "";
+    for (const acct of accounts) {
+      const opt = element("option", {
+        text: `${acct.name} (${acct.shortcode})`,
+      });
+      opt.value = acct.shortcode;
+      accountSelect.append(opt);
+    }
+    if (prev && accounts.some((a) => a.shortcode === prev)) {
+      accountSelect.value = prev;
+    }
+    compareBtn.disabled = !accountSelect.value;
+  };
+
+  if (statementAccountsLoadedForConn === connKey) {
+    if (accountSelect.options.length <= 1 && statementAccountsCache.length > 0) {
+      populateAccounts(statementAccountsCache);
+    }
+  } else {
+    statementAccountsCache = [];
+  }
+
+  const nextKey = `${connKey}|${info.url}`;
+  if (statementDrawerKey !== nextKey) {
+    statementDrawerKey = nextKey;
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    statusEl.classList.remove("problem");
+    resultsEl.hidden = true;
+    resultsEl.replaceChildren();
+    compareBtn.disabled = !accountSelect.value;
+  }
+
+  drawer.ontoggle = () => {
+    if (!drawer.open) return;
+    if (statementAccountsLoadedForConn === connKey) return;
+    statusEl.hidden = false;
+    statusEl.classList.remove("problem");
+    statusEl.textContent = "Loading your Cubby accounts…";
+    void sendToWorker<
+      | { ok: true; result: StatementDiffResponse }
+      | { ok: false; message: string }
+    >({ type: "statement-diff" })
+      .catch(() => null)
+      .then((res) => {
+        if (!res?.ok) {
+          statusEl.classList.add("problem");
+          statusEl.textContent =
+            res?.message ?? "Could not load Cubby accounts.";
+          return;
+        }
+        statementAccountsLoadedForConn = connKey;
+        statementAccountsCache = res.result.accounts;
+        populateAccounts(res.result.accounts);
+        if (res.result.accounts.length === 0) {
+          statusEl.textContent = "No authorized financial accounts in Cubby.";
+        } else {
+          statusEl.hidden = true;
+          statusEl.textContent = "";
+        }
+      });
+  };
+
+  accountSelect.onchange = () => {
+    compareBtn.disabled = !accountSelect.value;
+  };
+
+  compareBtn.onclick = () => {
+    const accountShortcode = accountSelect.value;
+    if (!accountShortcode || info.tab.id === undefined) return;
+    compareBtn.disabled = true;
+    statusEl.hidden = false;
+    statusEl.classList.remove("problem");
+    statusEl.textContent = "Reading visible transactions…";
+    resultsEl.hidden = true;
+    resultsEl.replaceChildren();
+    const signMode = signSelect.value as "auto" | "card" | "depository";
+    void sendToWorker<
+      | { ok: true; result: StatementDiffResponse }
+      | { ok: false; message: string }
+    >({
+      type: "statement-diff",
+      tabId: info.tab.id,
+      accountShortcode,
+      signMode,
+    })
+      .catch(() => null)
+      .then((res) => {
+        compareBtn.disabled = !accountSelect.value;
+        if (!res?.ok) {
+          statusEl.classList.add("problem");
+          statusEl.textContent =
+            res?.message ?? "Could not compare transactions.";
+          return;
+        }
+        const diff = res.result;
+        if (diff.visibleCount === 0) {
+          statusEl.classList.add("problem");
+          statusEl.textContent =
+            "No visible transaction rows with dates and dollar amounts were found on this page.";
+          return;
+        }
+        statusEl.hidden = true;
+        statusEl.textContent = "";
+        resultsEl.hidden = false;
+        const pills = element("div", { className: "statement-summary-pills" });
+        pills.append(
+          element("span", {
+            className: "pill",
+            text: `${diff.visibleCount} visible`,
+          }),
+          element("span", {
+            className: "pill ok",
+            text: `${diff.matched.length} matched`,
+          }),
+        );
+        if (diff.missingFromCubby.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill warn",
+              text: `${diff.missingFromCubby.length} missing`,
+            }),
+          );
+        }
+        if (diff.refunds.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill info",
+              text: `${diff.refunds.length} refunds`,
+            }),
+          );
+        }
+        if (diff.pendingHolds.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill",
+              text: `${diff.pendingHolds.length} pending`,
+            }),
+          );
+        }
+        if (diff.ambiguous.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill warn",
+              text: `${diff.ambiguous.length} ambiguous`,
+            }),
+          );
+        }
+        resultsEl.append(pills);
+        const sections = [
+          renderStatementBucket(
+            connection.origin,
+            "Missing from Cubby",
+            diff.missingFromCubby,
+            true,
+          ),
+          renderStatementBucket(
+            connection.origin,
+            "Ambiguous matches",
+            diff.ambiguous,
+            true,
+          ),
+          renderStatementBucket(
+            connection.origin,
+            "Unmatched refunds & credits",
+            diff.refunds,
+            true,
+          ),
+          renderStatementBucket(
+            connection.origin,
+            "Pending holds",
+            diff.pendingHolds,
+            false,
+          ),
+          renderStatementBucket(
+            connection.origin,
+            "Matched in Cubby",
+            diff.matched,
+            false,
+          ),
+        ];
+        for (const sec of sections) {
+          if (sec) resultsEl.append(sec);
+        }
       });
   };
 }

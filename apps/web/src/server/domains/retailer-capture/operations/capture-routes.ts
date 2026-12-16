@@ -163,6 +163,7 @@ import {
   lookupContext,
   matchProduct,
 } from "./context-lookup";
+import { compareStatementTransactionsForMember } from "./statement-diff";
 import { enrichOrderLines } from "./order-enrichment";
 
 const actorFor = (member: CaptureMember) =>
@@ -1642,6 +1643,8 @@ export function captureDepsForDatabase(
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),
+    statementDiff: (grant, input) =>
+      compareStatementTransactionsForMember(db, grant.member, input),
   };
 }
 

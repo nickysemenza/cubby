@@ -129,6 +129,12 @@ export type WorkerRequest =
       expectedInstallationId: string;
     }
   | { type: "quick-action"; action: QuickActionRequest }
+  | {
+      type: "statement-diff";
+      tabId?: number;
+      accountShortcode?: string;
+      signMode?: "auto" | "card" | "depository";
+    }
   | { type: "open-url-tab"; url: string }
   | { type: "dismiss-active-run"; runShortcode?: string }
   | { type: "select-active-run"; runShortcode: string }

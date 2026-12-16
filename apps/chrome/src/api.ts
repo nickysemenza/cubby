@@ -1,10 +1,10 @@
 /**
  * Cubby's browser-companion wire contract, and the one function that calls it.
  *
- * Every request carries `Authorization: CubbyCapture <token>`, omits
- * credentials (no Cubby cookies), refuses redirects and times out. A refusal
- * that means the key is gone (`unauthorized`, `grant_revoked`,
- * `binding_invalid`) stops the connection until the member pastes a new code.
+ * Every request carries Better Auth's ambient session cookie
+ * (`credentials: "include"`) plus a non-secret `X-Cubby-Browser-Instance` UUID,
+ * refuses redirects, and times out. A `401` marks the browser signed out until
+ * the member signs back in; a `403 grant_revoked` stops sync until re-enabled.
  *
  * Every request and response type is the server's own schema from
  * `@cubby/schemas/browser-companion` (type-only, so the build strips it), so a
@@ -28,6 +28,7 @@ import type {
   BrowserRunStatusOut,
   BrowserRunUndoOut,
   BrowserSearchOut,
+  BrowserStatementDiffOut,
   browserClipInput,
   browserCompanionHeartbeatInput,
   browserContextInput,
@@ -38,6 +39,7 @@ import type {
   browserRunInterventionInput,
   browserRunScreenshotInput,
   browserRunUndoInput,
+  browserStatementDiffInput,
 } from "@cubby/schemas/browser-companion";
 
 import {
@@ -86,6 +88,8 @@ export type RunScreenshotResponse = BrowserRunScreenshotOut;
 export type SearchResponse = BrowserSearchOut;
 export type QuickActionRequest = WireInput<typeof browserQuickActionInput>;
 export type QuickActionResponse = BrowserQuickActionOut;
+export type StatementDiffRequest = WireInput<typeof browserStatementDiffInput>;
+export type StatementDiffResponse = BrowserStatementDiffOut;
 
 /** Content types `POST /api/capture/media-upload` accepts. */
 export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [

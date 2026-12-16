@@ -164,6 +164,42 @@
               <p id="project-save-status" class="memory-result" role="status" hidden></p>
             </div>
           </details>
+
+          <details id="statement-diff-drawer" class="sub-drawer" hidden>
+            <summary>Compare bank statement</summary>
+            <div class="sub-drawer-body">
+              <div class="statement-controls">
+                <select
+                  id="statement-account"
+                  aria-label="Cubby financial account"
+                >
+                  <option value="">Select account…</option>
+                </select>
+                <select id="statement-sign" aria-label="Amount sign mode">
+                  <option value="auto">Sign: Auto</option>
+                  <option value="card">Card (+ charge)</option>
+                  <option value="depository">Checking (- charge)</option>
+                </select>
+              </div>
+              <div class="actions">
+                <button
+                  id="statement-compare-btn"
+                  type="button"
+                  class="secondary"
+                  disabled
+                >
+                  Compare visible transactions
+                </button>
+              </div>
+              <p
+                id="statement-status"
+                class="memory-result"
+                role="status"
+                hidden
+              ></p>
+              <div id="statement-results" class="statement-results" hidden></div>
+            </div>
+          </details>
         </div>
         <div id="similar" class="card" hidden></div>
       </section>

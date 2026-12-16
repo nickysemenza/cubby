@@ -11,6 +11,8 @@ import {
   type BrowserCommandObservation,
 } from "./browser-repair";
 import {
+  financialAccountShortcode,
+  financialTransactionShortcode,
   imageShortcode,
   productShortcode,
   projectShortcode,
@@ -999,6 +1001,68 @@ export const browserQuickActionOut = z.object({
   entityUrl: z.string(),
 });
 export type BrowserQuickActionOut = z.infer<typeof browserQuickActionOut>;
+
+// ---------------------------------------------------------------------------
+// On-demand read-only bank/card statement diff (zero writes, zero raw DOM)
+// ---------------------------------------------------------------------------
+
+export const browserStatementTransactionRow = z.strictObject({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  description: z.string().trim().min(1).max(240),
+  /** Signed amount printed on the visible statement row. */
+  amount: z.number().finite().min(-1_000_000).max(1_000_000),
+  currency: z.string().trim().length(3).optional(),
+  pending: z.boolean().default(false),
+  /** True when the row carried an explicit credit/refund marker (e.g. "+", "CR"). */
+  isCredit: z.boolean().optional(),
+});
+export type BrowserStatementTransactionRow = z.infer<
+  typeof browserStatementTransactionRow
+>;
+
+/** `POST /api/capture/statement-diff`: scoped read-only comparison against Cubby transactions. */
+export const browserStatementDiffInput = z.strictObject({
+  /** Omit to fetch the member's authorized FinancialAccounts for the picker. */
+  accountShortcode: financialAccountShortcode.optional(),
+  /** How to interpret positive vs negative numbers; "auto" uses the account kind. */
+  signMode: z.enum(["auto", "card", "depository"]).default("auto"),
+  transactions: z.array(browserStatementTransactionRow).max(150).default([]),
+});
+export type BrowserStatementDiffInput = z.infer<
+  typeof browserStatementDiffInput
+>;
+
+export const browserStatementAccountOption = z.object({
+  shortcode: financialAccountShortcode,
+  name: z.string(),
+  kind: z.string(),
+});
+
+export const browserStatementDiffItem = z.object({
+  date: z.string(),
+  description: z.string(),
+  amount: z.number(),
+  pending: z.boolean(),
+  matchedTransactionShortcode: financialTransactionShortcode.nullable(),
+  matchedDate: z.string().nullable(),
+  matchedMerchant: z.string().nullable(),
+  matchedStatus: z.string().nullable(),
+  candidateShortcodes: z.array(financialTransactionShortcode).max(5),
+  note: z.string().nullable(),
+});
+export type BrowserStatementDiffItem = z.infer<typeof browserStatementDiffItem>;
+
+export const browserStatementDiffOut = z.object({
+  accounts: z.array(browserStatementAccountOption),
+  selectedAccount: browserStatementAccountOption.nullable(),
+  visibleCount: z.int().nonnegative(),
+  matched: z.array(browserStatementDiffItem),
+  missingFromCubby: z.array(browserStatementDiffItem),
+  pendingHolds: z.array(browserStatementDiffItem),
+  refunds: z.array(browserStatementDiffItem),
+  ambiguous: z.array(browserStatementDiffItem),
+});
+export type BrowserStatementDiffOut = z.infer<typeof browserStatementDiffOut>;
 
 /** Refusals every capture route can answer with. */
 const browserCompanionErrorCode = z.enum([
