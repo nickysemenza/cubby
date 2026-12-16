@@ -48,6 +48,7 @@ export {
   logger,
   setUser,
   startSpan,
+  withScope,
 } from "@sentry/cloudflare";
 
 type SentryBrowserApi = typeof import("@sentry/tanstackstart-react");
