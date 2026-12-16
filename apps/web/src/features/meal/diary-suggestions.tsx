@@ -27,7 +27,7 @@ type DiarySuggestionSelection = {
   amount: MealFoodAmount | null;
 };
 
-function isQuickAdd(
+function isManualFood(
   source: DiaryFoodDraft | DiarySuggestionsOut["foods"][number]["source"],
 ) {
   return source.sourceKind === "manual" && source.fdcId == null;
@@ -54,8 +54,9 @@ export function DiarySuggestions({
   const combinations =
     data?.combinations.filter(
       (combo) =>
-        !combo.foods.some(({ source }) => isQuickAdd(source)) &&
-        !combo.drafts.some(isQuickAdd),
+        !combo.drafts.some(
+          (draft) => isManualFood(draft) && draft.isEstimate && !draft.amount,
+        ),
     ) ?? [];
   const selected = new Set(selection.map((item) => item.key));
 
@@ -100,14 +101,14 @@ export function DiarySuggestions({
       </h3>
       {[false, true].map((quick) => {
         const foods = data?.foods.filter(
-          ({ source }) => isQuickAdd(source) === quick,
+          ({ source }) => isManualFood(source) === quick,
         );
         if (!foods?.length) return null;
         return (
           <div key={quick ? "quick" : "known"} className="grid gap-1">
             {quick && (
               <h4 className="text-xs font-medium text-muted-foreground">
-                Quick Adds
+                Manual foods
               </h4>
             )}
             <ul className="grid gap-1.5 sm:grid-cols-2">

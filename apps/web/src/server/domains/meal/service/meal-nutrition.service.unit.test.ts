@@ -379,16 +379,28 @@ describe("meal nutrition intake unification", () => {
       mealTypeByMealId: new Map(),
       coaching: { review: null, targets: null },
     });
+    expect(day.nutrients?.find((row) => row.key === "sodium")).toEqual({
+      key: "sodium",
+      actual: null,
+      projected: null,
+    });
     expect(day.contributors).toEqual({
       actual: {
         largest: [
           {
+            mealId: lunchCode,
             name: "Stir fry",
             intakeState: "assumed_eaten",
             kcal: 500,
             gapReasons: [],
           },
-          { name: "Oatmeal", intakeState: "logged", kcal: 300, gapReasons: [] },
+          {
+            mealId: breakfastCode,
+            name: "Oatmeal",
+            intakeState: "logged",
+            kcal: 300,
+            gapReasons: [],
+          },
         ],
         gaps: [],
         gapCount: 0,
@@ -396,21 +408,30 @@ describe("meal nutrition intake unification", () => {
       projected: {
         largest: [
           {
+            mealId: lunchCode,
             name: "Stir fry",
             intakeState: "assumed_eaten",
             kcal: 500,
             gapReasons: [],
           },
           {
+            mealId: dinnerCode,
             name: "Stir fry",
             intakeState: "planned",
             kcal: 500,
             gapReasons: [],
           },
-          { name: "Oatmeal", intakeState: "logged", kcal: 300, gapReasons: [] },
+          {
+            mealId: breakfastCode,
+            name: "Oatmeal",
+            intakeState: "logged",
+            kcal: 300,
+            gapReasons: [],
+          },
         ],
         gaps: [
           {
+            mealId: dinnerCode,
             name: "Planned gelato",
             intakeState: "planned",
             kcal: 250,

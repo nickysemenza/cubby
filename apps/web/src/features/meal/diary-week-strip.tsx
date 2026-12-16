@@ -13,6 +13,7 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
+import { DiaryNutrientWeek } from "./diary-nutrient-week";
 import { amountRange } from "./meal-measurement";
 
 function bounds(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
@@ -302,6 +303,15 @@ export function DiaryWeekStrip({
   return (
     <>
       {strip}
+      <DiaryNutrientWeek
+        weeks={members.flatMap((member, index) => {
+          const week = weeks[index]?.data;
+          return week && week.ledgerPartyId === member.id
+            ? [{ name: member.name, week }]
+            : [];
+        })}
+        onSelect={onSelect}
+      />
       {explanations.length > 0 && (
         <Disclosure summary="Explain selected day's calories" keepFolded>
           <div className="grid gap-3">

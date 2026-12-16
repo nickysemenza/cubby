@@ -32,6 +32,7 @@ import {
   type MeasureEstimate,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
 import { groupBy } from "es-toolkit";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
@@ -75,6 +76,10 @@ export function compactEstimateValue(
     ...(inferredZero ? { inferredZero } : {}),
   };
 }
+
+const additionalNutrients = TIER1_NUTRIENT_KEYS.filter(
+  (key) => !diaryMacroKeys.some((macro) => macro === key),
+);
 
 const UNKNOWN_MACROS: DiaryMacros = {
   kcal: null,
@@ -122,6 +127,7 @@ function calorieContributor(food: MealNutritionFood): DiaryCalorieContributor {
   }
   if (food.isEstimate) gapReasons.push("estimated");
   return {
+    mealId: food.meal.id,
     name: food.name,
     intakeState: food.intakeState,
     kcal: compactEstimateValue(kcal),
@@ -205,6 +211,17 @@ export function diaryDay(params: {
     projectedNutrition: person
       ? macros(person.projectedTotals)
       : UNKNOWN_MACROS,
+    ...(person && projectedFoods.length > 0
+      ? {
+          nutrients: additionalNutrients.map((key) => ({
+            key,
+            actual: compactEstimateValue(person.totals.nutrition[key]),
+            projected: compactEstimateValue(
+              person.projectedTotals.nutrition[key],
+            ),
+          })),
+        }
+      : {}),
     ...(projectedFoods.length > 0
       ? {
           contributors: {

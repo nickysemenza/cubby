@@ -141,6 +141,7 @@ export type DiaryCalorieGapReason = z.infer<typeof diaryCalorieGapReason>;
 
 const diaryCalorieContributor = z
   .object({
+    mealId: mealShortcode.optional(),
     name: z.string(),
     intakeState: mealIntakeState,
     kcal: compactNutrientEstimate,
@@ -176,6 +177,18 @@ const diaryWeekDay = z
     nutrition: diaryMacros,
     /** Actual plus planned; excludes skipped. */
     projectedNutrition: diaryMacros,
+    /** Additional nutrients follow the same clock and member as the macros. */
+    nutrients: z
+      .array(
+        z
+          .object({
+            key: nutrientKey,
+            actual: compactNutrientEstimate,
+            projected: compactNutrientEstimate,
+          })
+          .meta({ id: "DiaryDayNutrient" }),
+      )
+      .optional(),
     /** Ranked rows and gaps from the same intake and clock as the totals. */
     contributors: z
       .object({

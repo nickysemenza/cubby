@@ -166,7 +166,7 @@ describe("Diary suggestions", () => {
     expect(screen.getByRole("button", { name: unrelated.name })).toBeVisible();
   });
 
-  it("keeps Quick Adds selectable but excludes their repeated combinations", () => {
+  it("keeps unmeasured manual estimates selectable but excludes their repeated combinations", () => {
     const manual = {
       sourceKind: "manual",
       name: "Snack estimate",
@@ -223,7 +223,7 @@ describe("Diary suggestions", () => {
       />,
     );
 
-    expect(screen.getByRole("heading", { name: "Quick Adds" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Manual foods" })).toBeVisible();
     expect(
       screen.queryByRole("button", { name: /Apple and snack estimate/ }),
     ).toBeNull();
