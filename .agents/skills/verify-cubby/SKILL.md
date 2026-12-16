@@ -9,6 +9,16 @@ Scripted verification for Cubby across four clients and post-deploy checks. Read
 
 ## Launch
 
+### Chrome Capture
+
+For fast feedback, run the affected Chromium fixture first. For discovery, use
+`pnpm --dir apps/chrome test tests/browser-evidence.spec.ts --workers=1 -g "Check now"`.
+For an approved live pass, verify the installed build and enabled sources, then use
+**Capture settings → Check now** once and confirm the Run in Recent activity and
+Cubby. This asks for the next eligible job across enabled sources. If approval
+covers only a particular job, verify the scope before clicking. Keep scheduled
+cadence, stored attempts and permissions intact. Use fixtures for repeated trials.
+
 ### Local web
 
 Start an isolated local Worker and PostgreSQL database from the repository root. Set `CUBBY_DEV_INSTANCE` to a short lowercase slug (`[a-z0-9_]`, up to 24 characters) so the run owns its state directory, database, and port:

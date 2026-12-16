@@ -18,6 +18,8 @@ import {
 } from "./carrier-recognition";
 import { loadShipmentDeliveryStates } from "./delivery-state";
 
+const recentParcel = sql`${shipment.createdAt} > now() - interval '30 days'`;
+
 /** Only a live, member-owned Purchase shipment with an explicit carrier can be read. */
 export async function readBrowserCarrierTarget(
   db: Database,
@@ -25,6 +27,7 @@ export async function readBrowserCarrierTarget(
   shipmentCode: string,
   carrier: BrowserEvidenceCarrier,
   automatic: boolean,
+  parcelReview = false,
 ) {
   const [row] = await repositoryQueries(db)
     .select({
@@ -41,6 +44,7 @@ export async function readBrowserCarrierTarget(
       and(
         eq(shipment.shortcode, shipmentCode),
         automatic ? eq(shipment.purpose, "incoming") : undefined,
+        automatic && parcelReview ? recentParcel : undefined,
         memberOwnsPurchase(member),
         notDeleted(shipment),
         notDeleted(purchase),
@@ -66,12 +70,13 @@ export async function readBrowserCarrierTarget(
   return { row, target, covered: state?.lifecycle === "closed" };
 }
 
-/** Skip previous attempts except a single same-grant recovery from a redirect. */
+/** Find recent open parcels. Continuing reviews check the current binding and cooldown at approval. */
 export async function carrierCandidates(
   db: Database,
   member: CaptureMember,
   enabled: readonly BrowserEvidenceCarrier[],
   recoveryGrant?: string,
+  parcelReview = false,
 ) {
   const rows = await repositoryQueries(db)
     .select({
@@ -91,8 +96,10 @@ export async function carrierCandidates(
         notDeleted(vendor),
         eq(shipment.purpose, "incoming"),
         isNotNull(shipment.trackingNumber),
-        sql`${shipment.createdAt} > now() - interval '30 days'`,
-        sql`not exists (select 1 from ${run} where ${run.actorUserId} = ${member.userId}
+        recentParcel,
+        parcelReview
+          ? undefined
+          : sql`not exists (select 1 from ${run} where ${run.actorUserId} = ${member.userId}
         and ${run.ledgerPartyId} = ${member.ledgerPartyId}
         and ${run.input}->>'kind' = 'browser_evidence'
         and ${run.input}->'approval'->>'shipment' = ${shipment.shortcode}

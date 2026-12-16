@@ -74,7 +74,7 @@ const browserEvidenceClaim = z.strictObject({
 });
 export type BrowserEvidenceClaim = z.infer<typeof browserEvidenceClaim>;
 
-const browserTrackingStatus = z.enum([
+export const browserTrackingStatus = z.enum([
   "label_created",
   "in_transit",
   "out_for_delivery",
@@ -117,7 +117,24 @@ export const browserEvidenceRefusal = z.enum([
   "timeout",
 ]);
 
+/** Check both sides of the bridge before transmitting any page text. */
+export function singleParcelExcerpt(text: string, number: string) {
+  const identifiers = Array.from(
+    text.matchAll(
+      /\b(?:1[ \t-]*Z(?:[ \t-]*[A-Z0-9]){16}|[0-9](?:[ \t-]*[0-9]){11,33})\b/giu,
+    ),
+    ([printed]) => printed.replace(/[ \t-]/gu, "").toUpperCase(),
+  );
+  return identifiers.length > 0 && identifiers.every((id) => id === number);
+}
+
 const browserEvidenceResult = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("parcel_page"),
+    finalUrl: z.url().max(512),
+    trackingNumber,
+    excerpt: z.string().trim().min(1).max(6000),
+  }),
   z.strictObject({
     kind: z.literal("missing_order"),
     finalUrl: z.url().max(512),
@@ -215,6 +232,7 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
     action: z.literal("report"),
     version: protocol,
     accepted: z.boolean(),
+    verifiedStatus: browserTrackingStatus.nullable().optional(),
   }),
   z.strictObject({
     action: z.literal("approve"),
@@ -259,6 +277,7 @@ export const browserEvidenceRunInput = z.strictObject({
   version: protocol,
   grantId: z.uuid(),
   automatic: z.literal(true).optional(),
+  parcelReview: z.literal(true).optional(),
   approval: browserEvidenceApproval,
   /** Fingerprint of the current source binding (record and tracking identity or retailer account). */
   binding: identityDigest,
@@ -314,44 +333,26 @@ export function browserEvidenceDestination(
   }
 }
 
-/** A carrier may canonicalize a single-parcel link. Only admit known route
- * equivalents, never a second identifier, arbitrary query keys or a new origin. */
+/** The URL authorizes the carrier origin only. Parcel identity comes from
+ * the visible document and is checked again against the claim on report.
+ * Order history still binds pagination and account scope to the exact URL. */
 export function browserEvidenceUrlMatches(
   target: BrowserEvidenceTarget,
   candidate: string,
 ): boolean {
   const expected = browserEvidenceDestination(target);
   const landed = URL.parse(candidate);
-  if (!expected || !landed || landed.username || landed.password || landed.hash)
+  if (
+    !expected ||
+    !landed ||
+    landed.username ||
+    landed.password ||
+    expected.origin !== landed.origin ||
+    landed.protocol !== "https:"
+  )
     return false;
-  if (expected.origin !== landed.origin) return false;
-  if (target.kind === "carrier_tracking") {
-    const number = target.trackingNumber;
-    const params = landed.searchParams;
-    if (target.carrier === "usps" && landed.pathname === `/tracking/${number}`)
-      return params.size === 0;
-    if (
-      target.carrier === "ups" &&
-      params.size === 3 &&
-      params.get("loc") === "en_US" &&
-      params.get("requester") === "ST/"
-    ) {
-      params.delete("loc");
-      params.delete("requester");
-    }
-    if (target.carrier === "fedex") {
-      if (landed.pathname === "/wtrk/track/" && params.size === 1)
-        landed.pathname = expected.pathname;
-      const qualifier = params.get("trkqual");
-      if (
-        params.size === 2 &&
-        qualifier &&
-        /^\d{10}~/u.test(qualifier) &&
-        qualifier.slice(10) === `~${number}~FX`
-      )
-        params.delete("trkqual");
-    }
-  }
+  if (target.kind === "carrier_tracking") return true;
+  if (landed.hash) return false;
   if (expected.pathname !== landed.pathname) return false;
   landed.searchParams.sort();
   expected.searchParams.sort();

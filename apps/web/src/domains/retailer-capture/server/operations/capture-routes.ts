@@ -52,6 +52,7 @@ import {
 import { householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
+  PARCEL_REVIEW_FEATURE,
   BROWSER_ORDER_EXTRACTION_FEATURE,
   BROWSER_PRODUCT_EXTRACTION_FEATURE,
 } from "~/server/ai/policy/features";
@@ -1677,8 +1678,30 @@ export function captureDepsForDatabase(
         entityUrl: `/${mealShortcode}`,
       };
     },
-    browserEvidence: (grant, request, canonicalTracking) =>
-      handleBrowserEvidence(db, grant, request, undefined, canonicalTracking),
+    browserEvidence: (grant, request, canonicalTracking, parcelReview) =>
+      handleBrowserEvidence(
+        db,
+        grant,
+        request,
+        undefined,
+        canonicalTracking,
+        parcelReview,
+        async (id, number, excerpt) =>
+          runStructuredFeature(
+            PARCEL_REVIEW_FEATURE,
+            PARCEL_REVIEW_FEATURE.request(number, excerpt),
+            {
+              db,
+              runId: parseEntityId("run", id),
+              operation: "parcel-review",
+              subscriptionRequired: true,
+              funding: "subscription",
+              planAndPaidOnly: true,
+              ownAsk: true,
+              applicationCache: false,
+            },
+          ),
+      ),
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),

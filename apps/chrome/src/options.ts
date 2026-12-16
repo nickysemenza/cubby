@@ -848,6 +848,8 @@ function connectionStatusText(options: {
 }
 
 let evidenceControls = new AbortController();
+let discoveryCheck: { grantId: string; pending: boolean } | null = null;
+
 async function renderEvidenceControls(
   state: ExtensionState,
   currentGrantId: string | null,
@@ -916,6 +918,43 @@ async function renderEvidenceControls(
       );
     }
   }
+  const status = byId("check-now-status");
+  if (discoveryCheck?.grantId !== currentGrantId) {
+    discoveryCheck = null;
+    status.textContent = "";
+  }
+  byId("check-now-row").hidden = !currentGrantId;
+  if (currentGrantId) {
+    const check = byId<HTMLButtonElement>("check-now");
+    check.disabled = !liveReady || !!discoveryCheck?.pending;
+    check.addEventListener(
+      "click",
+      () => {
+        if (discoveryCheck?.pending) return;
+        const attempt = { grantId: currentGrantId, pending: true };
+        discoveryCheck = attempt;
+        check.disabled = true;
+        status.textContent = "Checking for work…";
+        void sendToWorker<number | null>({
+          type: "check-now",
+          grantId: currentGrantId,
+        })
+          .catch(() => null)
+          .then((count) => {
+            if (discoveryCheck !== attempt) return;
+            attempt.pending = false;
+            status.textContent =
+              count === null
+                ? "Couldn’t reach Capture."
+                : count
+                  ? "See Recent activity for the result."
+                  : "No new check started.";
+            return render();
+          });
+      },
+      { signal },
+    );
+  }
   const tracking = byId("tracking-sites");
   tracking.hidden = !currentGrantId;
   if (currentGrantId) {
@@ -928,7 +967,7 @@ async function renderEvidenceControls(
         "change",
         () => {
           void chrome.storage.local.set({
-            ["tracking:" + currentGrantId]: boxes
+            ["parcelReview:" + currentGrantId]: boxes
               .filter((item) => item.checked)
               .map((item) => item.value),
           });

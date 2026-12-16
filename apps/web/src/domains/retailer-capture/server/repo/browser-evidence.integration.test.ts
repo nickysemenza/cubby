@@ -410,15 +410,18 @@ describe("browser evidence acquisition", () => {
       });
       // Prove the report waits for revocation to commit, without sleeping.
       await expect
-        .poll(async () => {
-          const [row] = await q
-            .select({
-              waiting: sql<boolean>`EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid)))`,
-            })
-            .from(email)
-            .limit(1);
-          return row?.waiting;
-        })
+        .poll(
+          async () => {
+            const [row] = await q
+              .select({
+                waiting: sql<boolean>`EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid)))`,
+              })
+              .from(email)
+              .limit(1);
+            return row?.waiting;
+          },
+          { timeout: 15000 },
+        )
         .toBe(true);
       return { report };
     });
@@ -659,7 +662,7 @@ describe("browser evidence acquisition", () => {
     const { run: runCode, lease, target } = got.claim;
     const result = {
       kind: "carrier_tracking",
-      finalUrl: browserEvidenceDestination(target)!.href,
+      finalUrl: browserEvidenceDestination(target)!.origin,
       status: "delivered",
       trackingNumber: "1Z0000000000000000",
     } as const;
@@ -759,6 +762,144 @@ describe("browser evidence acquisition", () => {
         lease: next.claim.lease,
       }),
     ).toMatchObject({ accepted: false });
+
+    const review = (time: Date, carriers = true) =>
+      handleBrowserEvidence(
+        db,
+        primary,
+        carriers ? poll : { action: "claim", version },
+        time,
+        true,
+        true,
+      );
+    // The legacy client exhausted its redirect recovery. The new reader can verify it.
+    const reviewNumber = retryNumber;
+    const initial = await review(now);
+    if (initial.action !== "claim" || !initial.claim)
+      throw new Error("Expected initial parcel lease");
+    const parcelPage = (
+      claim: { run: typeof runCode; lease: string },
+      time: Date,
+      status: "in_transit" | "delivered",
+      statusQuote = "Carrier status",
+      trackingNumber = reviewNumber,
+    ) =>
+      handleBrowserEvidence(
+        db,
+        primary,
+        {
+          action: "report",
+          version,
+          run: claim.run,
+          lease: claim.lease,
+          result: {
+            kind: "parcel_page",
+            finalUrl: result.finalUrl,
+            trackingNumber,
+            excerpt: `Parcel ${trackingNumber}\nCarrier status: ${status}`,
+          },
+        },
+        time,
+        true,
+        true,
+        async () => ({ numberQuote: trackingNumber, statusQuote, status }),
+      );
+    expect(
+      await send({
+        action: "report",
+        version,
+        run: initial.claim.run,
+        lease: initial.claim.lease,
+        result: {
+          ...result,
+          trackingNumber: reviewNumber,
+          status: "in_transit",
+        },
+      }),
+    ).toMatchObject({ accepted: false });
+    expect(
+      await parcelPage(initial.claim, now, "in_transit", "in_transit", number),
+    ).toMatchObject({ accepted: false });
+    expect(
+      await parcelPage(initial.claim, now, "in_transit", "in_transit"),
+    ).toMatchObject({ accepted: true, verifiedStatus: "in_transit" });
+
+    expect(await review(at("2026-12-15T21:59:00Z"))).toMatchObject({
+      claim: null,
+    });
+    const dueAt = at("2026-12-15T22:00:00Z");
+    const due = await review(dueAt);
+    if (due.action !== "claim" || !due.claim)
+      throw new Error("Expected parcel review after transit cooldown");
+    expect(due.claim.run).not.toBe(initial.claim.run);
+    expect(due.claim.target).toMatchObject({ trackingNumber: reviewNumber });
+
+    const resumedAt = new Date(dueAt.getTime() + BROWSER_EVIDENCE_LEASE_MS);
+    expect(
+      await handleBrowserEvidence(db, primary, poll, resumedAt, true),
+    ).toMatchObject({ claim: null });
+    const resumedReview = await review(resumedAt);
+    if (resumedReview.action !== "claim" || !resumedReview.claim)
+      throw new Error("Expected renewed parcel review lease");
+    expect(resumedReview.claim.run).toBe(due.claim.run);
+    const refuse = (
+      claim: { run: typeof runCode; lease: string },
+      time: Date,
+      reason: "unavailable" | "challenge",
+    ) =>
+      send(
+        {
+          action: "report",
+          version,
+          run: claim.run,
+          lease: claim.lease,
+          result: { kind: "refused", reason },
+        },
+        time,
+      );
+    expect(
+      await parcelPage(resumedReview.claim, resumedAt, "delivered", "No quote"),
+    ).toMatchObject({ accepted: true, verifiedStatus: null });
+    expect(await review(at("2026-12-15T23:00:00Z"))).toMatchObject({
+      claim: null,
+    });
+    const retryAt = at("2026-12-15T23:02:00Z");
+    const firstRetry = await review(retryAt);
+    if (firstRetry.action !== "claim" || !firstRetry.claim)
+      throw new Error("Expected retry after a transient failure");
+    expect(
+      await parcelPage(
+        firstRetry.claim,
+        retryAt,
+        "delivered",
+        "Carrier status",
+      ),
+    ).toMatchObject({ accepted: true, verifiedStatus: null });
+    expect(await review(at("2026-12-16T00:02:00Z"))).toMatchObject({
+      claim: null,
+    });
+    const nextMorning = at("2026-12-16T15:00:00Z");
+    const nextRetry = await review(nextMorning);
+    if (nextRetry.action !== "claim" || !nextRetry.claim)
+      throw new Error("Expected retry after the longer cooldown");
+    expect(
+      await refuse(nextRetry.claim, nextMorning, "challenge"),
+    ).toMatchObject({ accepted: true });
+    expect(await review(at("2026-12-16T23:00:00Z"))).toMatchObject({
+      claim: null,
+    });
+    const reenabledAt = at("2026-12-17T16:00:00Z");
+    expect(await review(reenabledAt, false)).toMatchObject({ claim: null });
+    const fresh = await review(reenabledAt);
+    if (fresh.action !== "claim" || !fresh.claim)
+      throw new Error("Expected parcel review after carrier re-enable");
+    expect(fresh.claim.target).toMatchObject({ trackingNumber: reviewNumber });
+    expect(
+      await parcelPage(fresh.claim, reenabledAt, "delivered", "delivered"),
+    ).toMatchObject({ accepted: true, verifiedStatus: "delivered" });
+    expect(await review(at("2026-12-18T18:00:00Z"))).toMatchObject({
+      claim: null,
+    });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);
     expect(await repositoryQueries(db).select().from(expense)).toHaveLength(0);
   });

@@ -23,7 +23,7 @@ describe("fixed browser evidence URLs", () => {
       "https://www.fedex.com/fedextrack/?trknbr=999000000001",
     ],
   ] as const)(
-    "binds %s to one official URL and exact number",
+    "starts %s at the official URL and restricts reads to its HTTPS origin",
     (carrier, trackingNumber, url) => {
       const target = {
         kind: "carrier_tracking",
@@ -36,10 +36,8 @@ describe("fixed browser evidence URLs", () => {
         url.replace("https:", "http:"),
         url.replace("https://", "https://user@"),
         url.replace(/\.com/u, ".com.example.test"),
-        url.replace(trackingNumber, trackingNumber.slice(1)),
-        url + "&other=123",
-        url + "&" + new URL(url).search.slice(1),
-        url + "#status",
+        url.replace(".com/", ".com:8443/"),
+        "blob:" + url,
       ]) {
         expect(browserEvidenceUrlMatches(target, changed)).toBe(false);
       }
@@ -64,6 +62,11 @@ describe("fixed browser evidence URLs", () => {
       "https://tools.usps.com/tracking/9400000000000000000000",
     ],
     [
+      "usps",
+      "9400000000000000000000",
+      "https://tools.usps.com/tracking/?tLabels=9400000000000000000000",
+    ],
+    [
       "fedex",
       "999000000001",
       "https://www.fedex.com/wtrk/track/?trknbr=999000000001",
@@ -74,7 +77,7 @@ describe("fixed browser evidence URLs", () => {
       "https://www.fedex.com/fedextrack/?trknbr=999000000001&trkqual=1234567890~999000000001~FX",
     ],
   ] as const)(
-    "verifies the entire %s redirect",
+    "allows %s to change its route without using the URL as parcel proof",
     (carrier, trackingNumber, url) => {
       const target = {
         kind: "carrier_tracking",
@@ -82,20 +85,18 @@ describe("fixed browser evidence URLs", () => {
         trackingNumber,
       } as const;
       expect(browserEvidenceUrlMatches(target, url)).toBe(true);
-      for (const changed of [
-        url.replace(trackingNumber, trackingNumber.slice(1)),
-        url.replace(".com/", ".com.example.test/"),
-        url + "#other",
-        url + (url.includes("?") ? "&" : "?") + "extra=1",
-        ...(url.includes("trkqual=")
-          ? [
-              url.replace("~999000000001", "~999000000002"),
-              url.replace("/fedextrack/", "/wtrk/track/"),
-              url + "&trkqual=1234567890~999000000001~FX",
-            ]
-          : []),
-      ])
-        expect(browserEvidenceUrlMatches(target, changed)).toBe(false);
+      expect(
+        browserEvidenceUrlMatches(
+          target,
+          new URL("/new-route?opaque=1#status", url).href,
+        ),
+      ).toBe(true);
+      expect(
+        browserEvidenceUrlMatches(
+          target,
+          url.replace(".com/", ".com.example.test/"),
+        ),
+      ).toBe(false);
     },
   );
 

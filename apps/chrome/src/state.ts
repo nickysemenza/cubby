@@ -689,7 +689,7 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
 
 const carrierSites = ["ups", "usps", "fedex"] as const;
 export async function enabledCarriers(grantId: string) {
-  const key = "tracking:" + grantId;
+  const key = "parcelReview:" + grantId;
   const value: unknown = (await chrome.storage.local.get(key))[key];
   return carrierSites.filter(
     (site) => Array.isArray(value) && value.includes(site),

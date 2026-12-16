@@ -16,6 +16,7 @@
 import {
   BROWSER_EVIDENCE_VERSION,
   BROWSER_EVIDENCE_MAX_PAGE,
+  singleParcelExcerpt,
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
@@ -1287,6 +1288,7 @@ type AgentCommandClaimResponse = {
   pendingCount: number;
   evidence?: unknown;
   receiptPreview?: boolean;
+  parcelReview?: boolean;
 };
 
 async function reportAgentCommandResult(
@@ -2183,6 +2185,7 @@ async function executeEvidenceClaim(
   grantId: string,
   claim: BrowserEvidenceClaim,
   allowReceipt: boolean,
+  parcelReview: boolean,
 ) {
   const url = browserEvidenceDestination(claim.target)?.href;
   if (!url) return;
@@ -2224,7 +2227,10 @@ async function executeEvidenceClaim(
       result?.action === "check" && result.accepted && (await localAccess())
     );
   };
-  const report = async (result: BrowserEvidenceResult) => {
+  const report = async (
+    result: BrowserEvidenceResult,
+    explanation?: string,
+  ) => {
     if (!(await localGrant())) return;
     const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
@@ -2235,18 +2241,36 @@ async function executeEvidenceClaim(
       return;
     const receipt =
       result.kind === "missing_order" ? result.receipt : undefined;
+    const paused =
+      result.kind === "refused" &&
+      (result.reason === "permission" || result.reason === "challenge") &&
+      claim.target.kind === "carrier_tracking" &&
+      claim.automatic;
+    if (paused && claim.target.kind === "carrier_tracking") {
+      const carrier = claim.target.carrier;
+      await chrome.storage.local.set({
+        ["parcelReview:" + grantId]: (await enabledCarriers(grantId)).filter(
+          (site) => site !== carrier,
+        ),
+      });
+    }
     const detail =
-      result.kind === "refused"
-        ? "Check stopped: " + result.reason
-        : result.kind === "carrier_tracking"
-          ? result.status.replaceAll("_", " ")
-          : result.orderFound
-            ? receipt
-              ? "Receipt preview"
-              : "Order found"
-            : result.hasNextPage
-              ? "Checking more orders"
-              : "Order not found";
+      result.kind === "parcel_page"
+        ? (ack.verifiedStatus?.replaceAll("_", " ") ??
+          "Couldn’t verify the current parcel status")
+        : paused
+          ? "Tracking paused. Check access, then enable this carrier again."
+          : result.kind === "refused"
+            ? "Check stopped: " + (explanation ?? result.reason)
+            : result.kind === "carrier_tracking"
+              ? result.status.replaceAll("_", " ")
+              : result.orderFound
+                ? receipt
+                  ? "Receipt preview"
+                  : "Order found"
+                : result.hasNextPage
+                  ? "Checking more orders"
+                  : "Order not found";
     await appendActivity(
       connection,
       {
@@ -2254,7 +2278,11 @@ async function executeEvidenceClaim(
         kind: "background",
         at: new Date().toISOString(),
         title: displayDomain(url) + " · " + detail,
-        outcome: result.kind === "refused" ? "needs_human" : "saved",
+        outcome:
+          result.kind === "refused" ||
+          (result.kind === "parcel_page" && !ack.verifiedStatus)
+            ? "needs_human"
+            : "saved",
         detail,
         entityShortcode: claim.run,
         ...(receipt
@@ -2277,7 +2305,8 @@ async function executeEvidenceClaim(
   };
   const refuse = (
     reason: Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"],
-  ) => report({ kind: "refused", reason });
+    explanation?: string,
+  ) => report({ kind: "refused", reason }, explanation);
 
   if (!(await localAccess()) || !(await hasHostPermission(url))) {
     await refuse("permission");
@@ -2291,37 +2320,65 @@ async function executeEvidenceClaim(
       claimToken: claim.lease,
       grantId,
       exactUrl,
+      allowRootRedirect: claim.target.kind === "carrier_tracking",
       beforeNavigate: check,
     });
     tabId = guarded.tabId;
     if (!guarded.ok) {
-      if (guarded.kind === "open_failed") return;
-      await refuse(
-        guarded.kind === "human"
-          ? "challenge"
-          : guarded.kind === "timeout" || guarded.kind === "tab_closed"
-            ? "timeout"
-            : guarded.kind === "denied"
-              ? "permission"
-              : "redirect",
-      );
+      const stopReason = ():
+        | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
+        | null => {
+        switch (guarded.kind) {
+          case "open_failed":
+            return null;
+          case "human":
+            return "challenge";
+          case "timeout":
+          case "tab_closed":
+            return "timeout";
+          case "denied":
+            return "permission";
+          default:
+            return "redirect";
+        }
+      };
+      const reason = stopReason();
+      if (reason) await refuse(reason);
       return;
     }
     // Recheck authorization after navigation before inspecting the document.
     if (!(await check())) return;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    const authorizedDocument = async () => {
       const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
       if (!live?.url || live.pendingUrl || !exactUrl(live.url)) {
-        await refuse("redirect");
-        return;
+        await refuse(
+          "redirect",
+          live?.pendingUrl
+            ? "Page still navigating"
+            : "Outside the approved destination",
+        );
+        return null;
+      }
+      if (humanUrl(live.url)) {
+        await refuse("challenge");
+        return null;
+      }
+      if (isDenied(live.url, await readState())) {
+        await refuse("permission");
+        return null;
       }
       if (!(await localAccess()) || !(await hasHostPermission(live.url)))
-        return;
+        return null;
+      return { ...live, url: live.url };
+    };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const live = await authorizedDocument();
+      if (!live) return;
       const [read] = await chrome.scripting
         .executeScript({
           target: { tabId: guarded.tabId },
           func: readEvidenceDocument,
-          args: [live.url, claim.target, allowReceipt],
+          args: [live.url, claim.target, allowReceipt, parcelReview],
         })
         .catch(() => []);
       const observation = read?.result;
@@ -2335,7 +2392,17 @@ async function executeEvidenceClaim(
           if (!(await check())) return;
           continue;
         }
-        await refuse(observation?.reason ?? "unavailable");
+        const issue = observation?.parcelIssue;
+        await refuse(
+          observation?.reason ?? "unavailable",
+          issue
+            ? {
+                missing: "No tracking number found",
+                multiple: "More than one tracking number",
+                different: "Different tracking number",
+              }[issue]
+            : undefined,
+        );
         return;
       }
       const after = await chrome.tabs.get(guarded.tabId).catch(() => null);
@@ -2347,7 +2414,10 @@ async function executeEvidenceClaim(
       )
         return;
       if (observation.kind === "profile") return;
-      if (observation.kind === "tracking") {
+      if (
+        observation.kind === "tracking" ||
+        observation.kind === "parcel_page"
+      ) {
         const current = await currentDocument(guarded.tabId);
         if (
           !read.documentId ||
@@ -2357,9 +2427,26 @@ async function executeEvidenceClaim(
           await refuse("unavailable");
           return;
         }
+        if (observation.kind === "parcel_page") {
+          if (
+            !singleParcelExcerpt(
+              observation.excerpt,
+              observation.trackingNumber,
+            )
+          ) {
+            await refuse(
+              "unavailable",
+              "Couldn’t isolate a single tracking number",
+            );
+            return;
+          }
+          await report({ ...observation, finalUrl: new URL(after.url).origin });
+          return;
+        }
         await report({
           kind: "carrier_tracking",
-          finalUrl: after.url,
+          // Legacy Workers verify the original canonical request. Never forward a redirect token.
+          finalUrl: url,
           trackingNumber: observation.trackingNumber,
           status: observation.status,
         });
@@ -2405,6 +2492,7 @@ async function executeEvidenceClaim(
  */
 export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
+  requestedGrant?: string,
 ): Promise<number> {
   const limit =
     BROWSER_TARGET === "safari" ? Math.min(maxCommands, 1) : maxCommands;
@@ -2419,6 +2507,7 @@ export async function runAgentCommands(
       if (!connection) return;
       const initiatingGrantId = resolveActiveAgentGrantId(connection, state);
       if (!initiatingGrantId) return;
+      if (requestedGrant && requestedGrant !== initiatingGrantId) return;
       const profile = await orderProfile(initiatingGrantId, "amazon");
       const ebayProfile = await orderProfile(initiatingGrantId, "ebay");
       const carriers = await enabledCarriers(initiatingGrantId);
@@ -2429,7 +2518,10 @@ export async function runAgentCommands(
       const discover =
         !isQuietHoursNow(state.config?.config.quietHours) &&
         (carriers.length > 0 || !!profile || !!ebayProfile) &&
-        Date.now() - last >= 15 * 60_000;
+        // A member can ask for one immediate pass. Keep normal claim,
+        // permission and retry checks, including the server's parcel history.
+        (requestedGrant === initiatingGrantId ||
+          Date.now() - last >= 15 * 60_000);
       for (let i = 0; i < limit; i += 1) {
         if (
           resolveActiveAgentGrantId(connection, await readState()) !==
@@ -2447,6 +2539,7 @@ export async function runAgentCommands(
               : {
                   // Outside strict v1 evidence so a rolled-back Worker ignores it.
                   canonicalTracking: true,
+                  parcelReview: true,
                   evidence: {
                     version: BROWSER_EVIDENCE_VERSION,
                     action: "claim",
@@ -2478,6 +2571,7 @@ export async function runAgentCommands(
               initiatingGrantId,
               evidence.data.claim,
               res?.ok === true && res.body.receiptPreview === true,
+              res?.ok === true && res.body.parcelReview === true,
             );
             executed += 1;
           }
