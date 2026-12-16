@@ -3716,7 +3716,7 @@ function tokenSetCorroboratesTitle(
 ): boolean {
   const uniqueTokens = [...new Set(extractAlnumTokens(title))];
   const numericTokens: string[] = [];
-  const unitTokens: string[] = [];
+  const variantTokens: string[] = [];
   const wordTokens: string[] = [];
   for (const tok of uniqueTokens) {
     if (hasAsciiDigit(tok)) {
@@ -3724,27 +3724,32 @@ function tokenSetCorroboratesTitle(
       continue;
     }
     if (EXPENSE_TITLE_UNIT_TOKENS.has(tok)) {
-      unitTokens.push(tok);
+      variantTokens.push(tok);
       continue;
     }
-    if (tok.length >= 1 && !EXPENSE_TITLE_STOP_WORDS.has(tok)) {
+    if (EXPENSE_TITLE_STOP_WORDS.has(tok)) continue;
+    if (tok.length === 1) {
+      variantTokens.push(tok);
+      continue;
+    }
+    if (tok.length >= 2) {
       wordTokens.push(tok);
     }
   }
   if (numericTokens.length === 0 && wordTokens.length === 0) {
     return false;
   }
-  // Require every quantity/size/model number and measurement unit token
-  // independently of word overlap (blocks "12 oz" vs "16 oz" AND "5 lb" vs "5 kg").
+  // Require every quantity/model number, unit, and single-letter size/variant
+  // token independently of word overlap (blocks "12 oz" vs "16 oz", "5 lb" vs
+  // "5 kg", and "Size M" vs "Size L" without inflating the word denominator).
   for (const numTok of numericTokens) {
     if (!tokenSet.has(numTok)) return false;
   }
-  for (const unitTok of unitTokens) {
-    if (!tokenSet.has(unitTok)) return false;
+  for (const varTok of variantTokens) {
+    if (!tokenSet.has(varTok)) return false;
   }
   if (wordTokens.length === 0) return true;
-  // Evaluate distinguishing word tokens independently of shared quantities/units
-  // so "Red Mug 12 oz" requires both "red" and "mug" and cannot match "Blue Mug 12 oz".
+  // Evaluate distinguishing word tokens independently of shared quantities/units/sizes.
   let hits = 0;
   for (const tok of wordTokens) {
     if (tokenSet.has(tok)) hits++;
