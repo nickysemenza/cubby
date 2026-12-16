@@ -25,7 +25,7 @@ import {
 
 const productRow = z.object({
   id: z.uuid(),
-  kind: z.string(),
+  kind: z.string().nullable(),
   stockTracked: z.boolean().nullable(),
   usdaUnavailable: z.boolean().nullable(),
   hasLabelNutrition: z.boolean(),

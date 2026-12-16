@@ -19,11 +19,12 @@ import { ingredientApplicabilityKey } from "./codec";
 import { recipeUsageOut } from "./recipe-fields";
 import { unitMappingOut, unitMappingWithMetadata } from "./unitmapping";
 import { productPricingOut } from "./product-fields";
+import { nonNegativeQuantity } from "./expense-fields";
 const locationAncestorFields = locationListRefOut.shape;
 const locationPathRefFields = locationListRefOut.shape;
 export const productQuantityLedgerOut = z.object({
-  acquiredUnits: z.number().nonnegative(),
-  exitedUnits: z.number().nonnegative(),
+  acquiredUnits: nonNegativeQuantity,
+  exitedUnits: nonNegativeQuantity,
   expectedQuantity: z.number(),
   /**
    * Lines that carry no quantity, so they contribute nothing to the totals

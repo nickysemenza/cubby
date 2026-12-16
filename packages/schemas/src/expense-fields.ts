@@ -84,3 +84,6 @@ export const PRODUCT_QUANTITY_DESCRIPTION =
 export const signedProductQuantity = z
   .number()
   .describe(PRODUCT_QUANTITY_DESCRIPTION);
+
+/** Non-negative product unit total (acquired, exited, knownAcquiredUnits) — fractional, never `.int()`. */
+export const nonNegativeQuantity = z.number().nonnegative();

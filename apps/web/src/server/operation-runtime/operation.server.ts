@@ -216,6 +216,10 @@ function normalizePublicError<TError>(
           : "BAD_REQUEST"),
       message: knownError.message || "The operation could not be completed",
       ...details,
+      ...(knownError.reason === "INVALID_INPUT" &&
+      knownError.cause instanceof z.ZodError
+        ? { validationIssues: validationIssues(knownError.cause) }
+        : {}),
     };
     if (requestId) publicError.requestId = requestId;
     return {

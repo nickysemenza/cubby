@@ -60,9 +60,6 @@ const inputSchema = z.object({
   includeSummaries: z.boolean().optional(),
 });
 
-const filterIdsSchema = z
-  .object({ ids: z.array(z.string()).max(500).optional() })
-  .passthrough();
 const listReadRowsSchema = z.array(listReadRowSchema);
 type SelectedEnvelopeSchema = ReturnType<typeof selectedFieldEnvelopeSchema>;
 const extendChildCount = (schema: SelectedEnvelopeSchema) =>
@@ -84,9 +81,11 @@ export function defineListOperations<
   E extends ListEntity,
   S extends EntityBindingSchemas,
 >(binding: EntityKernelReadBinding<E, S>) {
+  const filterIdsSchema = z
+    .object({ ids: z.array(binding.schemas.id).max(500).optional() })
+    .passthrough();
   const parseFilters = (input: z.output<typeof inputSchema>["filters"]) => {
-    const { ids, ...rest } = filterIdsSchema.parse(input);
-    for (const id of ids ?? []) binding.schemas.id.parse(id);
+    const { ids, ...rest } = parseSchema(filterIdsSchema, input);
     return Object.assign(
       {},
       parseSchema<S["filters"], unknown>(binding.schemas.filters, rest),
