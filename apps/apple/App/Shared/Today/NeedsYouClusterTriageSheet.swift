@@ -17,6 +17,14 @@ final class NeedsYouClusterTriageModel {
     struct Card: Identifiable {
         let id: String
         let question: NeedsYouQuestionWire
+
+        var reviewTitle: String? {
+            guard UUID(uuidString: id) != nil else { return nil }
+            if question.clusterKey?.hasPrefix("nutrition-repair:") == true {
+                return "Review nutrition repair"
+            }
+            return question.isDuplicateOrConflict ? "Compare records" : nil
+        }
     }
 
     static let pageSize = 50
@@ -230,7 +238,7 @@ struct NeedsYouClusterTriageSheet: View {
             NavigationStack {
                 HostedWorkspaceView(
                     surface: .work(cluster: model.clusterKey, question: UUID(uuidString: card.id)),
-                    title: "Review nutrition repair")
+                    title: card.reviewTitle ?? "Review question")
             }
         }
         #if os(macOS)
@@ -275,8 +283,7 @@ struct NeedsYouClusterTriageSheet: View {
                     question: card.question,
                     isAnswering: model.answering.contains(card.id),
                     disabled: model.isApplyingCluster,
-                    openReview: card.question.clusterKey?.hasPrefix("nutrition-repair:") == true
-                        && UUID(uuidString: card.id) != nil ? { webReview = card } : nil
+                    openReview: card.reviewTitle == nil ? nil : { webReview = card }
                 ) { action in
                     let label = card.question.label(for: action, naming: appModel.referenceName)
                     Task { await model.decide(card, action: action, label: label) }
@@ -491,7 +498,10 @@ private struct NeedsYouQuestionCard: View {
         if let openReview {
             Button("Review on web", systemImage: CubbyIcon.openInBrowser.systemName, action: openReview)
                 .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("needsYou.card.reviewNutrition")
+                .accessibilityIdentifier(
+                    question.clusterKey?.hasPrefix("nutrition-repair:") == true
+                        ? "needsYou.card.reviewNutrition" : "needsYou.card.compare"
+                )
         }
         ForEach(question.actions, id: \.id) { action in
             let recommended = action.id == recommendedActionID
