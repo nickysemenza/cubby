@@ -265,7 +265,7 @@ const carriesGeneratedHeader = async (absolutePath: string) => {
  * Deletes files carrying the generated header in an artifact directory that
  * no artifact claims, including wholly retired output directories.
  */
-export const removeExtraArtifactsInScope = async (
+const removeExtraArtifactsInScope = async (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
   globPatterns: readonly string[],
@@ -319,13 +319,27 @@ export const removeExtraArtifactsInScope = async (
   return removed.sort();
 };
 
-export const removeExtraArtifacts = async (
+const generatedRoutes = "apps/web/src/routes/_authenticated/{,*/}*.tsx";
+
+export const removeExtraRoutes = (
+  root: string,
+  artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
+) =>
+  removeExtraArtifactsInScope(
+    root,
+    artifacts.filter(({ relativePath }) =>
+      relativePath.startsWith("apps/web/src/routes/"),
+    ),
+    [generatedRoutes],
+  );
+
+export const removeExtraArtifacts = (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
 ) =>
   removeExtraArtifactsInScope(root, artifacts, [
     "apps/web/src/**/*.gen.ts",
-    "apps/web/src/routes/_authenticated/{,*/}*.tsx",
+    generatedRoutes,
     "packages/schemas/src/**/*.gen.ts",
     "apps/apple/CubbyKit/Sources/**/*.gen.swift",
     "apps/apple/Generated/**/*.swift",
