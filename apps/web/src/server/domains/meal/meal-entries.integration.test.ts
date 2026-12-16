@@ -70,7 +70,7 @@ describe("diary entries over MCP", () => {
   };
   const ok = async (tool: string, action: string, input: object) => {
     const result = await call(tool, action, input);
-    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+    expect(result.isError).not.toBe(true);
     return result.structuredContent;
   };
   const refused = async (tool: string, action: string, input: object) => {
@@ -317,7 +317,13 @@ describe("diary entries over MCP", () => {
       estimate: { method: "photo" as const, note: "half hidden" },
     };
     const logged = await log({
-      foods: [manual(world.first.code, { evidence })],
+      foods: [
+        manual(world.first.code, {
+          evidence,
+          amount: grams(48),
+          isEstimate: true,
+        }),
+      ],
     });
     const id = logged.foods[0]!.id;
     const row = await stored(id);
@@ -330,11 +336,16 @@ describe("diary entries over MCP", () => {
         sourceKind: "manual",
         name: "Oat bar, corrected",
         nutrients: { kcal: 190 },
-        isEstimate: false,
       },
       ctx.actor,
     );
-    expect((await stored(id)).evidence).toEqual(evidence);
+    const original = { ...evidence, nutrients: { kcal: 180, fiber: 3 } };
+    expect(await stored(id)).toMatchObject({
+      evidence: original,
+      isEstimate: true,
+      amountValue: 48,
+      amountUnit: "g",
+    });
 
     await withTransaction(ctx.db, (tx) =>
       moveDiaryEntryTx(
@@ -352,11 +363,11 @@ describe("diary entries over MCP", () => {
       ),
     );
     const moved = await stored(id);
-    expect(moved.evidence).toEqual(evidence);
+    expect(moved.evidence).toEqual(original);
 
     await duplicateMeal(ctx.db, ctx.actor, moved.mealId, "2024-03-09");
     const copied = (await liveFoods()).find((food) => food.id !== id)!;
-    const { localTime: _time, ...repeated } = evidence;
+    const { localTime: _time, ...repeated } = original;
     expect(copied.evidence).toEqual(repeated);
   });
 
@@ -559,14 +570,17 @@ describe("diary entries over MCP", () => {
     const world = await setup();
     const input = {
       idempotencyKey: crypto.randomUUID(),
-      foods: Array.from({length:16}, () => manual(world.first.code)),
+      foods: Array.from({ length: 16 }, () => manual(world.first.code)),
     };
     const [first, replay] = await Promise.all([log(input), log(input)]);
     expect(replay).toEqual(first);
     expect(first.foods).toHaveLength(16);
     expect(await liveFoods()).toHaveLength(16);
     await refused("nutrition", "log_meal", {
-      ...input, date: DAY, mealType:"lunch", foods: input.foods.slice(1)
+      ...input,
+      date: DAY,
+      mealType: "lunch",
+      foods: input.foods.slice(1),
     });
     expect(await liveFoods()).toHaveLength(16);
   });
@@ -591,9 +605,10 @@ describe("diary entries over MCP", () => {
         ],
       });
     const range = { partyId: world.first.code, from: DAY, to: "2024-03-07" };
-    const read = async (input: object) =>
-      {
-      const data = JSON.stringify(await ok("nutrition_read","intake_range",input));
+    const read = async (input: object) => {
+      const data = JSON.stringify(
+        await ok("nutrition_read", "intake_range", input),
+      );
       return rangeOut.parse(JSON.parse(data));
     };
     const pages: z.output<typeof rangeOut>[] = [];

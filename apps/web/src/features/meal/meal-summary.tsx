@@ -1,5 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { MealShortcode, RecipeShortcode } from "@cubby/schemas/identifiers";
+import type {
+  MealShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
 import type { MealNutritionPerson } from "@cubby/schemas/meal";
 import {
   contributesToShoppingList,
@@ -405,9 +408,7 @@ function MealDishes({
         onOpenPortions={preparation.openCurrentPreparation}
       />
     ) : (
-      <Description size="xs">
-        No recipes or leftovers on this meal.
-      </Description>
+      <Description size="xs">No recipes or leftovers on this meal.</Description>
     );
   }
   if (!preparation.loadError) return <LoadingLine label="Loading dishes…" />;
@@ -457,8 +458,7 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
   const canShop =
     meal.recipes.length > 0 &&
     contributesToShoppingList(fieldValueOf(meal.fields.mealKind) ?? "cooked");
-  const toCook =
-    today != null && meal.date >= today && !hasMealPhotos(images);
+  const toCook = today != null && meal.date >= today && !hasMealPhotos(images);
   const [chosenMode, setChosenMode] = useState<MealSummaryMode | null>(null);
   const mode: MealSummaryMode = canShop
     ? (chosenMode ?? (toCook ? "shopping" : "meal"))

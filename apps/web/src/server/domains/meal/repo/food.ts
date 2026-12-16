@@ -65,8 +65,8 @@ import {
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
-import { recordChange } from "~/server/generic/changes/repo/change";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
@@ -433,6 +433,12 @@ async function writeFood(
     ledgerPartyId: eater!.id,
     ...foodSourceValues(input, { productId, ingredientId }, usdaSources),
   };
+  baseValues.isEstimate = input.isEstimate ?? existing.isEstimate;
+  if (input.sourceKind === "manual" && input.amount === undefined)
+    Object.assign(
+      baseValues,
+      optionalAmountToColumns(optionalAmountFromColumns(existing)),
+    );
   // Older clients save USDA entries through the manual editor. Preserve
   // the verified source only while the submitted nutrient values still match.
   if (input.sourceKind === "manual") {
@@ -447,8 +453,9 @@ async function writeFood(
       );
     const previousAmount = optionalAmountFromColumns(existing);
     const sameAmount =
-      !input.amount ||
-      (previousAmount?.value === input.amount.value &&
+      input.amount === undefined ||
+      (input.amount !== null &&
+        previousAmount?.value === input.amount.value &&
         previousAmount.unit === input.amount.unit);
     if (previous?.usda && sameNutrients && sameAmount) {
       baseValues.nutrients = { ...previous, ...submittedNutrients };
@@ -457,6 +464,7 @@ async function writeFood(
     }
   }
   const kept =
+    existing.sourceKind !== "manual" &&
     sourceIdentity(existing) === sourceIdentity(baseValues)
       ? existing.evidence
       : evidenceAfterSourceChange(

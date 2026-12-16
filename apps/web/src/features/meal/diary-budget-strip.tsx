@@ -94,10 +94,7 @@ function BudgetProgress({
     >
       {hasPlans && hasKnownEstimate(row.projected) ? (
         <div
-          className={cn(
-            "absolute inset-y-0 left-0 opacity-25",
-            FILLS[row.key],
-          )}
+          className={cn("absolute inset-y-0 left-0 opacity-25", FILLS[row.key])}
           style={{
             width:
               progress(
@@ -112,10 +109,7 @@ function BudgetProgress({
       hasKnownEstimate(row.actual) &&
       row.actual.upper != null ? (
         <div
-          className={cn(
-            "absolute inset-y-0 left-0 opacity-50",
-            FILLS[row.key],
-          )}
+          className={cn("absolute inset-y-0 left-0 opacity-50", FILLS[row.key])}
           style={{ width: progress(row.actual.upper) + "%" }}
         />
       ) : null}
@@ -143,9 +137,7 @@ function BudgetDetail({
     goalText(row.actualGoal),
   ].filter(Boolean);
   const planned = [
-    projectedHeadroom
-      ? headroomText(projectedHeadroom, kind, row.unit)
-      : null,
+    projectedHeadroom ? headroomText(projectedHeadroom, kind, row.unit) : null,
     goalText(row.projectedGoal),
   ].filter(Boolean);
   return (
@@ -171,9 +163,7 @@ function BudgetDetail({
       {hasPlans ? (
         <dd className="m-0 mt-0.5 text-2xs text-muted-foreground tabular-nums">
           With plans{" "}
-          <SpokenMeasure
-            {...mealMeasureText(row.projected, row.key, target)}
-          />
+          <SpokenMeasure {...mealMeasureText(row.projected, row.key, target)} />
           {planned.length > 0 ? (
             <span className="block">{planned.join(" · ")}</span>
           ) : null}

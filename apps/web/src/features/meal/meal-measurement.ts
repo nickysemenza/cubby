@@ -358,7 +358,10 @@ const YIELD_BASIS_LABELS = {
   actual: "weighed",
   estimated: "estimated",
   recipe: "from the recipe",
-} satisfies Record<Exclude<MealPreparationYieldBasis["kind"], "missing">, string>;
+} satisfies Record<
+  Exclude<MealPreparationYieldBasis["kind"], "missing">,
+  string
+>;
 
 /** What a batch made, keeping a range as a range and naming where it came from. */
 export const preparationYieldText = (basis: MealPreparationYieldBasis) =>

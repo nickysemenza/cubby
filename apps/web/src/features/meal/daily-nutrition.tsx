@@ -93,7 +93,11 @@ const MORE_LOG_MODES = [
   { mode: "barcode", label: "Scan barcode", Icon: LabelsIcon },
   { mode: "voice", label: "Voice", Icon: ActivityIcon },
   { mode: "quick", label: "Quick macros", Icon: CaloriesIcon },
-] as const satisfies readonly { mode: FastLogMode; label: string; Icon: Icon }[];
+] as const satisfies readonly {
+  mode: FastLogMode;
+  label: string;
+  Icon: Icon;
+}[];
 
 type MemberView = LedgerPartyShortcode | "both";
 
@@ -562,11 +566,7 @@ function Diary({
       {nutritionQuery.data ? (
         <DiaryBudgetStrip
           budgets={
-            activeView === "both"
-              ? budgets
-              : activeBudget
-                ? [activeBudget]
-                : []
+            activeView === "both" ? budgets : activeBudget ? [activeBudget] : []
           }
           showMembers={activeView === "both"}
         />
@@ -618,9 +618,7 @@ function Diary({
                   recipes={row?.recipes.map(({ recipe }) => recipe) ?? []}
                   eaters={peopleToRender}
                   members={householdMembers}
-                  onAdd={() =>
-                    setFastLog({ mode: "recent", mealId: entry.id })
-                  }
+                  onAdd={() => setFastLog({ mode: "recent", mealId: entry.id })}
                   actions={foodActions}
                 />
               );

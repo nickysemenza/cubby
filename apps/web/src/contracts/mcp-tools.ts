@@ -53,8 +53,8 @@ import {
   slimUsdaFoodListItem,
 } from "~/contracts/mcp-projections";
 import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
-import { mealContract } from "~/contracts/meal.contract";
 import { mcpContract } from "~/contracts/mcp.contract";
+import { mealContract } from "~/contracts/meal.contract";
 import { photoImportContract } from "~/contracts/photo-import.contract";
 import { productContract } from "~/contracts/product.contract";
 import {

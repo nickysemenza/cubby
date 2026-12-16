@@ -123,9 +123,7 @@ export function EstimateEvidence({
         </div>
       ) : null}
       {coverage?.mean != null ? (
-        <div>
-          Mean across known formulations {value(coverage.mean)}
-        </div>
+        <div>Mean across known formulations {value(coverage.mean)}</div>
       ) : null}
     </div>
   );

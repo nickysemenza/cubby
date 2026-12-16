@@ -40,21 +40,16 @@ import {
   nutritionTotals,
 } from "./nutrition";
 
-export {
-  mealIntakeIntent,
-  mealIntakeState,
-  type MealFoodNutrients,
-  type MealIntakeIntent,
-};
+export { type MealFoodNutrients, type MealIntakeIntent };
 const foodEntryCommon = {
   id: mealFoodEntryId.optional(),
   mealId: mealShortcode,
   ledgerPartyId: ledgerPartyShortcode,
   isEstimate: z
     .boolean()
-    .default(false)
+    .optional()
     .describe(
-      "True when this food entry is a rough ballpark estimate rather than weighed or label-backed.",
+      "True for a rough estimate. Omit to preserve the existing flag on edit or default to false on create.",
     ),
   evidence: mealEntryEvidenceInput
     .nullable()

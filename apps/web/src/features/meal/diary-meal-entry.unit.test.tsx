@@ -152,7 +152,9 @@ it("shows one dish for everyone, each person's range and cost, and links a proxy
     0,
   );
   expect(
-    within(sources).getAllByRole("link", { name: "Review recipe ingredients" })[0],
+    within(sources).getAllByRole("link", {
+      name: "Review recipe ingredients",
+    })[0],
   ).toHaveAttribute("href", expect.stringContaining("RCP-2AAA"));
 
   fireEvent.click(
