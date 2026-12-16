@@ -310,9 +310,7 @@ final class NutritionDiaryModel {
                     }
                     guard let t = response?.days.first(where: { $0.date.rawValue == targetDay })?.targets
                     else { continue }
-                    targets[person.id] = NutritionBudgetTarget(
-                        calories: Double(t.kcal), protein: Double(t.protein ?? 0),
-                        carbs: Double(t.carbs ?? 0), fat: Double(t.fat ?? 0))
+                    targets[person.id] = NutritionBudgetTarget(t)
                 }
             }
             await loadFoodMarks()

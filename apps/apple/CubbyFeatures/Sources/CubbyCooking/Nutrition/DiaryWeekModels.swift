@@ -30,15 +30,21 @@ struct DiaryWeekDaySummary: Identifiable, Hashable, Sendable {
     let eaten: Int
     let planned: Int
     let skipped: Int
-    /// Logged plus assumed-eaten calories.
-    let eatenCalories: MeasuredAmount
-    /// Eaten plus planned calories.
-    let projectedCalories: MeasuredAmount
-    let hasEstimates: Bool
+    /// Logged plus assumed-eaten food. Empty, not missing, when nothing is eaten.
+    let actual: MacroRollup
+    /// Eaten plus planned food.
+    let projected: MacroRollup
     let review: DayCompletenessReview?
     let reviewNote: String?
-    /// That day's active calorie target, when the person has one.
-    let targetKcal: Double?
+    /// The target active on that day, when the person has one.
+    let target: NutritionBudgetTarget?
+    /// The day's largest calorie sources and gaps. Nil when the server sent none.
+    let contributors: DiaryDayCalorieContributors?
+
+    var eatenCalories: MeasuredAmount { actual.calories }
+    var projectedCalories: MeasuredAmount { projected.calories }
+    var hasEstimates: Bool { actual.hasEstimates || projected.hasEstimates }
+    var targetKcal: Double? { target?.calories }
 
     /// `true` when the stored review says the day is not a complete record.
     var isReviewedIncomplete: Bool {

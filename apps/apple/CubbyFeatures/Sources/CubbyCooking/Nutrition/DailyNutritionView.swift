@@ -17,6 +17,8 @@ package struct DailyNutritionView: View {
             slot: DiaryMealSlot?)
         case dayReview
         case targets
+        case insights
+        case foodSource(DiaryEntrySelection)
 
         var id: String {
             switch self {
@@ -37,6 +39,10 @@ package struct DailyNutritionView: View {
                 return "dayReview"
             case .targets:
                 return "targets"
+            case .insights:
+                return "insights"
+            case .foodSource(let entry):
+                return "foodSource:\(entry.id)"
             }
         }
     }
@@ -184,14 +190,12 @@ package struct DailyNutritionView: View {
                     DiaryBudgetHeaderView(
                         model: diary,
                         onEditTargets: { activeSheet = .targets },
-                        onOpenSharedPortions: {
-                            activeSheet = .sharedPortions(slot: .dinner, mealID: nil, mealRecipeID: nil)
-                        }
+                        onOpenDetails: { activeSheet = .insights }
                     )
 
                     if selection == nil {
                         DiaryQuickCaptureBar(
-                            hasLeftovers: !diary.openPreparations.isEmpty,
+                            openBatches: diary.openPreparations.count,
                             onQuickMacros: {
                                 activeSheet = .quickLog(
                                     mode: .quickMacros, slot: defaultSlot, mealID: nil, editing: nil)
@@ -202,8 +206,7 @@ package struct DailyNutritionView: View {
                             },
                             onRepeatDay: {
                                 activeSheet = .repeatSheet(focusedMeal: nil)
-                            },
-                            onSelect: { selection = [] }
+                            }
                         )
                     }
 
@@ -273,6 +276,24 @@ package struct DailyNutritionView: View {
             }.onDisappear {
                 Task { await diary.load() }
             }
+        case .insights:
+            NutritionInsightsView(
+                diary: diary,
+                onSelectDay: { day in
+                    selectedDay = day
+                    activeSheet = nil
+                },
+                onEditTargets: { activeSheet = .targets })
+        case .foodSource(let entry):
+            NavigationStack {
+                FoodSourceView(entry: entry, client: diary.client)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { activeSheet = nil }
+                        }
+                    }
+                    .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+            }
         }
     }
 
@@ -303,7 +324,8 @@ package struct DailyNutritionView: View {
             },
             onDeleteFood: { food, personID in
                 pendingDelete = [DiaryEntrySelection(food: food, personID: personID)]
-            }
+            },
+            onShowSources: { activeSheet = .foodSource($0) }
         )
     }
 
@@ -488,6 +510,9 @@ package struct DailyNutritionView: View {
                 .keyboardShortcut("t", modifiers: .command)
                 .disabled(isToday)
                 Divider()
+                Button("Nutrition details", systemImage: CubbyIcon.breakdown.systemName) {
+                    activeSheet = .insights
+                }
                 Button("Trend and program", systemImage: CubbyIcon.trend.systemName) {
                     activeSheet = .targets
                 }
