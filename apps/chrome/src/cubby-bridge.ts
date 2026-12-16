@@ -22,18 +22,18 @@
 
   type BridgeWindow = Window & { [CLEANUP_KEY]?: () => void };
 
-  let version: string | null = null;
+  const hostWindow = window as BridgeWindow;
+  let version: string;
   try {
     version = chrome.runtime.getManifest().version;
+    // Retire the previous listener before publishing this installation.
+    hostWindow[CLEANUP_KEY]?.();
     document.documentElement.dataset["cubbyCaptureVersion"] = version;
     document.documentElement.dataset["cubbyCaptureBridgeProtocol"] =
       String(BRIDGE_PROTOCOL);
   } catch {
     return;
   }
-
-  const hostWindow = window as BridgeWindow;
-  hostWindow[CLEANUP_KEY]?.();
 
   const isContextInvalidated = (error: unknown): boolean => {
     if (!chrome.runtime?.id) return true;
@@ -43,13 +43,9 @@
 
   const detach = () => {
     window.removeEventListener("message", onMessage);
-    if (hostWindow[CLEANUP_KEY] === detach) {
-      delete hostWindow[CLEANUP_KEY];
-    }
-    if (
-      version &&
-      document.documentElement.dataset["cubbyCaptureVersion"] === version
-    ) {
+    if (hostWindow[CLEANUP_KEY] !== detach) return;
+    delete hostWindow[CLEANUP_KEY];
+    if (document.documentElement.dataset["cubbyCaptureVersion"] === version) {
       delete document.documentElement.dataset["cubbyCaptureVersion"];
       delete document.documentElement.dataset["cubbyCaptureBridgeProtocol"];
     }

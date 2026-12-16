@@ -766,20 +766,30 @@ test("listing URLs without structured metadata detect as products cleanly and kn
   }
 });
 
-test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and answers ping", async () => {
+test("Cubby-origin bridge survives reinjection and reports session changes", async () => {
   const harness = await launch("consented");
   try {
     const cubbyPage = await harness.context.newPage();
     await cubbyPage.goto(harness.mock.origin + "/settings", {
       waitUntil: "domcontentloaded",
     });
-    await expect
-      .poll(() =>
-        cubbyPage.evaluate(
-          () => document.documentElement.dataset["cubbyCaptureVersion"] ?? null,
-        ),
-      )
-      .toBe("2.72.0");
+    const html = cubbyPage.locator("html");
+    await expect(html).toHaveAttribute("data-cubby-capture-version", "2.72.0");
+
+    // Startup can inject the bridge again after the manifest script ran.
+    await harness.worker.evaluate(async (url) => {
+      const tab = (await chrome.tabs.query({})).find((t) => t.url === url);
+      await chrome.scripting.executeScript({
+        target: { tabId: tab!.id! },
+        files: ["cubby-bridge.js"],
+      });
+    }, cubbyPage.url());
+    expect(await html.getAttribute("data-cubby-capture-version")).toBe(
+      "2.72.0",
+    );
+    expect(await html.getAttribute("data-cubby-capture-bridge-protocol")).toBe(
+      "2",
+    );
 
     const bridgeCall = (
       command: string,
