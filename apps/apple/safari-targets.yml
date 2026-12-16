@@ -1,0 +1,95 @@
+# Shared by the app and the package-free Safari build check.
+options:
+  bundleIdPrefix: com.nickysemenza
+  createIntermediateGroups: true
+  groupSortPosition: top
+  deploymentTarget:
+    iOS: "27.0"
+    macOS: "27.0"
+  xcodeVersion: "27.0"
+
+# MARKETING_VERSION comes from APPLE_MARKETING_VERSION (`pnpm generate`).
+configFiles:
+  Debug: Generated/AppleVersion.xcconfig
+  Release: Generated/AppleVersion.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: YES
+    COMPILATION_CACHE_ENABLE_CACHING: YES
+    SWIFT_ENABLE_PREFIX_MAPPING: YES
+    CLANG_ENABLE_PREFIX_MAPPING: YES
+    # Compiler CAS is concurrent and content-addressed; build databases stay local.
+    COMPILATION_CACHE_CAS_PATH: "$(HOME)/Library/Caches/cubby/xcode"
+    COMPILATION_CACHE_LIMIT_SIZE: 10G
+    # The xcframework and generated sources come from outside the Xcode build graph.
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # build-rust.sh produces Apple-silicon slices only (no x86_64 simulator), so a
+    # `generic/platform=iOS Simulator` build must not try to link an Intel slice.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    CODE_SIGN_STYLE: Automatic
+    # Local default; TestFlight releases pass their build number.
+    CURRENT_PROJECT_VERSION: "2"
+
+targetTemplates:
+  CubbySafariExtension:
+    type: app-extension
+    sources:
+      - path: App/SafariExtension/SafariWebExtensionHandler.swift
+      # Share the session codec and Keychain queries without linking the full app client.
+      - path: CubbyKit/Sources/CubbyKit/Auth/CubbyCredential.swift
+      - path: CubbyKit/Sources/CubbyKit/Auth/SessionTokenStore.swift
+      - path: CubbyKit/Sources/CubbyKit/Auth/KeychainSessionTokenStore.swift
+    dependencies:
+      - sdk: SafariServices.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CUBBY_APP_BUNDLE_IDENTIFIER).SafariExtension
+        INFOPLIST_FILE: App/SafariExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/SafariExtension/${plat}.entitlements
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: "$(CUBBY_SAFARI_EXTENSION_PROVISIONING_PROFILE_SPECIFIER)"
+    postBuildScripts:
+      # Copies the built Safari Web Extension bundle directly into the
+      # extension's resources root (Contents/Resources on macOS; .appex root on
+      # iOS) before CodeSign so manifest.json, JS, icons/, and wasm/ are sealed.
+      - name: Copy Safari Web Extension resources
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          src="${PROJECT_DIR}/App/SafariExtension/dist"
+          dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          if [ ! -f "${src}/manifest.json" ] || [ ! -f "${src}/wasm/cubby_capture_bg.wasm" ]; then
+            echo "error: Safari Web Extension bundle missing at ${src}; run 'node tools/ensure.ts safari-extension' from the repo root."
+            exit 1
+          fi
+          mkdir -p "${dest}"
+          rm -rf "${dest}/wasm" "${dest}/icons"
+          cp -R "${src}/." "${dest}/"
+targets:
+  CubbySafariExtension-iOS:
+    templates: [CubbySafariExtension]
+    templateAttributes: { plat: iOS }
+    platform: iOS
+  CubbySafariExtension-macOS:
+    templates: [CubbySafariExtension]
+    templateAttributes: { plat: macOS }
+    platform: macOS
+    configFiles:
+      Debug: Generated/MacDebugAppIdentity.xcconfig
+schemes:
+  CubbySafariExtension-macOS:
+    build:
+      targets:
+        CubbySafariExtension-macOS: all
+  CubbySafariExtension-iOS:
+    build:
+      targets:
+        CubbySafariExtension-iOS: all

@@ -11,6 +11,7 @@ import { runSyncChecked } from "cubby/tooling/run";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const APPLE = join(ROOT, "apps/apple");
 const PROJECT = join(APPLE, "Cubby.xcodeproj");
+const SAFARI_PROJECT = join(APPLE, "CubbySafariCheck.xcodeproj");
 const DERIVED = join(APPLE, "DerivedData");
 
 // Package checkouts and build databases stay checkout-local. Only the compiler's
@@ -90,14 +91,19 @@ export const runBuildCheck = (scope: string | undefined) => {
   // `checkApple` and CI already ran codegen before invoking `build-check`.
   process.env.CUBBY_GENERATE_DONE = "1";
 
-  // Host tests and Safari checks run serially against the same Xcode project.
-  // Reuse its package graph and keep app products in their own directory.
-  const derived = scope === "app" ? DERIVED : join(APPLE, "DerivedData-Host");
   if (scope === "safari") {
+    // These targets share the app's build settings and sources, and have no
+    // Swift package dependencies. Avoid loading the app's package graph.
+    runSyncChecked(
+      "xcodegen",
+      ["generate", "--spec", join(APPLE, "safari-check.yml"), "--use-cache"],
+      ROOT,
+    );
+    const derived = join(APPLE, "DerivedData-Safari");
     for (const platform of ["macOS", "iOS"]) {
       const mac = platform === "macOS";
       const scheme = `CubbySafariExtension-${platform}`;
-      build(scheme, mac, derived, "build");
+      build(scheme, mac, derived, "build", SAFARI_PROJECT);
       const config = mac ? "Debug" : "Debug-iphonesimulator";
       verifySafariBundle(
         join(derived, "Build/Products", config, scheme + ".appex"),
@@ -111,18 +117,24 @@ export const runBuildCheck = (scope: string | undefined) => {
   build(
     host ? "Cubby-Host-Tests" : "Cubby-iOS-Check",
     host,
-    derived,
+    host ? join(APPLE, "DerivedData-Host") : DERIVED,
     host ? "test" : "build-for-testing",
   );
 };
 
-function build(scheme: string, mac: boolean, derived: string, action: string) {
+function build(
+  scheme: string,
+  mac: boolean,
+  derived: string,
+  action: string,
+  project = PROJECT,
+) {
   const ci = !!process.env.CI;
   runSyncChecked(
     "xcodebuild",
     [
       "-project",
-      PROJECT,
+      project,
       "-scheme",
       scheme,
       "-configuration",
