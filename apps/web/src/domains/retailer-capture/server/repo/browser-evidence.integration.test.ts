@@ -96,7 +96,9 @@ describe("browser evidence acquisition", () => {
   }
 
   it("shares one quiet case, leases only to the approved profile, and resumes after every verified page", async () => {
-    const { db, other, approval, send, now } = await setup();
+    const { db, other, approval, send: request } = await setup();
+    const now = at("2026-12-16T08:00:00Z"); // Midnight. Explicit checks still run.
+    const send = (input: BrowserEvidenceRequest) => request(input, now);
     const first = await send({ action: "approve", version, approval });
     expect(first).toMatchObject({ state: "waiting", run: expect.any(String) });
     expect(await send({ action: "approve", version, approval })).toEqual(first);
@@ -110,9 +112,6 @@ describe("browser evidence acquisition", () => {
     ).toMatchObject({ state: "unavailable", run: null });
     expect(
       await handleBrowserEvidence(db, other, { action: "claim", version }, now),
-    ).toMatchObject({ claim: null });
-    expect(
-      await send({ action: "claim", version }, at("2026-12-16T08:00:00Z")),
     ).toMatchObject({ claim: null });
 
     for (let page = 1; page <= 9; page += 1) {
@@ -327,6 +326,25 @@ describe("browser evidence acquisition", () => {
     };
     return { db, q, mail, send, orderId, request, approval };
   }
+
+  it("leaves unattended orders asleep on a manual overnight wake", async () => {
+    const { send, request } = await missingOrder();
+    const night = at("2026-12-16T07:00:00Z");
+    expect(await send(request, night)).toMatchObject({ claim: null });
+    const first = await send(request, new Date(night.getTime() - 1000));
+    if (first.action !== "claim" || !first.claim?.automatic)
+      throw new Error("Missing automatic claim");
+    const { run, lease } = first.claim;
+    expect(
+      await send({ action: "check", version, run, lease }, night),
+    ).toMatchObject({ accepted: false });
+    expect(
+      await send(
+        request,
+        new Date(night.getTime() + BROWSER_EVIDENCE_LEASE_MS),
+      ),
+    ).toMatchObject({ claim: null });
+  });
 
   it("uses verified sender attribution for inferred waits and rejects late results after mailbox withdrawal", async () => {
     const { db, q, mail, send, orderId, request } = await missingOrder();

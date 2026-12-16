@@ -4,7 +4,7 @@ Shared across `record-work`, `product-enrichment`, and `purchase-import` for any
 retailer or site account needed to verify an order, purchaser, or exact product
 variant.
 
-Start with [Retailer intake](../../../../docs/guide/work-queue.md#retailer-intake). Use CDP for an authorized backlog or exception after retained evidence and exports fall short. An extension grant never authorizes crawling.
+Start with [Retailer intake](../../../../docs/guide/work-queue.md#retailer-intake). Check retained evidence and official exports before opening Chrome. An extension grant never authorizes crawling.
 
 ## Start with the installed Cubby Capture
 
@@ -14,11 +14,7 @@ If the socket is missing, compare the installed extension ID with the native hos
 
 ## Use Google Chrome for deeper inspection
 
-When evidence requires a retailer or site account, inspect it in the member's
-Google Chrome rather than relying on a logged-out preview, server fetch, or
-generic web search. **Prefer Chrome Remote Debugging (CDP) over GUI computer
-use** whenever available — multi-order capture waves observed 10–50× faster
-receipt reads while avoiding accessibility-tree timeouts and focus stealing:
+Use a shared Run for follow-up reads. If the installed client cannot reach an authorized step, record the gap and try Chrome computer use. Reserve a separately approved CDP session for missing capabilities such as waiting for content across navigations in one tab. Never start a debugging session just because the site requires sign-in.
 
 1. **Operational sequence for [chrome-cdp-bridge.mjs](../scripts/chrome-cdp-bridge.mjs):**
    - **Probe and reuse first:** Run `node .agents/skills/record-work/scripts/chrome-cdp-bridge.mjs ping`. If a healthy listener is already running on the user-private (`0700`) socket dir, reuse it — never start a duplicate daemon or open/close a fresh WebSocket per command (Chrome 136+ prompts _"Allow remote debugging?"_ on every new browser WebSocket).
@@ -40,8 +36,7 @@ receipt reads while avoiding accessibility-tree timeouts and focus stealing:
      login, bypassing a CAPTCHA/waiting room, or pivoting to Google or general
      public search. Never store authentication state or cookies in Cubby notes.
    - **Browser host unavailable:** Distinguish a signed-out retailer from
-     missing browser access. When neither Chrome CDP nor computer use is
-     available in the current session, report that execution limitation
+     missing browser access. When Capture, computer use and CDP are all unavailable in the current session, report that execution limitation
      explicitly and leave the gap open instead of guessing from public previews
      or recording `research_no_public_source`, `research_not_identifiable`, or
      `unavailable`.

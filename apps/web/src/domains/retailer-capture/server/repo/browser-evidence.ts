@@ -583,8 +583,15 @@ async function discoverEvidence(
   grantScope: SQL,
   quiet: boolean,
 ): Promise<BrowserEvidenceResponse> {
-  const { action, version } = request;
-  if (quiet) return { action, version, claim: null };
+  // Explicit wakes may continue an approved case overnight. Never discover
+  // new work or lease an unattended case in that window.
+  if (quiet)
+    return claimBrowserEvidence(
+      tx,
+      grant,
+      and(owner, grantScope, sql`${run.input}->>'automatic' is null`),
+      now,
+    );
   const carriers = request.carriers ?? [];
   const scope = and(
     owner,
@@ -747,7 +754,7 @@ export async function handleBrowserEvidence(
     }
 
     if (
-      quiet ||
+      (quiet && input.automatic) ||
       row.status !== "paused_offline" ||
       row.dispatchEventId !== request.lease ||
       !eligibleState(input, now) ||

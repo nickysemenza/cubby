@@ -1923,7 +1923,7 @@ async function executeEvidenceClaim(
         (claim.target.kind === "carrier_tracking" &&
           (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
-      !isQuietHoursNow(state.config?.config.quietHours) &&
+      (!claim.automatic || !isQuietHoursNow(state.config?.config.quietHours)) &&
       resolveActiveAgentGrantId(connection, state) === grantId
     );
   };
@@ -2135,6 +2135,7 @@ export async function runAgentCommands(
         (await chrome.storage.local.get(lastKey))[lastKey] ?? 0,
       );
       const discover =
+        !isQuietHoursNow(state.config?.config.quietHours) &&
         (carriers.length > 0 || !!profile || !!ebayProfile) &&
         Date.now() - last >= 15 * 60_000;
       for (let i = 0; i < limit; i += 1) {
@@ -2149,21 +2150,19 @@ export async function runAgentCommands(
           "commands/next",
           {
             method: "POST",
-            body:
-              !supportsBrowserEvidence ||
-              isQuietHoursNow(state.config?.config.quietHours)
-                ? {}
-                : {
-                    evidence: {
-                      version: BROWSER_EVIDENCE_VERSION,
-                      action: "claim",
-                      ...(discover && {
-                        carriers,
-                        amazonProfile: profile,
-                        ebayProfile,
-                      }),
-                    },
+            body: !supportsBrowserEvidence
+              ? {}
+              : {
+                  evidence: {
+                    version: BROWSER_EVIDENCE_VERSION,
+                    action: "claim",
+                    ...(discover && {
+                      carriers,
+                      amazonProfile: profile,
+                      ebayProfile,
+                    }),
                   },
+                },
             expectedGrantId: initiatingGrantId,
           },
         ).catch(() => null);
