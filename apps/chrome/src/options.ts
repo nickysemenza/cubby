@@ -497,7 +497,7 @@ async function pollActiveRunOnce() {
     return;
   }
   const activeCodes = new Set(session.activeRuns.map((r) => r.runShortcode));
-  for (const code of [...liveRunStatusByCode.keys()]) {
+  for (const code of liveRunStatusByCode.keys()) {
     if (!activeCodes.has(code)) {
       liveRunStatusByCode.delete(code);
       lastRunProposalStatusByCode.delete(code);
@@ -1381,6 +1381,49 @@ function buildRunActionBar(options: {
   return actions;
 }
 
+function buildRunSwitcher(
+  session: SessionState,
+  activeShortcode: string,
+): HTMLElement {
+  const switcher = element("div", { className: "run-switcher" });
+  for (const item of session.activeRuns) {
+    const itemStatus = liveRunStatusByCode.get(item.runShortcode);
+    const isSelected = item.runShortcode === activeShortcode;
+    const tabBtn = element("button", {
+      className: isSelected ? "run-tab active" : "run-tab",
+    });
+    tabBtn.type = "button";
+    const dotCls =
+      itemStatus?.pendingProposal?.status === "proposed" ||
+      itemStatus?.pendingIntervention
+        ? "run-tab-dot warn"
+        : itemStatus?.status === "completed" || item.terminal
+          ? "run-tab-dot done"
+          : "run-tab-dot live";
+    tabBtn.append(
+      element("span", { className: dotCls }),
+      element("span", {
+        className: "run-tab-label",
+        text: item.targetLabel || item.runShortcode,
+      }),
+    );
+    tabBtn.addEventListener("click", () => {
+      if (isSelected) return;
+      liveRunStatus = liveRunStatusByCode.get(item.runShortcode) ?? null;
+      lastRenderedRunSig = "";
+      void sendToWorker({
+        type: "select-active-run",
+        runShortcode: item.runShortcode,
+      }).then(() => {
+        void render();
+        void pollActiveRunOnce();
+      });
+    });
+    switcher.append(tabBtn);
+  }
+  return switcher;
+}
+
 function renderActiveRun(state: ExtensionState, session: SessionState) {
   const section = byId("active-run-section");
   const card = byId("active-run");
@@ -1442,43 +1485,7 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   card.replaceChildren();
 
   if (session.activeRuns.length > 1) {
-    const switcher = element("div", { className: "run-switcher" });
-    for (const item of session.activeRuns) {
-      const itemStatus = liveRunStatusByCode.get(item.runShortcode);
-      const isSelected = item.runShortcode === run.runShortcode;
-      const tabBtn = element("button", {
-        className: isSelected ? "run-tab active" : "run-tab",
-      });
-      tabBtn.type = "button";
-      const dotCls =
-        itemStatus?.pendingProposal?.status === "proposed" ||
-        itemStatus?.pendingIntervention
-          ? "run-tab-dot warn"
-          : itemStatus?.status === "completed" || item.terminal
-            ? "run-tab-dot done"
-            : "run-tab-dot live";
-      tabBtn.append(
-        element("span", { className: dotCls }),
-        element("span", {
-          className: "run-tab-label",
-          text: item.targetLabel || item.runShortcode,
-        }),
-      );
-      tabBtn.addEventListener("click", () => {
-        if (isSelected) return;
-        liveRunStatus = liveRunStatusByCode.get(item.runShortcode) ?? null;
-        lastRenderedRunSig = "";
-        void sendToWorker({
-          type: "select-active-run",
-          runShortcode: item.runShortcode,
-        }).then(() => {
-          void render();
-          void pollActiveRunOnce();
-        });
-      });
-      switcher.append(tabBtn);
-    }
-    card.append(switcher);
+    card.append(buildRunSwitcher(session, run.runShortcode));
   }
 
   const badge = runStatusBadge(status);
@@ -2045,7 +2052,9 @@ function launchInvestigate(options: {
     targetKind: options.targetKind,
     shortcode: options.shortcode,
     ...(options.url ? { url: options.url } : {}),
-    ...(options.info.tab.id !== undefined ? { tabId: options.info.tab.id } : {}),
+    ...(options.info.tab.id !== undefined
+      ? { tabId: options.info.tab.id }
+      : {}),
     ...(options.focusOrderIds?.length
       ? { focusOrderIds: options.focusOrderIds }
       : {}),
@@ -2590,7 +2599,12 @@ function renderProductMemory(
       : dated
         ? `${stock} · verified ${dated}`
         : stock;
-    addFact(facts, "On hand", stockText, product.stockStale ? "warn" : undefined);
+    addFact(
+      facts,
+      "On hand",
+      stockText,
+      product.stockStale ? "warn" : undefined,
+    );
   }
   if (product.purchaseCount > 0) {
     const histWrap = element("span");
@@ -2744,7 +2758,9 @@ function renderRecipeMemory(
     );
     if (pantry.shortfalls.length > 0) {
       const formatted = pantry.shortfalls
-        .map((item) => (item.needed ? `${item.name} (${item.needed})` : item.name))
+        .map((item) =>
+          item.needed ? `${item.name} (${item.needed})` : item.name,
+        )
         .join(", ");
       addFact(facts, "Need to buy", formatted, "warn");
     } else if (pantry.missingNames.length > 0) {
@@ -3271,6 +3287,137 @@ let selectedProjectSaveTarget: {
 let projectSaveSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let projectSaveSearchSeq = 0;
 
+let projectSaveListenersWired = false;
+let projectSaveContext: {
+  origin: string;
+  installationId: string;
+  safeUrl: string;
+  title: string;
+  productShortcode?: string;
+} | null = null;
+
+function wireProjectSaveListenersOnce() {
+  if (projectSaveListenersWired) return;
+  projectSaveListenersWired = true;
+  const quickBox = byId("project-save-quick");
+  const searchInput = byId<HTMLInputElement>("project-save-search");
+  const resultsEl = byId("project-save-results");
+  const noteInput = byId<HTMLInputElement>("project-save-note");
+  const saveBtn = byId<HTMLButtonElement>("project-save-btn");
+  const statusEl = byId("project-save-status");
+
+  searchInput.addEventListener("input", () => {
+    if (projectSaveSearchTimer !== null) {
+      clearTimeout(projectSaveSearchTimer);
+      projectSaveSearchTimer = null;
+    }
+    const ctx = projectSaveContext;
+    const q = searchInput.value.trim();
+    const seq = ++projectSaveSearchSeq;
+    if (!ctx || q.length < 2) {
+      resultsEl.hidden = true;
+      resultsEl.replaceChildren();
+      return;
+    }
+    projectSaveSearchTimer = setTimeout(() => {
+      projectSaveSearchTimer = null;
+      void sendToWorker<SearchResponse | null>({
+        type: "search",
+        query: q,
+        limit: 6,
+        kinds: ["project", "task"],
+        expectedOrigin: ctx.origin,
+        expectedInstallationId: ctx.installationId,
+      })
+        .catch(() => null)
+        .then((res) => {
+          if (seq !== projectSaveSearchSeq) return;
+          resultsEl.replaceChildren();
+          const items = (res?.results ?? []).filter(
+            (item) => item.kind === "project" || item.kind === "task",
+          );
+          if (items.length === 0) {
+            resultsEl.hidden = true;
+            return;
+          }
+          for (const item of items) {
+            const li = element("li");
+            const btn = element("button", {
+              className: "search-hit",
+              text: `${item.title} (${item.shortcode})`,
+            });
+            btn.type = "button";
+            btn.addEventListener("click", () => {
+              selectedProjectSaveTarget = {
+                kind: item.kind as "project" | "task",
+                shortcode: item.shortcode,
+                title: item.title,
+              };
+              for (const el of quickBox.querySelectorAll(".quick-chip")) {
+                el.classList.remove("selected");
+              }
+              resultsEl.hidden = true;
+              saveBtn.disabled = false;
+              saveBtn.textContent = `Save to ${item.title}`;
+            });
+            li.append(btn);
+            resultsEl.append(li);
+          }
+          resultsEl.hidden = false;
+        });
+    }, 180);
+  });
+
+  saveBtn.addEventListener("click", () => {
+    const target = selectedProjectSaveTarget;
+    const ctx = projectSaveContext;
+    if (!target || !ctx) return;
+    saveBtn.disabled = true;
+    statusEl.hidden = false;
+    statusEl.classList.remove("problem");
+    statusEl.textContent = "Saving…";
+    const note = noteInput.value.trim();
+    void sendToWorker<
+      { ok: true; result: QuickActionResponse } | { ok: false; message: string }
+    >({
+      type: "quick-action",
+      action: {
+        action: "save_page_to_project",
+        target:
+          target.kind === "project"
+            ? { kind: "project", shortcode: target.shortcode }
+            : { kind: "task", shortcode: target.shortcode },
+        url: ctx.safeUrl,
+        title: ctx.title,
+        ...(note ? { note } : {}),
+        ...(ctx.productShortcode
+          ? { productShortcode: ctx.productShortcode }
+          : {}),
+      },
+    })
+      .catch(() => null)
+      .then((res) => {
+        saveBtn.disabled = false;
+        statusEl.replaceChildren();
+        if (!res?.ok) {
+          statusEl.classList.add("problem");
+          statusEl.textContent = res?.message ?? "Could not save to Cubby.";
+          return;
+        }
+        statusEl.classList.remove("problem");
+        statusEl.append(
+          element("span", { text: res.result.summary }),
+          " ",
+          link(
+            new URL(res.result.entityUrl, ctx.origin).href,
+            "Open ↗",
+            "order-link",
+          ),
+        );
+      });
+  });
+}
+
 function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
   const drawer = byId<HTMLDetailsElement>("project-save-drawer");
   const connection = state.connection;
@@ -3284,10 +3431,21 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
     !safeUrl ||
     !isHttpsUrl(safeUrl)
   ) {
+    projectSaveContext = null;
     drawer.hidden = true;
     return;
   }
   drawer.hidden = false;
+  projectSaveContext = {
+    origin: connection.origin,
+    installationId: connection.installationId,
+    safeUrl,
+    title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
+    ...(info.context?.product?.shortcode
+      ? { productShortcode: info.context.product.shortcode }
+      : {}),
+  };
+  wireProjectSaveListenersOnce();
 
   const recentProjects = info.context?.recentProjects ?? [];
   const nextKey = `${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
@@ -3342,115 +3500,6 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
     }
     syncSaveBtn();
   }
-
-  searchInput.oninput = () => {
-    if (projectSaveSearchTimer !== null) {
-      clearTimeout(projectSaveSearchTimer);
-      projectSaveSearchTimer = null;
-    }
-    const q = searchInput.value.trim();
-    const seq = ++projectSaveSearchSeq;
-    if (q.length < 2) {
-      resultsEl.hidden = true;
-      resultsEl.replaceChildren();
-      return;
-    }
-    const boundOrigin = connection.origin;
-    const boundInstallationId = connection.installationId;
-    projectSaveSearchTimer = setTimeout(() => {
-      projectSaveSearchTimer = null;
-      void sendToWorker<SearchResponse | null>({
-        type: "search",
-        query: q,
-        limit: 6,
-        kinds: ["project", "task"],
-        expectedOrigin: boundOrigin,
-        expectedInstallationId: boundInstallationId,
-      })
-        .catch(() => null)
-        .then((res) => {
-          if (seq !== projectSaveSearchSeq) return;
-          resultsEl.replaceChildren();
-          const items = (res?.results ?? []).filter(
-            (item) => item.kind === "project" || item.kind === "task",
-          );
-          if (items.length === 0) {
-            resultsEl.hidden = true;
-            return;
-          }
-          for (const item of items) {
-            const li = element("li");
-            const btn = element("button", {
-              className: "search-hit",
-              text: `${item.title} (${item.shortcode})`,
-            });
-            btn.type = "button";
-            btn.addEventListener("click", () => {
-              selectedProjectSaveTarget = {
-                kind: item.kind as "project" | "task",
-                shortcode: item.shortcode,
-                title: item.title,
-              };
-              for (const el of quickBox.querySelectorAll(".quick-chip")) {
-                el.classList.remove("selected");
-              }
-              resultsEl.hidden = true;
-              syncSaveBtn();
-            });
-            li.append(btn);
-            resultsEl.append(li);
-          }
-          resultsEl.hidden = false;
-        });
-    }, 180);
-  };
-
-  saveBtn.onclick = () => {
-    const target = selectedProjectSaveTarget;
-    if (!target) return;
-    saveBtn.disabled = true;
-    statusEl.hidden = false;
-    statusEl.classList.remove("problem");
-    statusEl.textContent = "Saving…";
-    const note = noteInput.value.trim();
-    const matchedProduct = info.context?.product?.shortcode;
-    void sendToWorker<
-      { ok: true; result: QuickActionResponse } | { ok: false; message: string }
-    >({
-      type: "quick-action",
-      action: {
-        action: "save_page_to_project",
-        target:
-          target.kind === "project"
-            ? { kind: "project", shortcode: target.shortcode }
-            : { kind: "task", shortcode: target.shortcode },
-        url: safeUrl,
-        title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
-        ...(note ? { note } : {}),
-        ...(matchedProduct ? { productShortcode: matchedProduct } : {}),
-      },
-    })
-      .catch(() => null)
-      .then((res) => {
-        saveBtn.disabled = false;
-        statusEl.replaceChildren();
-        if (!res?.ok) {
-          statusEl.classList.add("problem");
-          statusEl.textContent = res?.message ?? "Could not save to Cubby.";
-          return;
-        }
-        statusEl.classList.remove("problem");
-        statusEl.append(
-          element("span", { text: res.result.summary }),
-          " ",
-          link(
-            new URL(res.result.entityUrl, connection.origin).href,
-            "Open ↗",
-            "order-link",
-          ),
-        );
-      });
-  };
 }
 
 let statementDrawerKey = "";
@@ -3521,71 +3570,48 @@ function renderStatementBucket(
   return wrap;
 }
 
-function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
-  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
-  const connection = state.connection;
-  const safeUrl = info.detected?.pageUrl ?? bareUrl(info.url);
-  if (
-    !connection ||
-    connection.refusedAt ||
-    connection.signedOut ||
-    info.tab.id === undefined ||
-    !safeUrl ||
-    !isHttpsUrl(safeUrl)
-  ) {
-    drawer.hidden = true;
-    return;
-  }
-  drawer.hidden = false;
+let statementListenersWired = false;
+let statementContext: {
+  origin: string;
+  connKey: string;
+  tabId: number;
+} | null = null;
 
+function populateStatementAccounts(
+  accounts: StatementDiffResponse["accounts"],
+) {
+  const accountSelect = byId<HTMLSelectElement>("statement-account");
+  const compareBtn = byId<HTMLButtonElement>("statement-compare-btn");
+  const prev = accountSelect.value;
+  accountSelect.replaceChildren(element("option", { text: "Select account…" }));
+  (accountSelect.options[0] as HTMLOptionElement).value = "";
+  for (const acct of accounts) {
+    const opt = element("option", {
+      text: `${acct.name} (${acct.shortcode})`,
+    });
+    opt.value = acct.shortcode;
+    accountSelect.append(opt);
+  }
+  if (prev && accounts.some((a) => a.shortcode === prev)) {
+    accountSelect.value = prev;
+  }
+  compareBtn.disabled = !accountSelect.value;
+}
+
+function wireStatementListenersOnce() {
+  if (statementListenersWired) return;
+  statementListenersWired = true;
+  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
   const accountSelect = byId<HTMLSelectElement>("statement-account");
   const signSelect = byId<HTMLSelectElement>("statement-sign");
   const compareBtn = byId<HTMLButtonElement>("statement-compare-btn");
   const statusEl = byId("statement-status");
   const resultsEl = byId("statement-results");
 
-  const connKey = `${connection.origin}|${connection.installationId}`;
-  const populateAccounts = (accounts: StatementDiffResponse["accounts"]) => {
-    const prev = accountSelect.value;
-    accountSelect.replaceChildren(
-      element("option", { text: "Select account…" }),
-    );
-    (accountSelect.options[0] as HTMLOptionElement).value = "";
-    for (const acct of accounts) {
-      const opt = element("option", {
-        text: `${acct.name} (${acct.shortcode})`,
-      });
-      opt.value = acct.shortcode;
-      accountSelect.append(opt);
-    }
-    if (prev && accounts.some((a) => a.shortcode === prev)) {
-      accountSelect.value = prev;
-    }
-    compareBtn.disabled = !accountSelect.value;
-  };
-
-  if (statementAccountsLoadedForConn === connKey) {
-    if (accountSelect.options.length <= 1 && statementAccountsCache.length > 0) {
-      populateAccounts(statementAccountsCache);
-    }
-  } else {
-    statementAccountsCache = [];
-  }
-
-  const nextKey = `${connKey}|${info.url}`;
-  if (statementDrawerKey !== nextKey) {
-    statementDrawerKey = nextKey;
-    statusEl.hidden = true;
-    statusEl.textContent = "";
-    statusEl.classList.remove("problem");
-    resultsEl.hidden = true;
-    resultsEl.replaceChildren();
-    compareBtn.disabled = !accountSelect.value;
-  }
-
-  drawer.ontoggle = () => {
-    if (!drawer.open) return;
-    if (statementAccountsLoadedForConn === connKey) return;
+  drawer.addEventListener("toggle", () => {
+    const ctx = statementContext;
+    if (!drawer.open || !ctx) return;
+    if (statementAccountsLoadedForConn === ctx.connKey) return;
     statusEl.hidden = false;
     statusEl.classList.remove("problem");
     statusEl.textContent = "Loading your Cubby accounts…";
@@ -3601,9 +3627,9 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
             res?.message ?? "Could not load Cubby accounts.";
           return;
         }
-        statementAccountsLoadedForConn = connKey;
+        statementAccountsLoadedForConn = ctx.connKey;
         statementAccountsCache = res.result.accounts;
-        populateAccounts(res.result.accounts);
+        populateStatementAccounts(res.result.accounts);
         if (res.result.accounts.length === 0) {
           statusEl.textContent = "No authorized financial accounts in Cubby.";
         } else {
@@ -3611,15 +3637,16 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
           statusEl.textContent = "";
         }
       });
-  };
+  });
 
-  accountSelect.onchange = () => {
+  accountSelect.addEventListener("change", () => {
     compareBtn.disabled = !accountSelect.value;
-  };
+  });
 
-  compareBtn.onclick = () => {
+  compareBtn.addEventListener("click", () => {
+    const ctx = statementContext;
     const accountShortcode = accountSelect.value;
-    if (!accountShortcode || info.tab.id === undefined) return;
+    if (!ctx || !accountShortcode) return;
     compareBtn.disabled = true;
     statusEl.hidden = false;
     statusEl.classList.remove("problem");
@@ -3632,7 +3659,7 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
       | { ok: false; message: string }
     >({
       type: "statement-diff",
-      tabId: info.tab.id,
+      tabId: ctx.tabId,
       accountShortcode,
       signMode,
     })
@@ -3701,31 +3728,31 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
         resultsEl.append(pills);
         const sections = [
           renderStatementBucket(
-            connection.origin,
+            ctx.origin,
             "Missing from Cubby",
             diff.missingFromCubby,
             true,
           ),
           renderStatementBucket(
-            connection.origin,
+            ctx.origin,
             "Ambiguous matches",
             diff.ambiguous,
             true,
           ),
           renderStatementBucket(
-            connection.origin,
+            ctx.origin,
             "Unmatched refunds & credits",
             diff.refunds,
             true,
           ),
           renderStatementBucket(
-            connection.origin,
+            ctx.origin,
             "Pending holds",
             diff.pendingHolds,
             false,
           ),
           renderStatementBucket(
-            connection.origin,
+            ctx.origin,
             "Matched in Cubby",
             diff.matched,
             false,
@@ -3735,7 +3762,61 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
           if (sec) resultsEl.append(sec);
         }
       });
+  });
+}
+
+function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
+  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
+  const connection = state.connection;
+  const safeUrl = info.detected?.pageUrl ?? bareUrl(info.url);
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    info.tab.id === undefined ||
+    !safeUrl ||
+    !isHttpsUrl(safeUrl)
+  ) {
+    statementContext = null;
+    drawer.hidden = true;
+    return;
+  }
+  drawer.hidden = false;
+
+  const accountSelect = byId<HTMLSelectElement>("statement-account");
+  const compareBtn = byId<HTMLButtonElement>("statement-compare-btn");
+  const statusEl = byId("statement-status");
+  const resultsEl = byId("statement-results");
+
+  const connKey = `${connection.origin}|${connection.installationId}`;
+  statementContext = {
+    origin: connection.origin,
+    connKey,
+    tabId: info.tab.id,
   };
+  wireStatementListenersOnce();
+
+  if (statementAccountsLoadedForConn === connKey) {
+    if (
+      accountSelect.options.length <= 1 &&
+      statementAccountsCache.length > 0
+    ) {
+      populateStatementAccounts(statementAccountsCache);
+    }
+  } else {
+    statementAccountsCache = [];
+  }
+
+  const nextKey = `${connKey}|${info.url}`;
+  if (statementDrawerKey !== nextKey) {
+    statementDrawerKey = nextKey;
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    statusEl.classList.remove("problem");
+    resultsEl.hidden = true;
+    resultsEl.replaceChildren();
+    compareBtn.disabled = !accountSelect.value;
+  }
 }
 
 function renderRecent(state: ExtensionState) {

@@ -10,7 +10,7 @@ import {
 const ftx = (code: string) => parseShortcodeFor("financialTransaction", code);
 
 const cubbyRow = (
-  overrides: Partial<CubbyStatementCandidate> & {
+  overrides: Omit<Partial<CubbyStatementCandidate>, "shortcode"> & {
     id: string;
     shortcode: string;
     amountMinor: bigint;
@@ -30,25 +30,45 @@ describe("statement-diff", () => {
   it("normalizes card and depository sign conventions cleanly", () => {
     expect(
       normalizeStatementAmountMinor(
-        { date: "2026-12-10", description: "Coffee", amount: 5.25, pending: false },
+        {
+          date: "2026-12-10",
+          description: "Coffee",
+          amount: 5.25,
+          pending: false,
+        },
         "card",
       ),
     ).toBe(525n);
     expect(
       normalizeStatementAmountMinor(
-        { date: "2026-12-10", description: "Refund", amount: -5.25, pending: false },
+        {
+          date: "2026-12-10",
+          description: "Refund",
+          amount: -5.25,
+          pending: false,
+        },
         "card",
       ),
     ).toBe(-525n);
     expect(
       normalizeStatementAmountMinor(
-        { date: "2026-12-10", description: "Debit", amount: -42.1, pending: false },
+        {
+          date: "2026-12-10",
+          description: "Debit",
+          amount: -42.1,
+          pending: false,
+        },
         "depository",
       ),
     ).toBe(4210n);
     expect(
       normalizeStatementAmountMinor(
-        { date: "2026-12-10", description: "Payroll", amount: 1200, pending: false },
+        {
+          date: "2026-12-10",
+          description: "Payroll",
+          amount: 1200,
+          pending: false,
+        },
         "depository",
       ),
     ).toBe(-120000n);
@@ -122,8 +142,18 @@ describe("statement-diff", () => {
       accountKind: "credit_card",
       signMode: "auto",
       rows: [
-        { date: "2026-12-10", description: "SYNTHETIC CAFE", amount: 5.0, pending: false },
-        { date: "2026-12-10", description: "SYNTHETIC CAFE", amount: 5.0, pending: false },
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC CAFE",
+          amount: 5.0,
+          pending: false,
+        },
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC CAFE",
+          amount: 5.0,
+          pending: false,
+        },
       ],
       cubbyRows: [
         cubbyRow({
@@ -141,15 +171,20 @@ describe("statement-diff", () => {
       ],
     });
     expect(dupes.matched).toHaveLength(2);
-    expect(new Set(dupes.matched.map((m) => m.matchedTransactionShortcode))).toEqual(
-      new Set(["FTX-DUP2", "FTX-DUP3"]),
-    );
+    expect(
+      new Set(dupes.matched.map((m) => m.matchedTransactionShortcode)),
+    ).toEqual(new Set(["FTX-DUP2", "FTX-DUP3"]));
 
     const ambig = diffStatementTransactions({
       accountKind: "credit_card",
       signMode: "auto",
       rows: [
-        { date: "2026-12-10", description: "SYNTHETIC CAFE", amount: 5.0, pending: false },
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC CAFE",
+          amount: 5.0,
+          pending: false,
+        },
       ],
       cubbyRows: [
         cubbyRow({

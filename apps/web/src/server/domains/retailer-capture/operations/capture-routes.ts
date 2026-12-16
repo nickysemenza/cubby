@@ -46,6 +46,7 @@ import {
   addRecipeToMeal,
   createMealWithEntityId,
 } from "~/server/domains/meal/repo/crud";
+import { projectResourcesRelationAdapter } from "~/server/domains/project/repo/tools";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
@@ -72,7 +73,6 @@ import {
   task,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
-import { projectResourcesRelationAdapter } from "~/server/domains/project/repo/tools";
 import {
   computeChanges,
   logAuditEntry,
@@ -163,8 +163,8 @@ import {
   lookupContext,
   matchProduct,
 } from "./context-lookup";
-import { compareStatementTransactionsForMember } from "./statement-diff";
 import { enrichOrderLines } from "./order-enrichment";
+import { compareStatementTransactionsForMember } from "./statement-diff";
 
 const actorFor = (member: CaptureMember) =>
   buildActorContext(member.userId, "api");
@@ -1052,14 +1052,12 @@ export function captureDepsForDatabase(
         });
         const session = result.response;
         if (!session) return null;
-        const setCookies = result.headers
-          .getSetCookie()
-          .filter((cookie) => {
-            const sep = cookie.indexOf("=");
-            return (
-              sep > 0 && sessionDataCookieName.test(cookie.slice(0, sep).trim())
-            );
-          });
+        const setCookies = result.headers.getSetCookie().filter((cookie) => {
+          const sep = cookie.indexOf("=");
+          return (
+            sep > 0 && sessionDataCookieName.test(cookie.slice(0, sep).trim())
+          );
+        });
         return {
           userId: userIdSchema.parse(session.user.id),
           ...(setCookies.length > 0 ? { setCookies } : {}),
@@ -1189,7 +1187,10 @@ export function captureDepsForDatabase(
               if (shortfalls.length < 8) {
                 let needed: string | null = null;
                 if (row.needValue !== null && row.basisUnit) {
-                  const diff = Math.max(0, row.needValue - (row.haveValue ?? 0));
+                  const diff = Math.max(
+                    0,
+                    row.needValue - (row.haveValue ?? 0),
+                  );
                   if (diff > 0) {
                     const rounded = Math.round(diff * 100) / 100;
                     needed = `${rounded} ${row.basisUnit}`;
@@ -1248,9 +1249,7 @@ export function captureDepsForDatabase(
         "purchase",
       ];
       const searchEntityKinds = requestedKinds.filter(
-        (
-          k,
-        ): k is "product" | "recipe" | "project" | "task" | "location" =>
+        (k): k is "product" | "recipe" | "project" | "task" | "location" =>
           k !== "purchase",
       );
       const includePurchases = requestedKinds.includes("purchase");
@@ -1326,7 +1325,10 @@ export function captureDepsForDatabase(
       if (input.action === "save_page_to_project") {
         const settings = await readMemberSettings(db, grant.member);
         const host = normalizeBrowserDomain(input.url);
-        if (!host || isDeniedBrowserHost(host, effectiveDeniedDomains(settings))) {
+        if (
+          !host ||
+          isDeniedBrowserHost(host, effectiveDeniedDomains(settings))
+        ) {
           throw new ClipRefusal(
             "domain_denied",
             "Cubby does not save pages from this site.",
@@ -1400,7 +1402,7 @@ export function captureDepsForDatabase(
                 );
                 if (prodId) {
                   try {
-                    await projectResourcesRelationAdapter.attach(
+                    await projectResourcesRelationAdapter.attach?.(
                       tx,
                       proj.id,
                       [{ id: parseEntityId("product", prodId) }],
@@ -1408,7 +1410,7 @@ export function captureDepsForDatabase(
                     );
                     linkedTool = true;
                   } catch {
-                    // Consumables or non-tool products stay noted on the project without failing the save.
+                    // SILENT: consumables or non-tool products stay noted on the project without failing the save.
                   }
                 }
               }
@@ -1448,10 +1450,7 @@ export function captureDepsForDatabase(
               })
               .from(task)
               .where(
-                and(
-                  eq(task.shortcode, taskShortcode),
-                  isNull(task.deletedAt),
-                ),
+                and(eq(task.shortcode, taskShortcode), isNull(task.deletedAt)),
               )
               .for("no key update")
               .limit(1);
@@ -1490,7 +1489,10 @@ export function captureDepsForDatabase(
                 })
                 .from(project)
                 .where(
-                  and(eq(project.id, tRow.projectId), isNull(project.deletedAt)),
+                  and(
+                    eq(project.id, tRow.projectId),
+                    isNull(project.deletedAt),
+                  ),
                 )
                 .for("no key update")
                 .limit(1);
@@ -1581,9 +1583,7 @@ export function captureDepsForDatabase(
           }
           const rawScale =
             input.scale ??
-            (input.servings &&
-            recipeRow.servings &&
-            recipeRow.servings > 0
+            (input.servings && recipeRow.servings && recipeRow.servings > 0
               ? input.servings / recipeRow.servings
               : 1);
           const scale = Math.max(

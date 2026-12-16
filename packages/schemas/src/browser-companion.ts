@@ -756,7 +756,6 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
   }),
 ]);
 export type BrowserInvestigateInput = z.infer<typeof browserInvestigateInput>;
-export type BrowserInvestigateObservation = BrowserCommandObservation;
 
 export const browserInvestigateOut = z.object({
   runId: z.uuid(),
@@ -928,7 +927,7 @@ export type BrowserRunInterventionOut = z.infer<
 >;
 
 /** `POST /api/capture/search`: instant `⌘⇧Y` household search from the popup. */
-export const browserSearchEntityKind = z.enum([
+const browserSearchEntityKind = z.enum([
   "product",
   "recipe",
   "project",
@@ -1006,7 +1005,7 @@ export type BrowserQuickActionOut = z.infer<typeof browserQuickActionOut>;
 // On-demand read-only bank/card statement diff (zero writes, zero raw DOM)
 // ---------------------------------------------------------------------------
 
-export const browserStatementTransactionRow = z.strictObject({
+const browserStatementTransactionRow = z.strictObject({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
   description: z.string().trim().min(1).max(240),
   /** Signed amount printed on the visible statement row. */
@@ -1032,13 +1031,13 @@ export type BrowserStatementDiffInput = z.infer<
   typeof browserStatementDiffInput
 >;
 
-export const browserStatementAccountOption = z.object({
+const browserStatementAccountOption = z.object({
   shortcode: financialAccountShortcode,
   name: z.string(),
   kind: z.string(),
 });
 
-export const browserStatementDiffItem = z.object({
+const browserStatementDiffItem = z.object({
   date: z.string(),
   description: z.string(),
   amount: z.number(),

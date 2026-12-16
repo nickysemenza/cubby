@@ -46,6 +46,7 @@ import {
   findLiveRecipesBySourceUrls,
   recipeHasDisplayableImageSql,
 } from "~/server/domains/recipe/repo/source-url";
+import { maintenanceHistory } from "~/server/domains/task/repo/maintenance";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   inventoryEntry,
@@ -56,7 +57,6 @@ import {
   task,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
-import { maintenanceHistory } from "~/server/domains/task/repo/maintenance";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 
 import {
@@ -447,7 +447,9 @@ async function hydrateProductMemory(
         locationName: location.name,
         amountUnit: inventoryEntry.amountUnit,
         amountSum: sql<number>`sum(${inventoryEntry.amountValue})::double precision`,
-        lastCheckedAt: sql<Date | string | null>`max(coalesce(${inventoryEntry.verifiedAt}, ${inventoryEntry.updatedAt}))`,
+        lastCheckedAt: sql<
+          Date | string | null
+        >`max(coalesce(${inventoryEntry.verifiedAt}, ${inventoryEntry.updatedAt}))`,
       })
       .from(inventoryEntry)
       .innerJoin(location, eq(location.id, inventoryEntry.locationId))
@@ -876,8 +878,7 @@ async function matchFuzzyRecipe(
     return {
       shortcode: winnerShortcode,
       title: winner.name,
-      servings:
-        winner.servings && winner.servings > 0 ? winner.servings : null,
+      servings: winner.servings && winner.servings > 0 ? winner.servings : null,
       cookCount: cooked?.cookCount ?? 0,
       lastCookedAt: cooked?.lastCookedAt ?? null,
       hasCover: Boolean(winner.hasCover),

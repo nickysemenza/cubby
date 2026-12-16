@@ -202,10 +202,9 @@ function RunMediaThumb({
   if (failed) {
     return (
       <span
-        role="img"
         aria-label={`${alt} unavailable`}
         title="Preview no longer available"
-        className={`${className} inline-grid place-items-center text-[10px] text-muted-foreground`}
+        className={`${className} inline-grid place-items-center text-2xs text-muted-foreground`}
       >
         —
       </span>

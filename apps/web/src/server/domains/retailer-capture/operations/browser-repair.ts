@@ -150,6 +150,7 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/server/domains/product/repo/product-identifier-source";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -173,8 +174,6 @@ import {
   type CurrentParty,
 } from "~/server/http/request-context";
 
-import { findProductMatch } from "./context-lookup";
-import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
@@ -189,6 +188,7 @@ import { recordProductEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
+import { findProductMatch } from "./context-lookup";
 
 const CUBBY_FORBIDDEN_HOSTS = new Set([
   "cubby.nickysemenza.com",
@@ -666,6 +666,54 @@ async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
 
 // ---- Start a purchase_repair Run -----------------------------------------
 
+async function maybeInsertSeedObservationInTx(args: {
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0];
+  seeded: BrowserCommandObservation | undefined;
+  runId: RunId;
+  ledgerPartyId: LedgerPartyId;
+  userId: UserId;
+  generation: string;
+  targetGrantId?: string;
+  allowedOrigins: readonly string[];
+  settings: Awaited<ReturnType<typeof readMemberSettings>>;
+}) {
+  const { seeded } = args;
+  if (!seeded || seeded.challenge.detected || seeded.incomplete) return;
+  const seedUrl = parseVerifiedBrowserUrl(seeded.finalUrl);
+  if (
+    !seedUrl ||
+    !isOriginAllowedForRun(seedUrl.hostname, args.allowedOrigins, args.settings)
+  ) {
+    return;
+  }
+  const now = new Date();
+  await args.tx.insert(browserAgentCommand).values({
+    id: crypto.randomUUID(),
+    runId: args.runId,
+    ledgerPartyId: args.ledgerPartyId,
+    userId: args.userId,
+    generation: args.generation,
+    piTaskId: "seed",
+    kind: "read",
+    url: seedUrl.toString(),
+    expectedHost: seedUrl.hostname.toLowerCase(),
+    sectionHint: null,
+    status: "completed",
+    targetGrantId: args.targetGrantId ?? null,
+    claimedByGrantId: args.targetGrantId ?? null,
+    observation: {
+      ...seeded,
+      url: seedUrl.toString(),
+      finalUrl: seedUrl.toString(),
+      origin: seedUrl.origin,
+    },
+    expiresAt: new Date(now.getTime() + BROWSER_COMMAND_TTL_MS),
+    createdAt: now,
+    updatedAt: now,
+    completedAt: now,
+  });
+}
+
 export async function startPurchaseRepairRun(
   db: Database,
   actor: {
@@ -994,45 +1042,17 @@ export async function startPurchaseRepairRun(
     // Persist a validated fresh tab observation as completed seed command
     // evidence so Pi's first read_page returns instantly without reopening
     // the active tab, while preserving follow_link provenance and limits.
-    const seeded = options?.initialObservation;
-    if (seeded && !seeded.challenge.detected && !seeded.incomplete) {
-      const seedUrl = parseVerifiedBrowserUrl(seeded.finalUrl);
-      if (
-        seedUrl &&
-        isOriginAllowedForRun(
-          seedUrl.hostname,
-          persistedRunInput.allowedOrigins,
-          settings,
-        )
-      ) {
-        const now = new Date();
-        await tx.insert(browserAgentCommand).values({
-          id: crypto.randomUUID(),
-          runId: row.id,
-          ledgerPartyId: party.id,
-          userId: actor.userId,
-          generation: eventId,
-          piTaskId: "seed",
-          kind: "read",
-          url: seedUrl.toString(),
-          expectedHost: seedUrl.hostname.toLowerCase(),
-          sectionHint: null,
-          status: "completed",
-          targetGrantId: options?.targetGrantId ?? null,
-          claimedByGrantId: options?.targetGrantId ?? null,
-          observation: {
-            ...seeded,
-            url: seedUrl.toString(),
-            finalUrl: seedUrl.toString(),
-            origin: seedUrl.origin,
-          },
-          expiresAt: new Date(now.getTime() + BROWSER_COMMAND_TTL_MS),
-          createdAt: now,
-          updatedAt: now,
-          completedAt: now,
-        });
-      }
-    }
+    await maybeInsertSeedObservationInTx({
+      tx,
+      seeded: options?.initialObservation,
+      runId: row.id,
+      ledgerPartyId: party.id,
+      userId: actor.userId,
+      generation: eventId,
+      targetGrantId: options?.targetGrantId,
+      allowedOrigins: persistedRunInput.allowedOrigins,
+      settings,
+    });
     return {
       runId: row.id,
       runShortcode: parseShortcodeFor("run", row.shortcode),
@@ -1474,6 +1494,25 @@ async function loadProductRepairContextBranch(
   };
 }
 
+function mergeUniquePurchases<T extends { id: string }>(
+  focused: readonly T[],
+  recent: readonly T[],
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of focused) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  for (const row of recent) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  return out;
+}
+
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
@@ -1596,13 +1635,10 @@ export async function loadPurchaseRepairContext(
         ),
     ]);
 
-    const seenPurchaseIds = new Set<string>();
-    const purchaseRows: typeof recentPurchaseRows = [];
-    for (const row of [...focusedPurchaseRows, ...recentPurchaseRows]) {
-      if (seenPurchaseIds.has(row.id)) continue;
-      seenPurchaseIds.add(row.id);
-      purchaseRows.push(row);
-    }
+    const purchaseRows = mergeUniquePurchases(
+      focusedPurchaseRows,
+      recentPurchaseRows,
+    );
 
     const knownOrderIds = [
       ...new Set(

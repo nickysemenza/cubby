@@ -304,9 +304,7 @@ test("denying a store, the local pause, or disconnecting stops collection", asyn
     await expect.poll(() => passiveClips(harness).length).toBe(1);
 
     await options.locator("#settings summary").click();
-    await options
-      .getByRole("button", { name: "Disable this browser" })
-      .click();
+    await options.getByRole("button", { name: "Disable this browser" }).click();
     await expect(options.locator("#connection-status")).toHaveText(
       /Disabled:/u,
     );

@@ -418,11 +418,7 @@ export const browserAgentCommand = pgTable(
       foreignColumns: [user.id],
     }).onDelete("cascade"),
     foreignKey({
-      name: fk(
-        "BrowserAgentCommand",
-        "targetGrantId",
-        "BrowserCompanionGrant",
-      ),
+      name: fk("BrowserAgentCommand", "targetGrantId", "BrowserCompanionGrant"),
       columns: [table.targetGrantId],
       foreignColumns: [browserCompanionGrant.id],
     }).onDelete("set null"),

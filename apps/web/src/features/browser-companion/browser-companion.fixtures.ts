@@ -42,10 +42,7 @@ interface CaptureCall {
 
 let restoreDispatch: (() => void) | null = null;
 
-const WRITES = [
-  browserCompanion.revokeGrant,
-  browserCompanion.updateSettings,
-];
+const WRITES = [browserCompanion.revokeGrant, browserCompanion.updateSettings];
 
 /** Undo `stubCaptureServer`; call before the harness is disposed. */
 export function restoreCaptureServer() {

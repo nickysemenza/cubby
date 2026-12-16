@@ -851,6 +851,35 @@ async function originMismatchError(
   return null;
 }
 
+async function handleBridgeLocalInspect(
+  command: "inspectActiveTab" | "inspectUrl",
+  data: Record<string, unknown>,
+  senderOrigin: string | null,
+): Promise<BridgeResponse> {
+  if (senderOrigin !== null)
+    return { ok: false, error: "Not permitted from web pages." };
+  if (command === "inspectActiveTab") {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (tab?.id === undefined)
+      return { ok: false, error: "No active tab found." };
+    const state = await readState();
+    if (isCubbyOrigin(tab.url, state.connection))
+      return { ok: false, error: "Active tab is Cubby itself." };
+    const snapshot = await inspectDebug(tab.id);
+    if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
+    return { ok: true, data: snapshot };
+  }
+  const url = typeof data["url"] === "string" ? data["url"] : "";
+  if (!url) return { ok: false, error: "Missing url." };
+  const result = await inspectUrlInBackground(url, inspectDebug);
+  return result.ok
+    ? { ok: true, data: result }
+    : { ok: false, error: result.message };
+}
+
 /** Handles typed commands from the Cubby web app bridge or local native host. */
 async function handleBridgeCommand(
   command: string,
@@ -891,9 +920,9 @@ async function handleBridgeCommand(
       const config = state.config?.config ?? null;
       const active = Boolean(
         state.connection &&
-          !state.connection.refusedAt &&
-          !state.connection.signedOut &&
-          config,
+        !state.connection.refusedAt &&
+        !state.connection.signedOut &&
+        config,
       );
       const originMatches =
         senderOrigin === null ||
@@ -945,33 +974,9 @@ async function handleBridgeCommand(
       return bridgeCaptureUrl(data);
     }
 
-    case "inspectActiveTab": {
-      if (senderOrigin !== null)
-        return { ok: false, error: "Not permitted from web pages." };
-      const [tab] = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
-      if (tab?.id === undefined)
-        return { ok: false, error: "No active tab found." };
-      const state = await readState();
-      if (isCubbyOrigin(tab.url, state.connection))
-        return { ok: false, error: "Active tab is Cubby itself." };
-      const snapshot = await inspectDebug(tab.id);
-      if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
-      return { ok: true, data: snapshot };
-    }
-
-    case "inspectUrl": {
-      if (senderOrigin !== null)
-        return { ok: false, error: "Not permitted from web pages." };
-      const url = typeof data["url"] === "string" ? data["url"] : "";
-      if (!url) return { ok: false, error: "Missing url." };
-      const result = await inspectUrlInBackground(url, inspectDebug);
-      return result.ok
-        ? { ok: true, data: result }
-        : { ok: false, error: result.message };
-    }
+    case "inspectActiveTab":
+    case "inspectUrl":
+      return handleBridgeLocalInspect(command, data, senderOrigin);
 
     default:
       return { ok: false, error: `Unknown bridge command: ${command}` };
@@ -1068,9 +1073,11 @@ async function startPopupInvestigate(request: {
   // so investigations avoid reopening the page the member is already viewing.
   const initialObservation =
     request.tabId !== undefined
-      ? await buildSeedObservationForTab(connection, request.tabId, safeUrl).catch(
-          () => null,
-        )
+      ? await buildSeedObservationForTab(
+          connection,
+          request.tabId,
+          safeUrl,
+        ).catch(() => null)
       : null;
   const body = {
     targetKind: request.targetKind,

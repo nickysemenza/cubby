@@ -66,7 +66,9 @@ function normalizeTokens(text: string | null | undefined): Set<string> {
     .replace(/[^a-z0-9]+/gu, " ")
     .trim()
     .split(/\s+/u)
-    .filter((tok) => tok.length >= 2 && !STOP_WORDS.has(tok) && !/^\d+$/u.test(tok));
+    .filter(
+      (tok) => tok.length >= 2 && !STOP_WORDS.has(tok) && !/^\d+$/u.test(tok),
+    );
   return new Set(tokens);
 }
 
@@ -133,10 +135,14 @@ function candidateDayDistance(
 ): number | null {
   const distances: number[] = [];
   if (candidate.transactionDate) {
-    distances.push(Math.abs(plainDateDaysBetween(rowDate, candidate.transactionDate)));
+    distances.push(
+      Math.abs(plainDateDaysBetween(rowDate, candidate.transactionDate)),
+    );
   }
   if (candidate.postedDate) {
-    distances.push(Math.abs(plainDateDaysBetween(rowDate, candidate.postedDate)));
+    distances.push(
+      Math.abs(plainDateDaysBetween(rowDate, candidate.postedDate)),
+    );
   }
   if (distances.length === 0) return null;
   return Math.min(...distances);
@@ -154,7 +160,12 @@ export function diffStatementTransactions(options: {
   signMode: BrowserStatementDiffInput["signMode"];
 }): Pick<
   BrowserStatementDiffOut,
-  "visibleCount" | "matched" | "missingFromCubby" | "pendingHolds" | "refunds" | "ambiguous"
+  | "visibleCount"
+  | "matched"
+  | "missingFromCubby"
+  | "pendingHolds"
+  | "refunds"
+  | "ambiguous"
 > {
   const mode = effectiveSignMode(options.signMode, options.accountKind);
   const matched: BrowserStatementDiffItem[] = [];
@@ -233,14 +244,21 @@ export function diffStatementTransactions(options: {
   const resolvedByIndex = new Map<
     number,
     {
-      bucket: "matched" | "missingFromCubby" | "pendingHolds" | "refunds" | "ambiguous";
+      bucket:
+        | "matched"
+        | "missingFromCubby"
+        | "pendingHolds"
+        | "refunds"
+        | "ambiguous";
       item: BrowserStatementDiffItem;
     }
   >();
 
   for (const entry of order) {
     const { row, targetMinor } = entry;
-    const available = entry.candidates.filter((c) => !claimed.has(c.candidate.id));
+    const available = entry.candidates.filter(
+      (c) => !claimed.has(c.candidate.id),
+    );
     const bucketKey = `${targetMinor.toString()}:${row.date}`;
     const visibleSameCount = visibleBucketCounts.get(bucketKey) ?? 1;
 
@@ -351,10 +369,7 @@ export function diffStatementTransactions(options: {
           best.candidate.merchant ?? best.candidate.rawDescription ?? null,
         matchedStatus: best.candidate.status,
         candidateShortcodes: [best.candidate.shortcode],
-        note:
-          best.dayDist === 0
-            ? null
-            : `Posted ${best.dayDist}d apart`,
+        note: best.dayDist === 0 ? null : `Posted ${best.dayDist}d apart`,
       },
     });
   }
@@ -397,7 +412,10 @@ export async function compareStatementTransactionsForMember(
     .select({ shortcode: ledgerParty.shortcode })
     .from(ledgerParty)
     .where(
-      and(eq(ledgerParty.id, member.ledgerPartyId), isNull(ledgerParty.deletedAt)),
+      and(
+        eq(ledgerParty.id, member.ledgerPartyId),
+        isNull(ledgerParty.deletedAt),
+      ),
     )
     .limit(1);
 

@@ -103,7 +103,7 @@ function isUuid(value: unknown): value is string {
 }
 
 /** Returns this Chrome profile's persistent installation UUID, creating one if absent. */
-export async function ensureInstallationId(): Promise<string> {
+async function ensureInstallationId(): Promise<string> {
   const { installationId } = await chrome.storage.local.get("installationId");
   if (isUuid(installationId)) return installationId;
   return writeInOrder(async () => {
@@ -130,8 +130,7 @@ export async function ensureDefaultConnection(): Promise<Connection | null> {
       | (Partial<Connection> & { token?: unknown })
       | undefined;
     if (raw?.origin && isAllowedCaptureOrigin(raw.origin)) {
-      const needsMigration =
-        !isUuid(raw.installationId) || "token" in raw;
+      const needsMigration = !isUuid(raw.installationId) || "token" in raw;
       if (!needsMigration) {
         return raw as Connection;
       }
@@ -364,7 +363,11 @@ export function writeConfig(
 ): Promise<boolean> {
   return writeInOrder(async () => {
     const { connection } = await readState();
-    if (!connection || !sameConnection(connection, source) || connection.refusedAt)
+    if (
+      !connection ||
+      !sameConnection(connection, source) ||
+      connection.refusedAt
+    )
       return false;
     if (seq !== undefined) {
       const { configWrittenSeq } =

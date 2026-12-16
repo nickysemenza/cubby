@@ -300,7 +300,9 @@ describe("POST /api/capture/clip with a browser key", () => {
     const otherExt = await handlers.clip.OPTIONS({
       request: new Request(`${ORIGIN}/api/capture/clip`, {
         method: "OPTIONS",
-        headers: { origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" },
+        headers: {
+          origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+        },
       }),
       params: {},
     });

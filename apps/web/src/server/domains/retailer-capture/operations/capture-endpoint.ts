@@ -83,7 +83,7 @@ import { ClipRefusal } from "./clip-handler";
 export const PINNED_CHROME_EXTENSION_ORIGIN =
   "chrome-extension://cpeohldannbiblflkbicnleahmbofmbk";
 export const BROWSER_INSTANCE_HEADER = "x-cubby-browser-instance";
-export const BROWSER_LABEL_HEADER = "x-cubby-browser-label";
+const BROWSER_LABEL_HEADER = "x-cubby-browser-label";
 
 /** A JSON request other than a clip; anything larger is refused unread. */
 const MAX_CAPTURE_BODY_BYTES = 128 * 1024;
@@ -98,7 +98,7 @@ export type ActiveGrant = {
   memberName: string;
 };
 
-export type CaptureSessionAuth = {
+type CaptureSessionAuth = {
   userId: UserId;
   setCookies?: string[];
 };
