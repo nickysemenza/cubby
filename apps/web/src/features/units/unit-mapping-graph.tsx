@@ -25,13 +25,12 @@ const kindColor = (kind: string): string => {
 };
 
 // Shorten the verbose USDA portion units that clutter the graph — drop the
-// parenthetical size ("(2-3/8 inch dia)"), the "NLEA" prefix, and "… or X"
+// parenthetical size ("(2-3/8 inch dia)") and "… or X"
 // tails, keeping the head noun. Full unit stays as the node id (hover <title>).
 const unitLabel = (unit: string): string => {
   if (unit === "dollar") return "$";
   const short = unit
     .replace(/\([^)]*\)/g, "")
-    .replace(/\bNLEA\b/gi, "")
     .replace(/\s+or\s+.*$/i, "")
     .replace(/\s+/g, " ")
     .trim();

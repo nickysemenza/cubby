@@ -6,6 +6,35 @@ import Foundation
 /// temperature or rest time), how an anchor resolves to a factor, and how a scaled count rounds
 /// are Rust's call.
 public enum RecipeScaling {
+    /// Resolve the USDA basis and serving from the raw record, including offline.
+    public static func foodBasis(size: Double?, unit: String?, portions: [(Double, String?, Double)]) -> (
+        unit: String, serving: Double?
+    ) {
+        let result = CubbyFFI.foodBasis(
+            size: size, unit: unit,
+            portions: portions.map {
+                CubbyFFI.FoodPortion(amount: $0.0, modifier: $0.1, gramWeight: $0.2)
+            })
+        return (result.unit, result.serving?.unit == result.unit ? result.serving?.value : nil)
+    }
+
+    public static func servingAmount(_ size: Double, unit: String, count: Double) -> Double {
+        scale(.init(value: size, upperValue: nil, unit: unit), by: count).value
+    }
+
+    /// A single label or USDA row supplies exact numbers only for the reported keys.
+    public static func foodNutrients(_ values: [String: Double], by factor: Double) -> [String: Double] {
+        let estimates: [String: MeasureEstimate] = values.mapValues {
+            .complete(.init(lower: $0, upper: nil, coverage: .init(covered: 1, total: 1)))
+        }
+        let result = scaleNutritionTotals(
+            cost: .unavailable(.init(reason: .notApplicable)), nutrition: estimates, by: factor)
+        return result.nutrition.compactMapValues {
+            guard case .complete(let known) = $0 else { return nil }
+            return known.lower
+        }
+    }
+
     /// A usable factor: finite, positive, floored at 0.01; anything else is 1.
     public static func clamp(_ factor: Double) -> Double {
         CubbyFFI.clampScaleFactor(factor: factor)

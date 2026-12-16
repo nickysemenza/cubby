@@ -3,6 +3,7 @@ import type { ProductId } from "@cubby/schemas/identifiers";
 import type { FoodSummary, FoodSummaryCompact } from "@cubby/usda";
 
 import { productServingGrams } from "~/lib/meal-food-nutrition";
+import { unitMappingsFromFood, usdaServing } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import { loadAllGtins } from "~/server/domains/product/repo/gtin";
@@ -52,34 +53,15 @@ function referenceName(name: string, ingredient: string) {
   return produce.get(key);
 }
 export function servingText(food: FoodSummaryCompact) {
-  const s = food.brandedFoodInfo?.serving;
-  const unit = s?.serving_size_unit?.trim().toLowerCase();
-  if (
-    !s?.serving_size ||
-    s.serving_size <= 0 ||
-    !unit ||
-    !["g", "grm", "gm", "ml", "mlt", "mc"].includes(unit)
-  )
-    return null;
+  const serving = usdaServing(unitMappingsFromFood(food));
+  if (!serving) return null;
   return [
-    s.household_serving_fulltext,
-    s.serving_size + " " + (unit.startsWith("m") ? "mL" : "g"),
+    food.brandedFoodInfo?.serving.household_serving_fulltext,
+    serving.value + " " + (serving.unit === "ml" ? "mL" : "g"),
+    serving.source === "USDA NLEA serving" ? "USDA reference (NLEA)" : null,
   ]
     .filter(Boolean)
     .join(" · ");
-}
-function explicitServing(food: FoodSummaryCompact) {
-  const sizes = new Set(
-    food.portionInfoRaw
-      .filter(
-        (p) =>
-          /^servings?$/iu.test(p.modifier?.trim() ?? "") &&
-          p.amount > 0 &&
-          p.gram_weight > 0,
-      )
-      .map((p) => p.gram_weight / p.amount),
-  );
-  return sizes.size === 1 ? [...sizes][0] : undefined;
 }
 export function matchesFood(
   food: FoodSummary,
@@ -172,19 +154,16 @@ export async function discoverFoods(
         [m.a, m.b].some((a) => /^servings?$/iu.test(a.unit)),
       );
     if (product.food) {
-      const portion = explicitServing(product.food);
-      const grams = portion ?? serving;
+      // USDA servings are live conversions, never copy them into manual mappings.
       if (
-        grams &&
-        !servingText(product.food) &&
+        serving > 0 &&
+        Number.isFinite(serving) &&
         !hasServing &&
-        (!serving || serving === grams)
+        !servingText(product.food)
       )
         found.set(r.rowId, {
-          servingGrams: grams,
-          source: portion
-            ? "USDA FDC " + product.food.fdc_id + " · explicit serving portion"
-            : "Serving size in product title: " + r.name,
+          servingGrams: serving,
+          source: "Serving size in product title: " + r.name,
         });
       continue;
     }
@@ -207,14 +186,10 @@ export async function discoverFoods(
       continue;
     }
     const basis = servingText(food);
-    const portion = explicitServing(food);
-    const proposedGrams = !hasServing && !basis && (portion || serving);
-
+    const proposedGrams = !hasServing && !basis && serving;
     found.set(r.rowId, {
       fdcId: food.fdc_id,
-      ...(proposedGrams &&
-      Number.isFinite(proposedGrams) &&
-      (!serving || serving === proposedGrams)
+      ...(proposedGrams && Number.isFinite(proposedGrams)
         ? { servingGrams: proposedGrams }
         : {}),
       source: [
@@ -226,9 +201,7 @@ export async function discoverFoods(
         basis
           ? "1 serving = " + basis
           : proposedGrams
-            ? portion
-              ? "USDA serving portion"
-              : "Serving size in product title: " + r.name
+            ? "Serving size in product title: " + r.name
             : null,
       ]
         .filter(Boolean)

@@ -30,6 +30,7 @@ final class NutritionDiaryModel {
         let title: String
         let subtitle: String?
         let kind: Kind
+        var usdaServingAmount: Double? = nil
 
         var badge: String {
             switch kind {
@@ -749,20 +750,20 @@ final class NutritionDiaryModel {
 
         for row in usda?.items ?? [] {
             guard let fdcID = Int(row.id), fdcID > 0 else { continue }
-            let nutrients = row.raw["nutritionInfo"]?["nutrientsPer100"]
-            let kcal = nutrients?["208"]?.doubleValue
-            let protein = nutrients?["203"]?.doubleValue
-            let carbs = nutrients?["205"]?.doubleValue
-            let fat = nutrients?["204"]?.doubleValue
-            let subtitleParts = FoodIdentityPresentation.usdaFacts(row.raw, kcalPer100: kcal)
+            let basis = FoodIdentityPresentation.usdaBasis(row.raw)
+            let nutrients = FoodIdentityPresentation.usdaNutrients(row.raw)
+            let subtitleParts = FoodIdentityPresentation.usdaFacts(
+                row.raw, kcalPer100: nutrients["kcal"], resolved: basis)
             results.append(
                 FoodSearchHit(
                     id: "usda:\(row.id)", title: row.title,
                     subtitle: subtitleParts.isEmpty
                         ? "USDA FoodData Central" : subtitleParts.joined(separator: " · "),
                     kind: .usdaFood(
-                        fdcID: fdcID, basisUnit: FoodIdentityPresentation.usdaBasisUnit(row.raw),
-                        kcalPer100: kcal, proteinPer100: protein, carbsPer100: carbs, fatPer100: fat)))
+                        fdcID: fdcID, basisUnit: basis.unit,
+                        kcalPer100: nutrients["kcal"], proteinPer100: nutrients["protein"],
+                        carbsPer100: nutrients["carbs"], fatPer100: nutrients["fat"]),
+                    usdaServingAmount: basis.serving))
         }
         return results
     }
