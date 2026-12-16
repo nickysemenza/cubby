@@ -565,7 +565,15 @@ describe("browser evidence acquisition", () => {
   });
 
   it("retains matching carrier evidence without changing shipments or money", async () => {
-    const { db, vendor, account, send } = await setup();
+    const {
+      db,
+      vendor,
+      account,
+      send,
+      primary,
+      other: secondary,
+      now,
+    } = await setup();
     const buy = await insert(db, "purchase", {
       displayLabel: "Fixture order",
       date: "2026-12-15",
@@ -675,6 +683,65 @@ describe("browser evidence acquisition", () => {
         result: { kind: "carrier_tracking", status: "delivered" },
       },
     });
+    // A client able to verify canonical redirects can recover a failed
+    // automatic attempt once, only for the same authorized browser.
+    const retryNumber = "1Z8888888888888888";
+    await recordParcels([retryNumber], false);
+    const poll: BrowserEvidenceRequest = {
+      action: "claim",
+      version,
+      carriers: ["ups"],
+    };
+    const first = await send(poll);
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("Expected first attempt");
+    const redirect = (claim: { run: typeof runCode; lease: string }) =>
+      send({
+        action: "report",
+        version,
+        run: claim.run,
+        lease: claim.lease,
+        result: { kind: "refused", reason: "redirect" },
+      });
+    expect(await redirect(first.claim)).toMatchObject({ accepted: true });
+    expect(await send(poll)).toMatchObject({ claim: null });
+    expect(
+      await handleBrowserEvidence(db, secondary, poll, now, true),
+    ).toMatchObject({ claim: null });
+    const retry = await handleBrowserEvidence(db, primary, poll, now, true);
+    if (retry.action !== "claim" || !retry.claim)
+      throw new Error("Expected redirect recovery");
+    expect(retry.claim.run).not.toBe(first.claim.run);
+    expect(retry.claim.target).toMatchObject({ trackingNumber: retryNumber });
+    const restart = new Date(now.getTime() + BROWSER_EVIDENCE_LEASE_MS);
+    expect(await send(poll, restart)).toMatchObject({ claim: null });
+    const resumed = await handleBrowserEvidence(
+      db,
+      primary,
+      poll,
+      restart,
+      true,
+    );
+    if (resumed.action !== "claim" || !resumed.claim)
+      throw new Error("Expected recovery lease");
+    expect(resumed.claim.run).toBe(retry.claim.run);
+    expect(resumed.claim.lease).not.toBe(retry.claim.lease);
+    expect(
+      await send(
+        {
+          action: "report",
+          version,
+          run: resumed.claim.run,
+          lease: resumed.claim.lease,
+          result: { kind: "refused", reason: "redirect" },
+        },
+        restart,
+      ),
+    ).toMatchObject({ accepted: true });
+    expect(
+      await handleBrowserEvidence(db, primary, poll, restart, true),
+    ).toMatchObject({ claim: null });
+
     // A package reclassified after claim must no longer be read automatically.
     const other = await recordParcels(["1Z9999999999999999"], false);
     const next = await send({ action: "claim", version, carriers: ["ups"] });

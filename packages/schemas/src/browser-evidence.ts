@@ -108,6 +108,15 @@ const receiptPreview = z.strictObject({
 });
 export type BrowserReceiptPreview = z.infer<typeof receiptPreview>;
 
+export const browserEvidenceRefusal = z.enum([
+  "permission",
+  "identity",
+  "redirect",
+  "challenge",
+  "unavailable",
+  "timeout",
+]);
+
 const browserEvidenceResult = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("missing_order"),
@@ -125,14 +134,7 @@ const browserEvidenceResult = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("refused"),
-    reason: z.enum([
-      "permission",
-      "identity",
-      "redirect",
-      "challenge",
-      "unavailable",
-      "timeout",
-    ]),
+    reason: browserEvidenceRefusal,
   }),
 ]);
 export type BrowserEvidenceResult = z.infer<typeof browserEvidenceResult>;
@@ -312,7 +314,8 @@ export function browserEvidenceDestination(
   }
 }
 
-/** Exact route and identifier. Reject credentials, fragments and extra or repeated keys. */
+/** A carrier may canonicalize a single-parcel link. Only admit known route
+ * equivalents, never a second identifier, arbitrary query keys or a new origin. */
 export function browserEvidenceUrlMatches(
   target: BrowserEvidenceTarget,
   candidate: string,
@@ -321,11 +324,35 @@ export function browserEvidenceUrlMatches(
   const landed = URL.parse(candidate);
   if (!expected || !landed || landed.username || landed.password || landed.hash)
     return false;
-  if (
-    expected.origin !== landed.origin ||
-    expected.pathname !== landed.pathname
-  )
-    return false;
+  if (expected.origin !== landed.origin) return false;
+  if (target.kind === "carrier_tracking") {
+    const number = target.trackingNumber;
+    const params = landed.searchParams;
+    if (target.carrier === "usps" && landed.pathname === `/tracking/${number}`)
+      return params.size === 0;
+    if (
+      target.carrier === "ups" &&
+      params.size === 3 &&
+      params.get("loc") === "en_US" &&
+      params.get("requester") === "ST/"
+    ) {
+      params.delete("loc");
+      params.delete("requester");
+    }
+    if (target.carrier === "fedex") {
+      if (landed.pathname === "/wtrk/track/" && params.size === 1)
+        landed.pathname = expected.pathname;
+      const qualifier = params.get("trkqual");
+      if (
+        params.size === 2 &&
+        qualifier &&
+        /^\d{10}~/u.test(qualifier) &&
+        qualifier.slice(10) === `~${number}~FX`
+      )
+        params.delete("trkqual");
+    }
+  }
+  if (expected.pathname !== landed.pathname) return false;
   landed.searchParams.sort();
   expected.searchParams.sort();
   return landed.search === expected.search;
