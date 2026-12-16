@@ -139,8 +139,14 @@
       ],
       "outputs": ["{workspaceRoot}/apps/apple/App/SafariExtension/dist"]
     },
+    // On a cold runner two wasm-pack processes race to install the same target.
+    "wasm-target": {
+      "command": "rustup target add wasm32-unknown-unknown",
+      "cache": false
+    },
     "wasm": {
       "command": "node tools/ensure.ts wasm --build",
+      "dependsOn": ["wasm-target"],
       "cache": true,
       "inputs": [
         "wasmInputs",
@@ -156,6 +162,7 @@
     // so Safari generation never waits on image codecs or the cookbook.
     "capture-web": {
       "command": "node tools/ensure.ts capture-web --build",
+      "dependsOn": ["wasm-target"],
       "cache": true,
       "inputs": [
         "wasmInputs",
