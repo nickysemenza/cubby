@@ -232,9 +232,8 @@ jobs:
         with:
           wasm: toolchain
           install-mode: defer-generation
-      # Browser shards and Vitest shard 1 (`capability`) use Chromium.
+      # Native Vitest sharding can assign Chromium tests to any runner.
       - name: Setup Chromium
-        if: ${{ matrix.suite == 'Playwright' || matrix.shard == 1 }}
         uses: ./.github/actions/setup-playwright
       # e2e already depends on build-cf. Only fresh-tests needs to restore
       # the build before disabling remote cache for the test graph.
