@@ -1205,8 +1205,8 @@ export const mailSearchProgress = z.strictObject({
 });
 export type MailSearchProgress = z.infer<typeof mailSearchProgress>;
 
-/** Rank only existing targets. Keep page continuations first and retain cursor
- * order for the backlog. Charge rank is transient and never enters Gmail or a Run. */
+/** Rank only existing targets. Preserve the order of page continuations.
+ * Untouched queries return to current roster order when a charge gap closes. */
 export function orderedMailSearches<Q extends MailboxScopedQuery>(
   coverage: MailboxCoverage | null,
   targets: readonly Q[],
@@ -1220,7 +1220,7 @@ export function orderedMailSearches<Q extends MailboxScopedQuery>(
   );
   const ranks = new Map(recentChargeKeys.map((key, index) => [key, index]));
   return targets
-    .map((query) => {
+    .map((query, index) => {
       const saved = stored.get(query.key);
       const position =
         saved?.entry.query === query.query ? saved.entry : undefined;
@@ -1231,7 +1231,7 @@ export function orderedMailSearches<Q extends MailboxScopedQuery>(
         query,
         state,
         rank,
-        order: saved?.index ?? Number.MAX_SAFE_INTEGER,
+        order: state === "in_progress" ? (saved?.index ?? index) : index,
       };
     })
     .sort((a, b) => a.rank - b.rank || a.order - b.order);

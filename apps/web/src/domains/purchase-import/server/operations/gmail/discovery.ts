@@ -371,7 +371,6 @@ async function createDiscoveryPasses(
     notes: string;
     clientKey?: string;
     planning: boolean;
-    recentChargeKeys?: readonly string[];
     broad?: boolean;
     mayRestartBroad?: boolean;
     scheduledBroad?: boolean;
@@ -437,7 +436,7 @@ async function createDiscoveryPasses(
         merged.scoped = orderedMailSearches(
           coverage,
           merged.scoped,
-          input.recentChargeKeys,
+          input.frozen.scopedQueries.map((query) => query.key),
         ).map(({ query }) => query);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
         if (
@@ -825,7 +824,6 @@ export async function startMailDiscovery(
             ? "Member-requested Gmail discovery"
             : "Scheduled Gmail discovery",
         planning: !options.broad,
-        recentChargeKeys: target.recentChargeKeys,
         broad: options.broad,
         scheduledBroad: options.scheduledBroad,
         mayRestartBroad:

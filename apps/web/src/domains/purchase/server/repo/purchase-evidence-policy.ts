@@ -370,11 +370,18 @@ const documentPresence = (present: SQL): SQL =>
 /** A retained receipt or invoice is itemizable whatever the policy says: a
  * member's receipt photo enters the Research queue this way. Every itemization
  * surface (Purchase gap, coverage, transaction axis) reads this one value. */
-export const effectivePurchaseItemizationExpectationSql = (
+const effectivePurchaseItemizationExpectationSql = (
   alias: string,
   transactionOverride?: SQL,
 ): SQL => sql`(CASE WHEN ${purchaseHasPrimaryDocumentSql(alias)} THEN ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
   ELSE ${purchaseItemizationExpectationSql(alias, transactionOverride)} END)`;
+
+export const purchaseMissingItemizationSql = (
+  alias: string,
+  transactionOverride?: SQL,
+): SQL => sql`(
+ ${effectivePurchaseItemizationExpectationSql(alias, transactionOverride)}=${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
+ AND NOT ${purchaseHasItemizationSql(alias)})`;
 
 // The expectation is read only when evidence is absent, and then once in an
 // `OFFSET 0` fence: its two comparisons inlined the whole policy chain twice.

@@ -24,7 +24,6 @@ import {
   currentScopedPosition,
   type MailSearchState,
 } from "@cubby/schemas/mailbox-research";
-import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import { vendorSpendingProfile } from "@cubby/schemas/spending-classification";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import type {
@@ -73,8 +72,7 @@ import {
 import { receiptLineBlocker } from "~/domains/purchase/server/repo/booking-fold-lines";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase";
 import {
-  effectivePurchaseItemizationExpectationSql,
-  purchaseHasItemizationSql,
+  purchaseMissingItemizationSql,
   purchaseHasPrimaryDocumentSql,
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { vendorEvidenceFieldResolutionsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
@@ -301,8 +299,7 @@ const vendorDocumentedPurchaseCount = sql<number>`(SELECT count(*)::int FROM "Pu
 
 const vendorMissingItemizationCount = sql<number>`(SELECT count(*)::int FROM "Purchase" vp
   WHERE vp."vendorId"=${outer(vendor.id)} AND ${notDeleted("vp")}
-    AND ${effectivePurchaseItemizationExpectationSql("vp")}=${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
-    AND NOT ${purchaseHasItemizationSql("vp")})`;
+    AND ${purchaseMissingItemizationSql("vp")})`;
 
 const vendorLatestPurchaseDate = vendorPurchases().max<string>((p) => p.date);
 
