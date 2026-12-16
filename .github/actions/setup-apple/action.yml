@@ -19,7 +19,7 @@ inputs:
   workspace-filter:
     {
       default: "cubby @cubby/web...",
-      description: pnpm workspace filters for native contract generation,
+      description: pnpm workspace filters for the calling workflow,
     }
 outputs:
   toolchain-hash: { value: "${{ steps.toolchain.outputs.hash }}" }
