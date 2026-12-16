@@ -198,16 +198,10 @@ export class CubbyUnavailable extends Error {}
 
 function defaultBrowserLabel(): string {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (BROWSER_TARGET === "safari") {
-    // Desktop-mode iPadOS reports a `Macintosh` UA (WebKit bug 212937), so
-    // only label iPhone/iPad when explicitly present and fall back to generic
-    // `Safari` when Mac vs. iPad is ambiguous.
-    if (/iPad/iu.test(ua)) return `iPad ${BROWSER_NAME}`;
-    if (/iPhone|iPod/iu.test(ua)) return `iPhone ${BROWSER_NAME}`;
-    return BROWSER_NAME;
-  }
   if (/iPad/iu.test(ua)) return `iPad ${BROWSER_NAME}`;
   if (/iPhone|iPod/iu.test(ua)) return `iPhone ${BROWSER_NAME}`;
+  // Desktop-mode iPadOS and macOS both report Macintosh.
+  if (BROWSER_TARGET === "safari") return BROWSER_NAME;
   if (/Macintosh|Mac OS X/iu.test(ua)) return `Mac ${BROWSER_NAME}`;
   if (/Windows/iu.test(ua)) return `Windows ${BROWSER_NAME}`;
   if (/Linux/iu.test(ua)) return `Linux ${BROWSER_NAME}`;
@@ -221,96 +215,51 @@ type SafariNativeFetchResponse = {
   networkError?: unknown;
 };
 
-/**
- * Proxies one `/api/capture/<path>` request through the containing Cubby app's
- * `SafariWebExtensionHandler`, which attaches Cubby.app's Keychain bearer token
- * and issues the HTTPS call via `URLSession`.
- */
-function safariNativeFetch(payload: {
-  origin: string;
-  path: string;
-  method: "GET" | "POST" | "DELETE";
-  headers: Record<string, string>;
-  body?: string;
-  timeoutMs: number;
-}): Promise<{ status: number; text: string; etag: string | null }> {
-  const sendNative = chrome.runtime.sendNativeMessage?.bind(chrome.runtime);
-  if (typeof sendNative !== "function") {
-    return Promise.reject(
-      new CubbyUnavailable("Cubby native Safari bridge is unavailable."),
-    );
-  }
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      reject(new CubbyUnavailable("Cubby request timed out."));
-    }, payload.timeoutMs + 5_000);
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn();
-    };
-    try {
-      sendNative(
-        "com.nickysemenza.cubby",
-        { type: "capture_fetch", ...payload },
-        (raw) => {
-          const lastError = chrome.runtime.lastError?.message;
-          if (lastError) {
-            finish(() => reject(new CubbyUnavailable(lastError)));
-            return;
-          }
-          const reply =
-            raw && typeof raw === "object"
-              ? (raw as SafariNativeFetchResponse)
-              : null;
-          if (!reply) {
-            finish(() =>
-              reject(
-                new CubbyUnavailable(
-                  "Empty response from Cubby Safari bridge.",
-                ),
-              ),
-            );
-            return;
-          }
-          const networkError = reply.networkError;
-          if (typeof networkError === "string" && networkError) {
-            finish(() => reject(new CubbyUnavailable(networkError)));
-            return;
-          }
-          if (
-            typeof reply.status !== "number" ||
-            !Number.isInteger(reply.status)
-          ) {
-            finish(() =>
-              reject(
-                new CubbyUnavailable(
-                  "Malformed response from Cubby Safari bridge.",
-                ),
-              ),
-            );
-            return;
-          }
-          const status = reply.status;
-          const text = typeof reply.body === "string" ? reply.body : "";
-          const etag =
-            typeof reply.etag === "string" && reply.etag ? reply.etag : null;
-          finish(() => resolve({ status, text, etag }));
-        },
+async function safariNativeFetch(
+  origin: string,
+  path: string,
+  request: {
+    method: string;
+    headers: Record<string, string>;
+    body: string | undefined;
+  },
+  timeoutMs: number,
+): Promise<Response> {
+  const send = chrome.runtime.sendNativeMessage?.bind(chrome.runtime);
+  if (!send) throw new Error("Cubby native Safari bridge is unavailable.");
+  const reply = await new Promise<SafariNativeFetchResponse>(
+    (resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Cubby request timed out.")),
+        timeoutMs + 5_000,
       );
-    } catch (error) {
-      finish(() =>
-        reject(
-          new CubbyUnavailable(
-            error instanceof Error ? error.message : "Cubby unreachable",
-          ),
-        ),
-      );
-    }
+      try {
+        send(
+          "com.nickysemenza.cubby",
+          { type: "capture_fetch", origin, path, timeoutMs, ...request },
+          (raw) => {
+            clearTimeout(timer);
+            const error = chrome.runtime.lastError?.message;
+            if (error) reject(new Error(error));
+            else if (!raw || typeof raw !== "object")
+              reject(new Error("Empty response from Cubby Safari bridge."));
+            else resolve(raw);
+          },
+        );
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    },
+  );
+  if (typeof reply.networkError === "string" && reply.networkError)
+    throw new Error(reply.networkError);
+  const { status, body, etag } = reply;
+  if (typeof status !== "number" || !Number.isInteger(status))
+    throw new Error("Malformed response from Cubby Safari bridge.");
+  return new Response(typeof body === "string" && body ? body : null, {
+    status,
+    headers: typeof etag === "string" && etag ? { etag } : {},
   });
 }
 
@@ -366,59 +315,44 @@ export async function cubby<T>(
   if (!isAllowedCaptureOrigin(connection.origin))
     throw new CubbyUnavailable("Cubby origin is not allowed by this build.");
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
-  const timeoutMs = init.timeout ?? REQUEST_TIMEOUT;
-  const requestHeaders: Record<string, string> = {
-    "x-cubby-browser-instance": connection.installationId,
-    "x-cubby-browser-label":
-      connection.deviceLabel?.trim() || defaultBrowserLabel(),
-    ...(init.expectedGrantId
-      ? { "x-cubby-browser-grant": init.expectedGrantId }
-      : {}),
-    ...(init.body === undefined ? {} : { "content-type": "application/json" }),
-    ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
-  };
-  const serializedBody =
-    init.body === undefined ? undefined : JSON.stringify(init.body);
-
-  let status: number;
-  let text: string;
-  let etag: string | null;
-  if (BROWSER_TARGET === "safari") {
-    const nativeResponse = await safariNativeFetch({
-      origin: connection.origin,
-      path,
+  let response: Response;
+  try {
+    const timeout = init.timeout ?? REQUEST_TIMEOUT;
+    const request = {
       method,
-      headers: requestHeaders,
-      ...(serializedBody === undefined ? {} : { body: serializedBody }),
-      timeoutMs,
-    });
-    status = nativeResponse.status;
-    text = nativeResponse.text;
-    etag = nativeResponse.etag;
-  } else {
-    let response: Response;
-    try {
-      response = await fetch(connection.origin + "/api/capture/" + path, {
-        method,
-        headers: requestHeaders,
-        body: serializedBody,
-        credentials: "include",
-        cache: "no-store",
-        redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (error) {
-      throw new CubbyUnavailable(
-        error instanceof Error ? error.message : "Cubby unreachable",
-      );
-    }
-    status = response.status;
-    text =
-      status === 204 || status === 304
-        ? ""
-        : await response.text().catch(() => "");
-    etag = response.headers.get("etag");
+      headers: {
+        "x-cubby-browser-instance": connection.installationId,
+        "x-cubby-browser-label":
+          connection.deviceLabel?.trim() || defaultBrowserLabel(),
+        ...(init.expectedGrantId
+          ? { "x-cubby-browser-grant": init.expectedGrantId }
+          : {}),
+        ...(init.body === undefined
+          ? {}
+          : { "content-type": "application/json" }),
+        ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
+      },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    };
+    response =
+      BROWSER_TARGET === "safari"
+        ? await safariNativeFetch(connection.origin, path, request, timeout)
+        : await fetch(connection.origin + "/api/capture/" + path, {
+            ...request,
+            credentials: "include",
+            cache: "no-store",
+            redirect: "error",
+            signal: AbortSignal.timeout(timeout),
+          });
+  } catch (error) {
+    throw new CubbyUnavailable(
+      error instanceof Error ? error.message : "Cubby unreachable",
+    );
   }
+  const text =
+    response.status === 204 || response.status === 304
+      ? ""
+      : await response.text().catch(() => "");
   let body = {} as ApiResult<T>["body"];
   if (text)
     try {
@@ -429,7 +363,7 @@ export async function cubby<T>(
   const revoked =
     TERMINAL_REFUSALS.has(body.error ?? "") ||
     (body as { status?: string }).status === "revoked";
-  const signedOut = !revoked && status === 401;
+  const signedOut = !revoked && response.status === 401;
   if (revoked) {
     await stopRevoked(
       connection,
@@ -439,10 +373,10 @@ export async function cubby<T>(
     await markSignedOut(connection);
   }
   return {
-    ok: status >= 200 && status < 300,
-    status,
+    ok: response.ok,
+    status: response.status,
     body,
-    etag,
+    etag: response.headers.get("etag"),
     revoked,
     signedOut,
   };

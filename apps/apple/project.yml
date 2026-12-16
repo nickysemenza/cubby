@@ -97,36 +97,17 @@ targetTemplates:
   CubbySafariExtension:
     type: app-extension
     sources:
-      - path: App/SafariExtension
-        excludes:
-          [
-            "Info-iOS.plist",
-            "Info-macOS.plist",
-            "iOS.entitlements",
-            "macOS.entitlements",
-            "dist",
-          ]
-    info:
-      path: App/SafariExtension/Info-${plat}.plist
-      properties:
-        CFBundleDisplayName: Cubby Capture
-        # Shared team-prefixed Keychain group used to read Cubby.app's Better Auth
-        # bearer session token so Safari requests authenticate without browser cookies.
-        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
-        NSAppTransportSecurity:
-          NSExceptionDomains:
-            localhost:
-              NSExceptionAllowsInsecureHTTPLoads: true
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.Safari.web-extension
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+      - path: App/SafariExtension/SafariWebExtensionHandler.swift
+      # Share the session codec and Keychain queries without linking the full app client.
+      - path: CubbyKit/Sources/CubbyKit/Auth/CubbyCredential.swift
+      - path: CubbyKit/Sources/CubbyKit/Auth/SessionTokenStore.swift
+      - path: CubbyKit/Sources/CubbyKit/Auth/KeychainSessionTokenStore.swift
     dependencies:
       - sdk: SafariServices.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CUBBY_APP_BUNDLE_IDENTIFIER).SafariExtension
+        INFOPLIST_FILE: App/SafariExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/SafariExtension/${plat}.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
       configs:

@@ -1,18 +1,7 @@
 import Foundation
 import SafariServices
-import Security
 
-/// Native messaging handler for the Cubby Capture Safari Web Extension.
-///
-/// Proxies `/api/capture/*` requests from the extension's JavaScript layer through
-/// `URLSession` using the containing Cubby app's Better Auth bearer session token
-/// stored in the shared Keychain access group (`CubbySharedKeychainGroup`).
-///
-/// Why native proxy instead of browser `fetch`:
-/// 1. Safari MV3 `fetch(..., { credentials: "include" })` drops `SameSite=Lax`
-///    cookies under default tracking prevention (WebKit bug 260676).
-/// 2. Authenticating with the containing app's Keychain credential eliminates any
-///    need for wildcard `safari-web-extension://<uuid>` CORS on the server.
+/// Use the app session without exposing its bearer token to JavaScript or trusting arbitrary Safari origins.
 final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private static let allowedMethods: Set<String> = ["GET", "POST", "DELETE"]
     private static let allowedHeaders: Set<String> = [
@@ -59,17 +48,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             return
         }
 
-        var urlRequest = URLRequest(url: requestSpec.url)
-        urlRequest.httpMethod = requestSpec.method
-        urlRequest.timeoutInterval = requestSpec.timeoutSeconds
-        urlRequest.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        var urlRequest = requestSpec.request
         urlRequest.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        for (name, value) in requestSpec.headers {
-            urlRequest.setValue(value, forHTTPHeaderField: name)
-        }
-        urlRequest.httpBody = requestSpec.body
-
         let contextBox = ExtensionContextBox(context)
         let task = Self.proxySession.dataTask(with: urlRequest) { data, response, error in
             if let error {
@@ -102,18 +82,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         task.resume()
     }
 
-    // MARK: Request parsing & validation
-
-    private struct CaptureFetchRequest {
-        let url: URL
-        let hostKey: String
-        let method: String
-        let headers: [String: String]
-        let body: Data?
-        let timeoutSeconds: TimeInterval
-    }
-
-    private static func parseRequest(_ message: [String: Any]) -> CaptureFetchRequest? {
+    private static func parseRequest(_ message: [String: Any]) -> (request: URLRequest, hostKey: String)? {
         guard
             let originRaw = message["origin"] as? String,
             let pathRaw = message["path"] as? String,
@@ -151,61 +120,30 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
         guard let hostKey = hostKey(of: originURL) else { return nil }
 
-        var sanitizedHeaders: [String: String] = [:]
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let timeoutMs = (message["timeoutMs"] as? NSNumber)?.doubleValue ?? 25_000
+        request.timeoutInterval = min(max(timeoutMs, 5_000), 90_000) / 1_000
         if let rawHeaders = message["headers"] as? [String: Any] {
             for (rawKey, rawValue) in rawHeaders {
                 let key = rawKey.lowercased()
                 guard allowedHeaders.contains(key), let value = rawValue as? String else { continue }
                 guard !value.contains("\r"), !value.contains("\n") else { return nil }
-                sanitizedHeaders[key] = value
+                request.setValue(value, forHTTPHeaderField: key)
             }
         }
 
-        var bodyData: Data?
-        if let bodyString = message["body"] as? String {
-            let encoded = Data(bodyString.utf8)
-            guard encoded.count <= maxBodyBytes else { return nil }
-            bodyData = encoded
+        if let body = message["body"] as? String {
+            guard body.utf8.count <= maxBodyBytes else { return nil }
+            request.httpBody = Data(body.utf8)
         }
-
-        let timeoutMs: Double =
-            if let num = message["timeoutMs"] as? NSNumber {
-                num.doubleValue
-            } else {
-                25_000
-            }
-        let clampedMs = min(max(timeoutMs, 5_000), 90_000)
-
-        return CaptureFetchRequest(
-            url: url,
-            hostKey: hostKey,
-            method: method,
-            headers: sanitizedHeaders,
-            body: bodyData,
-            timeoutSeconds: clampedMs / 1_000
-        )
+        return (request, hostKey)
     }
 
     private static func isValidCapturePath(_ path: String) -> Bool {
-        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("?"), !path.contains("#") else {
-            return false
-        }
-        guard !path.contains("\\"), !path.contains("\r"), !path.contains("\n") else {
-            return false
-        }
-        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !segments.isEmpty else { return false }
-        for segment in segments {
-            if segment.isEmpty || segment == "." || segment == ".." {
-                return false
-            }
-        }
-        return path.unicodeScalars.allSatisfy { scalar in
-            let v = scalar.value
-            return (v >= 0x30 && v <= 0x39)
-                || (v >= 0x41 && v <= 0x5A)
-                || (v >= 0x61 && v <= 0x7A)
-                || v == 0x2D || v == 0x2E || v == 0x2F || v == 0x5F || v == 0x7E || v == 0x25
+        path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { segment in
+            segment != "." && segment != ".." && segment.wholeMatch(of: /[A-Za-z0-9._~%\-]+/) != nil
         }
     }
 
@@ -221,59 +159,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         return "\(host):\(port)"
     }
 
-    // MARK: Shared Keychain lookup
-
-    private static var parentAppBundleIdentifier: String {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.nickysemenza.cubby.SafariExtension"
-        if bundleID.hasSuffix(".SafariExtension") {
-            return String(bundleID.dropLast(".SafariExtension".count))
-        }
-        return bundleID
-    }
-
-    private static var sharedKeychainGroup: String? {
-        guard
-            let group = Bundle.main.object(forInfoDictionaryKey: "CubbySharedKeychainGroup") as? String,
-            !group.isEmpty,
-            !group.hasPrefix("$(")
-        else { return nil }
-        return group
-    }
-
     private static func loadBearerToken(for host: String) -> String? {
-        guard let accessGroup = sharedKeychainGroup else { return nil }
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "\(parentAppBundleIdentifier).session",
-            kSecAttrAccount as String: host,
-            kSecAttrAccessGroup as String: accessGroup,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        #if os(macOS)
-            query[kSecUseDataProtectionKeychain as String] = true
-        #endif
-
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-            let data = result as? Data
-        else {
-            return nil
-        }
-
-        if let state = try? JSONDecoder().decode(StoredAuthState.self, from: data),
-            case .bearer(let token) = state.credential,
-            !token.isEmpty
-        {
-            return token
-        }
-        if let legacy = try? JSONDecoder().decode(StoredCredential.self, from: data),
-            case .bearer(let token) = legacy,
-            !token.isEmpty
-        {
-            return token
-        }
-        return nil
+        guard let service = Bundle.main.object(forInfoDictionaryKey: "CubbySessionService") as? String,
+            let group = KeychainSessionTokenStore.sharedGroup
+        else { return nil }
+        let store = KeychainSessionTokenStore(service: service, group: group)
+        guard case .bearer(let token) = try? store.load(for: host), !token.isEmpty else { return nil }
+        return token
     }
 
     private static func reply(_ payload: [String: Any], to context: NSExtensionContext) {
@@ -281,16 +173,6 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         response.userInfo = [SFExtensionMessageKey: payload]
         context.completeRequest(returningItems: [response], completionHandler: nil)
     }
-}
-
-private struct StoredAuthState: Decodable {
-    let version: Int
-    let credential: StoredCredential
-}
-
-private enum StoredCredential: Decodable {
-    case bearer(String)
-    case apiKey(String)
 }
 
 private final class ExtensionContextBox: @unchecked Sendable {

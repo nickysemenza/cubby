@@ -145,6 +145,8 @@ function harness(initial: GrantLookup["kind"] = "active") {
   return { deps, state, handlers: createCaptureHandlers(deps) };
 }
 
+const safariOrigin =
+  "safari-web-extension://12345678-1234-4123-8123-1234567890ab";
 const keyed = {
   cookie: "cubby-session=valid",
   [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
@@ -305,116 +307,50 @@ describe("POST /api/capture/clip with a browser key", () => {
     );
     expect(ok.headers.get("access-control-expose-headers")).toBe("ETag");
     expect(ok.headers.get("access-control-allow-credentials")).toBe("true");
-    const safariOrigin =
-      "safari-web-extension://12345678-1234-4123-8123-1234567890ab";
-    const safariPreflight = await handlers.clip.OPTIONS({
-      request: new Request(`${ORIGIN}/api/capture/clip`, {
-        method: "OPTIONS",
-        headers: { origin: safariOrigin },
-      }),
-      params: {},
-    });
-    expect(
-      safariPreflight.headers.get("access-control-allow-origin"),
-    ).toBeNull();
-    expect(
-      (
-        await post(
-          handlers,
-          capture(submission, {
-            cookie: "cubby-session=valid",
-            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
-            origin: safariOrigin,
-          }),
-        )
-      ).status,
-    ).toBe(403);
-    const otherExt = await handlers.clip.OPTIONS({
-      request: new Request(`${ORIGIN}/api/capture/clip`, {
-        method: "OPTIONS",
-        headers: {
-          origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
-        },
-      }),
-      params: {},
-    });
-    expect(otherExt.headers.get("access-control-allow-origin")).toBeNull();
-    const web = await handlers.clip.OPTIONS({
-      request: new Request(`${ORIGIN}/api/capture/clip`, {
-        method: "OPTIONS",
-        headers: { origin: "https://evil.example.test" },
-      }),
-      params: {},
-    });
-    expect(web.headers.get("access-control-allow-origin")).toBeNull();
+    for (const origin of [
+      safariOrigin,
+      "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+      "https://evil.example.test",
+    ]) {
+      const preflight = await handlers.clip.OPTIONS({
+        request: new Request(`${ORIGIN}/api/capture/clip`, {
+          method: "OPTIONS",
+          headers: { origin },
+        }),
+        params: {},
+      });
+      expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+    }
+    const safari = await post(
+      handlers,
+      capture(submission, { ...keyed, origin: safariOrigin }),
+    );
+    expect(safari.status).toBe(403);
   });
 
-  it("accepts a native bearer request only when Origin and Sec-Fetch-Site are absent", async () => {
+  it("accepts native bearer auth only without Origin and Sec-Fetch-Site", async () => {
     const { handlers, deps } = harness();
-    const clipResult = await post(
-      handlers,
-      capture(submission, {
-        authorization: "Bearer valid-native-session",
-        [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
-      }),
-    );
-    expect(clipResult.status).toBe(200);
+    const native = {
+      authorization: "Bearer valid-native-session",
+      [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+    };
+    const clip = (headers: Record<string, string>) =>
+      post(handlers, capture(submission, { ...native, ...headers }));
+    const configRequest = (headers: Record<string, string>) =>
+      handlers.config.GET({
+        request: new Request(`${ORIGIN}/api/capture/config`, {
+          headers: { ...native, ...headers },
+        }),
+        params: {},
+      });
+    expect((await clip({})).status).toBe(200);
+    expect((await configRequest({})).status).toBe(200);
+    expect((await clip({ origin: safariOrigin })).status).toBe(403);
+    expect((await clip({ origin: EXTENSION })).status).toBe(401);
+    expect(
+      (await configRequest({ "sec-fetch-site": "same-origin" })).status,
+    ).toBe(401);
     expect(deps.clip).toHaveBeenCalledTimes(1);
-
-    const configResponse = await handlers.config.GET({
-      request: new Request(`${ORIGIN}/api/capture/config`, {
-        method: "GET",
-        headers: {
-          authorization: "Bearer valid-native-session",
-          [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
-        },
-      }),
-      params: {},
-    });
-    expect(configResponse.status).toBe(200);
-
-    // Browser-originated requests presenting a bearer token must never bypass
-    // origin or cookie-session checks.
-    expect(
-      (
-        await post(
-          handlers,
-          capture(submission, {
-            authorization: "Bearer valid-native-session",
-            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
-            origin:
-              "safari-web-extension://12345678-1234-4123-8123-1234567890ab",
-          }),
-        )
-      ).status,
-    ).toBe(403);
-    expect(
-      (
-        await post(
-          handlers,
-          capture(submission, {
-            authorization: "Bearer valid-native-session",
-            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
-            origin: EXTENSION,
-          }),
-        )
-      ).status,
-    ).toBe(401);
-    expect(
-      (
-        await handlers.config.GET({
-          request: new Request(`${ORIGIN}/api/capture/config`, {
-            method: "GET",
-            headers: {
-              authorization: "Bearer valid-native-session",
-              [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
-              "sec-fetch-site": "same-origin",
-            },
-          }),
-          params: {},
-        })
-      ).status,
-    ).toBe(401);
   });
 
   it("rejects a native session bearer with Origin and missing Origin on cookie mutations", async () => {

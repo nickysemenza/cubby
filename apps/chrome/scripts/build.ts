@@ -199,50 +199,30 @@ if (allowLocalOrigins) {
   ];
 }
 if (isSafari) {
-  // Keep `nativeMessaging` on Safari so `api.ts` can proxy `/api/capture/*`
-  // through `SafariWebExtensionHandler` using Cubby.app's Keychain session.
-  const CHROME_ONLY_PERMISSIONS = new Set(["sidePanel", "tabGroups"]);
-  delete manifestObj["key"];
-  delete manifestObj["minimum_chrome_version"];
-  delete manifestObj["side_panel"];
-  delete manifestObj["incognito"];
-  if (Array.isArray(manifestObj["permissions"])) {
-    manifestObj["permissions"] = manifestObj["permissions"].filter(
-      (permission) =>
-        typeof permission === "string" &&
-        !CHROME_ONLY_PERMISSIONS.has(permission),
+  // Keep nativeMessaging for app-authenticated capture requests.
+  for (const key of [
+    "key",
+    "minimum_chrome_version",
+    "side_panel",
+    "incognito",
+  ])
+    delete manifestObj[key];
+  const permissions = manifestObj["permissions"];
+  if (Array.isArray(permissions))
+    manifestObj["permissions"] = permissions.filter(
+      (p) => p !== "sidePanel" && p !== "tabGroups",
     );
-  }
-  if (
-    manifestObj["options_ui"] &&
-    typeof manifestObj["options_ui"] === "object"
-  ) {
-    const optionsUi = {
-      ...(manifestObj["options_ui"] as Record<string, unknown>),
-    };
-    delete optionsUi["open_in_tab"];
-    manifestObj["options_ui"] = optionsUi;
-  }
-  manifestObj["icons"] = {
-    48: "icon.svg",
-    96: "icon.svg",
-    128: "icon.svg",
-    256: "icon.svg",
-    512: "icon.svg",
-  };
-  if (manifestObj["action"] && typeof manifestObj["action"] === "object") {
-    manifestObj["action"] = {
-      ...(manifestObj["action"] as Record<string, unknown>),
-      default_icon: {
-        16: "icon.svg",
-        32: "icon.svg",
-      },
-    };
-  }
+  const options = manifestObj["options_ui"];
+  if (options && typeof options === "object" && "open_in_tab" in options)
+    delete options.open_in_tab;
+  const icons = (...sizes: number[]) =>
+    Object.fromEntries(sizes.map((size) => [size, "icon.svg"]));
+  manifestObj["icons"] = icons(48, 96, 128, 256, 512);
+  const action = manifestObj["action"];
+  if (action && typeof action === "object")
+    manifestObj["action"] = { ...action, default_icon: icons(16, 32) };
   manifestObj["browser_specific_settings"] = {
-    safari: {
-      strict_min_version: "26.0",
-    },
+    safari: { strict_min_version: "26.0" },
   };
   await cp(safariIconSource, join(dist, "icon.svg"));
 }
