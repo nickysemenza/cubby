@@ -1,26 +1,12 @@
-#!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
-
-import {
-  generatedHeader,
-  writeArtifacts,
-  type EntityArtifacts,
-} from "../artifacts.ts";
+import { generatedHeader, type EntityArtifacts } from "../artifacts.ts";
 import { renderNativeCommands } from "./native-commands.ts";
-import {
-  APPLE_ARTIFACT_MANIFEST,
-  NATIVE_CONTRACT_PATH,
-  type NativeContract,
-} from "./native-ir.ts";
+import type { NativeContract } from "./native-ir.ts";
 import { renderNativeOperations } from "./native-operations.ts";
 import {
   SWIFT_MODEL_BUCKETS,
   type SwiftModelBucket,
   renderSwiftModels,
 } from "./swift-models.ts";
-
-const ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
 
 /** Pure JSON IR -> Swift emitter; loads no Zod, Drizzle, or web app modules. */
 export function renderAppleSwiftArtifacts(
@@ -50,39 +36,4 @@ export function renderAppleSwiftArtifacts(
       source: `${generatedHeader}// swift-format-ignore-file\n${[...identifiableByBucket.get(bucket)!].sort().join("\n")}\n`,
     })),
   ];
-}
-
-const main = async () => {
-  const contract: NativeContract = JSON.parse(
-    await readFile(resolve(ROOT, NATIVE_CONTRACT_PATH), "utf8"),
-  );
-  const artifacts = renderAppleSwiftArtifacts(contract);
-  const changed = await writeArtifacts(ROOT, artifacts);
-  const manifestPath = resolve(ROOT, APPLE_ARTIFACT_MANIFEST);
-  const manifestSource = `${JSON.stringify(
-    artifacts.map(({ relativePath }) => relativePath).sort(),
-    null,
-    2,
-  )}\n`;
-  let prevManifest: string | undefined;
-  try {
-    prevManifest = await readFile(manifestPath, "utf8");
-  } catch {
-    // Missing manifest is expected on first run.
-  }
-  if (prevManifest !== manifestSource) {
-    await writeFile(manifestPath, manifestSource);
-  }
-  console.log(
-    changed.length === 0
-      ? "Generated Apple Swift artifacts are unchanged."
-      : `Generated ${changed.length} changed Apple Swift artifacts.`,
-  );
-};
-
-if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  void main().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
 }

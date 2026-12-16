@@ -11,13 +11,13 @@ import {
 } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { alg, Graph } from "@dagrejs/graphlib";
 import { parseSync } from "oxc-parser";
 import { test } from "vite-plus/test";
-import { z } from "zod";
+import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
 import { SKILLS_ROOT } from "../../generator/playbook-skills.ts";
 
 const repoRoot = resolve(
@@ -116,31 +116,14 @@ test("apps/web/src/styles.css overrides every literal color in dark mode with un
   );
 });
 
-test("project.json cubby-checks:gen-contracts.outputs covers every generated artifact", () => {
-  const projectJsonRaw = read("project.json").replace(/^\s*\/\/.*$/gmu, "");
-  const project = z
-    .object({
-      targets: z.object({
-        "gen-contracts": z.object({ outputs: z.array(z.string()) }),
-      }),
-    })
-    .parse(JSON.parse(projectJsonRaw));
-  const patterns = project.targets["gen-contracts"].outputs.map((entry) =>
-    entry.replace(/^\{workspaceRoot\}\//u, ""),
+test("Nx restores only the private contract snapshot, never live generated files", () => {
+  const project = JSON.parse(
+    read("project.json").replace(/^\s*\/\/.*$/gmu, ""),
   );
-  const manifest = z
-    .array(z.string())
-    .parse(JSON.parse(read("apps/web/src/lib/generated/artifacts.gen.json")));
-  const uncovered = manifest.filter(
-    (artifactPath) =>
-      !patterns.some(
-        (pattern) =>
-          artifactPath === pattern ||
-          artifactPath.startsWith(`${pattern}/`) ||
-          posix.matchesGlob(artifactPath, pattern),
-      ),
-  );
-  assert.deepEqual(uncovered, []);
+  assert.deepEqual(project.targets["gen-contracts"].outputs, [
+    `{workspaceRoot}/${CONTRACT_SNAPSHOT}`,
+  ]);
+  assert.equal(project.targets.generate.cache, false);
 });
 
 test("test-services.ts IntegreSQL image digest matches CI", () => {

@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import {
   glob,
   mkdir,
   readFile,
   readdir,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -261,10 +263,7 @@ const carriesGeneratedHeader = async (absolutePath: string) => {
 
 /**
  * Deletes files carrying the generated header in an artifact directory that
- * no artifact claims, including wholly retired web and native output directories restored
- * by Nx's generated-file globs. A stale local output must never shadow the current
- * ones. Run once over the union of every
- * stage's artifacts: the stages share output directories.
+ * no artifact claims, including wholly retired output directories.
  */
 export const removeExtraArtifactsInScope = async (
   root: string,
@@ -295,10 +294,11 @@ export const removeExtraArtifactsInScope = async (
               const relativePath = `${directory}/${entry.name}`;
               if (
                 entry.isFile() &&
+                !entry.name.endsWith(".tmp") &&
                 !expected.has(relativePath) &&
                 (await carriesGeneratedHeader(resolve(root, relativePath)))
               ) {
-                await rm(resolve(root, relativePath));
+                await rm(resolve(root, relativePath), { force: true });
                 dirRemoved.push(relativePath);
               }
             }),
@@ -331,14 +331,7 @@ export const removeExtraArtifacts = async (
     "apps/apple/Generated/**/*.swift",
   ]);
 
-/**
- * Lists every artifact one generation produced. It is an Nx output, so a cache
- * hit restores it with the artifacts, and generation prunes generated files it
- * does not list: a replayed cache entry writes its files but never deletes a
- * newer revision's extra ones.
- */
-export const ARTIFACT_MANIFEST =
-  "apps/web/src/lib/generated/artifacts.gen.json";
+export const CONTRACT_SNAPSHOT = ".nx/cubby/contracts.json";
 
 export const writeArtifacts = async (
   root: string,
@@ -368,7 +361,16 @@ export const writeArtifacts = async (
           await mkdir(dir, { recursive: true });
           dirs.add(dir);
         }
-        await writeFile(artifactPath, artifact.source);
+        // Keep the previous file readable until its replacement is complete.
+        // A sibling temporary file keeps rename on the same filesystem.
+        const temporary = resolve(dir, `.cubby-${randomUUID()}.tmp`);
+        try {
+          await writeFile(temporary, artifact.source);
+          await rename(temporary, artifactPath);
+        } catch (error) {
+          await rm(temporary, { force: true });
+          throw error;
+        }
         changedFlags[offset + batchIndex] = true;
       }),
     );
