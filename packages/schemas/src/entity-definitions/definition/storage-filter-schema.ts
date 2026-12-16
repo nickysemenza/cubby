@@ -336,19 +336,15 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
       .default({}),
   });
 
-  const documentSearchPorts = {
-    read: null,
-    projection: {
-      module: "~/server/generic/search/repo/search-document",
-      export: "refreshSearchDocument",
-    },
-  };
-
   const entityExtensionsMetadataSchema = z.strictObject({
     relatednessSignals: z.array(relatedRecordSignalSchema).default([]),
     ports: z.strictObject({
-      repository: orNull(sourceRefMetadataSchema),
-      reports: orNull(sourceRefMetadataSchema),
+      repository: orNull(
+        z
+          .string()
+          .regex(/^~\/domains\/[a-z0-9-]+\/server\/repo(?:\/[a-z0-9.-]+)?$/u),
+      ),
+      reports: bool().default(false),
       /** Pure final projection over selected envelopes and already loaded facts. */
       fieldEnvelope: orNull(
         sourceRefMetadataSchema.extend({
@@ -357,36 +353,6 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
             .default({}),
         }),
       ),
-      references: z
-        .strictObject({
-          label: sourceRefMetadataSchema.nullable(),
-          resolver: sourceRefMetadataSchema.nullable(),
-        })
-        .optional()
-        .default({
-          label: { module: "~/entity/entities", export: "entityLabel" },
-          resolver: {
-            module: "~/server/generic/shortcode/repo/shortcode-resolver",
-            export: "resolveLiveShortcode",
-          },
-        }),
-      filters: sourceRefMetadataSchema.nullable().optional().default({
-        module: "~/entity/filter-manifest",
-        export: "getEntityFilters",
-      }),
-      search: z
-        .union([
-          z.literal("document").transform(() => documentSearchPorts),
-          z.strictObject({
-            read: orNull(sourceRefMetadataSchema),
-            projection: sourceRefMetadataSchema.nullable(),
-          }),
-        ])
-        .optional()
-        .default({
-          read: null,
-          projection: null,
-        }),
       /** `(context, input) => EntityTimelineOut` for `capabilities.timeline: "custom"`. */
       timeline: orNull(sourceRefMetadataSchema),
     }),

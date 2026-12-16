@@ -1,5 +1,7 @@
 import { presenceOptions } from "./filter-helpers";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -453,11 +455,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(plantingShortcode, { detail: false, list: false }),
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:PlantingId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("PlantingId"),
       "plantId",
       "outcome",
       "sourceProductId",
@@ -475,9 +473,7 @@ export const { definition, readSchemas } = defineEntityModel({
       "plannedTransplantOn",
       "transplantedOn",
       "finishedOn",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -860,11 +856,7 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/garden/server/repo/repository",
-        export: "plantingRepository",
-      },
-      filters: null,
+      repository: "~/domains/garden/server/repo/repository",
       timeline: {
         module: "~/domains/garden/server/repo/timeline",
         export: "plantingTimeline",

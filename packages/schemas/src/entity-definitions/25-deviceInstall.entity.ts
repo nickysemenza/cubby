@@ -1,6 +1,8 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -437,11 +439,7 @@ const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(shortcodeSchema("deviceInstall")),
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:DeviceInstallId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("DeviceInstallId"),
       "deviceId",
       "installationId",
       { key: "bundle", specialized: "enum:bundle" },
@@ -454,9 +452,7 @@ const { definition, readSchemas } = defineEntityModel({
       { key: "backgroundAlerts", defaultValue: false },
       "pushRegistration",
       "pushLastError",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
     sort: {
       fields: ["lastSeenAt", "createdAt", "updatedAt"],
@@ -571,10 +567,8 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/device/server/repo/device-install",
-        export: "deviceInstallRepository",
-      },
+      reports: true,
+      repository: "~/domains/device/server/repo/device-install",
     },
   },
 });

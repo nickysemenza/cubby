@@ -36,11 +36,7 @@ import {
   defineRepository,
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-  DECLARED_EDGE_MERGE_POLICIES,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import {
   logAuditEntries,
@@ -239,7 +235,6 @@ export async function mergeDevices(
       .for("update");
     const repointed = await applyMergePolicy(tx, {
       entity: "device",
-      policy: DECLARED_EDGE_MERGE_POLICIES.device,
       keepId,
       loserIds,
       liveOnly: false,
@@ -346,10 +341,6 @@ const deviceMergeSummary = z.object({
 
 export const deviceRepository = defineRepository("device", {
   schemas: deviceSchemaBindings,
-  lifecycle: {
-    delete: DECLARED_EDGE_DELETE_POLICIES.device,
-    merge: DECLARED_EDGE_MERGE_POLICIES.device,
-  },
   scaffold: deviceScaffold,
   create: asActor(createDevice),
   update: asActor(updateDevice),

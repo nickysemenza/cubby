@@ -1,6 +1,8 @@
 import { fkEdge } from "./edges";
 import { galleryImagesField } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -2104,11 +2106,7 @@ Rules:
           specialized: "enum:acquisitionOrigin",
           defaultValue: "unknown",
         },
-        {
-          key: "id",
-          specialized: "primary-key:ProductId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("ProductId"),
         "name",
         {
           key: "aliases",
@@ -2129,9 +2127,7 @@ Rules:
         { key: "usableCapacityMl", specialized: "real" },
         "expectedQuantity",
         "notes",
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
         "ingredientId",
         "growsPlantId",
         "categoryId",
@@ -3048,10 +3044,7 @@ Rules:
         },
       ],
       ports: {
-        reports: {
-          module: "~/domains/product/server/repo/report-bindings",
-          export: "reportBindings",
-        },
+        reports: true,
         fieldEnvelope: {
           module: "~/domains/product/server/repo/field-envelope",
           export: "projectProductFieldEnvelopes",
@@ -3062,15 +3055,11 @@ Rules:
             unitPriceDetailLabel: ["price"],
           },
         },
-        repository: {
-          module: "~/domains/product/server/repo/repository",
-          export: "productRepository",
-        },
+        repository: "~/domains/product/server/repo/repository",
         timeline: {
           module: "~/domains/product/server/repo/movement-timeline",
           export: "productTimeline",
         },
-        search: "document",
       },
     },
   },

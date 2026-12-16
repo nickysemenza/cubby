@@ -1,7 +1,6 @@
 import type { ExpenseId } from "@cubby/schemas/identifiers";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { removeDeclaredChildren } from "~/server/generic/removal/repo/dispositions";
 
 /**
@@ -16,6 +15,5 @@ export const removeExpenseChildren = (
 ): Promise<void> =>
   removeDeclaredChildren(db, {
     entity: "expense",
-    policy: DECLARED_EDGE_DELETE_POLICIES.expense,
     ids,
   });

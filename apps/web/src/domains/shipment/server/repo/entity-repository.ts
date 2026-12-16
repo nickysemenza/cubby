@@ -51,7 +51,6 @@ import {
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { policyDelete } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -319,7 +318,6 @@ const updateShipment = defineMutationWriter({
 
 export const shipmentRepository = defineRepository("shipment", {
   schemas: shipmentSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.shipment },
   scaffold: shipmentScaffold,
   delete: async (ctx, ids) => {
     if (ctx.actorContext.runId || ctx.actorContext.channel === "system")
@@ -327,11 +325,7 @@ export const shipmentRepository = defineRepository("shipment", {
         "CONSTRAINT_VIOLATION",
         "Retiring a Shipment requires an interactive member decision.",
       );
-    return policyDelete("shipment", DECLARED_EDGE_DELETE_POLICIES.shipment)(
-      ctx.db,
-      ids,
-      ctx.actorContext,
-    );
+    return policyDelete("shipment")(ctx.db, ids, ctx.actorContext);
   },
   update: asActor(updateShipment),
   updatePolicy: {

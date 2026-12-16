@@ -45,8 +45,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   DECLARED_EDGE_DELETE_HOOKS,
   DECLARED_EDGE_MERGE_HOOKS,
@@ -272,7 +270,6 @@ const refuseHouseholdParty = async (
 
 export const deleteLedgerParties = policyDelete(
   "ledgerParty",
-  DECLARED_EDGE_DELETE_POLICIES.ledgerParty,
   DECLARED_EDGE_DELETE_HOOKS.ledgerParty,
 );
 
@@ -469,7 +466,6 @@ export async function mergeLedgerParties(
       .where(eq(ledgerParty.id, keepId));
     const repointed = await applyMergePolicy(tx, {
       entity: "ledgerParty",
-      policy: DECLARED_EDGE_MERGE_POLICIES.ledgerParty,
       keepId,
       loserIds,
       liveOnly: true,

@@ -757,7 +757,10 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
    * field.
    */
   const entityFieldModelIntentsMetadataSchema = z.strictObject({
-    fields: z.record(nonEmptyString(), z.array(nonEmptyString()).min(1)),
+    fields: z.record(
+      nonEmptyString(),
+      z.union([z.literal("all-updates"), z.array(nonEmptyString()).min(1)]),
+    ),
     create: z.array(nonEmptyString()),
     update: z.array(nonEmptyString()).min(1),
     editorFields: list(nonEmptyString()),
@@ -1107,26 +1110,38 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       grouping: list(nonEmptyString()),
       intents: entityFieldModelIntentsMetadataSchema.optional(),
     })
-    .transform((model) => ({
-      ...model,
-      create: model.fields
-        .filter((field) => field.validation.create !== null)
-        .map((field) => field.key),
-      update: model.fields
+    .transform((model) => {
+      const update = model.fields
         .filter((field) => field.validation.update !== null)
-        .map((field) => field.key),
-      output: model.fields
-        .filter((field) => field.output)
-        .map((field) => field.key),
-      audit: model.fields
-        .filter(
-          (field) =>
-            field.audit ??
-            (field.validation.create !== null ||
-              field.validation.update !== null),
-        )
-        .map((field) => field.key),
-    }));
+        .map((field) => field.key);
+      return {
+        ...model,
+        create: model.fields
+          .filter((field) => field.validation.create !== null)
+          .map((field) => field.key),
+        update,
+        intents: model.intents && {
+          ...model.intents,
+          fields: Object.fromEntries(
+            Object.entries(model.intents.fields).map(([name, keys]) => [
+              name,
+              keys === "all-updates" ? update : keys,
+            ]),
+          ),
+        },
+        output: model.fields
+          .filter((field) => field.output)
+          .map((field) => field.key),
+        audit: model.fields
+          .filter(
+            (field) =>
+              field.audit ??
+              (field.validation.create !== null ||
+                field.validation.update !== null),
+          )
+          .map((field) => field.key),
+      };
+    });
 
   /**
    * Browser route ownership. `list` / `detail` `true` generates the page

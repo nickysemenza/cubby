@@ -1,6 +1,8 @@
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -248,11 +250,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(gardenEntryShortcode, { detail: false, list: false }),
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:GardenEntryId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("GardenEntryId"),
       "locationId",
       {
         key: "kind",
@@ -262,9 +260,7 @@ export const { definition, readSchemas } = defineEntityModel({
       "observedOn",
       "notes",
       "harvestAmount",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     rows: {
@@ -286,17 +282,7 @@ export const { definition, readSchemas } = defineEntityModel({
     intents: {
       fields: {
         capture: ["locationId", "observedOn", "notes", "pendingImageIds"],
-        full: [
-          "locationId",
-          "plantingIds",
-          "kind",
-          "observedOn",
-          "notes",
-          "harvestAmount",
-          "pendingImageIds",
-          "removeImageIds",
-          "imageOrder",
-        ],
+        full: "all-updates",
       },
       create: ["full", "capture"],
       update: ["full"],
@@ -486,11 +472,7 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/garden/server/repo/repository",
-        export: "gardenEntryRepository",
-      },
-      filters: null,
+      repository: "~/domains/garden/server/repo/repository",
     },
   },
 });

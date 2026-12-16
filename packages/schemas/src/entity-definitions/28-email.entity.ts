@@ -1,6 +1,8 @@
 import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   hiddenField,
   readField,
   readOnly,
@@ -852,8 +854,7 @@ const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
     ],
     storage: [
-      { key: "id", specialized: "primary-key:EmailId" },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("EmailId"),
       "ledgerPartyId",
       { key: "provider", defaultValue: "gmail" },
       "mailboxId",
@@ -870,9 +871,7 @@ const { definition, readSchemas } = defineEntityModel({
       "classificationReason",
       { key: "status", specialized: "enum:status" },
       "runId",
-      "createdAt",
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     stored: {
@@ -1511,18 +1510,12 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/email/server/repo/report-bindings",
-        export: "reportBindings",
-      },
+      reports: true,
       fieldEnvelope: {
         module: "~/domains/email/server/repo/field-envelope",
         export: "projectEmailFieldEnvelopes",
       },
-      repository: {
-        module: "~/domains/email/server/repo/email",
-        export: "emailRepository",
-      },
+      repository: "~/domains/email/server/repo/email",
     },
   },
 });

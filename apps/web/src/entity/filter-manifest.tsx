@@ -264,7 +264,7 @@ const resolveSpecOptions = (
 };
 
 /** What a declared filter's values are — the panel's glyph and editor. */
-export const filterValueType = (spec: FilterSpec): FilterValueType =>
+const filterValueType = (spec: FilterSpec): FilterValueType =>
   match(spec.kind)
     .with("text", () => "text" as const)
     .with("boolean", () => "boolean" as const)
@@ -281,7 +281,7 @@ export const filterValueType = (spec: FilterSpec): FilterValueType =>
  * The Filters panel section a declared filter sits in: the titled edit
  * section holding its field, else one named by what its values are.
  */
-export const filterGroup = (
+const filterGroup = (
   spec: FilterSpec,
   summary?: EntityMetadataFor<Entity>["summary"],
 ): string => {

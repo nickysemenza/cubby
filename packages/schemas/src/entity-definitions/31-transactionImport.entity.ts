@@ -1,6 +1,12 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { readField, readOnly, timestampField } from "./field-policy";
+import {
+  identityColumns,
+  lifecycleColumns,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -252,8 +258,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     ],
     storage: [
-      { key: "id", specialized: "primary-key:TransactionImportId" },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("TransactionImportId"),
       {
         key: "source",
         reference: "externalSource",
@@ -267,9 +272,7 @@ export const { definition, readSchemas } = defineEntityModel({
       { key: "coverage" },
       { key: "completedAt" },
       { key: "notes" },
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      { key: "deletedAt" },
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -375,14 +378,9 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/transaction-import/server/repo/entity-repositories",
-        export: "transactionImportRepository",
-      },
-      reports: {
-        module: "~/domains/transaction-import/server/repo/report-bindings",
-        export: "reportBindings",
-      },
+      repository:
+        "~/domains/transaction-import/server/repo/entity-repositories",
+      reports: true,
     },
   },
 });

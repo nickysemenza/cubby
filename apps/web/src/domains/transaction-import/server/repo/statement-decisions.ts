@@ -40,7 +40,6 @@ import {
   resolveEntityIdentityById,
 } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { removeDeclaredChildren } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -311,7 +310,6 @@ export async function decideStatement(
         await withTransactionOn(tx, async (innerTx) => {
           await removeDeclaredChildren(innerTx, {
             entity: "financialTransaction",
-            policy: DECLARED_EDGE_DELETE_POLICIES.financialTransaction,
             ids: [transactionId],
           });
           await cascadeRemoval(innerTx, {

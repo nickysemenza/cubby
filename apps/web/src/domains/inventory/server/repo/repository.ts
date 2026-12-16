@@ -12,7 +12,6 @@ import type {
 } from "~/server/entity-kernel/adapter";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -128,7 +127,6 @@ const resolveUpdate = async (ctx: EntityKernelContext, data: UpdateInput) => {
 
 export const inventoryRepository = defineRepository("inventory", {
   schemas: inventorySchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.inventory },
   scaffold: inventoryScaffold,
   create: async (ctx, data) =>
     createInventoryEntry(

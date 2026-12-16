@@ -26,10 +26,7 @@ import {
   defineRepository,
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -210,7 +207,6 @@ export const updateDeviceInstall = deviceInstallCrud.updateWriter(
 
 export const deviceInstallRepository = defineRepository("deviceInstall", {
   schemas: deviceInstallSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.deviceInstall },
   scaffold: deviceInstallScaffold,
   create: asActor(createDeviceInstall),
   update: asActor(updateDeviceInstall),

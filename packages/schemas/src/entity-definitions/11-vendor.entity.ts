@@ -2,6 +2,8 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
 import {
+  identityColumns,
+  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -1454,11 +1456,7 @@ const { definition, readSchemas } = defineEntityModel({
         key: "itemizationExpectation",
         specialized: "enum:itemizationExpectation",
       },
-      {
-        key: "id",
-        specialized: "primary-key:VendorId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("VendorId"),
       "name",
       {
         key: "aliases",
@@ -1488,9 +1486,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       "returnWindowDays",
       "notes",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -2006,15 +2002,8 @@ const { definition, readSchemas } = defineEntityModel({
       { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
     ],
     ports: {
-      reports: {
-        module: "~/domains/vendor/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/vendor/server/repo/vendor.repository",
-        export: "vendorRepository",
-      },
-      search: "document",
+      reports: true,
+      repository: "~/domains/vendor/server/repo/vendor.repository",
     },
   },
 });

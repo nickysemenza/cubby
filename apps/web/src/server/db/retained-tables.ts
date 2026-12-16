@@ -47,7 +47,7 @@ import type {
   UserId,
 } from "@cubby/schemas/identifiers";
 import { productImagePurpose } from "@cubby/schemas/image-summary";
-import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer";
+import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer-fields";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
 import type {

@@ -1390,7 +1390,6 @@ export const mergeProducts = async (
 
     const repointed = await applyMergePolicy(tx, {
       entity: "product",
-      policy: DECLARED_EDGE_MERGE_POLICIES.product,
       keepId,
       loserIds,
       liveOnly: true,

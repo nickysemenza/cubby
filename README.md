@@ -218,6 +218,19 @@ pnpm build      # restore or build the same Worker and sourcemaps used by deploy
 Build, test and development commands prepare their generated inputs. Run
 `pnpm generate` to refresh the editor after a fresh install or a schema edit.
 
+For a stored, editable field, see the local `editableFields` pattern in the
+[Plant declaration](packages/schemas/src/entity-definitions/26-plant.entity.ts).
+That list supplies the columns and detail order. The `"all-updates"` form
+follows field order and includes every field with an update schema. Use an
+explicit list for a custom order or a narrower form, as in
+[Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
+Run `pnpm generate` and check the database migration for storage changes.
+
+Set `extensions.ports.repository` to the module exporting `<key>Repository`.
+The generator wires reads, writes and [reports](docs/guide/operator-inspector.md#deep-inspectors).
+Declare delete and merge policies on the edges. Web plugins load on demand
+from `apps/web/src/domains/<kebab-case-key>/ui/plugin.tsx` (`shop` for `shopOrder`).
+
 For a focused run, use Vite+ directly from the repository root.
 
 ```sh

@@ -6,6 +6,8 @@ import {
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   entitySelect,
   hiddenField,
   idField,
@@ -900,15 +902,9 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       ],
       storage: [
-        {
-          key: "id",
-          specialized: "primary-key:RecipeId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("RecipeId"),
         "name",
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
         {
           key: "sourceType",
           specialized: "enum:sourceType",
@@ -1931,15 +1927,8 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       ],
       ports: {
-        reports: {
-          module: "~/domains/recipe/server/repo/report-bindings",
-          export: "reportBindings",
-        },
-        repository: {
-          module: "~/domains/recipe/server/repo/repository",
-          export: "recipeRepository",
-        },
-        search: "document",
+        reports: true,
+        repository: "~/domains/recipe/server/repo/repository",
       },
     },
   },

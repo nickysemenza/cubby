@@ -48,8 +48,10 @@ paused Run, or one that needs review, is `warning`.
 
 ## Deep inspectors
 
-A domain adds its own inspector by binding `<entity>.operator` in its
-`repo/report-bindings.ts`. `reportFor` runs the domain's inspector and the
+Set `extensions.ports.reports` to `true` in the entity declaration. Export
+`reportBindings` with an `<entity>.operator` entry from the domain's
+`server/repo/report-bindings.ts`. The generator loads it alongside the repository.
+`reportFor` runs the domain's inspector and the
 baseline together. The domain's blocks come first, and the summary takes the
 worse of the two health values. There is no central list of inspectors; each
 domain owns its own.
