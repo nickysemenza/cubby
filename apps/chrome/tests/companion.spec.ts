@@ -490,7 +490,10 @@ function pageIndependent(call: Call) {
   expect(call).toEqual({
     path: "/api/capture/commands/next",
     method: "POST",
-    body: { evidence: { version: 1, action: "claim" } },
+    body: {
+      evidence: { version: 1, action: "claim" },
+      canonicalTracking: true,
+    },
   });
   return true;
 }
