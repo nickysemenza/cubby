@@ -22,22 +22,6 @@ import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
-// Generated output is never committed; bring it current before any module
-// graph (or TanStack's route scan) reads it. A no-op when inputs are unchanged;
-// inside a CI Nx task, `dependsOn: [generate]` already populated the clean checkout.
-// `cf build` evaluates this config more than once, so run at most once per tree.
-if (
-  process.env.CUBBY_VITE_ENSURED === undefined &&
-  (process.env.NX_TASK_TARGET_PROJECT === undefined ||
-    process.env.CI !== "true")
-) {
-  execFileSync(process.execPath, ["../../scripts/ensure.ts", "generate"], {
-    cwd: import.meta.dirname,
-    stdio: "inherit",
-  });
-  process.env.CUBBY_VITE_ENSURED = "1";
-}
-
 const productionR2PublicUrl = readR2PublicUrl();
 /**
  * The client's transform gate must name the host the SERVER stamps on image
@@ -628,6 +612,29 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         : [],
     },
     plugins: lazyPlugins(() => [
+      {
+        name: "cubby:ensure-generated",
+        // Task discovery skips lazy plugins. Dev and build need the generated
+        // routes before TanStack scans them in configResolved.
+        config() {
+          if (
+            process.env.CUBBY_VITE_ENSURED === undefined &&
+            process.env.NX_TASK_TARGET_PROJECT === undefined
+          ) {
+            execFileSync(
+              process.execPath,
+              ["../../scripts/ensure.ts", "generate"],
+              {
+                cwd: import.meta.dirname,
+                stdio: "inherit",
+              },
+            );
+            // The dev supervisor also sets this after preparing the inputs.
+            // cf build can resolve the Vite config more than once.
+            process.env.CUBBY_VITE_ENSURED = "1";
+          }
+        },
+      } satisfies Plugin,
       precomputeMcpCatalogs(),
       entryClosureGuard(),
       entryPreloadDependencies(),

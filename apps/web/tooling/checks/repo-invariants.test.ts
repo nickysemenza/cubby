@@ -116,16 +116,16 @@ test("apps/web/src/styles.css overrides every literal color in dark mode with un
   );
 });
 
-test("project.json cubby-checks:generate.outputs covers every generated artifact", () => {
+test("project.json cubby-checks:gen-contracts.outputs covers every generated artifact", () => {
   const projectJsonRaw = read("project.json").replace(/^\s*\/\/.*$/gmu, "");
   const project = z
     .object({
       targets: z.object({
-        generate: z.object({ outputs: z.array(z.string()) }),
+        "gen-contracts": z.object({ outputs: z.array(z.string()) }),
       }),
     })
     .parse(JSON.parse(projectJsonRaw));
-  const patterns = project.targets.generate.outputs.map((entry) =>
+  const patterns = project.targets["gen-contracts"].outputs.map((entry) =>
     entry.replace(/^\{workspaceRoot\}\//u, ""),
   );
   const manifest = z

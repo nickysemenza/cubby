@@ -10,15 +10,6 @@ import {
   writeArtifacts,
 } from "./artifacts.ts";
 
-import { CONTENT_GENERATED_FILES } from "./gen-content.ts";
-
-/** Files inside shared generated directories owned by separate Nx stages. */
-const SEPARATE_STAGE_GENERATED_FILES = new Set([
-  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
-  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/operation-catalog.json",
-  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
-  ...CONTENT_GENERATED_FILES,
-]);
 import { EntityDeclarationError } from "./entities/source.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..", "..");
@@ -208,17 +199,14 @@ const main = async () => {
     ),
   );
 
-  // Extraneous files are judged once, over every stage: the stages share
-  // output directories, so a per-stage scan would remove the others' files.
+  // TanStack scans the filesystem before the final manifest reconciliation.
+  // Retired routes must disappear before they can enter the cached route tree.
   const removed = await removeExtraArtifactsInScope(
     ROOT,
-    written,
-    [
-      "apps/web/src/**/*.gen.ts",
-      "apps/web/src/routes/_authenticated/*.tsx",
-      "packages/schemas/src/*.gen.ts",
-    ],
-    SEPARATE_STAGE_GENERATED_FILES,
+    written.filter(({ relativePath }) =>
+      relativePath.startsWith("apps/web/src/routes/"),
+    ),
+    ["apps/web/src/routes/_authenticated/{,*/}*.tsx"],
   );
   await writeFile(
     resolve(ROOT, ARTIFACT_MANIFEST),

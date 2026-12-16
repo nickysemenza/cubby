@@ -9,11 +9,7 @@
   },
   "scripts": {
     "test": "vp test run --project unit --project mcp-contract --project ui --project capability --project scripts --project packages",
-    "test:unit": "vp test run --project unit",
-    "test:ui": "NODE_OPTIONS=--no-experimental-webstorage vp test run --project ui",
-    "test:preview": "vp test run --project preview",
     "test:postgres": "node tooling/dev-services/test-services.ts -- vp test run --project integration",
-    "test:file": "vp test run",
     "test:e2e": "nx run @cubby/web:build-cf --outputStyle=stream && NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test",
     "test:e2e:household": "pnpm test:e2e --project=\"Household exploration\"",
     "eval:mail-replay": "nx run @cubby/web:build-cf --outputStyle=stream && NODE_ENV=test node tooling/dev-services/test-services.ts -- vp test run --project live-eval --silent=false src/server/domains/purchase-import/repo/mail-outcome/replay.live-eval.test.ts",
@@ -34,8 +30,7 @@
     "build:cf": "vpx tooling/workerd/build-cf.ts",
     "deploy:prebuilt": "node tooling/workerd/source-identity.ts --branch=main > .cloudflare/source-release.json && cf deploy --prebuilt --mode production --secrets-file .cloudflare/source-release.json --tag \"$(git rev-parse HEAD)\" --message \"$(git show -s --format=%s HEAD)${GITHUB_RUN_ID:+ | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}\" && vpx tooling/workerd/upload-sentry-sourcemaps.ts",
     "deploy:prod": "nx run @cubby/web:build-cf --outputStyle=stream && pnpm run deploy:prebuilt",
-    "preview:cf": "vpx tooling/dev/index.ts preview",
-    "test:calendar": "vp test run --project workers"
+    "preview:cf": "vpx tooling/dev/index.ts preview"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

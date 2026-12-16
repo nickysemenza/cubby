@@ -29,20 +29,6 @@
     // Package.json infers the command for the fast Vitest projects.
     "test": {
       "cache": true,
-      "dependsOn": [
-        {
-          "projects": ["cubby-checks"],
-          "target": "wasm"
-        },
-        {
-          "projects": ["cubby-checks"],
-          "target": "generate"
-        },
-        {
-          "projects": ["cubby-checks"],
-          "target": "gen-content"
-        }
-      ],
       "inputs": ["webGate"],
       "outputs": ["{projectRoot}/.vitest-results.json"]
     },
@@ -52,10 +38,6 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
-        },
-        {
-          "projects": ["cubby-checks"],
-          "target": "gen-content"
         }
       ],
       "options": {
@@ -81,10 +63,6 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
-        },
-        {
-          "projects": ["cubby-checks"],
-          "target": "gen-content"
         }
       ],
       "inputs": ["webGate", { "env": "CUBBY_VITEST_SHARD" }],
@@ -112,10 +90,6 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
-        },
-        {
-          "projects": ["cubby-checks"],
-          "target": "gen-content"
         }
       ],
       "inputs": [
@@ -129,14 +103,7 @@
         "{workspaceRoot}/.npmrc",
         "{workspaceRoot}/docs/guide/**/*.md",
         "{workspaceRoot}/.agents/skills/{purchase-import,photo-inventory-import,product-enrichment}/**/*.md",
-        // The playbooks and purchase-import prompts bundle skills and linked
-        // Markdown; their generated modules are Git-ignored, so key on their bytes.
-        {
-          "dependentTasksOutputFiles": "apps/web/src/server/generated/playbooks.gen.ts"
-        },
-        {
-          "dependentTasksOutputFiles": "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts"
-        },
+        "generatedContent",
         { "env": "CUBBY_DEV_PREVIEW_BUILD" },
         // Defines import.meta.env.CUBBY_LOCAL_TELEMETRY (vite.config.ts).
         { "env": "CUBBY_DEV_TELEMETRY" },
@@ -168,10 +135,6 @@
           "projects": ["cubby-checks"],
           "target": "generate"
         },
-        {
-          "projects": ["cubby-checks"],
-          "target": "gen-content"
-        },
         "build-cf"
       ],
       "inputs": ["webGate", { "env": "CUBBY_E2E_SHARD" }],
@@ -195,10 +158,6 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
-        },
-        {
-          "projects": ["cubby-checks"],
-          "target": "gen-content"
         },
         "build-cf"
       ],

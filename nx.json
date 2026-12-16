@@ -23,6 +23,15 @@
       "!{workspaceRoot}/apps/apple/*.{json,ts,tsx,js,jsx}",
       "!{workspaceRoot}/apps/apple/{App,CubbyKit,Generated,docs,e2e}/**/*.{json,ts,tsx,js,jsx}"
     ],
+    // Markdown is outside repo and lintable, but its generated modules are read.
+    "generatedContent": [
+      {
+        "dependentTasksOutputFiles": "apps/web/src/server/generated/playbooks.gen.ts"
+      },
+      {
+        "dependentTasksOutputFiles": "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts"
+      }
+    ],
     "default": ["{projectRoot}/**/*", "sharedGlobals"],
     "sharedGlobals": [
       "{workspaceRoot}/pnpm-lock.yaml",
@@ -131,6 +140,10 @@
     // changed.
     "test": {
       "cache": true,
+      "dependsOn": [
+        { "projects": ["cubby-checks"], "target": "wasm" },
+        { "projects": ["cubby-checks"], "target": "generate" }
+      ],
       "inputs": ["gate"]
     }
   }

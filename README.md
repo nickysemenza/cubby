@@ -182,8 +182,28 @@ Architecture and workflow guides cover [Cloudflare platform architecture](docs/g
 pnpm install
 pnpm dev        # local workerd + PostgreSQL with synthetic data
 pnpm check      # generate, types, lint, format, knip
-pnpm test       # fast tests
+pnpm test       # fast web and Chrome tests
+pnpm build      # restore or build the same Worker and sourcemaps used by deploy
 ```
+
+For a focused run, use Vite+ directly from the repository root.
+
+```sh
+pnpm --dir apps/web exec vp test run --project unit generator/artifacts.unit.test.ts
+pnpm --dir apps/web exec vp test run --project unit --changed origin/main --reporter=agent
+pnpm --dir apps/web exec vp test watch --project ui
+pnpm --dir apps/web exec vp test run --project scripts --lastFailed
+```
+
+Use `--changed` for quick feedback. Run the relevant projects in full after changes
+to generated files or WASM. Use `pnpm test:postgres` for database-backed tests.
+To inspect tasks, run `pnpm exec vp run --json`. Put runner flags before the task
+name, as in `pnpm exec vp run --dry-run --json build`.
+
+After switching worktrees, `pnpm exec vp hooks status` should show an installed
+dispatcher at `.vite-hooks/_`. Run `pnpm install --frozen-lockfile` in each fresh
+worktree. If a clone still points to retired Husky hooks, verify that no worktree
+needs them before running `pnpm exec vp hooks enable --replace-husky`.
 
 **MCP.** Agents connect to production at `https://cubby.nickysemenza.com/api/mcp` via the claude.ai custom connector for Claude Code or the ChatGPT connector for Codex. Both use OAuth, so never add a static `Authorization` header. Local development uses `cubby-localhost`. Copy `.mcp.json.example` to `.mcp.json`, then run `claude mcp login cubby-localhost` or `codex mcp login cubby-localhost`.
 
