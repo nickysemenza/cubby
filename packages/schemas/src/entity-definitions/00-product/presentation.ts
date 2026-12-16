@@ -689,15 +689,9 @@ export const productPresentation = defineEntityPresentation({
       {
         id: "identity",
         title: "Identity",
-        fields: [
-          "name",
-          "model",
-          "brandId",
-          "commodity",
-          "categoryId",
-          "notes",
-        ],
+        fields: ["name", "model", "brandId", "commodity", "categoryId"],
       },
+      { id: "notes", title: "Notes", fields: ["notes"] },
       {
         id: "clothing",
         title: "Clothing",

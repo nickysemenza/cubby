@@ -388,6 +388,20 @@ export const { definition, readSchemas } = defineEntityModel(
     table: "Image",
     identifiers: { brand: "ImageId", shortcode: "IMG-" },
     presentation: {
+      edit: {
+        sections: [
+          {
+            id: "source",
+            title: "Source",
+            fields: ["source", "sourcePageUrl", "sourceAssetUrl", "sourceName"],
+          },
+          {
+            id: "capture",
+            title: "Capture",
+            fields: ["capturedAt", "capturedByPartyId"],
+          },
+        ],
+      },
       searchFacts: ["capturedAt", "size"],
       titleField: "filename",
       domain: null,

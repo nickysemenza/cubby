@@ -1509,7 +1509,7 @@ Rules:
           column: { defaultValue: false },
           kind: "boolean",
           description:
-            "Interchangeable goods bought from any seller with no single listing that identifies them (loose produce, bulk meat, herb bunches). Not expected to carry a brand, identifier, or Amazon ASIN. A Product filed under a commodity Product Category is treated as a commodity even when this is false.",
+            "For interchangeable goods like loose produce, a brand or product code isn’t expected. A commodity category also turns this on.",
           control: { kind: "checkbox" },
           display: {
             columnGroup: "Catalog",

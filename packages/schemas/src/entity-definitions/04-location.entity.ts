@@ -202,6 +202,16 @@ export const { definition, readSchemas } = defineEntityModel(
     table: "Location",
     identifiers: { brand: "LocationId", shortcode: "LOC-" },
     presentation: {
+      edit: {
+        sections: [
+          {
+            id: "names-and-tags",
+            title: "Names & tags",
+            fields: ["aliases", "tags"],
+          },
+          { id: "notes", title: "Notes", fields: ["notes"] },
+        ],
+      },
       searchFacts: ["type"],
       titleField: "name",
       domain: "pantry",

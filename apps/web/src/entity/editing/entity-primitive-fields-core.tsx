@@ -1208,6 +1208,14 @@ export function EntityIntentFieldsCore({
     (field) =>
       intentFieldKeys.includes(field.key) &&
       field.control !== null &&
+      !(
+        field.control.kind === "specialized" &&
+        specializedRendererFor(
+          entity,
+          field.control.renderer ?? "",
+          extensions,
+        ) === null
+      ) &&
       !policyHiddenFields.has(field.key) &&
       !hiddenFieldKeys.has(field.key),
   );
@@ -1259,7 +1267,14 @@ export function EntityIntentFieldsCore({
         };
         const nodes = pairHalfWidthFields(group.fields).map((row) =>
           row.length === 2 ? (
-            <SideBySideFields key={`${row[0].key}-${row[1].key}`}>
+            <SideBySideFields
+              key={`${row[0].key}-${row[1].key}`}
+              className={
+                row.every((field) => field.control?.kind === "number")
+                  ? "min-[360px]:flex-row"
+                  : undefined
+              }
+            >
               {renderField(row[0])}
               {renderField(row[1])}
             </SideBySideFields>
