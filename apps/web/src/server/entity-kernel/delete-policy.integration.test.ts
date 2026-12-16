@@ -111,6 +111,7 @@ import {
   run as runTable,
   importPreparedOrder,
   importSourceClaim,
+  publicManualPickup,
   importSourceOrder,
   importSourceProduct,
   imageDerivative,
@@ -1623,6 +1624,20 @@ async function seedDeletePolicyStagingRows(
       pageUrl: "https://shop.example.test/orders/syn-delete-policy",
       title: "Synthetic delete-policy screenshot",
     });
+    if (ids.productId) {
+      await getDb(db)
+        .insert(publicManualPickup)
+        .values({
+          runId,
+          userId,
+          productId: parseEntityId("product", ids.productId),
+          productUpdatedAt: "2026-12-15 12:00:00",
+          brand: "Synthetic Tools",
+          model: "SYN-100",
+          status: "candidate",
+          evidenceUrl: "https://manuals.example.com/public/manuals/syn-100.pdf",
+        });
+    }
     if (ids.purchaseId) {
       await getDb(db)
         .insert(browserRepairProposal)
