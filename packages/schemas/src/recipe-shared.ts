@@ -24,7 +24,7 @@ export const recipeRefOut = z.object({ id: recipeShortcode, name: z.string() });
 // Recipe source values - single source of truth for both Zod and Drizzle
 export const recipeSourceValues = ["Book", "Website", "Other"] as const;
 
-/** Semantic category of a v2 yield measurement (mirrors `recipe_types::YieldUnitKind`). */
+/** Semantic category of a v2 yield measurement (mirrors `recipe::YieldUnitKind`). */
 export const yieldUnitKindSchema = z.enum([
   "serving",
   "count",

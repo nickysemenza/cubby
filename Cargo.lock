@@ -267,7 +267,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "cookbook"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d#d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d"
 dependencies = [
  "ego-tree",
  "futures",
@@ -908,7 +908,7 @@ dependencies = [
 [[package]]
 name = "ingredient"
 version = "0.4.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d#d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d"
 dependencies = [
  "nom 8.0.0",
  "nom-language",
@@ -1323,7 +1323,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "recipe"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d#d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d"
 dependencies = [
  "ingredient",
  "serde",
@@ -1334,7 +1334,7 @@ dependencies = [
 [[package]]
 name = "recipe-scraper"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d#d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d"
 dependencies = [
  "html-escape",
  "recipe",
