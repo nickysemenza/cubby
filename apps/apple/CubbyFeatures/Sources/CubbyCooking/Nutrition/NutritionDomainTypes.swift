@@ -306,8 +306,6 @@ struct MacroRollup: Hashable, Sendable {
         aggregate([lhs, rhs])
     }
 
-    private static let noCost = MeasureEstimate.unavailable(.init(reason: .notApplicable))
-
     private var estimates: [String: MeasureEstimate] {
         var estimates: [String: MeasureEstimate] = [:]
         for nutrient in DiaryNutrient.allCases {
@@ -321,50 +319,30 @@ struct MacroRollup: Hashable, Sendable {
         var sum = Self()
         sum.hasEstimates = rollups.contains(where: \.hasEstimates)
         sum.entryCount = rollups.reduce(0) { $0 + $1.entryCount }
-
-        let entries = rollups.map(\.estimates).filter { !$0.isEmpty }
-        let estimates: [String: MeasureEstimate]
-        if entries.count > 1 {
-            estimates =
-                RecipeScaling.aggregateNutritionTotals(entries.map { (cost: noCost, nutrition: $0) })
-                .nutrition
-        } else {
-            estimates = entries.first ?? [:]
-        }
+        let estimates = RecipeScaling.aggregateNutrition(rollups.map(\.estimates))
         for nutrient in DiaryNutrient.allCases {
-            let sources = rollups.map { $0[nutrient] }.filter { !$0.isEmpty }
+            let sources = rollups.lazy.map { $0[nutrient] }.filter { !$0.isEmpty }
+            guard let first = sources.first else { continue }
             sum[nutrient] =
-                sources.count == 1
-                ? sources[0]
-                : MeasuredAmount(aggregated: estimates[nutrient.manualKey], sources: sources)
+                sources.dropFirst().isEmpty
+                ? first : MeasuredAmount(aggregated: estimates[nutrient.manualKey], sources: sources)
         }
         return sum
     }
 
     func scaled(by factor: Double, upperFactor: Double? = nil) -> Self {
-        guard factor != 1 || (upperFactor != nil && upperFactor != 1) else { return self }
+        guard factor != 1 || (upperFactor ?? 1) != 1 else { return self }
         let estimates = self.estimates
         guard !estimates.isEmpty else { return self }
         let result = RecipeScaling.scaleNutritionTotals(
-            cost: Self.noCost, nutrition: estimates, by: factor, upperFactor: upperFactor)
+            nutrition: estimates, by: factor, upperFactor: upperFactor)
         var scaled = self
         for nutrient in DiaryNutrient.allCases {
             if let estimate = result.nutrition[nutrient.manualKey] {
-                scaled[nutrient] = self[nutrient].replacingEstimate(estimate)
+                scaled[nutrient].replaceScaledEstimate(estimate)
             }
         }
         return scaled
-    }
-
-    func divided(by shares: MeasuredBounds) -> Self {
-        guard shares.lower > 0, shares.upper.isFinite else {
-            var unknown = self
-            for nutrient in DiaryNutrient.allCases where self[nutrient].bounds != nil {
-                unknown[nutrient] = .missing
-            }
-            return unknown
-        }
-        return scaled(by: 1 / shares.upper, upperFactor: shares.isPoint ? nil : 1 / shares.lower)
     }
 
     func label(_ nutrient: DiaryNutrient) -> String {

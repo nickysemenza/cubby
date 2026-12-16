@@ -2,11 +2,11 @@ import CubbyFFI
 
 /// Translate raw meal recipes and effective recipe field envelopes to the same Rust inputs.
 public enum ServingResolution {
-    private static func amount(_ value: JSONValue?) -> CubbyFFI.Amount? {
-        guard let unit = value?["unit"]?.stringValue, let count = value?["value"]?.doubleValue else {
+    private static func amount(_ value: JSONValue) -> CubbyFFI.Amount? {
+        guard let unit = value["unit"]?.stringValue, let count = value["value"]?.doubleValue else {
             return nil
         }
-        return .init(unit: unit, value: count, upperValue: value?["upperValue"]?.doubleValue)
+        return .init(unit: unit, value: count, upperValue: value["upperValue"]?.doubleValue)
     }
 
     public static func recipe(_ raw: JSONValue) -> IngredientParser.Amount? {
@@ -18,12 +18,11 @@ public enum ServingResolution {
         let inherited = field != nil && (assignment == nil || assignment == "inherit")
         let yield = raw["yield"]
         let declared = yield?["servings"]
-        let amounts =
-            [yield].compactMap(amount) + (yield?["equivalents"]?.arrayValue ?? []).compactMap { amount($0) }
+        let amounts = (yield.map { [$0] } ?? []) + (yield?["equivalents"]?.arrayValue ?? [])
         return CubbyFFI.recipeServingBounds(
             effective: count, inherited: inherited,
             declaredMin: declared?["min"]?.doubleValue, declaredMax: declared?["max"]?.doubleValue,
-            yields: amounts
+            yields: amounts.compactMap(amount)
         ).map(IngredientParser.Amount.init)
     }
 
@@ -31,7 +30,7 @@ public enum ServingResolution {
         let food = raw.recordValue("food")
         let serving = food?["brandedFoodInfo"]?["serving"]
         let edges: [ServingEdge] = (raw.recordValue("unitMappings")?.arrayValue ?? []).compactMap { row in
-            guard let a = amount(row["a"]), let b = amount(row["b"]) else { return nil }
+            guard let a = row["a"].flatMap(amount), let b = row["b"].flatMap(amount) else { return nil }
             return .init(a: a, b: b)
         }
         return CubbyFFI.productServingGrams(

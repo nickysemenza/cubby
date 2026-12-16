@@ -27,8 +27,7 @@ public enum RecipeScaling {
         let estimates: [String: MeasureEstimate] = values.mapValues {
             .complete(.init(lower: $0, upper: nil, coverage: .init(covered: 1, total: 1)))
         }
-        let result = scaleNutritionTotals(
-            cost: .unavailable(.init(reason: .notApplicable)), nutrition: estimates, by: factor)
+        let result = scaleNutritionTotals(nutrition: estimates, by: factor)
         return result.nutrition.compactMapValues {
             guard case .complete(let known) = $0 else { return nil }
             return known.lower
@@ -94,7 +93,7 @@ public enum RecipeScaling {
     /// Scale a cost + nutrition totals map by `factor` (or `[factor, upperFactor]`) in one FFI
     /// crossing (`recipebridge::scale_nutrition_totals`).
     public static func scaleNutritionTotals(
-        cost: MeasureEstimate,
+        cost: MeasureEstimate = .unavailable(.init(reason: .notApplicable)),
         nutrition: [String: MeasureEstimate],
         by factor: Double,
         upperFactor: Double? = nil
@@ -113,16 +112,14 @@ public enum RecipeScaling {
         MeasureEstimate(ffiRecord: CubbyFFI.aggregateEstimates(entries: entries.map(aggregationRecord)))
     }
 
-    /// Aggregate cost and all supplied nutrient codes in one FFI crossing. A code omitted by a
-    /// contributor is skipped. Pass `.unavailable` explicitly for a missing contribution.
-    public static func aggregateNutritionTotals(
-        _ entries: [(cost: MeasureEstimate, nutrition: [String: MeasureEstimate])]
-    ) -> (cost: MeasureEstimate, nutrition: [String: MeasureEstimate]) {
-        decodedTotals(
-            CubbyFFI.aggregateNutritionTotals(
-                entries: entries.map {
-                    totalsRecord(cost: aggregationRecord($0.cost), nutrition: $0.nutrition, aggregating: true)
-                }))
+    /// Omitted codes contribute nothing. Use an explicit unavailable estimate for missing data.
+    public static func aggregateNutrition(_ entries: [[String: MeasureEstimate]]) -> [String: MeasureEstimate]
+    {
+        let records = entries.map {
+            totalsRecord(
+                cost: .unavailable(reason: .notApplicable, coverage: nil), nutrition: $0, aggregating: true)
+        }
+        return decodedTotals(CubbyFFI.aggregateNutritionTotals(entries: records)).nutrition
     }
 
     private static func aggregationRecord(_ estimate: MeasureEstimate) -> MeasureEstimateRecord {
@@ -152,6 +149,26 @@ public enum RecipeScaling {
     }
 }
 
+private extension MeasureEstimateCoverage {
+    var ffiRecord: EstimateCoverage {
+        .init(
+            covered: UInt32(clamping: covered), total: UInt32(clamping: total),
+            inferredZero: UInt32(clamping: inferredZero ?? 0),
+            alternativesCovered: alternativesCovered.map { UInt32(clamping: $0) },
+            alternativesTotal: alternativesTotal.map { UInt32(clamping: $0) },
+            mean: mean, lowerProductId: lowerProductId, upperProductId: upperProductId)
+    }
+
+    init(_ record: EstimateCoverage) {
+        self.init(
+            covered: Int(record.covered), total: Int(record.total),
+            inferredZero: record.inferredZero == 0 ? nil : Int(record.inferredZero),
+            alternativesCovered: record.alternativesCovered.map(Int.init),
+            alternativesTotal: record.alternativesTotal.map(Int.init),
+            mean: record.mean, lowerProductId: record.lowerProductId, upperProductId: record.upperProductId)
+    }
+}
+
 extension MeasureEstimate {
     var ffiRecord: MeasureEstimateRecord? {
         switch self {
@@ -159,26 +176,12 @@ extension MeasureEstimate {
             .complete(
                 lower: known.lower,
                 upper: known.upper,
-                coverage: EstimateCoverage(
-                    covered: UInt32(clamping: known.coverage.covered),
-                    total: UInt32(clamping: known.coverage.total),
-                    inferredZero: UInt32(clamping: known.coverage.inferredZero ?? 0),
-                    alternativesCovered: known.coverage.alternativesCovered.map { UInt32(clamping: $0) },
-                    alternativesTotal: known.coverage.alternativesTotal.map { UInt32(clamping: $0) },
-                    mean: known.coverage.mean, lowerProductId: known.coverage.lowerProductId,
-                    upperProductId: known.coverage.upperProductId))
+                coverage: known.coverage.ffiRecord)
         case .partial(let known):
             .partial(
                 lower: known.lower,
                 upper: known.upper,
-                coverage: EstimateCoverage(
-                    covered: UInt32(clamping: known.coverage.covered),
-                    total: UInt32(clamping: known.coverage.total),
-                    inferredZero: UInt32(clamping: known.coverage.inferredZero ?? 0),
-                    alternativesCovered: known.coverage.alternativesCovered.map { UInt32(clamping: $0) },
-                    alternativesTotal: known.coverage.alternativesTotal.map { UInt32(clamping: $0) },
-                    mean: known.coverage.mean, lowerProductId: known.coverage.lowerProductId,
-                    upperProductId: known.coverage.upperProductId))
+                coverage: known.coverage.ffiRecord)
         case .unavailable(let unavailable):
             .unavailable(
                 reason: {
@@ -190,15 +193,7 @@ extension MeasureEstimate {
                     case .unrecognized: .noData
                     }
                 }(),
-                coverage: unavailable.coverage.map {
-                    EstimateCoverage(
-                        covered: UInt32(clamping: $0.covered),
-                        total: UInt32(clamping: $0.total),
-                        inferredZero: UInt32(clamping: $0.inferredZero ?? 0),
-                        alternativesCovered: $0.alternativesCovered.map { UInt32(clamping: $0) },
-                        alternativesTotal: $0.alternativesTotal.map { UInt32(clamping: $0) },
-                        mean: $0.mean, lowerProductId: $0.lowerProductId, upperProductId: $0.upperProductId)
-                })
+                coverage: unavailable.coverage?.ffiRecord)
         case .pending(let pending):
             .pending(reason: pending.reason == .totalsStale ? .totalsStale : .totalsMissing)
         case .unrecognized:
@@ -213,27 +208,13 @@ extension MeasureEstimate {
                 .init(
                     lower: lower,
                     upper: upper,
-                    coverage: .init(
-                        covered: Int(cov.covered),
-                        total: Int(cov.total),
-                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero),
-                        alternativesCovered: cov.alternativesCovered.map { Int($0) },
-                        alternativesTotal: cov.alternativesTotal.map { Int($0) },
-                        mean: cov.mean, lowerProductId: cov.lowerProductId, upperProductId: cov.upperProductId
-                    )))
+                    coverage: .init(cov)))
         case .partial(let lower, let upper, let cov):
             self = .partial(
                 .init(
                     lower: lower,
                     upper: upper,
-                    coverage: .init(
-                        covered: Int(cov.covered),
-                        total: Int(cov.total),
-                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero),
-                        alternativesCovered: cov.alternativesCovered.map { Int($0) },
-                        alternativesTotal: cov.alternativesTotal.map { Int($0) },
-                        mean: cov.mean, lowerProductId: cov.lowerProductId, upperProductId: cov.upperProductId
-                    )))
+                    coverage: .init(cov)))
         case .unavailable(let reason, let cov):
             let mappedReason: MeasureEstimateUnavailableReason =
                 switch reason {
@@ -245,16 +226,7 @@ extension MeasureEstimate {
             self = .unavailable(
                 .init(
                     reason: mappedReason,
-                    coverage: cov.map {
-                        .init(
-                            covered: Int($0.covered),
-                            total: Int($0.total),
-                            inferredZero: $0.inferredZero == 0 ? nil : Int($0.inferredZero),
-                            alternativesCovered: $0.alternativesCovered.map { Int($0) },
-                            alternativesTotal: $0.alternativesTotal.map { Int($0) },
-                            mean: $0.mean, lowerProductId: $0.lowerProductId,
-                            upperProductId: $0.upperProductId)
-                    }))
+                    coverage: cov.map(MeasureEstimateCoverage.init)))
         case .pending(let reason):
             self = .pending(
                 .init(

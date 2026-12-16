@@ -46,7 +46,7 @@ nonisolated struct MeasuredBounds: Hashable, Sendable {
 /// missing or still being calculated. A missing contribution is never added as zero. Each nutrient
 /// carries its own, so missing fiber says nothing about calories.
 nonisolated struct MeasuredAmount: Hashable, Sendable {
-    let estimate: MeasureEstimate?
+    private(set) var estimate: MeasureEstimate?
     private(set) var hasMissing: Bool
     private(set) var hasPending: Bool
     var covered: Int { coverage?.alternativesCovered ?? 0 }
@@ -87,11 +87,7 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
         case .unavailable(let unavailable): hasMissing = unavailable.reason != .notApplicable
         default: hasMissing = false
         }
-        if case .pending = estimate {
-            hasPending = true
-        } else {
-            hasPending = false
-        }
+        hasPending = if case .pending = estimate { true } else { false }
     }
 
     init(_ bounds: MeasuredBounds, isPartial: Bool = false, covered: Int? = nil, alternatives: Int? = nil) {
@@ -114,10 +110,7 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
 
     var isEmpty: Bool { estimate == nil }
     /// Some of it is known and some is not, so the upper end is not a ceiling.
-    var isPartial: Bool {
-        if case .partial = estimate { return true }
-        return bounds != nil && (hasUnknownContribution || hasProxy)
-    }
+    var isPartial: Bool { bounds != nil && (hasUnknownContribution || hasProxy) }
     /// The known bounds, reading "nothing contributes" as an exact zero.
     var total: MeasuredBounds? { isEmpty ? MeasuredBounds(0) : bounds }
 
@@ -131,23 +124,23 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
 
     /// The shared estimate carries the numeric coverage. The diary also explains whether the
     /// omitted contributions are missing, still calculating, or both.
-    init(aggregated estimate: MeasureEstimate?, sources: [Self]) {
+    init(aggregated estimate: MeasureEstimate?, sources: some Sequence<Self>) {
         self.init(estimate: estimate)
         hasPending = sources.contains(where: \.hasPending) || hasPending
         hasMissing = sources.contains(where: \.hasMissing) || (hasMissing && !hasPending)
     }
 
     func scaled(by factor: Double, upperFactor: Double? = nil) -> Self {
-        guard let estimate, bounds != nil, factor != 1 || (upperFactor != nil && upperFactor != 1)
-        else { return self }
-        return replacingEstimate(RecipeScaling.scaleEstimate(estimate, by: factor, upperFactor: upperFactor))
+        guard let estimate, bounds != nil, factor != 1 || (upperFactor ?? 1) != 1 else { return self }
+        var scaled = self
+        scaled.replaceScaledEstimate(
+            RecipeScaling.scaleEstimate(estimate, by: factor, upperFactor: upperFactor))
+        return scaled
     }
 
-    func replacingEstimate(_ estimate: MeasureEstimate) -> Self {
-        var scaled = Self(estimate: estimate)
-        scaled.hasMissing = hasMissing
-        scaled.hasPending = hasPending
-        return scaled
+    /// Scaling preserves which contributions are missing or pending.
+    mutating func replaceScaledEstimate(_ estimate: MeasureEstimate) {
+        self.estimate = estimate
     }
 
     func divided(by shares: MeasuredBounds) -> Self {
