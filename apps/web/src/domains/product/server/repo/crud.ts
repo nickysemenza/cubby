@@ -191,10 +191,7 @@ import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-id
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
-import {
-  DECLARED_EDGE_DELETE_POLICIES,
-  DECLARED_EDGE_DELETE_HOOKS,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,
@@ -2692,7 +2689,6 @@ export const deleteProducts = (
       entity: "product",
       ids,
       actor,
-      overrides: DECLARED_EDGE_DELETE_HOOKS.product.overrides,
       beforeDelete: (tx, ids) =>
         lockProductIdentifierParents(
           tx,

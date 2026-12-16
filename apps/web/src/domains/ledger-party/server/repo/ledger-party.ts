@@ -41,14 +41,12 @@ import {
 } from "~/server/db/schema";
 import {
   type MutationReceipt,
-  defineMutationWriter,
-} from "~/server/entity-kernel/repo/repository";
+  readMutationById,
+} from "~/server/entity-kernel/repo/mutation-writer";
+import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_MERGE_HOOKS,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -209,10 +207,7 @@ export const createLedgerParty = defineMutationWriter({
     db: Database,
     _data: LedgerPartyCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await reader.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(reader.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -268,10 +263,7 @@ const refuseHouseholdParty = async (
     );
 };
 
-export const deleteLedgerParties = policyDelete(
-  "ledgerParty",
-  DECLARED_EDGE_DELETE_HOOKS.ledgerParty,
-);
+export const deleteLedgerParties = policyDelete("ledgerParty");
 
 const lockMealRecipePortionReferences = async (
   tx: DrizzleTransaction,

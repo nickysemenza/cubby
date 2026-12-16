@@ -24,9 +24,11 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { parseLinkEdgeKey } from "~/server/generic/entity-links/repo/entity-links";
 import type { RemovableEntity } from "~/server/generic/removal/repo/core";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
+import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { assertNoOrdinaryReferences } from "~/server/generic/removal/repo/ordinary-reference-guard";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 /** Preserve original text in keeper/donor order, deduplicating only exact note values. */
 export { mergeNotes } from "~/server/lib/merge-notes";
@@ -238,3 +240,27 @@ export const finalizeMerge = async <E extends RemovableEntity>(
   if (actor) await logAuditEntries(tx, actor, entries);
   return { removed: removedRows.length };
 };
+
+/** Repoint all declared edges, then soft-delete the donors and audit the merge. */
+export async function mergeByPolicy<E extends RemovableEntity>(
+  tx: DrizzleTransaction,
+  args: {
+    entity: E;
+    keepId: EntityId<E>;
+    loserIds: readonly EntityId<E>[];
+    actor: ActorContext;
+    survivorChanges?: MergeAuditChanges;
+  },
+): Promise<{ removed: number; repointed: Record<string, number> }> {
+  const repointed = await applyMergePolicy(tx, { ...args, liveOnly: false });
+  const { removed } = await finalizeMerge(tx, {
+    ...args,
+    table: SHORTCODE_TABLE[args.entity],
+    removal: "soft",
+    survivorChanges: {
+      mergedFrom: { from: null, to: args.loserIds },
+      ...args.survivorChanges,
+    },
+  });
+  return { removed, repointed };
+}

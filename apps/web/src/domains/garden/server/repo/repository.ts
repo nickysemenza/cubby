@@ -126,9 +126,9 @@ export const plantingRepository = defineRepository("planting", {
       entity: "planting",
       ids,
       actor: ctx.actorContext,
-      ...(await DECLARED_EDGE_DELETE_HOOKS.planting({
+      factoryHooks: await DECLARED_EDGE_DELETE_HOOKS.planting({
         actor: ctx.actorContext,
-      })),
+      }),
     });
     await recordChange(ctx.db, { kind: "source", categories: ["gardenEntry"] });
     return result;

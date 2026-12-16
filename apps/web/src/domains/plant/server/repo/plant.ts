@@ -35,11 +35,10 @@ import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.g
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import {
-  finalizeMerge,
+  mergeByPolicy,
   mergeNotes,
   resolveMergeTargets,
 } from "~/server/generic/merge/repo/core";
-import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 
 type PlantRow = typeof plant.$inferSelect;
@@ -161,25 +160,15 @@ export async function mergePlants(
       ...loserIds.map((id) => rows.find((row) => row.id === id)?.notes),
     );
     await tx.update(plant).set({ notes }).where(eq(plant.id, keepId));
-    const repointed = await applyMergePolicy(tx, {
+    const { removed, repointed } = await mergeByPolicy(tx, {
       entity: "plant",
       keepId,
       loserIds,
-      liveOnly: false,
-    });
-    const { removed } = await finalizeMerge(tx, {
-      entity: "plant",
-      table: plant,
-      keepId,
-      loserIds,
-      removal: "soft",
       actor,
-      survivorChanges: {
-        mergedFrom: { from: null, to: loserIds },
-        ...(notes !== previousNotes
+      survivorChanges:
+        notes !== previousNotes
           ? { notes: { from: previousNotes, to: notes } }
-          : {}),
-      },
+          : {},
     });
     return {
       mergeSummary: {

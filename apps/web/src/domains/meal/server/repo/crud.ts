@@ -64,13 +64,13 @@ import {
   product,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
   type MutationReceipt,
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -423,10 +423,7 @@ export const createMealWithEntityId = defineMutationWriter({
     db: Database,
     _data: MealCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await requireMeal(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(requireMeal, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -594,7 +591,6 @@ export const deleteMeals = (db: Database, ids: MealId[], actor: ActorContext) =>
     entity: "meal",
     ids,
     actor,
-    ...DECLARED_EDGE_DELETE_HOOKS.meal,
   });
 
 export const addRecipeToMeal = async (

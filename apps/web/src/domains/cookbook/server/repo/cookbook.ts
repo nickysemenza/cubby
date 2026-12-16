@@ -760,16 +760,14 @@ export const deleteCookbook = async (
     entity: "cookbook",
     ids: [id],
     actor,
-    overrides: (
-      await DECLARED_EDGE_DELETE_HOOKS.cookbook({
-        id,
-        actor,
-        onDeleted: (result) => {
-          deletedRecipeIds = result.recipeIds;
-          recipeImageKeys = result.detachedImageKeys;
-        },
-      })
-    ).overrides,
+    factoryHooks: await DECLARED_EDGE_DELETE_HOOKS.cookbook({
+      id,
+      actor,
+      onDeleted: (result) => {
+        deletedRecipeIds = result.recipeIds;
+        recipeImageKeys = result.detachedImageKeys;
+      },
+    }),
   });
 
   return {

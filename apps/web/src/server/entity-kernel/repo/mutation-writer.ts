@@ -19,6 +19,19 @@ export type MutationReceipt<E extends ShortcodeEntity> = {
   warnings?: readonly string[];
 };
 
+/** Publish the standard write result through the entity's existing ID reader. */
+export async function readMutationById<
+  Db extends ReaderDb,
+  Id extends string,
+  Output,
+>(
+  getById: (db: Db, id: Id) => Promise<Output>,
+  db: Db,
+  entityId: Id,
+): Promise<{ output: Output; entityId: Id }> {
+  return { output: await getById(db, entityId), entityId };
+}
+
 /** Only columns written by this statement can be echoed from RETURNING.
  * Omitted and scope-owned fields can change later in the transaction. */
 export function savedAuthoredColumns(

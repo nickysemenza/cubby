@@ -108,16 +108,16 @@ import {
   possibleVendorLabel,
   sourceRefsLabel,
 } from "~/server/entity-kernel/repo/detail-display-labels";
+import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
   asActor,
   createEntityReader,
   defineMutationWriter,
-  defineRepository,
   type MutationReceipt,
+  defineRepository,
 } from "~/server/entity-kernel/repo/repository";
 import { WriteLayer } from "~/server/entity-kernel/repo/write-layer";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntries,
@@ -380,10 +380,7 @@ export const createFinancialTransaction = defineMutationWriter({
     db: Database,
     _data: FinancialTransactionCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await getFinancialTransactionByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(getFinancialTransactionByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -947,10 +944,7 @@ export const updateFinancialTransaction = defineMutationWriter({
     _data: FinancialTransactionUpdateData,
     _actor: ActorContext,
     _options: FinancialTransactionUpdateOptions = {},
-  ) => ({
-    output: await getFinancialTransactionByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(getFinancialTransactionByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -1363,7 +1357,6 @@ export const financialTransactionRepository = defineRepository(
         data,
         ctx.actorContext,
       ),
-    deleteHooks: DECLARED_EDGE_DELETE_HOOKS.financialTransaction,
     merge: {
       input: mergeFinancialTransactionsInput,
       output: mergeFinancialTransactionsOut.extend({

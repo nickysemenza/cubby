@@ -915,10 +915,9 @@ export function defineRepository<
   };
   // Only the actions the declaration grants reach the kernel; a readOnly
   // entity's spec may still carry methods its own workflows use.
-  if (declared("create") && create)
+  if (declared("create") && create) {
     repository.create = async (ctx, data) =>
       written(ctx, await create(ctx, data));
-  if (declared("create") && create) {
     const read = create.read;
     repository.createRead =
       spec.createRead ??
@@ -926,10 +925,9 @@ export function defineRepository<
     if (!repository.createRead)
       throw new Error(`${entity}.create requires a final-output reader`);
   }
-  if (declared("update") && update)
+  if (declared("update") && update) {
     repository.update = async (ctx, id, data) =>
       written(ctx, await update(ctx, id, data));
-  if (declared("update") && update) {
     const read = update.read;
     repository.updateRead =
       spec.updateRead ??

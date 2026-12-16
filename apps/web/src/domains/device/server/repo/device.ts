@@ -29,14 +29,14 @@ import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { device, deviceInstall } from "~/server/db/schema";
+import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
   asActor,
   createEntityCrud,
   defineMutationWriter,
-  defineRepository,
   type MutationReceipt,
+  defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import {
   logAuditEntries,
@@ -45,10 +45,9 @@ import {
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import {
-  finalizeMerge,
+  mergeByPolicy,
   resolveMergeTargets,
 } from "~/server/generic/merge/repo/core";
-import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -163,10 +162,7 @@ export const createDevice = defineMutationWriter({
     db: Database,
     _data: DeviceCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await deviceCrud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(deviceCrud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -233,22 +229,11 @@ export async function mergeDevices(
       .where(inArray(device.id, [keepId, ...loserIds]))
       .orderBy(device.id)
       .for("update");
-    const repointed = await applyMergePolicy(tx, {
+    const { removed, repointed } = await mergeByPolicy(tx, {
       entity: "device",
       keepId,
       loserIds,
-      liveOnly: false,
-    });
-    const { removed } = await finalizeMerge(tx, {
-      entity: "device",
-      table: device,
-      keepId,
-      loserIds,
-      removal: "soft",
       actor,
-      survivorChanges: {
-        mergedFrom: { from: null, to: loserIds },
-      },
     });
     await recordChange(tx, {
       kind: "source",
@@ -345,7 +330,6 @@ export const deviceRepository = defineRepository("device", {
   create: asActor(createDevice),
   update: asActor(updateDevice),
   deleteHooks: {
-    ...DECLARED_EDGE_DELETE_HOOKS.device,
     beforeDelete: revokeDeviceInstallsBeforeDelete,
   },
   afterDelete: (ctx) => invalidateCompanionDevicesAfterCommit(ctx.db),

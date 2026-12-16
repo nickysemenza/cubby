@@ -85,6 +85,7 @@ import {
   resolveEntityDisplayImages,
   resolveEntityDisplayImageLists,
 } from "~/server/entity-kernel/repo/entity-display-image";
+import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
   type MutationReceipt,
   createEntityReader,
@@ -95,7 +96,6 @@ import {
   isUniqueViolation,
   type UnparsedDatabaseError,
 } from "~/server/errors/db-errors";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,
@@ -182,10 +182,7 @@ export const createLocationRecord = defineMutationWriter({
     db: Database,
     _data: LocationCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await readLocationById(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(readLocationById, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -231,10 +228,7 @@ const createLocationTx = defineMutationWriter({
     db: Database,
     _data: LocationCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await readLocationById(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(readLocationById, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -625,7 +619,6 @@ export const deleteLocations = (
     entity: "location",
     ids,
     actor,
-    ...DECLARED_EDGE_DELETE_HOOKS.location,
   });
 
 // Sort and filter the published direct amount shown in compact rows. As in
