@@ -33,13 +33,22 @@ use a disposable profile.
     total, and any refund, return, cancellation, adjustment or status line.
     Order numbers compare as Cubby keys them: `#AB-123` is `AB-123`, never
     `AB123`.
-- **One clip path.** Every send goes through `clip.ts` to
+- **One clip path.** Every clip goes through `clip.ts` to
   `POST /api/capture/clip`: the popup, passive capture, order-list syncs and
   background tasks, with `intent` (`save`, `itemize` or `enrich`),
   `trigger`, and `taskId` where one applies. A caller that expects a store
   or an order (`expectedHost`, `expectedOrderId`) sends nothing when the page
   shows another. Activity records the shortcode, stage and an enrichment
   summary such as "2 products enriched · 1 photo added".
+- **Missing orders.** An authorized check reads the signed-in account's
+  history in an inactive tab. If Cubby requests receipt support, Chrome
+  looks for one delivered Amazon or eBay order with the exact order number.
+  Its structured data must give quantities and USD unit prices that add up
+  to the printed total. Chrome sends at most 20 item titles, quantities,
+  unit prices and the total with the matching order number. If the lines
+  are ambiguous, the check can still report **Order found**. Cubby keeps
+  an accepted preview on the Run. The check never sends a clip, books a
+  purchase or adds a bank transaction.
 - **Passive capture.** On an approved store whose policy turns passive
   capture on, an order page is sent once it settles (600 ms after load, an
   in-page route change or a title change). A page that shows no order yet
@@ -133,7 +142,8 @@ Locally the extension keeps only:
 - the connection: origin, key, device label and refusal;
 - the cached config and its `ETag`;
 - the **Pause this browser** switch;
-- recent activity, with entity shortcodes and stages;
+- up to 40 recent activity entries, including entity shortcodes, stages
+  and accepted receipt previews with item titles, quantities and amounts;
 - the rolling daily count of background tabs.
 
 In-flight work stays in `chrome.storage.session`, which Chrome clears when
