@@ -40,7 +40,10 @@ use a disposable profile.
   or an order (`expectedHost`, `expectedOrderId`) sends nothing when the page
   shows another. Activity records the shortcode, stage and an enrichment
   summary such as "2 products enriched · 1 photo added".
-- **Missing orders.** An authorized check reads the signed-in account's
+- **Missing orders.** Chrome handles background order and carrier checks.
+  Safari can still clip pages and poll for Pi commands. Its native bridge
+  cannot supply the Chrome extension origin required for evidence checks.
+  An authorized check reads the signed-in account's
   history in an inactive tab. If Cubby requests receipt support, Chrome
   looks for one delivered Amazon or eBay order with the exact order number.
   Its structured data must give quantities and USD unit prices that add up

@@ -1,5 +1,8 @@
 /** The toolbar popup, persistent side panel, and options page. */
-import { readEvidenceDocument } from "./background-evidence.ts";
+import {
+  readEvidenceDocument,
+  supportsBrowserEvidence,
+} from "./background-evidence.ts";
 import type {
   ClipDestination,
   ClipIntent,
@@ -852,6 +855,7 @@ async function renderEvidenceControls(
   version: number,
   signal: AbortSignal,
 ) {
+  if (!supportsBrowserEvidence) return;
   for (const site of ["amazon", "ebay"] as const) {
     const section = byId(site + "-profile");
     section.hidden = !currentGrantId;
