@@ -14,6 +14,7 @@ import { Fragment, useRef, useState } from "react";
 import { z } from "zod";
 
 import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
+import { ResearchPickupControls } from "~/domains/run/ui/research-pickup-controls";
 import { StuckWork } from "~/domains/system/ui/stuck-work";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel } from "~/entity/entity-identity";
@@ -957,6 +958,11 @@ export function WorkPage({
         ))}
       {tab === "decide" && !piRecord && !piRun && <WorkChecks />}
       <BackgroundStatus />
+      {tab === "decide" && !piRecord && !piRun && (
+        <Disclosure summary="Research pickup settings">
+          <ResearchPickupControls />
+        </Disclosure>
+      )}
       {tab === "laptop" && (
         <>
           <BrowserCompanionStatus

@@ -781,3 +781,8 @@ export {
   googleCalendarSync,
   googleCalendarSyncReceipt,
 } from "./google-calendar-schema";
+
+export {
+  publicManualPickup,
+  publicManualPickupGrant,
+} from "./research-pickup-schema";

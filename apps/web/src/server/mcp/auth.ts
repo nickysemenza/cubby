@@ -2,6 +2,7 @@ import { userId } from "@cubby/schemas/identifiers";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
+import { publicManualToken } from "~/lib/public-manual-pickup";
 import { loadMcpAuthHooks } from "~/server/entity-kernel/plugins";
 import { getAuth } from "~/server/http/auth";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
@@ -74,6 +75,7 @@ export const verifyMcpToken = async (request: Request) => {
   const authorization = request.headers.get("authorization");
   if (authorization?.startsWith("Bearer ")) {
     const token = authorization.slice("Bearer ".length).trim();
+    if (publicManualToken.test(token)) return null;
     const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
       await loadMcpAuthHooks();
     const delegation = token

@@ -22,9 +22,11 @@ import { StackIcon } from "~/ui/icons/stack.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";
+import { ResearchPickupControls } from "./research-pickup-controls";
 import { RunDebugDrawer } from "./run-debug-drawer";
 import { RUN_DEBUG_ID, RunHealthHeader } from "./run-health-header";
 import { useSecondClock } from "./run-health-model";
@@ -409,6 +411,11 @@ export function RunDiagnostics({ record }: { record: RunOut }) {
         now={now}
       />
       <RunDebugDrawer health={run.health} id={RUN_DEBUG_ID} />
+      {record.purpose === "background" && (
+        <Disclosure summary="Research pickup settings" trace>
+          <ResearchPickupControls />
+        </Disclosure>
+      )}
     </div>
   );
 }
