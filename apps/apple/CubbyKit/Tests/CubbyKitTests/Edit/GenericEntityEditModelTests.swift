@@ -707,10 +707,14 @@ struct GenericEntityEditModelTests {
         #expect(model.sections.flatMap(\.fields).contains("lineKind"))
     }
 
-    @Test(arguments: [EntityKey.cookbook, .meal])
-    func smallEditorsUseOneMainSection(key: EntityKey) throws {
-        let model = GenericEntityEditModel(
-            descriptor: EntityCatalog[key], mode: .create(prefill: [:]), client: try makeClient())
-        #expect(model.sections.map(\.id) == ["main"])
+    @Test func smallEditorsUseOneMainSectionInSupportedModes() throws {
+        let client = try makeClient()
+        let meal = GenericEntityEditModel(
+            descriptor: EntityCatalog[.meal], mode: .create(prefill: [:]), client: client)
+        let cookbook = GenericEntityEditModel(
+            descriptor: EntityCatalog[.cookbook], mode: .update(id: "CKB-2345"), client: client)
+
+        #expect(meal.sections.map(\.id) == ["main"])
+        #expect(cookbook.sections.map(\.id) == ["main"])
     }
 }
