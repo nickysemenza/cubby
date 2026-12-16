@@ -15,6 +15,7 @@ import {
 } from "../relationship-query-definitions";
 
 import type {
+  StorageKey,
   SourceRelationshipEdgeKey,
   ValidRelationshipPath,
   RelationshipEntityKey,
@@ -173,6 +174,7 @@ const traversable = <F extends string, T extends string, C extends Cardinality>(
 type Field = {
   readonly key: string;
   readonly kind?: string;
+  readonly column?: true | Readonly<Record<string, unknown>>;
   readonly reference?: {
     readonly entity: string;
     readonly multiple?: boolean;
@@ -184,10 +186,6 @@ type Owner = {
   readonly storage?: object;
   readonly model?: {
     readonly fields: readonly Field[];
-    readonly storage?: readonly (
-      | string
-      | { readonly key: string; readonly reference?: string | null }
-    )[];
   };
 };
 type Fields<O extends Owner> = O extends {
@@ -195,28 +193,10 @@ type Fields<O extends Owner> = O extends {
 }
   ? F[number]
   : never;
-type StoredModelKey<O extends Owner> = O extends {
-  model: { storage: readonly (infer S)[] };
-}
-  ? S extends { reference: null }
-    ? never
-    : S extends string
-      ? S
-      : S extends { key: infer K extends string }
-        ? K
-        : never
-  : never;
-type StoredKey<O extends Owner> =
-  | StoredModelKey<O>
-  | (O extends {
-      storage: { columns: readonly { key: infer K extends string }[] };
-    }
-      ? K
-      : never);
 type ReferenceField<O extends Owner> = Exclude<
   Extract<
     Fields<O>,
-    { key: StoredKey<O>; kind: "identifier"; reference: { entity: string } }
+    { key: StorageKey<O>; kind: "identifier"; reference: { entity: string } }
   >,
   { reference: { multiple: true } }
 >;
@@ -270,11 +250,8 @@ export const createRelationships = <const O extends Owner>(owner: O) => ({
       (candidate) => candidate.key === key,
     );
     const stored =
-      owner.model?.storage?.some((column) =>
-        typeof column === "string"
-          ? column === key
-          : column.key === key && column.reference !== null,
-      ) ||
+      (field?.column &&
+        (field.column === true || field.column.reference !== null)) ||
       z
         .object({ columns: z.array(z.object({ key: z.string() })).optional() })
         .parse(owner.storage ?? {})

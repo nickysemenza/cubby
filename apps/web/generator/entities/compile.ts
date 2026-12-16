@@ -472,9 +472,7 @@ const storedFieldExplanation = (
     !field.display.detail ||
     field.validation.read === null ||
     field.control === null ||
-    !storage.some(
-      (entry) => (typeof entry === "string" ? entry : entry.key) === key,
-    )
+    !storage.some((entry) => entry.key === key)
   )
     return null;
   return {
@@ -754,9 +752,7 @@ const compileFieldModel = (
   });
   validateFieldSuggestions(fields, context);
   const isStored = (key: string): boolean =>
-    model.storage.some(
-      (entry) => (typeof entry === "string" ? entry : entry.key) === key,
-    );
+    model.storage.some((entry) => entry.key === key);
   for (const field of fields) {
     if ((field.storedPath || field.storedProjection) && !field.storedKey)
       throw new EntityDeclarationError(
@@ -862,14 +858,13 @@ const compileFieldModel = (
     }
     displayedColumnIds.add(columnId);
   }
-  const storage = model.storage.map((entry, index): EntityStorageField => {
-    const fieldContext = `${context}.storage[${index}]`;
-    const field = entry;
+  const storage = model.storage.map((field): EntityStorageField => {
+    const fieldContext = `${context}.fields[${field.key}].column`;
     const key = field.key;
     const declared = fields.find((candidate) => candidate.key === key);
     if (!declared)
       throw new EntityDeclarationError(
-        `${fieldContext} references undeclared field ${key}.`,
+        `${context}.fields must include ${key} for the automatic table column.`,
       );
     if ("enum" in field && field.enum !== undefined && declared.kind !== "enum")
       throw new EntityDeclarationError(
@@ -945,7 +940,7 @@ const compileFieldModel = (
     );
   if (new Set(storageKeys).size !== storageKeys.length)
     throw new EntityDeclarationError(
-      `${context}.storage contains duplicate keys.`,
+      `${context} declares duplicate columns. Identity and lifecycle columns are automatic.`,
     );
   const policy = (key: "create" | "update" | "audit" | "output") => {
     const values = model[key];
@@ -1860,9 +1855,7 @@ const declarationDescriptor = (
       field.kind !== "text-array" ||
       !declaration.model?.storage.some(
         (field) =>
-          typeof field !== "string" &&
-          field.key === signal.field &&
-          field.specialized === "text-array",
+          field.key === signal.field && field.specialized === "text-array",
       )
     )
       throw new Error(

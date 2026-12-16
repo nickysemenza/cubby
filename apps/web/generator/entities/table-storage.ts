@@ -54,15 +54,15 @@ export const compileEntityTable = (
   const storage = declaration.storage;
   const tableContext = `${context}.storage`;
   if (declaration.table === null) {
-    if (storage !== undefined)
+    if (storage !== undefined || fieldModel.storage.length > 0)
       throw new EntityDeclarationError(
-        `${tableContext} is declared but the entity has no table.`,
+        `${context} declares storage columns or table options without a table.`,
       );
     return null;
   }
   if (fieldModel.storage.length === 0)
     throw new EntityDeclarationError(
-      `${context}.model.storage must declare the columns of table ${declaration.table}.`,
+      `${context}.model.fields must declare the columns of table ${declaration.table}.`,
     );
   const name = declaration.table;
   const declared = storage ?? {

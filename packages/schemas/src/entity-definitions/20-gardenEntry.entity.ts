@@ -1,8 +1,6 @@
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -113,13 +111,7 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: [
-            "locationId",
-            "kind",
-            "observedOn",
-            "notes",
-            "harvestAmount",
-          ],
+          fields: "stored-updates",
         },
         {
           kind: "fields",
@@ -138,6 +130,7 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "locationId",
+        column: true,
         kind: "identifier",
         reference: { entity: "location" },
         control: entitySelect(),
@@ -164,6 +157,10 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "kind",
+        column: {
+          specialized: "enum:kind",
+          defaultValue: "note",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -199,6 +196,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "observedOn",
+        column: true,
         kind: "date",
         control: { kind: "date", initial: "today" },
         display: { columnGroup: "Observation", format: "plainDate" },
@@ -206,6 +204,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "notes",
+        column: true,
         // Stored and sent as `notes`; a garden entry still reads as one "Note".
         label: "Note",
         kind: "text",
@@ -216,6 +215,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "harvestAmount",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "text" },
@@ -248,19 +248,6 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string()),
       },
       ...recordBaseFields(gardenEntryShortcode, { detail: false, list: false }),
-    ],
-    storage: [
-      ...identityColumns("GardenEntryId"),
-      "locationId",
-      {
-        key: "kind",
-        specialized: "enum:kind",
-        defaultValue: "note",
-      },
-      "observedOn",
-      "notes",
-      "harvestAmount",
-      ...lifecycleColumns,
     ],
 
     rows: {

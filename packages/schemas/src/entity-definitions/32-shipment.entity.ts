@@ -1,12 +1,6 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import {
-  identityColumns,
-  lifecycleColumns,
-  readField,
-  readOnly,
-  timestampField,
-} from "./field-policy";
+import { readField, readOnly, timestampField } from "./field-policy";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
@@ -316,12 +310,14 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string()),
       },
       readField("name", "text", z.string().min(1), {
+        column: true,
         audit: true,
         display: { list: false },
       }),
       {
         audit: true,
         key: "purchaseId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "purchase" },
@@ -367,6 +363,7 @@ const { definition, readSchemas } = defineEntityModel({
         // holds the Shipment, a Purchase gaining this order id links it.
         audit: true,
         key: "orderId",
+        column: true,
         kind: "text",
         nullable: true,
         label: "Order number",
@@ -391,6 +388,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "carrierId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "vendor" },
@@ -407,12 +405,14 @@ const { definition, readSchemas } = defineEntityModel({
         },
       },
       readField("purchaseAssociationReviewed", "boolean", z.boolean(), {
+        column: { defaultValue: false },
         output: false,
         display: {},
       }),
       {
         audit: true,
         key: "trackingNumber",
+        column: true,
         kind: "text",
         nullable: true,
         display: {
@@ -425,6 +425,15 @@ const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "extraTrackingNumbers",
+        column: {
+          defaultOverride: "generated",
+          defaultSql: "'[]'::jsonb",
+          type: {
+            module: "@cubby/schemas/shipment-fields",
+            export: "ShipmentExtraTrackingNumber",
+            array: true,
+          },
+        },
         // Package identity: bulk resolution would submit a stale full list.
         semanticRole: "externalIdentifier",
         collection: { key: ["trackingNumber", "carrierId"] },
@@ -441,6 +450,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "purpose",
+        column: { defaultValue: "unknown" },
         kind: "enum",
         display: {
           mobile: { slot: "meta", priority: 30 },
@@ -465,6 +475,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         display: { list: false },
@@ -595,28 +606,6 @@ const { definition, readSchemas } = defineEntityModel({
       timestampField("updatedAt", { list: false, format: "timestamp" }),
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
       { output: false, key: "shortcode", kind: "text" },
-    ],
-    storage: [
-      ...identityColumns("ShipmentId"),
-      "name",
-      "purchaseId",
-      "orderId",
-      { key: "purchaseAssociationReviewed", defaultValue: false },
-      "carrierId",
-      "trackingNumber",
-      {
-        key: "extraTrackingNumbers",
-        defaultOverride: "generated",
-        defaultSql: "'[]'::jsonb",
-        type: {
-          module: "@cubby/schemas/shipment-fields",
-          export: "ShipmentExtraTrackingNumber",
-          array: true,
-        },
-      },
-      { key: "purpose", defaultValue: "unknown" },
-      "notes",
-      ...lifecycleColumns,
     ],
 
     derived: {

@@ -2,8 +2,6 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
 import {
-  identityColumns,
-  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -671,6 +669,7 @@ const { definition, readSchemas } = defineEntityModel({
   model: {
     fields: [
       readField("systemKey", "text", z.string().nullable(), {
+        column: true,
         output: false,
         nullable: true,
       }),
@@ -718,6 +717,10 @@ const { definition, readSchemas } = defineEntityModel({
 
       {
         key: "spendingProfile",
+        column: {
+          specialized: "enum:spendingProfile",
+          defaultValue: "unspecified",
+        },
         description:
           'Preview with spendingClassification.preview (action "vendor"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
         kind: "enum",
@@ -783,6 +786,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "defaultSpendingCategoryId",
+        column: true,
         description:
           'Preview with spendingClassification.preview (action "vendor"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
         kind: "identifier",
@@ -807,6 +811,9 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "itemizationExpectation",
+        column: {
+          specialized: "enum:itemizationExpectation",
+        },
         kind: "enum",
         nullable: true,
         control: {
@@ -895,6 +902,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text", placeholder: "Who are you paying?" },
         display: { standard: "name" },
@@ -906,6 +914,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "website",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "text", renderer: "url", placeholder: "https://…" },
@@ -918,6 +927,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "orderUrlTemplate",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "text", renderer: "url" },
@@ -947,6 +957,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -955,6 +966,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "kind",
+        column: { specialized: "enum:kind", defaultValue: "business" },
         kind: "enum",
         description:
           'Whether this Vendor is a business or a person. "business" is a company or merchant; "individual" is a person paid commercially, such as a landlord or contractor, for whom business logos and websites do not apply.',
@@ -990,6 +1002,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "orderEvidence",
+        column: true,
         kind: "enum",
         nullable: true,
         control: {
@@ -1054,6 +1067,10 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "aliases",
+        column: {
+          defaultValue: "'{}'::text[]",
+          specialized: "text-array",
+        },
         kind: "text-array",
         collection: { key: "value" },
         description:
@@ -1068,6 +1085,10 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "orderEmailSenders",
+        column: {
+          defaultValue: "'{}'::text[]",
+          specialized: "text-array",
+        },
         kind: "text-array",
         description:
           "Verified exact addresses that identify this seller and define its mailbox searches. Shared domains do not establish identity; known generic addresses belong to mailbox discovery. Conflicting accepted receipt evidence suspends the mapping.",
@@ -1085,6 +1106,10 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "browserDomains",
+        column: {
+          defaultValue: "'{}'::text[]",
+          specialized: "text-array",
+        },
         kind: "text-array",
         collection: { key: "value" },
         control: {
@@ -1096,6 +1121,11 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "agentHints",
+        column: {
+          defaultValue:
+            '\'{"ordersListUrl":null,"pagination":null,"orderLinkPattern":null,"notes":[]}\'::jsonb',
+          specialized: "json:agentHints",
+        },
         kind: "json",
         control: {
           kind: "specialized",
@@ -1111,6 +1141,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "returnWindowDays",
+        column: true,
         kind: "number",
         nullable: true,
         control: {
@@ -1440,53 +1471,14 @@ const { definition, readSchemas } = defineEntityModel({
       timestampField("updatedAt"),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-      { output: false, key: "orderEmailSenderPolicies", kind: "json" },
+      {
+        output: false,
+        key: "orderEmailSenderPolicies",
+        column: { defaultValue: "'{}'::jsonb" },
+        kind: "json",
+      },
       // Server-composed text for the structured detail field above (`display.detailLabelPath`).
       labelField("agentHintsLabel", "Vendor agent hints"),
-    ],
-    storage: [
-      "systemKey",
-      {
-        key: "spendingProfile",
-        specialized: "enum:spendingProfile",
-        defaultValue: "unspecified",
-      },
-      "defaultSpendingCategoryId",
-      {
-        key: "itemizationExpectation",
-        specialized: "enum:itemizationExpectation",
-      },
-      ...identityColumns("VendorId"),
-      "name",
-      {
-        key: "aliases",
-        defaultValue: "'{}'::text[]",
-        specialized: "text-array",
-      },
-      "website",
-      { key: "kind", specialized: "enum:kind", defaultValue: "business" },
-      "orderUrlTemplate",
-      "orderEvidence",
-      {
-        key: "orderEmailSenders",
-        defaultValue: "'{}'::text[]",
-        specialized: "text-array",
-      },
-      { key: "orderEmailSenderPolicies", defaultValue: "'{}'::jsonb" },
-      {
-        key: "browserDomains",
-        defaultValue: "'{}'::text[]",
-        specialized: "text-array",
-      },
-      {
-        key: "agentHints",
-        defaultValue:
-          '\'{"ordersListUrl":null,"pagination":null,"orderLinkPattern":null,"notes":[]}\'::jsonb',
-        specialized: "json:agentHints",
-      },
-      "returnWindowDays",
-      "notes",
-      ...lifecycleColumns,
     ],
 
     derived: {

@@ -74,6 +74,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
 
   const entityIdentifiersMetadataSchema = z.strictObject({
     brand: nonEmptyString().nullable(),
+    storageBrandOverride: nonEmptyString().optional(),
     shortcode: nonEmptyString().nullable(),
     /** References to this entity may select the requesting member. */
     currentMember: z.literal(true).optional(),
@@ -112,7 +113,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
     z.strictObject({
       kind: z.literal("fields"),
       ...sectionBase,
-      fields: z.array(fieldKey).min(1),
+      /** Stored update fields in declaration order, limited to detail-visible output. */
+      fields: z.union([z.literal("stored-updates"), z.array(fieldKey).min(1)]),
     }),
     z.strictObject({
       kind: z.literal("relation"),
@@ -868,11 +870,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
   };
 };
 
-export type EntityPresentation = z.output<
-  ReturnType<
-    typeof buildPresentationSchemas
-  >["entityPresentationMetadataSchema"]
->;
+export type EntityPresentation =
+  import("../definition").EntityDeclarationMetadata["presentation"];
 type EntityListTimeline = NonNullable<EntityPresentation["list"]["timeline"]>;
 type EntityTimelineLifecycle = NonNullable<EntityListTimeline["lifecycle"]>;
 

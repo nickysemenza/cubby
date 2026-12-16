@@ -1,8 +1,6 @@
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -189,10 +187,14 @@ export const { definition, readSchemas } = defineEntityModel({
         "bookingTransactionCode",
         "text",
         financialTransactionShortcode.nullable().default(null),
-        { nullable: true },
+        {
+          column: true,
+          nullable: true,
+        },
       ),
       {
         key: "spendingCategoryId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "spendingCategory" },
@@ -297,6 +299,10 @@ export const { definition, readSchemas } = defineEntityModel({
       }),
       {
         key: "economicRole",
+        column: {
+          specialized: "enum:economicRole",
+          defaultValue: "vendor",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -340,6 +346,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ),
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text", placeholder: "What did you buy?" },
         display: { standard: "name" },
@@ -347,6 +354,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "cost",
+        column: { specialized: "minor-unit-money" },
         kind: "number",
         nullable: true,
         control: {
@@ -367,6 +375,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "sourceCurrency",
+        column: true,
         kind: "text",
         nullable: true,
         description:
@@ -377,6 +386,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "sourceCostMinor",
+        column: { specialized: "bigint" },
         kind: "number",
         nullable: true,
         label: "Source cost",
@@ -388,6 +398,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "date",
+        column: true,
         kind: "date",
         nullable: true,
         control: {
@@ -406,6 +417,10 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "lineKind",
+        column: {
+          defaultValue: "'unclassified'",
+          specialized: "enum:lineKind",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -435,6 +450,10 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "lineBasis",
+        column: {
+          defaultValue: "'item_line'",
+          specialized: "enum:lineBasis",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -452,6 +471,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "costType",
+        column: { specialized: "enum:costType" },
         kind: "enum",
         control: {
           kind: "select",
@@ -494,6 +514,7 @@ Rules:
       },
       {
         key: "trade",
+        column: { specialized: "enum:trade" },
         kind: "enum",
         nullable: true,
         control: {
@@ -539,6 +560,7 @@ Rules:
       },
       {
         key: "url",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "text", renderer: "url" },
@@ -547,6 +569,7 @@ Rules:
       },
       {
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -555,6 +578,7 @@ Rules:
       },
       {
         key: "future",
+        column: { defaultValue: false },
         kind: "boolean",
         control: { kind: "checkbox" },
         display: {
@@ -567,6 +591,7 @@ Rules:
       },
       {
         key: "projectId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "project" },
@@ -642,6 +667,7 @@ Rules:
       },
       {
         key: "productId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "product" },
@@ -668,6 +694,7 @@ Rules:
       },
       {
         key: "productQuantity",
+        column: { specialized: "double-precision" },
         kind: "number",
         nullable: true,
         control: { kind: "number" },
@@ -753,6 +780,7 @@ Rules:
       },
       {
         key: "purchaseId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "purchase" },
@@ -906,41 +934,6 @@ Rules:
       ]),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-    ],
-    storage: [
-      "bookingTransactionCode",
-      "spendingCategoryId",
-      {
-        key: "economicRole",
-        specialized: "enum:economicRole",
-        defaultValue: "vendor",
-      },
-      ...identityColumns("ExpenseId"),
-      "name",
-      { key: "cost", specialized: "minor-unit-money" },
-      "sourceCurrency",
-      { key: "sourceCostMinor", specialized: "bigint" },
-      "date",
-      {
-        key: "lineKind",
-        defaultValue: "'unclassified'",
-        specialized: "enum:lineKind",
-      },
-      {
-        key: "lineBasis",
-        defaultValue: "'item_line'",
-        specialized: "enum:lineBasis",
-      },
-      { key: "costType", specialized: "enum:costType" },
-      { key: "trade", specialized: "enum:trade" },
-      "url",
-      "notes",
-      { key: "future", defaultValue: false },
-      "projectId",
-      "productId",
-      { key: "productQuantity", specialized: "double-precision" },
-      "purchaseId",
-      ...lifecycleColumns,
     ],
 
     stored: {

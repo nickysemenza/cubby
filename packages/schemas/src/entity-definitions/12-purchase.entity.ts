@@ -1,8 +1,6 @@
 import { fkEdge } from "./edges";
 import { galleryWriteFields } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -496,6 +494,7 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "purchaserOverrideId",
+        column: true,
         kind: "identifier",
         nullable: true,
         description:
@@ -719,6 +718,10 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "spendingCategoryOrigin",
+        column: {
+          specialized: "enum:spendingCategoryOrigin",
+          defaultValue: "legacy",
+        },
         kind: "enum",
         label: "Fallback provenance",
         display: {
@@ -737,6 +740,10 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "lifecycleDisposition",
+        column: {
+          specialized: "enum:lifecycleDisposition",
+          defaultValue: "active",
+        },
         kind: "enum",
         label: "Lifecycle",
         description:
@@ -761,6 +768,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "spendingCategoryId",
+        column: true,
         label: "Fallback category",
         description:
           "Explicit fallback used only when an Expense has no more specific classification. Mixed Purchase categories come from its Expense lines.",
@@ -792,6 +800,9 @@ export const { definition, readSchemas } = defineEntityModel({
       }),
       {
         key: "itemizationExpectation",
+        column: {
+          specialized: "enum:itemizationExpectation",
+        },
         kind: "enum",
         nullable: true,
         control: {
@@ -905,6 +916,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "defaultProjectId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "project" },
@@ -920,6 +932,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "defaultTrade",
+        column: { specialized: "enum:trade" },
         kind: "enum",
         nullable: true,
         control: {
@@ -939,6 +952,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "vendorId",
+        column: true,
         kind: "identifier",
         reference: { entity: "vendor" },
         control: entitySelect({
@@ -955,6 +969,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "orderId",
+        column: true,
         semanticRole: "externalIdentifier",
         kind: "text",
         nullable: true,
@@ -973,6 +988,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "vendorAccountId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "vendorAccount" },
@@ -982,6 +998,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "displayLabel",
+        column: true,
         kind: "text",
         nullable: true,
         control: {
@@ -997,6 +1014,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "date",
+        column: true,
         kind: "date",
         nullable: true,
         control: {
@@ -1023,6 +1041,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "statedTotal",
+        column: { specialized: "minor-unit-money" },
         kind: "number",
         nullable: true,
         control: {
@@ -1043,6 +1062,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "sourceCurrency",
+        column: true,
         kind: "text",
         nullable: true,
         description:
@@ -1053,6 +1073,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "sourceStatedTotalMinor",
+        column: { specialized: "bigint" },
         kind: "number",
         nullable: true,
         label: "Source stated total",
@@ -1064,6 +1085,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "fxStatus",
+        column: { specialized: "enum:fxStatus" },
         kind: "enum",
         nullable: true,
         label: "FX status",
@@ -1088,6 +1110,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "fxRate",
+        column: { specialized: "double-precision" },
         kind: "number",
         nullable: true,
         label: "FX rate",
@@ -1098,6 +1121,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "fxRateDate",
+        column: true,
         kind: "text",
         nullable: true,
         label: "FX rate date",
@@ -1108,6 +1132,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: {
@@ -1516,40 +1541,6 @@ export const { definition, readSchemas } = defineEntityModel({
       timestampField("updatedAt", { detail: false, list: false }),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-    ],
-    storage: [
-      "spendingCategoryId",
-      {
-        key: "spendingCategoryOrigin",
-        specialized: "enum:spendingCategoryOrigin",
-        defaultValue: "legacy",
-      },
-      {
-        key: "lifecycleDisposition",
-        specialized: "enum:lifecycleDisposition",
-        defaultValue: "active",
-      },
-      {
-        key: "itemizationExpectation",
-        specialized: "enum:itemizationExpectation",
-      },
-      ...identityColumns("PurchaseId"),
-      "vendorId",
-      "vendorAccountId",
-      "purchaserOverrideId",
-      "defaultProjectId",
-      { key: "defaultTrade", specialized: "enum:trade" },
-      "orderId",
-      "displayLabel",
-      "date",
-      { key: "statedTotal", specialized: "minor-unit-money" },
-      "sourceCurrency",
-      { key: "sourceStatedTotalMinor", specialized: "bigint" },
-      { key: "fxStatus", specialized: "enum:fxStatus" },
-      { key: "fxRate", specialized: "double-precision" },
-      "fxRateDate",
-      "notes",
-      ...lifecycleColumns,
     ],
 
     derived: {

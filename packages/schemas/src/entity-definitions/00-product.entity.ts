@@ -1,8 +1,6 @@
 import { fkEdge } from "./edges";
 import { galleryImagesField } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -671,6 +669,10 @@ export const { definition, readSchemas } = defineEntityModel(
       fields: [
         {
           key: "acquisitionOrigin",
+          column: {
+            specialized: "enum:acquisitionOrigin",
+            defaultValue: "unknown",
+          },
           kind: "enum",
           control: {
             kind: "select",
@@ -723,6 +725,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "name",
+          column: true,
           kind: "text",
           control: { kind: "text" },
           display: { standard: "name" },
@@ -767,6 +770,10 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           display: { detail: false, list: false },
           key: "aliases",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           control: { kind: "specialized", renderer: "tag-list" },
@@ -778,6 +785,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "tags",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           description:
@@ -848,6 +859,7 @@ Rules:
         },
         {
           key: "fdc_id",
+          column: true,
           kind: "number",
           nullable: true,
           control: { kind: "specialized", renderer: "usda-food" },
@@ -862,6 +874,7 @@ Rules:
         },
         {
           key: "brandId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "vendor" },
@@ -892,6 +905,7 @@ Rules:
         }),
         {
           key: "model",
+          column: true,
           explanation: {
             ruleId: "product.model",
             description:
@@ -906,6 +920,7 @@ Rules:
         },
         {
           key: "sizeSystem",
+          column: true,
           explanation: {
             ruleId: "product.size-system",
             description:
@@ -922,6 +937,7 @@ Rules:
         },
         {
           key: "size",
+          column: true,
           explanation: {
             ruleId: "product.size",
             description:
@@ -936,6 +952,7 @@ Rules:
         },
         {
           key: "color",
+          column: true,
           explanation: {
             ruleId: "product.color",
             description:
@@ -950,6 +967,7 @@ Rules:
         },
         {
           key: "fit",
+          column: true,
           explanation: {
             ruleId: "product.fit",
             description:
@@ -964,6 +982,7 @@ Rules:
         },
         {
           key: "materialComposition",
+          column: true,
           explanation: {
             ruleId: "product.material-composition",
             description:
@@ -983,6 +1002,7 @@ Rules:
         },
         {
           key: "careInstructions",
+          column: true,
           explanation: {
             ruleId: "product.care-instructions",
             description:
@@ -1002,6 +1022,7 @@ Rules:
         },
         {
           key: "season",
+          column: true,
           explanation: {
             ruleId: "product.season",
             description:
@@ -1016,6 +1037,7 @@ Rules:
         },
         {
           key: "tareGrams",
+          column: { specialized: "real" },
           label: "Empty weight (g)",
           kind: "number",
           nullable: true,
@@ -1027,6 +1049,7 @@ Rules:
         },
         {
           key: "usableCapacityMl",
+          column: { specialized: "real" },
           label: "Usable capacity (mL)",
           kind: "number",
           nullable: true,
@@ -1039,6 +1062,7 @@ Rules:
         {
           audit: false,
           key: "notes",
+          column: true,
           kind: "text",
           nullable: true,
           control: { kind: "textarea" },
@@ -1048,6 +1072,7 @@ Rules:
         {
           display: { detail: false, list: false },
           key: "expectedQuantity",
+          column: true,
           kind: "number",
           nullable: true,
           control: { kind: "number", width: "half" },
@@ -1059,6 +1084,7 @@ Rules:
         },
         {
           key: "categoryId",
+          column: true,
           explanation: {
             ruleId: "product.category",
             description:
@@ -1130,6 +1156,7 @@ Rules:
         {
           output: false,
           key: "ingredientId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "ingredient" },
@@ -1152,6 +1179,7 @@ Rules:
         },
         {
           key: "growsPlantId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "plant" },
@@ -1166,6 +1194,7 @@ Rules:
         },
         {
           key: "price",
+          column: { specialized: "real" },
           kind: "number",
           nullable: true,
           // The detail distinguishes effective valuation from an entered price.
@@ -1283,6 +1312,13 @@ Rules:
         {
           display: { detail: false, list: false },
           key: "labelNutrition",
+          column: {
+            specialized: "json:labelNutrition",
+            type: {
+              module: "@cubby/schemas/nutrition",
+              export: "ProductLabelNutrition",
+            },
+          },
           kind: "json",
           nullable: true,
           // No `display` — same as `unitMappings`, this keeps the generic
@@ -1338,6 +1374,7 @@ Rules:
         {
           audit: false,
           key: "usdaUnavailable",
+          column: true,
           kind: "boolean",
           nullable: true,
           control: { kind: "checkbox" },
@@ -1350,6 +1387,7 @@ Rules:
         {
           audit: false,
           key: "stockTracked",
+          column: true,
           kind: "boolean",
           nullable: true,
           control: { kind: "checkbox" },
@@ -1395,6 +1433,7 @@ Rules:
           // with no completeness check. It only informs project suggestions and
           // worklist filters; it never rewrites existing Expenses.
           key: "kind",
+          column: { specialized: "enum:productKind" },
           kind: "enum",
           nullable: true,
           control: {
@@ -1411,6 +1450,7 @@ Rules:
           // read-time derivation from unit mappings and product title; never
           // penalized by data-quality checks.
           key: "packageForm",
+          column: { specialized: "enum:productPackageForm" },
           kind: "enum",
           nullable: true,
           control: {
@@ -1429,6 +1469,7 @@ Rules:
           // Amazon ASIN checks (`checks/product.ts`), OR'd with the category's
           // effective `commodity` decision.
           key: "commodity",
+          column: { defaultValue: false },
           kind: "boolean",
           description:
             "Interchangeable goods bought from any seller with no single listing that identifies them (loose produce, bulk meat, herb bunches). Not expected to carry a brand, identifier, or Amazon ASIN. A Product filed under a commodity Product Category is treated as a commodity even when this is false.",
@@ -2099,57 +2140,6 @@ Rules:
         timestampField("updatedAt", { detail: false, list: false }),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-      ],
-      storage: [
-        {
-          key: "acquisitionOrigin",
-          specialized: "enum:acquisitionOrigin",
-          defaultValue: "unknown",
-        },
-        ...identityColumns("ProductId"),
-        "name",
-        {
-          key: "aliases",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        "brandId",
-        "fdc_id",
-        "model",
-        "sizeSystem",
-        "size",
-        "color",
-        "fit",
-        "materialComposition",
-        "careInstructions",
-        "season",
-        { key: "tareGrams", specialized: "real" },
-        { key: "usableCapacityMl", specialized: "real" },
-        "expectedQuantity",
-        "notes",
-        ...lifecycleColumns,
-        "ingredientId",
-        "growsPlantId",
-        "categoryId",
-        {
-          key: "tags",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        { key: "price", specialized: "real" },
-        "usdaUnavailable",
-        "stockTracked",
-        { key: "kind", specialized: "enum:productKind" },
-        { key: "packageForm", specialized: "enum:productPackageForm" },
-        { key: "commodity", defaultValue: false },
-        {
-          key: "labelNutrition",
-          specialized: "json:labelNutrition",
-          type: {
-            module: "@cubby/schemas/nutrition",
-            export: "ProductLabelNutrition",
-          },
-        },
       ],
 
       rows: {

@@ -2,8 +2,6 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   aliasList,
   entitySelect,
   optionalVal,
@@ -384,6 +382,7 @@ export const { definition, readSchemas } = defineEntityModel(
       fields: [
         {
           key: "name",
+          column: true,
           kind: "text",
           control: { kind: "text" },
           display: { detail: false },
@@ -404,6 +403,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "aliases",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           control: { kind: "specialized", renderer: "tag-list" },
@@ -425,6 +428,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "tags",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           control: {
@@ -456,6 +463,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "type",
+          column: { specialized: "enum:type" },
           kind: "enum",
           // Auto-suggest is manifest-driven (`control.suggest`) now, not the
           // hand-rendered AI-suggest widget. A Product-linked location has no
@@ -489,6 +497,7 @@ Rules:
         {
           audit: false,
           key: "notes",
+          column: true,
           kind: "text",
           nullable: true,
           control: { kind: "textarea" },
@@ -503,6 +512,7 @@ Rules:
           output: false,
           audit: false,
           key: "productId",
+          column: true,
           kind: "identifier",
           nullable: true,
           readKey: "product",
@@ -518,6 +528,7 @@ Rules:
         {
           output: false,
           key: "parentId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "location" },
@@ -568,6 +579,7 @@ Rules:
           validation: readOnly(locationIdentityProductOut.nullable()),
         },
         readField("lastBulkInventory", "timestamp", dateTime.nullable(), {
+          column: true,
           nullable: true,
           display: {
             columnGroup: "Stock",
@@ -656,26 +668,6 @@ Rules:
         timestampField("updatedAt"),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-      ],
-      storage: [
-        ...identityColumns("LocationId"),
-        "name",
-        {
-          key: "aliases",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        {
-          key: "tags",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        ...lifecycleColumns,
-        "lastBulkInventory",
-        "parentId",
-        "productId",
-        { key: "type", specialized: "enum:type" },
-        "notes",
       ],
 
       derived: {

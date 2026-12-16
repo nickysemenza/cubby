@@ -2,8 +2,6 @@ import { relatedFilterTriplet } from "./filter-helpers";
 import { borrowedImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   idField,
@@ -63,7 +61,11 @@ export const { definition, readSchemas } = defineEntityModel(
       basePath: "inventory",
     },
     table: "InventoryEntry",
-    identifiers: { brand: "InventoryId", shortcode: "INV-" },
+    identifiers: {
+      storageBrandOverride: "InventoryItemId",
+      brand: "InventoryId",
+      shortcode: "INV-",
+    },
     // Inventory has no name field; `displayName` ("<product> · <location>")
     // is declared here for the titleField compiler check, but the joins it
     // needs (product/location names) aren't loaded on the bare entity output —
@@ -301,6 +303,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "productId",
+          column: true,
           kind: "identifier",
           reference: { entity: "product" },
           control: entitySelect(),
@@ -313,6 +316,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "locationId",
+          column: true,
           kind: "identifier",
           reference: { entity: "location" },
           control: {
@@ -326,6 +330,9 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "amount",
+
+          // Stored as amountValue + amountUnit. The wire shape stays { value, unit }.
+          column: { specialized: "amount-columns" },
           kind: "json",
           control: { kind: "specialized", renderer: "amount" },
           display: {
@@ -341,6 +348,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "placement",
+          column: {
+            defaultValue: "'stock'",
+            specialized: "enum:InventoryPlacement",
+          },
           kind: "enum",
           control: {
             kind: "select",
@@ -384,6 +395,10 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "ownershipMode",
+          column: {
+            defaultValue: "inherit",
+            specialized: "enum:ownershipMode",
+          },
           kind: "enum",
           validation: {
             read: null,
@@ -402,6 +417,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "ownerLedgerPartyId",
+          column: true,
           storedKey: "ownership",
           storedPath: ["effectiveOwnerId"],
           storedProjection: true,
@@ -464,6 +480,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "sourceExpenseId",
+          column: true,
           kind: "identifier",
           nullable: true,
           label: "Acquisition expense",
@@ -479,6 +496,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "sourcePurchaseId",
+          column: true,
           storedKey: "ownership",
           storedPath: ["ownership", "evidence", "purchaseId"],
           storedProjection: true,
@@ -595,6 +613,7 @@ export const { definition, readSchemas } = defineEntityModel(
             .nullable()
             .describe("When last verified in an audit session (null = never)"),
           {
+            column: true,
             nullable: true,
             display: {
               columnGroup: "Stock",
@@ -608,28 +627,6 @@ export const { definition, readSchemas } = defineEntityModel(
         borrowedImagesField([{ entity: "product", relation: "product" }]),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-      ],
-      storage: [
-        ...identityColumns("InventoryItemId"),
-        "productId",
-        // Stored as `amountValue` + `amountUnit`; the wire shape stays `{ value, unit }`.
-        { key: "amount", specialized: "amount-columns" },
-        ...lifecycleColumns,
-        "locationId",
-        "verifiedAt",
-        {
-          key: "placement",
-          defaultValue: "'stock'",
-          specialized: "enum:InventoryPlacement",
-        },
-        {
-          key: "ownershipMode",
-          defaultValue: "inherit",
-          specialized: "enum:ownershipMode",
-        },
-        "ownerLedgerPartyId",
-        "sourceExpenseId",
-        "sourcePurchaseId",
       ],
 
       stored: {

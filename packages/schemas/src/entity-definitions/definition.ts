@@ -30,7 +30,7 @@ const buildMetadataSchemas = () => {
     entityFieldMetadataSchema,
     entityFieldDisplayMetadataSchema,
     entityFieldModelMetadataSchema,
-    entityStorageMetadataSchema,
+    storageColumn,
     derivedInputSchema,
   } = buildFieldModelSchemas(p);
   const {
@@ -105,10 +105,56 @@ const buildMetadataSchemas = () => {
       capabilities: entityCapabilitiesMetadataSchema,
       extensions: entityExtensionsMetadataSchema,
     })
-    .transform(({ extensions, ...declaration }) => {
+    .transform(({ extensions, ...declaration }, ctx) => {
+      const { model, identifiers, table, presentation } = declaration;
+      if (model && table) {
+        const brand = identifiers.storageBrandOverride ?? identifiers.brand;
+        if (!brand) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["identifiers", "brand"],
+            message: "is required for a table",
+          });
+          return z.NEVER;
+        }
+        model.storage = [
+          storageColumn("id", { specialized: `primary-key:${brand}` }),
+          storageColumn("shortcode", { specialized: "shortcode" }),
+          ...model.storage,
+          storageColumn("createdAt"),
+          storageColumn("updatedAt", { specialized: "updated-at" }),
+          storageColumn("deletedAt"),
+        ];
+      }
+      const sections = presentation.detail.sections.map((section, index) => {
+        if (section.kind !== "fields") return section;
+        const fields =
+          section.fields === "stored-updates"
+            ? (model?.fields
+                .filter(
+                  (field) =>
+                    field.column &&
+                    field.output &&
+                    field.validation.update !== null &&
+                    field.display.detail !== false,
+                )
+                .map((field) => field.key) ?? [])
+            : section.fields;
+        if (!fields.length)
+          ctx.addIssue({
+            code: "custom",
+            path: ["presentation", "detail", "sections", index, "fields"],
+            message: "needs at least one stored update field visible in detail",
+          });
+        return { ...section, fields };
+      });
       const { repository, reports, ...ports } = extensions.ports;
       return {
         ...declaration,
+        presentation: {
+          ...presentation,
+          detail: { ...presentation.detail, sections },
+        },
         extensions: {
           ...extensions,
           ports: {
@@ -154,7 +200,6 @@ const buildMetadataSchemas = () => {
     field: entityFieldMetadataSchema,
     fieldDisplay: entityFieldDisplayMetadataSchema,
     fieldModel: entityFieldModelMetadataSchema,
-    storage: entityStorageMetadataSchema,
     presentation: entityPresentationMetadataSchema,
   };
 };

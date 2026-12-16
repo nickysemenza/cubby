@@ -2,12 +2,7 @@ import { z } from "zod";
 import { dateTime } from "../codec";
 import { shortcodeSchema } from "../identifier-fields";
 import { defineEntity, defineEntityModel } from "./definition";
-import {
-  identityColumns,
-  lifecycleColumns,
-  readField,
-  recordBaseFields,
-} from "./field-policy";
+import { readField, recordBaseFields } from "./field-policy";
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 
@@ -17,6 +12,7 @@ const nullableText = <const K extends string>(
   display?: Record<string, unknown>,
 ) =>
   readField(key, "text", z.string().nullable(), {
+    column: true,
     nullable: true,
     ...(display ? { display } : {}),
   });
@@ -25,6 +21,7 @@ const amount = <const K extends string>(
   display?: Record<string, unknown>,
 ) =>
   readField(key, "number", z.number().nullable(), {
+    column: { specialized: "minor-unit-money" },
     nullable: true,
     ...(display ? { display } : {}),
   });
@@ -222,6 +219,7 @@ const { definition, readSchemas } = defineEntityModel({
     fields: [
       ...recordBaseFields(shortcodeSchema("shopOrder")),
       readField("ledgerPartyId", "identifier", shortcodeSchema("ledgerParty"), {
+        column: true,
         reference: { entity: "ledgerParty" },
         display: { listOrder: 11, columnLabel: "Member" },
       }),
@@ -230,6 +228,7 @@ const { definition, readSchemas } = defineEntityModel({
         "identifier",
         shortcodeSchema("purchase").nullable(),
         {
+          column: true,
           nullable: true,
           reference: { entity: "purchase" },
           display: { listOrder: 6, columnLabel: "Purchase" },
@@ -240,6 +239,7 @@ const { definition, readSchemas } = defineEntityModel({
         "identifier",
         shortcodeSchema("vendor").nullable(),
         {
+          column: true,
           nullable: true,
           reference: { entity: "vendor" },
           display: { listOrder: 2, columnLabel: "Vendor" },
@@ -292,12 +292,14 @@ const { definition, readSchemas } = defineEntityModel({
         },
       ),
       readField("shopOrderId", "text", z.string(), {
+        column: true,
         display: { listHidden: true },
       }),
       readField("source", "text", sources, {
+        column: true,
         display: { listOrder: 9, columnLabel: "Source" },
       }),
-      readField("displayName", "text", z.string()),
+      readField("displayName", "text", z.string(), { column: true }),
       nullableText("sellerName", { listHidden: true, columnLabel: "Seller" }),
       nullableText("sellerDomain", { listHidden: true }),
       nullableText("myshopifyDomain", { listHidden: true }),
@@ -305,6 +307,7 @@ const { definition, readSchemas } = defineEntityModel({
       nullableText("shopifyOrderId", { listHidden: true }),
       nullableText("orderStatusToken", { listHidden: true }),
       readField("placedAt", "timestamp", dateTime.nullable(), {
+        column: true,
         nullable: true,
         display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
       }),
@@ -350,42 +353,20 @@ const { definition, readSchemas } = defineEntityModel({
       amount("lineSum", { listHidden: true, format: "currency" }),
       amount("unitemizedDelta", { listHidden: true, format: "currency" }),
       nullableText("financialChecksum", { listHidden: true }),
-      readField("rawPayload", "json", z.json(), { output: false }),
+      readField("rawPayload", "json", z.json(), {
+        column: true,
+        output: false,
+      }),
       readField("firstSeenAt", "timestamp", dateTime, {
+        column: { defaultOverride: "now" },
         display: { listHidden: true, format: "timestamp" },
       }),
       readField("lastSyncedAt", "timestamp", dateTime, {
+        column: { defaultOverride: "now" },
         display: { listHidden: true, format: "timestamp" },
       }),
     ],
-    storage: [
-      ...identityColumns("ShopOrderId"),
-      "ledgerPartyId",
-      "linkedPurchaseId",
-      "vendorId",
-      "shopOrderId",
-      "source",
-      "displayName",
-      "sellerName",
-      "sellerDomain",
-      "myshopifyDomain",
-      "shopifyShopId",
-      "shopifyOrderId",
-      "orderStatusToken",
-      "placedAt",
-      "status",
-      "deliveryStatus",
-      "paymentStatus",
-      "currency",
-      { key: "total", specialized: "minor-unit-money" },
-      { key: "lineSum", specialized: "minor-unit-money" },
-      { key: "unitemizedDelta", specialized: "minor-unit-money" },
-      "financialChecksum",
-      "rawPayload",
-      { key: "firstSeenAt", defaultOverride: "now" },
-      { key: "lastSyncedAt", defaultOverride: "now" },
-      ...lifecycleColumns,
-    ],
+
     sort: { fields: ["placedAt", "lastSyncedAt", "displayName"] },
   },
   fields: { create: null, update: null },

@@ -1,7 +1,5 @@
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -173,18 +171,21 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "bookingDecisionFingerprint",
+          column: true,
           kind: "text",
           nullable: true,
         },
         {
           output: false,
           key: "bookingExpenseFingerprint",
+          column: true,
           kind: "text",
           nullable: true,
         },
         {
           output: false,
           key: "bookingCorrectionReceipt",
+          column: true,
           kind: "json",
           nullable: true,
         },
@@ -410,10 +411,17 @@ export const { definition, readSchemas } = defineEntityModel(
           "spendingCategoryId",
           "identifier",
           spendingCategoryShortcode.nullable().default(null),
-          { nullable: true, reference: { entity: "spendingCategory" } },
+          {
+            column: true,
+            nullable: true,
+            reference: { entity: "spendingCategory" },
+          },
         ),
         {
           key: "itemizationExpectation",
+          column: {
+            specialized: "enum:itemizationExpectation",
+          },
           description:
             "Leave blank to use the effective policy from linked records and the spending category.",
           kind: "enum",
@@ -508,6 +516,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "accountId",
+          column: true,
           kind: "identifier",
           reference: { entity: "financialAccount" },
           control: entitySelect(),
@@ -566,6 +575,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "kind",
+          column: { specialized: "enum:kind" },
           kind: "enum",
           control: {
             kind: "select",
@@ -637,6 +647,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "status",
+          column: { specialized: "enum:status" },
           kind: "enum",
           control: {
             kind: "select",
@@ -676,6 +687,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "proofTier",
+          column: {
+            specialized: "enum:proofTier",
+            defaultValue: "proven",
+          },
           kind: "enum",
           description:
             "How firmly Cubby knows this booking: a member's answer, proven by matching evidence, inferred by the model, or assumed at best guess.",
@@ -716,6 +731,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "amount",
+          column: { specialized: "minor-unit-money" },
           kind: "number",
           // The canonical non-zero refinement reports a blank or zero amount
           // with its own message, so the generic required check steps aside.
@@ -736,6 +752,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "transactionDate",
+          column: true,
           kind: "date",
           nullable: true,
           control: { kind: "date" },
@@ -750,6 +767,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "postedDate",
+          column: true,
           kind: "date",
           nullable: true,
           control: { kind: "date" },
@@ -762,6 +780,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "merchant",
+          column: true,
           kind: "text",
           nullable: true,
           control: { kind: "text" },
@@ -774,6 +793,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "rawDescription",
+          column: true,
           kind: "text",
           nullable: true,
           control: { kind: "textarea" },
@@ -786,6 +806,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "sourceCategory",
+          column: true,
           kind: "text",
           nullable: true,
           control: { kind: "text" },
@@ -822,6 +843,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "notes",
+          column: true,
           kind: "text",
           nullable: true,
           control: { kind: "textarea" },
@@ -916,7 +938,11 @@ export const { definition, readSchemas } = defineEntityModel(
           "ledgerTransferId",
           "identifier",
           ledgerTransferShortcode.nullable(),
-          { nullable: true, reference: { entity: "ledgerTransfer" } },
+          {
+            column: true,
+            nullable: true,
+            reference: { entity: "ledgerTransfer" },
+          },
         ),
         hiddenField("spendingCategoryName", "text", z.string().nullable(), {
           nullable: true,
@@ -988,34 +1014,6 @@ export const { definition, readSchemas } = defineEntityModel(
           "Confirmed allocation display rows",
         ),
         labelField("possibleVendorLabel", "Merchant vendor inference"),
-      ],
-      storage: [
-        "bookingDecisionFingerprint",
-        "bookingExpenseFingerprint",
-        "bookingCorrectionReceipt",
-        "spendingCategoryId",
-        {
-          key: "itemizationExpectation",
-          specialized: "enum:itemizationExpectation",
-        },
-        ...identityColumns("FinancialTransactionId"),
-        "accountId",
-        "ledgerTransferId",
-        { key: "kind", specialized: "enum:kind" },
-        { key: "status", specialized: "enum:status" },
-        {
-          key: "proofTier",
-          specialized: "enum:proofTier",
-          defaultValue: "proven",
-        },
-        { key: "amount", specialized: "minor-unit-money" },
-        "transactionDate",
-        "postedDate",
-        "merchant",
-        "rawDescription",
-        "sourceCategory",
-        "notes",
-        ...lifecycleColumns,
       ],
 
       rows: {

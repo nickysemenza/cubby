@@ -24,17 +24,14 @@ type Edge<K extends string, F extends string, T extends string> = {
   from: F;
   to: T;
 };
-type ModelStorageKey<D> = D extends { model: { storage: readonly (infer S)[] } }
-  ? S extends { reference: null }
-    ? never
-    : S extends string
-      ? S
-      : S extends { key: infer K extends string }
-        ? K
+export type StorageKey<D> =
+  | (D extends { model: { fields: readonly (infer F)[] } }
+      ? F extends { key: infer K extends string; column: infer C }
+        ? C extends { reference: null }
+          ? never
+          : K
         : never
-  : never;
-type StorageKey<D> =
-  | ModelStorageKey<D>
+      : never)
   | (D extends {
       storage: { columns: readonly { key: infer K extends string }[] };
     }

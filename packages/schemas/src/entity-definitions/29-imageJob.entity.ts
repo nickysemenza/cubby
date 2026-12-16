@@ -1,8 +1,6 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   hiddenField,
   readField,
   readOnly,
@@ -259,6 +257,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("kind", "enum", imageProcessingJobKind, {
+        column: { specialized: "enum:kind" },
         control: { kind: "select", options: kindOptions },
         display: {
           mobile: { slot: "subtitle", priority: 10 },
@@ -269,6 +268,10 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       {
         key: "state",
+        column: {
+          specialized: "enum:state",
+          enum: { values: [...imageProcessingJobState.options] },
+        },
         kind: "enum",
         control: { kind: "select", options: withQuiet(stateOptions, "ready") },
         display: {
@@ -286,11 +289,13 @@ const { definition, readSchemas } = defineEntityModel({
         },
       },
       readField("imageId", "identifier", imageShortcode, {
+        column: true,
         reference: { entity: "image" },
         display: { columnGroup: "Scope" },
       }),
       {
         key: "runId",
+        column: true,
         kind: "identifier",
         nullable: true,
         // Background maintenance schedules jobs without a requesting Run.
@@ -299,6 +304,7 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(runShortcode.nullable()),
       },
       readField("attempts", "number", z.int().nonnegative(), {
+        column: { defaultValue: 0 },
         display: { columnGroup: "Execution" },
       }),
       {
@@ -318,6 +324,7 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string().nullable()),
       },
       readField("lastError", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         display: { columnGroup: "Execution", columnLabel: "Last error" },
       }),
@@ -423,13 +430,16 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.number()),
       },
       readField("processorRevision", "number", z.int(), {
+        column: true,
         display: { list: false },
       }),
       readField("dispatchedAt", "timestamp", dateTime.nullable(), {
+        column: true,
         nullable: true,
         display: { list: false, format: "timestamp" },
       }),
       readField("completedAt", "timestamp", dateTime.nullable(), {
+        column: true,
         nullable: true,
         display: { columnGroup: "Execution", format: "timestamp" },
       }),
@@ -438,33 +448,33 @@ const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
       // Execution state: this row is the only owner (docs/jobs.md#image-processing).
-      { output: false, key: "lane", kind: "text" },
-      { output: false, key: "runAt", kind: "timestamp" },
-      { output: false, key: "leaseUntil", kind: "timestamp", nullable: true },
-      { output: false, key: "failures", kind: "number" },
-      { output: false, key: "waitReason", kind: "text", nullable: true },
-    ],
-    storage: [
-      ...identityColumns("ImageJobId"),
-      "imageId",
-      { key: "kind", specialized: "enum:kind" },
+      { output: false, key: "lane", column: true, kind: "text" },
       {
-        key: "state",
-        specialized: "enum:state",
-        enum: { values: [...imageProcessingJobState.options] },
+        output: false,
+        key: "runAt",
+        column: { defaultSql: "now()" },
+        kind: "timestamp",
       },
-      "runId",
-      { key: "attempts", defaultValue: 0 },
-      "lastError",
-      "processorRevision",
-      "dispatchedAt",
-      "completedAt",
-      ...lifecycleColumns,
-      "lane",
-      { key: "runAt", defaultSql: "now()" },
-      "leaseUntil",
-      { key: "failures", defaultValue: 0 },
-      "waitReason",
+      {
+        output: false,
+        key: "leaseUntil",
+        column: true,
+        kind: "timestamp",
+        nullable: true,
+      },
+      {
+        output: false,
+        key: "failures",
+        column: { defaultValue: 0 },
+        kind: "number",
+      },
+      {
+        output: false,
+        key: "waitReason",
+        column: true,
+        kind: "text",
+        nullable: true,
+      },
     ],
 
     rows: {

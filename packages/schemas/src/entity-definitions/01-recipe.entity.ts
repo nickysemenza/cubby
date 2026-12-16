@@ -6,8 +6,6 @@ import {
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   entitySelect,
   hiddenField,
   idField,
@@ -346,6 +344,7 @@ export const { definition, readSchemas } = defineEntityModel(
       fields: [
         {
           key: "name",
+          column: true,
           kind: "text",
           control: { kind: "text" },
           display: { standard: "name" },
@@ -362,6 +361,13 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "meta",
+          column: {
+            specialized: "json:meta",
+            type: {
+              module: "@cubby/schemas/recipe-shared",
+              export: "RecipeStoredMeta",
+            },
+          },
           kind: "json",
           label: "Source URL",
           nullable: true,
@@ -381,6 +387,13 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "yield",
+          column: {
+            specialized: "json:yield",
+            type: {
+              module: "@cubby/schemas/recipe-shared",
+              export: "RecipeYield",
+            },
+          },
           kind: "json",
           nullable: true,
           control: { kind: "specialized", renderer: "structured-field" },
@@ -394,6 +407,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "servings",
+          column: true,
           kind: "number",
           nullable: true,
           control: { kind: "number" },
@@ -437,6 +451,11 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "tags",
+          column: {
+            nullableOverride: false,
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           nullable: true,
@@ -451,6 +470,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "notes",
+          column: true,
           kind: "text",
           nullable: true,
           description: "Optional. Supports Markdown.",
@@ -612,6 +632,13 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "totals",
+          column: {
+            specialized: "json:totals",
+            type: {
+              module: "@cubby/schemas/recipe-shared",
+              export: "StoredRecipeTotals",
+            },
+          },
           storedKey: "totals",
           storedProjection: true,
           kind: "json",
@@ -710,6 +737,10 @@ export const { definition, readSchemas } = defineEntityModel(
           output: false,
           display: {},
           key: "sourceType",
+          column: {
+            specialized: "enum:sourceType",
+            enum: { values: [...recipeSourceValues] },
+          },
           kind: "enum",
           nullable: true,
           readKey: "source",
@@ -719,6 +750,7 @@ export const { definition, readSchemas } = defineEntityModel(
           display: {},
           // A Website recipe's page; a cookbook recipe names its Cookbook.
           key: "sourceUrl",
+          column: true,
           kind: "text",
           nullable: true,
           readKey: "source",
@@ -728,6 +760,7 @@ export const { definition, readSchemas } = defineEntityModel(
           display: {},
           // The book a Book recipe came from when no Cookbook row exists.
           key: "sourceLabel",
+          column: true,
           kind: "text",
           nullable: true,
           readKey: "source",
@@ -738,6 +771,7 @@ export const { definition, readSchemas } = defineEntityModel(
           // Re-pointing a recipe at another cookbook (or none). Read through
           // `source`, so no read schema of its own.
           key: "cookbookId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "cookbook" },
@@ -754,6 +788,7 @@ export const { definition, readSchemas } = defineEntityModel(
           // Stable recipe identifier from the cookbook's stored extraction tree
           // (`CookbookRecipe.id`), persisted so coverage and photo retries survive renames.
           key: "cookbookSourceRecipeId",
+          column: true,
           kind: "text",
           nullable: true,
         },
@@ -762,11 +797,13 @@ export const { definition, readSchemas } = defineEntityModel(
           audit: false,
           // Cookbook extraction revision / source SHA-256 recorded at import time.
           key: "cookbookExtractionRevision",
+          column: true,
           kind: "text",
           nullable: true,
         },
         {
           key: "forkedFromRecipeId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "recipe" },
@@ -789,6 +826,7 @@ export const { definition, readSchemas } = defineEntityModel(
         ),
         {
           key: "defaultSubstituteIngredientId",
+          column: true,
           label: "Default store-bought substitute",
           kind: "identifier",
           nullable: true,
@@ -821,6 +859,7 @@ export const { definition, readSchemas } = defineEntityModel(
         ),
         {
           key: "isStaple",
+          column: { defaultValue: false },
           label: "Staple",
           kind: "boolean",
           description:
@@ -836,18 +875,21 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "totalsComputedAt",
+          column: true,
           kind: "timestamp",
           nullable: true,
         },
         {
           output: false,
           key: "totalsPublishedAt",
+          column: true,
           kind: "timestamp",
           nullable: true,
         },
         {
           output: false,
           key: "activeMinutes",
+          column: true,
           kind: "number",
           nullable: true,
           display: { list: false, readPath: "meta.times.activeMinutes" },
@@ -855,6 +897,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "totalMinutes",
+          column: true,
           kind: "number",
           nullable: true,
           // The cell prints the source's own time prose (recipe.meta.times.total)
@@ -899,60 +942,6 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           ...labelField("totalsLabel", "Computed recipe totals"),
           display: { detail: false },
-        },
-      ],
-      storage: [
-        ...identityColumns("RecipeId"),
-        "name",
-        ...lifecycleColumns,
-        {
-          key: "sourceType",
-          specialized: "enum:sourceType",
-          enum: { values: [...recipeSourceValues] },
-        },
-        "sourceUrl",
-        "sourceLabel",
-        "cookbookId",
-        "cookbookSourceRecipeId",
-        "cookbookExtractionRevision",
-        "forkedFromRecipeId",
-        "defaultSubstituteIngredientId",
-        { key: "isStaple", defaultValue: false },
-        {
-          key: "yield",
-          specialized: "json:yield",
-          type: {
-            module: "@cubby/schemas/recipe-shared",
-            export: "RecipeYield",
-          },
-        },
-        "servings",
-        {
-          key: "tags",
-          nullableOverride: false,
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        "notes",
-        {
-          key: "totals",
-          specialized: "json:totals",
-          type: {
-            module: "@cubby/schemas/recipe-shared",
-            export: "StoredRecipeTotals",
-          },
-        },
-        "totalsComputedAt",
-        "totalsPublishedAt",
-        "activeMinutes",
-        "totalMinutes",
-        {
-          key: "meta",
-          specialized: "json:meta",
-          type: {
-            module: "@cubby/schemas/recipe-shared",
-            export: "RecipeStoredMeta",
-          },
         },
       ],
 

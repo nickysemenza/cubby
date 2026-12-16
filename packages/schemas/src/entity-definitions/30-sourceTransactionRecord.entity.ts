@@ -5,13 +5,7 @@ import {
   sourceOccurrenceIdentityKind,
   sourceOccurrenceReviewState,
 } from "../source-occurrence-fields";
-import {
-  identityColumns,
-  lifecycleColumns,
-  readField,
-  readOnly,
-  timestampField,
-} from "./field-policy";
+import { readField, readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -391,6 +385,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "eventId",
+        column: true,
         kind: "identifier",
         reference: { entity: "sourceTransactionRecord" },
         display: { list: false },
@@ -402,6 +397,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "identityKind",
+        column: true,
         kind: "enum",
         output: false,
         nullable: true,
@@ -409,10 +405,12 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(sourceOccurrenceIdentityKind.nullable()),
       },
       readField("identityScope", "text", z.string().nullable(), {
+        column: true,
         output: false,
         nullable: true,
       }),
       readField("providerIdentity", "text", z.string().nullable(), {
+        column: true,
         output: false,
         nullable: true,
       }),
@@ -421,6 +419,7 @@ export const { definition, readSchemas } = defineEntityModel({
         "identifier",
         shortcodeSchema("transactionImport").nullable(),
         {
+          column: true,
           output: false,
           nullable: true,
           reference: { entity: "transactionImport" },
@@ -430,13 +429,18 @@ export const { definition, readSchemas } = defineEntityModel({
         "physicalPosition",
         "number",
         z.number().int().positive().nullable(),
-        { output: false, nullable: true },
+        {
+          column: true,
+          output: false,
+          nullable: true,
+        },
       ),
       readField(
         "currentObservationId",
         "identifier",
         shortcodeSchema("sourceTransactionRecord").nullable(),
         {
+          column: true,
           output: false,
           nullable: true,
           reference: { entity: "sourceTransactionRecord" },
@@ -447,6 +451,7 @@ export const { definition, readSchemas } = defineEntityModel({
         "identifier",
         shortcodeSchema("sourceTransactionRecord").nullable(),
         {
+          column: true,
           output: false,
           nullable: true,
           reference: { entity: "sourceTransactionRecord" },
@@ -457,6 +462,7 @@ export const { definition, readSchemas } = defineEntityModel({
         "identifier",
         shortcodeSchema("sourceTransactionRecord").nullable(),
         {
+          column: true,
           output: false,
           nullable: true,
           reference: { entity: "sourceTransactionRecord" },
@@ -467,6 +473,7 @@ export const { definition, readSchemas } = defineEntityModel({
         "identifier",
         shortcodeSchema("financialTransaction").nullable(),
         {
+          column: true,
           output: false,
           nullable: true,
           reference: { entity: "financialTransaction" },
@@ -474,6 +481,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ),
       {
         key: "reviewState",
+        column: { defaultValue: "ready" },
         kind: "enum",
         ...enumPresentation(sourceOccurrenceReviewState.options, "ready"),
         display: {
@@ -484,18 +492,22 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(sourceOccurrenceReviewState),
       },
       readField("version", "number", z.number().int().positive(), {
+        column: { defaultValue: 1 },
         display: { list: false },
       }),
       readField("identityProof", "json", z.json().nullable(), {
+        column: true,
         output: false,
         nullable: true,
       }),
       readField("retiredAt", "timestamp", dateTime.nullable(), {
+        column: true,
         output: false,
         nullable: true,
       }),
       {
         key: "factFingerprint",
+        column: true,
         kind: "text",
         display: { list: false },
         validation: { read: z.string(), create: null, update: null },
@@ -519,6 +531,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "batchId",
+        column: true,
         kind: "identifier",
         label: "First import",
         reference: { entity: "transactionImport" },
@@ -526,6 +539,10 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(shortcodeSchema("transactionImport")),
       },
       readField("source", "text", z.string(), {
+        column: {
+          reference: "externalSource",
+          referenceOptions: { column: "slug", onUpdate: "cascade" },
+        },
         audit: true,
         display: { columnGroup: "Source" },
       }),
@@ -544,6 +561,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "rowPosition",
+        column: {},
         kind: "number",
         nullable: true,
         display: { list: false },
@@ -552,6 +570,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "providerTransactionId",
+        column: {},
         kind: "text",
         nullable: true,
         display: { list: false },
@@ -612,6 +631,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "withdrawnAt",
+        column: true,
         provenance: {
           kind: "derived",
           sources: [
@@ -629,6 +649,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "withdrawalImportId",
+        column: true,
         kind: "identifier",
         nullable: true,
         label: "Withdrawal proof",
@@ -639,6 +660,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "lastObservedAt",
+        column: { defaultOverride: "now" },
         provenance: {
           kind: "derived",
           sources: [
@@ -656,6 +678,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "providerAccountId",
+        column: {},
         kind: "text",
         nullable: true,
         display: { list: false },
@@ -664,6 +687,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "providerData",
+        column: {},
         kind: "json",
         nullable: true,
         label: "Source metadata",
@@ -671,18 +695,21 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.json().nullable()),
       },
       readField("accountDescriptor", "text", z.string(), {
+        column: {},
         audit: true,
         display: { columnGroup: "Source" },
       }),
       {
         audit: true,
         key: "statementDate",
+        column: {},
         kind: "date",
         label: "Source date",
         display: { columnGroup: "Source" },
         validation: readOnly(plainDate),
       },
       readField("amount", "number", z.number(), {
+        column: { specialized: "minor-unit-money" },
         audit: true,
         display: {
           columnGroup: "Source",
@@ -693,6 +720,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "providerAmount",
+        column: { specialized: "minor-unit-money" },
         kind: "number",
         label: "Original signed amount",
         display: { columnGroup: "Source", format: "currency" },
@@ -701,6 +729,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "merchant",
+        column: {},
         kind: "text",
         nullable: true,
         display: {
@@ -710,12 +739,14 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string().nullable()),
       },
       readField("rawDescription", "text", z.string(), {
+        column: {},
         audit: true,
         display: { columnGroup: "Source" },
       }),
       {
         audit: true,
         key: "sourceCategory",
+        column: {},
         kind: "text",
         nullable: true,
         display: { list: false },
@@ -724,6 +755,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "providerStatus",
+        column: {},
         kind: "enum",
         nullable: true,
         display: {
@@ -748,6 +780,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "providerNotes",
+        column: {},
         kind: "text",
         nullable: true,
         display: { list: false },
@@ -755,6 +788,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "accountId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "financialAccount" },
@@ -771,6 +805,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "disposition",
+        column: { defaultValue: "open" },
         provenance: {
           kind: "relation",
           sources: [
@@ -803,6 +838,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "dispositionReason",
+        column: true,
         provenance: {
           kind: "relation",
           sources: [
@@ -840,6 +876,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "dispositionNote",
+        column: true,
         provenance: {
           kind: "relation",
           sources: [
@@ -1006,51 +1043,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(merchantVendorInference.nullable()),
       },
-    ],
-    storage: [
-      ...identityColumns("SourceTransactionRecordId"),
-      "eventId",
-      "factFingerprint",
-      "batchId",
-      {
-        key: "source",
-        reference: "externalSource",
-        referenceOptions: { column: "slug", onUpdate: "cascade" },
-      },
-      { key: "rowPosition" },
-      { key: "providerTransactionId" },
-      { key: "providerAccountId" },
-      { key: "providerData" },
-      { key: "accountDescriptor" },
-      { key: "statementDate" },
-      { key: "amount", specialized: "minor-unit-money" },
-      { key: "providerAmount", specialized: "minor-unit-money" },
-      { key: "merchant" },
-      { key: "rawDescription" },
-      { key: "sourceCategory" },
-      { key: "providerStatus" },
-      { key: "providerNotes" },
-      "identityKind",
-      "identityScope",
-      "providerIdentity",
-      "physicalImportId",
-      "physicalPosition",
-      "currentObservationId",
-      "accountId",
-      { key: "disposition", defaultValue: "open" },
-      "dispositionReason",
-      "dispositionNote",
-      "supersededByEventId",
-      "replacementObservationId",
-      "withdrawnAt",
-      "withdrawalImportId",
-      { key: "lastObservedAt", defaultOverride: "now" },
-      "acceptedTransactionId",
-      { key: "reviewState", defaultValue: "ready" },
-      { key: "version", defaultValue: 1 },
-      "identityProof",
-      ...lifecycleColumns,
-      "retiredAt",
     ],
 
     rows: {

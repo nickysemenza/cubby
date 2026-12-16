@@ -1,8 +1,6 @@
 import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -234,15 +232,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: [
-            "emoji",
-            "name",
-            "aliases",
-            "parentId",
-            "itemizationExpectation",
-            "productExpectation",
-            "stockTracked",
-          ],
+          fields: "stored-updates",
         },
         {
           kind: "fields",
@@ -311,6 +301,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       ),
       {
+        column: true,
         audit: false,
         ...recordEmojiField,
         control: {
@@ -324,6 +315,7 @@ const { definition, readSchemas } = defineEntityModel({
 
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text" },
         display: {},
@@ -335,6 +327,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "aliases",
+        column: { defaultValue: "'{}'::text[]" },
         kind: "text-array",
         collection: { key: "value" },
         control: { kind: "specialized", renderer: "tag-list" },
@@ -347,6 +340,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "parentId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "spendingCategory" },
@@ -356,6 +350,10 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "itemizationExpectation",
+        column: {
+          specialized: "enum:itemizationExpectation",
+          defaultValue: "unknown",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -403,6 +401,10 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "productExpectation",
+        column: {
+          specialized: "enum:productExpectation",
+          defaultValue: "unknown",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -458,6 +460,7 @@ const { definition, readSchemas } = defineEntityModel({
         // Gates only the import arrival prompt for Products whose own stock
         // tracking is undecided (ADR 0013).
         key: "stockTracked",
+        column: true,
         kind: "boolean",
         nullable: true,
         label: "Stock tracking",
@@ -496,25 +499,6 @@ const { definition, readSchemas } = defineEntityModel({
         validation: optionalVal(z.boolean().nullable()),
       },
       ...recordBaseFields(code, { detail: false, list: false }),
-    ],
-    storage: [
-      "emoji",
-      ...identityColumns("SpendingCategoryId"),
-      "name",
-      { key: "aliases", defaultValue: "'{}'::text[]" },
-      "parentId",
-      {
-        key: "itemizationExpectation",
-        specialized: "enum:itemizationExpectation",
-        defaultValue: "unknown",
-      },
-      {
-        key: "productExpectation",
-        specialized: "enum:productExpectation",
-        defaultValue: "unknown",
-      },
-      "stockTracked",
-      ...lifecycleColumns,
     ],
 
     sort: { fields: ["name", "updatedAt"] },

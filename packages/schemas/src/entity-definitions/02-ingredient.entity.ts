@@ -6,8 +6,6 @@ import {
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   aliasList,
   entitySelect,
   idField,
@@ -294,15 +292,7 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "fields",
             id: "overview",
             title: "Record",
-            fields: [
-              "name",
-              "aliases",
-              "usuallyOnHand",
-              "derivedFromIngredientId",
-              "yieldFactor",
-              "nutritionMode",
-              "derivedPart",
-            ],
+            fields: "stored-updates",
           },
           { kind: "slot", id: "nutrition-product", title: "Nutrition" },
           {
@@ -371,6 +361,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "name",
+          column: true,
           kind: "text",
           control: { kind: "text" },
           display: { width: "lg" },
@@ -396,6 +387,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "aliases",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           control: { kind: "specialized", renderer: "tag-list" },
@@ -419,6 +414,15 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           display: { detail: false, list: false },
           key: "naKinds",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+            type: {
+              module: "@cubby/schemas/codec",
+              export: "IngredientApplicabilityKey",
+              array: true,
+            },
+          },
           label: "Not applicable",
           description:
             "Measurement kinds or nutrient keys intentionally excluded from enrichment. Nutrient opt-outs remain unavailable rather than zero.",
@@ -433,6 +437,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "usuallyOnHand",
+          column: { defaultValue: false },
           kind: "boolean",
           description:
             "Assume I have enough for recipe planning. Recorded inventory stays separate.",
@@ -450,6 +455,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "derivedFromIngredientId",
+          column: true,
           label: "Derived from",
           description:
             "Source raw/dry ingredient this cooked or prepared ingredient derives cost, inventory, and (in conserved mode) nutrition from.",
@@ -466,6 +472,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "yieldFactor",
+          column: { specialized: "double-precision" },
           description:
             "Cooked-to-raw mass ratio (cooked grams / raw grams) when derived from another ingredient. E.g. 2.3 for cooked white rice, 0.30 for cooked crisp bacon.",
           kind: "number",
@@ -480,6 +487,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "nutritionMode",
+          column: {
+            specialized: "enum:nutritionMode",
+            enum: { values: [...derivedNutritionMode.options] },
+          },
           description:
             "conserved: scale the source ingredient's nutrients by 1/yieldFactor (water-only hydration/evaporation). override: use this ingredient's own linked food for nutrients while keeping source cost/inventory.",
           kind: "enum",
@@ -514,6 +525,10 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "derivedPart",
+          column: {
+            specialized: "enum:derivedPart",
+            enum: { values: [...derivedPart.options] },
+          },
           description:
             "Which part of the source ingredient this derived ingredient is. Different parts of one source (lime zest and lime juice) come from the same fruit, so shopping buys enough source for the largest part instead of adding them up. Leave empty (or whole) when it uses the source outright, like cooked rice.",
           kind: "enum",
@@ -543,39 +558,6 @@ export const { definition, readSchemas } = defineEntityModel(
         borrowedImagesField([{ entity: "product", relation: "products" }]),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-      ],
-      storage: [
-        ...identityColumns("IngredientId"),
-        "name",
-        {
-          key: "aliases",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        {
-          key: "naKinds",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-          type: {
-            module: "@cubby/schemas/codec",
-            export: "IngredientApplicabilityKey",
-            array: true,
-          },
-        },
-        { key: "usuallyOnHand", defaultValue: false },
-        "derivedFromIngredientId",
-        { key: "yieldFactor", specialized: "double-precision" },
-        {
-          key: "nutritionMode",
-          specialized: "enum:nutritionMode",
-          enum: { values: [...derivedNutritionMode.options] },
-        },
-        {
-          key: "derivedPart",
-          specialized: "enum:derivedPart",
-          enum: { values: [...derivedPart.options] },
-        },
-        ...lifecycleColumns,
       ],
 
       derived: {

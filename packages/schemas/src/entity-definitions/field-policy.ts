@@ -229,15 +229,3 @@ export const normalizeAliases = (aliases: readonly string[]): string[] => [
 
 /** Apply only to write inputs; stored read projections preserve historical values. */
 export const aliasList = z.array(z.string()).transform(normalizeAliases);
-
-export const identityColumns = <const Brand extends string>(brand: Brand) =>
-  [
-    { key: "id", specialized: `primary-key:${brand}` },
-    { key: "shortcode", specialized: "shortcode" },
-  ] as const;
-
-export const lifecycleColumns = [
-  "createdAt",
-  { key: "updatedAt", specialized: "updated-at" },
-  "deletedAt",
-] as const;
