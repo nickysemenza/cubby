@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/nutrition";
 import type { RecipeTimes } from "@cubby/schemas/recipe";
 import {
-  recipeServingBoundsForRead,
   recipeServingsForRead,
   type RecipeServingBasis,
   type RecipeServingBounds,
@@ -16,6 +15,7 @@ import { formatEstimate } from "~/lib/nutrition-format";
 import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
+import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 import { formatRecipeTime } from "~/lib/recipe-time";
 import { wasm } from "~/lib/wasm";
 

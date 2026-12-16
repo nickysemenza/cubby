@@ -5,10 +5,7 @@ import type {
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
-import {
-  recipeServingBoundsForRead,
-  type RecipeDecisions,
-} from "@cubby/schemas/recipe-shared";
+import { type RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { cn } from "cn";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 
@@ -27,6 +24,7 @@ import {
   applySubRecipeDecision,
   collectSubRecipeLinePaths,
 } from "~/lib/recipe-decisions";
+import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";

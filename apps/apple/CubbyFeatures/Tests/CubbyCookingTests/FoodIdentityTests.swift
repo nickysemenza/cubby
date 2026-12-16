@@ -6,6 +6,42 @@ import Testing
 
 @MainActor
 struct FoodIdentityTests {
+    @Test func explicitCountOverridesYieldButInheritedCountRetainsRange() {
+        let yield: JSONValue = [
+            "unit": "g", "value": 600, "equivalents": [["unit": "servings", "value": 4, "upperValue": 6]],
+        ]
+        let explicit: JSONValue = ["servings": 4, "yield": yield]
+        #expect(RecipeSummaryModel.servings(in: explicit) == MeasuredBounds(4))
+        #expect(RecipeSummaryModel.servings(in: ["yield": yield]) == MeasuredBounds(lower: 4, upper: 6))
+        func record(_ assignment: String) -> JSONValue {
+            [
+                "yield": yield,
+                "fields": [
+                    "servings": [
+                        "current": ["assignment": ["kind": .string(assignment)]],
+                        "result": ["kind": "live", "decision": ["outcome": ["kind": "value", "value": 4]]],
+                    ]
+                ],
+            ]
+        }
+        #expect(RecipeSummaryModel.servings(in: record("inherit")) == MeasuredBounds(lower: 4, upper: 6))
+        #expect(RecipeSummaryModel.servings(in: record("explicit")) == MeasuredBounds(4))
+        #expect(
+            RecipeSummaryModel.servings(in: [
+                "yield": yield, "fields": ["servings": ["result": ["kind": "missing"]]],
+            ]) == nil)
+    }
+
+    @Test func servingCanFollowAStoredPackageConversion() {
+        let raw: JSONValue = [
+            "unitMappings": [
+                ["a": ["value": 1, "unit": "serving"], "b": ["value": 2, "unit": "slice"]],
+                ["a": ["value": 3, "unit": "slice"], "b": ["value": 90, "unit": "g"]],
+            ]
+        ]
+        #expect(FoodIdentityPresentation.packageServingWeight(raw) == 60)
+    }
+
     @Test func onlyCanonicalUsdaServingsDriveQuickLog() {
         let raw: JSONValue = [
             "portionInfoRaw": [

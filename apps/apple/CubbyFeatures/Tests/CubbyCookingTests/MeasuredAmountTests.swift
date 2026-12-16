@@ -13,12 +13,24 @@ struct MeasuredAmountTests {
     // MARK: Arithmetic
 
     @Test func addingKeepsBothEndsAndRecordsWhatIsMissing() {
-        #expect(range(250, 300) + range(300, 400) == range(550, 700))
-        #expect(range(5, 6) + .missing == range(5, 6, isPartial: true))
+        let complete = range(250, 300) + range(300, 400)
+        #expect(complete.bounds == MeasuredBounds(lower: 550, upper: 700))
+        #expect(complete.coverage?.covered == 2)
+        #expect(complete.coverage?.total == 2)
+        #expect(!complete.isPartial)
+
+        let partial = range(5, 6) + .missing
+        #expect(partial.bounds == MeasuredBounds(lower: 5, upper: 6))
+        #expect(partial.isPartial)
+        #expect(partial.coverage?.covered == 1)
+        #expect(partial.coverage?.total == 2)
         #expect(MeasuredAmount.empty + range(5, 6) == range(5, 6))
         #expect((MeasuredAmount.missing + .missing).total == nil)
         #expect(MeasuredAmount.empty.total == MeasuredBounds(0))
-        #expect((range(5, 6) + .pending).isPartial)
+        let calculating = range(5, 6) + .pending
+        #expect(calculating.isPartial)
+        #expect(calculating.hasPending)
+        #expect(!calculating.hasMissing)
     }
 
     @Test func spokenPortionUsesSingularUnit() {
@@ -39,10 +51,48 @@ struct MeasuredAmountTests {
 
     @Test func oneMissingNutrientLeavesTheOthersComplete() {
         let day = MacroRollup(manual: ["kcal": 300, "protein": 0]) + MacroRollup(manual: ["kcal": 200])
-        #expect(day[.calories] == range(500, 500))
-        #expect(day[.protein] == range(0, 0, isPartial: true))
-        #expect(day[.fat] == .missing)
+        #expect(day[.calories].bounds == MeasuredBounds(500))
+        #expect(day[.calories].coverage?.covered == 2)
+        #expect(day[.calories].coverage?.total == 2)
+        #expect(day[.protein].bounds == MeasuredBounds(0))
+        #expect(day[.protein].isPartial)
+        #expect(day[.protein].coverage?.covered == 1)
+        #expect(day[.protein].coverage?.total == 2)
+        #expect(day[.fat].bounds == nil)
+        #expect(day[.fat].coverage?.covered == 0)
+        #expect(day[.fat].coverage?.total == 2)
         #expect(day.label(.fat) == "—")
+    }
+
+    @Test func rollupScalesBoundsAndMeanWithTheSameFactor() {
+        let alternatives = MacroRollup(json: [
+            "macros": [
+                "calories": [
+                    "status": "complete", "lower": 100, "upper": 160,
+                    "coverage": [
+                        "covered": 1, "total": 1, "mean": 130,
+                        "alternativesCovered": 2, "alternativesTotal": 3,
+                    ],
+                ],
+                "protein": ["status": "unavailable", "reason": "not_applicable"],
+            ]
+        ])
+        let total = alternatives + MacroRollup(manual: ["kcal": 20, "protein": 5], isEstimate: true)
+        let exact = total.scaled(by: 0.5)
+        #expect(exact.calories.bounds == MeasuredBounds(lower: 60, upper: 90))
+        #expect(exact.calories.coverage?.mean == 75)
+        #expect(exact.calories.coverage?.covered == 2)
+        #expect(exact.calories.covered == 2)
+        #expect(exact.calories.alternatives == 3)
+        #expect(exact.protein.bounds == MeasuredBounds(2.5))
+        #expect(!exact.protein.isPartial)
+        #expect(exact.entryCount == 2)
+        #expect(exact.hasEstimates)
+
+        let ranged = total.scaled(by: 0.5, upperFactor: 0.75)
+        #expect(ranged.calories.bounds == MeasuredBounds(lower: 60, upper: 135))
+        #expect(ranged.calories.coverage?.mean == nil)
+        #expect(ranged.calories.coverage?.alternativesTotal == 3)
     }
 
     @Test func aPortionTakesItsShareOfTheBatch() throws {
@@ -64,7 +114,7 @@ struct MeasuredAmountTests {
                     [
                         "id": "cook-example", "scale": 2,
                         "recipe": [
-                            "id": "recipe-example", "name": "Test loaf", "servings": 2,
+                            "id": "recipe-example", "name": "Test loaf", "servings": .null,
                             "yield": [
                                 "unit": "g", "value": 300, "upperValue": 400,
                                 "servings": ["min": 2, "max": 3],

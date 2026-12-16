@@ -16,13 +16,18 @@ import type {
 } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 
-import type { DualCostItemInput } from "~/lib/quantity-presentation";
+import {
+  isAssumedTapWaterItem,
+  shoppingPurchaseCostInputs,
+} from "~/lib/meal-shopping-rules";
 import {
   applySubRecipeDecision,
   type RecipeLineDecisionPatch,
 } from "~/lib/recipe-decisions";
 
 import { needText, shortText } from "./meal-format";
+
+export { isOptionalPurchase } from "~/lib/meal-shopping-rules";
 
 // The shared model behind every shopping-list renderer (desktop table, mobile
 // cards, matrix). Membership, per-row need, status and order are decided here
@@ -50,23 +55,9 @@ export const shoppingItemKey = (
   item: Pick<ShoppingListItem, "key" | "ingredientId" | "name">,
 ): string => item.key ?? item.ingredientId ?? item.name;
 
-/** True when stock covers the low end of a range but not the high end. */
-export const isOptionalPurchase = (
-  item: Pick<ShoppingListItem, "status" | "shortfallUpper">,
-): boolean => item.status === "ok" && item.shortfallUpper != null;
-
 /** Cost inputs for a set of rows, leaving out purchases that are optional. */
-export const shoppingCostInputs = (
-  rows: readonly ShoppingRow[],
-): DualCostItemInput[] =>
-  rows
-    .filter((row) => !isOptionalPurchase(row.item))
-    .map(({ item, shortfall }) => ({
-      estimatedCost: item.estimatedCost,
-      checkoutCost: item.checkoutCost,
-      shortfall: item.shortfallUpper ?? shortfall,
-      presentation: item.presentation,
-    }));
+export const shoppingCostInputs = (rows: readonly ShoppingRow[]) =>
+  shoppingPurchaseCostInputs(rows.map((row) => row.item));
 
 /** An item's contributions from meals that are still switched on. */
 export const visibleContributions = (
@@ -75,26 +66,8 @@ export const visibleContributions = (
 ): ShoppingListContribution[] =>
   item.perMeal.filter((c) => !excluded.has(c.mealId));
 
-const ASSUMED_TAP_WATER_NAMES = new Set([
-  "water",
-  "tap water",
-  "cold water",
-  "warm water",
-  "hot water",
-  "boiling water",
-  "ice water",
-]);
-
-/**
- * Tap water without tracked stock is assumed available rather than surfaced as
- * a grocery item. Solid ice / ice cubes stay on the buy list because cocktail
- * and party ice cannot be drawn from the tap. Shared across Shopping List views
- * and Meal detail inline Matrix so counts, pricing, and rows never disagree.
- */
 export const isAssumedTapWater = (row: ShoppingRow): boolean =>
-  row.item.membership === "buy" &&
-  row.item.haveValue == null &&
-  ASSUMED_TAP_WATER_NAMES.has(row.item.name.trim().toLowerCase());
+  row.item.membership !== "covered" && isAssumedTapWaterItem(row.item);
 
 /** Partition shopping rows consistently into Buy, Assumed/Tap Water, and Covered. */
 export const partitionShoppingRows = (rows: readonly ShoppingRow[]) => {
@@ -130,7 +103,10 @@ export const buildShoppingRows = (
         need: item.needValue,
         shortfall: item.shortfall,
         status: item.status,
-        isChecked: item.membership === "buy" && checked.has(key),
+        isChecked:
+          item.membership === "buy" &&
+          !isAssumedTapWaterItem(item) &&
+          checked.has(key),
       };
     })
     .sort(

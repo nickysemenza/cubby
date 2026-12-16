@@ -10,10 +10,7 @@ import type {
 } from "@cubby/schemas/meal";
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate, withMacros } from "@cubby/schemas/nutrition";
-import {
-  recipeServingsForRead,
-  recipeServingBoundsForRead,
-} from "@cubby/schemas/recipe-shared";
+import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
 import {
   skipToken,
@@ -40,6 +37,7 @@ import {
   recipeYieldGrams,
 } from "~/lib/preparation-yield";
 import { safeConvertAmount } from "~/lib/recipe-costing";
+import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";

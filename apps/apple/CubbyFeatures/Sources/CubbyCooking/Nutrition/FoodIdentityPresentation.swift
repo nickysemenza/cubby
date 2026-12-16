@@ -81,7 +81,7 @@ enum FoodIdentityPresentation {
         let usda = display?["usda"]
         let food = raw.recordValue("food")
         let resolved = food.map(usdaBasis)
-        let servingWeight = packageServingWeight(raw) ?? (resolved?.unit == "g" ? resolved?.serving : nil)
+        let servingWeight = packageServingWeight(raw)
         let labelNutrients = raw.recordValue("labelNutrition")?["nutrients"]
         let facts = [
             servingWeight.map { "1 serving = \(ValueFormat.amount(unit: "g", value: $0))" },
@@ -101,25 +101,7 @@ enum FoodIdentityPresentation {
     }
 
     static func packageServingWeight(_ raw: JSONValue) -> Double? {
-        if let grams = raw.recordValue("labelNutrition")?["servingGrams"]?.doubleValue,
-            grams.isFinite, grams > 0
-        {
-            return grams
-        }
-        for mapping in raw.recordValue("unitMappings")?.arrayValue ?? [] {
-            for (portion, mass) in [(mapping["a"], mapping["b"]), (mapping["b"], mapping["a"])] {
-                guard let portion, let mass,
-                    ["serving", "servings"].contains(portion["unit"]?.stringValue?.lowercased() ?? ""),
-                    mass["unit"]?.stringValue == "g",
-                    let count = portion["value"]?.doubleValue, count.isFinite, count > 0,
-                    let grams = mass["value"]?.doubleValue, grams.isFinite, grams > 0,
-                    portion["upperValue"] == nil || portion["upperValue"] == .null,
-                    mass["upperValue"] == nil || mass["upperValue"] == .null
-                else { continue }
-                return grams / count
-            }
-        }
-        return nil
+        ServingResolution.productGrams(raw)
     }
 
     static func day(_ value: String) -> String {

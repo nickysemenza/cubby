@@ -110,11 +110,10 @@ struct SharedPortionAndLeftoversSheet: View {
             let text = portionTexts[person.id]?.trimmingCharacters(in: .whitespaces) ?? ""
             if text.isEmpty { continue }
             guard let value = portionValue(text) else { return nil }
-            switch unit(for: person.id).lowercased() {
-            case "g", "gram", "grams": grams += value
-            case "oz": grams += value * 28.349523125
-            default: if value > 0 { return nil }
-            }
+            if value == 0 { continue }
+            guard let weight = RecipePortion.convert(.init(unit: unit(for: person.id), value: value), to: "g")
+            else { return nil }
+            grams += weight.value
         }
         return grams
     }
@@ -584,10 +583,8 @@ struct SharedPortionAndLeftoversSheet: View {
         }
         let grams = max(0, yield - sharedGramsValue - otherGrams)
         let totalAvailable: Double
-        if portionUnit == "g" {
-            totalAvailable = grams
-        } else if portionUnit == "oz" {
-            totalAvailable = grams / 28.349523125
+        if let weight = RecipePortion.convert(.init(unit: "g", value: grams), to: portionUnit) {
+            totalAvailable = weight.value
         } else {
             guard let servings = batchNutrition?.servings, servings.isPoint else {
                 errorMessage = "Use grams or enter a single serving count before splitting."
@@ -623,10 +620,8 @@ struct SharedPortionAndLeftoversSheet: View {
         let ratio = rem0 / (rem0 + rem1)
         let grams = min(max(0, yield - sharedGramsValue - otherGrams), yield * (rem0 + rem1) / batchKcal)
         let base: Double
-        if portionUnit == "g" {
-            base = grams
-        } else if portionUnit == "oz" {
-            base = grams / 28.349523125
+        if let weight = RecipePortion.convert(.init(unit: "g", value: grams), to: portionUnit) {
+            base = weight.value
         } else if let servings = nutrition.servings {
             base = servings.lower * grams / yield
         } else {

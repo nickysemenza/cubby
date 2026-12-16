@@ -54,8 +54,10 @@ mod isbn;
 mod needs;
 mod parse;
 mod quantity;
+mod recipe_portion;
 mod reconcile;
 mod scaling;
+mod servings;
 mod title_size;
 
 pub use availability::*;
@@ -69,7 +71,9 @@ pub use food_mappings::*;
 pub use isbn::*;
 pub use needs::*;
 pub use parse::*;
+pub use recipe_portion::*;
 pub use scaling::*;
+pub use servings::*;
 pub use title_size::*;
 
 // WASM initialization - called automatically when module loads

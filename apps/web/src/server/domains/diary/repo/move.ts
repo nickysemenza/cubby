@@ -15,11 +15,11 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { type MealIntakeIntent, mealScale } from "@cubby/schemas/meal-shared";
-import { resolveRecipeServingValue } from "@cubby/schemas/recipe-shared";
 import type { FoodSummary } from "@cubby/usda";
 import { and, asc, eq } from "drizzle-orm";
 
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
+import { resolveRecipeServingValue } from "~/lib/recipe-servings";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";

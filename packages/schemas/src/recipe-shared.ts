@@ -493,45 +493,6 @@ export type ServingYieldWarning = z.infer<typeof servingYieldWarning>;
 
 export type RecipeServingBounds = { lower: number; upper?: number };
 
-const positiveServingBounds = (
-  lower: number,
-  upper?: number,
-): RecipeServingBounds | null => {
-  if (!Number.isFinite(lower) || lower <= 0) return null;
-  if (upper === undefined || upper === lower) return { lower };
-  return Number.isFinite(upper) && upper > lower ? { lower, upper } : null;
-};
-
-export const recipeYieldServingBounds = (
-  recipeYield: RecipeYield | null | undefined,
-): RecipeServingBounds | null => {
-  if (recipeYield?.servings) {
-    return positiveServingBounds(
-      recipeYield.servings.min,
-      recipeYield.servings.max,
-    );
-  }
-  if (!recipeYield) return null;
-  const amount = [recipeYield, ...(recipeYield.equivalents ?? [])].find(
-    ({ unit }) => unit === "serving" || unit === "servings",
-  );
-  return amount ? positiveServingBounds(amount.value, amount.upperValue) : null;
-};
-
-export const resolveRecipeServingBounds = (
-  recipe: Pick<RawRecipeTopLevel, "servings" | "yield">,
-): RecipeServingBounds | null =>
-  // A legacy imported minimum can equal an authored override. Preserve the
-  // stored assignment until its provenance has been verified.
-  recipe.servings != null
-    ? positiveServingBounds(recipe.servings)
-    : recipeYieldServingBounds(recipe.yield);
-
-/** Compatibility accessor for older clients and scalar field envelopes. */
-export const resolveRecipeServingValue = (
-  recipe: Pick<RawRecipeTopLevel, "servings" | "yield">,
-): number | null => resolveRecipeServingBounds(recipe)?.lower ?? null;
-
 /** Read consumers use the same effective result as lists and explanations. */
 export const recipeServingsForRead = (
   recipe: RecipeServingBasis,
@@ -540,18 +501,4 @@ export const recipeServingsForRead = (
   return result.kind !== "missing" && result.decision.outcome.kind === "value"
     ? result.decision.outcome.value
     : null;
-};
-
-export const recipeServingBoundsForRead = (
-  recipe: RecipeServingBasis,
-): RecipeServingBounds | null => {
-  const servingField = recipe.fields.servings;
-  const lower = recipeServingsForRead(recipe);
-  if (lower === null) return null;
-  const assignment = servingField.current.assignment;
-  if (assignment?.kind === "inherit" || assignment == null) {
-    const yieldBounds = recipeYieldServingBounds(recipe.yield);
-    if (yieldBounds?.lower === lower) return yieldBounds;
-  }
-  return positiveServingBounds(lower);
 };

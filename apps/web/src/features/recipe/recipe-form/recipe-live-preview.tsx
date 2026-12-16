@@ -1,12 +1,10 @@
-import {
-  recipeYieldSchema,
-  recipeYieldServingBounds,
-} from "@cubby/schemas/recipe-shared";
+import { recipeYieldSchema } from "@cubby/schemas/recipe-shared";
 import type { FC } from "react";
 import { type Control, useWatch } from "react-hook-form";
 
 import { buildRecipeKicker } from "~/entity/presentation/recipe-utils";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { recipeYieldServingBounds } from "~/lib/recipe-servings";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";

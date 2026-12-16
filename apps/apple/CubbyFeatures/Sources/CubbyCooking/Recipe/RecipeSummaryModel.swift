@@ -29,38 +29,21 @@ struct RecipeSummaryModel {
 
     /// The cooked weight the recipe states, both ends when it states a range.
     static func yieldGrams(in raw: JSONValue?) -> MeasuredBounds? {
-        guard let yield = raw?["yield"], yield != .null else { return nil }
-        for amount in [yield] + (yield["equivalents"]?.arrayValue ?? []) {
-            guard let value = amount["value"]?.doubleValue,
-                let unit = amount["unit"]?.stringValue,
-                let factor = massUnits[unit.lowercased()]
-            else { continue }
-            return MeasuredBounds(lower: value, upper: amount["upperValue"]?.doubleValue).scaled(by: factor)
-        }
-        return nil
+        yieldAmounts(in: raw).lazy.compactMap(Self.grams).first
     }
 
-    /// How many servings the batch makes. Import stores a range's low end as the serving count, so the
-    /// authored range applies while it still starts there; a count changed since stands alone.
+    static func yieldAmounts(in raw: JSONValue?) -> [IngredientParser.Amount] {
+        guard let yield = raw?["yield"], yield != .null else { return [] }
+        return ([yield] + (yield["equivalents"]?.arrayValue ?? [])).compactMap { amount in
+            guard let value = amount["value"]?.doubleValue, let unit = amount["unit"]?.stringValue
+            else { return nil }
+            return .init(unit: unit, value: value, upperValue: amount["upperValue"]?.doubleValue)
+        }
+    }
+
     static func servings(in raw: JSONValue?) -> MeasuredBounds? {
-        let stored = raw?.recordValue("servings")?.doubleValue
-        let authored = authoredServings(in: raw)
-        let servings = stored.map { stored in
-            authored?.lower == stored ? authored ?? MeasuredBounds(stored) : MeasuredBounds(stored)
-        }
-        guard let result = servings ?? authored, result.lower > 0 else { return nil }
-        return result
-    }
-
-    private static func authoredServings(in raw: JSONValue?) -> MeasuredBounds? {
-        guard let yield = raw?["yield"], yield != .null else { return nil }
-        if let least = yield["servings"]?["min"]?.doubleValue {
-            return MeasuredBounds(lower: least, upper: yield["servings"]?["max"]?.doubleValue)
-        }
-        guard ["serving", "servings"].contains(yield["unit"]?.stringValue?.lowercased() ?? ""),
-            let value = yield["value"]?.doubleValue
-        else { return nil }
-        return MeasuredBounds(lower: value, upper: yield["upperValue"]?.doubleValue)
+        guard let raw, let amount = ServingResolution.recipe(raw) else { return nil }
+        return MeasuredBounds(lower: amount.value, upper: amount.upperValue)
     }
 
     static func warningMessages(in raw: JSONValue?) -> [String] {
@@ -119,7 +102,7 @@ struct RecipeSummaryModel {
                     id: line.id, sectionID: section.id, name: line.name, modifier: line.modifier,
                     amounts: line.amounts,
                     grams: line.amounts.lazy.compactMap(Self.grams).first,
-                    volume: line.amounts.first { Self.volumeUnits.contains($0.unit.lowercased()) },
+                    volume: line.amounts.first { RecipePortion.unitKind($0.unit) == "volume" },
                     subRecipeID: isRecipe ? rawLine["recipe"]?["id"]?.stringValue : nil)
             }
             return Section(id: section.id, name: section.name, lines: lines)
@@ -163,20 +146,9 @@ struct RecipeSummaryModel {
             : MeasuredText.label(MeasuredAmount(scaled), style: .grams)
     }
 
-    private static let massUnits: [String: Double] = [
-        "g": 1, "gram": 1, "grams": 1, "kg": 1000, "kilogram": 1000, "kilograms": 1000,
-        "oz": 28.349523125, "ounce": 28.349523125, "ounces": 28.349523125,
-        "lb": 453.59237, "lbs": 453.59237, "pound": 453.59237, "pounds": 453.59237,
-    ]
-
-    static let volumeUnits: Set<String> = [
-        "ml", "l", "tsp", "teaspoon", "teaspoons", "tbsp", "tablespoon", "tablespoons", "cup",
-        "cups", "fl oz", "floz", "pint", "pints", "quart", "quarts",
-    ]
-
     private static func grams(_ amount: IngredientParser.Amount) -> MeasuredBounds? {
-        massUnits[amount.unit.lowercased()].map {
-            MeasuredBounds(lower: amount.value, upper: amount.upperValue).scaled(by: $0)
+        RecipePortion.convert(amount, to: "g").map {
+            MeasuredBounds(lower: $0.value, upper: $0.upperValue)
         }
     }
 }
