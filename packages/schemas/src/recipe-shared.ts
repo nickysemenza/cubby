@@ -1,5 +1,5 @@
 import { timestampedFields } from "./base-entity";
-import { fdcId } from "@cubby/usda";
+import { fdcId } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { amount, dateTime } from "./codec";
 import { optionalFieldResolutionsSchema } from "./field-resolution";

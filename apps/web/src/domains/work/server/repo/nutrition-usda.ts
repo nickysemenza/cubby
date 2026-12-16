@@ -1,6 +1,6 @@
 import { normalizeGtin } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import type { FoodSummary, FoodSummaryCompact } from "@cubby/usda";
+import type { FoodSummary, FoodSummaryCompact } from "@cubby/schemas/usda-food";
 
 import { loadAllGtins } from "~/domains/product/server/repo/gtin";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";

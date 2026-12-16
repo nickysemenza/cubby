@@ -6,8 +6,8 @@ import {
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
+import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
 import { redundantTokens } from "@cubby/shared/redundant-tokens";
-import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/usda";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useRef, useState } from "react";
 import {

@@ -11,7 +11,7 @@ import {
   withMacros,
 } from "@cubby/schemas/nutrition";
 import { testUserId } from "@cubby/schemas/testing";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import {
   Client,
   type ClientOptions,

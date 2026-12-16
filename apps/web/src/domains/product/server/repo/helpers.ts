@@ -1,5 +1,8 @@
 import { displayGtin, normalizeGtin } from "@cubby/schemas/external-id";
-import { type FoodLookupParam, foodLookupParam } from "@cubby/usda";
+import {
+  type FoodLookupParam,
+  foodLookupParam,
+} from "@cubby/schemas/usda-food";
 
 /**
  * Convert a product to a USDA food lookup parameter.

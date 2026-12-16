@@ -1,4 +1,4 @@
-import type { NutritionInfo } from "@cubby/usda";
+import type { NutritionInfo } from "@cubby/schemas/usda-food";
 
 import { NutritionInfoTable } from "~/domains/usda-food/ui/nutrition";
 import { Disclosure } from "~/ui/surfaces/disclosure";

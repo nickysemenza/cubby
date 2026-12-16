@@ -1,4 +1,4 @@
-import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
 import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 

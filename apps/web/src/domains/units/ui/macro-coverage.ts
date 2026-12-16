@@ -3,7 +3,7 @@ import {
   getNutrientUnitString,
   MACRO_KEYS,
   type NutrientKey,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 /**
  * Which macro nutrients (protein/fat/carbs/fiber/sodium) a product's unit graph

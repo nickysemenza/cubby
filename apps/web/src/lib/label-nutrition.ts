@@ -12,7 +12,7 @@ import {
   isTier1Nutrient,
   type NutrientKey,
   type NutrientsPer100,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 import { wasm } from "~/lib/wasm";
 

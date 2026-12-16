@@ -1,11 +1,11 @@
 // Build one USDA release's R2 shards from an FDC CSV download:
-//   pnpm --dir packages/usda release:build --csv <dir> --release YYYY-MM --out <dir> [--limit N]
+//   pnpm --dir apps/web usda:build --csv <dir> --release YYYY-MM --out <dir> [--limit N]
 import path from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { buildRelease } from "../src/release/builder/build-release";
-import { releaseId } from "../src/release/shard";
+import { buildRelease } from "./build-release";
+import { releaseId } from "../../src/domains/usda-release/release";
 
 const { values } = parseArgs({
   options: {

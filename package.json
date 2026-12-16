@@ -58,7 +58,6 @@
   "devDependencies": {
     "@cubby/schemas": "workspace:*",
     "@cubby/shared": "workspace:*",
-    "@cubby/usda": "workspace:*",
     "@dagrejs/graphlib": "4.1.0",
     "@faker-js/faker": "^10.6.0",
     "@phosphor-icons/react": "2.1.10",

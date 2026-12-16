@@ -3,12 +3,12 @@ import {
   imageDescriptionResult,
 } from "@cubby/schemas/image-processing";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
-import type { SupportedExtractionModel } from "@cubby/shared/ai/models";
 import {
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
   type NutrientKey,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
+import type { SupportedExtractionModel } from "@cubby/shared/ai/models";
 
 import {
   type ClairicFieldsSchema,

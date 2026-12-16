@@ -2,7 +2,10 @@ import {
   hasKnownEstimate,
   type NutritionEstimate,
 } from "@cubby/schemas/nutrition";
-import { TIER1_NUTRIENT_KEYS, type NutrientKey } from "@cubby/usda";
+import {
+  TIER1_NUTRIENT_KEYS,
+  type NutrientKey,
+} from "@cubby/schemas/usda-food";
 import { groupBy } from "es-toolkit";
 
 import { formulationId, genericReferenceId } from "./label-nutrition";

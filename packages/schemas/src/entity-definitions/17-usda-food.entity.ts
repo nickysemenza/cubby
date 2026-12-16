@@ -12,7 +12,7 @@ import {
   foodPortion,
   legacyFoodInfo,
   nutritionInfo,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { rawProductOutput as productTopLevelOut } from "../product-raw-read.js";
 export const { definition, readSchemas } = defineEntityModel(

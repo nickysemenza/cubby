@@ -14,7 +14,7 @@ import {
   TIER1_NUTRIENTS,
   KEY_NUTRIENT_KEYS,
   type NutrientKey,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { Link } from "@tanstack/react-router";
 import type { ExpandedState } from "@tanstack/react-table";
 import { cn } from "cn";

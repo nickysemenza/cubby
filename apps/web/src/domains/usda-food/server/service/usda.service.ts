@@ -10,7 +10,7 @@ import {
   type FoodSummary,
   type FoodSummaryCompact,
   toFoodSummaryCompact,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 import { unitMappingsFromFood } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";

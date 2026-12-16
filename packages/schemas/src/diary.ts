@@ -1,4 +1,4 @@
-import { fdcId } from "@cubby/usda";
+import { fdcId } from "@cubby/schemas/usda-food";
 /**
  * Per-person food diary reads and moves layered over Meals.
  *

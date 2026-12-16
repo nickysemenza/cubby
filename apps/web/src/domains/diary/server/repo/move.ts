@@ -15,7 +15,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { type MealIntakeIntent, mealScale } from "@cubby/schemas/meal-shared";
-import type { FoodSummary } from "@cubby/usda";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { and, asc, eq } from "drizzle-orm";
 
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";

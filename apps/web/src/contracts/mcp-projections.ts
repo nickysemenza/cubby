@@ -2,7 +2,7 @@ import { entityKeys, entitySummary } from "@cubby/schemas/entity-summary";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { mcpUsdaFoodListItemOut, mcpUsdaFoodOut } from "@cubby/schemas/mcp";
 import { productRefOut } from "@cubby/schemas/product-fields";
-import { foodSummary, foodSummaryCompact } from "@cubby/usda";
+import { foodSummary, foodSummaryCompact } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 
 /**

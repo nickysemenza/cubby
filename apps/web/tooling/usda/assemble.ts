@@ -1,6 +1,6 @@
 import { BARCODE_RE } from "@cubby/shared/upc";
-import { TIER1_CODES } from "../../nutrient-codes";
-import type { FoodPortion } from "../../schemas";
+import { TIER1_CODES } from "@cubby/schemas/usda-food";
+import type { FoodPortion } from "@cubby/schemas/usda-food";
 
 const DATA_TYPE_ALIASES = new Map([
   // USDA ships the market acquisition data type misspelled.

@@ -1,4 +1,4 @@
-import type { FoodLookupParam, FoodSummary } from "@cubby/usda";
+import type { FoodLookupParam, FoodSummary } from "@cubby/schemas/usda-food";
 
 import type { UsdaFoodBatchPort } from "~/server/entity-kernel/ports";
 

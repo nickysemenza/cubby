@@ -9,7 +9,7 @@ import {
   releaseShardLine,
   shardKey,
   type ReleaseShardLine,
-} from "../shard";
+} from "../../src/domains/usda-release/release";
 import { buildRelease } from "./build-release";
 
 // Synthetic FDC-shaped fixtures. Real failure modes this guards:

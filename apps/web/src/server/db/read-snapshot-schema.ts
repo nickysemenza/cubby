@@ -10,7 +10,7 @@ import { locationValuation } from "@cubby/schemas/location-fields";
 import { productReadFacts } from "@cubby/schemas/product-read-fields";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import { shipmentEventSummarySchema } from "@cubby/schemas/shipment-fields";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { sql } from "drizzle-orm";
 import {
   index,

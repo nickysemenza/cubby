@@ -1,8 +1,8 @@
 import path from "node:path";
 import Database from "better-sqlite3";
 import { z } from "zod";
-import { fdcId } from "../../schemas";
-import { usdaBarcodeKey } from "../shard";
+import { fdcId } from "@cubby/schemas/usda-food";
+import { usdaBarcodeKey } from "../../src/domains/usda-release/release";
 import {
   isoPublicationDate,
   normalizeDataType,

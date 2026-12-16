@@ -1,16 +1,28 @@
-import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
-import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
-import { z } from "zod";
-import { food as foodTable, foodAlias, releaseState } from "./sql-schema";
 import {
   dataTypeEnum,
   type FoodLookupParam,
   type FoodSummary,
   toFoodSummaryCompact,
-  type FoodSummaryCompact,
-} from "../schemas";
+} from "@cubby/schemas/usda-food";
+import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
+import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
+import { z } from "zod";
+
+import {
+  releaseManifest,
+  releaseCounts,
+  releaseStatus,
+  type FoodSearchPage,
+  type FoodSearchArgs,
+  type ReleaseCounts,
+  type ReleaseStatus,
+  releaseShardLine,
+  shardKey,
+  usdaBarcodeKey,
+  type ReleaseId,
+  type ReleaseManifest,
+} from "../../release";
 import { toFtsFallbackQuery, toFtsQuery } from "./fts-query";
-import type { FoodSearchArgs } from "./search-args";
 import {
   dataTypePredicate,
   dataTypePriorityCase,
@@ -20,31 +32,7 @@ import {
   sqlDirection,
   sqlOrderBy,
 } from "./search-sql";
-import {
-  releaseManifest,
-  releaseShardLine,
-  shardKey,
-  usdaBarcodeKey,
-  type ReleaseId,
-  type ReleaseManifest,
-} from "./shard";
-
-// Stable namespace generation. Schema changes migrate the existing object in
-// place so loaded releases and in-flight shard progress survive deployments.
-const USDA_RELEASE_GENERATION = 1;
-
-export const usdaReleaseObjectName = (release: ReleaseId) =>
-  `${release}.g${USDA_RELEASE_GENERATION}`;
-
-export const releaseFromObjectName = (name: string): ReleaseId => {
-  const match = /^(\d{4}-\d{2})\.g(\d+)$/u.exec(name);
-  if (!match?.[1] || Number(match[2]) !== USDA_RELEASE_GENERATION) {
-    throw new Error(
-      `USDA release object name ${JSON.stringify(name)} is not <YYYY-MM>.g${USDA_RELEASE_GENERATION}`,
-    );
-  }
-  return match[1];
-};
+import { food as foodTable, foodAlias, releaseState } from "./sql-schema";
 
 type SqlValue = ArrayBuffer | string | number | null;
 
@@ -56,27 +44,6 @@ export interface ReleaseSql {
   ): { toArray(): Record<string, SqlValue>[] };
   readonly databaseSize: number;
 }
-
-const releaseStatus = z.object({
-  release: z.string(),
-  state: z.enum(["loading", "ready", "failed"]),
-  shardsLoaded: z.number().int(),
-  shardCount: z.number().int().nullable(),
-  error: z.string().nullable(),
-  databaseBytes: z.number(),
-  startedAt: z.string(),
-  readyAt: z.string().nullable(),
-});
-export type ReleaseStatus = z.infer<typeof releaseStatus>;
-
-const releaseCounts = releaseManifest.pick({
-  release: true,
-  foodsByDataType: true,
-  supersededCount: true,
-});
-export type ReleaseCounts = z.infer<typeof releaseCounts>;
-
-export type FoodSearchPage = { data: FoodSummaryCompact[]; count: number };
 
 // A shard that fails this many times in a row fails the release, so a missing
 // object or a persistent R2 error surfaces instead of loading forever.

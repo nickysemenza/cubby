@@ -15,7 +15,7 @@ import type {
   RawProductWithMappings as ProductWithMappings,
   RawProductWithMappingsAndFood,
 } from "@cubby/schemas/product-raw-read";
-import type { FoodSummary } from "@cubby/usda";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { groupBy, uniq } from "es-toolkit";

@@ -3,7 +3,7 @@ import type {
   ProductLabelNutrition,
   UsdaFoodSource,
 } from "@cubby/schemas/nutrition";
-import { dataTypeLabel, type FoodSummary } from "@cubby/usda";
+import { dataTypeLabel, type FoodSummary } from "@cubby/schemas/usda-food";
 
 type UsdaFoodIdentity = Pick<FoodSummary, "fdc_id" | "foodInfo">;
 

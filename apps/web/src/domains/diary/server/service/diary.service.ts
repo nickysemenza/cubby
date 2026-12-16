@@ -32,7 +32,7 @@ import {
   type MeasureEstimate,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
-import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
 import { groupBy } from "es-toolkit";
 
 import {

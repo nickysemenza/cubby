@@ -5,7 +5,7 @@ import {
   toStoredTotals,
   withMacros,
 } from "@cubby/schemas/nutrition";
-import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -30,7 +30,11 @@ import type {
   FoodSummaryWithLinkedProducts,
   UsdaFoodListRow,
 } from "@cubby/schemas/usda";
-import type { DataType, FoodLookupParam, FoodSummary } from "@cubby/usda";
+import type {
+  DataType,
+  FoodLookupParam,
+  FoodSummary,
+} from "@cubby/schemas/usda-food";
 
 import type {
   SearchResponse,

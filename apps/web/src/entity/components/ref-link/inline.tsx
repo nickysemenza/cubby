@@ -11,9 +11,9 @@ import type {
   TaskStatus,
 } from "@cubby/schemas/project";
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
+import type { DataType } from "@cubby/schemas/usda-food";
 import type { ProductCategory } from "@cubby/shared";
 import { getMiscDisplayName, isMiscProduct, capitalize } from "@cubby/shared";
-import type { DataType } from "@cubby/usda";
 import type { ReactNode } from "react";
 import { match } from "ts-pattern";
 import { z } from "zod";

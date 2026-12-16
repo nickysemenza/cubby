@@ -5,7 +5,7 @@ import {
   type NutrientKey,
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 
 import { formatEstimate } from "~/lib/nutrition-format";
 import { Disclosure } from "~/ui/surfaces/disclosure";

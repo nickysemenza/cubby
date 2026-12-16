@@ -7,7 +7,7 @@ import {
   usdaFoodLookupInput,
   usdaListInput,
 } from "@cubby/schemas/usda";
-import { dataTypeEnum, fdcId, ndb, upc } from "@cubby/usda";
+import { dataTypeEnum, fdcId, ndb, upc } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 
 import { defineContract, query } from "~/contracts/define";

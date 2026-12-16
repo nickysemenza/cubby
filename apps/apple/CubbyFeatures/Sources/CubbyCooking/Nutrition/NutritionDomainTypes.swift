@@ -802,7 +802,7 @@ enum MealHistoryExtractor {
     }
 }
 
-// MARK: - 22-Nutrient Catalog (mirrors packages/usda/src/nutrient-codes.ts)
+// MARK: - 22-Nutrient Catalog (mirrors packages/schemas/src/usda-food.ts)
 
 struct NutrientCatalogItem: Identifiable, Hashable, Sendable {
     enum Group: String, CaseIterable, Identifiable, Sendable {

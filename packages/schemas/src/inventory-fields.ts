@@ -26,7 +26,7 @@ export const inventoryValuationStatus = z.enum([
   "unpriceable",
 ]);
 
-import { fdcId } from "@cubby/usda";
+import { fdcId } from "@cubby/schemas/usda-food";
 import { productShortcode } from "./identifier-fields";
 import { storedGtin, externalIdOut } from "./external-id";
 import { timestampedFields } from "./base-entity";

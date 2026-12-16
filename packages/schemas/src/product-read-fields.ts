@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { usdaFoodSource } from "./nutrition";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { inventoryPlacementValues } from "@cubby/shared";
 import { resolvedListSchema } from "./field-resolution";
 import { displayItems, listLabel } from "./entity-definitions/label-field";

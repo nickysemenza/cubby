@@ -1,4 +1,4 @@
-import type { NutrientSummary, NutritionInfo } from "@cubby/usda";
+import type { NutrientSummary, NutritionInfo } from "@cubby/schemas/usda-food";
 import { useMemo } from "react";
 
 import RTable from "~/entity/table/table";

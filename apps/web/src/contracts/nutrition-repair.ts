@@ -3,7 +3,7 @@ import {
   productShortcode,
 } from "@cubby/schemas/identifiers";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
-import { fdcId } from "@cubby/usda";
+import { fdcId } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 
 const repairProduct = z

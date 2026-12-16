@@ -39,7 +39,7 @@ import {
   type NutrientsPer100,
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
-} from "@cubby/usda";
+} from "@cubby/schemas/usda-food";
 import { err, ok } from "neverthrow";
 
 import { formulationId } from "~/lib/label-nutrition";

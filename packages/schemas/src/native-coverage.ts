@@ -15,7 +15,7 @@ import {
   vendorShortcode,
 } from "./identifier-fields";
 import { imageUrlSummary } from "./image-summary";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { dateTime } from "./codec";
 // Not "@cubby/shared": its index reaches generated files, and this module is imported by the

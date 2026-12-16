@@ -1,6 +1,7 @@
-import { DATA_TYPE_PRIORITY } from "../schemas";
-import type { DataType } from "../schemas";
-import type { FoodSearchArgs } from "./search-args";
+import { DATA_TYPE_PRIORITY } from "@cubby/schemas/usda-food";
+import type { DataType } from "@cubby/schemas/usda-food";
+
+import type { FoodSearchArgs } from "../../release";
 
 export function sqlOrderBy(orderBy: FoodSearchArgs["orderBy"]): string {
   switch (orderBy) {

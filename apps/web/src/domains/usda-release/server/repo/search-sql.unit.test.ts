@@ -1,6 +1,7 @@
+import type { DataType } from "@cubby/schemas/usda-food";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vite-plus/test";
-import type { DataType } from "../schemas";
+
 import { toFtsFallbackQuery, toFtsQuery } from "./fts-query";
 import {
   dataTypePriorityCase,

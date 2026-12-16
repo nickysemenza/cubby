@@ -1,5 +1,5 @@
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
-import { dataTypeLabel } from "@cubby/usda";
+import { dataTypeLabel } from "@cubby/schemas/usda-food";
 
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import { servingBasisUnit } from "~/lib/unit-mapping-utils";

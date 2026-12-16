@@ -1,15 +1,5 @@
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { getErrorMessage } from "@cubby/shared";
-import type { FoodSummary } from "@cubby/usda";
-import type { FoodSearchArgs } from "@cubby/usda/release";
-import {
-  manifestKey,
-  MAX_SHARD_ATTEMPTS,
-  releaseShardLine,
-  shardKey,
-  UsdaReleaseStore,
-  type ReleaseManifest,
-  type ReleaseShardLine,
-} from "@cubby/usda/release";
 import {
   evictDurableObject,
   runDurableObjectAlarm,
@@ -20,6 +10,15 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import { seedUsdaRelease } from "tooling/dev/usda-synthetic-release";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { FoodSearchArgs } from "../../release";
+import {
+  manifestKey,
+  releaseShardLine,
+  shardKey,
+  type ReleaseManifest,
+  type ReleaseShardLine,
+} from "../../release";
+import { MAX_SHARD_ATTEMPTS, UsdaReleaseStore } from "../repo/store";
 import { usdaReleaseObjectName } from "../service/client";
 import type { UsdaReleaseRpc } from "./rpc";
 

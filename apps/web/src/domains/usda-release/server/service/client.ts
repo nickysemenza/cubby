@@ -1,7 +1,6 @@
-import { releaseId, usdaReleaseObjectName } from "@cubby/usda/release";
-
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 
+import { releaseId, usdaReleaseObjectName } from "../../release";
 import type { UsdaReleaseRpc } from "../operations/rpc";
 
 export { usdaReleaseObjectName };

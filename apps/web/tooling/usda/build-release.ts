@@ -4,7 +4,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import Database from "better-sqlite3";
 import { z } from "zod";
-import { dataTypeEnum, foodPortion } from "../../schemas";
+import { dataTypeEnum, foodPortion } from "@cubby/schemas/usda-food";
 import {
   manifestKey,
   releaseManifest,
@@ -12,7 +12,7 @@ import {
   shardKey,
   type ReleaseId,
   type ReleaseManifest,
-} from "../shard";
+} from "../../src/domains/usda-release/release";
 import { assembleFood } from "./assemble";
 import { stageRelease } from "./staging";
 

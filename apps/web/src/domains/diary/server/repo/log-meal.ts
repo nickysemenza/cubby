@@ -4,7 +4,7 @@ import {
   type MealRecipeId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import type { FoodSummary } from "@cubby/usda";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { and, inArray } from "drizzle-orm";
 
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";

@@ -4,11 +4,15 @@ import type {
   DataType,
   FoodLookupParam,
   FoodSummary,
-} from "@cubby/usda";
-import type { FoodSearchArgs, FoodSearchPage } from "@cubby/usda/release";
+} from "@cubby/schemas/usda-food";
 
 import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
+
+import type {
+  FoodSearchArgs,
+  FoodSearchPage,
+} from "../../domains/usda-release/release";
 
 const ORDER_BY_SORT_KEY = new Map<string, FoodSearchArgs["orderBy"]>([
   ["name", "description"],

@@ -1,6 +1,6 @@
 import { productFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.product.gen";
 import { readSchemas as usdaReadSchemas } from "./entity-definitions/17-usda-food.entity";
-import { dataTypeEnum, foodLookupParam } from "@cubby/usda";
+import { dataTypeEnum, foodLookupParam } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import {
   createPaginatedResponseSchema,

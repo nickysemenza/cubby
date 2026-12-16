@@ -1,4 +1,4 @@
-import type { FoodSummary } from "@cubby/usda";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { createContext, type ReactNode, useContext } from "react";
 
 import { useChunkedRecordQuery } from "~/entity/hooks/use-chunked-record-query";

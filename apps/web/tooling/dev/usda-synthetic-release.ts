@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import type { R2Bucket } from "@cloudflare/workers-types";
 
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import {
   manifestKey,
   releaseManifest,
@@ -9,7 +9,7 @@ import {
   shardKey,
   type ReleaseId,
   type ReleaseManifest,
-} from "@cubby/usda/release";
+} from "../../src/domains/usda-release/release";
 
 const foundationFoods = [
   {

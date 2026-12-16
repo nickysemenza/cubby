@@ -28,7 +28,7 @@ import {
 } from "./product-category-fields";
 import { rawProductWithMappingsAndFood } from "./product-raw-read";
 import { upc } from "@cubby/shared/upc";
-import { foodSummary } from "@cubby/usda";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { locationRefOut } from "./location-fields";
 import { hasFdcLink, productRefOut } from "./product-fields";

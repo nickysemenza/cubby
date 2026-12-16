@@ -1,6 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
-import { TIER1_NUTRIENTS, type NutrientKey } from "@cubby/usda";
+import { TIER1_NUTRIENTS, type NutrientKey } from "@cubby/schemas/usda-food";
 import { useState } from "react";
 
 import { EvidenceNotes } from "~/domains/nutrition/ui/evidence-notes";
