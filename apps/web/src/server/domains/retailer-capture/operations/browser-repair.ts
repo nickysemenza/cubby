@@ -701,13 +701,17 @@ export async function startPurchaseRepairRun(
       ? "Research public product evidence"
       : `${input.mode === "repair" ? "Investigate & enrich" : "Investigate"} ${productRow.shortcode} (${productRow.name.slice(0, 80)})`;
     runInput = {
-      kind: "purchase_repair",
+      ...(publicResearch
+        ? {
+            kind: "public_product_research" as const,
+            publicResearch: true as const,
+          }
+        : { kind: "purchase_repair" as const }),
       targetKind: "product",
       mode: input.mode,
       productId: productRow.id,
       productShortcode: parseShortcodeFor("product", productRow.shortcode),
       productName: productRow.name,
-      ...(publicResearch && { publicResearch: true as const }),
       vendorId: runVendorId,
       initialUrl: initialParsed?.toString() ?? null,
       allowedOrigins,

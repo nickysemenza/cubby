@@ -116,6 +116,7 @@ export const evidenceClaimRequest = z.strictObject({
   action: z.literal("claim"),
   version: protocol,
   amazonProfile: identityDigest.optional(),
+  ebayProfile: identityDigest.optional(),
   carriers: z.array(browserEvidenceCarrier).max(3).optional(),
 });
 export const browserEvidenceRequest = z.discriminatedUnion("action", [
@@ -249,9 +250,8 @@ export function browserEvidenceDestination(
     const retailer = browserEvidenceOrderRetailer(target.orderNumber);
     if (retailer === "amazon") {
       if (target.page !== 1) return null;
-      const url = new URL("https://www.amazon.com/your-orders/order-details");
-      url.searchParams.set("orderID", target.orderNumber);
-      return url;
+      // Never disclose an expected order number to the current browser account.
+      return new URL("https://www.amazon.com/your-orders/orders");
     }
     if (retailer !== "ebay") return null;
     const url = new URL("https://www.ebay.com/mye/myebay/purchase");

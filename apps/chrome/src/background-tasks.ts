@@ -54,7 +54,7 @@ import { inspectBundle, showsOrder } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
-  amazonProfile,
+  orderProfile,
   enabledCarriers,
   appendActivity,
   readSession,
@@ -1902,7 +1902,10 @@ async function executeEvidenceClaim(
       (!claim.automatic ||
         (claim.target.kind === "missing_order" &&
           claim.target.accountIdentityDigest ===
-            (await amazonProfile(grantId))) ||
+            (await orderProfile(
+              grantId,
+              new URL(url).hostname === "www.amazon.com" ? "amazon" : "ebay",
+            ))) ||
         (claim.target.kind === "carrier_tracking" &&
           (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
@@ -1926,11 +1929,36 @@ async function executeEvidenceClaim(
   };
   const report = async (result: BrowserEvidenceResult) => {
     if (!(await localGrant())) return;
-    await exchangeEvidence(connection, grantId, {
+    const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "report",
       result,
     });
+    if (ack?.action !== "report" || !ack.accepted || !(await localGrant()))
+      return;
+    const detail =
+      result.kind === "refused"
+        ? "Check stopped: " + result.reason
+        : result.kind === "carrier_tracking"
+          ? result.status.replaceAll("_", " ")
+          : result.orderFound
+            ? "Order found"
+            : result.hasNextPage
+              ? "Checking more orders"
+              : "Order not found";
+    await appendActivity(
+      connection,
+      {
+        key: "evidence:" + claim.run,
+        kind: "background",
+        at: new Date().toISOString(),
+        title: displayDomain(url) + " · " + detail,
+        outcome: result.kind === "refused" ? "needs_human" : "saved",
+        detail,
+        entityShortcode: claim.run,
+      },
+      grantId,
+    );
   };
   const refuse = (
     reason: Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"],
@@ -2056,14 +2084,16 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
       if (!connection) return;
       const initiatingGrantId = resolveActiveAgentGrantId(connection, state);
       if (!initiatingGrantId) return;
-      const profile = await amazonProfile(initiatingGrantId);
+      const profile = await orderProfile(initiatingGrantId, "amazon");
+      const ebayProfile = await orderProfile(initiatingGrantId, "ebay");
       const carriers = await enabledCarriers(initiatingGrantId);
       const lastKey = "lastTracking:" + initiatingGrantId;
       const last = Number(
         (await chrome.storage.local.get(lastKey))[lastKey] ?? 0,
       );
       const discover =
-        (carriers.length > 0 || !!profile) && Date.now() - last >= 15 * 60_000;
+        (carriers.length > 0 || !!profile || !!ebayProfile) &&
+        Date.now() - last >= 15 * 60_000;
       for (let i = 0; i < maxCommands; i += 1) {
         if (
           resolveActiveAgentGrantId(connection, await readState()) !==
@@ -2082,7 +2112,11 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
                   evidence: {
                     version: BROWSER_EVIDENCE_VERSION,
                     action: "claim",
-                    ...(discover && { carriers, amazonProfile: profile }),
+                    ...(discover && {
+                      carriers,
+                      amazonProfile: profile,
+                      ebayProfile,
+                    }),
                   },
                 },
             expectedGrantId: initiatingGrantId,

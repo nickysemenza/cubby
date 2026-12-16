@@ -87,7 +87,14 @@ function StartInvestigationButton({
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(
+          publicResearch && "productShortcode" in payload
+            ? {
+                productShortcode: payload.productShortcode,
+                mode: "public_product_research",
+              }
+            : payload,
+        ),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as {

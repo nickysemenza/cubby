@@ -44,7 +44,7 @@ import {
   type ActivityRecord,
   type ExtensionState,
   type SessionState,
-  amazonProfile,
+  orderProfile,
   enabledCarriers,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
@@ -833,61 +833,65 @@ async function renderEvidenceControls(
   version: number,
   signal: AbortSignal,
 ) {
-  const amazon = byId("amazon-profile");
-  amazon.hidden = !currentGrantId;
-  if (currentGrantId) {
-    const enrolled = await amazonProfile(currentGrantId);
-    if (version !== revision) return;
-    const toggle = byId<HTMLButtonElement>("amazon-toggle");
-    toggle.disabled = !enrolled && !liveReady;
-    toggle.textContent = enrolled ? "Stop checking Amazon" : "Use this account";
-    toggle.addEventListener(
-      "click",
-      () => {
-        void (async () => {
-          const message = byId("amazon-message");
-          message.textContent = "";
-          const key = "amazon:" + currentGrantId;
-          if (enrolled) {
-            await chrome.storage.local.remove(key);
+  for (const site of ["amazon", "ebay"] as const) {
+    const section = byId(site + "-profile");
+    section.hidden = !currentGrantId;
+    if (currentGrantId) {
+      const enrolled = await orderProfile(currentGrantId, site);
+      if (version !== revision) return;
+      const toggle = byId<HTMLButtonElement>(site + "-toggle");
+      toggle.disabled = !enrolled && !liveReady;
+      toggle.textContent = enrolled
+        ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
+        : "Use this account";
+      toggle.addEventListener(
+        "click",
+        () => {
+          void (async () => {
+            const message = byId(site + "-message");
+            message.textContent = "";
+            const key = site + ":" + currentGrantId;
+            if (enrolled) {
+              await chrome.storage.local.remove(key);
+              await render();
+              return;
+            }
+            const [tab] = await chrome.tabs.query({
+              active: true,
+              currentWindow: true,
+            });
+            if (
+              !tab?.id ||
+              !tab.url ||
+              URL.parse(tab.url)?.origin !== `https://www.${site}.com` ||
+              isDenied(tab.url, state)
+            ) {
+              message.textContent =
+                "Open the signed-in store account in this tab first.";
+              return;
+            }
+            const [read] = await chrome.scripting
+              .executeScript({
+                target: { tabId: tab.id },
+                func: readEvidenceDocument,
+                args: [tab.url, { kind: "enroll_order" }],
+              })
+              .catch(() => []);
+            if (read?.result?.kind !== "profile") {
+              message.textContent =
+                "Couldn’t verify the signed-in profile. No checks enabled.";
+              return;
+            }
+            await chrome.storage.local.set({ [key]: read.result.identity });
             await render();
-            return;
-          }
-          const [tab] = await chrome.tabs.query({
-            active: true,
-            currentWindow: true,
+          })().catch(() => {
+            byId(site + "-message").textContent =
+              "Couldn’t update this account. Try again.";
           });
-          if (
-            !tab?.id ||
-            !tab.url ||
-            URL.parse(tab.url)?.origin !== "https://www.amazon.com" ||
-            isDenied(tab.url, state)
-          ) {
-            message.textContent =
-              "Open your signed-in Amazon account in this tab first.";
-            return;
-          }
-          const [read] = await chrome.scripting
-            .executeScript({
-              target: { tabId: tab.id },
-              func: readEvidenceDocument,
-              args: [tab.url, { kind: "enroll_amazon" }],
-            })
-            .catch(() => []);
-          if (read?.result?.kind !== "profile") {
-            message.textContent =
-              "Couldn’t verify the signed-in profile. No checks enabled.";
-            return;
-          }
-          await chrome.storage.local.set({ [key]: read.result.identity });
-          await render();
-        })().catch(() => {
-          byId("amazon-message").textContent =
-            "Couldn’t update this account. Try again.";
-        });
-      },
-      { signal },
-    );
+        },
+        { signal },
+      );
+    }
   }
   const tracking = byId("tracking-sites");
   tracking.hidden = !currentGrantId;

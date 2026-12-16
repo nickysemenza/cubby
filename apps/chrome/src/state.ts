@@ -696,8 +696,8 @@ export async function enabledCarriers(grantId: string) {
   );
 }
 
-export async function amazonProfile(grantId: string) {
-  const key = "amazon:" + grantId;
+export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
+  const key = site + ":" + grantId;
   const value: unknown = (await chrome.storage.local.get(key))[key];
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
     ? value

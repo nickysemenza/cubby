@@ -55,6 +55,26 @@ export function publicResearchProductId(input: unknown) {
     : null;
 }
 
+export async function hasPublicResearchResult(
+  tx: DrizzleTransaction,
+  runId: RunId,
+  generation: string,
+) {
+  const [row] = await tx
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, operationKind),
+        sql`${runOperation.result}->>'generation'=${generation}`,
+        sql`${runOperation.result}->>'result' is not null`,
+      ),
+    )
+    .limit(1);
+  return !!storedAttempt.safeParse(row?.result).data?.result;
+}
+
 function attemptLedger(
   tx: DrizzleTransaction,
   productId: string,

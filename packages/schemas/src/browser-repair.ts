@@ -475,19 +475,29 @@ export const purchaseRepairRunInput = z.union([
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
     targetGrantId: z.uuid().optional(),
   }),
-  z.object({
-    kind: z.literal("purchase_repair"),
-    targetKind: z.literal("product"),
-    mode: purchaseRepairMode,
-    productId: z.uuid(),
-    productShortcode: productShortcode,
-    productName: z.string().trim().min(1).max(300),
-    publicResearch: z.literal(true).optional(),
-    vendorId: z.uuid().nullable(),
-    initialUrl: z.string().url().max(2_048).nullable(),
-    allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
-    targetGrantId: z.uuid().optional(),
-  }),
+  z
+    .object({
+      kind: z.enum(["purchase_repair", "public_product_research"]),
+      targetKind: z.literal("product"),
+      mode: purchaseRepairMode,
+      productId: z.uuid(),
+      productShortcode: productShortcode,
+      productName: z.string().trim().min(1).max(300),
+      publicResearch: z.literal(true).optional(),
+      vendorId: z.uuid().nullable(),
+      initialUrl: z.string().url().max(2_048).nullable(),
+      allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+      targetGrantId: z.uuid().optional(),
+    })
+    .refine((input) =>
+      input.kind === "public_product_research"
+        ? input.publicResearch === true &&
+          input.mode === "investigate" &&
+          !input.targetGrantId &&
+          !input.initialUrl &&
+          input.allowedOrigins.length === 0
+        : !input.publicResearch,
+    ),
 ]);
 export type PurchaseRepairRunInput = z.infer<typeof purchaseRepairRunInput>;
 
@@ -586,6 +596,17 @@ export type BrowserLiveState = z.infer<typeof browserLiveStateSchema>;
 // ---- Member HTTP actions -------------------------------------------------
 
 export const startPurchaseRepairInput = z.union([
+  z
+    .strictObject({
+      productShortcode,
+      mode: z.literal("public_product_research"),
+    })
+    .transform(({ productShortcode }) => ({
+      productShortcode,
+      mode: "investigate" as const,
+      publicResearch: true as const,
+      url: undefined,
+    })),
   z.object({
     purchaseShortcode: purchaseShortcode,
     mode: purchaseRepairMode.default("repair"),

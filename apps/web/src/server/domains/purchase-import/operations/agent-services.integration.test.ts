@@ -40,6 +40,7 @@ import {
   fenceDispatchOnDb,
   runServicesFor,
 } from "./agent-services";
+import { reconcileSettledRun } from "./run-review";
 
 // Integration files share a worker's module graph, and the pricing client
 // caches its first catalog (or a failed fetch, as null) per instance. Load a
@@ -203,6 +204,22 @@ describe("non-agent host service authority", () => {
       }),
       undefined,
     );
+    const idle = await start(true);
+    const id = parseEntityId("run", idle.runId);
+    const [persisted] = await db
+      .select({ input: run.input })
+      .from(run)
+      .where(eq(run.id, id));
+    expect(persisted?.input).toMatchObject({ kind: "public_product_research" });
+    expect(
+      await reconcileSettledRun(ctx.db, {
+        runId: id,
+        operationId: "empty-preview",
+        sequence: 1,
+        generation: idle.generation,
+        receivedEventIds: new Set([idle.generation]),
+      }),
+    ).toMatchObject({ status: "failed" });
     expect(owner.scope.publicProductResearch).toBe(true);
     expect(noConsent.scope.publicProductResearch).toBeUndefined();
     await expect(owner.host.loadPurchaseRepairContext()).rejects.toThrow(

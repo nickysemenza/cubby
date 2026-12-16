@@ -237,7 +237,7 @@ test("checks a single Amazon order with an exact signed-in profile", async () =>
   } as const;
   const fixture = await setup(
     target,
-    `<nav id="nav-al-your-account"><a href="/gp/profile/${profile}">Profile</a></nav><main><h1>Order details</h1><span>Order # ${target.orderNumber}</span></main>`,
+    `<nav id="nav-al-your-account"><a href="/gp/profile/${profile}">Profile</a></nav><main><h1>Your Orders</h1><a href="/your-orders/order-details?orderID=${target.orderNumber}">Details</a></main>`,
   );
   try {
     await fixture.start();

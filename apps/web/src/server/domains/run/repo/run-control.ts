@@ -184,7 +184,7 @@ export async function loadRunScope(db: Database, runId: RunId) {
       publicId: runTable.shortcode,
       agentId: runTable.agentSessionId,
       trigger: runTable.trigger,
-      repairInput: sql`CASE WHEN ${runTable.purpose} = 'purchase_repair' THEN ${runTable.input} END`,
+      repairInput: sql`CASE WHEN ${runTable.purpose} = ${runPurpose.enum.purchase_repair} THEN ${runTable.input} END`,
       purpose: runTable.purpose,
       status: runTable.status,
       vendorAccountId: runTable.vendorAccountId,

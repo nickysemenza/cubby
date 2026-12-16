@@ -108,7 +108,12 @@ async function resolveTarget(
   // A retained receipt establishes existence for an eBay history search.
   // An Amazon detail read can still be useful when the record is incomplete.
   const covered = observations
-    ? purchases.size > 0 || observations.size > 0
+    ? observations.size > 0 ||
+      [...purchases.values()].some(
+        (matches) =>
+          matches.length !== 1 ||
+          matches.some(({ state }) => orderStatusOf(state) !== "unitemized"),
+      )
     : [...purchases.values()].some(
         (matches) =>
           matches.length !== 1 ||
@@ -363,7 +368,8 @@ async function claimBrowserEvidence(
   return { action, version, claim: null };
 }
 
-async function discoverAmazon(
+async function discoverOrders(
+  retailer: "amazon" | "ebay",
   tx: Database,
   grant: ActiveGrant,
   digest: string,
@@ -373,7 +379,9 @@ async function discoverAmazon(
     [
       ...account.browserDomains,
       URL.parse(account.website ?? "")?.hostname,
-    ].some((host) => host === "www.amazon.com" || host === "amazon.com"),
+    ].some(
+      (host) => host === `www.${retailer}.com` || host === `${retailer}.com`,
+    ),
   );
   const [account] = accounts;
   if (!account || accounts.length !== 1) return false;
@@ -389,7 +397,9 @@ async function discoverAmazon(
           parseEntityId("vendorAccount", account.vendorAccountId),
         ),
         sql`${purchase.date} >= current_date - 30`,
-        sql`${purchase.orderId} ~ '^[0-9]{3}-[0-9]{7}-[0-9]{7}$'`,
+        retailer === "amazon"
+          ? sql`${purchase.orderId} ~ '^[0-9]{3}-[0-9]{7}-[0-9]{7}$'`
+          : sql`${purchase.orderId} ~ '^[0-9]{2}-[0-9]{5}-[0-9]{5}$'`,
         sql`not exists (select 1 from ${run} where ${run.actorUserId}=${grant.member.userId}
         and ${run.ledgerPartyId}=${grant.member.ledgerPartyId}
         and ${run.input}->>'kind'='browser_evidence'
@@ -441,13 +451,21 @@ async function discoverEvidence(
   const scope = and(
     owner,
     grantScope,
-    sql`(${run.input}->>'automatic' is null or ${run.input}->'approval'->>'accountIdentityDigest' = ${request.amazonProfile ?? ""} or ${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))`,
+    sql`(${run.input}->>'automatic' is null or ${run.input}->'approval'->>'accountIdentityDigest' in (${request.amazonProfile ?? ""},${request.ebayProfile ?? ""}) or ${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))`,
   );
   const pending = await claimBrowserEvidence(tx, grant, scope, now);
   if (pending.claim) return pending;
   if (
-    request.amazonProfile &&
-    (await discoverAmazon(tx, grant, request.amazonProfile, now))
+    (request.amazonProfile &&
+      (await discoverOrders(
+        "amazon",
+        tx,
+        grant,
+        request.amazonProfile,
+        now,
+      ))) ||
+    (request.ebayProfile &&
+      (await discoverOrders("ebay", tx, grant, request.ebayProfile, now)))
   )
     return claimBrowserEvidence(tx, grant, scope, now);
   if (!carriers.length) return pending;

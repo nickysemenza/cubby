@@ -19,7 +19,7 @@ type DomRead =
  * before reading it, then read only the explicitly approved evidence. */
 export async function readEvidenceDocument(
   expectedUrl: string,
-  target: BrowserEvidenceTarget | { kind: "enroll_amazon" },
+  target: BrowserEvidenceTarget | { kind: "enroll_order" },
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -47,7 +47,7 @@ export async function readEvidenceDocument(
     element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === "visible";
 
-  if (target.kind === "missing_order" || target.kind === "enroll_amazon") {
+  if (target.kind === "missing_order" || target.kind === "enroll_order") {
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
     const readAccountIds = () =>
@@ -95,35 +95,39 @@ export async function readEvidenceDocument(
     )
       return { kind: "refused", reason: "identity" };
 
-    if (target.kind === "enroll_amazon")
-      return amazon
+    if (target.kind === "enroll_order")
+      return amazon || expected.origin === "https://www.ebay.com"
         ? { kind: "profile", identity }
         : { kind: "refused", reason: "identity" };
     if (amazon) {
-      const details = document.querySelector(
-        "#orderDetails, #order-details, #od-page-wrapper, main, [role='main']",
+      const history = document.querySelector(
+        "main, [role='main'], #ordersContainer",
       );
-      const orderHeading =
-        details &&
-        [...details.querySelectorAll("h1, h2")].some(
+      if (
+        !history ||
+        ![...history.querySelectorAll("h1,h2")].some(
           (heading) =>
             show(heading) &&
-            /^order details$/iu.test(heading.textContent?.trim() ?? ""),
-        );
-      if (!details || !orderHeading)
+            /^your orders$/iu.test(heading.textContent?.trim() ?? ""),
+        )
+      )
         return { kind: "refused", reason: "unavailable" };
-      const orders = new Set<string>();
-      for (const field of details.querySelectorAll("span, p, dt, dd, div")) {
-        if (!show(field)) continue;
-        const order =
-          /^order\s*(?:#|number\s*:?)\s*(\d{3}-\d{7}-\d{7})$/iu.exec(
-            field.textContent?.trim() ?? "",
-          )?.[1];
-        if (order) orders.add(order);
-      }
-      return orders.size === 1 && orders.has(target.orderNumber)
+      // Match inside the isolated world. Never navigate to a guessed order.
+      const match = [
+        ...history.querySelectorAll<HTMLAnchorElement>("a[href]"),
+      ].some((link) => {
+        const detail = URL.parse(link.href);
+        return (
+          show(link) &&
+          detail?.origin === expected.origin &&
+          detail.pathname === "/your-orders/order-details" &&
+          detail.searchParams.getAll("orderID").length === 1 &&
+          detail.searchParams.get("orderID") === target.orderNumber
+        );
+      });
+      return match
         ? { kind: "order", identity, orderFound: true, nextPageUrl: null }
-        : { kind: "refused", reason: "unavailable" };
+        : { kind: "refused", reason: "identity" };
     }
 
     const main = document.querySelector("main, [role='main']");

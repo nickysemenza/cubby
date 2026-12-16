@@ -41,7 +41,10 @@ import {
   photoRunImage,
 } from "~/server/db/schema";
 import { advancePhotoRunQuietly } from "~/server/domains/photo-import/repo/run/lifecycle";
-import { publicResearchProductId } from "~/server/domains/product/repo/public-product-research";
+import {
+  hasPublicResearchResult,
+  publicResearchProductId,
+} from "~/server/domains/product/repo/public-product-research";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
@@ -215,12 +218,17 @@ async function reconcileSettledRunOnce(
       const terminal =
         input.staleBefore === undefined &&
         input.generation !== null &&
-        (publicResearch ||
-          (await hasTerminalRepairProposal(
-            txDb,
-            scope.public.runId,
-            input.generation,
-          )));
+        (publicResearch
+          ? await hasPublicResearchResult(
+              tx,
+              scope.public.runId,
+              input.generation,
+            )
+          : await hasTerminalRepairProposal(
+              txDb,
+              scope.public.runId,
+              input.generation,
+            ));
       await closeOpenRepairWork(tx, scope.public.runId);
       if (terminal) {
         const now = new Date();

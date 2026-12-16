@@ -216,12 +216,22 @@ describe("browser evidence acquisition", () => {
       claim: null,
     });
 
-    await insert(db, "purchase", {
+    const retained = await insert(db, "purchase", {
       displayLabel: "Fixture order",
       date: "2026-12-15",
       vendorId: vendor.id,
       vendorAccountId: account.id,
       orderId: orderNumber,
+    });
+    expect(await send({ action: "approve", version, approval })).toEqual(first);
+    await insert(db, "expense", {
+      purchaseId: retained.id,
+      lineKind: "principal",
+      name: "Fixture item",
+      cost: 1000n,
+      date: "2026-12-15",
+      costType: "tools",
+      trade: "other",
     });
     expect(await send({ action: "approve", version, approval })).toMatchObject({
       state: "already_covered",
