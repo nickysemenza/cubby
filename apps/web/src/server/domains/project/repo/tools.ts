@@ -861,7 +861,7 @@ async function mutateProjectResources(
   });
 }
 
-async function attachProjectResources(
+export async function attachProjectResources(
   db: Database,
   projectId: ProjectId,
   productIds: ProductId[],

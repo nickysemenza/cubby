@@ -46,7 +46,7 @@ import {
   addRecipeToMeal,
   createMealWithEntityId,
 } from "~/server/domains/meal/repo/crud";
-import { projectResourcesRelationAdapter } from "~/server/domains/project/repo/tools";
+import { attachProjectResources } from "~/server/domains/project/repo/tools";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
@@ -1402,10 +1402,10 @@ export function captureDepsForDatabase(
                 );
                 if (prodId) {
                   try {
-                    await projectResourcesRelationAdapter.attach?.(
+                    await attachProjectResources(
                       tx,
                       proj.id,
-                      [{ id: parseEntityId("product", prodId) }],
+                      [parseEntityId("product", prodId)],
                       actor,
                     );
                     linkedTool = true;

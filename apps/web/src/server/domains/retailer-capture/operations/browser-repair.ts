@@ -714,6 +714,50 @@ async function maybeInsertSeedObservationInTx(args: {
   });
 }
 
+async function resolveVendorAccountFocusTargets(
+  db: Database,
+  member: CaptureMember,
+  vendorAccountId: VendorAccountId,
+  vendorId: VendorId,
+  focusOrderIds?: readonly string[],
+  focusPurchaseShortcodes?: readonly PurchaseShortcode[],
+): Promise<{
+  focusOrderIds: string[];
+  focusPurchaseShortcodes: PurchaseShortcode[];
+}> {
+  let validatedFocusPurchases: PurchaseShortcode[] = [];
+  if (focusPurchaseShortcodes?.length) {
+    const owned = await repositoryQueries(db)
+      .select({ shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(
+        and(
+          inArray(purchase.shortcode, focusPurchaseShortcodes),
+          eq(purchase.vendorAccountId, vendorAccountId),
+          eq(purchase.vendorId, vendorId),
+          memberOwnsPurchase(member),
+          notDeleted(purchase),
+        ),
+      );
+    validatedFocusPurchases = owned
+      .map((r) => parseShortcodeFor("purchase", r.shortcode))
+      .slice(0, 20);
+  }
+  const dedupedFocusOrderIds: string[] = [];
+  const seenFocusKeys = new Set<string>();
+  for (const rawId of focusOrderIds ?? []) {
+    const k = normalizeOrderKey(rawId);
+    if (k && !seenFocusKeys.has(k)) {
+      seenFocusKeys.add(k);
+      dedupedFocusOrderIds.push(rawId.trim());
+    }
+  }
+  return {
+    focusOrderIds: dedupedFocusOrderIds.slice(0, 30),
+    focusPurchaseShortcodes: validatedFocusPurchases,
+  };
+}
+
 export async function startPurchaseRepairRun(
   db: Database,
   actor: {
@@ -815,33 +859,14 @@ export async function startPurchaseRepairRun(
     runVendorId = accountRow.vendorId;
     runVendorAccountId = accountRow.id;
     // Revalidate focused Purchase shortcodes against member-owned live rows on this account.
-    let validatedFocusPurchases: PurchaseShortcode[] = [];
-    if (input.focusPurchaseShortcodes?.length) {
-      const owned = await q
-        .select({ shortcode: purchase.shortcode })
-        .from(purchase)
-        .where(
-          and(
-            inArray(purchase.shortcode, input.focusPurchaseShortcodes),
-            eq(purchase.vendorAccountId, accountRow.id),
-            eq(purchase.vendorId, accountRow.vendorId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
-          ),
-        );
-      validatedFocusPurchases = owned.map((r) =>
-        parseShortcodeFor("purchase", r.shortcode),
-      );
-    }
-    const dedupedFocusOrderIds: string[] = [];
-    const seenFocusKeys = new Set<string>();
-    for (const rawId of input.focusOrderIds ?? []) {
-      const k = normalizeOrderKey(rawId);
-      if (k && !seenFocusKeys.has(k)) {
-        seenFocusKeys.add(k);
-        dedupedFocusOrderIds.push(rawId.trim());
-      }
-    }
+    const focus = await resolveVendorAccountFocusTargets(
+      db,
+      member,
+      accountRow.id,
+      accountRow.vendorId,
+      input.focusOrderIds,
+      input.focusPurchaseShortcodes,
+    );
     runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${accountRow.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
     runInput = {
       kind: "purchase_repair",
@@ -856,11 +881,11 @@ export async function startPurchaseRepairRun(
       vendorName: vendorRow?.name ?? accountRow.shortcode,
       initialUrl: initialParsed?.toString() ?? null,
       allowedOrigins,
-      ...(dedupedFocusOrderIds.length > 0
-        ? { focusOrderIds: dedupedFocusOrderIds.slice(0, 30) }
+      ...(focus.focusOrderIds.length > 0
+        ? { focusOrderIds: focus.focusOrderIds }
         : {}),
-      ...(validatedFocusPurchases.length > 0
-        ? { focusPurchaseShortcodes: validatedFocusPurchases.slice(0, 20) }
+      ...(focus.focusPurchaseShortcodes.length > 0
+        ? { focusPurchaseShortcodes: focus.focusPurchaseShortcodes }
         : {}),
     };
   } else if ("productShortcode" in input) {
@@ -1513,6 +1538,56 @@ function mergeUniquePurchases<T extends { id: string }>(
   return out;
 }
 
+async function loadVendorAccountContextPurchases(
+  db: Database,
+  member: CaptureMember,
+  vendorAccountId: VendorAccountId,
+  vendorId: VendorId,
+  focusPurchaseShortcodes?: readonly string[],
+) {
+  const q = repositoryQueries(db);
+  const cols = {
+    id: purchase.id,
+    shortcode: purchase.shortcode,
+    orderId: purchase.orderId,
+    date: purchase.date,
+    statedTotal: purchase.statedTotal,
+    sourceCurrency: purchase.sourceCurrency,
+    notes: purchase.notes,
+  };
+  const [recent, focused] = await Promise.all([
+    q
+      .select(cols)
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.vendorAccountId, vendorAccountId),
+          eq(purchase.vendorId, vendorId),
+          memberOwnsPurchase(member),
+          notDeleted(purchase),
+        ),
+      )
+      .orderBy(desc(purchase.date), desc(purchase.createdAt))
+      .limit(25),
+    focusPurchaseShortcodes?.length
+      ? q
+          .select(cols)
+          .from(purchase)
+          .where(
+            and(
+              inArray(purchase.shortcode, focusPurchaseShortcodes),
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+            ),
+          )
+          .limit(20)
+      : Promise.resolve([]),
+  ]);
+  return mergeUniquePurchases(focused, recent);
+}
+
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
@@ -1546,99 +1621,52 @@ export async function loadPurchaseRepairContext(
       "vendorAccount",
       input.vendorAccountId,
     );
-    const [
-      [vendorRow],
-      locators,
-      recentPurchaseRows,
-      focusedPurchaseRows,
-      knownOrderIdRows,
-    ] = await Promise.all([
-      q
-        .select({ name: vendor.name, website: vendor.website })
-        .from(vendor)
-        .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
-        .limit(1),
-      q
-        .select({
-          purchaseId: browserOrderLocator.purchaseId,
-          detailUrl: browserOrderLocator.detailUrl,
-        })
-        .from(browserOrderLocator)
-        .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-        .where(
-          and(
-            eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-            eq(browserOrderLocator.vendorId, vendorId),
-            eq(purchase.vendorAccountId, vendorAccountId),
-            eq(purchase.vendorId, vendorId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
-          ),
-        )
-        .orderBy(desc(browserOrderLocator.updatedAt))
-        .limit(40),
-      q
-        .select({
-          id: purchase.id,
-          shortcode: purchase.shortcode,
-          orderId: purchase.orderId,
-          date: purchase.date,
-          statedTotal: purchase.statedTotal,
-          sourceCurrency: purchase.sourceCurrency,
-          notes: purchase.notes,
-        })
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.vendorAccountId, vendorAccountId),
-            eq(purchase.vendorId, vendorId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
-          ),
-        )
-        .orderBy(desc(purchase.date), desc(purchase.createdAt))
-        .limit(25),
-      input.focusPurchaseShortcodes?.length
-        ? q
-            .select({
-              id: purchase.id,
-              shortcode: purchase.shortcode,
-              orderId: purchase.orderId,
-              date: purchase.date,
-              statedTotal: purchase.statedTotal,
-              sourceCurrency: purchase.sourceCurrency,
-              notes: purchase.notes,
-            })
-            .from(purchase)
-            .where(
-              and(
-                inArray(purchase.shortcode, input.focusPurchaseShortcodes),
-                eq(purchase.vendorAccountId, vendorAccountId),
-                eq(purchase.vendorId, vendorId),
-                memberOwnsPurchase(member),
-                notDeleted(purchase),
-              ),
-            )
-            .limit(20)
-        : Promise.resolve([]),
-      q
-        .select({ orderId: purchase.orderId })
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.vendorAccountId, vendorAccountId),
-            eq(purchase.vendorId, vendorId),
-            memberOwnsPurchase(member),
-            notDeleted(purchase),
-            isNotNull(purchase.orderId),
-          ),
+    const [[vendorRow], locators, purchaseRows, knownOrderIdRows] =
+      await Promise.all([
+        q
+          .select({ name: vendor.name, website: vendor.website })
+          .from(vendor)
+          .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+          .limit(1),
+        q
+          .select({
+            purchaseId: browserOrderLocator.purchaseId,
+            detailUrl: browserOrderLocator.detailUrl,
+          })
+          .from(browserOrderLocator)
+          .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+          .where(
+            and(
+              eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+              eq(browserOrderLocator.vendorId, vendorId),
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+            ),
+          )
+          .orderBy(desc(browserOrderLocator.updatedAt))
+          .limit(40),
+        loadVendorAccountContextPurchases(
+          db,
+          member,
+          vendorAccountId,
+          vendorId,
+          input.focusPurchaseShortcodes,
         ),
-    ]);
-
-    const purchaseRows = mergeUniquePurchases(
-      focusedPurchaseRows,
-      recentPurchaseRows,
-    );
+        q
+          .select({ orderId: purchase.orderId })
+          .from(purchase)
+          .where(
+            and(
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+              isNotNull(purchase.orderId),
+            ),
+          ),
+      ]);
 
     const knownOrderIds = [
       ...new Set(

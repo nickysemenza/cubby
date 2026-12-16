@@ -141,7 +141,7 @@ struct BrowserCompanionSettingsSection: View {
         do {
             overview = try await client.fetchBrowserCompanionOverview()
             loadError = nil
-        } catch where !error.isCancellation {
+        } catch  where !error.isCancellation {
             loadError = error.userMessage
         } catch {}
     }

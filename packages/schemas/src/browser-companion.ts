@@ -6,10 +6,7 @@ import {
 } from "@cubby/shared/browser-domains";
 import { z } from "zod";
 
-import {
-  browserCommandObservation,
-  type BrowserCommandObservation,
-} from "./browser-repair";
+import { browserCommandObservation } from "./browser-repair";
 import {
   financialAccountShortcode,
   financialTransactionShortcode,
