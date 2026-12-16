@@ -58,6 +58,11 @@ import {
   formatPlotDelta,
   formatPlotValue,
 } from "./plot-format";
+import {
+  buildTrendlineSeries,
+  rollingWindowForGranularity,
+  type PlotTrendlineMode,
+} from "./plot-trendline";
 
 function formatNumber(value: number, decimals = 0): string {
   return formatCount(value, decimals);
@@ -106,7 +111,10 @@ function buildTooltipFormatter(
             ? item.value.value
             : item.value;
         if (v === null || v === undefined || !Number.isFinite(v)) return null;
-        const baseId = item.seriesId?.replace(/__compare$/, "");
+        const isAuxLine =
+          item.seriesId?.endsWith("__compare") ||
+          item.seriesId?.endsWith("__trend");
+        const baseId = item.seriesId?.replace(/__(?:compare|trend)$/, "");
         const matchSeries = baseId ? seriesById?.get(baseId) : undefined;
         const swatchCss =
           (item.seriesId && colorBySeriesId?.get(item.seriesId)) ??
@@ -116,7 +124,7 @@ function buildTooltipFormatter(
             : tokens.mutedForeground);
         const swatch = tooltipSwatchHtml(
           swatchCss,
-          matchSeries?.pattern ?? undefined,
+          isAuxLine ? undefined : (matchSeries?.pattern ?? undefined),
         );
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px">
           <span style="display:flex;align-items:center;gap:6px">
@@ -143,6 +151,13 @@ export interface PlotCanvasProps {
   /** Optional external breakdown mode control (e.g. from Finance › Spending). */
   breakdownMode?: BreakdownDisplayMode;
   onBreakdownModeChange?: (mode: BreakdownDisplayMode) => void;
+  /** Optional trendline overlay mode for `lanes` and `overlay` layouts. */
+  trendline?: PlotTrendlineMode;
+  /** Default uncontrolled trendline mode when `trendline` is omitted (defaults to `"none"`). */
+  defaultTrendline?: PlotTrendlineMode;
+  onTrendlineChange?: (mode: PlotTrendlineMode) => void;
+  /** Show the compact trendline toggle in the chart header (defaults to true on `lanes` and when `onTrendlineChange` is provided). */
+  showTrendlineToggle?: boolean;
   /** Show the solid net total line on breakdown stacked bars when credits separate net from gross. */
   showNetLine?: boolean;
   /** Authoritative prior-period total per bucket to draw as a dashed comparison baseline on breakdown charts. */
@@ -253,6 +268,246 @@ function hasAnyFiniteValue(series: readonly PlotSeriesOut[]): boolean {
   );
 }
 
+function buildTrendSeriesOption(opts: {
+  id: string;
+  name: string;
+  yAxisIndex?: number;
+  color: string;
+  mode: Exclude<PlotTrendlineMode, "none">;
+  values: Array<number | null>;
+}): Record<string, unknown> {
+  return {
+    id: `${opts.id}__trend`,
+    name: opts.name,
+    type: "line",
+    silent: true,
+    ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
+    smooth: opts.mode === "rolling" ? 0.25 : 0,
+    showSymbol: false,
+    connectNulls: false,
+    z: 8,
+    lineStyle: {
+      color: opts.color,
+      width: opts.mode === "rolling" ? 2.25 : 2,
+      type: opts.mode === "linear" ? [6, 4] : "solid",
+    },
+    itemStyle: { color: opts.color },
+    data: opts.values,
+  };
+}
+
+function buildLaneSeries(
+  s: PlotSeriesOut,
+  data: PlotQueryOutput,
+  tokens: ChartTokens,
+  trendline: PlotTrendlineMode,
+): Array<Record<string, unknown>> {
+  const color = tokens.resolveColor(s.colorToken);
+  const patStyle = patternedItemStyle(
+    s.colorToken,
+    s.pattern ?? undefined,
+    tokens,
+  );
+  const useBar =
+    s.unit === "currency_cents" ||
+    s.unit === "count" ||
+    s.unit === "steps" ||
+    s.unit === "hours" ||
+    s.unit === "minutes" ||
+    s.unit === "usd";
+  const trend = buildTrendlineSeries(s.values, trendline, data.granularity);
+  const softened = trend !== null;
+
+  const seriesList: Array<Record<string, unknown>> = [
+    useBar
+      ? {
+          id: s.id,
+          name: s.label,
+          type: "bar",
+          barMaxWidth: 28,
+          itemStyle: {
+            ...patStyle,
+            opacity: softened ? 0.35 : 1,
+            borderRadius: [2, 2, 0, 0],
+          },
+          data: s.values,
+        }
+      : {
+          id: s.id,
+          name: s.label,
+          type: "line",
+          smooth: softened ? 0.1 : 0.18,
+          showSymbol: false,
+          connectNulls: false,
+          lineStyle: {
+            color,
+            width: softened ? 1.25 : 2,
+            opacity: softened ? 0.35 : 1,
+          },
+          itemStyle: { color, opacity: softened ? 0.45 : 1 },
+          areaStyle: { color, opacity: softened ? 0.04 : 0.1 },
+          data: s.values,
+        },
+  ];
+
+  if (trend && trendline !== "none") {
+    seriesList.push(
+      buildTrendSeriesOption({
+        id: s.id,
+        name: trend.label,
+        color,
+        mode: trendline,
+        values: trend.values,
+      }),
+    );
+  }
+
+  if (s.compareValues) {
+    seriesList.push({
+      id: `${s.id}__compare`,
+      name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
+      type: "line",
+      silent: true,
+      smooth: 0.18,
+      showSymbol: false,
+      lineStyle: {
+        color,
+        width: 1.5,
+        type: [4, 3],
+        opacity: 0.6,
+      },
+      data: s.compareValues,
+    });
+  }
+
+  return seriesList;
+}
+
+function buildOverlayEntry(
+  s: PlotSeriesOut,
+  opts: {
+    yAxisIndex: number;
+    useBar: boolean;
+    data: PlotQueryOutput;
+    tokens: ChartTokens;
+    trendline: PlotTrendlineMode;
+  },
+): Array<Record<string, unknown>> {
+  const { yAxisIndex, useBar, data, tokens, trendline } = opts;
+  const color = tokens.resolveColor(s.colorToken);
+  const patStyle = patternedItemStyle(
+    s.colorToken,
+    s.pattern ?? undefined,
+    tokens,
+  );
+  const trend = buildTrendlineSeries(s.values, trendline, data.granularity);
+  const softened = trend !== null;
+
+  const out: Array<Record<string, unknown>> = [
+    useBar
+      ? {
+          id: s.id,
+          name: s.label,
+          type: "bar",
+          yAxisIndex,
+          barMaxWidth: 36,
+          itemStyle: {
+            ...patStyle,
+            opacity: softened ? 0.35 : 1,
+            borderRadius: [3, 3, 0, 0],
+          },
+          data: s.values.map((v, bi) => ({
+            value: v,
+            itemStyle: data.buckets[bi]?.isPartial
+              ? { opacity: softened ? 0.24 : 0.72 }
+              : undefined,
+          })),
+        }
+      : {
+          id: s.id,
+          name: s.label,
+          type: "line",
+          yAxisIndex,
+          smooth: softened ? 0.1 : 0.18,
+          showSymbol: !softened && data.buckets.length <= 24,
+          symbolSize: 5,
+          connectNulls: false,
+          lineStyle: {
+            color,
+            width: softened ? 1.25 : 2,
+            opacity: softened ? 0.35 : 1,
+          },
+          itemStyle: { color, opacity: softened ? 0.45 : 1 },
+          areaStyle:
+            s.metric === "spending_cumulative"
+              ? { color, opacity: softened ? 0.04 : 0.1 }
+              : undefined,
+          data: s.values,
+        },
+  ];
+
+  if (trend && trendline !== "none") {
+    out.push(
+      buildTrendSeriesOption({
+        id: s.id,
+        name: `${s.label} (${trend.label})`,
+        yAxisIndex,
+        color,
+        mode: trendline,
+        values: trend.values,
+      }),
+    );
+  }
+
+  if (s.compareValues) {
+    out.push({
+      id: `${s.id}__compare`,
+      name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
+      type: "line",
+      silent: true,
+      yAxisIndex,
+      smooth: 0.18,
+      showSymbol: false,
+      connectNulls: false,
+      lineStyle: {
+        color,
+        width: 1.5,
+        type: [4, 3],
+        opacity: 0.65,
+      },
+      itemStyle: { color, opacity: 0.65 },
+      data: s.compareValues,
+    });
+  }
+
+  return out;
+}
+
+function TrendlineToggle({
+  value,
+  onChange,
+  rollingLabel,
+}: {
+  value: PlotTrendlineMode;
+  onChange: (mode: PlotTrendlineMode) => void;
+  rollingLabel: string;
+}) {
+  return (
+    <Picker
+      mode="segmented"
+      compact
+      label="Trendline"
+      value={value}
+      onValueChange={(val) => val && onChange(val as PlotTrendlineMode)}
+      options={[
+        { value: "none", label: "Off" },
+        { value: "rolling", label: rollingLabel },
+        { value: "linear", label: "Linear" },
+      ]}
+    />
+  );
+}
+
 export function PlotCanvas({
   data,
   layout,
@@ -261,6 +516,10 @@ export function PlotCanvas({
   height = 360,
   breakdownMode: controlledBreakdownMode,
   onBreakdownModeChange,
+  trendline: controlledTrendline,
+  defaultTrendline = "none",
+  onTrendlineChange,
+  showTrendlineToggle,
   showNetLine = false,
   compareTotalValues,
   hideRemainder = false,
@@ -281,12 +540,16 @@ export function PlotCanvas({
   const tokens = useChartTokens();
   const [internalBreakdownMode, setInternalBreakdownMode] =
     useState<BreakdownDisplayMode>("amount");
+  const [internalTrendline, setInternalTrendline] =
+    useState<PlotTrendlineMode>(defaultTrendline);
   const [showPivotTable, setShowPivotTable] = useState(false);
   const internalConnectGroup = useId();
   const connectGroup = externalConnectGroup ?? internalConnectGroup;
 
   const breakdownMode = controlledBreakdownMode ?? internalBreakdownMode;
   const setBreakdownMode = onBreakdownModeChange ?? setInternalBreakdownMode;
+  const trendline = controlledTrendline ?? internalTrendline;
+  const setTrendline = onTrendlineChange ?? setInternalTrendline;
 
   const negativeKeySet = useMemo(
     () => new Set(negativeKeys ?? []),
@@ -874,12 +1137,6 @@ export function PlotCanvas({
 
     const eSeries: Array<Record<string, unknown>> = [];
     for (const s of plottedSeries) {
-      const color = tokens.resolveColor(s.colorToken);
-      const patStyle = patternedItemStyle(
-        s.colorToken,
-        s.pattern ?? undefined,
-        tokens,
-      );
       const yAxisIndex = Math.min(
         1,
         Math.max(0, distinctUnits.indexOf(s.unit)),
@@ -893,63 +1150,14 @@ export function PlotCanvas({
         s.unit !== "percent";
 
       eSeries.push(
-        useBar
-          ? {
-              id: s.id,
-              name: s.label,
-              type: "bar",
-              yAxisIndex,
-              barMaxWidth: 36,
-              itemStyle: {
-                ...patStyle,
-                borderRadius: [3, 3, 0, 0],
-              },
-              data: s.values.map((v, bi) => ({
-                value: v,
-                itemStyle: data.buckets[bi]?.isPartial
-                  ? { opacity: 0.72 }
-                  : undefined,
-              })),
-            }
-          : {
-              id: s.id,
-              name: s.label,
-              type: "line",
-              yAxisIndex,
-              smooth: 0.18,
-              showSymbol: data.buckets.length <= 24,
-              symbolSize: 5,
-              connectNulls: false,
-              lineStyle: { color, width: 2 },
-              itemStyle: { color },
-              areaStyle:
-                s.metric === "spending_cumulative"
-                  ? { color, opacity: 0.1 }
-                  : undefined,
-              data: s.values,
-            },
-      );
-
-      if (s.compareValues) {
-        eSeries.push({
-          id: `${s.id}__compare`,
-          name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
-          type: "line",
-          silent: true,
+        ...buildOverlayEntry(s, {
           yAxisIndex,
-          smooth: 0.18,
-          showSymbol: false,
-          connectNulls: false,
-          lineStyle: {
-            color,
-            width: 1.5,
-            type: [4, 3],
-            opacity: 0.65,
-          },
-          itemStyle: { color, opacity: 0.65 },
-          data: s.compareValues,
-        });
-      }
+          useBar,
+          data,
+          tokens,
+          trendline,
+        }),
+      );
     }
 
     return {
@@ -966,7 +1174,7 @@ export function PlotCanvas({
         formatter: buildTooltipFormatter(
           tokens,
           (v, sid) => {
-            const baseId = sid?.replace(/__compare$/, "");
+            const baseId = sid?.replace(/__(?:compare|trend)$/, "");
             const match = baseId ? seriesById.get(baseId) : undefined;
             return formatPlotValue(v, match?.unit ?? primaryUnit);
           },
@@ -980,8 +1188,7 @@ export function PlotCanvas({
   }, [
     averageLine,
     breakdownMode,
-    data.buckets,
-    data.compare,
+    data,
     donutCenterLabel,
     effectiveLayout,
     hasSignedDivergence,
@@ -991,6 +1198,7 @@ export function PlotCanvas({
     resolvedCompareTotal,
     seriesById,
     tokens,
+    trendline,
     yAxisInterval,
   ]);
 
@@ -1007,20 +1215,7 @@ export function PlotCanvas({
     const lastNonEmptyIdx = nonEmptyIndices.at(-1) ?? plottedSeries.length - 1;
 
     return plottedSeries.map((s, idx) => {
-      const color = tokens.resolveColor(s.colorToken);
-      const patStyle = patternedItemStyle(
-        s.colorToken,
-        s.pattern ?? undefined,
-        tokens,
-      );
       const isLast = idx === lastNonEmptyIdx;
-      const useBar =
-        s.unit === "currency_cents" ||
-        s.unit === "count" ||
-        s.unit === "steps" ||
-        s.unit === "hours" ||
-        s.unit === "minutes" ||
-        s.unit === "usd";
       return {
         ...base,
         grid: chartGrid({
@@ -1057,65 +1252,18 @@ export function PlotCanvas({
             formatter: (v: number) => formatPlotAxisTick(v, s.unit),
           },
         },
-        series: [
-          useBar
-            ? {
-                id: s.id,
-                name: s.label,
-                type: "bar",
-                barMaxWidth: 28,
-                itemStyle: { ...patStyle, borderRadius: [2, 2, 0, 0] },
-                data: s.values,
-              }
-            : {
-                id: s.id,
-                name: s.label,
-                type: "line",
-                smooth: 0.18,
-                showSymbol: false,
-                connectNulls: false,
-                lineStyle: { color, width: 2 },
-                itemStyle: { color },
-                areaStyle: { color, opacity: 0.1 },
-                data: s.values,
-              },
-          ...(s.compareValues
-            ? [
-                {
-                  id: `${s.id}__compare`,
-                  name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
-                  type: "line",
-                  silent: true,
-                  smooth: 0.18,
-                  showSymbol: false,
-                  lineStyle: {
-                    color,
-                    width: 1.5,
-                    type: [4, 3],
-                    opacity: 0.6,
-                  },
-                  data: s.compareValues,
-                },
-              ]
-            : []),
-        ],
+        series: buildLaneSeries(s, data, tokens, trendline),
       };
     });
-  }, [
-    data.buckets,
-    data.compare,
-    effectiveLayout,
-    plottedSeries,
-    seriesById,
-    tokens,
-  ]);
+  }, [data, effectiveLayout, plottedSeries, seriesById, tokens, trendline]);
 
   const handleMainClick = (event: EChartClickEvent) => {
     if (!onSeriesClick) return;
     if (
       event.seriesId === "__prior_total__" ||
       event.seriesId === "__net_total__" ||
-      event.seriesId?.endsWith("__compare")
+      event.seriesId?.endsWith("__compare") ||
+      event.seriesId?.endsWith("__trend")
     ) {
       return;
     }
@@ -1206,6 +1354,25 @@ export function PlotCanvas({
     </DropdownMenu>
   );
 
+  const supportsTrendline =
+    (effectiveLayout === "lanes" || effectiveLayout === "overlay") &&
+    data.buckets.length >= 3;
+  const rollingLabel = rollingWindowForGranularity(
+    data.granularity,
+    data.buckets.length,
+  ).label;
+  const displayTrendlineToggle =
+    supportsTrendline &&
+    (showTrendlineToggle ??
+      (effectiveLayout === "lanes" || Boolean(onTrendlineChange)));
+  const trendlineControl = displayTrendlineToggle ? (
+    <TrendlineToggle
+      value={trendline}
+      onChange={setTrendline}
+      rollingLabel={rollingLabel}
+    />
+  ) : null;
+
   // Synced Timeline Lanes layout: one aligned ECharts lane per series, connected via `echarts.connect`.
   if (effectiveLayout === "lanes") {
     return (
@@ -1215,6 +1382,7 @@ export function PlotCanvas({
         laneOptions={laneOptions}
         title={title}
         subtitle={subtitle}
+        trendlineControl={trendlineControl}
         headerControls={headerControls}
         overflowMenu={overflowMenu}
         showPivotTable={showPivotTable}
@@ -1260,6 +1428,7 @@ export function PlotCanvas({
           ]}
         />
       ) : null}
+      {trendlineControl}
       {headerControls}
       {overflowMenu}
     </Row>
@@ -1270,6 +1439,8 @@ export function PlotCanvas({
       plottedSeries={plottedSeries}
       effectiveLayout={effectiveLayout}
       breakdownMode={breakdownMode}
+      trendline={trendline}
+      rollingLabel={rollingLabel}
       hasSignedDivergence={hasSignedDivergence}
       hasCompareTotal={Boolean(resolvedCompareTotal)}
       compareMode={data.compare}
@@ -1326,6 +1497,7 @@ function PlotLanesView({
   laneOptions,
   title,
   subtitle,
+  trendlineControl,
   headerControls,
   overflowMenu,
   showPivotTable,
@@ -1337,6 +1509,7 @@ function PlotLanesView({
   laneOptions: readonly EChartsCoreOption[];
   title?: string;
   subtitle?: string;
+  trendlineControl?: ReactNode;
   headerControls?: ReactNode;
   overflowMenu: ReactNode;
   showPivotTable: boolean;
@@ -1362,6 +1535,7 @@ function PlotLanesView({
           ) : null}
         </div>
         <Row gap="xs" align="center" className="shrink-0">
+          {trendlineControl}
           {headerControls}
           {overflowMenu}
         </Row>
@@ -1433,7 +1607,12 @@ function PlotLanesView({
                     onClick={
                       onSeriesClick
                         ? (e) => {
-                            if (e.seriesId?.endsWith("__compare")) return;
+                            if (
+                              e.seriesId?.endsWith("__compare") ||
+                              e.seriesId?.endsWith("__trend")
+                            ) {
+                              return;
+                            }
                             onSeriesClick({
                               series: s,
                               bucketIndex:
@@ -1459,6 +1638,8 @@ function PlotLegend({
   plottedSeries,
   effectiveLayout,
   breakdownMode,
+  trendline,
+  rollingLabel,
   hasSignedDivergence,
   hasCompareTotal,
   compareMode,
@@ -1474,6 +1655,8 @@ function PlotLegend({
   plottedSeries: readonly PlotSeriesOut[];
   effectiveLayout: Exclude<PlotLayoutMode, "auto">;
   breakdownMode: BreakdownDisplayMode;
+  trendline: PlotTrendlineMode;
+  rollingLabel: string;
   hasSignedDivergence: boolean;
   hasCompareTotal: boolean;
   compareMode: PlotQueryOutput["compare"];
@@ -1557,6 +1740,18 @@ function PlotLegend({
               {compareMode === "prior_year"
                 ? "Prior year total"
                 : "Prior period total"}
+            </span>
+          </span>
+        ) : null}
+
+        {effectiveLayout === "overlay" && trendline !== "none" ? (
+          <span className="inline-flex items-center gap-1.5">
+            <LineSwatch
+              color="var(--foreground-secondary)"
+              dashed={trendline === "linear"}
+            />
+            <span>
+              {trendline === "linear" ? "Linear trend" : rollingLabel}
             </span>
           </span>
         ) : null}

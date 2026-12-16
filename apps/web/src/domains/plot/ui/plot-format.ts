@@ -15,6 +15,8 @@ import {
   formatPercent,
 } from "~/lib/number-format";
 
+import type { PlotTrendlineMode } from "./plot-trendline";
+
 const fmtNum = (value: number, decimals = 0) => formatCount(value, decimals);
 
 /** Format a duration in hours as human-readable `6h 43m` (or `43m` / `7h`). */
@@ -210,6 +212,7 @@ export function buildExploreSearch(params: {
   granularity?: PlotGranularity;
   compare?: PlotCompareMode;
   layout?: PlotLayoutMode;
+  trendline?: PlotTrendlineMode;
   series?: readonly PlotSeriesRequest[];
 }): Record<string, string | undefined> {
   return {
@@ -221,6 +224,7 @@ export function buildExploreSearch(params: {
       params.compare && params.compare !== "none" ? params.compare : undefined,
     layout:
       params.layout && params.layout !== "auto" ? params.layout : undefined,
+    trendline: params.trendline,
     series:
       params.series && params.series.length > 0
         ? JSON.stringify(params.series)

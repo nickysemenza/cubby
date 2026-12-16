@@ -30,6 +30,7 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 import type { ExploreSearch } from "./explore-search";
 import { PlotCanvas } from "./plot-canvas";
 import { formatHumanDateRange } from "./plot-format";
+import type { PlotTrendlineMode } from "./plot-trendline";
 
 const DOMAIN_LABELS: Record<PlotDomain | "all", string> = {
   all: "All",
@@ -138,6 +139,8 @@ export function ExploreWorkbench({
     search.compare ?? activePreset?.compare ?? "none";
   const layout: PlotLayoutMode =
     search.layout ?? activePreset?.layout ?? "auto";
+  const trendline: PlotTrendlineMode =
+    search.trendline ?? (layout === "lanes" ? "rolling" : "none");
 
   const series: PlotSeriesRequest[] = useMemo(() => {
     const fromUrl = parseSeriesParam(search.series);
@@ -170,6 +173,7 @@ export function ExploreWorkbench({
       granularity: preset.granularity,
       compare: preset.compare,
       layout: preset.layout,
+      trendline: undefined,
       series: undefined,
     });
   };
@@ -534,6 +538,13 @@ export function ExploreWorkbench({
           <PlotCanvas
             data={plotQuery.data}
             layout={layout}
+            trendline={trendline}
+            onTrendlineChange={(next) =>
+              onSearchChange({
+                ...search,
+                trendline: next,
+              })
+            }
             title={
               !search.series && activePreset
                 ? activePreset.title
