@@ -119,6 +119,7 @@ import { serviceCategorySql } from "~/domains/product/server/repo/service-catego
 import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/domains/purchase-import/server/repo/retained-product-reconsideration-runner";
 import { resolveProductBrand } from "~/domains/vendor/server/repo/product-brand";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
+import { referenceName } from "~/lib/produce-reference";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -239,6 +240,7 @@ import {
   resolveProductPricing,
 } from "./pricing";
 import { storedEffectivePrice } from "./pricing";
+import { approvedRawReference } from "./produce-reference";
 import {
   expectedQuantitySql,
   productsWithKnownExits,
@@ -1598,10 +1600,23 @@ export async function createProvenProduct(
     }),
   );
   await assertExternalIdsAvailable(tx, desiredExternalIds);
+  const reference =
+    ingredientId &&
+    !shortcode &&
+    !Object.values(pendingImagePurposes ?? {}).includes("label") &&
+    !data.labelNutrition &&
+    data.fdc_id == null &&
+    !desiredExternalIds.some(
+      (id) => id.kind === "gtin_14" || id.source === "gtin",
+    ) &&
+    referenceName(data.name, data.name)
+      ? await approvedRawReference(readerDatabase(tx), ingredientId, data.name)
+      : undefined;
   const fields = holdFieldsValues(
     "product",
     {
       ...columnData,
+      ...(reference ? { fdc_id: reference } : {}),
       brandId: await resolveProductBrand(tx, data.brandId),
       categoryId,
       ingredientId: ingredientId ?? null,

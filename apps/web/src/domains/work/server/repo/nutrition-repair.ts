@@ -17,6 +17,7 @@ import { updateProduct } from "~/domains/product/server/repo/crud";
 import { loadAllGtins } from "~/domains/product/server/repo/gtin";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
 import { getProductUsdaSuggestionSource } from "~/domains/product/server/repo/usda-suggestion-source";
+import { genericReferenceId } from "~/lib/label-nutrition";
 import {
   calculateFoodAmount,
   productServingGrams,
@@ -120,11 +121,16 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
     for (const [i, c] of links.entries()) {
       const target = foods.find((f) => f.id === c.id);
       const summary = summaries?.[i];
+      const linked = identities.find((t) => t.id === target?.rowId)?.fdc;
+      const replacesReference =
+        linked != null &&
+        genericReferenceId(target?.food ?? null) === linked &&
+        !!summary?.brandedFoodInfo &&
+        !c.source.startsWith(BRANDED_REVIEW_PREFIX);
       if (
         !target ||
-        target.food ||
+        ((target.food || linked) && !replacesReference) ||
         target.labelNutrition ||
-        identities.find((t) => t.id === target.rowId)?.fdc ||
         !summary ||
         summary.fdc_id !== c.fdcId ||
         !Object.keys(summary.nutritionInfo.nutrientsPer100).length
@@ -148,6 +154,7 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
       } else if (!matchesFood(summary, barcodes, target.name, ing.name)) {
         throw stale();
       }
+      if (replacesReference) deliberate.add(target.id);
       matches.set(target.id, summary);
     }
   }
@@ -441,7 +448,16 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
   const products = proposal.products.map((change) => {
     const food = current.foods.find((p) => p.id === change.id);
     if (!food) throw stale();
-    return { id: food.id, name: food.name, change };
+    const reference = current.matches.get(food.id);
+    return {
+      id: food.id,
+      name: food.name,
+      change,
+      ...(reference && !reference.brandedFoodInfo
+        ? { genericReference: reference.foodInfo.description }
+        : {}),
+      ...(current.deliberate.has(food.id) ? { deliberateSelection: true } : {}),
+    };
   });
   const chosen = new Set(
     choice.selected ??
@@ -553,7 +569,23 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
       impact,
     ]),
   );
-  return { preview: { revision, products, comparisons, ...impact }, writes };
+  const references = products.flatMap((p) =>
+    p.genericReference && chosen.has(p.id) && p.change.fdcId
+      ? [
+          {
+            source: p.id,
+            description: p.genericReference,
+            fdcId: p.change.fdcId,
+          },
+        ]
+      : [],
+  );
+  return {
+    preview: { revision, products, comparisons, ...impact },
+    writes,
+    references,
+    metadata: row.metadata,
+  };
 }
 
 export async function previewNutritionRepair(
@@ -570,7 +602,11 @@ export async function approveNutritionRepair(
   usda?: FoodLookup,
 ) {
   return withMoneyLock(db, async (tx) => {
-    const { preview, writes } = await review(tx, choice, usda);
+    const { preview, writes, references, metadata } = await review(
+      tx,
+      choice,
+      usda,
+    );
     if (!writes.length || preview.revision !== choice.revision) throw stale();
     if (
       !(await markNeedsYouAnswered(tx, {
@@ -580,6 +616,12 @@ export async function approveNutritionRepair(
       }))
     )
       throw stale();
+    if (references.length) {
+      await repositoryQueries(tx)
+        .update(needsYouQuestion)
+        .set({ metadata: { ...metadata, approvedRawReferences: references } })
+        .where(eq(needsYouQuestion.id, choice.questionId));
+    }
     for (const { food, data } of writes)
       await updateProduct(tx, food.rowId, data, actor);
     return { applied: writes.length };

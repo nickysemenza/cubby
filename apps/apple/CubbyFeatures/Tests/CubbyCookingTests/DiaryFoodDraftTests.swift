@@ -68,6 +68,38 @@ struct DiaryFoodDraftTests {
         #expect(volume.options.isEmpty)
     }
 
+    @Test func recentUsdaRepeatKeepsTheStoredMassAndPortionName() throws {
+        let usda: JSONValue = [
+            "food": ["fdcId": 1234], "portionDescription": "Thin slice",
+        ]
+        let meal = EntityRow(
+            id: "MEL-0001", title: "Example meal", subtitle: nil, imageURL: nil,
+            raw: [
+                "date": "2027-01-03",
+                "foodEntries": [
+                    [
+                        "sourceKind": "manual", "name": "Example food", "usda": usda,
+                        "amount": ["value": 20.25, "unit": "g"], "ledgerPartyId": "person-a",
+                    ],
+                    [
+                        "sourceKind": "product", "productId": "PRD-0001", "usda": usda,
+                        "amount": ["value": 75, "unit": "g"], "ledgerPartyId": "person-a",
+                    ],
+                ],
+            ])
+        let foods = MealHistoryExtractor.recentAndFrequentFoods(from: [meal])
+        let recent = try #require(foods.first { $0.id == "usda:1234" })
+        let draft = recent.draft(for: "person-a")
+        let entry = try #require(draft.entries(for: [("person-a", recent.lastAmount, 1)]).first)
+        #expect(entry["sourceKind"] == .string("usda"))
+        #expect(entry["amount"] == ["value": 20.25, "unit": "g"])
+        #expect(entry["portionDescription"] == .string("Thin slice"))
+
+        let product = try #require(foods.first { $0.id == "product:PRD-0001" })
+        #expect(product.source.usesConfirmedHistory)
+        #expect(product.fdcID == nil)
+    }
+
     @Test func amountLessRecentManualFoodKeepsNullAmountAndScalesForTheSecondPerson() throws {
         let recent = RecentFrequentFood(
             id: "manual:example", name: "Example", source: .manual(nutrients: ["kcal": 80]),

@@ -14,6 +14,7 @@ import {
   mealFoodNutrients,
   mealFoodNutrientValues,
   mealUsdaFoodSelection,
+  portionDescription,
   mealUsdaFoodSnapshot,
   type MealFoodNutrients,
 } from "./meal-fields";
@@ -81,6 +82,7 @@ export const saveMealFoodInput = z.discriminatedUnion("sourceKind", [
     sourceKind: z.literal("manual"),
     expectedRevision: z.string().optional(),
     fdcId: fdcId.optional(),
+    portionDescription,
     name: z.string().trim().min(1).max(200),
     nutrients: mealFoodNutrients,
     amount: mealFoodAmount.nullable().optional(),

@@ -27,9 +27,7 @@ import {
   inventoryValuationFacts,
 } from "./inventory-fields";
 import { moneyNullable } from "./money";
-import {
-  generatedInventoryItemFieldSchemas,
-} from "./generated/entity-field-schemas.inventory.gen";
+import { generatedInventoryItemFieldSchemas } from "./generated/entity-field-schemas.inventory.gen";
 import { inventoryOwnershipSelection } from "./inventory-ownership";
 
 const inventoryValuationBasis = z.enum(["receipt", "average_paid"]);

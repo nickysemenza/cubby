@@ -38,7 +38,10 @@ export type MealFoodNutrients = z.infer<typeof mealFoodNutrients>;
 
 const mealUsdaBasisUnit = z.union([z.literal("g"), z.literal("ml")]);
 
+export const portionDescription = z.string().trim().min(1).max(512).optional();
+
 export const mealUsdaFoodSelection = {
+  portionDescription,
   sourceKind: z.literal("usda"),
   fdcId,
   amount: mealFoodAmount.extend({ unit: mealUsdaBasisUnit }),
@@ -46,6 +49,7 @@ export const mealUsdaFoodSelection = {
 
 export const mealUsdaFoodSnapshot = z
   .object({
+    portionDescription,
     food: usdaFoodSource,
     basis: z.object({ value: z.literal(100), unit: mealUsdaBasisUnit }),
     nutritionInfo,

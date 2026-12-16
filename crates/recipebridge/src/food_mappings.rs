@@ -283,6 +283,64 @@ fn nutrient_basis_unit(food: &WFoodInput) -> &'static str {
     if is_ml { "ml" } else { "g" }
 }
 
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WFoodPortionOption {
+    pub label: String,
+    pub grams: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+#[serde(transparent)]
+pub struct WFoodPortionOptions(pub Vec<WFoodPortionOption>);
+
+/// Preserve the qualifier that distinguishes sizes. Never pick the first
+/// conversion when two observations disagree about the same named portion.
+pub fn named_food_portions(food: &WFoodInput) -> Vec<WFoodPortionOption> {
+    if nutrient_basis_unit(food) != "g" {
+        return vec![];
+    }
+    let mut options = std::collections::BTreeMap::new();
+    for p in &food.portions {
+        let Some(label) = p.modifier.as_deref().map(str::trim) else {
+            continue;
+        };
+        let key = label.to_lowercase();
+        if matches!(
+            key.as_str(),
+            "" | "portion" | "serving" | "quantity not specified" | "nfs"
+        ) || !label.chars().any(char::is_alphabetic)
+            || p.amount <= 0.0
+        {
+            continue;
+        }
+        let grams = p.gram_weight / p.amount;
+        if !grams.is_finite() || grams <= 0.0 {
+            continue;
+        }
+        options
+            .entry(key)
+            .and_modify(|known: &mut Option<WFoodPortionOption>| {
+                if known.as_ref().is_some_and(|x| x.grams != grams) {
+                    *known = None;
+                }
+            })
+            .or_insert_with(|| {
+                Some(WFoodPortionOption {
+                    label: label.into(),
+                    grams,
+                })
+            });
+    }
+    options.into_values().flatten().collect()
+}
+
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn food_portion_options(food: WFoodInput) -> WFoodPortionOptions {
+    WFoodPortionOptions(named_food_portions(&food))
+}
+
 /// Per-nutrient `100 <basis> = X <target>` edges (e.g. `100 g = 15 g
 /// protein`, or `100 ml = 5.42 g protein` for an mL-serving branded food).
 fn nutrition_mappings(food: &WFoodInput) -> impl Iterator<Item = WUnitMapping> + '_ {
@@ -1258,6 +1316,41 @@ mod tests {
     }
 
     /// A portions-only food, for asserting the synthesized portion `a` unit.
+    #[test]
+    fn named_options_preserve_sizes_and_drop_conflicts() {
+        let mut food = food_with_portions(vec![
+            portion("slice (large)", 166.),
+            portion("slice (thin)", 56.),
+            portion("slice", 84.),
+            portion("Slice", 56.),
+            portion("slice", 84.),
+            portion("portion", 80.),
+            portion("cup", f64::NAN),
+            WFoodPortion {
+                amount: 2.,
+                ..portion("pieces", 40.)
+            },
+        ]);
+        let options = named_food_portions(&food);
+        assert_eq!(
+            options
+                .iter()
+                .map(|o| (o.label.as_str(), o.grams))
+                .collect::<Vec<_>>(),
+            [
+                ("pieces", 20.),
+                ("slice (large)", 166.),
+                ("slice (thin)", 56.)
+            ]
+        );
+        food.serving = Some(WFoodServing {
+            serving_size: Some(50.),
+            serving_size_unit: Some("MLT".into()),
+            household_serving_fulltext: None,
+        });
+        assert!(named_food_portions(&food).is_empty());
+    }
+
     fn food_with_portions(portions: Vec<WFoodPortion>) -> WFoodInput {
         WFoodInput {
             fdc_id: 170393,

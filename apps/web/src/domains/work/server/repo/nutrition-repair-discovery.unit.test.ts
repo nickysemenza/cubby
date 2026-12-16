@@ -209,7 +209,7 @@ it("paginates inactive catalog proposals without staging them", async () => {
       change: { packageAmount: { value: 400, unit: "g" } },
     },
   ]);
-  expect(page.nextCursor).toMatchObject({ id: first.rowId, priority: 3 });
+  expect(page.nextCursor).toMatchObject({ id: first.productId, priority: 3 });
   const next = await previewNutritionCatalogPage(db, catalog, {
     limit: 1,
     after: page.nextCursor!,

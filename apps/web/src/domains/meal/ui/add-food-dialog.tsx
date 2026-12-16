@@ -37,7 +37,11 @@ import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { FoodAmountEditor, nutritionDisplaySource } from "./food-amount-editor";
+import {
+  FoodAmountEditor,
+  foodAmountUnits,
+  nutritionDisplaySource,
+} from "./food-amount-editor";
 
 const MACRO_FIELDS = [
   { key: "kcal", label: "Calories (kcal)" },
@@ -426,22 +430,6 @@ function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
     setEstimateTouched,
   };
 }
-function sourceUnits(
-  mappings: Array<{ a: { unit: string }; b: { unit: string } }>,
-): string[] {
-  const nutrientUnit = /^(g|mg|ug|µg|mcg|iu|kj)\s+\S/i;
-  return [
-    ...new Set(
-      mappings
-        .flatMap((mapping) => [mapping.a.unit, mapping.b.unit])
-        .filter(
-          (unit) =>
-            unit !== "dollar" && unit !== "kcal" && !nutrientUnit.test(unit),
-        ),
-    ),
-  ];
-}
-
 function useFoodAmount(draft: ReturnType<typeof useFoodDraft>) {
   const product = useQuery(
     entityDetailFor("product").queryOptions(draft.productItem?.id ?? "", {
@@ -495,9 +483,9 @@ function useFoodAmount(draft: ReturnType<typeof useFoodDraft>) {
   const suggestedUnits = useMemo(
     () =>
       source?.kind === "product"
-        ? sourceUnits(getAllUnitMappingsFromProduct(source.product))
+        ? foodAmountUnits(getAllUnitMappingsFromProduct(source.product))
         : source?.kind === "ingredient"
-          ? sourceUnits(getIngredientMappings(source.ingredient))
+          ? foodAmountUnits(getIngredientMappings(source.ingredient))
           : NO_SUGGESTED_UNITS,
     [source],
   );
@@ -576,6 +564,8 @@ function ProductFields({
         onChange={draft.setAmount}
         onValidityChange={draft.setAmountIsValid}
         sourceKind="product"
+        key={draft.productItem?.id}
+        food={product.data && fieldValueOf(product.data.fields.food)}
         suggestedUnits={suggestedUnits}
         estimate={estimate}
         nutritionProvenance={nutritionDisplaySource(
@@ -602,6 +592,9 @@ function IngredientFields({
   draft: ReturnType<typeof useFoodDraft>;
   calculation: ReturnType<typeof useFoodAmount>;
 }) {
+  const ingredient = calculation.ingredient.data;
+  const nutritionProduct =
+    ingredient?.product.length === 1 ? ingredient.nutritionProduct : null;
   return (
     <>
       <EntityReferencePicker
@@ -624,20 +617,22 @@ function IngredientFields({
         sourceKind="ingredient"
         suggestedUnits={calculation.suggestedUnits}
         estimate={calculation.estimate}
-        nutritionProvenance={nutritionDisplaySource(
-          calculation.ingredient.data?.nutritionProduct?.display,
-        )}
+        calories={
+          ingredient && ingredient.product.length > 1
+            ? calculation.estimate?.totals.nutrition.kcal
+            : undefined
+        }
+        nutritionProvenance={nutritionDisplaySource(nutritionProduct?.display)}
         nutritionUnavailable={
           !!calculation.ingredient.data &&
           (!calculation.estimate ||
             !hasKnownEstimate(calculation.estimate.totals.nutrition.kcal))
         }
         nutritionFix={
-          calculation.ingredient.data?.nutritionProduct
+          nutritionProduct
             ? {
                 kind: "product",
-                productId:
-                  calculation.ingredient.data.nutritionProduct.productId,
+                productId: nutritionProduct.productId,
               }
             : draft.ingredientItem
               ? { kind: "ingredient", ingredientId: draft.ingredientItem.id }

@@ -37,7 +37,7 @@ describe("inventory acquisition valuation", () => {
       [
         { ...item, sourceExpenseId: receipt.id },
         item,
-        { ...item, amountValue: 3, sourceExpenseId: receipt.id },
+        { ...item, amountValue: 3, sourceExpenseId: later.id },
       ],
       good,
       [receipt, later],
@@ -63,6 +63,22 @@ describe("inventory acquisition valuation", () => {
       value: 27,
       evidence: { basis: "average_paid" },
     });
+  });
+
+  it("does not claim the same receipt beyond its quantity across shelves", () => {
+    const results = priceInventoryGroup(
+      [
+        { ...item, sourceExpenseId: receipt.id },
+        { ...item, amountValue: 2, sourcePurchaseId: receipt.purchaseId },
+      ],
+      good,
+      [receipt, later],
+      null,
+    );
+    expect(results.map((row) => row.evidence.basis)).toEqual([
+      "average_paid",
+      "average_paid",
+    ]);
   });
 
   it("preserves free receipts and distinguishes missing prices from missing conversions", () => {

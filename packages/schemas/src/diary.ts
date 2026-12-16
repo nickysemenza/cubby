@@ -31,6 +31,7 @@ import {
   mealEntryEvidenceInput,
   mealFoodNutrients,
   mealUsdaFoodSelection,
+  portionDescription,
 } from "./meal-fields";
 import {
   mealFoodAmount,
@@ -324,6 +325,7 @@ const diaryFoodSource = z
     z.object({
       sourceKind: z.literal("manual"),
       fdcId: fdcId.optional(),
+      portionDescription,
       name: z.string(),
       nutrients: mealFoodNutrients,
     }),
@@ -363,6 +365,7 @@ const diaryFoodDraft = z
     z.object({
       sourceKind: z.literal("manual"),
       fdcId: fdcId.optional(),
+      portionDescription,
       ledgerPartyId: ledgerPartyShortcode,
       name: z.string().trim().min(1).max(200),
       nutrients: mealFoodNutrients,
@@ -766,6 +769,11 @@ export const diaryUsualAmountsInput = z
 
 const diaryUsualAmount = z
   .object({
+    lastConfirmedAmount: mealFoodAmount
+      .optional()
+      .describe(
+        "Latest logged product amount for this person within the history window, excluding assumed meals",
+      ),
     subject: diaryHistorySubject,
     ledgerPartyId: ledgerPartyShortcode,
     usualAmount: mealFoodAmount

@@ -52,11 +52,16 @@ describe("nutrition repair review", () => {
       "Example grain pouch 400 g",
       "Example grain box 300 g",
     ]) {
-      await createProductFixture(
+      const item = await createProductFixture(
         ctx.db,
-        makeProductInput({ name, ingredientId: ing.id }),
+        makeProductInput({
+          name: name.split(" ").slice(0, 3).join(" "),
+          ingredientId: ing.id,
+        }),
         ctx.actor,
       );
+      // Mimic an older record whose title predates automatic package mappings.
+      await renameFixtureRaw(ctx.db, "product", item.entityId, name);
     }
     const catalog = {
       ...usda,
@@ -253,7 +258,10 @@ describe("nutrition repair review", () => {
     expect(match.servingGrams).toBeUndefined();
     await stageNutritionRepair(
       ctx.db,
-      { ingredientId: ing.id, products: [{ id: fruit.id, ...match }] },
+      {
+        ingredientId: ing.id,
+        products: [{ id: fruit.id, fdcId: match.fdcId, source: match.source }],
+      },
       lookup,
     );
     const list = await readNeedsYouQuestions(ctx.db, {
@@ -265,6 +273,7 @@ describe("nutrition repair review", () => {
       { questionId },
       lookup,
     );
+    expect(preview.products[0]?.genericReference).toBe("Blackberries, raw");
     expect(preview.comparisons[0]?.after).toContain("43 kcal");
     expect(
       preview.comparisons.find((row) => row.basis === "1 serving")?.after,
@@ -285,6 +294,17 @@ describe("nutrition repair review", () => {
         lookup,
       ),
     ).toEqual({ applied: 1 });
+    const another = (name: string, fdc_id?: number) =>
+      createProductFixture(
+        ctx.db,
+        makeProductInput({ name, ingredientId: ing.id, fdc_id }),
+        ctx.actor,
+      );
+    expect((await another("Fresh Blackberries 12 oz")).fdc_id).toBe(
+      food.fdc_id,
+    );
+    expect((await another("Frozen Blackberries")).fdc_id).toBeNull();
+    expect((await another("Blackberries 6 oz", 654321)).fdc_id).toBe(654321);
   });
   it("uses a matching barcode serving and refuses a different code", async () => {
     const ing = await createIngredientFixture(
@@ -329,7 +349,7 @@ describe("nutrition repair review", () => {
     expect(match.source).toContain("30 g");
     const proposal = {
       ingredientId: ing.id,
-      products: [{ id: item.id, ...match }],
+      products: [{ id: item.id, fdcId: match.fdcId, source: match.source }],
     };
     await stageNutritionRepair(ctx.db, proposal, lookup);
     const list = await readNeedsYouQuestions(ctx.db, {

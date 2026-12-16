@@ -172,15 +172,21 @@ struct QuickLogFoodSheet: View {
             $0.request.subject == catalogSubject && $0.request.slot == selectedSlot
                 ? $0.defaults[personID] : nil
         }
-        let serving = catalogNutrition?.supportedServing.map { _ in DiaryAmount(value: 1, unit: "serving") }
-        let fallback = selectedRecent.flatMap { recent in
-            recent.lastEaterID == personID
-                ? recent.lastAmount.map { DiaryAmount(value: $0.value, unit: $0.unit) } : nil
+        let fallback = selectedRecent.flatMap { recent -> DiaryAmount? in
+            guard !recent.source.usesConfirmedHistory, recent.lastEaterID == personID else { return nil }
+            return recent.lastAmount.map { DiaryAmount(value: $0.value, unit: $0.unit) }
         }
-        let amount =
-            history ?? serving ?? fallback
-            ?? DiaryAmount(value: 100, unit: catalogNutrition?.usdaUnit ?? "g")
+        let amount = history ?? Self.catalogDefault(catalogNutrition, fallback: fallback)
         return MemberAmountDraft(valueText: Self.quantityText(amount.value), unit: .custom(amount.unit))
+    }
+
+    private static func catalogDefault(
+        _ nutrition: CatalogFoodNutrition?, fallback: DiaryAmount? = nil
+    ) -> DiaryAmount {
+        if nutrition?.supportedServing != nil {
+            return .init(value: 1, unit: "serving")
+        }
+        return fallback ?? .init(value: 100, unit: nutrition?.usdaUnit ?? "g")
     }
 
     private func unitOptions(for selection: PortionUnit) -> [PortionUnit] {
@@ -663,6 +669,8 @@ struct QuickLogFoodSheet: View {
                                         let amount =
                                             if case .manual = item.source {
                                                 "\(item.sourceLabel) · \(item.amountLabel)"
+                                            } else if item.source.usesConfirmedHistory {
+                                                item.sourceLabel
                                             } else {
                                                 item.amountLabel
                                             }
@@ -1117,13 +1125,15 @@ struct QuickLogFoodSheet: View {
             .buttonStyle(.plain)
             .disabled(isSaving)
             .accessibilityLabel(
-                item.usualAmount.map { "Log \(item.name), \($0.label)" } ?? "Log \(item.name)")
+                recent.source.usesConfirmedHistory
+                    ? "Log \(item.name)"
+                    : item.usualAmount.map { "Log \(item.name), \($0.label)" } ?? "Log \(item.name)")
         }
     }
 
     private func recentFood(from item: DiaryFoodSuggestionItem) -> RecentFrequentFood {
-        let amount = item.usualAmount ?? item.draft.amount
-        let description = amount == item.draft.amount ? item.draft.portionDescription : nil
+        let amount = item.draft.fdcID == nil ? item.usualAmount ?? item.draft.amount : item.draft.amount
+        let description = item.draft.portionDescription
         return RecentFrequentFood(
             id: item.key, name: item.name, source: item.draft.source, fdcID: item.draft.fdcID,
             portionDescription: description,
@@ -1234,7 +1244,6 @@ struct QuickLogFoodSheet: View {
         amountUnit = selectedUsdaUnit ?? "g"
         savedPortionDescription = nil
         memberDrafts = [:]
-        usualAmounts = nil
         namedPortion = nil
     }
 
@@ -1251,7 +1260,6 @@ struct QuickLogFoodSheet: View {
             amountUnit = selectedUsdaUnit ?? "serving"
         }
         memberDrafts = [:]
-        usualAmounts = nil
         namedPortion = nil
         savedPortionDescription = item.portionDescription
         isEstimate = item.isEstimate
@@ -1263,11 +1271,22 @@ struct QuickLogFoodSheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let draft = item.draft(for: selectedPersonID)
+            let personID = selectedPersonID
+            let slot = selectedSlot
+            var draft = item.draft(for: personID)
+            if item.source.usesConfirmedHistory, let subject = item.source.historySubject {
+                let request = UsualAmountRequest(subject: subject, personIDs: [personID], slot: slot)
+                let defaults = await fetchUsualAmounts(request)
+                if let confirmed = defaults[personID] {
+                    draft.amount = confirmed
+                } else {
+                    draft.amount = Self.catalogDefault(await model.catalogNutrition(for: subject))
+                }
+            }
             let amount = draft.amount.map { (value: $0.value, unit: $0.unit) }
             try await model.saveFoodDraft(
-                draft, slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                assignments: buildAssignments(baseAmount: amount))
+                draft, slot: slot, existingMealID: slot == initialSlot ? initialMealID : nil,
+                assignments: [(personID, amount, 1)])
             dismiss()
         } catch {
             errorMessage = error.userMessage
@@ -1276,8 +1295,7 @@ struct QuickLogFoodSheet: View {
 
     private struct UsualAmountRequest: Equatable {
         let subject: DiaryHistorySubjectInput
-        let personID: String
-        let otherID: String?
+        let personIDs: [String]
         let slot: DiaryMealSlot
     }
 
@@ -1299,8 +1317,9 @@ struct QuickLogFoodSheet: View {
             return nil
         }
         return .init(
-            subject: catalogSubject, personID: selectedPersonID,
-            otherID: logForBoth ? otherPerson?.id : nil, slot: selectedSlot)
+            subject: catalogSubject,
+            personIDs: Set(model.people.map(\.id)).union([selectedPersonID]).sorted(),
+            slot: selectedSlot)
     }
 
     private var secondAmount: (value: Double, unit: String)? {
@@ -1310,20 +1329,24 @@ struct QuickLogFoodSheet: View {
 
     private func applyUsualAmounts() async {
         guard let request = usualAmountRequest else { return }
+        let defaults = await fetchUsualAmounts(request)
+        guard !Task.isCancelled, request == usualAmountRequest else { return }
+        usualAmounts = (request, defaults)
+    }
+
+    private func fetchUsualAmounts(_ request: UsualAmountRequest) async -> [String: DiaryAmount] {
         let response = try? await model.client.diaryUsualAmounts(
             .init(
                 subjects: [request.subject],
-                ledgerPartyIds: [request.personID, request.otherID].compactMap { $0 },
+                ledgerPartyIds: request.personIDs,
                 mealType: request.slot.wireMealType.map { MealType(rawValue: $0) }))
-        guard !Task.isCancelled, request == usualAmountRequest else { return }
-        let defaults = response?.amounts.reduce(into: [String: DiaryAmount]()) { defaults, item in
+        return response?.amounts.reduce(into: [String: DiaryAmount]()) { defaults, item in
             let amount =
                 if case .product = request.subject { item.lastConfirmedAmount } else { item.usualAmount }
             if let amount, amount.value.isFinite, amount.value > 0, !amount.unit.isEmpty {
                 defaults[item.ledgerPartyId] = DiaryAmount(value: amount.value, unit: amount.unit)
             }
-        }
-        usualAmounts = (request, defaults ?? [:])
+        } ?? [:]
     }
 
     private static func quantityText(_ value: Double) -> String {

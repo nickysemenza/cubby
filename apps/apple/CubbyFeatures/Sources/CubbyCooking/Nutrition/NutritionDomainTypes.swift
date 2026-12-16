@@ -697,12 +697,17 @@ enum MealHistoryExtractor {
                 }
 
                 let fdcID =
-                    (entry["usda"]?["fdcId"]?.doubleValue
-                    ?? entry["nutrients"]?["usda"]?["food"]?["fdcId"]?.doubleValue)
-                    .flatMap { Int(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
+                    kind == "manual"
+                    ? (entry["usda"]?["food"]?["fdcId"]?.doubleValue
+                        ?? entry["usda"]?["fdcId"]?.doubleValue
+                        ?? entry["nutrients"]?["usda"]?["food"]?["fdcId"]?.doubleValue)
+                        .flatMap { Int(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
+                    : nil
                 let portionDescription =
-                    entry["usda"]?["portionDescription"]?.stringValue
-                    ?? entry["nutrients"]?["usda"]?["portionDescription"]?.stringValue
+                    fdcID != nil
+                    ? entry["usda"]?["portionDescription"]?.stringValue
+                        ?? entry["nutrients"]?["usda"]?["portionDescription"]?.stringValue
+                    : nil
                 let key: String
                 let source: RecentFrequentFood.Source
                 switch kind {

@@ -26,6 +26,7 @@ import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import {
   recipeServingBoundsForRead,
+  recipeYieldServingBounds,
   resolveRecipeServingBounds,
 } from "~/lib/recipe-servings";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
@@ -267,6 +268,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     servings: draftServings,
     yield: parsedYield.data,
   });
+  const originalRange = recipe && recipeYieldServingBounds(recipe.yield);
   const previousServingBounds = recipe
     ? recipeServingBoundsForRead(recipe)
     : null;
@@ -795,6 +797,14 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             {mode === "edit" && <RecipeCookbookField form={form} />}
             <RecipeDefaultSubstituteField form={form} />
             <YieldServingsFields mode={mode} />
+            {originalRange?.upper != null &&
+              draftServings === originalRange.lower && (
+                <Description size="xs">
+                  The original yield serves {originalRange.lower}–
+                  {originalRange.upper}. The serving count of {draftServings}{" "}
+                  takes precedence. Clear Servings to use the yield.
+                </Description>
+              )}
             <Controller
               control={form.control}
               name="tags"

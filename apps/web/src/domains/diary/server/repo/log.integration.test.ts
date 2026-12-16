@@ -72,6 +72,7 @@ describe("logging in a meal slot", () => {
       const entries = [first, second].map((party, index) => ({
         ledgerPartyId: party.shortcode,
         sourceKind: "usda",
+        portionDescription: "One scoop",
         fdcId,
         amount: { value: index === 0 ? 25 : 50, unit },
         isEstimate: false,
@@ -104,6 +105,7 @@ describe("logging in a meal slot", () => {
           fiber,
           ...(unit === "g" ? { iron: 0 } : {}),
           usda: {
+            portionDescription: "One scoop",
             basis: { value: 100, unit },
             food: {
               description: "Synthetic USDA food",
@@ -166,6 +168,7 @@ describe("logging in a meal slot", () => {
         stock: () => null,
       });
       expect(suggestions[0]?.draft).toMatchObject({
+        portionDescription: "One scoop",
         sourceKind: "manual",
         fdcId,
       });

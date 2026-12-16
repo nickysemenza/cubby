@@ -1,5 +1,6 @@
 import type {
   DiaryFoodDraft,
+  DiaryLogInput,
   DiaryRecipeSuggestion,
 } from "@cubby/schemas/diary";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -107,22 +108,24 @@ import {
 import { DiaryRecipeSuggestions, DiarySuggestions } from "./diary-suggestions";
 import {
   FoodAmountEditor,
+  foodAmountUnits,
   formatFoodAmount,
   nutritionDisplaySource,
+  productFoodDefault,
 } from "./food-amount-editor";
-import {
-  BudgetImpactValue,
-  MealMacroInline,
-  SpokenMeasure,
-} from "./meal-contributions";
-import { amountRange } from "./meal-measurement";
-import { mealEstimateText } from "./meal-measurement";
+import { BudgetImpactValue, SpokenMeasure } from "./meal-contributions";
+import { amountRange, mealEstimateText } from "./meal-measurement";
 import {
   RecipeLogEditor,
   recentPreparationText,
   recipePreparationChoices,
 } from "./recipe-log-editor";
 import type { DiaryPreparationTarget } from "./shared-portion-balancer";
+import {
+  UsdaQuickLog,
+  usdaLogAmount,
+  type UsdaLogFood,
+} from "./usda-quick-log";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 export type FastLogMode =
@@ -149,6 +152,7 @@ type ProductLookupUpcOut = z.output<typeof productLookupUpcOut>;
 type MealDayOption = MealNutritionFood["meal"];
 
 type WhoSelection = LedgerPartyShortcode | "both";
+type LogFood = DiaryLogInput["entries"][number];
 
 type BrowserBarcodeResult = { rawValue?: string };
 type BrowserBarcodeDetector = {
@@ -306,12 +310,11 @@ function FastLogSheetContent({
   const selectedMeal = sortedDayMeals.find(
     (entry) => entry.id === selectedMealId,
   );
+  const selectedMealType = selectedMeal
+    ? fieldValueOf(selectedMeal.fields.mealType)
+    : null;
   const suggestionSlot =
-    selectedMealId === "new"
-      ? newSlotType
-      : selectedMeal
-        ? fieldValueOf(selectedMeal.fields.mealType)
-        : newSlotType;
+    selectedMealId === "new" || !selectedMeal ? newSlotType : selectedMealType;
   const suggestions = useQueries({
     queries: targetBudgets.flatMap(({ eater }) =>
       suggestionSlot
@@ -398,7 +401,7 @@ function FastLogSheetContent({
       buildInput: (
         eaterId: LedgerPartyShortcode,
         scale: number,
-      ) => DiaryFoodDraft | DiaryFoodDraft[],
+      ) => LogFood | LogFood[],
       successLabel: string,
       onlyFor?: LedgerPartyShortcode,
     ) => {
@@ -417,10 +420,15 @@ function FastLogSheetContent({
           const payload = buildInput(eater.id, i === 0 ? 1 : partnerScale);
           return Array.isArray(payload) ? payload : [payload];
         });
-        if (selectedMealId === "new") {
+        if (
+          selectedMealId === "new" ||
+          (selectedMealType &&
+            entries.some((entry) => entry.sourceKind === "usda"))
+        ) {
           const result = await logSlot.mutateAsync({
             date,
-            mealType: newSlotType,
+            mealType: selectedMealType ?? newSlotType,
+            targetMealId: selectedMealId === "new" ? undefined : selectedMealId,
             entries,
           });
           setSelectedMealId(result.mealId);
@@ -451,6 +459,7 @@ function FastLogSheetContent({
       targetBudgets,
       selectedMealId,
       newSlotType,
+      selectedMealType,
       date,
       logSlot,
       partnerScale,
@@ -595,7 +604,7 @@ function FastLogSheetContent({
               ) : null}
             </Row>
 
-            {who === "both" && budgets.length > 1 ? (
+            {who === "both" && budgets.length > 1 && mode !== "barcode" ? (
               <Row align="center" gap="xs" wrap>
                 <span className="text-2xs text-muted-foreground">
                   {budgets[1]!.eater.name} portion:
@@ -673,54 +682,68 @@ function FastLogSheetContent({
                   onSave={(items) =>
                     saveForSelectedEaters(
                       (eaterId) => {
-                        return items.map(
-                          ({ draft, amount }): DiaryFoodDraft => {
-                            const nextAmount =
-                              amount ??
-                              (draft.sourceKind === "manual"
-                                ? null
-                                : draft.amount);
-                            const evidence = draft.evidence;
-                            const repeated =
-                              evidence &&
-                              (draft.amount?.value !== nextAmount?.value ||
-                                draft.amount?.unit !== nextAmount?.unit)
-                                ? evidence.name ||
-                                  evidence.estimate ||
-                                  evidence.fdcId
-                                  ? {
-                                      name: evidence.name,
-                                      estimate: evidence.estimate,
-                                      fdcId: evidence.fdcId,
-                                    }
-                                  : undefined
-                                : evidence;
-                            if (draft.sourceKind === "manual") {
-                              const scale =
-                                amount &&
-                                draft.amount &&
-                                amount.unit === draft.amount.unit
-                                  ? amount.value / draft.amount.value
-                                  : 1;
+                        return items.map(({ draft, amount }): LogFood => {
+                          const nextAmount =
+                            amount ??
+                            (draft.sourceKind === "manual"
+                              ? null
+                              : draft.amount);
+                          const evidence = draft.evidence;
+                          const repeated =
+                            evidence &&
+                            (draft.amount?.value !== nextAmount?.value ||
+                              draft.amount?.unit !== nextAmount?.unit)
+                              ? evidence.name ||
+                                evidence.estimate ||
+                                evidence.fdcId
+                                ? {
+                                    name: evidence.name,
+                                    estimate: evidence.estimate,
+                                    fdcId: evidence.fdcId,
+                                  }
+                                : undefined
+                              : evidence;
+                          if (draft.sourceKind === "manual") {
+                            const usdaAmount = usdaLogAmount(amount);
+                            if (
+                              draft.fdcId &&
+                              usdaAmount &&
+                              usdaAmount.unit === draft.amount?.unit
+                            ) {
                               return {
-                                ...draft,
-                                evidence: repeated,
-                                amount,
                                 ledgerPartyId: eaterId,
-                                nutrients: scaleManualNutrients(
-                                  draft.nutrients,
-                                  scale,
-                                ),
+                                sourceKind: "usda",
+                                fdcId: draft.fdcId,
+                                amount: usdaAmount,
+                                portionDescription: draft.portionDescription,
+                                evidence: repeated,
+                                isEstimate: draft.isEstimate,
                               };
                             }
+                            const scale =
+                              amount &&
+                              draft.amount &&
+                              amount.unit === draft.amount.unit
+                                ? amount.value / draft.amount.value
+                                : 1;
                             return {
                               ...draft,
                               evidence: repeated,
+                              amount,
                               ledgerPartyId: eaterId,
-                              amount: amount ?? draft.amount,
+                              nutrients: scaleManualNutrients(
+                                draft.nutrients,
+                                scale,
+                              ),
                             };
-                          },
-                        );
+                          }
+                          return {
+                            ...draft,
+                            evidence: repeated,
+                            ledgerPartyId: eaterId,
+                            amount: amount ?? draft.amount,
+                          };
+                        });
                       },
                       "Foods",
                       member.id,
@@ -729,10 +752,62 @@ function FastLogSheetContent({
                 />
               );
             })}
+            onPickUsda={(food, name) =>
+              saveForSelectedEaters(
+                (eaterId, scale) => scaleUsdaFood(food, eaterId, scale),
+                name,
+              )
+            }
             onQuickLogItem={(item) => {
               if (item.sourceKind === "recipe") {
                 openRecipe(item.recipeId, item.name);
                 return;
+              }
+              if (item.sourceKind === "manual" && item.fdcId) {
+                const amount = usdaLogAmount(item.amount);
+                if (amount) {
+                  const matchingDraft = suggestions
+                    .flatMap(({ data }) => data?.foods ?? [])
+                    .find(
+                      ({ draft }) =>
+                        draft.sourceKind === "manual" &&
+                        draft.fdcId === item.fdcId &&
+                        draft.amount?.unit === amount.unit &&
+                        draft.amount.value === amount.value &&
+                        draft.portionDescription,
+                    )?.draft;
+                  const matchingEntries = recentWindowQuery.data
+                    ?.toSorted((a, b) => b.date.localeCompare(a.date))
+                    .flatMap((record) => record.foodEntries)
+                    .filter(
+                      (entry) =>
+                        entry.usda?.fdcId === item.fdcId &&
+                        entry.amount?.unit === amount.unit &&
+                        entry.amount.value === amount.value,
+                    );
+                  const match =
+                    matchingEntries?.find(
+                      (entry) => entry.ledgerPartyId === primaryEaterId,
+                    ) ?? matchingEntries?.[0];
+                  const serving = match?.evidence?.serving;
+                  const food: UsdaLogFood = {
+                    sourceKind: "usda",
+                    fdcId: item.fdcId,
+                    amount,
+                    portionDescription:
+                      serving?.unit ??
+                      (matchingDraft?.sourceKind === "manual"
+                        ? matchingDraft.portionDescription
+                        : undefined),
+                    evidence: serving ? { serving } : undefined,
+                    isEstimate: item.isEstimate,
+                  };
+                  void saveForSelectedEaters(
+                    (eaterId, scale) => scaleUsdaFood(food, eaterId, scale),
+                    item.name,
+                  );
+                  return;
+                }
               }
               void saveForSelectedEaters((eaterId, scale) => {
                 if (item.sourceKind === "product") {
@@ -839,22 +914,20 @@ function FastLogSheetContent({
         {mode === "barcode" ? (
           <BarcodeLogPanel
             targetBudgets={targetBudgets}
-            partnerScale={partnerScale}
+            mealType={suggestionSlot ?? undefined}
             isSubmitting={isSubmitting}
-            onLogProduct={(productId, productName, amount) => {
-              void saveForSelectedEaters(
-                (eaterId, scale) => ({
+            onLogProduct={(productId, productName, amountsByEater) => {
+              void saveForSelectedEaters((eaterId) => {
+                const amount = amountsByEater.get(eaterId);
+                if (!amount) return [];
+                return {
                   ledgerPartyId: eaterId,
                   sourceKind: "product",
                   productId,
-                  amount: {
-                    value: Math.round(amount.value * scale * 100) / 100,
-                    unit: amount.unit,
-                  },
+                  amount,
                   isEstimate: false,
-                }),
-                productName,
-              ).then((saved) => {
+                };
+              }, productName).then((saved) => {
                 if (saved) onClose();
               });
             }}
@@ -942,6 +1015,26 @@ function buildNutrientsFromDraft(draft: ParsedFoodDraft): MealFoodNutrients {
   return out;
 }
 
+function scaleUsdaFood(
+  food: UsdaLogFood,
+  ledgerPartyId: LedgerPartyShortcode,
+  scale: number,
+): LogFood {
+  const serving = food.evidence?.serving;
+  return {
+    ...food,
+    ledgerPartyId,
+    amount: { ...food.amount, value: food.amount.value * scale },
+    evidence:
+      serving && scale !== 1
+        ? {
+            ...food.evidence,
+            serving: { ...serving, value: serving.value * scale },
+          }
+        : food.evidence,
+  };
+}
+
 async function saveMultipleDrafts(
   items: readonly ParsedFoodDraft[],
   saveForSelectedEaters: (
@@ -974,13 +1067,15 @@ async function saveMultipleDrafts(
 function LiveBudgetImpactStrip({
   targetBudgets,
   baseDelta,
-  partnerScale,
+  partnerScale = 1,
+  memberDeltas,
 }: {
   targetBudgets: readonly DiaryPersonBudget[];
-  baseDelta: BudgetDelta | null;
-  partnerScale: number;
+  baseDelta?: BudgetDelta | null;
+  partnerScale?: number;
+  memberDeltas?: ReadonlyMap<LedgerPartyShortcode, BudgetDelta>;
 }) {
-  if (targetBudgets.length === 0 || !baseDelta) {
+  if (targetBudgets.length === 0 || (!baseDelta && !memberDeltas?.size)) {
     return null;
   }
   return (
@@ -998,7 +1093,9 @@ function LiveBudgetImpactStrip({
       >
         {targetBudgets.map((budget, index) => {
           const scale = index === 0 ? 1 : partnerScale;
-          const impact = computeBudgetImpact(budget, baseDelta, scale);
+          const delta = memberDeltas?.get(budget.eater.id) ?? baseDelta;
+          if (!delta) return null;
+          const impact = computeBudgetImpact(budget, delta, scale);
           return (
             <div
               key={budget.eater.id}
@@ -1039,6 +1136,7 @@ function CatalogFoodAmounts({
   isSubmitting,
   submitLabel,
   onSubmit,
+  targetBudgets,
 }: {
   food:
     | { kind: "product"; id: ProductShortcode }
@@ -1047,14 +1145,11 @@ function CatalogFoodAmounts({
   mealType?: MealType;
   isSubmitting: boolean;
   submitLabel: string;
+  targetBudgets?: readonly DiaryPersonBudget[];
   onSubmit: (
     amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
   ) => void;
 }) {
-  const defaultAmount: MealFoodAmount =
-    food.kind === "ingredient"
-      ? { value: 100, unit: "g" }
-      : { value: 1, unit: "serving" };
   const usualInput =
     eaters.length > 0
       ? {
@@ -1079,27 +1174,13 @@ function CatalogFoodAmounts({
     Record<string, MealFoodAmount | null | undefined>
   >({});
 
-  const resolvedAmounts = new Map<
-    LedgerPartyShortcode,
-    MealFoodAmount | null
-  >();
-  for (const { id } of eaters) {
-    if (Object.hasOwn(edited, id)) {
-      resolvedAmounts.set(id, edited[id] ?? null);
-    } else {
-      const usual = usualAmounts.data?.amounts.find(
-        (row) => row.ledgerPartyId === id,
-      )?.usualAmount;
-      resolvedAmounts.set(id, usual ?? defaultAmount);
-    }
-  }
-
-  const product = useQuery(
+  const productQuery = useQuery(
     entityDetailFor("product").queryOptions(
       food.kind === "product" ? food.id : "",
       { enabled: food.kind === "product" },
     ),
-  ).data;
+  );
+  const product = productQuery.data;
   const ingredient = useQuery(
     entityDetailFor("ingredient").queryOptions(
       food.kind === "ingredient" ? food.id : "",
@@ -1112,8 +1193,8 @@ function CatalogFoodAmounts({
       | NonNullable<typeof ingredient>["product"][number],
   ) => ({
     ...record,
-    food: fieldValueOf(record.fields.food),
-    price: fieldValueOf(record.fields.price),
+    food: fieldValueOf(record.fields.food) ?? null,
+    price: fieldValueOf(record.fields.price) ?? null,
   });
   const source = product
     ? { kind: "product" as const, product: toMappedProduct(product) }
@@ -1126,8 +1207,40 @@ function CatalogFoodAmounts({
           },
         }
       : null;
+  const selectedProduct = source?.kind === "product" ? source.product : null;
+  const mappings = selectedProduct
+    ? getAllUnitMappingsFromProduct(selectedProduct)
+    : [];
+  const suggestedUnits = foodAmountUnits(mappings);
+  const resolvedAmounts = new Map<
+    LedgerPartyShortcode,
+    MealFoodAmount | null
+  >();
+  for (const { id } of eaters) {
+    if (Object.hasOwn(edited, id)) {
+      resolvedAmounts.set(id, edited[id] ?? null);
+    } else {
+      const history = usualAmounts.data?.amounts.find(
+        (row) => row.ledgerPartyId === id,
+      );
+      resolvedAmounts.set(
+        id,
+        food.kind === "product"
+          ? productFoodDefault(
+              history?.lastConfirmedAmount,
+              mappings,
+              selectedProduct?.food,
+            )
+          : (history?.usualAmount ?? { value: 100, unit: "g" }),
+      );
+    }
+  }
+
   const display =
-    product?.nutritionDisplay ?? ingredient?.nutritionProduct?.display;
+    product?.nutritionDisplay ??
+    (ingredient?.product.length === 1
+      ? ingredient.nutritionProduct?.display
+      : undefined);
   const brand = product ? fieldValueOf(product.fields.brandName) : null;
   const energy = display?.rows.find((row) => row.key === "kcal");
   const cue = [
@@ -1140,7 +1253,7 @@ function CatalogFoodAmounts({
   const nutritionFix =
     food.kind === "product"
       ? ({ kind: "product", productId: food.id } as const)
-      : ingredient?.nutritionProduct
+      : ingredient?.product.length === 1 && ingredient.nutritionProduct
         ? ({
             kind: "product",
             productId: ingredient.nutritionProduct.productId,
@@ -1149,12 +1262,24 @@ function CatalogFoodAmounts({
   const allValid =
     eaters.length > 0 && eaters.every(({ id }) => resolvedAmounts.get(id));
 
+  if (usualAmounts.isLoading || productQuery.isLoading) {
+    return <Description size="xs">Loading portions…</Description>;
+  }
+  const portions = eaters.map(({ id, name }) => {
+    const amount = resolvedAmounts.get(id) ?? null;
+    const estimate = source ? calculateFoodAmount(amount, source) : null;
+    return { id, name, amount, estimate };
+  });
+  const memberDeltas = new Map(
+    portions.flatMap(({ id, estimate }) =>
+      estimate ? [[id, deltaFromTotals(estimate.totals)] as const] : [],
+    ),
+  );
+
   return (
     <Stack gap="sm">
       {cue && <Description size="xs">{cue}</Description>}
-      {eaters.map(({ id, name }) => {
-        const amount = resolvedAmounts.get(id) ?? null;
-        const estimate = source ? calculateFoodAmount(amount, source) : null;
+      {portions.map(({ id, name, amount, estimate }) => {
         return (
           <Stack key={id} gap="xs">
             {eaters.length > 1 && (
@@ -1168,7 +1293,10 @@ function CatalogFoodAmounts({
                 setEdited((prev) => ({ ...prev, [id]: next }))
               }
               sourceKind={food.kind}
+              food={selectedProduct?.food}
+              suggestedUnits={suggestedUnits}
               estimate={estimate}
+              calories={estimate?.totals.nutrition.kcal}
               nutritionProvenance={nutritionDisplaySource(display)}
               nutritionUnavailable={
                 !!source &&
@@ -1179,6 +1307,12 @@ function CatalogFoodAmounts({
           </Stack>
         );
       })}
+      {targetBudgets && (
+        <LiveBudgetImpactStrip
+          targetBudgets={targetBudgets}
+          memberDeltas={memberDeltas}
+        />
+      )}
       <Row justify="end">
         <Button
           type="button"
@@ -1215,6 +1349,7 @@ function RecentAndSearchPanel({
   onPickProduct,
   onPickIngredient,
   onPickRecipe,
+  onPickUsda,
 }: {
   recentMeals: ListRowOf<"meal">[] | undefined;
   isLoading: boolean;
@@ -1241,12 +1376,13 @@ function RecentAndSearchPanel({
     name: string,
     amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
   ) => Promise<boolean>;
+  onPickUsda: (food: UsdaLogFood, name: string) => Promise<boolean>;
   onPickRecipe: (recipeId: RecipeShortcode, name: string) => void;
 }) {
   const [filterText, setFilterText] = useState("");
   const [listMode, setListMode] = useState<"frequent" | "recent">("frequent");
   const [catalogKind, setCatalogKind] = useState<
-    "product" | "ingredient" | "recipe"
+    "product" | "ingredient" | "recipe" | "usda"
   >("product");
   const [selectedProduct, setSelectedProduct] = useState<{
     id: ProductShortcode;
@@ -1283,33 +1419,36 @@ function RecentAndSearchPanel({
 
   return (
     <Stack gap="md">
-      {/* Direct Cubby catalog search (Product / Ingredient / Recipe) */}
       <div>
         <Stack gap="sm">
           <Row align="center" justify="between" gap="xs" wrap>
             <span className="text-xs font-semibold text-foreground-strong">
-              Search Cubby foods
+              Find food
             </span>
             <Row gap="xs">
-              {(["product", "ingredient", "recipe"] as const).map((kind) => (
-                <Button
-                  key={kind}
-                  type="button"
-                  size="xs"
-                  variant={catalogKind === kind ? "default" : "ghost"}
-                  onClick={() => {
-                    setCatalogKind(kind);
-                    setSelectedProduct(null);
-                    setSelectedIngredient(null);
-                  }}
-                >
-                  {kind === "product"
-                    ? "Product"
-                    : kind === "ingredient"
-                      ? "Ingredient"
-                      : "Recipe"}
-                </Button>
-              ))}
+              {(["product", "ingredient", "recipe", "usda"] as const).map(
+                (kind) => (
+                  <Button
+                    key={kind}
+                    type="button"
+                    size="xs"
+                    variant={catalogKind === kind ? "default" : "ghost"}
+                    onClick={() => {
+                      setCatalogKind(kind);
+                      setSelectedProduct(null);
+                      setSelectedIngredient(null);
+                    }}
+                  >
+                    {kind === "product"
+                      ? "Product"
+                      : kind === "ingredient"
+                        ? "Ingredient"
+                        : kind === "recipe"
+                          ? "Recipe"
+                          : "USDA"}
+                  </Button>
+                ),
+              )}
             </Row>
           </Row>
 
@@ -1381,6 +1520,8 @@ function RecentAndSearchPanel({
                 />
               ) : null}
             </>
+          ) : catalogKind === "usda" ? (
+            <UsdaQuickLog isSubmitting={isSubmitting} onLog={onPickUsda} />
           ) : (
             <EntityReferencePicker
               entity="recipe"
@@ -1733,17 +1874,17 @@ function QuickMacrosPanel({
 
 function BarcodeLogPanel({
   targetBudgets,
-  partnerScale,
+  mealType,
   isSubmitting,
   onLogProduct,
 }: {
   targetBudgets: readonly DiaryPersonBudget[];
-  partnerScale: number;
+  mealType?: MealType;
   isSubmitting: boolean;
   onLogProduct: (
     productId: ProductShortcode,
     name: string,
-    amount: MealFoodAmount,
+    amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
   ) => void;
 }) {
   const [codeInput, setCodeInput] = useState("");
@@ -1757,10 +1898,6 @@ function BarcodeLogPanel({
   const [resolvedProductName, setResolvedProductName] = useState<string | null>(
     null,
   );
-  const [amount, setAmount] = useState<MealFoodAmount | null>({
-    value: 1,
-    unit: "serving",
-  });
   const [scanning, setScanning] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -1824,45 +1961,6 @@ function BarcodeLogPanel({
       },
     }),
   );
-
-  const productDetail = useQuery(
-    entityDetailFor("product").queryOptions(resolvedProductId ?? "", {
-      enabled: resolvedProductId != null,
-    }),
-  );
-
-  const productCalculation = useMemo(() => {
-    if (!productDetail.data || !amount) return null;
-    const food = fieldValueOf(productDetail.data.fields.food) ?? null;
-    const price = fieldValueOf(productDetail.data.fields.price) ?? null;
-    return calculateFoodAmount(amount, {
-      kind: "product",
-      product: { ...productDetail.data, food, price },
-    });
-  }, [productDetail.data, amount]);
-
-  const suggestedUnits = useMemo(() => {
-    if (!productDetail.data) return [];
-    const food = fieldValueOf(productDetail.data.fields.food) ?? null;
-    const price = fieldValueOf(productDetail.data.fields.price) ?? null;
-    const mappings = getAllUnitMappingsFromProduct({
-      ...productDetail.data,
-      food,
-      price,
-    });
-    return [
-      ...new Set(
-        mappings
-          .flatMap((m) => [m.a.unit, m.b.unit])
-          .filter(
-            (u) =>
-              u !== "dollar" &&
-              u !== "kcal" &&
-              !/^(g|mg|ug|µg|mcg|iu|kj)\s+\S/i.test(u),
-          ),
-      ),
-    ];
-  }, [productDetail.data]);
 
   const startCamera = async () => {
     setCameraError(null);
@@ -2045,56 +2143,30 @@ function BarcodeLogPanel({
             <Row align="center" justify="between" gap="sm">
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold text-foreground-strong">
-                  {resolvedProductName ?? productDetail.data?.name ?? "Product"}
+                  {resolvedProductName ?? "Product"}
                 </div>
-                {productCalculation ? (
-                  <div className="font-mono text-xs text-muted-foreground tabular-nums">
-                    <MealMacroInline
-                      nutrition={productCalculation.totals.nutrition}
-                    />
-                  </div>
-                ) : null}
               </div>
               <Badge variant="positive" size="xs">
                 Matched
               </Badge>
             </Row>
 
-            <FoodAmountEditor
-              amount={amount}
-              onChange={setAmount}
-              sourceKind="product"
-              suggestedUnits={suggestedUnits}
-              estimate={productCalculation}
-            />
-
-            <LiveBudgetImpactStrip
+            <CatalogFoodAmounts
+              key={resolvedProductId}
+              food={{ kind: "product", id: resolvedProductId }}
+              eaters={targetBudgets.map(({ eater }) => eater)}
+              mealType={mealType}
               targetBudgets={targetBudgets}
-              partnerScale={partnerScale}
-              baseDelta={
-                productCalculation
-                  ? deltaFromTotals(productCalculation.totals)
-                  : null
+              isSubmitting={isSubmitting}
+              submitLabel={isSubmitting ? "Logging…" : "Log scanned food"}
+              onSubmit={(amounts) =>
+                onLogProduct(
+                  resolvedProductId,
+                  resolvedProductName ?? "Product",
+                  amounts,
+                )
               }
             />
-
-            <Row justify="end">
-              <Button
-                type="button"
-                disabled={!amount || isSubmitting}
-                onClick={() => {
-                  if (!amount) return;
-                  onLogProduct(
-                    resolvedProductId,
-                    resolvedProductName ?? "Product",
-                    amount,
-                  );
-                }}
-              >
-                <AddIcon className="size-3.5" />
-                {isSubmitting ? "Logging…" : "Log scanned food"}
-              </Button>
-            </Row>
           </Stack>
         </Panel>
       ) : null}

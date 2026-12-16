@@ -4,7 +4,6 @@
  * the published figure for sort, filter and footer totals.
  */
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { InventoryId } from "@cubby/schemas/identifiers";
 import {
   OWNER_FILTER_HOUSEHOLD,
   OWNER_FILTER_UNKNOWN,
@@ -29,6 +28,13 @@ import { loadInventoryValuationFacts } from "./valuation";
 const inventoryValuationCompute =
   (usdaClient?: UsdaFoodBatchPort): DerivedCompute =>
   async (db, ids) => {
+    // A receipt may be split between shelves. Include every live sibling in
+    // the quantity check even when the publication batch ends mid-product.
+    const requested = ids.map((id) => parseEntityId("inventory", id));
+    const products = unwrapDb(db)
+      .select({ id: inventoryEntry.productId })
+      .from(inventoryEntry)
+      .where(inArray(inventoryEntry.id, requested));
     const rows = await unwrapDb(db)
       .select({
         id: inventoryEntry.id,
@@ -41,14 +47,15 @@ const inventoryValuationCompute =
       .from(inventoryEntry)
       .where(
         and(
-          // SAFETY: the drain passes ids of `inventory.valuation` marks only.
-          inArray(inventoryEntry.id, ids as InventoryId[]),
+          inArray(inventoryEntry.productId, products),
           notDeleted(inventoryEntry),
         ),
       );
     const valuations = await loadInventoryValuationFacts(db, rows, usdaClient);
     const out = new Map<string, DerivedComputed>();
+    const admitted = new Set(requested);
     for (const row of rows) {
+      if (!admitted.has(row.id)) continue;
       const facts = valuations.get(row.id);
       if (!facts)
         throw new Error("Inventory valuation omitted an admitted row");

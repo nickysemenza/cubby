@@ -5,10 +5,7 @@ import type {
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import {
-  inventoryAcquisitionValuationFacts,
-  type InventoryValuationBasis,
-} from "@cubby/schemas/inventory";
+import { inventoryAcquisitionValuationFacts } from "@cubby/schemas/inventory";
 import { inventoryValuationFacts } from "@cubby/schemas/inventory-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { round2 } from "@cubby/schemas/values/money";
@@ -64,12 +61,13 @@ export function inventoryValuationGap(
   return (facts.success ? facts.data.gap : null) ?? "unknown";
 }
 
-export function inventoryValuationBasis(
-  evidence: unknown,
-): InventoryValuationBasis | null {
+export function inventoryValuationBasis(evidence: unknown) {
   const facts =
     inventoryAcquisitionValuationFacts.shape.evidence.safeParse(evidence);
-  return facts.success ? facts.data.basis : null;
+  return {
+    valuationBasis: facts.success ? facts.data.basis : null,
+    replacementValue: facts.success ? facts.data.replacementValue : null,
+  };
 }
 
 export async function loadPublishedInventoryValuations(
@@ -146,8 +144,8 @@ export const priceInventoryGroup = (
     lines.push(line);
     linesByPurchase.set(line.purchaseId, lines);
   }
-  return amounts.map((amount, index) => {
-    const row = rows[index]!;
+  const claimed = new Map<ExpenseId, number>();
+  const allocations = rows.map((row, index) => {
     const converted = conversions.isOk() ? conversions.value[index] : undefined;
     const each =
       converted?.ok && Number.isFinite(converted.value)
@@ -161,10 +159,17 @@ export const priceInventoryGroup = (
       : purchaseLines?.length === 1
         ? purchaseLines[0]
         : undefined;
-    // A single receipt can substantiate only the quantity on its line.
+    if (source && each != null)
+      claimed.set(source.id, (claimed.get(source.id) ?? 0) + each);
+    return { each, source };
+  });
+  return allocations.map(({ each, source }, index) => {
+    const amount = amounts[index]!;
+    // Never award the receipt to whichever shelf the database returned first.
     const exact =
       pricedLine(source) &&
-      (each === null || each <= source.quantity * (1 + 1e-9))
+      each !== null &&
+      (claimed.get(source.id) ?? 0) <= source.quantity * (1 + 1e-9)
         ? source
         : null;
     const price = exact ? exact.cost / exact.quantity : averagePrice;

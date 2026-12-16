@@ -60,7 +60,8 @@ interface ValuationInventoryRow {
   id: InventoryId;
   locationId: LocationId;
   valuation: number | null;
-  valuationBasis?: ReturnType<typeof inventoryValuationBasis>;
+  valuationBasis?: ReturnType<typeof inventoryValuationBasis>["valuationBasis"];
+  replacementValue?: number | null;
   valuationGap?: ReturnType<typeof inventoryValuationGap>;
   /** Fixtures roll up apart from countable stock — the rollup splits on this. */
   placement: "stock" | "installed";
@@ -161,7 +162,7 @@ const loadLocationValuationInputs = async (
         placement,
         productName,
         valuation,
-        valuationBasis: inventoryValuationBasis(facts?.evidence),
+        ...inventoryValuationBasis(facts?.evidence),
         valuationGap:
           valuation === null
             ? inventoryValuationGap(facts?.evidence)

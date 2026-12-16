@@ -134,15 +134,23 @@ describe("rollupLocationValuations", () => {
   it("counts receipt and average basis across descendants, including free stock", () => {
     const valuations = rollupLocationValuations(
       [
-        { ...item("bin", 0), valuationBasis: "receipt" },
+        { ...item("bin", 0), valuationBasis: "receipt", replacementValue: 0 },
         { ...item("bin", 14), valuationBasis: "average_paid" },
-        { ...fixture("room", 25), valuationBasis: "receipt" },
+        {
+          ...fixture("room", 25),
+          valuationBasis: "receipt",
+          replacementValue: 30,
+        },
       ],
       [loc("room"), loc("bin", "room")],
     );
     expect(valuations.get(testEntityId("location", "room"))?.basis).toEqual({
       direct: { receipt: 0, averagePaid: 0 },
-      total: { receipt: 1, averagePaid: 1 },
+      total: {
+        receipt: 1,
+        averagePaid: 1,
+        replacement: { value: 0, count: 1 },
+      },
     });
   });
 

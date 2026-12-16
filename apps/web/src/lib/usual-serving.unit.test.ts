@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { learnUsualServing, type ServingObservation } from "./usual-serving";
+import {
+  lastConfirmedAmount,
+  learnUsualServing,
+  type ServingObservation,
+} from "./usual-serving";
 
 const entry = (
   day: number,
@@ -17,6 +21,18 @@ const entry = (
     ...rest,
   };
 };
+
+it("keeps the last confirmed amount separate from the most common or assumed amount", () => {
+  expect(
+    lastConfirmedAmount([
+      entry(3, 90),
+      entry(2, 60),
+      entry(1, 60),
+      entry(4, 100, { intakeState: "assumed_eaten" }),
+      entry(5, 20, { intakeState: "planned" }),
+    ]),
+  ).toEqual({ value: 90, unit: "g" });
+});
 
 describe("learnUsualServing", () => {
   it("picks the most frequent amount over the latest one", () => {

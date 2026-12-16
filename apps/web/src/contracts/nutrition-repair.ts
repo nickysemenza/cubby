@@ -42,7 +42,13 @@ export const repairSelection = z.strictObject({
 export const repairPreview = z.object({
   revision: z.string(),
   products: z.array(
-    z.object({ id: productShortcode, name: z.string(), change: repairProduct }),
+    z.object({
+      id: productShortcode,
+      name: z.string(),
+      genericReference: z.string().optional(),
+      deliberateSelection: z.boolean().optional(),
+      change: repairProduct,
+    }),
   ),
   comparisons: z.array(
     z.object({
@@ -61,6 +67,48 @@ export const repairPreview = z.object({
       date: z.string(),
       mealId: z.string(),
       name: z.string(),
+    }),
+  ),
+});
+
+const catalogCursor = z.strictObject({
+  id: productShortcode,
+  priority: z.int().min(0).max(3),
+  today: z.iso.date(),
+});
+export const catalogRequest = z.strictObject({
+  after: catalogCursor.optional(),
+  limit: z.int().positive().max(20).optional(),
+});
+export const catalogProgress = z.object({
+  considered: z.number(),
+  nextCursor: catalogCursor.nullable(),
+});
+export const catalogPreview = catalogProgress.extend({
+  revision: z.string(),
+  ingredients: z.array(
+    z.object({
+      ingredientId: ingredientShortcode,
+      ingredientName: z.string(),
+      recipes: repairPreview.shape.recipes,
+      portions: repairPreview.shape.portions,
+      products: z.array(
+        z.object({
+          id: productShortcode,
+          name: z.string(),
+          use: z.string(),
+          existingServing: z.string().nullable(),
+          namedPortionCount: z.number(),
+          proposedServing: z
+            .object({ basis: z.string(), source: z.string() })
+            .nullable(),
+          change: repairProduct.optional(),
+          deliberateSelection: z.boolean(),
+          candidateFdcIds: z.array(fdcId),
+          requestPackageLabel: z.boolean(),
+          gaps: z.array(z.string()),
+        }),
+      ),
     }),
   ),
 });

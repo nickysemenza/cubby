@@ -12,54 +12,14 @@ import { loadAllGtins } from "~/domains/product/server/repo/gtin";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
 import { getProductUsdaSuggestionSource } from "~/domains/product/server/repo/usda-suggestion-source";
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
+import { genericReferenceId } from "~/lib/label-nutrition";
 import { productServingGrams } from "~/lib/meal-food-nutrition";
+import { referenceName } from "~/lib/produce-reference";
 import { unitMappingsFromFood, usdaServing } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 export type FoodLookup = Pick<USDAClient, "findFoodsBatch" | "listFoods">;
 
-// Require an exact fresh produce name after removing packaging words.
-// Preparations, flavors and varieties must never disappear during matching.
-const produce = new Map(
-  Object.entries({
-    lime: "Limes, raw",
-    lemon: "Lemons, raw",
-    blackberry: "Blackberries, raw",
-    blueberry: "Blueberries, raw",
-    raspberry: "Raspberries, raw",
-    strawberry: "Strawberries, raw",
-    banana: "Bananas, raw",
-    avocado: "Avocados, raw, all commercial varieties",
-    carrot: "Carrots, raw",
-    broccoli: "Broccoli, raw",
-    spinach: "Spinach, raw",
-    onion: "Onions, raw",
-    "yellow onion": "Onions, raw",
-    garlic: "Garlic, raw",
-    potato: "Potatoes, flesh and skin, raw",
-    celery: "Celery, raw",
-    cauliflower: "Cauliflower, raw",
-  }),
-);
-function referenceName(name: string, ingredient: string) {
-  const clean = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/\b\d+(?:\.\d+)?\s*(?:lbs?|oz|kg|g|ct|each)\b/gu, " ")
-      .replace(
-        /\b(?:fresh|raw|organic|organics|produce|prepacked|bagged|bag|each|whole|loose)\b/gu,
-        " ",
-      )
-      .replace(/[ ,–-]+/gu, " ")
-      .trim()
-      .replace(/ies$/u, "y")
-      .replace(/potatoes$/u, "potato")
-      .replace(/s$/u, "");
-  const key = clean(ingredient);
-  const product = clean(name);
-  if (product !== key) return;
-  return produce.get(key);
-}
 export function servingText(food: FoodSummaryCompact) {
   const serving = usdaServing(unitMappingsFromFood(food));
   if (!serving) return null;
@@ -201,6 +161,15 @@ export async function reviewBrandedFood(
   };
 }
 
+function titleServingGrams(name: string) {
+  const titleServings = [
+    ...name.matchAll(
+      /\b(?:serving size|1 serving)\s*[:=(]?\s*(\d+(?:\.\d+)?)\s*(?:g|grams?)\b(?!\s*(?:of\s+)?(?:protein|fat|carbs?|sugar|fiber))/giu,
+    ),
+  ];
+  return titleServings.length === 1 ? Number(titleServings[0]?.[1]) : 0;
+}
+
 type Candidate = {
   rowId: ProductId;
   name: string;
@@ -233,8 +202,15 @@ export async function discoverFoods(
   const missing = rows.filter(
     (r) => !r.fdc && !byId.get(r.rowId)?.food && !r.hasLabelNutrition,
   );
+  // A confirmed barcode can supersede a generic reference after purchase.
+  const upgrades = rows.filter(
+    (r) =>
+      r.fdc && genericReferenceId(byId.get(r.rowId)?.food ?? null) === r.fdc,
+  );
   const codes = [
-    ...new Set(missing.flatMap((r) => gtins.get(r.rowId) ?? [])),
+    ...new Set(
+      [...missing, ...upgrades].flatMap((r) => gtins.get(r.rowId) ?? []),
+    ),
   ].slice(0, 100);
   const exact = new Map<string, FoodSummary>();
   if (codes.length) {
@@ -283,19 +259,16 @@ export async function discoverFoods(
   for (const r of rows) {
     const product = byId.get(r.rowId);
     if (!product || product.labelNutrition) continue;
-    const titleServings = [
-      ...r.name.matchAll(
-        /\b(?:serving size|1 serving)\s*[:=(]?\s*(\d+(?:\.\d+)?)\s*(?:g|grams?)\b(?!\s*(?:of\s+)?(?:protein|fat|carbs?|sugar|fiber))/giu,
-      ),
-    ];
-    const serving =
-      titleServings.length === 1 ? Number(titleServings[0]?.[1]) : 0;
+    const serving = titleServingGrams(r.name);
     const hasServing =
       productServingGrams(product) ||
       product.unitMappings.some((m) =>
         [m.a, m.b].some((a) => /^servings?$/iu.test(a.unit)),
       );
-    if (product.food) {
+    const aliases = gtins.get(r.rowId) ?? [];
+    const hits = aliases.flatMap((k) => exact.get(k) ?? []);
+    const upgrade = upgrades.includes(r) && hits.length > 0;
+    if (product.food && !upgrade) {
       // USDA servings are live conversions, never copy them into manual mappings.
       if (
         serving > 0 &&
@@ -309,9 +282,7 @@ export async function discoverFoods(
         });
       continue;
     }
-    if (r.fdc) continue;
-    const aliases = gtins.get(r.rowId) ?? [];
-    const hits = aliases.flatMap((k) => exact.get(k) ?? []);
+    if (r.fdc && !upgrade) continue;
     if (
       new Set(hits.map((h) => h.fdc_id)).size > 1 ||
       aliases.some((k) => !codes.includes(k))
@@ -337,7 +308,9 @@ export async function discoverFoods(
         : {}),
       source: [
         hits.length
-          ? "USDA barcode match"
+          ? upgrade
+            ? "USDA barcode match · replaces generic reference"
+            : "USDA barcode match"
           : food.foodInfo.data_type === "foundation_food"
             ? "USDA Foundation reference · confirm raw form"
             : "USDA generic reference · confirm raw form",

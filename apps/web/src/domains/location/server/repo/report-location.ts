@@ -79,6 +79,7 @@ export async function locationContentsValuationReport(
   const totalItems = valuation?.totalItemCount ?? location.totalItemCount ?? 0;
   const children = location.children ?? [];
   const pricingNote = formatPricingCountsSummary(valuation?.total);
+  const replacement = basis.data?.total.replacement;
 
   return [
     {
@@ -101,6 +102,14 @@ export async function locationContentsValuationReport(
       kind: "note",
       text: `${countLabel(totalItems, "item")}${children.length > 0 ? ` across ${children.length} ${locationChildGroupLabel(children.map((child) => child.type)).toLowerCase()}` : ""}`,
     },
+    ...(replacement
+      ? [
+          {
+            kind: "note" as const,
+            text: `Replacement estimate: ${formatCurrency(replacement.value, 2, { fixedCents: true })} for ${replacement.count} of ${totalItems} items with a separate price.`,
+          },
+        ]
+      : []),
     ...(pricingNote ? [{ kind: "note" as const, text: pricingNote }] : []),
     ...(basis.success &&
     (basis.data.total.receipt > 0 || basis.data.total.averagePaid > 0)
@@ -125,7 +134,7 @@ export async function locationContentsValuationReport(
       ? [
           {
             kind: "table" as const,
-            title: "Direct items by brandName",
+            title: "Direct items by manufacturer",
             columns: ["Manufacturer", "Value"],
             rows: breakdown.map((row) => ({
               id: row.brandName,

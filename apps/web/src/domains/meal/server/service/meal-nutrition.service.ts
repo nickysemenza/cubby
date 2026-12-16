@@ -26,7 +26,10 @@ import {
 
 import { getCostingIngredientsByIDs } from "~/domains/ingredient/server/repo/ingredient-with-food";
 import { publicEvidence } from "~/domains/meal/server/repo/evidence";
-import { getMealNutritionRows } from "~/domains/meal/server/repo/food";
+import {
+  getMealNutritionRows,
+  refreshedUsdaNutrients,
+} from "~/domains/meal/server/repo/food";
 import { needsLiveDecisionTotals } from "~/domains/meal/server/repo/helpers";
 import {
   effectiveBatchTotalsFor,
@@ -300,7 +303,34 @@ export async function hydrateMealNutritionRows(
     });
   }
 
+  // Resolve once for the entire diary window. Keep the logged basis and
+  // description even when the current portion table has changed.
+  const directIds = [
+    ...new Set(
+      rows.foods.flatMap(({ entry }) =>
+        entry.nutrients?.usda ? [entry.nutrients.usda.food.fdcId] : [],
+      ),
+    ),
+  ];
+  const currentFoods = directIds.length
+    ? await usdaClient
+        .findFoodsBatch(directIds.map((fdc_id) => ({ kind: "fdc", fdc_id })))
+        .catch(() => {
+          // SILENT: a USDA outage must leave the saved nutrient snapshot readable.
+          return [];
+        })
+    : [];
+  const directById = new Map(
+    currentFoods.flatMap((food, index) =>
+      food &&
+      food.fdc_id === directIds[index] &&
+      Object.keys(food.nutritionInfo.nutrientsPer100).length > 0
+        ? [[food.fdc_id, food] as const]
+        : [],
+    ),
+  );
   return {
+    directById,
     mealsByInternalId,
     productById,
     ingredientById,
@@ -506,7 +536,12 @@ export function assembleMealNutrition(
         }),
       );
     } else if (e.sourceKind === "manual" && e.nutrients && e.name) {
-      const { usda, ...nutrients } = e.nutrients;
+      const saved = e.nutrients.usda;
+      const current = saved && hydrated.directById.get(saved.food.fdcId);
+      const { usda, ...nutrients } =
+        current && amount && saved && amount.unit === saved.basis.unit
+          ? refreshedUsdaNutrients(e.nutrients, current, amount.value)
+          : e.nutrients;
       append(
         row.eaterId,
         row.eaterName,

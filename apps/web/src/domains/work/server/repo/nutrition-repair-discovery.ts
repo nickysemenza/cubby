@@ -1,5 +1,6 @@
 import { type ProductId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mealIntakeIntent } from "@cubby/schemas/meal-shared";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   and,
   asc,
@@ -22,6 +23,7 @@ import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutri
 import { shiftPlainDate } from "~/lib/household-date";
 import { productServingGrams } from "~/lib/meal-food-nutrition";
 import { createIntakeClock } from "~/lib/meal-intake";
+import { toWFoodInput } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -39,6 +41,8 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
+import { wasm } from "~/server/wasm";
 
 import { nutritionImpact } from "./nutrition-impact";
 import { labelEvidence } from "./nutrition-label-evidence";
@@ -106,7 +110,7 @@ export function singlePackageAmount(name: string): PackageAmount | null {
 const MAX_PRODUCTS_PER_PASS = 100;
 const MAX_GROUPS_PER_PASS = 3;
 
-type CatalogCursor = { priority: number; id: ProductId; today: string };
+type CatalogCursor = { priority: number; id: string; today: string };
 const MAX_CATALOG_PAGE = 20;
 type CatalogFoodLookup = FoodLookup & { suggestForProduct: SuggestForProduct };
 
@@ -278,7 +282,7 @@ async function candidateRows(
         notDeleted(product),
         catalog
           ? cursor &&
-              sql`(${priority}, ${product.id}) > (${cursor.priority}, ${cursor.id})`
+              sql`(${priority}, ${product.shortcode}) > (${cursor.priority}, ${cursor.id})`
           : and(
               recentIngredientUse,
               or(
@@ -290,7 +294,7 @@ async function candidateRows(
     )
     .orderBy(
       ...(catalog
-        ? [asc(priority), asc(product.id)]
+        ? [asc(priority), asc(product.shortcode)]
         : // Rotate the automatic window so ambiguous catalog rows cannot monopolize it.
           [
             sql`md5(${ingredient.shortcode} || ${today})`,
@@ -473,14 +477,20 @@ export async function previewNutritionCatalogPage(
         id: parseShortcodeFor("product", row.productId),
         rowId: row.rowId,
         name: row.name,
-        use: (
-          ["recent meals", "in stock", "used in recipes", "inactive"] as const
-        )[row.priority],
+        use:
+          (
+            ["recent meals", "in stock", "used in recipes", "inactive"] as const
+          )[row.priority] ?? "inactive",
         existingServing,
+        namedPortionCount: food?.food
+          ? wasm.food_portion_options(toWFoodInput(food.food)).length
+          : 0,
         proposedServing: proposedServings.get(row.rowId) ?? null,
         change,
-        deliberateSelection:
-          change?.source.startsWith(BRANDED_REVIEW_PREFIX) ?? false,
+        deliberateSelection: Boolean(
+          change?.fdcId &&
+          (row.fdc || change.source.startsWith(BRANDED_REVIEW_PREFIX)),
+        ),
         candidateFdcIds,
         requestPackageLabel: inUse && candidateFdcIds.length > 0,
         gaps: [
@@ -514,11 +524,16 @@ export async function previewNutritionCatalogPage(
   }
   const last = rows.at(-1);
   return {
+    revision: await sha256Hex(JSON.stringify(ingredients)),
     considered: rows.length,
     ingredients,
     nextCursor:
       window.length > limit && last
-        ? { priority: last.priority, id: last.rowId, today }
+        ? {
+            priority: last.priority,
+            id: parseShortcodeFor("product", last.productId),
+            today,
+          }
         : null,
   };
 }
@@ -527,9 +542,16 @@ export async function previewNutritionCatalogPage(
 export async function stageNutritionCatalogPage(
   db: Database,
   usda: CatalogFoodLookup,
-  options?: Parameters<typeof previewNutritionCatalogPage>[2],
+  options: NonNullable<Parameters<typeof previewNutritionCatalogPage>[2]> & {
+    revision: string;
+  },
 ) {
   const page = await previewNutritionCatalogPage(db, usda, options);
+  if (page.revision !== options.revision)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Nutrition evidence changed. Preview the catalog page again.",
+    );
   let staged = 0;
   let labelQuestions = 0;
   for (const group of page.ingredients) {

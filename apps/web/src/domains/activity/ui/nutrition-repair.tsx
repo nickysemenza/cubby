@@ -39,99 +39,115 @@ export function NutritionRepair({
     );
   const data = read.data;
   if (!data) return <p>Checking package details…</p>;
-  const chosen = selected ?? data.products.map((p) => p.id);
+  const chosen =
+    selected ??
+    data.products.filter((p) => !p.deliberateSelection).map((p) => p.id);
   const busy = read.isFetching || read.isPlaceholderData || save.isPending;
   return (
     <Stack gap="sm" className="text-sm">
-      {data.products.map(({ id, name, change }) => (
-        <div
-          key={id}
-          className="flex items-start gap-2 border-t border-hairline-soft pt-2"
-        >
-          <Checkbox
-            aria-label={`Include ${name}`}
-            checked={chosen.includes(id)}
-            disabled={busy}
-            onCheckedChange={(include) =>
-              setSelected(
-                include ? [...chosen, id] : chosen.filter((v) => v !== id),
-              )
-            }
-          />
-          <div className="min-w-0">
-            <EntityRefLink entity="product" id={id} name={name} />
-            <div>
-              {change.packageAmount
-                ? `Package → ${change.packageAmount.value} ${change.packageAmount.unit}`
-                : null}
-            </div>
-            {change.label || change.servingGrams ? (
-              <p>
-                1 serving → {change.label?.servingGrams ?? change.servingGrams}{" "}
-                g
-              </p>
-            ) : null}
-            {change.fdcId ? (
-              <a
-                className="text-link underline"
-                href={`https://fdc.nal.usda.gov/food-details/${change.fdcId}/nutrients`}
-              >
-                USDA FDC {change.fdcId}
-              </a>
-            ) : null}
-            {change.label ? (
-              <Disclosure summary="Label nutrients per serving">
-                {Object.entries(change.label.nutrients).map(([key, value]) =>
-                  isNutrientKey(key) ? (
-                    <div key={key}>
-                      {TIER1_NUTRIENTS[key].displayName} · {value}{" "}
-                      {TIER1_NUTRIENTS[key].unit
-                        .toLowerCase()
-                        .replace("ug", "µg")}
-                    </div>
-                  ) : null,
-                )}
-              </Disclosure>
-            ) : null}
-            <p className="text-xs break-words text-muted-foreground">
-              <ShortcodeProse>{change.source}</ShortcodeProse>
-              {change.label?.source?.startsWith("Package label ") &&
-              change.label.source !== change.source ? (
-                <span className="block">
-                  <ShortcodeProse>{change.label.source}</ShortcodeProse>
-                </span>
-              ) : null}
-            </p>
-            {chosen.includes(id) ? (
-              <div
-                aria-live="polite"
-                aria-busy={busy}
-                className="mt-2 space-y-1 tabular-nums"
-              >
-                {read.isPlaceholderData
-                  ? "Updating…"
-                  : data.comparisons
-                      .filter((row) => row.productId === id)
-                      .map((row) => (
-                        <div key={row.basis}>
-                          <strong>{row.basis}</strong>{" "}
-                          {row.before === row.after ? (
-                            <span>{row.after}</span>
-                          ) : (
-                            <>
-                              <span className="text-muted-foreground">
-                                {row.before}
-                              </span>{" "}
-                              → {row.after}
-                            </>
-                          )}
-                        </div>
-                      ))}
+      {data.products.map(
+        ({ id, name, change, genericReference, deliberateSelection }) => (
+          <div
+            key={id}
+            className="flex items-start gap-2 border-t border-hairline-soft pt-2"
+          >
+            <Checkbox
+              aria-label={`Include ${name}`}
+              checked={chosen.includes(id)}
+              disabled={busy}
+              onCheckedChange={(include) =>
+                setSelected(
+                  include ? [...chosen, id] : chosen.filter((v) => v !== id),
+                )
+              }
+            />
+            <div className="min-w-0">
+              <EntityRefLink entity="product" id={id} name={name} />
+              {genericReference && (
+                <p>
+                  New products matching {genericReference} will also use this
+                  reference when they have no label, barcode or USDA link.
+                </p>
+              )}
+              {deliberateSelection && (
+                <p>
+                  Check the variant and serving against the package before
+                  selecting this match.
+                </p>
+              )}
+              <div>
+                {change.packageAmount
+                  ? `Package → ${change.packageAmount.value} ${change.packageAmount.unit}`
+                  : null}
               </div>
-            ) : null}
+              {change.label || change.servingGrams ? (
+                <p>
+                  1 serving →{" "}
+                  {change.label?.servingGrams ?? change.servingGrams} g
+                </p>
+              ) : null}
+              {change.fdcId ? (
+                <a
+                  className="text-link underline"
+                  href={`https://fdc.nal.usda.gov/food-details/${change.fdcId}/nutrients`}
+                >
+                  USDA FDC {change.fdcId}
+                </a>
+              ) : null}
+              {change.label ? (
+                <Disclosure summary="Label nutrients per serving">
+                  {Object.entries(change.label.nutrients).map(([key, value]) =>
+                    isNutrientKey(key) ? (
+                      <div key={key}>
+                        {TIER1_NUTRIENTS[key].displayName} · {value}{" "}
+                        {TIER1_NUTRIENTS[key].unit
+                          .toLowerCase()
+                          .replace("ug", "µg")}
+                      </div>
+                    ) : null,
+                  )}
+                </Disclosure>
+              ) : null}
+              <p className="text-xs break-words text-muted-foreground">
+                <ShortcodeProse>{change.source}</ShortcodeProse>
+                {change.label?.source?.startsWith("Package label ") &&
+                change.label.source !== change.source ? (
+                  <span className="block">
+                    <ShortcodeProse>{change.label.source}</ShortcodeProse>
+                  </span>
+                ) : null}
+              </p>
+              {chosen.includes(id) ? (
+                <div
+                  aria-live="polite"
+                  aria-busy={busy}
+                  className="mt-2 space-y-1 tabular-nums"
+                >
+                  {read.isPlaceholderData
+                    ? "Updating…"
+                    : data.comparisons
+                        .filter((row) => row.productId === id)
+                        .map((row) => (
+                          <div key={row.basis}>
+                            <strong>{row.basis}</strong>{" "}
+                            {row.before === row.after ? (
+                              <span>{row.after}</span>
+                            ) : (
+                              <>
+                                <span className="text-muted-foreground">
+                                  {row.before}
+                                </span>{" "}
+                                → {row.after}
+                              </>
+                            )}
+                          </div>
+                        ))}
+                </div>
+              ) : null}
+            </div>
           </div>
-        </div>
-      ))}
+        ),
+      )}
       {data.recipes.length || data.portions.length ? (
         <Disclosure summary="Recipes and recent portions that may change">
           <p className="text-xs text-muted-foreground">

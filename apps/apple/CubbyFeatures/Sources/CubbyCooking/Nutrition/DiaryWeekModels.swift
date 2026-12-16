@@ -63,6 +63,11 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         case ingredient(id: String)
         case manual(nutrients: [String: Double])
 
+        var usesConfirmedHistory: Bool {
+            if case .product = self { return true }
+            return false
+        }
+
         var historySubject: DiaryHistorySubjectInput? {
             switch self {
             case .product(let id): .product(.init(productId: ProductCode(rawValue: id)))
@@ -233,7 +238,9 @@ struct DiaryFoodSuggestionItem: Identifiable, Hashable, Sendable {
 
     var detail: String {
         var parts: [String] = []
-        if let usualAmount { parts.append("Usually \(usualAmount.label)") }
+        if !draft.source.usesConfirmedHistory, let usualAmount {
+            parts.append("Usually \(usualAmount.label)")
+        }
         if timesInMealType > 1 {
             parts.append("\(timesInMealType)× here")
         } else if timesLogged > 1 {

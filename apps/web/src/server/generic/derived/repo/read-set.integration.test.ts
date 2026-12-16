@@ -42,10 +42,10 @@ import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
-  createProductFixture,
-  createInventoryFixture,
   createLocationFixture,
   makeLocationInput,
+  createProductFixture,
+  createInventoryFixture,
   makeProductInput,
   makeCookbookExtraction,
 } from "~/server/testing/repo.fixtures";
@@ -97,11 +97,6 @@ describe("deterministic cache rebuild", () => {
       makeProductInput({ name: "Synthetic purchased stock" }),
       ctx.actor,
     );
-    const shelf = await createLocationFixture(
-      ctx.db,
-      makeLocationInput({ name: "Synthetic stock shelf", type: "shelf" }),
-      ctx.actor,
-    );
     await createRepoEntity(ctx, "expense", {
       name: "Synthetic stock receipt",
       trade: "other",
@@ -111,6 +106,11 @@ describe("deterministic cache rebuild", () => {
       date: "2025-01-01",
       future: false,
     });
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic storage", type: "shelf" }),
+      ctx.actor,
+    );
     await createInventoryFixture(
       ctx.db,
       {

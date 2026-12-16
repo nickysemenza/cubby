@@ -24,6 +24,8 @@ interface DirectAgg {
   priced: number;
   receipt: number;
   averagePaid: number;
+  replacement: number;
+  replacementCount: number;
   missingPricing: number;
   missingConversion: number;
   unknownValuation: number;
@@ -46,6 +48,8 @@ const emptyAgg = (): DirectAgg => ({
   priced: 0,
   receipt: 0,
   averagePaid: 0,
+  replacement: 0,
+  replacementCount: 0,
   missingPricing: 0,
   missingConversion: 0,
   unknownValuation: 0,
@@ -64,6 +68,7 @@ export function rollupLocationValuations(
   entries: {
     locationId: LocationId;
     valuation: number | null;
+    replacementValue?: number | null;
     valuationBasis?: InventoryValuationBasis | null;
     valuationGap?: "price" | "conversion" | "unknown";
     placement?: "stock" | "installed";
@@ -97,6 +102,10 @@ export function rollupLocationValuations(
       continue;
     }
     agg.itemCount += 1;
+    if (e.replacementValue != null) {
+      agg.replacement += e.replacementValue;
+      agg.replacementCount++;
+    }
     if (e.valuation !== null) {
       agg.valuation += e.valuation;
       agg.priced += 1;
@@ -152,6 +161,8 @@ export function rollupLocationValuations(
     let tPriced = d.priced;
     let tReceipt = d.receipt;
     let tAveragePaid = d.averagePaid;
+    let replacement = d.replacement;
+    let replacementCount = d.replacementCount;
     let tMissing = d.missingPricing;
     let tConversion = d.missingConversion;
     let tUnknown = d.unknownValuation;
@@ -171,6 +182,8 @@ export function rollupLocationValuations(
         tPriced += ct.total.priced;
         tReceipt += ct.basis.total.receipt;
         tAveragePaid += ct.basis.total.averagePaid;
+        replacement += ct.basis.total.replacement?.value ?? 0;
+        replacementCount += ct.basis.total.replacement?.count ?? 0;
         tMissing += ct.total.missingPricing;
         tConversion += ct.total.missingConversion ?? 0;
         tUnknown += ct.total.unknownValuation ?? 0;
@@ -184,8 +197,30 @@ export function rollupLocationValuations(
     }
     const v: Rollup = {
       basis: {
-        direct: { receipt: d.receipt, averagePaid: d.averagePaid },
-        total: { receipt: tReceipt, averagePaid: tAveragePaid },
+        direct: {
+          receipt: d.receipt,
+          averagePaid: d.averagePaid,
+          ...(d.replacementCount
+            ? {
+                replacement: {
+                  value: round2(d.replacement),
+                  count: d.replacementCount,
+                },
+              }
+            : {}),
+        },
+        total: {
+          receipt: tReceipt,
+          averagePaid: tAveragePaid,
+          ...(replacementCount
+            ? {
+                replacement: {
+                  value: round2(replacement),
+                  count: replacementCount,
+                },
+              }
+            : {}),
+        },
       },
       directValuation: round2(d.valuation),
       totalValuation: round2(totalValuation),

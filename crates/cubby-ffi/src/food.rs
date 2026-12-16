@@ -10,7 +10,14 @@ pub struct FoodPortion {
 }
 
 #[derive(uniffi::Record)]
+pub struct FoodPortionOption {
+    pub label: String,
+    pub grams: f64,
+}
+
+#[derive(uniffi::Record)]
 pub struct FoodBasis {
+    pub options: Vec<FoodPortionOption>,
     pub unit: String,
     pub serving: Option<Amount>,
 }
@@ -23,6 +30,13 @@ pub fn food_basis(
 ) -> FoodBasis {
     let food = food_input(size, unit.clone(), None, portions);
     FoodBasis {
+        options: recipebridge::named_food_portions(&food)
+            .into_iter()
+            .map(|p| FoodPortionOption {
+                label: p.label,
+                grams: p.grams,
+            })
+            .collect(),
         unit: recipebridge::serving_basis_unit(unit),
         serving: recipebridge::food_serving(&food).map(|mapping| mapping.b.into()),
     }
