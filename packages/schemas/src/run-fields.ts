@@ -39,6 +39,7 @@ export {
   hasImportRunReports,
 } from "./activity-fields";
 export type { RunPurpose } from "./activity-fields";
+import type { BrowserEvidenceRunInput } from "./browser-evidence.js";
 import type { PurchaseRepairRunInput } from "./browser-repair.js";
 import type { PhotoInventoryRunInput } from "./photo-run-input.js";
 import { plainDate } from "./base-entity.js";
@@ -591,7 +592,8 @@ export type RunInput =
   | z.infer<typeof chargeHuntRunInput>
   | AiRefreshRunInput
   | PhotoInventoryRunInput
-  | PurchaseRepairRunInput;
+  | PurchaseRepairRunInput
+  | BrowserEvidenceRunInput;
 export type RunProgress =
   | MailDiscoveryRunProgress
   | MailReclassificationCheckpoint

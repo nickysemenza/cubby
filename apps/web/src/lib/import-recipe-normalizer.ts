@@ -119,7 +119,7 @@ export const wRecipeYieldToRecipeYield = (
 
 /**
  * The importers' snake_cased `meta` (a verbatim mirror of the Rust
- * `recipe_types::RecipeMeta` JSON) → the persisted camelCased `meta`. Prose
+ * `recipe::RecipeMeta` JSON) → the persisted camelCased `meta`. Prose
  * strings and minute counts are carried independently on purpose: the extractors
  * fill a string without a count whenever the printed time is a range or an
  * open-ended phrase, and dropping the string in that case would lose the only

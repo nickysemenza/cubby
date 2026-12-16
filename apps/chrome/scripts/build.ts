@@ -1,7 +1,7 @@
 /**
  * Build the unpacked extension with Node 24+: each source file has its types
- * stripped. The extension imports only types from `@cubby/schemas`, which the
- * strip removes, so no shared runtime module is copied into the build.
+ * stripped. Bundle the evidence protocol separately so Chrome can resolve
+ * the shared runtime validators without loading unrelated app code.
  *
  * The worker's post-DOM logic is the `cubby-capture` Rust crate built for the
  * web (`packages/wasm/capture-web`, made by `node scripts/ensure.ts wasm
@@ -15,19 +15,47 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(root, "../..");
 const src = join(root, "src");
-const dist = join(root, "dist");
+const safariIconSource = join(repo, "apps/web/public/favicon.svg");
+
+const cliArgs = process.argv.slice(2);
+let target: "chrome" | "safari" = "chrome";
+let outOverride: string | null = null;
+for (let i = 0; i < cliArgs.length; i += 1) {
+  const arg = cliArgs[i];
+  if (arg === "--target") {
+    const value = cliArgs[++i];
+    if (value !== "chrome" && value !== "safari") {
+      throw new Error(`--target must be chrome or safari (got ${value ?? ""})`);
+    }
+    target = value;
+  } else if (arg === "--out") {
+    const value = cliArgs[++i];
+    if (!value) throw new Error("--out requires a directory path");
+    outOverride = resolve(value);
+  } else {
+    throw new Error(`Unknown build argument: ${arg}`);
+  }
+}
+const isSafari = target === "safari";
+const dist = outOverride ?? join(root, isSafari ? "dist-safari" : "dist");
 const captureWeb = join(repo, "packages/wasm/capture-web");
 const CAPTURE_FILES = ["cubby_capture.js", "cubby_capture_bg.wasm"] as const;
 const toJs = async (file: string) =>
   stripTypeScriptTypes(await readFile(file, "utf8"), {
     mode: "strip",
   })
+    .replaceAll(
+      'from "@cubby/schemas/browser-repair"',
+      'from "./browser-evidence.js"',
+    )
     .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2")
     .replaceAll(/(from\s+["']\.\/sha256)(["'])/gu, "$1.js$2")
     .replaceAll(
@@ -100,6 +128,14 @@ if (missing.length)
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
+await build({
+  entryPoints: [join(repo, "packages/schemas/src/browser-evidence.ts")],
+  outfile: join(dist, "browser-evidence.js"),
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  minify: true,
+});
 for (const name of await readdir(src)) {
   const from = join(src, name);
   if (name.endsWith(".d.ts")) continue;
@@ -129,13 +165,17 @@ await writeFile(
 );
 const allowLocalOrigins = process.env["CUBBY_CAPTURE_RELEASE"] !== "1";
 const updaterEnabled =
-  process.env["CUBBY_CAPTURE_UPDATER"] === "1" ||
-  process.env["CUBBY_CAPTURE_RELEASE"] === "1";
+  !isSafari &&
+  (process.env["CUBBY_CAPTURE_UPDATER"] === "1" ||
+    process.env["CUBBY_CAPTURE_RELEASE"] === "1");
+const browserName = isSafari ? "Safari" : "Chrome";
 await writeFile(
   join(dist, "capture-origins.js"),
   [
     `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};`,
     `export const ALLOW_LOCAL_ORIGINS = ${JSON.stringify(allowLocalOrigins)};`,
+    `export const BROWSER_TARGET = ${JSON.stringify(target)};`,
+    `export const BROWSER_NAME = ${JSON.stringify(browserName)};`,
     `export const UPDATER_ENABLED = ${JSON.stringify(updaterEnabled)};`,
   ].join("\n") + "\n",
 );
@@ -157,6 +197,34 @@ if (allowLocalOrigins) {
       "http://127.0.0.1/*",
     ]),
   ];
+}
+if (isSafari) {
+  // Keep nativeMessaging for app-authenticated capture requests.
+  for (const key of [
+    "key",
+    "minimum_chrome_version",
+    "side_panel",
+    "incognito",
+  ])
+    delete manifestObj[key];
+  const permissions = manifestObj["permissions"];
+  if (Array.isArray(permissions))
+    manifestObj["permissions"] = permissions.filter(
+      (p) => p !== "sidePanel" && p !== "tabGroups",
+    );
+  const options = manifestObj["options_ui"];
+  if (options && typeof options === "object" && "open_in_tab" in options)
+    delete options.open_in_tab;
+  const icons = (...sizes: number[]) =>
+    Object.fromEntries(sizes.map((size) => [size, "icon.svg"]));
+  manifestObj["icons"] = icons(48, 96, 128, 256, 512);
+  const action = manifestObj["action"];
+  if (action && typeof action === "object")
+    manifestObj["action"] = { ...action, default_icon: icons(16, 32) };
+  manifestObj["browser_specific_settings"] = {
+    safari: { strict_min_version: "26.0" },
+  };
+  await cp(safariIconSource, join(dist, "icon.svg"));
 }
 const cubbyMatches = [
   ...captureOrigins.map((origin) => `${origin}/*`),

@@ -1,5 +1,9 @@
 import { buildActorContext } from "@cubby/schemas/context";
-import { productShortcode, userId } from "@cubby/schemas/identifiers";
+import {
+  productShortcode,
+  runShortcode,
+  userId,
+} from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { publicManualIdentity } from "~/lib/public-manual-pickup";
@@ -28,7 +32,7 @@ const memberAction = z.discriminatedUnion("action", [
     product: productShortcode,
     identity: publicManualIdentity,
   }),
-  z.strictObject({ action: z.literal("hand_back"), product: productShortcode }),
+  z.strictObject({ action: z.literal("hand_back"), run: runShortcode }),
 ]);
 
 export async function handleMemberResearchPickup(request: Request) {
@@ -83,7 +87,7 @@ export async function handleMemberResearchPickup(request: Request) {
         ));
       break;
     case "hand_back":
-      saved = await handBackPublicManualPickup(db, member, action.product);
+      saved = await handBackPublicManualPickup(db, member, action.run);
       break;
   }
   return saved

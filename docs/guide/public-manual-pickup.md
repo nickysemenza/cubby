@@ -2,7 +2,7 @@
 
 A member can allow one runner to look up missing manuals for Products with a saved brand and model. Pickup starts disabled. The member confirms the exact public identifiers when queuing a case. The case stays attached to its Product and Run. The runner returns a signed catalog reference for member review. The Product's manual gap stays open until the document is actually attached through the existing Product workflow.
 
-Open **Research pickup settings** in a background Run’s diagnostics to manage permission and cases. **Revoke permission** is available whenever you have saved permission, even if the runner is offline or has changed. Revoking permission ends your pending searches and discards their leases. You can also hand back an individual case and continue through the Product in the UI or an authorized member MCP session.
+Open **Research pickup settings** in **Work → Decide** or in a background Run’s diagnostics to manage permission and cases. **Revoke permission** is available whenever you have saved permission, even if the runner is offline or has changed. Revoking permission ends your pending searches and discards their leases. You can also hand back an individual case and continue through the Product in the UI or an authorized member MCP session.
 
 If the saved brand, model, or Product revision changes, the previous candidate appears as historical evidence. You can queue a new search while the manual gap is open.
 

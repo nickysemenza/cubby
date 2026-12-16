@@ -34,7 +34,7 @@ const entityWebPluginLoaders: Partial<
   purchase: () => import("./purchase/plugin"),
   recipe: () => import("./recipe/plugin"),
   run: () => import("./run/plugin"),
-  shipment: () => import("./shipment/plugin"),
+  shipment: () => import("~/domains/shipment/ui/plugin"),
   shopOrder: () => import("./shop/plugin"),
   spendingCategory: () => import("./spending-category/plugin"),
   task: () => import("./task/plugin"),

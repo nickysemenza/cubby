@@ -339,3 +339,24 @@ test("shared UI imports no entity, feature or query code", () => {
       "uiUpward",
     );
 });
+
+test("colocated domains keep server roles and lazy UI boundaries", () => {
+  const domain = "apps/web/src/domains/example";
+  const repo = `${domain}/server/repo/read.ts`;
+  const service = `${domain}/server/service/update`;
+  const ui = `${domain}/ui/plugin`;
+  assert.equal(violation(repo, service, false), "upward");
+  assert.equal(violation(service, `${S}/db/tables/items`, false), "serviceDb");
+  assert.equal(
+    violation(`${S}/generic/list/service/read.ts`, service, false),
+    "platformUpward",
+  );
+  assert.equal(violation(service, ui, false), "serverRoute");
+  assert.equal(violation(ui, repo, false), "domainServer");
+  assert.equal(
+    violation("apps/web/src/entity/list.ts", ui, false),
+    "entityUpward",
+  );
+  assert.equal(violation("apps/web/src/ui/list.ts", ui, false), "uiUpward");
+  assert.equal(violation(ui, `${domain}/labels`, false), undefined);
+});

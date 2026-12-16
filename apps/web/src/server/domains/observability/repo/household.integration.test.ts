@@ -5,6 +5,7 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -18,7 +19,6 @@ import { readFinanceAnomalies } from "~/server/domains/observability/repo/financ
 import { readHouseholdPulse } from "~/server/domains/observability/repo/household-pulse";
 import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 

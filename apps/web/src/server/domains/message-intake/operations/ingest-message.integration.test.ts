@@ -5,6 +5,8 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -16,8 +18,6 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
-import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 
 import { messageIntakeOperatorReport } from "../repo/operator-provenance";
 import { messageIntakeOperatorBlock } from "../repo/report-message-intake";

@@ -1,10 +1,10 @@
-import * as contracts from "~/contracts";
 import type {
   McpActionOverride,
   McpToolDeclaration,
 } from "~/contracts/mcp-define";
 import { MCP_ACTION_OVERRIDES, MCP_TOOLS } from "~/contracts/mcp-tools";
 import { MCP_TOOL_DATA } from "~/server/generated/mcp-tool-data.gen";
+import * as contracts from "~/server/generated/operation-contracts.gen";
 import { KERNEL_MCP_ACTIONS } from "~/server/mcp/kernel-actions";
 import {
   bindMcpTool,
@@ -30,7 +30,7 @@ const bindings: McpToolBindings = Object.fromEntries(
   Object.entries(MCP_TOOL_DATA).map(([name, tool]: [string, McpToolDatum]) => [
     name,
     bindMcpTool(name, tool, {
-      // SAFETY: the generator names only `~/contracts` exports that are
+      // SAFETY: the generator names only catalog exports that are
       // operation contracts (`loadContracts`).
       contract: (exportName) => contractsByName[exportName] as McpContract,
       kernelTools,

@@ -12,40 +12,33 @@ struct TodayNeedsYouRows: View {
 
     let model: TodayNeedsYouModel
     var style: Style = .rows
-    /// Missing facts are optional asks, folded away until opened.
+    var expanded: Bool = false
     @State private var showsMissingFacts = false
 
     var body: some View {
         if let digest = model.digest {
             // Alerts lead: real-world anomalies, each with the warning mark and the live count.
-            ForEach(digest.alertGroups, id: \.clusterKey) { group in
+            ForEach(model.groups.filter(\.isAlert), id: \.clusterKey) { group in
                 NeedsYouClusterRow(group: group, isAlert: true, style: style, refresh: model.refresh)
             }
-            // Missing facts stay quiet: no badge, folded under one disclosure.
-            if !digest.missingFactGroups.isEmpty {
-                DisclosureGroup(isExpanded: $showsMissingFacts) {
-                    ForEach(digest.missingFactGroups, id: \.clusterKey) { group in
-                        NeedsYouClusterRow(group: group, isAlert: false, style: style, refresh: model.refresh)
+            let optional = model.groups.filter { !$0.isAlert }
+            if !optional.isEmpty {
+                if expanded {
+                    missingFactsLabel(count: digest.missingFactCount)
+                    optionalRows(optional)
+                } else {
+                    DisclosureGroup(isExpanded: $showsMissingFacts) {
+                        optionalRows(optional)
+                    } label: {
+                        missingFactsLabel(count: digest.missingFactCount)
                     }
-                } label: {
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        Label("Missing facts", icon: .unfiled)
-                            .font(.subheadline)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        Spacer(minLength: CubbyTokens.Space.sm)
-                        Text(ValueFormat.count(digest.missingFactCount))
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(
-                        "Missing facts, \(ValueFormat.count(digest.missingFactCount)), optional")
+                    .frame(minHeight: CubbyTokens.touchTarget)
+                    .padding(.horizontal, style == .cards ? CubbyTokens.Space.xs : 0)
                 }
-                // Each folded cluster draws its own frame, so the disclosure itself stays bare
-                // rather than nesting sheets inside a sheet.
-                .frame(minHeight: CubbyTokens.touchTarget)
-                .padding(.horizontal, style == .cards ? CubbyTokens.Space.xs : 0)
-                .accessibilityIdentifier("today.needsYou.missingFacts")
+            }
+            if expanded, model.hasMore, !model.isRefreshing, model.error == nil {
+                LoadingIndicator(label: "Loading more questions")
+                    .task(id: model.nextOffset) { await model.loadMore() }
             }
         } else if model.error == nil {
             LoadingIndicator(label: "Loading Needs you")
@@ -55,6 +48,23 @@ struct TodayNeedsYouRows: View {
         }
     }
 
+    private func optionalRows(_ groups: [NeedsYouListResponseGroupsItem]) -> some View {
+        ForEach(groups, id: \.clusterKey) { group in
+            NeedsYouClusterRow(group: group, isAlert: false, style: style, refresh: model.refresh)
+        }
+    }
+
+    private func missingFactsLabel(count: Int) -> some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            Label("Missing facts", icon: .unfiled).font(.subheadline)
+            Spacer(minLength: CubbyTokens.Space.sm)
+            Text(ValueFormat.count(count)).font(.caption.weight(.semibold).monospacedDigit())
+        }
+        .foregroundStyle(CubbyTokens.graphiteSecondary)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Missing facts, \(ValueFormat.count(count)), optional")
+        .accessibilityIdentifier("today.needsYou.missingFacts")
+    }
 }
 
 /// Opens the native cluster triage sheet from its row and refreshes the digest on return.

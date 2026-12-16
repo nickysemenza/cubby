@@ -1,5 +1,9 @@
 import { defineConfig } from "vite-plus";
 
+const WEB_SERVER_TS = [
+  "apps/web/src/server/**/*.ts",
+  "apps/web/src/domains/*/server/**/*.ts",
+];
 const WEB_SOURCE = ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"];
 const TEST_FILES = [
   "**/*.test.ts",
@@ -268,7 +272,11 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/server/**/*.ts", "apps/web/src/server/**/*.tsx"],
+        files: [
+          ...WEB_SERVER_TS,
+          "apps/web/src/server/**/*.tsx",
+          "apps/web/src/domains/*/server/**/*.tsx",
+        ],
         excludeFiles: [
           ...TEST_FILES,
           "**/*.fixtures.ts",
@@ -281,7 +289,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/server/**/*.ts", "packages/*/src/**/*.ts"],
+        files: [...WEB_SERVER_TS, "packages/*/src/**/*.ts"],
         excludeFiles: ["**/*.test.ts"],
         rules: {
           "cubby/require-soft-delete-filter": "error",
@@ -374,7 +382,7 @@ export default defineConfig({
       },
       {
         files: [
-          "apps/web/src/server/**/*.ts",
+          ...WEB_SERVER_TS,
           "apps/web/src/cf-server.ts",
           "packages/*/src/**/*.ts",
         ],
@@ -522,6 +530,7 @@ export default defineConfig({
           "apps/web/src/routes/**/*.tsx",
           "apps/web/src/features/**/*.ts",
           "apps/web/src/features/**/*.tsx",
+          "apps/web/src/domains/*/ui/**/*.{ts,tsx}",
         ],
         excludeFiles: ["**/*.test.ts", "**/*.test.tsx"],
         rules: {
@@ -543,7 +552,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/server/**/*.ts"],
+        files: [...WEB_SERVER_TS],
         excludeFiles: ["**/*.test.ts"],
         rules: {
           "eslint/no-restricted-globals": [
@@ -574,7 +583,7 @@ export default defineConfig({
       },
       {
         files: [
-          "apps/web/src/server/**/*.ts",
+          ...WEB_SERVER_TS,
           "apps/web/tests/**/*.ts",
           "apps/web/tooling/**/*.ts",
         ],
@@ -583,7 +592,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/server/**/*.ts"],
+        files: [...WEB_SERVER_TS],
         excludeFiles: [
           "**/*.test.ts",
           "apps/web/src/server/generic/list/repo/**",

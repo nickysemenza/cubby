@@ -41,6 +41,11 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+import {
+  convergeDeliveredOrderMail,
+  recordShipmentEvidence,
+} from "~/domains/shipment/server/repo/evidence";
 import { householdLocalDate } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
@@ -138,11 +143,6 @@ import {
   insertOperation,
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
-import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
-import {
-  convergeDeliveredOrderMail,
-  recordShipmentEvidence,
-} from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";

@@ -1,8 +1,8 @@
 /**
  * Cubby's browser-companion wire contract, and the one function that calls it.
  *
- * Every request carries Better Auth's ambient session cookie
- * (`credentials: "include"`) plus a non-secret `X-Cubby-Browser-Instance` UUID,
+ * Chrome uses the browser session cookie. Safari uses the app session through native messaging.
+ * Every request carries a non-secret `X-Cubby-Browser-Instance` UUID,
  * refuses redirects, and times out. A `401` marks the browser signed out until
  * the member signs back in; a `403 grant_revoked` stops sync until re-enabled.
  *
@@ -42,6 +42,7 @@ import type {
   browserStatementDiffInput,
 } from "@cubby/schemas/browser-companion";
 
+import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import {
   isAllowedCaptureOrigin,
   readState,
@@ -197,10 +198,69 @@ export class CubbyUnavailable extends Error {}
 
 function defaultBrowserLabel(): string {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (/Macintosh|Mac OS X/iu.test(ua)) return "Mac Chrome";
-  if (/Windows/iu.test(ua)) return "Windows Chrome";
-  if (/Linux/iu.test(ua)) return "Linux Chrome";
-  return "Chrome";
+  if (/iPad/iu.test(ua)) return `iPad ${BROWSER_NAME}`;
+  if (/iPhone|iPod/iu.test(ua)) return `iPhone ${BROWSER_NAME}`;
+  // Desktop-mode iPadOS and macOS both report Macintosh.
+  if (BROWSER_TARGET === "safari") return BROWSER_NAME;
+  if (/Macintosh|Mac OS X/iu.test(ua)) return `Mac ${BROWSER_NAME}`;
+  if (/Windows/iu.test(ua)) return `Windows ${BROWSER_NAME}`;
+  if (/Linux/iu.test(ua)) return `Linux ${BROWSER_NAME}`;
+  return BROWSER_NAME;
+}
+
+type SafariNativeFetchResponse = {
+  status?: unknown;
+  body?: unknown;
+  etag?: unknown;
+  networkError?: unknown;
+};
+
+async function safariNativeFetch(
+  origin: string,
+  path: string,
+  request: {
+    method: string;
+    headers: Record<string, string>;
+    body: string | undefined;
+  },
+  timeoutMs: number,
+): Promise<Response> {
+  const send = chrome.runtime.sendNativeMessage?.bind(chrome.runtime);
+  if (!send) throw new Error("Cubby native Safari bridge is unavailable.");
+  const reply = await new Promise<SafariNativeFetchResponse>(
+    (resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Cubby request timed out.")),
+        timeoutMs + 5_000,
+      );
+      try {
+        send(
+          "com.nickysemenza.cubby",
+          { type: "capture_fetch", origin, path, timeoutMs, ...request },
+          (raw) => {
+            clearTimeout(timer);
+            const error = chrome.runtime.lastError?.message;
+            if (error) reject(new Error(error));
+            else if (!raw || typeof raw !== "object")
+              reject(new Error("Empty response from Cubby Safari bridge."));
+            else resolve(raw);
+          },
+        );
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    },
+  );
+  if (typeof reply.networkError === "string" && reply.networkError)
+    throw new Error(reply.networkError);
+  const { status, body, etag } = reply;
+  if (typeof status !== "number" || !Number.isInteger(status))
+    throw new Error("Malformed response from Cubby Safari bridge.");
+  return new Response(typeof body === "string" && body ? body : null, {
+    status,
+    headers: typeof etag === "string" && etag ? { etag } : {},
+  });
 }
 
 async function connected(connection: Connection) {
@@ -235,7 +295,12 @@ async function markSignedOut(connection: Connection) {
   }
 }
 
-/** Calls `<origin>/api/capture/<path>` using Better Auth's ambient session cookie. */
+/**
+ * Calls `<origin>/api/capture/<path>`.
+ * - Chrome uses Better Auth's ambient session cookie (`credentials: "include"`).
+ * - Safari proxies through `SafariWebExtensionHandler` (`sendNativeMessage`),
+ *   which authenticates via Cubby.app's Keychain bearer token.
+ */
 export async function cubby<T>(
   connection: Connection,
   path: string,
@@ -252,7 +317,8 @@ export async function cubby<T>(
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
   let response: Response;
   try {
-    response = await fetch(connection.origin + "/api/capture/" + path, {
+    const timeout = init.timeout ?? REQUEST_TIMEOUT;
+    const request = {
       method,
       headers: {
         "x-cubby-browser-instance": connection.installationId,
@@ -267,11 +333,17 @@ export async function cubby<T>(
         ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      credentials: "include",
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(init.timeout ?? REQUEST_TIMEOUT),
-    });
+    };
+    response =
+      BROWSER_TARGET === "safari"
+        ? await safariNativeFetch(connection.origin, path, request, timeout)
+        : await fetch(connection.origin + "/api/capture/" + path, {
+            ...request,
+            credentials: "include",
+            cache: "no-store",
+            redirect: "error",
+            signal: AbortSignal.timeout(timeout),
+          });
   } catch (error) {
     throw new CubbyUnavailable(
       error instanceof Error ? error.message : "Cubby unreachable",

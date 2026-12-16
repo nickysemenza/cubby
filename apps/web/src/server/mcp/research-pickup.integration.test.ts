@@ -440,12 +440,18 @@ describe("restricted public manual pickup", () => {
       ),
     ).toBe(true);
     const second = await claim();
+    const { cases } = await readPublicManualPickup(
+      ctx.db,
+      ctx.actor.userId,
+      runner,
+    );
+    const previous = cases.find((row) => row.status === "manual")!;
+    const current = cases.find((row) => row.status === "pending")!;
     expect(
-      await handBackPublicManualPickup(
-        ctx.db,
-        ctx.actor.userId,
-        target.shortcode,
-      ),
+      await handBackPublicManualPickup(ctx.db, ctx.actor.userId, previous.run),
+    ).toBe(false);
+    expect(
+      await handBackPublicManualPickup(ctx.db, ctx.actor.userId, current.run),
     ).toBe(true);
     expect(
       (

@@ -5,6 +5,11 @@ import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
 
+import {
+  buildCaptureSearchText,
+  extractEmailCaptureEvidence,
+  putShipmentCaptureContent,
+} from "~/domains/shipment/server/repo/capture-content-storage";
 import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -12,11 +17,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { aiUsage, shipmentSourceCapture } from "~/server/db/schema";
-import {
-  buildCaptureSearchText,
-  extractEmailCaptureEvidence,
-  putShipmentCaptureContent,
-} from "~/server/domains/shipment/repo/capture-content-storage";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 
 const DAY_MS = 24 * 60 * 60 * 1000;

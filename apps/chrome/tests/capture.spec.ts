@@ -33,7 +33,7 @@ import { purchaseShortcodeFor } from "./mock-cubby.ts";
  * badges, and the switches that stop capture. Every page is synthetic.
  */
 
-test("the manifest asks for the companion's permissions and the build carries no store-specific code", async () => {
+test("the manifest asks for the companion's permissions and capture stays generic outside evidence and enrollment", async () => {
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
@@ -77,9 +77,17 @@ test("the manifest asks for the companion's permissions and the build carries no
   for (const file of files.filter((name) => name.endsWith(".js"))) {
     const source = await readFile(join(dist, file), "utf8");
     // `amazonaws.com` is a shared hosting platform in browser-domains, not a store.
-    expect(source, file).not.toMatch(
-      /amazon(?!aws\.com)|whole ?foods|capture\/retailer/iu,
-    );
+    expect(source, file).not.toMatch(/whole ?foods|capture\/retailer/iu);
+    // Only evidence, dispatch and enrollment require Amazon-specific logic.
+    if (
+      ![
+        "background-evidence.js",
+        "browser-evidence.js",
+        "background-tasks.js",
+        "options.js",
+      ].includes(file)
+    )
+      expect(source, file).not.toMatch(/amazon(?!aws\.com)/iu);
     // Types only: no shared module is loaded at run time.
     expect(source, file).not.toMatch(/\bfrom\s*["']@cubby\//u);
   }

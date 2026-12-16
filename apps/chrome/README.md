@@ -188,10 +188,13 @@ popup. The extension ships no remote code, and its CSP is
 
 ```sh
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build
+CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build:safari
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome package
 pnpm --dir apps/chrome typecheck
 pnpm --dir apps/chrome test
 ```
+
+The Safari target strips Chrome-only manifest keys (`sidePanel`, `tabGroups`, `key`, `minimum_chrome_version`, `incognito`), keeps `nativeMessaging` so `/api/capture/*` calls proxy through `SafariWebExtensionHandler` using the containing Cubby app's Keychain session token, reuses `apps/web/public/favicon.svg` as a single SVG extension icon, disables the Chrome native updater, and writes into `apps/apple/App/SafariExtension/dist` for embedding in both `Cubby-macOS` and `Cubby-iOS` (`CubbySafariExtension`).
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes

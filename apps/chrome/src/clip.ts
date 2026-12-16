@@ -32,6 +32,7 @@ import {
   type LineEvidence,
   type PageContext,
 } from "./api.ts";
+import { BROWSER_NAME } from "./capture-origins.ts";
 import {
   compactPageBundle,
   type BundleReadMode,
@@ -158,7 +159,7 @@ export async function readBundle(
       : modeOrLight;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
-  if (!tab?.url || isDenied(tab.url, state)) return null;
+  if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
   const jsonLdSchema = (cachedJsonLdSchema ??= (
     await captureWasm()
   ).json_ld_schema());
@@ -189,6 +190,7 @@ export async function readBundle(
   const latest = await readState();
   if (
     !after?.url ||
+    after.incognito ||
     isDenied(after.url, latest) ||
     (after.pendingUrl && isDenied(after.pendingUrl, latest)) ||
     isDenied(bundle.pageUrl, latest)
@@ -780,7 +782,10 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
   try {
     bundle = await readBundle(request.tabId);
   } catch {
-    return failure("unreadable", "Chrome didn’t let Cubby read this page.");
+    return failure(
+      "unreadable",
+      `${BROWSER_NAME} didn’t let Cubby read this page.`,
+    );
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
   return clipBundle(
@@ -811,7 +816,10 @@ export async function clipDirectMedia(options: {
   try {
     bundle = await readBundle(options.tabId);
   } catch {
-    return failure("unreadable", "Chrome didn’t let Cubby read this page.");
+    return failure(
+      "unreadable",
+      `${BROWSER_NAME} didn’t let Cubby read this page.`,
+    );
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
   const midState = await readState();

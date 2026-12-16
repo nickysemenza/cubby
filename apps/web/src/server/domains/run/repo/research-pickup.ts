@@ -4,6 +4,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ProductShortcode,
   RunId,
+  RunShortcode,
   UserId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -382,7 +383,7 @@ export function queuePublicManualPickup(
 export function handBackPublicManualPickup(
   db: Database,
   userId: UserId,
-  shortcode: ProductShortcode,
+  shortcode: RunShortcode,
 ) {
   return withTransactionDatabase(db, async (tx) => {
     const database = getDb(tx);
@@ -391,10 +392,10 @@ export function handBackPublicManualPickup(
     const [job] = await database
       .select({ id: pickup.runId })
       .from(pickup)
-      .innerJoin(product, eq(product.id, pickup.productId))
+      .innerJoin(run, eq(run.id, pickup.runId))
       .where(
         and(
-          eq(product.shortcode, shortcode),
+          eq(run.shortcode, shortcode),
           eq(pickup.userId, userId),
           eq(pickup.status, "pending"),
         ),

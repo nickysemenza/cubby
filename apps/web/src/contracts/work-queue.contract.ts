@@ -4,7 +4,11 @@ import {
   vendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { needsYouQuestionWireSchema } from "@cubby/schemas/needs-you";
-import { workQueueRecordInput } from "@cubby/schemas/work-queue";
+import {
+  workCauseQueueInput,
+  workCauseQueueOutput,
+  workQueueRecordInput,
+} from "@cubby/schemas/work-queue";
 import {
   workDiagnostics,
   workRetryTarget,
@@ -46,6 +50,18 @@ export const standingRule = standingRuleRef.extend({
 export const workQueueContract = defineContract(
   "workQueue",
   {
+    causes: query({
+      exposure: "internal",
+      description:
+        "Groups of outstanding record checks visible to the current member. Open one group to page its evidence.",
+      input: workCauseQueueInput.pick({
+        cause: true,
+        cursor: true,
+        limit: true,
+      }),
+      output: workCauseQueueOutput,
+      cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
+    }),
     standingRules: query({
       exposure: "internal",
       description:

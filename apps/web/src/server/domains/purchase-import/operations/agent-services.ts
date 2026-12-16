@@ -42,6 +42,11 @@ import { db, withInvocationDb } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { claimPhotoInventoryWork } from "~/server/domains/photo-import/repo/run/photo-run";
+import {
+  publicProductResearchHost,
+  publicResearchProductId,
+} from "~/server/domains/product/repo/public-product-research";
+import { publicProductResearchService } from "~/server/domains/product/service/public-product-research";
 import type {
   PurchaseCoordinatorClaim,
   PurchaseDispatchEnvironment,
@@ -451,7 +456,41 @@ export function runServicesFor(
       const scope = await requireAgentScope(db, service);
       return fn(db, service, operation, scope);
     });
+  const withBrowserDatabase = <T>(fn: (db: Database) => Promise<T>) =>
+    withAgentDatabase((db, _service, _operation, scope) => {
+      if (publicResearchProductId(scope.repairInput))
+        throw new Error("This Run is scoped to public product research.");
+      return fn(db);
+    });
+  const productResearch = publicProductResearchService({
+    async withTarget(generation, operation) {
+      try {
+        return await withHostDatabase(env, ctx, (db) =>
+          publicProductResearchHost(db, runId, (tx, current) =>
+            fence
+              ? fence(tx)
+              : fenceDispatchOnDb(
+                  tx,
+                  runId,
+                  claimToken?.() ?? current,
+                  current,
+                ),
+          ).withTarget(generation, operation),
+        );
+      } catch (error) {
+        if (error instanceof WorkSupersededError) return null;
+        throw error;
+      }
+    },
+  });
   return {
+    productResearch: {
+      reserve: productResearch.reserve,
+      verify: (input) =>
+        withCfEnv(env, () =>
+          runWithExecutionCtx(ctx, () => productResearch.verify(input)),
+        ),
+    },
     admitPaidInference: () =>
       admissionRead(() =>
         withDatabase(async (db) => {
@@ -479,6 +518,9 @@ export function runServicesFor(
           ).data,
           agentId: scope.public.agentId,
           generation: scope.public.dispatchEventId,
+          ...(publicResearchProductId(scope.repairInput) && {
+            publicProductResearch: true,
+          }),
         };
       }),
 
@@ -725,51 +767,51 @@ export function runServicesFor(
     },
 
     loadPurchaseRepairContext: () =>
-      withAgentDatabase((db) => loadPurchaseRepairContext(db, runId)),
+      withBrowserDatabase((db) => loadPurchaseRepairContext(db, runId)),
 
     enqueueBrowserCommand: (input) => {
       const parsed = enqueueBrowserCommandInput.parse(input);
-      return withAgentDatabase((db) =>
+      return withBrowserDatabase((db) =>
         enqueueBrowserCommand(db, runId, parsed),
       );
     },
 
     readBrowserCommand: (input) => {
       const parsed = readBrowserCommandInput.parse(input);
-      return withAgentDatabase((db) => readBrowserCommand(db, runId, parsed));
+      return withBrowserDatabase((db) => readBrowserCommand(db, runId, parsed));
     },
 
     saveBrowserRepairProposal: (input) => {
       const parsed = saveBrowserRepairProposalInput.parse(input);
-      return withAgentDatabase((db) =>
+      return withBrowserDatabase((db) =>
         saveBrowserRepairProposal(db, runId, parsed),
       );
     },
 
     readBrowserRepairProposal: (input) => {
       const parsed = readBrowserRepairProposalInput.parse(input);
-      return withAgentDatabase((db) =>
+      return withBrowserDatabase((db) =>
         readBrowserRepairProposal(db, runId, parsed),
       );
     },
 
     applyBrowserRepairProposal: (input) => {
       const parsed = applyBrowserRepairProposalInput.parse(input);
-      return withAgentDatabase((db) =>
+      return withBrowserDatabase((db) =>
         applyBrowserRepairProposal(db, runId, parsed),
       );
     },
 
     verifyStagedImage: (input) => {
       const parsed = verifyStagedImageInput.parse(input);
-      return withAgentDatabase((db) =>
+      return withBrowserDatabase((db) =>
         verifyStagedImageForRun(db, runId, parsed),
       );
     },
 
     searchRepairProductCandidates: (input) => {
       const parsed = searchRepairProductCandidatesInput.parse(input);
-      return withAgentDatabase((db) =>
+      return withBrowserDatabase((db) =>
         searchRepairProductCandidates(db, runId, parsed),
       );
     },

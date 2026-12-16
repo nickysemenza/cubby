@@ -6,12 +6,12 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
+import { prepareShipmentEvidenceCapture } from "~/domains/shipment/server/repo/evidence";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
-import { prepareShipmentEvidenceCapture } from "~/server/domains/shipment/repo/evidence";
 import { loadPurchaseAgentProtocolHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {

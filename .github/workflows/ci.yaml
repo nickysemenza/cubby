@@ -73,6 +73,14 @@ jobs:
           filters: |
             apple:
               - 'apps/apple/**'
+              - 'apps/chrome/manifest.json'
+              - 'apps/chrome/scripts/build.ts'
+              - 'apps/chrome/src/**'
+              - 'apps/web/public/favicon.svg'
+              - 'packages/schemas/src/{browser-evidence,identifier-fields}.ts'
+              - 'packages/shared/src/browser-domains.ts'
+              - 'packages/shared/src/browser-capture.ts'
+              - 'packages/shared/src/sha256.ts'
             rust:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
@@ -96,6 +104,8 @@ jobs:
               - 'packages/schemas/src/receipt-validator.ts'
               - 'packages/schemas/src/__fixtures__/receipt-vectors.json'
               - 'packages/shared/src/browser-domains.ts'
+              - 'packages/shared/src/browser-capture.ts'
+              - 'packages/shared/src/sha256.ts'
               - 'packages/design-tokens/brand.css'
               - '.github/workflows/ci.yaml'
             purchase:
@@ -113,13 +123,14 @@ jobs:
       - if: *run-apple
         uses: ./.github/actions/setup-node-with-deps
         with:
-          workspace-filter: "cubby @cubby/schemas..."
+          workspace-filter: "cubby @cubby/chrome..."
+          wasm: toolchain
           install-mode: defer-generation
       - name: Generate Apple inputs
         id: generated
         if: *run-apple
         run: |
-          pnpm exec nx run cubby-checks:generate --outputStyle=stream
+          pnpm exec nx run-many --projects=cubby-checks --targets=generate,safari-extension --outputStyle=stream
           node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
       - name: Upload Apple generated inputs
         if: *run-apple
@@ -128,7 +139,10 @@ jobs:
           name: apple-generated
           if-no-files-found: error
           retention-days: 1
-          path: ${{ steps.generated.outputs.paths }}
+          # Their common root, apps/apple, is where the Apple job restores them.
+          path: |
+            ${{ steps.generated.outputs.paths }}
+            apps/apple/App/SafariExtension/dist
 
   validation:
     name: Validation and docs
@@ -352,6 +366,8 @@ jobs:
           build-cache: "true"
       - name: Run CubbyKit and CubbyDesignSystem host tests
         run: bash apps/apple/tooling/build-timing.sh "Host tests" bash apps/apple/tooling/apple-check.sh host
+      - name: Build and verify Safari Web Extension targets (macOS and iOS)
+        run: bash apps/apple/tooling/build-timing.sh "Safari extension" bash apps/apple/tooling/apple-check.sh safari
       - name: Run iOS simulator build
         if: github.event_name == 'workflow_dispatch'
         run: bash apps/apple/tooling/build-timing.sh "Simulator" bash apps/apple/tooling/apple-check.sh app

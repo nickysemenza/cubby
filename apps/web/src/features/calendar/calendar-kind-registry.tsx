@@ -28,6 +28,7 @@ import { capitalize } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { differenceInCalendarDays } from "date-fns";
 
+import { compactTrackingNumber } from "~/domains/shipment/labels";
 import {
   expenseCaptureRequest,
   mealCaptureRequest,
@@ -38,7 +39,6 @@ import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialo
 import { formatCurrency } from "~/lib/number-format";
 import { compactCostText, compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
-import { compactTrackingNumber } from "~/lib/shipment-label";
 import type { Icon } from "~/ui/icon";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { InProgressIcon } from "~/ui/icons/in-progress.gen";

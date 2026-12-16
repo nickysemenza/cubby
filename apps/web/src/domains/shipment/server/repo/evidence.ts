@@ -1,0 +1,974 @@
+import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
+import {
+  parseShortcodeFor,
+  type EmailId,
+  type PurchaseId,
+  type ShipmentId,
+  type ShortcodeFor,
+} from "@cubby/schemas/identifiers";
+import {
+  recordShipmentEvidenceInput,
+  associateShipmentInput,
+  mergeShipmentInput,
+  reassignShipmentEvidenceInput,
+  consistentShipmentEstimateBounds,
+  editShipmentObservationInput,
+  shipmentObservationInput,
+  type RecordShipmentEvidenceInput,
+} from "@cubby/schemas/shipment-evidence";
+import { type ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import {
+  carrierCaptureEvidence,
+  deliveryFieldCodes,
+} from "~/domains/shipment/server/repo/carrier-evidence";
+import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { mergeTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
+import type { Database } from "~/server/db";
+import {
+  boundTransaction,
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
+import {
+  piPublicationCheck,
+  PiCohortEvidenceWait,
+} from "~/server/db/pi-write-context";
+import {
+  shipment,
+  shipmentObservation,
+  shipmentSourceCapture,
+  shipmentSourcePackage,
+  shipmentObservationCapture,
+  email,
+  ledgerParty,
+  purchase,
+  vendor,
+} from "~/server/db/schema";
+import { readEmailAcceptedSourceOrders } from "~/server/domains/email/repo/email-purchase-associations";
+import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
+import {
+  AppError,
+  constraintViolation,
+  createAppError,
+} from "~/server/errors/app-error";
+import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
+import { recordChange } from "~/server/generic/changes/repo/change";
+import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
+
+import {
+  deduplicateShipmentTrackingReferences,
+  shipmentTrackingReferenceKey,
+} from "./carrier-references";
+import {
+  deliveredOrderMailEvidence,
+  pendingDeliveredOrderMail,
+  pendingDeliveredPurchaseIdsSql,
+} from "./delivered-mail";
+import {
+  assertPurchaseSourceOwner,
+  assertShipmentAssociation,
+  canonical,
+  canonicalDigest,
+  carrierReference,
+  linkShipmentFromSources,
+  lockShipmentWrites,
+  processShipmentPacket,
+  prepareSourceCapture,
+  purchaseReference,
+  retainedRecordInput,
+  retainSourceCapture,
+  shipmentPurposesDisagree,
+  type PacketState,
+  type ShipmentWriterInput,
+} from "./evidence-intake";
+import { canonicalShipment } from "./timeline";
+
+export async function recordShipmentEvidence(
+  db: Database,
+  raw: RecordShipmentEvidenceInput,
+  actor: ActorContext,
+  authority?: "discovery",
+) {
+  return writeShipmentEvidence(
+    db,
+    recordShipmentEvidenceInput.parse(raw),
+    actor,
+    authority,
+  );
+}
+
+/** Only retained order extraction ingestion uses this boundary; public records require provenance. */
+export async function recordRetainedShipmentEvidence(
+  db: Database,
+  raw: z.input<typeof retainedRecordInput>,
+  actor: ActorContext,
+) {
+  return writeShipmentEvidence(db, retainedRecordInput.parse(raw), actor);
+}
+
+const emailCaptureSource = z.object({
+  source: z.object({
+    kind: z.literal("email"),
+    emailId: z.string(),
+    checksum: z.string(),
+  }),
+});
+
+/**
+ * Read, extract and upload a new Email capture's original before the writer
+ * takes `cubby:money`, so no R2 I/O runs under the lock. `raw` is any
+ * `shipments.record` input; only an Email source has an original to prepare.
+ * Only from a pool handle: inside a caller's transaction a failed read would
+ * abort it, and the caller may already hold the lock. Best effort; the locked
+ * write re-checks ownership, checksum and existence.
+ */
+export async function prepareShipmentEvidenceCapture(
+  db: Database,
+  raw: unknown,
+  actor: ActorContext,
+): Promise<void> {
+  if (boundTransaction(db)) return;
+  const parsed = emailCaptureSource.safeParse(raw);
+  if (!parsed.success) return;
+  try {
+    await prepareSourceCapture(
+      db,
+      {
+        kind: "email",
+        emailId: parseShortcodeFor("email", parsed.data.source.emailId),
+        checksum: parsed.data.source.checksum,
+      },
+      actor,
+    );
+  } catch {
+    // SILENT: preparation proves nothing; the locked write reports the same
+    // refusal or storage failure with its own error.
+  }
+}
+
+async function writeShipmentEvidence(
+  db: Database,
+  input: ShipmentWriterInput,
+  actor: ActorContext,
+  authority?: "discovery",
+  options: { convergeDelivered: boolean } = { convergeDelivered: true },
+) {
+  await prepareShipmentEvidenceCapture(db, input, actor);
+  return withMoneyLock(db, async (tdb) => {
+    await lockShipmentWrites(tdb);
+    const { capture, sourceKey, emailId, ownerId, notificationDate } =
+      await retainSourceCapture(tdb, input, actor, authority);
+    const purchaseId = await purchaseReference(tdb, input.purchaseId);
+    await assertPurchaseSourceOwner(tdb, purchaseId, ownerId);
+    const observedAt =
+      input.source.kind !== "email"
+        ? new Date(input.source.capturedAt)
+        : new Date();
+    const sourceEvidence = carrierCaptureEvidence(capture);
+    const deliveryCodes = deliveryFieldCodes(sourceEvidence);
+    const state: PacketState = {
+      shipmentIds: [],
+      unresolvedPackages: [],
+      insertedObservations: 0,
+      repeatedObservations: 0,
+    };
+    for (const submitted of input.shipments)
+      await processShipmentPacket(
+        tdb,
+        {
+          input,
+          actor,
+          capture,
+          sourceKey,
+          ownerId,
+          notificationDate,
+          purchaseId,
+          observedAt,
+          sourceEvidence,
+          deliveryCodes,
+          submitted,
+        },
+        state,
+      );
+    if (emailId)
+      await recordShipmentOrderId(tdb, {
+        emailId,
+        purchaseId,
+        shipmentIds: [...new Set(state.shipmentIds)],
+      });
+    // A `delivered` order Email resolved before this Shipment existed or
+    // joined its Purchase converges now.
+    if (options.convergeDelivered && state.shipmentIds.length)
+      await convergeDeliveredOrderMail(tdb, {
+        purchaseIds: await shipmentPurchaseIds(tdb, state.shipmentIds),
+      });
+    return {
+      shipmentIds: [...new Set(state.shipmentIds)],
+      insertedObservations: state.insertedObservations,
+      repeatedObservations: state.repeatedObservations,
+      unresolvedPackages: state.unresolvedPackages,
+    };
+  });
+}
+
+/** The live Purchases these Shipments belong to. */
+async function shipmentPurchaseIds(
+  db: Database,
+  shortcodes: readonly ShortcodeFor<"shipment">[],
+): Promise<PurchaseId[]> {
+  const rows = await getDb(db)
+    .selectDistinct({ purchaseId: shipment.purchaseId })
+    .from(shipment)
+    .where(
+      and(
+        inArray(shipment.shortcode, [...new Set(shortcodes)]),
+        isNotNull(shipment.purchaseId),
+        notDeleted(shipment),
+      ),
+    );
+  return rows.flatMap((row) => (row.purchaseId ? [row.purchaseId] : []));
+}
+
+/**
+ * The merchant order number an Email's Shipments belong to: the linked
+ * Purchase's, else the one order number the Email prints. Existing order
+ * numbers stay; an unlinked Shipment then joins its order's Purchase.
+ */
+async function recordShipmentOrderId(
+  db: Database,
+  input: {
+    emailId: EmailId;
+    purchaseId: PurchaseId | null;
+    shipmentIds: readonly ShortcodeFor<"shipment">[];
+  },
+) {
+  if (!input.shipmentIds.length) return;
+  const database = getDb(db);
+  const [linked] = input.purchaseId
+    ? await database
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, input.purchaseId))
+    : [];
+  let orderId = linked?.orderId ?? null;
+  if (!orderId) {
+    const [message] = await database
+      .select({
+        orderMailId: email.orderMailId,
+        ledgerPartyId: email.ledgerPartyId,
+        orderKeys: email.orderKeys,
+        keysChecksum: email.mailKeysChecksum,
+        checksum: email.checksum,
+      })
+      .from(email)
+      .where(eq(email.id, input.emailId));
+    // Keys stored for this checksum need no R2 read under the money lock.
+    const current =
+      message?.orderKeys &&
+      message.keysChecksum !== null &&
+      message.keysChecksum === message.checksum
+        ? message.orderKeys
+        : undefined;
+    const [original] =
+      !current && message?.orderMailId
+        ? await readRetainedMail(db, {
+            ledgerPartyIds: [message.ledgerPartyId],
+            orderMailIds: [message.orderMailId],
+          })
+        : [];
+    const keys =
+      current ??
+      (original ? (await readEmailMailKeys(db, original)).orderKeys : []);
+    orderId = keys.length === 1 ? keys[0]! : null;
+  }
+  if (!orderId) return;
+  const recorded = await updateShipmentWhere(
+    db,
+    { orderId },
+    and(
+      inArray(shipment.shortcode, [...input.shipmentIds]),
+      isNull(shipment.orderId),
+      notDeleted(shipment),
+    ),
+  ).then((rows) => rows.map((row) => ({ id: row.id })));
+  await convergeUnlinkedShipments(
+    db,
+    recorded.map((row) => row.id),
+  );
+}
+
+/** Joins each unlinked, unreviewed live Shipment through the one authoritative linker. */
+async function convergeUnlinkedShipments(
+  db: Database,
+  shipmentIds: readonly ShipmentId[],
+): Promise<PurchaseId[]> {
+  if (!shipmentIds.length) return [];
+  const rows = await getDb(db)
+    .select({ id: shipment.id, orderId: shipment.orderId })
+    .from(shipment)
+    .where(
+      and(
+        inArray(shipment.id, [...shipmentIds]),
+        isNull(shipment.purchaseId),
+        eq(shipment.purchaseAssociationReviewed, false),
+        notDeleted(shipment),
+      ),
+    );
+  const linked: PurchaseId[] = [];
+  for (const row of rows) {
+    const purchaseId = await linkShipmentFromSources(db, row);
+    if (purchaseId) linked.push(purchaseId);
+  }
+  if (linked.length)
+    await recordChange(db, { kind: "source", categories: ["shipment"] });
+  return linked;
+}
+
+/**
+ * Records every pending `delivered` order Email of these Purchases on the one
+ * open Shipment its order reaches (`deliveredOrderMailEvidence`), whichever of
+ * the Email and the Shipment arrived or linked first. Idempotent: an Email
+ * whose delivery a Shipment of the Purchase records is no longer pending, and
+ * the nested evidence write never re-enters this convergence.
+ *
+ * With `emailId` (the instant a `delivered` Email resolves) it records only
+ * that Email as `actor`. Otherwise it is deferred: each Email records as its
+ * owning member under a savepoint, and a refused write leaves it pending
+ * rather than aborting the caller.
+ */
+export async function convergeDeliveredOrderMail(
+  db: Database,
+  input: {
+    purchaseIds: readonly PurchaseId[];
+    emailId?: EmailId;
+    actor?: ActorContext;
+    discovery?: boolean;
+  },
+) {
+  const pending = await pendingDeliveredOrderMail(db, {
+    purchaseIds: input.purchaseIds,
+    emailId: input.emailId,
+  });
+  let recorded = 0;
+  for (const item of pending) {
+    const deferred = !input.emailId || !input.actor;
+    const evidence = await deliveredOrderMailEvidence(db, item, { deferred });
+    if (!evidence) continue;
+    const parsed = recordShipmentEvidenceInput.parse(evidence);
+    if (!deferred && input.actor) {
+      await writeShipmentEvidence(
+        db,
+        parsed,
+        input.actor,
+        input.discovery ? "discovery" : undefined,
+        { convergeDelivered: false },
+      );
+      recorded += 1;
+      continue;
+    }
+    const ownerUserId = item.email.ownerUserId;
+    if (!ownerUserId) continue;
+    try {
+      await withTransactionDatabase(db, (savepoint) =>
+        writeShipmentEvidence(
+          savepoint,
+          parsed,
+          buildActorContext(ownerUserId, "system"),
+          undefined,
+          { convergeDelivered: false },
+        ),
+      );
+      recorded += 1;
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+    }
+  }
+  return recorded;
+}
+
+/**
+ * One bounded catch-up page by Shipment UUID over only the live Shipments
+ * with convergence work: unlinked, unreviewed ones join through the one
+ * authoritative linker, and linked ones whose Purchase has a pending
+ * `delivered` order Email (`pendingDeliveredPurchaseIdsSql`) record it. A
+ * page may still converge nothing; the cursor advances past it.
+ */
+export async function convergeShipmentsPage(
+  db: Database,
+  after: ShipmentId | null,
+) {
+  const size = 50;
+  // Candidates load without the lock; each chunk's linker re-reads its rows
+  // under it. Background catch-up then holds `cubby:money` for a few
+  // Shipments at a time, never a whole page, so queued agent writes get in.
+  const page = await getDb(db)
+    .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+    .from(shipment)
+    .where(
+      and(
+        notDeleted(shipment),
+        or(
+          and(
+            isNull(shipment.purchaseId),
+            eq(shipment.purchaseAssociationReviewed, false),
+          ),
+          and(
+            isNotNull(shipment.purchaseId),
+            sql`${shipment.purchaseId} IN (${pendingDeliveredPurchaseIdsSql()})`,
+          ),
+        ),
+        after ? gt(shipment.id, after) : undefined,
+      ),
+    )
+    .orderBy(shipment.id)
+    .limit(size);
+  // Two-phase chunking: finish every unlinked Shipment on this page before
+  // resolving delivered order mail, so two packages of one Purchase in
+  // different chunks are both linked before delivery checks run.
+  const deliveryPurchaseIds = new Set<PurchaseId>(
+    page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+  );
+  for (let start = 0; start < page.length; start += CONVERGE_CHUNK) {
+    const chunk = page.slice(start, start + CONVERGE_CHUNK);
+    await withMoneyLock(db, async (tx) => {
+      const linked = await convergeUnlinkedShipments(
+        tx,
+        chunk.map(({ id }) => id),
+      );
+      for (const purchaseId of linked) deliveryPurchaseIds.add(purchaseId);
+    });
+  }
+  const purchaseIds = [...deliveryPurchaseIds];
+  for (let start = 0; start < purchaseIds.length; start += CONVERGE_CHUNK) {
+    const chunk = purchaseIds.slice(start, start + CONVERGE_CHUNK);
+    await withMoneyLock(db, async (tx) => {
+      await convergeDeliveredOrderMail(tx, { purchaseIds: chunk });
+    });
+  }
+  return page.length === size ? page.at(-1)!.id : null;
+}
+
+/** Shipments one `convergeShipmentsPage` lock hold converges. */
+const CONVERGE_CHUNK = 10;
+
+export async function editShipmentObservation(
+  db: Database,
+  raw: unknown,
+  actor: ActorContext,
+) {
+  if (actor.runId)
+    return constraintViolation(
+      "Observation edits require an interactive member decision.",
+    );
+  const input = editShipmentObservationInput.parse(raw);
+  return withMoneyLock(db, async (tdb) => {
+    await lockShipmentWrites(tdb);
+    const row = await canonicalShipment(tdb, input.shipmentId);
+    const database = getDb(tdb);
+    const [original] = await database
+      .select()
+      .from(shipmentObservation)
+      .where(
+        and(
+          eq(shipmentObservation.id, input.observationId),
+          eq(shipmentObservation.shipmentId, row.id),
+        ),
+      );
+    if (!original)
+      return constraintViolation(
+        "The observation does not belong to this Shipment.",
+      );
+    const [capture] = await database
+      .select()
+      .from(shipmentSourceCapture)
+      .where(eq(shipmentSourceCapture.id, original.sourceCaptureId));
+    if (!capture)
+      return constraintViolation("The retained source capture is missing.");
+    if (capture.emailId) {
+      const [owner] = await database
+        .select({ id: email.id })
+        .from(email)
+        .innerJoin(ledgerParty, eq(ledgerParty.id, email.ledgerPartyId))
+        .where(
+          and(
+            eq(email.id, capture.emailId),
+            notDeleted(email),
+            notDeleted(ledgerParty),
+            eq(ledgerParty.userId, actor.userId),
+          ),
+        );
+      if (!owner)
+        return constraintViolation(
+          "The member does not own this observation's Email source.",
+        );
+    } else if (capture.actorUserId !== actor.userId) {
+      return constraintViolation(
+        "The member does not own this observation's tracking capture.",
+      );
+    }
+    const event = shipmentObservationInput.parse({
+      ...original.event,
+      ...input.patch,
+    });
+    if (!consistentShipmentEstimateBounds(event))
+      return constraintViolation(
+        "Estimate bounds require a delivery estimate dated at the last supplied bound.",
+      );
+    if (
+      event.timeBasis === "notification_received" &&
+      capture.source.kind === "tracking_page"
+    )
+      return constraintViolation(
+        "Tracking pages do not have a notification receipt date.",
+      );
+    if (
+      event.timeBasis === "notification_received" &&
+      event.time.kind !== "date"
+    )
+      return constraintViolation(
+        "Notification fallback uses its calendar date at date-only precision.",
+      );
+    const carrier = await carrierReference(
+      tdb,
+      event.carrierId,
+      event.carrierName,
+    );
+    event.carrierId = carrier.code;
+    const fingerprint = await canonicalDigest(event);
+    const result = { shipmentId: parseShortcodeFor("shipment", row.shortcode) };
+    if (original.supersededById) {
+      const [successor] = await database
+        .select()
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.id, original.supersededById));
+      if (
+        successor &&
+        !successor.supersededById &&
+        successor.fingerprint === fingerprint &&
+        successor.memberReviewed
+      )
+        return result;
+      return constraintViolation(
+        "The observation was superseded; read the current revision before editing.",
+      );
+    }
+    if (canonical(original.event) === canonical(event)) return result;
+    const now = new Date();
+    const [revision] = await database
+      .insert(shipmentObservation)
+      .values({
+        shipmentId: row.id,
+        sourceCaptureId: original.sourceCaptureId,
+        sourceKey: original.sourceKey,
+        sourcePackageId: original.sourcePackageId,
+        sourceEventKey: original.sourceEventKey,
+        occurrenceKey: original.occurrenceKey,
+        fingerprint,
+        event,
+        memberReviewed: true,
+        firstSeenAt: now,
+        lastSeenAt: now,
+      })
+      .returning();
+    if (!revision) throw new Error("Observation revision was not retained.");
+    await database
+      .update(shipmentObservation)
+      .set({ supersededById: revision.id })
+      .where(eq(shipmentObservation.id, original.id));
+    const memberships = await database
+      .select()
+      .from(shipmentObservationCapture)
+      .where(eq(shipmentObservationCapture.observationId, original.id));
+    if (memberships.length)
+      await database.insert(shipmentObservationCapture).values(
+        memberships.map((membership) => ({
+          observationId: revision.id,
+          captureId: membership.captureId,
+          firstSeenAt: membership.firstSeenAt,
+          lastSeenAt: membership.lastSeenAt,
+        })),
+      );
+    await logAuditEntries(tdb, actor, [
+      {
+        entityKind: "shipment",
+        entityId: row.id,
+        action: "update",
+        changes: {
+          observation: { from: original.event, to: event },
+          observationRevision: { from: original.id, to: revision.id },
+        },
+      },
+    ]);
+    return result;
+  });
+}
+
+export async function associateShipment(
+  db: Database,
+  raw: unknown,
+  actor: ActorContext,
+) {
+  const check = piPublicationCheck();
+  if (actor.agentId?.startsWith("pi:") && !check)
+    return constraintViolation("The Run has no approved Shipment assignment.");
+  const input = associateShipmentInput.parse(raw);
+  return withMoneyLock(db, async (tdb) => {
+    await lockShipmentWrites(tdb);
+    const row = await canonicalShipment(tdb, input.shipmentId);
+    const purchaseId = await purchaseReference(tdb, input.purchaseId);
+    if (actor.runId && check) {
+      if (
+        row.purchaseAssociationReviewed ||
+        row.purchaseId ||
+        !input.purchaseId ||
+        !purchaseId
+      )
+        return constraintViolation(
+          "A Run can only fill an unreviewed empty Shipment association.",
+        );
+      const sources = await getDb(tdb)
+        .selectDistinct({
+          id: shipmentSourceCapture.emailId,
+          checksum: shipmentSourceCapture.checksum,
+          currentChecksum: email.checksum,
+        })
+        .from(shipmentObservation)
+        .innerJoin(
+          shipmentSourceCapture,
+          eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
+        )
+        .leftJoin(
+          email,
+          and(eq(email.id, shipmentSourceCapture.emailId), notDeleted(email)),
+        )
+        .where(eq(shipmentObservation.shipmentId, row.id))
+        .limit(21);
+      const verified = [];
+      for (const source of sources) {
+        if (
+          !source.id ||
+          source.checksum !== source.currentChecksum ||
+          sources.length > 20
+        )
+          break;
+        const orders = await readEmailAcceptedSourceOrders(tdb, source.id);
+        if (
+          !orders.length ||
+          orders.some(
+            (order) =>
+              order.purchaseDeleted ||
+              order.purchaseId !== input.purchaseId ||
+              order.source.checksum !== source.checksum,
+          )
+        )
+          break;
+        verified.push(source.id);
+      }
+      if (!sources.length || verified.length !== sources.length)
+        throw new PiCohortEvidenceWait(
+          "Waiting for all Shipment source messages to identify the same accepted Purchase. New order or tracking evidence reopens the association.",
+        );
+      await check([row.id, purchaseId, ...verified]);
+    }
+    await assertShipmentAssociation(tdb, row.id, purchaseId);
+    await updateShipmentWhere(
+      tdb,
+      { purchaseId, purchaseAssociationReviewed: !actor.runId },
+      eq(shipment.id, row.id),
+      actor,
+    );
+    await recordChange(tdb, { kind: "source", categories: ["shipment"] });
+    return { shipmentId: parseShortcodeFor("shipment", row.shortcode) };
+  });
+}
+
+export async function mergeShipment(
+  db: Database,
+  raw: unknown,
+  actor: ActorContext,
+) {
+  if (actor.runId)
+    return constraintViolation(
+      "Shipment merging requires an interactive member decision.",
+    );
+  const input = mergeShipmentInput.parse(raw);
+  return withMoneyLock(db, async (tdb) => {
+    await lockShipmentWrites(tdb);
+    const source = await canonicalShipment(tdb, input.sourceId);
+    const target = await canonicalShipment(tdb, input.targetId);
+    if (source.id === target.id)
+      return { shipmentId: parseShortcodeFor("shipment", target.shortcode) };
+    if (shipmentPurposesDisagree(source.purpose, target.purpose))
+      return constraintViolation(
+        "Shipment directions disagree; explicitly correct the direction before merging.",
+      );
+    if (
+      source.purchaseId &&
+      target.purchaseId &&
+      source.purchaseId !== target.purchaseId
+    )
+      return constraintViolation(
+        "Shipments belong to different Purchases; explicitly correct the association before merging.",
+      );
+    if (
+      source.purchaseAssociationReviewed &&
+      target.purchaseAssociationReviewed &&
+      source.purchaseId !== target.purchaseId
+    )
+      return constraintViolation(
+        "Reviewed Shipment associations disagree; correct them before merging.",
+      );
+    const purchaseId = target.purchaseAssociationReviewed
+      ? target.purchaseId
+      : source.purchaseAssociationReviewed
+        ? source.purchaseId
+        : (target.purchaseId ?? source.purchaseId);
+    if (purchaseId) {
+      const [order] = await getDb(tdb)
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+        .for("share");
+      if (!order)
+        return constraintViolation(
+          "The merged Shipment's Purchase is no longer live.",
+        );
+    }
+    await assertShipmentAssociation(tdb, source.id, purchaseId);
+    await assertShipmentAssociation(tdb, target.id, purchaseId);
+    const refs = [
+      ...target.extraTrackingNumbers,
+      ...source.extraTrackingNumbers,
+    ];
+    if (source.trackingNumber) {
+      const carrierId = source.carrierId;
+      const [carrier] = carrierId
+        ? await getDb(tdb)
+            .select()
+            .from(vendor)
+            .where(eq(vendor.id, carrierId))
+            .limit(1)
+        : [];
+      refs.push({
+        carrierId: carrier
+          ? parseShortcodeFor("vendor", carrier.shortcode)
+          : null,
+        carrierName: carrier?.name ?? null,
+        trackingNumber: source.trackingNumber,
+      });
+    }
+    const mergedCarrierId =
+      target.carrierId ??
+      (!target.trackingNumber || target.trackingNumber === source.trackingNumber
+        ? source.carrierId
+        : null);
+    await updateShipmentWhere(
+      tdb,
+      {
+        purchaseId,
+        notes: mergeNotes(target.notes, source.notes),
+        carrierId: mergedCarrierId,
+        trackingNumber: target.trackingNumber ?? source.trackingNumber,
+        purpose: target.purpose === "unknown" ? source.purpose : target.purpose,
+        purchaseAssociationReviewed:
+          target.purchaseAssociationReviewed ||
+          source.purchaseAssociationReviewed,
+        extraTrackingNumbers: await deduplicateShipmentTrackingReferences(tdb, {
+          trackingNumber: target.trackingNumber ?? source.trackingNumber,
+          carrierId: mergedCarrierId,
+          extraTrackingNumbers: refs,
+        }),
+      },
+      eq(shipment.id, target.id),
+      actor,
+    );
+    await getDb(tdb)
+      .update(shipmentObservation)
+      .set({ shipmentId: target.id })
+      .where(eq(shipmentObservation.shipmentId, source.id));
+    await getDb(tdb)
+      .update(shipmentSourcePackage)
+      .set({ shipmentId: target.id })
+      .where(eq(shipmentSourcePackage.shipmentId, source.id));
+    await mergeTrackingRegistrations(tdb, {
+      sourceId: source.id,
+      targetId: target.id,
+      at: new Date(),
+    });
+    await withTransaction(tdb, (tx) =>
+      finalizeMerge(tx, {
+        entity: "shipment",
+        table: shipment,
+        keepId: target.id,
+        loserIds: [source.id],
+        removal: "soft",
+        actor,
+        survivorChanges: { mergedFrom: { from: null, to: source.shortcode } },
+      }),
+    );
+    await recordChange(tdb, { kind: "source", categories: ["shipment"] });
+    return { shipmentId: parseShortcodeFor("shipment", target.shortcode) };
+  });
+}
+
+export async function reassignShipmentEvidence(
+  db: Database,
+  raw: unknown,
+  actor: ActorContext,
+) {
+  if (actor.runId)
+    return constraintViolation(
+      "Shipment evidence reassignment requires an interactive member decision.",
+    );
+  const input = reassignShipmentEvidenceInput.parse(raw);
+  return withMoneyLock(db, async (tdb) => {
+    await lockShipmentWrites(tdb);
+    const target = await canonicalShipment(tdb, input.targetShipmentId);
+    const [binding] = await getDb(tdb)
+      .select()
+      .from(shipmentSourcePackage)
+      .where(eq(shipmentSourcePackage.id, input.sourcePackageId))
+      .limit(1);
+    if (!binding)
+      return constraintViolation(
+        "The source package identity no longer exists.",
+      );
+    if (binding.shipmentId === target.id)
+      return { shipmentId: parseShortcodeFor("shipment", target.shortcode) };
+    const [previous] = await getDb(tdb)
+      .select({ shortcode: shipment.shortcode })
+      .from(shipment)
+      .where(eq(shipment.id, binding.shipmentId));
+    if (!previous)
+      return constraintViolation("The previous Shipment is missing.");
+    const sources = await getDb(tdb)
+      .select({ ownerId: email.ledgerPartyId })
+      .from(shipmentObservation)
+      .innerJoin(
+        shipmentSourceCapture,
+        eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
+      )
+      .innerJoin(email, eq(email.id, shipmentSourceCapture.emailId))
+      .where(eq(shipmentObservation.sourcePackageId, binding.id));
+    for (const source of sources)
+      await assertPurchaseSourceOwner(tdb, target.purchaseId, source.ownerId);
+    await getDb(tdb)
+      .update(shipmentSourcePackage)
+      .set({ shipmentId: target.id })
+      .where(eq(shipmentSourcePackage.id, binding.id));
+    await getDb(tdb)
+      .update(shipmentObservation)
+      .set({ shipmentId: target.id })
+      .where(eq(shipmentObservation.sourcePackageId, binding.id));
+    const [remaining] = await getDb(tdb)
+      .select({ id: shipmentObservation.id })
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.shipmentId, binding.shipmentId))
+      .limit(1);
+    // An emptied source is the same historical package, not another live shell.
+    if (!remaining)
+      await mergeShipment(
+        tdb,
+        { sourceId: previous.shortcode, targetId: target.shortcode },
+        actor,
+      );
+    await logAuditEntries(tdb, actor, [
+      {
+        entityKind: "shipment",
+        entityId: target.id,
+        action: "update",
+        changes: {
+          reassignedFromShipmentId: {
+            from: previous.shortcode,
+            to: target.shortcode,
+          },
+          sourcePackageId: { from: null, to: input.sourcePackageId },
+        },
+      },
+    ]);
+    await recordChange(tdb, { kind: "source", categories: ["shipment"] });
+    return { shipmentId: parseShortcodeFor("shipment", target.shortcode) };
+  });
+}
+
+/** Ordinary carrier and extra-reference edits share the Shipment identity writer and audit history. */
+export async function editShipmentReferences(
+  db: Database,
+  input: {
+    shipmentId: ShortcodeFor<"shipment">;
+    carrierId?: ShortcodeFor<"vendor"> | null;
+    extraTrackingNumbers?: ShipmentExtraTrackingNumberRemovals;
+  },
+  actor: ActorContext,
+) {
+  if (actor.runId || actor.channel === "system")
+    return constraintViolation(
+      "Carrier and tracking reference edits require an interactive member request; automated changes use source intake.",
+    );
+  return withMoneyLock(db, async (tdb) => {
+    await lockShipmentWrites(tdb);
+    const row = await canonicalShipment(tdb, input.shipmentId);
+    const carrierId =
+      input.carrierId === undefined
+        ? row.carrierId
+        : (await carrierReference(tdb, input.carrierId, null)).id;
+    // Removal is a member decision; only source intake can establish a new reference
+    // and its identity checks. A carrier edit alone removes no distinct reference.
+    const current = new Set(
+      row.extraTrackingNumbers.map(shipmentTrackingReferenceKey),
+    );
+    const removed = new Set<string>();
+    for (const { key } of input.extraTrackingNumbers ?? []) {
+      const identity = shipmentTrackingReferenceKey(key);
+      if (!current.has(identity))
+        throw createAppError(
+          "COLLECTION_PATCH_PRECONDITION_FAILED",
+          `Shipment extraTrackingNumbers has no "${key.trackingNumber}" under carrier ${key.carrierId ?? "unknown"} to remove; nothing changed.`,
+        );
+      removed.add(identity);
+    }
+    // A reference the new primary covers is no longer a separate handoff, and the
+    // replaced carrier is not retained as one.
+    const extraTrackingNumbers = await deduplicateShipmentTrackingReferences(
+      tdb,
+      {
+        trackingNumber: row.trackingNumber,
+        carrierId,
+        extraTrackingNumbers: row.extraTrackingNumbers.filter(
+          (ref) => !removed.has(shipmentTrackingReferenceKey(ref)),
+        ),
+      },
+    );
+    const changes = {
+      ...(carrierId === row.carrierId
+        ? {}
+        : { carrierId: { from: row.carrierId, to: carrierId } }),
+      ...(canonical(extraTrackingNumbers) ===
+      canonical(row.extraTrackingNumbers)
+        ? {}
+        : {
+            extraTrackingNumbers: {
+              from: row.extraTrackingNumbers,
+              to: extraTrackingNumbers,
+            },
+          }),
+    };
+    const shipmentId = parseShortcodeFor("shipment", row.shortcode);
+    if (!Object.keys(changes).length) return { shipmentId };
+    await updateShipmentWhere(
+      tdb,
+      { carrierId, extraTrackingNumbers },
+      eq(shipment.id, row.id),
+      actor,
+    );
+    await recordChange(tdb, { kind: "source", categories: ["shipment"] });
+    return { shipmentId };
+  });
+}

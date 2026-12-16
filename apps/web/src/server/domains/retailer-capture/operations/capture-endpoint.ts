@@ -54,7 +54,12 @@ import {
   type BrowserStatementDiffOut,
 } from "@cubby/schemas/browser-companion";
 import {
+  evidenceClaimRequest,
   browserAgentCommandClaimOut,
+  browserEvidenceRequest,
+  browserEvidenceResponse,
+  type BrowserEvidenceRequest,
+  type BrowserEvidenceResponse,
   browserAgentCommandResultInput,
   browserAgentCommandResultOut,
   type BrowserAgentCommandClaimOut,
@@ -179,6 +184,10 @@ export type CaptureEndpointDeps = {
     input: BrowserStatementDiffInput,
   ): Promise<BrowserStatementDiffOut>;
   claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
+  browserEvidence?(
+    grant: ActiveGrant,
+    request: BrowserEvidenceRequest,
+  ): Promise<BrowserEvidenceResponse>;
   reportAgentCommand?(
     grant: ActiveGrant,
     commandId: string,
@@ -207,10 +216,16 @@ function isLoopbackHost(hostname: string): boolean {
 }
 
 /**
- * Only the pinned Cubby Capture Chrome extension (or Cubby itself) may send
- * credentialed capture requests. Loopback dev/test servers additionally allow
- * unpacked extension IDs so local Playwright suites work without changing the
- * pinned production allowlist.
+ * Only the pinned Cubby Capture Chrome extension or Cubby itself may send
+ * credentialed browser capture requests. Loopback dev/test servers additionally
+ * allow unpacked Chrome extension IDs so local Playwright suites work without
+ * changing the pinned production allowlist.
+ *
+ * Cubby's Safari Web Extension does not send browser-originated CORS requests:
+ * its native `SafariWebExtensionHandler` proxies `/api/capture/*` through
+ * `URLSession` with the Cubby app's Keychain bearer token (no `Origin` or
+ * `Sec-Fetch-Site`), so arbitrary `safari-web-extension://<uuid>` origins are
+ * never granted CORS access.
  */
 function isAllowedCorsOrigin(request: Request, origin: string | null): boolean {
   if (!origin) return false;
@@ -224,6 +239,24 @@ function isAllowedCorsOrigin(request: Request, origin: string | null): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * True when a request comes from a native client (Cubby's embedded Safari Web
+ * Extension handler via `URLSession`) presenting a Better Auth bearer token
+ * with no browser-context headers (`Origin` / `Sec-Fetch-Site`). Browser
+ * requests always carry `Origin` (on mutations / cross-origin) or
+ * `Sec-Fetch-Site`, and never authenticate capture routes via bearer tokens.
+ */
+export function isNativeBearerCaptureRequest(request: Request): boolean {
+  if (
+    request.headers.get("origin") !== null ||
+    request.headers.get("sec-fetch-site") !== null
+  ) {
+    return false;
+  }
+  const authorization = request.headers.get("authorization");
+  return authorization !== null && /^bearer\s+\S+/iu.test(authorization.trim());
 }
 
 function corsHeaders(request: Request): Headers {
@@ -250,15 +283,18 @@ function corsHeaders(request: Request): Headers {
 }
 
 /**
- * Strict CSRF boundary for cookie-authenticated capture routes:
- * - Every mutating request must present an explicitly allowed `Origin`.
- * - Read requests (`GET`/`HEAD`) must present an explicitly allowed `Origin`,
- *   `Sec-Fetch-Site: same-origin`, or Chrome MV3's privileged extension GET
- *   metadata (`Sec-Fetch-Site: none`, `Sec-Fetch-Mode: cors`, and a valid
- *   `X-Cubby-Browser-Instance` UUID — Chrome omits `Origin` on extension GET
- *   fetches when `host_permissions` covers the target).
+ * Strict CSRF boundary for capture routes:
+ * - Native Swift clients authenticating with Cubby.app's Better Auth bearer
+ *   token (no `Origin` and no `Sec-Fetch-Site`) bypass browser-origin checks.
+ * - Every browser mutating request must present an explicitly allowed `Origin`.
+ * - Browser read requests (`GET`/`HEAD`) must present an explicitly allowed
+ *   `Origin`, `Sec-Fetch-Site: same-origin`, or Chrome MV3's privileged
+ *   extension GET metadata (`Sec-Fetch-Site: none`, `Sec-Fetch-Mode: cors`,
+ *   and a valid `X-Cubby-Browser-Instance` UUID — Chrome omits `Origin` on
+ *   extension GET fetches when `host_permissions` covers the target).
  */
 function originAllowed(request: Request): boolean {
+  if (isNativeBearerCaptureRequest(request)) return true;
   const origin = request.headers.get("origin");
   if (origin !== null) return isAllowedCorsOrigin(request, origin);
   const isRead = request.method === "GET" || request.method === "HEAD";
@@ -455,7 +491,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         ok: false as const,
         refusal: refuse(
           "unauthorized",
-          "Sign in to Cubby in this Chrome profile to sync.",
+          "Sign in to Cubby in this browser to sync.",
           headers,
         ),
       };
@@ -759,12 +795,81 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
 
   const commandsNext = tokenPost(
-    z.object({}).optional(),
-    browserAgentCommandClaimOut,
-    async (grant) =>
-      deps.claimAgentCommand
-        ? deps.claimAgentCommand(grant)
-        : { command: null, pendingCount: 0 },
+    z.object({ evidence: evidenceClaimRequest.optional() }).optional(),
+    browserAgentCommandClaimOut.extend({
+      evidence: browserEvidenceResponse.optional(),
+    }),
+    async (grant, input, request, headers) => {
+      const evidence = input?.evidence;
+      if (
+        evidence &&
+        request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId
+      )
+        return refuse(
+          "conflict",
+          "Sync the approved Browser Companion grant first.",
+          headers,
+        );
+      const pending = (await deps.claimAgentCommand?.(grant)) ?? {
+        command: null,
+        pendingCount: 0,
+      };
+      if (pending.command || !evidence || !deps.browserEvidence) return pending;
+      if (!request.headers.get("origin")?.startsWith("chrome-extension://"))
+        return refuse(
+          "origin_forbidden",
+          "Only Chrome can claim browser evidence.",
+          headers,
+        );
+      return {
+        ...pending,
+        evidence: await deps.browserEvidence(grant, evidence),
+      };
+    },
+  );
+
+  // A distinct route makes check and report fail closed on Worker rollback:
+  // an old Worker cannot interpret either request as a legacy command poll.
+  const evidence = tokenPost(
+    browserEvidenceRequest,
+    browserEvidenceResponse,
+    (grant, input, request, headers) => {
+      if (!deps.browserEvidence)
+        return Promise.resolve(
+          refuse("not_found", "Browser evidence is unavailable.", headers),
+        );
+      if (request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId)
+        return Promise.resolve(
+          refuse(
+            "conflict",
+            "Sync the approved Browser Companion grant first.",
+            headers,
+          ),
+        );
+      if (input.action === "claim")
+        return Promise.resolve(
+          refuse(
+            "invalid_payload",
+            "Use the command poll to claim browser evidence.",
+            headers,
+          ),
+        );
+      const origin = request.headers.get("origin");
+      const isWorker = input.action === "check" || input.action === "report";
+      if (
+        isWorker
+          ? !origin?.startsWith("chrome-extension://")
+          : origin !== new URL(request.url).origin
+      )
+        return Promise.resolve(
+          refuse(
+            "origin_forbidden",
+            "This browser evidence action is unavailable from this origin.",
+            headers,
+          ),
+        );
+      return deps.browserEvidence(grant, input);
+    },
   );
 
   /** `POST /api/capture/commands/$commandId/result`. */
@@ -986,6 +1091,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     quickAction,
     statementDiff,
     commandsNext,
+    evidence,
     commandResult,
   };
 }

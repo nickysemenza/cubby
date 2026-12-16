@@ -43,6 +43,7 @@ import {
   runAgentCommands,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
+import { BROWSER_TARGET } from "./capture-origins.ts";
 import {
   clipBundle,
   clipDirectMedia,
@@ -161,7 +162,13 @@ async function reinjectBridgeIntoCubbyTabs() {
     return;
   const tabs = await chrome.tabs.query({}).catch(() => []);
   for (const tab of tabs) {
-    if (tab.id === undefined || !tab.url || !URL.canParse(tab.url)) continue;
+    if (
+      tab.id === undefined ||
+      tab.incognito ||
+      !tab.url ||
+      !URL.canParse(tab.url)
+    )
+      continue;
     const origin = new URL(tab.url).origin;
     if (!isAllowedCaptureOrigin(origin)) continue;
     await chrome.scripting
@@ -194,6 +201,9 @@ async function refreshConfig(): Promise<boolean> {
   const sync = await syncConfig(connection, { force: true });
   if (sync.status !== "ok") return false;
   await sendHeartbeat(connection);
+  const state = await readState();
+  if (!isQuietHoursNow(state.config?.config.quietHours))
+    void runAgentCommands().catch(() => {});
   return true;
 }
 
@@ -229,7 +239,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
-  if (tabId === undefined || isUpdateActivating()) return;
+  if (tabId === undefined || tab?.incognito || isUpdateActivating()) return;
   void (async () => {
     if (isUpdateActivating()) return;
     activeManualClips++;
@@ -406,7 +416,8 @@ async function passiveStillValid(
     return "disconnected";
   if (!passiveAllowed(state, url)) return "disabled";
   const live = await chrome.tabs.get(tabId).catch(() => null);
-  if (live?.url !== url || live.pendingUrl) return "navigated";
+  if (live?.incognito || live?.url !== url || live.pendingUrl)
+    return "navigated";
   const bundle = await readBundle(tabId, "probe").catch(() => null);
   if (!bundle) return "The page is no longer readable.";
   const inspection = await inspectBundle(bundle);
@@ -416,7 +427,9 @@ async function passiveStillValid(
   )
     return "The page no longer shows a qualifying receipt for this order.";
   const after = await chrome.tabs.get(tabId).catch(() => null);
-  return after?.url === url && !after.pendingUrl ? null : "navigated";
+  return !after?.incognito && after?.url === url && !after.pendingUrl
+    ? null
+    : "navigated";
 }
 
 /**
@@ -435,7 +448,8 @@ async function onPageSettled(
 ): Promise<{ url: string; domSignature?: string } | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab?.url;
-  if (!url || tab.status !== "complete" || tab.pendingUrl) return null;
+  if (!url || tab.incognito || tab.status !== "complete" || tab.pendingUrl)
+    return null;
   if (expectedUrl !== undefined && url !== expectedUrl) return null;
   const { runner } = await readSession();
   if (runner?.tabId === tabId) return null;
@@ -551,7 +565,8 @@ async function waitAndRetrySpa(
   for (let attempt = 0; attempt < 3 && remaining >= DOM_QUIET_MS; attempt++) {
     if (tabGeneration.get(tabId) !== gen) return;
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (!tab || tab.url !== current.url || tab.pendingUrl) return;
+    if (!tab || tab.incognito || tab.url !== current.url || tab.pendingUrl)
+      return;
     const state = await readState();
     if (!passiveAllowed(state, current.url)) return;
     const [res] = await chrome.scripting
@@ -599,11 +614,22 @@ function scheduleSettled(tabId: number) {
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   void chrome.tabs
     .get(tabId)
-    .then((tab) => refreshOfflineBadge(tabId, tab.url))
+    .then(async (tab) => {
+      if (tab.incognito) {
+        await applyTabBadge(tabId, "clear");
+        return;
+      }
+      await refreshOfflineBadge(tabId, tab.url);
+    })
     .catch(() => {});
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (tab.incognito) {
+    cancelSettling(tabId);
+    void applyTabBadge(tabId, "clear").catch(() => {});
+    return;
+  }
   if (changeInfo.url !== undefined || changeInfo.status === "complete") {
     void refreshOfflineBadge(tabId, changeInfo.url ?? tab.url).catch(() => {});
   }
@@ -638,7 +664,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   void chrome.tabs
     .query({ active: true, currentWindow: true })
     .then(([tab]) => {
-      if (tab?.id !== undefined) {
+      if (tab?.id !== undefined && !tab.incognito) {
         void refreshOfflineBadge(tab.id, tab.url).catch(() => {});
         scheduleSettled(tab.id);
       }
@@ -656,7 +682,7 @@ chrome.permissions.onRemoved.addListener(() => {
 async function detect(tabId: number): Promise<Detected | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
-  if (!tab?.url || isDenied(tab.url, state)) return null;
+  if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
   if (/\.pdf$/iu.test(new URL(tab.url).pathname)) return null;
   const bundle = await readBundle(tabId, "context").catch(() => null);
   if (!bundle) return null;
@@ -716,7 +742,7 @@ async function detect(tabId: number): Promise<Detected | null> {
 async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
-  if (!tab?.url || isDenied(tab.url, state)) return null;
+  if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
   const bundle = await readBundle(tabId, false).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
@@ -985,6 +1011,7 @@ let nativeHostMissing = false;
 
 function connectNativeHost() {
   if (
+    BROWSER_TARGET === "safari" ||
     nativePort ||
     nativeHostMissing ||
     typeof chrome.runtime.connectNative !== "function"
@@ -1270,6 +1297,12 @@ async function undoPopupRunProposal(
   return { ok: true, result: res.body };
 }
 
+async function activeCaptureTab(tabId: number) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.active || tab.incognito || !tab.url || tab.pendingUrl) return null;
+  return { ...tab, url: tab.url };
+}
+
 async function attachPopupRunScreenshot(
   runShortcode: string,
   tabId: number,
@@ -1303,8 +1336,8 @@ async function attachPopupRunScreenshot(
     if (!refreshedBound.ok) return refreshedBound;
     state = refreshedBound.state;
   }
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab?.active || !tab.url || tab.pendingUrl) {
+  const tab = await activeCaptureTab(tabId);
+  if (!tab) {
     return { ok: false, message: "Switch to the page tab you want to attach." };
   }
   if (
@@ -1349,6 +1382,7 @@ async function attachPopupRunScreenshot(
   const postState = await readState();
   if (
     !postTab?.active ||
+    postTab.incognito ||
     postTab.url !== tab.url ||
     postTab.pendingUrl ||
     postState.paused ||
@@ -1491,11 +1525,9 @@ async function runPopupStatementDiff(request: {
   let transactions: ExtractedStatementRow[] = [];
   let sourceTabUrl: string | null = null;
   if (request.accountShortcode && request.tabId !== undefined) {
-    const tab = await chrome.tabs.get(request.tabId).catch(() => null);
+    const tab = await activeCaptureTab(request.tabId);
     if (
-      !tab?.active ||
-      !tab.url ||
-      tab.pendingUrl ||
+      !tab ||
       (request.expectedUrl && tab.url !== request.expectedUrl) ||
       !isHttpsUrl(tab.url) ||
       onCubby(tab.url, connection.origin) ||

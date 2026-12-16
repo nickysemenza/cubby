@@ -4,6 +4,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, eq, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 
+import { convergeShipmentsPage } from "~/domains/shipment/server/repo/evidence";
 import {
   getPurchaseImportRunAgentNamespace,
   isCloudflareRuntime,
@@ -30,7 +31,7 @@ import {
 } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo/run-retirement";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/server/domains/purchase-money/repo/fulfillment-graph";
-import { convergeShipmentsPage } from "~/server/domains/shipment/repo/evidence";
+import { expireBrowserEvidenceApprovals } from "~/server/domains/retailer-capture/repo/browser-evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/server/domains/shop/operations/order-intake";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -138,6 +139,7 @@ const discoveryPhase = z.enum([
   "finance_duplicates",
   "p2p_reimbursements",
   "refunds",
+  "browser_evidence",
 ]);
 
 /**
@@ -343,6 +345,11 @@ export async function discoverPurchases(
         const refunds = await convergeRefundsPage(db, { claim });
         if (refunds.booked > 0 && refunds.remaining > 0)
           return page(startPhase("refunds", cursor.deferredMail));
+        cursor = startPhase("browser_evidence", cursor.deferredMail);
+        break;
+      }
+      case "browser_evidence": {
+        await expireBrowserEvidenceApprovals(db);
         if (
           cursor.deferredMail &&
           gmailOAuthConfigured() &&

@@ -3,6 +3,8 @@ import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecords
+import Foundation
 import Observation
 import SwiftUI
 
@@ -44,7 +46,9 @@ final class NeedsYouClusterTriageModel {
     var sample: NeedsYouQuestionWire? { cards.first?.question }
 
     /// Answers one tap can apply across every open record in the cluster.
-    var clusterActions: [NeedsYouAction] { sample?.clusterActions ?? [] }
+    var clusterActions: [NeedsYouAction] {
+        clusterKey.hasPrefix("nutrition-repair:") ? [] : sample?.clusterActions ?? []
+    }
 
     /// The AI's answer for the sample, when it is one the whole cluster can take.
     var suggestedClusterActionID: String? {
@@ -96,7 +100,7 @@ final class NeedsYouClusterTriageModel {
             unrecognizedCount = page.items.count - cards.count
             openCount =
                 page.groups.first(where: { $0.clusterKey == clusterKey })?.count
-                ?? page.totalCount
+                ?? 0
             loadError = nil
             hasLoaded = true
         } catch is CancellationError {
@@ -169,6 +173,7 @@ struct NeedsYouClusterTriageSheet: View {
     @State private var saveAsRule = false
     @State private var ruleLabel = ""
     @State private var confirmingBulk = false
+    @State private var webReview: NeedsYouClusterTriageModel.Card?
     @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var appModel
 
@@ -221,6 +226,13 @@ struct NeedsYouClusterTriageSheet: View {
                 )
             }
         }
+        .sheet(item: $webReview, onDismiss: { Task { await model.load() } }) { card in
+            NavigationStack {
+                HostedWorkspaceView(
+                    surface: .work(cluster: model.clusterKey, question: UUID(uuidString: card.id)),
+                    title: "Review nutrition repair")
+            }
+        }
         #if os(macOS)
             .frame(minWidth: 520, idealWidth: 640, minHeight: 520, idealHeight: 720)
         #endif
@@ -236,10 +248,13 @@ struct NeedsYouClusterTriageSheet: View {
         if let error = model.actionError {
             ActionFailureNotice(title: "Couldn't answer", message: error, canRetry: false)
         }
-        if let error = model.loadError, !model.hasLoaded {
+        if let error = model.loadError {
             InlineLoadFailure(message: error) { await model.load() }
-        } else if !model.hasLoaded {
-            LoadingIndicator(label: "Loading records")
+        }
+        if !model.hasLoaded {
+            if model.loadError == nil {
+                LoadingIndicator(label: "Loading records")
+            }
         } else if model.cards.isEmpty {
             ContentUnavailableView(
                 "Nothing left in this group",
@@ -259,7 +274,9 @@ struct NeedsYouClusterTriageSheet: View {
                 NeedsYouQuestionCard(
                     question: card.question,
                     isAnswering: model.answering.contains(card.id),
-                    disabled: model.isApplyingCluster
+                    disabled: model.isApplyingCluster,
+                    openReview: card.question.clusterKey?.hasPrefix("nutrition-repair:") == true
+                        && UUID(uuidString: card.id) != nil ? { webReview = card } : nil
                 ) { action in
                     let label = card.question.label(for: action, naming: appModel.referenceName)
                     Task { await model.decide(card, action: action, label: label) }
@@ -399,6 +416,7 @@ private struct NeedsYouQuestionCard: View {
     let question: NeedsYouQuestionWire
     let isAnswering: Bool
     let disabled: Bool
+    let openReview: (() -> Void)?
     let onAnswer: (NeedsYouAction) -> Void
 
     @Environment(AppModel.self) private var appModel
@@ -470,6 +488,11 @@ private struct NeedsYouQuestionCard: View {
     }
 
     @ViewBuilder private var actionButtons: some View {
+        if let openReview {
+            Button("Review on web", systemImage: CubbyIcon.openInBrowser.systemName, action: openReview)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("needsYou.card.reviewNutrition")
+        }
         ForEach(question.actions, id: \.id) { action in
             let recommended = action.id == recommendedActionID
             if recommended {

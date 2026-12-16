@@ -16,7 +16,7 @@ import {
   encodeOrderMailContent,
   orderMailContentKey,
 } from "~/server/domains/mail/repo/order-mail-content-storage";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { mapShopOrder } from "~/server/domains/shop/policy/order";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
 import { z } from "zod";

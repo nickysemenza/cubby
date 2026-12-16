@@ -1,4 +1,7 @@
-import { type ProductShortcode } from "@cubby/schemas/identifiers";
+import {
+  type ProductShortcode,
+  type RunShortcode,
+} from "@cubby/schemas/identifiers";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
@@ -31,7 +34,7 @@ type MemberAction =
       product: ProductShortcode;
       identity: PublicManualIdentity;
     }
-  | { action: "hand_back"; product: ProductShortcode };
+  | { action: "hand_back"; run: RunShortcode };
 
 async function requestPickupSettings(path: string, init?: RequestInit) {
   const response = await fetch(path, { ...init, credentials: "same-origin" });
@@ -203,7 +206,7 @@ export function ResearchPickupControls() {
                   type="button"
                   disabled={update.isPending}
                   onClick={() =>
-                    update.mutate({ action: "hand_back", product: row.product })
+                    update.mutate({ action: "hand_back", run: row.run })
                   }
                 >
                   Continue manually

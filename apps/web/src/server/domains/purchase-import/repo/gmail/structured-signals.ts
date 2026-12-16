@@ -6,14 +6,14 @@ import type {
 import type { shipmentEventKind } from "@cubby/schemas/shipment-evidence";
 import type { z } from "zod";
 
-import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import { normalizeTrackingNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
   isClickWrapper,
   redactTrackingUrl,
   TRACKING_ANCHOR_CUE,
   trackingPortalKind,
   UNSAFE_LINK_WORDING,
-} from "~/server/domains/shipment/repo/tracking-portals";
+} from "~/domains/shipment/server/repo/tracking-portals";
 
 import {
   carrierWordingStatus,

@@ -74,6 +74,7 @@ import {
   MemberApprovalSignal,
   MemberInterventionSignal,
   projectBrowserLiveState,
+  publicProductResearchExtension,
 } from "./browser-tools";
 import { createContextRecorder } from "./context-breakdown";
 import { projectConversation } from "./conversation";
@@ -119,7 +120,6 @@ import {
   coordinatorWebResearch,
   WEB_RESEARCH_PROMPT,
   withHostedWebSearch,
-  type WebResearchRequest,
 } from "./web-research";
 import {
   AttachmentImages,
@@ -222,6 +222,7 @@ const MAX_REQUESTS_PER_MAIL_SOURCE = 16;
 /** Mutable per-run facts kept in this object's SQLite, beside pi's tables. */
 const STATE_KEYS = {
   identity: "identity",
+  publicProductResearch: "public_product_research",
   latestSubmission: "latest_submission",
   receivedEvents: "received_events",
   progressSequence: "progress_sequence",
@@ -691,7 +692,15 @@ export class PurchaseImportRunAgent
         read: (key) => this.readState(key),
         write: (key, value) => this.writeState(key, value),
       },
-      ask: (request) => this.askWebResearch(request),
+      ask: (request) =>
+        this.askWebResearch(
+          WEB_RESEARCH_PROMPT,
+          [
+            `Purpose: ${request.purpose}`,
+            `Facts:\n${request.facts ?? "(none)"}`,
+            `Question: ${request.question}`,
+          ].join("\n\n"),
+        ),
     });
     const reserveExtraction = async (
       call: Pick<
@@ -1135,13 +1144,20 @@ export class PurchaseImportRunAgent
       }),
     );
     if (purpose === "purchase_repair") {
+      const options = {
+        services: () => this.services(),
+        generationFor: (api: ToolExecutionApi, context: Context) =>
+          this.toolGeneration(api, context),
+      };
       this.registry.install(
-        browserRepairExtension({
-          services: () => this.services(),
-          generationFor: (api, context) => this.toolGeneration(api, context),
-        }),
+        this.readState(STATE_KEYS.publicProductResearch) === "1"
+          ? publicProductResearchExtension({
+              ...options,
+              ask: (prompt, question, generation) =>
+                this.askWebResearch(prompt, question, generation),
+            })
+          : browserRepairExtension(options),
       );
-      checkpoint("tools.ready", { tools: 7 });
       this.installed = runId;
       return;
     }
@@ -1286,6 +1302,11 @@ export class PurchaseImportRunAgent
       // A new coordinator starts only for a member who still authorizes the
       // agent; the host pauses the Run for authorization otherwise.
       await this.services().authorize();
+      if (identity.purpose === "purchase_repair") {
+        const scope = await this.services().loadScope();
+        if (scope.publicProductResearch)
+          this.writeState(STATE_KEYS.publicProductResearch, "1");
+      }
       this.writeState(STATE_KEYS.identity, JSON.stringify(identity));
     }
     await this.ensureRunReady(identity);
@@ -1346,6 +1367,8 @@ export class PurchaseImportRunAgent
         thinkingLevel: manifest.effort,
         instructions: workflowForRun(identity.purpose, identity.runId, {
           escalation: escalation.active,
+          publicProductResearch:
+            this.readState(STATE_KEYS.publicProductResearch) === "1",
         }).instructions,
       },
       context,
@@ -1403,32 +1426,35 @@ export class PurchaseImportRunAgent
 
   /**
    * One web research question to the standard tier with the provider's
-   * hosted web search, outside the conversation (`web-research.ts`). Only the
-   * agent's question and stated public facts are sent, never the Email.
+   * hosted web search, outside the conversation. Each purpose builds its own
+   * outbound prompt and question.
    */
   private async askWebResearch(
-    request: WebResearchRequest,
+    prompt: string,
+    question: string,
+    generation?: string,
   ): Promise<{ text: string } | { refused: string }> {
     const target = cubbyAgentModel(STANDARD_MODEL, this.agentEnv.fixedModel);
     const resolved = this.piModels?.getModel(target.provider, target.modelId);
     if (!resolved)
       return { refused: `Web research model ${STANDARD_MODEL} is unavailable` };
+    // A resumed tool can start before the next GenerationTask restores this.
+    if (generation && this.requestGeneration !== generation) {
+      this.requestGeneration = generation;
+      this.requestOutcomeUnknown = false;
+    }
     this.requestStartedAt = Date.now();
     this.requestTransport = "unknown";
     this.requestGateway = undefined;
     const message = await this.piModels!.completeSimple(
       resolved,
       {
-        systemPrompt: WEB_RESEARCH_PROMPT,
+        systemPrompt: prompt,
         messages: [
           {
             role: "user",
             timestamp: Date.now(),
-            content: [
-              `Purpose: ${request.purpose}`,
-              `Facts:\n${request.facts ?? "(none)"}`,
-              `Question: ${request.question}`,
-            ].join("\n\n"),
+            content: question,
           },
         ],
       },

@@ -12,6 +12,7 @@
         // declarations and contracts import, and the web app (contracts,
         // routes, list sources). Handwritten Swift is never read here.
         "{workspaceRoot}/apps/web/generator/**/*",
+        "{workspaceRoot}/apps/web/tooling/web-paths.ts",
         "!{workspaceRoot}/apps/web/generator/publish.ts",
         "!{workspaceRoot}/apps/web/generator/playbooks.ts",
         "!{workspaceRoot}/apps/web/generator/playbook-skills.ts",
@@ -99,6 +100,28 @@
       "dependsOn": ["generate"],
       "cache": true,
       "inputs": ["gate", "generatedContent"]
+    },
+    "safari-extension": {
+      "command": "CUBBY_CAPTURE_ORIGINS=https://cubby.nickysemenza.com node apps/chrome/scripts/build.ts --target safari --out apps/apple/App/SafariExtension/dist",
+      "cache": true,
+      "dependsOn": ["wasm"],
+      "inputs": [
+        "{workspaceRoot}/apps/chrome/manifest.json",
+        "{workspaceRoot}/apps/chrome/scripts/build.ts",
+        "{workspaceRoot}/apps/chrome/src/**/*",
+        "{workspaceRoot}/apps/web/public/favicon.svg",
+        "{workspaceRoot}/packages/schemas/src/browser-evidence.ts",
+        "{workspaceRoot}/packages/schemas/src/identifier-fields.ts",
+        "{workspaceRoot}/packages/shared/src/**/*.ts",
+        "{workspaceRoot}/packages/design-tokens/brand.css",
+        "{workspaceRoot}/packages/design-tokens/orchard.css",
+        {
+          "dependentTasksOutputFiles": "packages/wasm/capture-web/**/*"
+        },
+        { "runtime": "node --version" },
+        { "externalDependencies": ["esbuild", "zod"] }
+      ],
+      "outputs": ["{workspaceRoot}/apps/apple/App/SafariExtension/dist"]
     },
     "wasm": {
       "command": "node scripts/ensure.ts wasm --build",

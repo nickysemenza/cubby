@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import * as contracts from "~/contracts/index";
 import { mock } from "~/lib/test/mock-schema";
+import * as contracts from "~/server/generated/operation-contracts.gen";
 
 import {
   type Json,

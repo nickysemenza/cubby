@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { z } from "zod";
@@ -9,11 +9,10 @@ import {
   type PropertyKey,
   type StringLiteral,
 } from "oxc-parser";
+import { isServerModule } from "../../tooling/web-paths.ts";
 
 const ROOT = new URL("../../../..", import.meta.url).pathname;
 export const SOURCE_ROOT = join(ROOT, "apps/web/src");
-const SERVER_ROOT = join(SOURCE_ROOT, "server");
-const CONTRACTS_ROOT = join(SOURCE_ROOT, "contracts");
 
 export type Kind = "query" | "mutation" | "subscription";
 const KINDS = new Set<string>(["query", "mutation", "subscription"]);
@@ -68,7 +67,7 @@ type Contract = {
 };
 export type LoadedContract = {
   exportName: string;
-  /** Direct contract module resolved from the contracts index AST. */
+  /** Direct contract module declaring this export. */
   module: string;
   contract: Contract;
 };
@@ -90,6 +89,10 @@ const sourceFiles = (directory: string): string[] =>
       ? [path]
       : [];
   });
+
+// All three passes inspect the same source tree during a generation run.
+let files: string[] | undefined;
+const webSources = () => (files ??= sourceFiles(SOURCE_ROOT));
 
 const isStringLiteral = (
   expression: Expression | PropertyKey,
@@ -237,7 +240,7 @@ const assertClientSafeImports = (path: string): void => {
     );
   if (!declaresDomain) return;
   for (const source of runtimeImportSources(program.body)) {
-    if (/^~\/server(?:\/|$)/u.test(source) || source.startsWith("node:")) {
+    if (isServerModule(source) || source.startsWith("node:")) {
       throw new Error(
         `${relative(ROOT, path)} is loaded by the browser bundle but has a runtime import of ${JSON.stringify(source)}. The client operation catalog and its overrides must stay free of server code; use \`import type\`, or move the runtime dependency into the domain's implementOperationDomain module.`,
       );
@@ -268,56 +271,45 @@ let cachedContracts: Promise<LoadedContract[]> | undefined;
  * Contracts are the single authority for which operations exist. They are
  * imported at build time rather than parsed: the schemas are real values, so
  * the HTTP contract can reference them by name instead of copying source.
- * Every `*.contract.ts` file must be re-exported from the index barrel, and
- * every export of the barrel must be a contract.
+ * Helper schemas may be exported alongside the contract values.
  */
 export const loadContracts = (): Promise<LoadedContract[]> => {
   cachedContracts ??= (async () => {
-    const indexPath = join(CONTRACTS_ROOT, "index.ts");
-    const files = readdirSync(CONTRACTS_ROOT)
-      .filter((name) => name.endsWith(".contract.ts"))
-      .sort();
-    const contractModules = new Map<string, string>();
-    for (const statement of parseFile(indexPath).body) {
-      if (statement.type !== "ExportNamedDeclaration" || !statement.source)
+    const loaded = new Map<string, LoadedContract>();
+    for (const path of webSources()) {
+      const module = moduleSpecifier(path);
+      if (!/^~\/(?:contracts|domains\/[^/]+)\/[^/]+\.contract$/u.test(module)) {
+        if (
+          readSource(path).includes("defineContract") &&
+          topLevelVariableDeclarators(parseFile(path)).some(
+            ({ init }) =>
+              init.type === "CallExpression" &&
+              calledName(init.callee) === "defineContract",
+          )
+        )
+          throw new Error(
+            `${module} must declare operations in a *.contract.ts module under contracts/ or domains/<name>/.`,
+          );
         continue;
-      const file = statement.source.value.replace(/^\.\//u, "");
-      if (!file.endsWith(".contract")) continue;
-      const sourcePath = join(CONTRACTS_ROOT, `${file}.ts`);
-      for (const specifier of statement.specifiers) {
-        if (specifier.type !== "ExportSpecifier") continue;
-        const exportName = propertyName(specifier.exported);
-        if (exportName)
-          contractModules.set(exportName, moduleSpecifier(sourcePath));
       }
+      assertContractPurity(path);
+      const declarations: object = await import(pathToFileURL(path).href);
+      const before = loaded.size;
+      for (const [exportName, value] of Object.entries(declarations)) {
+        if (!isContract(value)) continue;
+        const previous = loaded.get(exportName);
+        if (previous)
+          throw new Error(
+            `Duplicate contract export ${exportName} in ${previous.module} and ${module}.`,
+          );
+        loaded.set(exportName, { exportName, module, contract: value });
+      }
+      if (loaded.size === before)
+        throw new Error(`${module} exports no operation contracts.`);
     }
-    const reexported = new Set(
-      [...contractModules.values()].map((module) =>
-        module.slice("~/contracts/".length),
-      ),
+    return [...loaded.values()].sort((a, b) =>
+      a.exportName.localeCompare(b.exportName),
     );
-    for (const file of files) {
-      assertContractPurity(join(CONTRACTS_ROOT, file));
-      if (!reexported.has(file.replace(/\.ts$/u, "")))
-        throw new Error(
-          `apps/web/src/contracts/${file} is not exported from apps/web/src/contracts/index.ts.`,
-        );
-    }
-    const index: object = await import(pathToFileURL(indexPath).href);
-    const loaded: LoadedContract[] = [];
-    for (const [exportName, value] of Object.entries(index)) {
-      if (!isContract(value))
-        throw new Error(
-          `apps/web/src/contracts/index.ts export ${exportName} is not a defineContract() value.`,
-        );
-      const module = contractModules.get(exportName);
-      if (!module)
-        throw new Error(
-          `apps/web/src/contracts/index.ts export ${exportName} has no direct contract module.`,
-        );
-      loaded.push({ exportName, module, contract: value });
-    }
-    return loaded.sort((a, b) => a.exportName.localeCompare(b.exportName));
   })();
   return cachedContracts;
 };
@@ -368,24 +360,19 @@ const resolveContractBinding = async (
   identifier: string,
 ): Promise<LoadedContract> => {
   const binding = bindings.get(identifier);
-  if (!binding || !binding.source.startsWith("~/contracts/")) {
+  if (!binding)
     throw new Error(
-      `${relative(ROOT, path)} passes ${identifier} to ${implementer}, but it is not a named import from a "~/contracts/" module.`,
-    );
-  }
-  const target = `${join(SOURCE_ROOT, binding.source.slice(2))}.ts`;
-  if (!existsSync(target))
-    throw new Error(
-      `${relative(ROOT, path)} imports ${binding.source}, which does not exist.`,
+      `${relative(ROOT, path)} must pass a named contract import to ${implementer}.`,
     );
   const loaded = (await loadContracts()).find(
-    (candidate) => candidate.exportName === binding.imported,
+    (candidate) =>
+      candidate.exportName === binding.imported &&
+      candidate.module === binding.source,
   );
-  if (!loaded) {
+  if (!loaded)
     throw new Error(
-      `${relative(ROOT, path)} implements ${identifier}, but ${binding.source} does not export a contract named ${binding.imported} through apps/web/src/contracts/index.ts.`,
+      `${relative(ROOT, path)} implements ${identifier}, but ${binding.source} does not export a contract named ${binding.imported}.`,
     );
-  }
   return loaded;
 };
 
@@ -422,7 +409,7 @@ let cachedHandlers: Promise<CollectedHandlers> | undefined;
 
 /**
  * Handlers are exported `implementOperationDomain` / `implementSubscriptionDomain`
- * tables under `apps/web/src/server` — a typed bijection with the contracts,
+ * tables in server modules — a typed bijection with the contracts,
  * so discovery needs no filename convention and no string heuristics: compile
  * the tables into lazy adapters rather than maintaining a second handwritten
  * dispatcher registry.
@@ -433,7 +420,8 @@ export const collectOperationHandlers = (): Promise<CollectedHandlers> => {
       operations: new Map(),
       subscriptions: new Map(),
     };
-    for (const path of sourceFiles(SERVER_ROOT)) {
+    for (const path of webSources()) {
+      if (!isServerModule(moduleSpecifier(path))) continue;
       const source = readSource(path);
       if (
         !source.includes("implementOperationDomain") &&
@@ -556,11 +544,11 @@ export const collectOperations = async (): Promise<
         : handlers.operations;
     if (!table.has(operation)) {
       throw new Error(
-        `${operation} is declared by ${declared.exportName} in apps/web/src/contracts but has no ${implementer} handler under apps/web/src/server. Implement the member there, or delete the declaration.`,
+        `${operation} is declared by ${declared.exportName} but has no ${implementer} handler in a server module. Implement the member or delete the declaration.`,
       );
     }
   }
-  for (const path of sourceFiles(SOURCE_ROOT)) assertClientSafeImports(path);
+  for (const path of webSources()) assertClientSafeImports(path);
   return new Map(
     [...declarations].map(([operation, declared]) => [
       operation,

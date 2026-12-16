@@ -18,7 +18,12 @@ import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
 import { purchaseImportContract } from "~/contracts/purchase-import.contract";
-import { shipmentContract } from "~/contracts/shipment.contract";
+import {
+  trackingLinkColumns,
+  trackingLinkRow,
+  trackingLinkSchema as linkRow,
+} from "~/domains/shipment/server/repo/report-shipment-operator";
+import { shipmentContract } from "~/domains/shipment/shipment.contract";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -26,11 +31,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
 import { readMailAttemptBudget } from "~/server/domains/purchase-import/repo/mail-attempts";
-import {
-  trackingLinkColumns,
-  trackingLinkRow,
-  trackingLinkSchema as linkRow,
-} from "~/server/domains/shipment/repo/report-shipment-operator";
 import {
   formatDuration,
   isoText,
