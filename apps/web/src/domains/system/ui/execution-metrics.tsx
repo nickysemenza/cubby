@@ -1,18 +1,23 @@
 import type { ExecutionMetrics } from "@cubby/schemas/ai";
 import { useQuery } from "@tanstack/react-query";
+import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
+import {
+  escapeTooltipHtml,
+  orchardAxisStyle,
+  orchardBaseOption,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { formatDuration } from "~/lib/format-duration";
-import { nivoBarChrome, nivoChartTheme } from "~/lib/nivo-theme";
 import { formatCount } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { EChart } from "~/ui/data-ink/echarts";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
-import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -204,12 +209,13 @@ type NeonBarDatum = {
   quietNoProgressClaims: number;
 };
 
-/** Last 24 hours of Neon database wakes by Pacific hour as a Nivo stacked bar chart. */
+/** Last 24 hours of Neon database wakes by Pacific hour as an ECharts stacked bar chart. */
 function NeonTimeline({
   timeline,
 }: {
   timeline: ExecutionMetrics["neonTimeline"];
 }) {
+  const tokens = useChartTokens();
   const chartData = useMemo<NeonBarDatum[]>(
     () =>
       timeline.map((hour) => {
@@ -233,17 +239,108 @@ function NeonTimeline({
     [timeline],
   );
 
-  const tickValues = useMemo(
-    () =>
-      chartData
-        .filter((datum) => datum.pacificHour % 4 === 0)
-        .map((datum) => datum.hour),
-    [chartData],
-  );
-  const labelByHour = useMemo(
-    () => new Map(chartData.map((datum) => [datum.hour, datum.label])),
-    [chartData],
-  );
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    const daytimeColor = tokens.resolveColor("var(--chart-1)");
+    const quietInteractiveColor = tokens.resolveColor("var(--chart-2)");
+    const quietRoutineColor = tokens.resolveColor("var(--destructive)");
+
+    return {
+      ...orchardBaseOption(tokens),
+      grid: { top: 8, right: 12, bottom: 28, left: 48 },
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : [params];
+          const first = items[0] as { dataIndex?: number } | undefined;
+          const datum =
+            typeof first?.dataIndex === "number"
+              ? chartData[first.dataIndex]
+              : undefined;
+          if (!datum) return "";
+          const quiet = isQuietHour(datum.pacificHour);
+          return [
+            `<div style="font-weight:600;margin-bottom:3px;">${escapeTooltipHtml(datum.label)} PT${quiet ? " (quiet hours)" : ""}</div>`,
+            datum.daytime > 0
+              ? `<div>Daytime wakes: ${escapeTooltipHtml(formatCount(datum.daytime))}</div>`
+              : "",
+            datum.quietInteractive > 0
+              ? `<div>Quiet interactive: ${escapeTooltipHtml(formatCount(datum.quietInteractive))}</div>`
+              : "",
+            datum.quietRoutine > 0
+              ? `<div style="color:${quietRoutineColor};">Quiet routine: ${escapeTooltipHtml(formatCount(datum.quietRoutine))}</div>`
+              : "",
+            datum.maxAcquireMs > 0
+              ? `<div style="color:${tokens.mutedForeground};">Max acquire ${escapeTooltipHtml(formatDuration(datum.maxAcquireMs))}</div>`
+              : "",
+            datum.quietNoProgressClaims > 0
+              ? `<div style="color:${tokens.resolveColor("var(--warning-ink)")};">${escapeTooltipHtml(formatCount(datum.quietNoProgressClaims))} quiet no-progress claims</div>`
+              : "",
+          ].join("");
+        },
+      },
+      xAxis: {
+        type: "category",
+        data: chartData.map((d) => d.label),
+        ...axis,
+        splitLine: { show: false },
+        axisLabel: {
+          ...axis.axisLabel,
+          interval: (index: number) =>
+            (chartData[index]?.pacificHour ?? 1) % 4 === 0,
+        },
+      },
+      yAxis: {
+        type: "value",
+        splitNumber: 4,
+        ...axis,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (value: number) => formatCount(value),
+        },
+      },
+      series: [
+        {
+          name: "Daytime",
+          type: "bar",
+          stack: "wakes",
+          barMaxWidth: 24,
+          itemStyle: {
+            color: daytimeColor,
+            borderColor: tokens.card,
+            borderWidth: 1,
+          },
+          data: chartData.map((d) => d.daytime),
+        },
+        {
+          name: "Quiet interactive",
+          type: "bar",
+          stack: "wakes",
+          barMaxWidth: 24,
+          itemStyle: {
+            color: quietInteractiveColor,
+            borderColor: tokens.card,
+            borderWidth: 1,
+          },
+          data: chartData.map((d) => d.quietInteractive),
+        },
+        {
+          name: "Quiet routine",
+          type: "bar",
+          stack: "wakes",
+          barMaxWidth: 24,
+          itemStyle: {
+            color: quietRoutineColor,
+            borderColor: tokens.card,
+            borderWidth: 1,
+          },
+          data: chartData.map((d) => d.quietRoutine),
+        },
+      ],
+    };
+  }, [tokens, chartData]);
 
   return (
     <Section
@@ -253,74 +350,8 @@ function NeonTimeline({
       caption="Daytime wakes vs. quiet-hours (23:00–07:00 PT) interactive and routine wakes."
     >
       <div className="h-44 w-full">
-        <ResponsiveBar
-          data={chartData}
-          keys={["daytime", "quietInteractive", "quietRoutine"]}
-          indexBy="hour"
-          groupMode="stacked"
-          colors={({ id }) =>
-            id === "quietRoutine"
-              ? "var(--destructive)"
-              : id === "quietInteractive"
-                ? "var(--chart-2)"
-                : "var(--chart-1)"
-          }
-          margin={{ top: 8, right: 12, bottom: 28, left: 48 }}
-          padding={0.25}
-          {...nivoBarChrome}
-          theme={nivoChartTheme}
-          enableLabel={false}
-          enableGridY
-          enableGridX={false}
-          axisBottom={{
-            tickSize: 0,
-            tickPadding: 6,
-            tickValues,
-            format: (value) => labelByHour.get(String(value)) ?? "",
-          }}
-          axisLeft={{
-            tickValues: 4,
-            format: (value) => formatCount(Number(value)),
-          }}
-          tooltip={({ data: datum }) => {
-            const daytime = Number(datum.daytime ?? 0);
-            const quietInteractive = Number(datum.quietInteractive ?? 0);
-            const quietRoutine = Number(datum.quietRoutine ?? 0);
-            const maxAcquireMs = Number(datum.maxAcquireMs ?? 0);
-            const quietNoProgressClaims = Number(
-              datum.quietNoProgressClaims ?? 0,
-            );
-            const quiet = isQuietHour(Number(datum.pacificHour ?? 0));
-            return (
-              <ChartTooltip>
-                <div className="font-semibold">
-                  {String(datum.label ?? "")} PT{quiet ? " (quiet hours)" : ""}
-                </div>
-                {daytime > 0 ? (
-                  <div>Daytime wakes: {formatCount(daytime)}</div>
-                ) : null}
-                {quietInteractive > 0 ? (
-                  <div>Quiet interactive: {formatCount(quietInteractive)}</div>
-                ) : null}
-                {quietRoutine > 0 ? (
-                  <div className="text-destructive">
-                    Quiet routine: {formatCount(quietRoutine)}
-                  </div>
-                ) : null}
-                {maxAcquireMs > 0 ? (
-                  <div className="text-muted-foreground">
-                    Max acquire {formatDuration(maxAcquireMs)}
-                  </div>
-                ) : null}
-                {quietNoProgressClaims > 0 ? (
-                  <div className="text-warning-ink">
-                    {formatCount(quietNoProgressClaims)} quiet no-progress
-                    claims
-                  </div>
-                ) : null}
-              </ChartTooltip>
-            );
-          }}
+        <EChart
+          option={option}
           ariaLabel="Neon database wakes over the last 24 hours by Pacific hour"
         />
       </div>

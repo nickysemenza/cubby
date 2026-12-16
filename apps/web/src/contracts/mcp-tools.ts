@@ -196,6 +196,10 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Read household system topology, source intake coverage, and data quality overviews. Quiet hours serve the retained snapshot unless forceRefresh is set.",
   },
+  plot: {
+    description:
+      "Query unified time-series and grouped breakdown analytics across Finance, Health, Coaching, Shipments, Kitchen, Household, Garden, and AI usage on one canonical time spine. Call plot.catalog first to discover metrics and presets.",
+  },
   machinery_read: {
     description:
       "Read the household pulse, background work, scheduled jobs and open Needs you questions.",

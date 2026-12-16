@@ -1,15 +1,17 @@
 import type { QuantityPresentation } from "@cubby/schemas/availability";
 import type { NutritionEstimate } from "@cubby/schemas/nutrition";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
+import type { EChartsCoreOption } from "echarts/core";
 import { useEffect, useId, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
-import { formatPlainDate } from "~/lib/date-format";
 import {
-  nivoBarChrome,
-  nivoChartTheme,
-  nivoCurrencyAxis,
-} from "~/lib/nivo-theme";
+  formatCurrencyAxisTick,
+  orchardAxisStyle,
+  orchardBaseOption,
+  useChartTokens,
+} from "~/lib/chart-theme";
+import { formatPlainDate } from "~/lib/date-format";
 import {
   buildWeightPresentation,
   computeDualCost,
@@ -17,6 +19,11 @@ import {
 } from "~/lib/quantity-presentation";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { Calendar } from "~/ui/data-ink/calendar";
+import {
+  ChartCard,
+  type ChartRowsDatum,
+  ChartSwatch,
+} from "~/ui/data-ink/chart-card";
 import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
@@ -34,6 +41,7 @@ import {
   DualCostCell,
   DualCostSummaryInline,
 } from "~/ui/data-ink/dual-cost-display";
+import { EChart } from "~/ui/data-ink/echarts";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
 import {
   CategoryDonut,
@@ -43,12 +51,6 @@ import {
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { NetworkChart } from "~/ui/data-ink/network-chart";
-import {
-  type ChartRowsDatum,
-  ChartSwatch,
-  NivoChartCard,
-} from "~/ui/data-ink/nivo-chart-card";
-import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
 import NutritionBars from "~/ui/data-ink/nutrition-bars";
 import {
   PackageBuyDisplay,
@@ -724,8 +726,9 @@ function chartRows(f: UiFixture): ChartRowsDatum[] {
 const CHART_MONTHS = ["Sep", "Oct", "Nov"] as const;
 
 /** Spend by category per month, with a refund that pulls one month below zero. */
-function NivoChartCardSpecimen() {
+function ChartCardSpecimen() {
   const f = useFixture();
+  const tokens = useChartTokens();
   const series = [
     { key: "groceries", label: "Groceries", color: "var(--chart-1)" },
     { key: "household", label: "Household", color: "var(--chart-2)" },
@@ -758,11 +761,38 @@ function NivoChartCardSpecimen() {
     color: each.color,
     ...(each.key === "refunds" ? { detail: "1 return" } : {}),
   }));
-  const colors: Record<string, string> = Object.fromEntries(
-    series.map((each) => [each.key, each.color]),
-  );
+  const axis = orchardAxisStyle(tokens);
+  const option: EChartsCoreOption = {
+    ...orchardBaseOption(tokens),
+    grid: { top: 8, right: 8, bottom: 28, left: 56 },
+    xAxis: {
+      type: "category",
+      data: months.map((m) => String(m.month)),
+      ...axis,
+      splitLine: { show: false },
+    },
+    yAxis: {
+      type: "value",
+      ...axis,
+      axisLabel: {
+        ...axis.axisLabel,
+        formatter: (v: number) => formatCurrencyAxisTick(v),
+      },
+    },
+    series: series.map((each) => ({
+      name: each.label,
+      type: "bar",
+      itemStyle: {
+        color: tokens.resolveColor(each.color),
+        borderColor: tokens.card,
+        borderWidth: 1,
+        borderRadius: 2,
+      },
+      data: months.map((m) => Number(m[each.key] ?? 0)),
+    })),
+  };
   return (
-    <NivoChartCard
+    <ChartCard
       title="Spend by category"
       meta={`${CHART_MONTHS[0]} to ${CHART_MONTHS[2]}`}
       rows={rows}
@@ -781,31 +811,9 @@ function NivoChartCardSpecimen() {
       }
     >
       <div className="h-56">
-        <ResponsiveBar
-          data={months}
-          keys={series.map((each) => each.key)}
-          indexBy="month"
-          groupMode="grouped"
-          colors={({ id }) => colors[String(id)] ?? "var(--chart-1)"}
-          margin={{ top: 8, right: 8, bottom: 28, left: 56 }}
-          padding={0.25}
-          innerPadding={2}
-          {...nivoBarChrome}
-          theme={nivoChartTheme}
-          enableLabel={false}
-          enableGridY
-          axisBottom={{ tickSize: 0, tickPadding: 8 }}
-          axisLeft={{ tickSize: 0, tickPadding: 6, ...nivoCurrencyAxis }}
-          markers={[
-            {
-              axis: "y",
-              value: 0,
-              lineStyle: { stroke: "var(--border)", strokeWidth: 1 },
-            },
-          ]}
-        />
+        <EChart option={option} ariaLabel="Spend by category" />
       </div>
-    </NivoChartCard>
+    </ChartCard>
   );
 }
 
@@ -860,21 +868,41 @@ function ChartKitSpecimen() {
   );
 }
 
-function NivoResponsiveSpecimen() {
+function EChartSpecimen() {
+  const tokens = useChartTokens();
+  const axis = orchardAxisStyle(tokens);
+  const option: EChartsCoreOption = {
+    ...orchardBaseOption(tokens),
+    grid: { top: 8, right: 8, bottom: 24, left: 44 },
+    xAxis: {
+      type: "category",
+      data: ["Sep", "Oct", "Nov"],
+      ...axis,
+      splitLine: { show: false },
+    },
+    yAxis: {
+      type: "value",
+      ...axis,
+      axisLabel: {
+        ...axis.axisLabel,
+        formatter: (v: number) => formatCurrencyAxisTick(v),
+      },
+    },
+    series: [
+      {
+        name: "Spend",
+        type: "bar",
+        itemStyle: {
+          color: tokens.resolveColor("var(--chart-1)"),
+          borderRadius: [2, 2, 0, 0],
+        },
+        data: [512, 441, 598],
+      },
+    ],
+  };
   return (
     <div className="h-48">
-      <ResponsiveBar
-        data={[
-          { month: "Sep", spend: 512 },
-          { month: "Oct", spend: 441 },
-          { month: "Nov", spend: 598 },
-        ]}
-        keys={["spend"]}
-        indexBy="month"
-        margin={{ top: 8, right: 8, bottom: 24, left: 40 }}
-        colors={["var(--chart-1)"]}
-        enableLabel={false}
-      />
+      <EChart option={option} ariaLabel="Monthly spend sample" />
     </div>
   );
 }
@@ -1463,9 +1491,9 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "indexed-sections": IndexedSectionsSpecimen,
   "record-workspace": RecordWorkspaceSpecimen,
   "debug-dialog": DebugDialogSpecimen,
-  "nivo-chart-card": NivoChartCardSpecimen,
+  "chart-card": ChartCardSpecimen,
   "chart-kit": ChartKitSpecimen,
-  "nivo-responsive": NivoResponsiveSpecimen,
+  echarts: EChartSpecimen,
   "chart-tooltip": ChartTooltipSpecimen,
   visualization: VisualizationSpecimen,
   "spark-bars": SparkBarsSpecimen,

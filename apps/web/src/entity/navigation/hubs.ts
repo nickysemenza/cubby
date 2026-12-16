@@ -182,11 +182,33 @@ export const HUBS: readonly Hub[] = [
     ],
   },
   {
+    id: "shipments",
+    label: "Shipments",
+    prefix: "/shipments",
+    tabs: [
+      entityList("shipment", "/shipments"),
+      {
+        to: "/shipments/insights",
+        label: "Insights",
+        name: "Shipment insights",
+        icon: InsightsIcon,
+        aliases: ["Carrier volume", "Transit time", "Delivery speed"],
+      },
+    ],
+  },
+  {
     id: "finance",
     label: "Finance",
     prefix: "/finance",
     tabs: [
       entityList("expense", "/finance/expenses", "Expenses"),
+      {
+        to: "/finance/spending",
+        label: "Spending",
+        name: "Spending",
+        icon: InsightsIcon,
+        aliases: ["Insights", "Spending by category", "Spending analytics"],
+      },
       entityList(
         "transactionImport",
         "/transaction-imports",
@@ -203,12 +225,6 @@ export const HUBS: readonly Hub[] = [
         label: "Contributions",
         name: "Contributions",
         icon: ContributionsIcon,
-      },
-      {
-        to: "/finance/insights",
-        label: "Insights",
-        name: "Insights",
-        icon: InsightsIcon,
       },
       {
         to: "/finance/triage",

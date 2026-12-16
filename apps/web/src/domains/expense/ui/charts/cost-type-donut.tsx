@@ -10,12 +10,8 @@ import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 
 /**
  * Cost-type breakdown donut sourced from `expense.analytics`'s `byCostType`
- * aggregate (one grouped SQL sum per cost type) — the analytics-view
- * replacement for `ExpenseDonut`, which summed a raw expense fetch
- * client-side. Same positive-arcs / net-center convention: the ring only
- * draws cost types with positive net (arcs can't render a negative slice),
- * the center label carries the true net across every bucket including
- * negative ones (refunds/credits).
+ * aggregate. Positive-arcs / net-center convention: the ring only draws
+ * cost types with positive net, while the center label carries the true net.
  */
 export function CostTypeDonut({
   byCostType,
@@ -51,13 +47,9 @@ export function CostTypeDonut({
       centerLabel="Net total"
       selectedId={selected}
       onSelect={onSelect}
-      renderTooltipExtra={(id) => {
+      tooltipExtra={(id) => {
         const count = data.find((d) => d.id === id)?.count ?? 0;
-        return (
-          <div className="mt-1 text-xs text-muted-foreground">
-            {countLabel(count, "expense")}
-          </div>
-        );
+        return countLabel(count, "expense");
       }}
       emptyIcon={PurchasesIcon}
       emptyTitle="No expense data."

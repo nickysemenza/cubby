@@ -5,26 +5,25 @@ import {
   type CoachingOverviewOut,
 } from "@cubby/schemas/coaching";
 import { testShortcode } from "@cubby/schemas/testing";
-import { Line } from "@nivo/line";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
-import * as nivo from "~/ui/data-ink/nivo-responsive";
+import * as echart from "~/ui/data-ink/echarts";
 
 import {
+  buildUncertaintyBandSeries,
+  classifyMeasurementDot,
   EXPENDITURE_SERIES_ID,
   ExpenditureIntakeChart,
   LOGGED_INTAKE_SERIES_ID,
   SCALE_WEIGHT_SERIES_ID,
   WEIGHT_TREND_SERIES_ID,
   type CoachingChartSeries,
-  createMeasurementDotsLayer,
-  createTrendLinesLayer,
-  createUncertaintyBandLayer,
   selectSparseDateTicks,
+  splitTrendSeries,
 } from "./coaching-charts";
 import { NutritionTrend } from "./nutrition-trend";
 
@@ -88,7 +87,7 @@ function makeDailyRow(
 
 describe("NutritionTrend", () => {
   it("includes zero for fasting while keeping missing intake out of the scale", () => {
-    const line = vi.spyOn(nivo, "ResponsiveLine");
+    const chartSpy = vi.spyOn(echart, "EChart");
     try {
       const chart = (dayCompleteness: "fasting" | "untracked") => {
         const day = makeDailyRow("2026-04-04", {
@@ -104,15 +103,19 @@ describe("NutritionTrend", () => {
         );
       };
       const { rerender } = render(chart("untracked"));
-      expect(line.mock.lastCall?.[0].yScale).toMatchObject({
-        min: expect.any(Number),
-      });
-      expect(line.mock.lastCall?.[0].yScale).not.toMatchObject({ min: 0 });
+      const untrackedYAxis = chartSpy.mock.lastCall?.[0].option.yAxis as {
+        min?: number;
+      };
+      expect(untrackedYAxis?.min).toEqual(expect.any(Number));
+      expect(untrackedYAxis?.min).not.toBe(0);
       rerender(chart("fasting"));
-      expect(line.mock.lastCall?.[0].yScale).toMatchObject({ min: 0 });
+      const fastingYAxis = chartSpy.mock.lastCall?.[0].option.yAxis as {
+        min?: number;
+      };
+      expect(fastingYAxis?.min).toBe(0);
       expect(screen.getByText(/Current weekly average/)).toBeTruthy();
     } finally {
-      line.mockRestore();
+      chartSpy.mockRestore();
     }
   });
 
@@ -486,7 +489,7 @@ describe("NutritionTrend", () => {
       } satisfies CoachingOverviewOut,
     );
 
-    const line = vi.spyOn(nivo, "ResponsiveLine");
+    const chartSpy = vi.spyOn(echart, "EChart");
     const view = render(
       <QueryClientProvider client={client}>
         <NutritionTrend />
@@ -537,27 +540,28 @@ describe("NutritionTrend", () => {
     expect(within(explanation).getByText(/gain 0.4/)).toBeTruthy();
 
     expect(screen.getByText("Configured goal pace")).toBeTruthy();
-    const weightChartProps = line.mock.calls.find(([props]) =>
-      props.data.some(({ id }) => id === WEIGHT_TREND_SERIES_ID),
-    )![0];
-    expect(
-      weightChartProps.data.find(({ id }) => id === "Configured goal pace")
-        ?.data,
-    ).toEqual([
+    const weightOption = chartSpy.mock.calls.find(([props]) => {
+      const series = (props.option.series ?? []) as Array<{ id?: string }>;
+      return series.some((s) => s.id === `${WEIGHT_TREND_SERIES_ID}:active`);
+    })![0].option;
+    const weightDates = (weightOption.xAxis as { data?: string[] }).data ?? [];
+    const goalPaceSeries = (
+      weightOption.series as Array<{
+        id?: string;
+        data?: Array<number | null>;
+        lineStyle?: { type?: string };
+      }>
+    ).find((s) => s.id === "Configured goal pace");
+    const goalPacePoints = weightDates
+      .map((x, idx) => ({ x, y: goalPaceSeries?.data?.[idx] ?? null }))
+      .filter((pt) => pt.y != null);
+    expect(goalPacePoints).toEqual([
       { x: "2026-04-14", y: 75.3 },
       { x: "2026-04-15", y: 75.25 },
       { x: "2026-04-16", y: 75.2 },
     ]);
-    const chart = render(
-      <Line {...weightChartProps} width={350} height={232} />,
-    );
-    expect(
-      chart.container
-        .querySelector('path[data-series="Configured goal pace"]')
-        ?.getAttribute("stroke-dasharray"),
-    ).toBe("1 4");
-    chart.unmount();
-    line.mockRestore();
+    expect(goalPaceSeries?.lineStyle?.type).toBe("dotted");
+    chartSpy.mockRestore();
     expect(screen.getByText("Uncertain days review")).toBeTruthy();
     expect(screen.queryByText(/Huber/i)).toBeNull();
     // Optional note inputs are collapsed by default in uncertain days & accept check-in
@@ -778,8 +782,7 @@ describe("NutritionTrend", () => {
     client.clear();
   });
 
-  it("renders isolated scale/intake dots without connecting lines and keeps trend lines continuous", () => {
-    // Evenly spaced ticks never place adjacent dates next to each other on 14-day windows
+  it("splits active vs paused trend segments with transition bridging and selects sparse ticks", () => {
     const fourteenDays = Array.from(
       { length: 14 },
       (_, idx) => `2026-04-${String(idx + 1).padStart(2, "0")}`,
@@ -792,330 +795,48 @@ describe("NutritionTrend", () => {
       "2026-04-14",
     ]);
 
-    const simpleLineGen = ((pts: readonly { x: number; y: number }[]) =>
-      pts
-        .map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x},${p.y}`)
-        .join(" ")) as unknown as Parameters<
-      ReturnType<typeof createTrendLinesLayer>
-    >[0]["lineGenerator"];
-
-    const WeightLines = createTrendLinesLayer({
-      primarySeriesId: WEIGHT_TREND_SERIES_ID,
-      benchmarkSeriesId: "Imported trend",
-    });
-    const WeightDots = createMeasurementDotsLayer({
-      dotSeriesId: SCALE_WEIGHT_SERIES_ID,
-    });
-
-    const sparseWeightSeries: Parameters<typeof WeightLines>[0]["series"] = [
-      {
-        id: SCALE_WEIGHT_SERIES_ID,
-        color: "var(--chart-4)",
-        data: [
-          { data: { x: "2026-04-01", y: null }, position: { x: 0, y: NaN } },
-          { data: { x: "2026-04-02", y: 75.4 }, position: { x: 40, y: 80 } },
-          { data: { x: "2026-04-03", y: null }, position: { x: 80, y: NaN } },
-          { data: { x: "2026-04-04", y: 74.9 }, position: { x: 120, y: 95 } },
-        ],
-      },
-      {
-        id: WEIGHT_TREND_SERIES_ID,
-        color: "var(--chart-1)",
-        data: [
-          { data: { x: "2026-04-01", y: 75.5 }, position: { x: 0, y: 78 } },
-          { data: { x: "2026-04-02", y: 75.4 }, position: { x: 40, y: 80 } },
-          { data: { x: "2026-04-03", y: 75.2 }, position: { x: 80, y: 86 } },
-          { data: { x: "2026-04-04", y: 75.0 }, position: { x: 120, y: 92 } },
-        ],
-      },
+    const expPoints = [
+      { x: "2026-04-01", y: 2400 },
+      { x: "2026-04-02", y: 2420 },
+      { x: "2026-04-03", y: 2420 },
+      { x: "2026-04-04", y: 2420 },
     ];
-
-    const sparseWeightPoints: Parameters<typeof WeightDots>[0]["points"] = [
-      {
-        id: "scale.1",
-        indexInSeries: 1,
-        absIndex: 0,
-        seriesIndex: 0,
-        seriesId: SCALE_WEIGHT_SERIES_ID,
-        seriesColor: "var(--chart-4)",
-        x: 40,
-        y: 80,
-        color: "var(--chart-4)",
-        borderColor: "var(--chart-4)",
-        data: {
-          x: "2026-04-02",
-          y: 75.4,
-          xFormatted: "2026-04-02",
-          yFormatted: "75.4",
-        },
-      },
-      {
-        id: "scale.3",
-        indexInSeries: 3,
-        absIndex: 1,
-        seriesIndex: 0,
-        seriesId: SCALE_WEIGHT_SERIES_ID,
-        seriesColor: "var(--chart-4)",
-        x: 120,
-        y: 95,
-        color: "var(--chart-4)",
-        borderColor: "var(--chart-4)",
-        data: {
-          x: "2026-04-04",
-          y: 74.9,
-          xFormatted: "2026-04-04",
-          yFormatted: "74.9",
-        },
-      },
-    ];
-
-    const weightLayerProps = {
-      series: sparseWeightSeries,
-      points: sparseWeightPoints,
-      lineGenerator: simpleLineGen,
-      currentSlice: null,
-    } as unknown as Parameters<typeof WeightLines>[0];
-
-    const weightSvg = render(
-      <svg>
-        <WeightLines {...weightLayerProps} />
-        <WeightDots {...weightLayerProps} />
-      </svg>,
+    const { active, paused } = splitTrendSeries(
+      expPoints,
+      new Set(["2026-04-03", "2026-04-04"]),
     );
+    expect(active).toEqual([2400, 2420, null, null]);
+    // Bridges from index 1 (2420) so there is no white gap at the active→paused transition.
+    expect(paused).toEqual([null, 2420, 2420, 2420]);
 
-    // Trend weight renders a continuous path; Scale weight renders NO path and 2 isolated dots
-    const paths = weightSvg.container.querySelectorAll("path");
-    expect(paths).toHaveLength(1);
-    expect(paths[0]?.getAttribute("data-series")).toBe(WEIGHT_TREND_SERIES_ID);
-    const scaleDots = weightSvg.container.querySelectorAll(
-      'circle[data-measurement-dot="true"]',
-    );
-    expect(scaleDots).toHaveLength(2);
-    expect(scaleDots[0]?.getAttribute("data-series")).toBe(
-      SCALE_WEIGHT_SERIES_ID,
-    );
-    weightSvg.unmount();
-
-    // Expenditure active→paused transition bridges cleanly with zero gap + isolated intake dot
-    const ExpLines = createTrendLinesLayer({
-      primarySeriesId: EXPENDITURE_SERIES_ID,
-      benchmarkSeriesId: "Imported expenditure",
-      dashedDates: new Set(["2026-04-03", "2026-04-04"]),
-    });
-    const ExpDots = createMeasurementDotsLayer({
-      dotSeriesId: LOGGED_INTAKE_SERIES_ID,
-    });
-
-    const expSeries: Parameters<typeof ExpLines>[0]["series"] = [
-      {
-        id: LOGGED_INTAKE_SERIES_ID,
-        color: "var(--chart-3)",
-        data: [
-          { data: { x: "2026-04-01", y: null }, position: { x: 0, y: NaN } },
-          { data: { x: "2026-04-02", y: 2100 }, position: { x: 40, y: 100 } },
-          { data: { x: "2026-04-03", y: null }, position: { x: 80, y: NaN } },
-          { data: { x: "2026-04-04", y: null }, position: { x: 120, y: NaN } },
-        ],
-      },
-      {
-        id: EXPENDITURE_SERIES_ID,
-        color: "var(--chart-1)",
-        data: [
-          { data: { x: "2026-04-01", y: 2400 }, position: { x: 0, y: 60 } },
-          { data: { x: "2026-04-02", y: 2420 }, position: { x: 40, y: 58 } },
-          { data: { x: "2026-04-03", y: 2420 }, position: { x: 80, y: 58 } },
-          { data: { x: "2026-04-04", y: 2420 }, position: { x: 120, y: 58 } },
-        ],
-      },
-    ];
-    const expPoints: Parameters<typeof ExpDots>[0]["points"] = [
-      {
-        id: "intake.1",
-        indexInSeries: 1,
-        absIndex: 0,
-        seriesIndex: 0,
-        seriesId: LOGGED_INTAKE_SERIES_ID,
-        seriesColor: "var(--chart-3)",
-        x: 40,
-        y: 100,
-        color: "var(--chart-3)",
-        borderColor: "var(--chart-3)",
-        data: {
-          x: "2026-04-02",
-          y: 2100,
-          xFormatted: "2026-04-02",
-          yFormatted: "2100",
-        },
-      },
-    ];
-    const expLayerProps = {
-      series: expSeries,
-      points: expPoints,
-      lineGenerator: simpleLineGen,
-      currentSlice: null,
-    } as unknown as Parameters<typeof ExpLines>[0];
-
-    const expSvg = render(
-      <svg>
-        <ExpLines {...expLayerProps} />
-        <ExpDots {...expLayerProps} />
-      </svg>,
-    );
-
-    const activePath = expSvg.container.querySelector(
-      'path[data-segment="active"]',
-    );
-    const pausedPath = expSvg.container.querySelector(
-      'path[data-segment="paused"]',
-    );
-    expect(activePath?.getAttribute("d")).toBe("M0,60 L40,58");
-    // Bridges from (40,58) so there is no white gap at the active→paused transition
-    expect(pausedPath?.getAttribute("d")).toBe("M40,58 L80,58 L120,58");
-    expect(pausedPath?.getAttribute("stroke-dasharray")).toBe("5 4");
-
-    const intakeDots = expSvg.container.querySelectorAll(
-      'circle[data-measurement-dot="true"]',
-    );
-    expect(intakeDots).toHaveLength(1);
-    expect(intakeDots[0]?.getAttribute("data-series")).toBe(
-      LOGGED_INTAKE_SERIES_ID,
-    );
-    expSvg.unmount();
-
-    // Keep exported series type referenced cleanly
+    expect(WEIGHT_TREND_SERIES_ID).toBe("Trend weight");
+    expect(SCALE_WEIGHT_SERIES_ID).toBe("Scale weight");
+    expect(EXPENDITURE_SERIES_ID).toBe("Adaptive expenditure");
+    expect(LOGGED_INTAKE_SERIES_ID).toBe("Logged intake");
     const _typeCheck: CoachingChartSeries[] = [];
     expect(_typeCheck).toHaveLength(0);
   });
 
-  it("distinguishes measured dots from estimate rings, partial markers, fasting diamonds, and draws uncertainty bands", () => {
-    const Dots = createMeasurementDotsLayer({
-      dotSeriesId: LOGGED_INTAKE_SERIES_ID,
+  it("distinguishes measured, estimate, partial, and fasting intake markers and builds uncertainty bands with gaps", () => {
+    const sets = {
       estimatedDates: new Set(["2026-04-02"]),
       partialDates: new Set(["2026-04-03"]),
       fastingDates: new Set(["2026-04-04"]),
-    });
-    const Band = createUncertaintyBandLayer({
-      seriesId: EXPENDITURE_SERIES_ID,
-      bandByDate: new Map([
+    };
+    expect(classifyMeasurementDot("2026-04-01", sets)).toBe("measured");
+    expect(classifyMeasurementDot("2026-04-02", sets)).toBe("estimated");
+    expect(classifyMeasurementDot("2026-04-03", sets)).toBe("partial");
+    expect(classifyMeasurementDot("2026-04-04", sets)).toBe("fasting");
+
+    const band = buildUncertaintyBandSeries(
+      ["2026-04-01", "2026-04-02", "2026-04-03", "2026-04-04"],
+      new Map([
         ["2026-04-01", { low: 2200, high: 2600 }],
         ["2026-04-02", { low: 2250, high: 2550 }],
+        ["2026-04-04", { low: 2300, high: 2500 }],
       ]),
-    });
-
-    const series: Parameters<typeof Band>[0]["series"] = [
-      {
-        id: EXPENDITURE_SERIES_ID,
-        color: "var(--chart-1)",
-        data: [
-          { data: { x: "2026-04-01", y: 2400 }, position: { x: 0, y: 60 } },
-          { data: { x: "2026-04-02", y: 2400 }, position: { x: 40, y: 60 } },
-        ],
-      },
-    ];
-
-    const points: Parameters<typeof Dots>[0]["points"] = [
-      {
-        id: "in.0",
-        indexInSeries: 0,
-        absIndex: 0,
-        seriesIndex: 0,
-        seriesId: LOGGED_INTAKE_SERIES_ID,
-        seriesColor: "var(--chart-3)",
-        x: 0,
-        y: 90,
-        color: "var(--chart-3)",
-        borderColor: "var(--chart-3)",
-        data: {
-          x: "2026-04-01",
-          y: 2100,
-          xFormatted: "2026-04-01",
-          yFormatted: "2100",
-        },
-      },
-      {
-        id: "in.1",
-        indexInSeries: 1,
-        absIndex: 1,
-        seriesIndex: 0,
-        seriesId: LOGGED_INTAKE_SERIES_ID,
-        seriesColor: "var(--chart-3)",
-        x: 40,
-        y: 88,
-        color: "var(--chart-3)",
-        borderColor: "var(--chart-3)",
-        data: {
-          x: "2026-04-02",
-          y: 2150,
-          xFormatted: "2026-04-02",
-          yFormatted: "2150",
-        },
-      },
-      {
-        id: "in.2",
-        indexInSeries: 2,
-        absIndex: 2,
-        seriesIndex: 0,
-        seriesId: LOGGED_INTAKE_SERIES_ID,
-        seriesColor: "var(--chart-3)",
-        x: 80,
-        y: 140,
-        color: "var(--chart-3)",
-        borderColor: "var(--chart-3)",
-        data: {
-          x: "2026-04-03",
-          y: 750,
-          xFormatted: "2026-04-03",
-          yFormatted: "750",
-        },
-      },
-      {
-        id: "in.3",
-        indexInSeries: 3,
-        absIndex: 3,
-        seriesIndex: 0,
-        seriesId: LOGGED_INTAKE_SERIES_ID,
-        seriesColor: "var(--chart-3)",
-        x: 120,
-        y: 180,
-        color: "var(--chart-3)",
-        borderColor: "var(--chart-3)",
-        data: {
-          x: "2026-04-04",
-          y: 0,
-          xFormatted: "2026-04-04",
-          yFormatted: "0",
-        },
-      },
-    ];
-
-    const layerProps = {
-      series,
-      points,
-      yScale: (v: number) => 200 - v / 20,
-      currentSlice: null,
-    } as unknown as Parameters<typeof Dots>[0];
-
-    const svg = render(
-      <svg>
-        <Band {...layerProps} />
-        <Dots {...layerProps} />
-      </svg>,
     );
-
-    expect(
-      svg.container.querySelectorAll('g[data-uncertainty-band="true"] path'),
-    ).toHaveLength(1);
-    const measured = svg.container.querySelector('[data-dot-kind="measured"]');
-    const estimate = svg.container.querySelector('[data-dot-kind="estimate"]');
-    const partial = svg.container.querySelector('[data-dot-kind="partial"]');
-    const fasting = svg.container.querySelector('[data-dot-kind="fasting"]');
-    expect(measured?.getAttribute("fill")).toBe("var(--chart-3)");
-    expect(estimate?.getAttribute("fill")).toBe("var(--card)");
-    expect(estimate?.getAttribute("stroke")).toBe("var(--chart-3)");
-    expect(partial?.getAttribute("stroke")).toBe("var(--warning)");
-    expect(partial?.getAttribute("stroke-dasharray")).toBe("2.2 1.5");
-    expect(fasting?.tagName.toLowerCase()).toBe("path");
-    expect(fasting?.getAttribute("fill")).toBe("var(--info)");
-    svg.unmount();
+    expect(band.base).toEqual([2200, 2250, null, 2300]);
+    expect(band.span).toEqual([400, 300, null, 200]);
   });
 });

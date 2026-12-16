@@ -1,90 +1,51 @@
-import type { BarDatum, ResponsiveBarSvgProps } from "@nivo/bar";
+import type { EChartsCoreOption } from "echarts/core";
 import { sumBy } from "es-toolkit";
-import type { ComponentProps, ReactNode } from "react";
-import { useMemo } from "react";
+import type { ReactNode } from "react";
+import { useCallback, useMemo } from "react";
 
 import {
-  nivoBarChrome,
-  nivoChartTheme,
-  nivoCurrencyAxis,
-  nivoMotion,
+  CHART_PALETTE_VARS,
+  escapeTooltipHtml,
+  formatCurrencyAxisTick,
+  orchardAxisStyle,
+  orchardBaseOption,
+  patternedItemStyle,
   type SunroomPattern,
-  sunroomHatchDefs,
-} from "~/lib/nivo-theme";
+  tooltipSwatchHtml,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import {
+  ChartCard,
   type ChartRowsDatum,
   ChartSwatch,
-  NivoChartCard,
   negativeChartColor,
-} from "~/ui/data-ink/nivo-chart-card";
-import {
-  ResponsiveBar,
-  ResponsiveLine,
-  ResponsivePie,
-} from "~/ui/data-ink/nivo-responsive";
+} from "~/ui/data-ink/chart-card";
+import { EChart } from "~/ui/data-ink/echarts";
 import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
 import { Visualization } from "~/ui/data-ink/visualization";
 import type { Icon } from "~/ui/icon";
 import { Button } from "~/ui/primitives/button";
 
-// Shared building blocks behind Sunroom charts: a horizontal bar primitive, a
-// "top-N by absolute value, signed color" bar breakdown, a center-labeled
-// donut, and a currency line trend. Each chart sits in a `NivoChartCard`, so
-// every one flips to its exact rows (the Rows/Chart toggle) and draws hatched series for
-// amounts that are not settled fact. Each call site keeps only its genuinely
-// custom bits (data prep, tick/label/tooltip renderers); sort/slice/color/
-// chrome live here once instead of per-chart.
-
-// ── HorizontalBarChart ───────────────────────────────────────────────────────
-
-type HorizontalBarChartProps<D extends BarDatum> = Omit<
-  ResponsiveBarSvgProps<D>,
-  "layout"
-> &
-  Partial<
-    Record<"height" | "minHeight" | "rowHeight" | "heightPadding", number>
-  >;
-
-export function HorizontalBarChart<D extends BarDatum>({
-  data,
-  height,
-  minHeight = 220,
-  rowHeight = 32,
-  heightPadding = 60,
-  ...props
-}: HorizontalBarChartProps<D>) {
-  const chartHeight =
-    height ?? Math.max(minHeight, data.length * rowHeight + heightPadding);
-
-  return (
-    <div style={{ height: chartHeight }}>
-      <ResponsiveBar
-        data={data}
-        layout="horizontal"
-        theme={nivoChartTheme}
-        {...props}
-      />
-    </div>
-  );
-}
+// Shared building blocks behind Orchard charts: a "top-N by absolute value,
+// signed color" horizontal bar breakdown, a center-labeled donut, and a
+// currency line/area trend. Every chart sits in a `ChartCard`, so every one
+// flips to its exact rows (the Rows/Chart toggle) and draws hatched/dotted
+// decals for amounts that are not settled fact.
 
 // ── RankedBarBreakdown ───────────────────────────────────────────────────────
 
-type AxisLeft<D extends BarDatum> = NonNullable<
-  ResponsiveBarSvgProps<D>["axisLeft"]
->;
+export type RankedBarRow = Record<string, unknown>;
 
-export interface RankedBarBreakdownProps<T extends BarDatum> {
+export interface RankedBarBreakdownProps<T extends RankedBarRow> {
   data: T[];
   /** Numeric field driving sort order, default color, and the value shown. */
   valueKey: keyof T & string;
-  /** String field used as the tooltip identity and (unless `idKey` is given) `indexBy`. */
+  /** String field used as the tooltip identity and (unless `idKey` is given) key. */
   labelKey: keyof T & string;
-  /** `indexBy` field, when it must be a stable id distinct from `labelKey`. */
+  /** Stable id field when distinct from `labelKey`. */
   idKey?: keyof T & string;
-  /** Rows kept, ranked by `Math.abs(value)` desc, then reversed for nivo's bottom-up layout. */
+  /** Rows kept, ranked by `Math.abs(value)` desc. */
   topN?: number;
   /** Fixed chart height for dense dashboards; otherwise height grows per row. */
   height?: number;
@@ -102,32 +63,34 @@ export interface RankedBarBreakdownProps<T extends BarDatum> {
   /** Card heading and meta, when the chart is not already under a section title. */
   title?: ReactNode;
   meta?: ReactNode;
-  /** Draw the value as an inline SVG label at the bar's end. Off by default. */
+  /** Extra controls in the card header (e.g. Open in Explore). */
+  controls?: ReactNode;
+  /** Draw the value as an inline label at the bar's end. Off by default. */
   showValueLabel?: boolean;
   labelSkipWidth?: number;
   /** Formats the value for the axis, inline label, and default tooltip. Defaults to whole-dollar currency. */
   formatValue?: (value: number) => string;
   /** Inline bar-label formatter when its compact form differs from the tooltip. */
   formatLabel?: (value: number) => string;
-  /** `axisBottom.format` override; the axis otherwise uses `nivoCurrencyAxis`. */
+  /** Axis tick formatter; defaults to compact currency. */
   axisBottomFormat?: (value: number) => string;
-  /** Custom `axisLeft` tick (e.g. an icon + name glyph in place of plain text). */
-  renderTick?: AxisLeft<T>["renderTick"];
-  /** Tooltip identity content; defaults to the plain `labelKey` string. */
+  /** Plain-text label for canvas Y-axis ticks (e.g. emoji + name). */
+  formatAxisLabel?: (row: T) => string;
+  /** Tooltip / Rows identity content; defaults to the plain `labelKey` string. */
   renderLabel?: (row: T) => ReactNode;
-  /** Full tooltip override, for rows whose copy isn't "label — formatted value". */
-  tooltip?: (row: T) => ReactNode;
+  /** Plain-text tooltip detail line under the label/value. */
+  tooltipDetail?: (row: T) => string | null;
   onClick?: (row: T) => void;
   /** Compact bars pair each label with its exact value and keyboard action. */
   layout?: "chart" | "compact";
   selectedKey?: string;
-  /** Screen-reader summary for a chart whose SVG labels are not enough context. */
+  /** Screen-reader summary for the chart. */
   summary?: string;
   emptyIcon?: Icon;
   emptyTitle: string;
 }
 
-export function RankedBarBreakdown<T extends BarDatum>({
+export function RankedBarBreakdown<T extends RankedBarRow>({
   data,
   valueKey,
   labelKey,
@@ -135,22 +98,22 @@ export function RankedBarBreakdown<T extends BarDatum>({
   topN = 12,
   height,
   minHeight = 240,
-  rowHeight,
-  heightPadding,
-  margin = { top: 10, right: 40, bottom: 40, left: 160 },
+  rowHeight = 32,
+  heightPadding = 56,
+  margin = { top: 10, right: 32, bottom: 32, left: 160 },
   color,
   polarity = "expense",
   pattern,
   title,
   meta,
+  controls,
   showValueLabel = false,
-  labelSkipWidth = 40,
   formatValue = (v) => formatCurrency(v),
   formatLabel,
-  axisBottomFormat,
-  renderTick,
+  axisBottomFormat = formatCurrencyAxisTick,
+  formatAxisLabel,
   renderLabel,
-  tooltip,
+  tooltipDetail,
   onClick,
   layout = "chart",
   selectedKey,
@@ -158,19 +121,155 @@ export function RankedBarBreakdown<T extends BarDatum>({
   emptyIcon,
   emptyTitle,
 }: RankedBarBreakdownProps<T>) {
-  const rows = useMemo(
+  const tokens = useChartTokens();
+  const rankedDesc = useMemo(
     () =>
       [...data]
         .sort(
           (a, b) =>
             Math.abs(Number(b[valueKey])) - Math.abs(Number(a[valueKey])),
         )
-        .slice(0, topN)
-        .reverse(),
+        .slice(0, topN),
     [data, valueKey, topN],
   );
 
-  if (rows.length === 0) {
+  // ECharts category yAxis draws index 0 at the bottom, so reverse for top-down rank.
+  const rowsBottomUp = useMemo(() => [...rankedDesc].reverse(), [rankedDesc]);
+
+  const colorFor = useCallback(
+    (row: T) =>
+      color
+        ? color(row)
+        : Number(row[valueKey]) < 0
+          ? negativeChartColor(polarity)
+          : "var(--chart-1)",
+    [color, valueKey, polarity],
+  );
+  const indexBy = idKey ?? labelKey;
+
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    const categories = rowsBottomUp.map((row) => {
+      const raw = formatAxisLabel
+        ? formatAxisLabel(row)
+        : String(row[labelKey] ?? "");
+      return raw.length > 26 ? `${raw.slice(0, 25)}…` : raw;
+    });
+
+    return {
+      ...orchardBaseOption(tokens),
+      grid: {
+        top: margin.top,
+        right: showValueLabel ? Math.max(margin.right, 48) : margin.right,
+        bottom: margin.bottom,
+        left: margin.left,
+        containLabel: false,
+      },
+      xAxis: {
+        type: "value",
+        ...axis,
+        splitNumber: 5,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (val: number) => axisBottomFormat(val),
+        },
+      },
+      yAxis: {
+        type: "category",
+        data: categories,
+        ...axis,
+        splitLine: { show: false },
+        axisLabel: {
+          color: tokens.foreground,
+          fontFamily: tokens.fontSans,
+          fontSize: 11,
+          width: Math.max(80, margin.left - 14),
+          overflow: "truncate",
+        },
+      },
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const index =
+            typeof params === "object" &&
+            params !== null &&
+            "dataIndex" in params &&
+            typeof params.dataIndex === "number"
+              ? params.dataIndex
+              : -1;
+          const row = rowsBottomUp[index];
+          if (!row) return "";
+          const label = formatAxisLabel
+            ? formatAxisLabel(row)
+            : String(row[labelKey] ?? "");
+          const val = Number(row[valueKey]);
+          const rowColor = tokens.resolveColor(colorFor(row));
+          const detail = tooltipDetail?.(row);
+          return [
+            `<div style="display:flex;align-items:center;gap:8px;">`,
+            tooltipSwatchHtml(rowColor, pattern?.(row)),
+            `<span style="font-weight:500;">${escapeTooltipHtml(label)}</span>`,
+            `<strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatValue(val))}</strong>`,
+            `</div>`,
+            detail
+              ? `<div style="margin-top:3px;color:${tokens.mutedForeground};font-size:11px;">${escapeTooltipHtml(detail)}</div>`
+              : "",
+          ].join("");
+        },
+      },
+      series: [
+        {
+          type: "bar",
+          barMaxWidth: 22,
+          data: rowsBottomUp.map((row) => {
+            const val = Number(row[valueKey]);
+            return {
+              value: val,
+              itemStyle: {
+                ...patternedItemStyle(colorFor(row), pattern?.(row), tokens),
+                borderRadius: val < 0 ? [2, 0, 0, 2] : [0, 2, 2, 0],
+              },
+            };
+          }),
+          label: showValueLabel
+            ? {
+                show: true,
+                position: "right",
+                color: tokens.mutedForeground,
+                fontFamily: tokens.fontMono,
+                fontSize: 11,
+                formatter: (params: unknown) => {
+                  const val =
+                    typeof params === "object" &&
+                    params !== null &&
+                    "value" in params
+                      ? Number(params.value)
+                      : 0;
+                  return val > 0 ? (formatLabel ?? formatValue)(val) : "";
+                },
+              }
+            : { show: false },
+        },
+      ],
+    };
+  }, [
+    tokens,
+    rowsBottomUp,
+    margin,
+    showValueLabel,
+    axisBottomFormat,
+    formatAxisLabel,
+    labelKey,
+    valueKey,
+    colorFor,
+    pattern,
+    formatValue,
+    formatLabel,
+    tooltipDetail,
+  ]);
+
+  if (rankedDesc.length === 0) {
     return (
       <Visualization
         state={{ status: "empty" }}
@@ -180,23 +279,15 @@ export function RankedBarBreakdown<T extends BarDatum>({
     );
   }
 
-  const colorFor =
-    color ??
-    ((row: T) =>
-      Number(row[valueKey]) < 0
-        ? negativeChartColor(polarity)
-        : "var(--chart-1)");
-  const indexBy = idKey ?? labelKey;
-
   if (layout === "compact") {
-    const maximum = Math.max(1, Math.abs(Number(rows.at(-1)?.[valueKey] ?? 0)));
-    const displayRows = rows
-      .slice()
-      .reverse()
-      .map((row) => ({
-        row,
-        display: formatValue(Number(row[valueKey])),
-      }));
+    const maximum = Math.max(
+      1,
+      Math.abs(Number(rankedDesc[0]?.[valueKey] ?? 0)),
+    );
+    const displayRows = rankedDesc.map((row) => ({
+      row,
+      display: formatValue(Number(row[valueKey])),
+    }));
     const valueWidth = Math.max(
       ...displayRows.map(({ display }) => display.length),
     );
@@ -257,8 +348,7 @@ export function RankedBarBreakdown<T extends BarDatum>({
     );
   }
 
-  const ranked = rows.slice().reverse();
-  const chartRows: ChartRowsDatum[] = ranked.map((row) => ({
+  const chartRows: ChartRowsDatum[] = rankedDesc.map((row) => ({
     key: String(row[indexBy]),
     label: renderLabel ? renderLabel(row) : String(row[labelKey]),
     value: Number(row[valueKey]),
@@ -266,99 +356,41 @@ export function RankedBarBreakdown<T extends BarDatum>({
     pattern: pattern?.(row),
     onSelect: onClick ? () => onClick(row) : undefined,
   }));
-  const patterned = sunroomHatchDefs(
-    chartRows.flatMap((row, index) =>
-      row.pattern
-        ? [
-            {
-              key: `${indexBy}-${index}`,
-              color: row.color ?? "var(--chart-1)",
-              pattern: row.pattern,
-              match: (datum: { indexValue?: string | number }) =>
-                String(datum.indexValue) === row.key,
-            },
-          ]
-        : [],
-    ),
-  );
+
+  const chartHeight =
+    height ??
+    Math.max(minHeight, rowsBottomUp.length * rowHeight + heightPadding);
 
   const chart = (
-    <HorizontalBarChart
-      data={rows}
-      {...patterned}
-      height={height}
-      minHeight={minHeight}
-      rowHeight={rowHeight}
-      heightPadding={heightPadding}
-      keys={[valueKey]}
-      indexBy={indexBy}
-      margin={margin}
-      padding={0.25}
-      // SAFETY: Nivo invokes this callback with the same row objects supplied in `data`.
-      colors={({ data: d }) => colorFor(d as T)}
-      {...nivoBarChrome}
-      axisBottom={
-        axisBottomFormat
-          ? { ...nivoCurrencyAxis, format: axisBottomFormat }
-          : nivoCurrencyAxis
-      }
-      axisLeft={{
-        tickSize: 0,
-        tickPadding: 8,
-        renderTick,
-        format: renderTick
-          ? undefined
-          : (value: string | number) => {
-              const text = String(value);
-              return text.length > 26 ? `${text.slice(0, 25)}…` : text;
-            },
-      }}
-      enableLabel={showValueLabel}
-      label={
-        showValueLabel
-          ? (d) =>
-              d.value != null && Number(d.value) > 0
-                ? (formatLabel ?? formatValue)(Number(d.value))
-                : ""
-          : undefined
-      }
-      labelSkipWidth={showValueLabel ? labelSkipWidth : undefined}
-      labelTextColor={showValueLabel ? "var(--background)" : undefined}
-      enableGridX
-      enableGridY={false}
-      // SAFETY: Nivo's bar datum is the original generic row from `data`.
-      onClick={onClick ? (bar) => onClick(bar.data as T) : undefined}
-      tooltip={({ data: d }) => {
-        // SAFETY: Nivo's tooltip datum is the original generic row from `data`.
-        const row = d as T;
-        if (tooltip) return <>{tooltip(row)}</>;
-        return (
-          <ChartTooltip className="flex items-center gap-2">
-            <ChartSwatch color={colorFor(row)} />
-            <span className="font-medium">
-              {renderLabel ? renderLabel(row) : String(row[labelKey])}
-            </span>
-            <strong className="ml-auto pl-2">
-              {formatValue(Number(row[valueKey]))}
-            </strong>
-          </ChartTooltip>
-        );
-      }}
-      theme={nivoChartTheme}
-    />
+    <div style={{ height: chartHeight }}>
+      <EChart
+        option={option}
+        ariaLabel={summary}
+        interactive={Boolean(onClick)}
+        onClick={
+          onClick
+            ? (event) => {
+                const row = rowsBottomUp[event.dataIndex];
+                if (row) onClick(row);
+              }
+            : undefined
+        }
+      />
+    </div>
   );
 
   return (
-    <NivoChartCard
+    <ChartCard
       title={title}
       meta={meta}
+      controls={controls}
       rows={chartRows}
       rowsLabel={summary ?? "Breakdown rows"}
       formatValue={formatValue}
       polarity={polarity}
       totalLabel={
-        data.length > rows.length
-          ? `Top ${rows.length} of ${data.length}`
+        data.length > rankedDesc.length
+          ? `Top ${rankedDesc.length} of ${data.length}`
           : "Total"
       }
     >
@@ -370,7 +402,7 @@ export function RankedBarBreakdown<T extends BarDatum>({
       ) : (
         chart
       )}
-    </NivoChartCard>
+    </ChartCard>
   );
 }
 
@@ -388,37 +420,22 @@ interface CategoryDonutDatum {
 export interface CategoryDonutProps {
   data: CategoryDonutDatum[];
   height?: number;
-  /** Center number when nothing is selected (usually a true net, which may
-   * exceed the sum of the positive-only arcs — see each caller). */
+  /** Center number when nothing is selected (usually a true net). */
   centerValue: number;
   centerLabel: string;
   selectedId?: string | null;
   onSelect?: (id: string) => void;
-  /** Extra content appended under the value/percentage line in the tooltip. */
-  renderTooltipExtra?: (id: string) => ReactNode;
+  /** Extra plain-text line appended under the value/percentage line in the tooltip. */
+  tooltipExtra?: (id: string) => string | null;
+  /** Value formatter; defaults to currency. */
+  formatValue?: (value: number) => string;
   emptyIcon: Icon;
   emptyTitle: string;
   title?: ReactNode;
   meta?: ReactNode;
+  controls?: ReactNode;
 }
 
-/** Categorical stops, in order, for slices that arrive without distinct hues. */
-const DONUT_PALETTE = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-6)",
-  "var(--chart-7)",
-  "var(--chart-8)",
-] as const;
-
-/**
- * Keep caller hues when every slice has its own; otherwise (one color reused
- * across slices, or missing) fall back to the categorical palette by rank so
- * neighbouring slices never blur together.
- */
 function distinctSliceColors(data: readonly CategoryDonutDatum[]): string[] {
   const given = data.map((d) => d.color);
   const distinct =
@@ -427,15 +444,15 @@ function distinctSliceColors(data: readonly CategoryDonutDatum[]): string[] {
   if (distinct) return given;
   return data.map(
     (_, index) =>
-      DONUT_PALETTE[index % DONUT_PALETTE.length] ?? "var(--chart-1)",
+      CHART_PALETTE_VARS[index % CHART_PALETTE_VARS.length] ?? "var(--chart-1)",
   );
 }
 
-/** Positive-arcs / net-center donut: the ring can only draw positive slices,
- * so the center label carries the true net across every bucket including
- * negative ones (refunds/credits) — see each caller for its own caption.
- * A legend beside the ring states every slice's value and share, so the
- * donut reads without hover; the ring itself never pops a slice out. */
+/**
+ * Positive-arcs / net-center donut: the ring draws positive slices, the
+ * center carries the true net across every bucket including negative ones,
+ * and the side legend states every slice's value and share without hover.
+ */
 export function CategoryDonut({
   data: rawData,
   height = 220,
@@ -443,12 +460,15 @@ export function CategoryDonut({
   centerLabel,
   selectedId,
   onSelect,
-  renderTooltipExtra,
+  tooltipExtra,
+  formatValue = (v) => formatCurrency(v),
   emptyIcon,
   emptyTitle,
   title,
   meta,
+  controls,
 }: CategoryDonutProps) {
+  const tokens = useChartTokens();
   const data = useMemo(() => {
     const colors = distinctSliceColors(rawData);
     return rawData.map((d, index) => ({
@@ -457,15 +477,74 @@ export function CategoryDonut({
     }));
   }, [rawData]);
   const total = useMemo(() => sumBy(data, (d) => d.value), [data]);
-  const patterned = useMemo(
-    () =>
-      sunroomHatchDefs(
-        data.flatMap((d) =>
-          d.pattern ? [{ key: d.id, color: d.color, pattern: d.pattern }] : [],
-        ),
-      ),
-    [data],
+
+  const selected =
+    selectedId != null ? data.find((d) => d.id === selectedId) : undefined;
+  const centerText = selected ? selected.label : centerLabel;
+  const shownCenterValue = selected?.value ?? centerValue;
+  const shareOf = useCallback(
+    (value: number) => (value / (total || 1)) * 100,
+    [total],
   );
+
+  const option = useMemo((): EChartsCoreOption => {
+    return {
+      ...orchardBaseOption(tokens),
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const index =
+            typeof params === "object" &&
+            params !== null &&
+            "dataIndex" in params &&
+            typeof params.dataIndex === "number"
+              ? params.dataIndex
+              : -1;
+          const datum = data[index];
+          if (!datum) return "";
+          const resolvedColor = tokens.resolveColor(datum.color);
+          const extra = tooltipExtra?.(datum.id);
+          return [
+            `<div style="display:flex;align-items:center;gap:8px;">`,
+            tooltipSwatchHtml(resolvedColor, datum.pattern),
+            `<span style="font-weight:500;">${escapeTooltipHtml(datum.label)}</span>`,
+            `<strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatValue(datum.value))}</strong>`,
+            `</div>`,
+            `<div style="margin-top:2px;color:${tokens.mutedForeground};font-size:11px;">${shareOf(datum.value).toFixed(1)}% of ${escapeTooltipHtml(centerLabel.toLowerCase())}</div>`,
+            extra
+              ? `<div style="margin-top:2px;color:${tokens.mutedForeground};font-size:11px;">${escapeTooltipHtml(extra)}</div>`
+              : "",
+          ].join("");
+        },
+      },
+      series: [
+        {
+          type: "pie",
+          radius: ["64%", "92%"],
+          center: ["50%", "50%"],
+          padAngle: 1.5,
+          stillShowZeroSum: false,
+          emphasis: { scale: false },
+          label: { show: false },
+          labelLine: { show: false },
+          data: data.map((d) => {
+            const dimmed = selected != null && selected.id !== d.id;
+            const style = patternedItemStyle(d.color, d.pattern, tokens);
+            return {
+              name: d.label,
+              value: d.value,
+              itemStyle: {
+                ...style,
+                borderRadius: 2,
+                opacity: dimmed ? 0.28 : 1,
+              },
+            };
+          }),
+        },
+      ],
+    };
+  }, [tokens, data, selected, centerLabel, formatValue, tooltipExtra, shareOf]);
 
   if (data.length === 0) {
     return (
@@ -476,16 +555,6 @@ export function CategoryDonut({
       />
     );
   }
-
-  const selected =
-    selectedId != null ? data.find((d) => d.id === selectedId) : undefined;
-  const centerText = selected ? selected.label : centerLabel;
-  const shownCenterValue = selected?.value ?? centerValue;
-  const shareOf = (value: number) => (value / (total || 1)) * 100;
-  const sliceFill = (id: string, color: string) =>
-    selected && selected.id !== id
-      ? `color-mix(in oklab, ${color} 30%, var(--card))`
-      : color;
 
   const rows: ChartRowsDatum[] = data.map((d) => ({
     key: d.id,
@@ -509,7 +578,7 @@ export function CategoryDonut({
             <ChartSwatch color={d.color} pattern={d.pattern} />
             <span className="min-w-0 flex-1 truncate text-left">{d.label}</span>
             <span className="font-mono text-xs text-foreground tabular-nums">
-              {formatCurrency(d.value)}
+              {formatValue(d.value)}
             </span>
             <span className="w-11 text-right font-mono text-2xs text-muted-foreground tabular-nums">
               {Math.round(shareOf(d.value))}%
@@ -540,112 +609,66 @@ export function CategoryDonut({
   );
 
   return (
-    <NivoChartCard
+    <ChartCard
       title={title}
       meta={meta}
+      controls={controls}
       rows={rows}
       rowsLabel={centerLabel}
+      formatValue={formatValue}
       total={centerValue}
       totalLabel={centerLabel}
     >
       <div className="grid min-w-0 items-center gap-3 sm:grid-cols-[minmax(10rem,15rem)_minmax(0,1fr)]">
-        <div
-          style={{ height }}
-          className={onSelect ? "min-w-0 [&_path]:cursor-pointer" : "min-w-0"}
-        >
-          <ResponsivePie
-            {...nivoMotion}
-            {...patterned}
-            theme={nivoChartTheme}
-            data={data}
-            colors={(d) => sliceFill(String(d.id), d.data.color)}
-            onClick={onSelect ? (d) => onSelect(String(d.id)) : undefined}
-            // Selection dims the other slices instead of popping one out, so
-            // no arc ever stays exploded after the pointer leaves.
-            activeOuterRadiusOffset={0}
-            activeInnerRadiusOffset={0}
-            margin={{ top: 12, right: 12, bottom: 12, left: 12 }}
-            innerRadius={0.64}
-            padAngle={1.2}
-            cornerRadius={2}
-            borderWidth={1}
-            borderColor="var(--card)"
-            enableArcLinkLabels={false}
-            enableArcLabels={false}
-            tooltip={({ datum }) => (
-              <ChartTooltip>
-                <div className="flex items-center gap-2">
-                  <ChartSwatch color={datum.data.color} />
-                  <span className="font-medium">{datum.label}</span>
-                  <strong className="ml-auto pl-2">
-                    {formatCurrency(datum.value)}
-                  </strong>
-                </div>
-                <div className="text-muted-foreground">
-                  {shareOf(datum.value).toFixed(1)}% of{" "}
-                  {centerLabel.toLowerCase()}
-                </div>
-                {renderTooltipExtra?.(String(datum.id))}
-              </ChartTooltip>
-            )}
-            layers={[
-              "arcs",
-              ({ centerX, centerY }) => (
-                <text
-                  x={centerX}
-                  y={centerY}
-                  textAnchor="middle"
-                  dominantBaseline="central"
-                  style={{ fill: "var(--foreground-strong)" }}
-                >
-                  <tspan
-                    x={centerX}
-                    dy="-0.45em"
-                    className="font-mono text-lg tabular-nums"
-                  >
-                    {formatCurrency(shownCenterValue)}
-                  </tspan>
-                  <tspan
-                    x={centerX}
-                    dy="1.5em"
-                    className="font-sans text-2xs"
-                    style={{ fill: "var(--muted-foreground)" }}
-                  >
-                    {centerText}
-                  </tspan>
-                </text>
-              ),
-            ]}
+        <div style={{ height }} className="relative min-w-0">
+          <EChart
+            option={option}
+            ariaLabel={`${centerLabel}: ${formatValue(shownCenterValue)}`}
+            interactive={Boolean(onSelect)}
+            onClick={
+              onSelect
+                ? (event) => {
+                    const datum = data[event.dataIndex];
+                    if (datum) onSelect(datum.id);
+                  }
+                : undefined
+            }
           />
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+            <span className="font-mono text-lg text-foreground-strong tabular-nums">
+              {formatValue(shownCenterValue)}
+            </span>
+            <span className="max-w-[70%] truncate text-2xs text-muted-foreground">
+              {centerText}
+            </span>
+          </div>
         </div>
         {legend}
       </div>
-    </NivoChartCard>
+    </ChartCard>
   );
 }
 
 // ── SpendTrend ───────────────────────────────────────────────────────────────
 
-type LineProps = ComponentProps<typeof ResponsiveLine>;
+interface SpendTrendSeries {
+  id: string;
+  color?: string;
+  dashed?: boolean;
+  data: ReadonlyArray<{ x: string; y: number | null }>;
+}
 
-interface SpendTrendProps extends Pick<
-  LineProps,
-  | "data"
-  | "margin"
-  | "xScale"
-  | "xFormat"
-  | "yScale"
-  | "axisBottom"
-  | "colors"
-  | "areaOpacity"
-  | "legends"
-  | "markers"
-  | "pointColor"
-  | "pointBorderColor"
-> {
-  /** Skip zero-value points in the per-series slice tooltip. */
+export interface SpendTrendProps {
+  data: readonly SpendTrendSeries[];
+  colors?: readonly string[];
+  areaOpacity?: number;
+  height?: number;
+  yMin?: number;
+  yMax?: number;
+  rotateXLabels?: number;
+  /** Skip zero-value points in the per-series tooltip. */
   filterZeroValues?: boolean;
-  seriesLabelClassName?: string;
+  formatValue?: (value: number) => string;
   /** The exact breakdown the Rows/Chart toggle shows. */
   rows: ChartRowsDatum[];
   rowsLabel: string;
@@ -653,69 +676,155 @@ interface SpendTrendProps extends Pick<
   total?: number | null;
   title?: ReactNode;
   meta?: ReactNode;
+  controls?: ReactNode;
+  legend?: ReactNode;
 }
 
-/** Shared Nivo line defaults and currency slice-tooltip for spend trends. */
+/** Shared Orchard line/area trend with axis crosshair tooltip and Rows toggle. */
 export function SpendTrend({
+  data,
+  colors,
+  areaOpacity = 0.12,
+  height = 300,
+  yMin,
+  yMax,
+  rotateXLabels = -45,
   filterZeroValues = false,
-  seriesLabelClassName,
+  formatValue = (value) => formatCurrency(value),
   rows,
   rowsLabel,
   total,
   title,
   meta,
-  ...props
+  controls,
+  legend,
 }: SpendTrendProps) {
+  const tokens = useChartTokens();
+
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    const categories = data[0]?.data.map((pt) => pt.x) ?? [];
+    const stride = Math.max(1, Math.ceil(categories.length / 12));
+
+    return {
+      ...orchardBaseOption(tokens),
+      grid: {
+        top: 18,
+        right: 20,
+        bottom: rotateXLabels !== 0 ? 52 : 30,
+        left: 64,
+      },
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "axis",
+        axisPointer: {
+          type: "line",
+          lineStyle: { color: tokens.mutedForeground, opacity: 0.6 },
+        },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : [params];
+          const first = items[0] as { axisValueLabel?: string } | undefined;
+          const header = first?.axisValueLabel
+            ? `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(first.axisValueLabel)}</div>`
+            : "";
+          const lines = items
+            .map((raw) => {
+              const item = raw as {
+                seriesName?: string;
+                value?: number | null;
+                color?: string;
+              };
+              if (item.value == null || !Number.isFinite(Number(item.value))) {
+                return "";
+              }
+              const val = Number(item.value);
+              if (filterZeroValues && val <= 0) return "";
+              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(String(item.color ?? tokens.palette[0]))}<span>${escapeTooltipHtml(String(item.seriesName ?? ""))}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatValue(val))}</strong></div>`;
+            })
+            .filter(Boolean);
+          return header + lines.join("");
+        },
+      },
+      xAxis: {
+        type: "category",
+        boundaryGap: false,
+        data: categories,
+        ...axis,
+        splitLine: { show: false },
+        axisLabel: {
+          ...axis.axisLabel,
+          rotate: rotateXLabels,
+          interval: (index: number) =>
+            index % stride === 0 || index === categories.length - 1,
+        },
+      },
+      yAxis: {
+        type: "value",
+        min: yMin,
+        max: yMax,
+        ...axis,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (val: number) => formatCurrencyAxisTick(val),
+        },
+      },
+      series: data.map((series, index) => {
+        const rawColor =
+          series.color ??
+          colors?.[index] ??
+          CHART_PALETTE_VARS[index % CHART_PALETTE_VARS.length] ??
+          "var(--chart-1)";
+        const resolved = tokens.resolveColor(rawColor);
+        return {
+          name: series.id,
+          type: "line",
+          data: series.data.map((pt) => pt.y),
+          showSymbol: categories.length <= 36,
+          symbol: "circle",
+          symbolSize: 5,
+          itemStyle: {
+            color: tokens.card,
+            borderColor: resolved,
+            borderWidth: 2,
+          },
+          lineStyle: {
+            color: resolved,
+            width: 2,
+            type: series.dashed ? "dashed" : "solid",
+          },
+          areaStyle:
+            areaOpacity > 0 && !series.dashed
+              ? { color: resolved, opacity: areaOpacity }
+              : undefined,
+        };
+      }),
+    };
+  }, [
+    tokens,
+    data,
+    colors,
+    areaOpacity,
+    yMin,
+    yMax,
+    rotateXLabels,
+    filterZeroValues,
+    formatValue,
+  ]);
+
   return (
-    <NivoChartCard
+    <ChartCard
       title={title}
       meta={meta}
+      controls={controls}
+      legend={legend}
       rows={rows}
       rowsLabel={rowsLabel}
+      formatValue={formatValue}
       total={total}
     >
-      <div className="h-[300px]">
-        <ResponsiveLine
-          {...nivoMotion}
-          axisLeft={{ format: (value: number) => formatCurrency(value, 0) }}
-          enableArea
-          areaOpacity={0.12}
-          lineWidth={2}
-          pointSize={5}
-          pointColor="var(--card)"
-          pointBorderWidth={2}
-          pointBorderColor={{ from: "serieColor" }}
-          useMesh
-          enableSlices="x"
-          sliceTooltip={({ slice }) => (
-            <ChartTooltip>
-              <div className="mb-1 font-medium">
-                {slice.points[0]?.data.xFormatted}
-              </div>
-              {slice.points
-                .filter(
-                  (point) => !filterZeroValues || Number(point.data.y) > 0,
-                )
-                .map((point) => (
-                  <div key={point.id} className="flex items-center gap-2">
-                    <div
-                      className="size-2.5 rounded-full"
-                      style={{ backgroundColor: point.seriesColor }}
-                    />
-                    <span className={seriesLabelClassName}>
-                      {point.seriesId}
-                    </span>
-                    <strong className="ml-auto pl-2">
-                      {formatCurrency(Number(point.data.y))}
-                    </strong>
-                  </div>
-                ))}
-            </ChartTooltip>
-          )}
-          theme={nivoChartTheme}
-          {...props}
-        />
+      <div style={{ height }}>
+        <EChart option={option} ariaLabel={rowsLabel} />
       </div>
-    </NivoChartCard>
+    </ChartCard>
   );
 }

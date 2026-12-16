@@ -2,14 +2,20 @@ import type { AiUsageSummaryRow } from "@cubby/schemas/ai";
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
 import { recordKeys } from "@cubby/schemas/values/record";
 import { cn } from "cn";
-import { useMemo } from "react";
+import type { EChartsCoreOption } from "echarts/core";
+import { useCallback, useMemo } from "react";
 
+import {
+  escapeTooltipHtml,
+  orchardAxisStyle,
+  orchardBaseOption,
+  tooltipSwatchHtml,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { nivoBarChrome, nivoChartTheme } from "~/lib/nivo-theme";
 import { formatAiCost } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
-import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
+import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { Picker } from "~/ui/forms/picker";
 import { BreakdownIcon } from "~/ui/icons/breakdown.gen";
@@ -32,7 +38,6 @@ export interface UsageChartSelection {
 const OTHER = "Other";
 const CHART_HEIGHT = 280;
 const LEGEND_HEIGHT = 20;
-// Matches the column's `gap-3` between the plot and its legend.
 const LEGEND_GAP = 12;
 const MAX_SERIES = 7;
 const SERIES_COLORS = [
@@ -45,8 +50,6 @@ const SERIES_COLORS = [
   "var(--chart-7)",
 ];
 
-// Standard cost is what was charged plus what each billing reason avoided;
-// the stack shows where the difference went.
 const STANDARD_PARTS = [
   { key: "Charged", color: "var(--chart-1)" },
   { key: "Plan covered", color: "var(--chart-2)" },
@@ -64,12 +67,9 @@ function seriesLabel(dimension: UsageChartDimension, value: string) {
   );
 }
 
-/** Every household day in the window, so idle days stay visible. */
 function dayRange(rows: readonly AiUsageSummaryRow[], days: number): string[] {
   const last = householdLocalDate();
   const windowStart = shiftPlainDate(last, 1 - days);
-  // The server window is a rolling instant, so its first row can fall on the
-  // household day before the window's first full day.
   const first = rows.reduce(
     (earliest, row) => (row.day < earliest ? row.day : earliest),
     windowStart,
@@ -146,7 +146,6 @@ function chartData(
   };
 }
 
-/** The chart's controls row, plot and legend line while its summary loads. */
 export function AiUsageChartPlaceholder() {
   return (
     <div aria-hidden className="flex flex-col gap-3">
@@ -159,11 +158,6 @@ export function AiUsageChartPlaceholder() {
   );
 }
 
-/**
- * Daily AI cost, stacked by one usage dimension (charged cost) or by where
- * the standard comparison went (charged plus each savings reason). Choosing
- * a series filters the summary table; "Other" folds the long tail.
- */
 export function AiUsageChart({
   rows,
   days,
@@ -175,7 +169,6 @@ export function AiUsageChart({
   onSelect,
 }: {
   rows: readonly AiUsageSummaryRow[];
-  /** The summary window; idle days in it still get a slot. */
   days: number;
   dimension: UsageChartDimension;
   onDimensionChange: (dimension: UsageChartDimension) => void;
@@ -184,6 +177,7 @@ export function AiUsageChart({
   selection: UsageChartSelection | null;
   onSelect: (selection: UsageChartSelection | null) => void;
 }) {
+  const tokens = useChartTokens();
   const { data, keys, colors } = useMemo(
     () => chartData(rows, days, dimension, measure),
     [rows, days, dimension, measure],
@@ -197,15 +191,102 @@ export function AiUsageChart({
         : { dimension, value: key },
     );
   };
-  const label = (key: string) =>
-    selectable ? seriesLabel(dimension, key) : key;
-  const dimmed = (key: string) =>
-    selectable && selection?.dimension === dimension && selection.value !== key;
-  // Keep at most ~7 horizontal short-date ticks so labels never clip or collide.
-  const stride = Math.max(1, Math.ceil(data.length / 7));
-  const tickValues = data
-    .map((datum) => datum.day)
-    .filter((_, index) => index % stride === 0);
+  const label = useCallback(
+    (key: string) => (selectable ? seriesLabel(dimension, key) : key),
+    [selectable, dimension],
+  );
+  const dimmed = useCallback(
+    (key: string) =>
+      selectable &&
+      selection?.dimension === dimension &&
+      selection.value !== key,
+    [selectable, selection, dimension],
+  );
+
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    const stride = Math.max(1, Math.ceil(data.length / 7));
+
+    return {
+      ...orchardBaseOption(tokens),
+      grid: { top: 10, right: 16, bottom: 32, left: 64 },
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : [params];
+          const first = items[0] as { dataIndex?: number } | undefined;
+          const datum =
+            typeof first?.dataIndex === "number"
+              ? data[first.dataIndex]
+              : undefined;
+          if (!datum) return "";
+          const total = keys.reduce(
+            (sum, key) => sum + Number(datum[key] ?? 0),
+            0,
+          );
+          const lines = items
+            .map((raw) => {
+              const item = raw as {
+                seriesId?: string;
+                value?: number;
+                color?: string;
+              };
+              const val = Number(item.value ?? 0);
+              if (!val) return "";
+              const key = item.seriesId ?? "";
+              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(String(item.color ?? tokens.palette[0]))}<span>${escapeTooltipHtml(label(key))}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatAiCost(val))}</strong></div>`;
+            })
+            .filter(Boolean);
+          return [
+            `<div style="font-weight:600;margin-bottom:3px;">${escapeTooltipHtml(datum.day)}</div>`,
+            ...lines,
+            `<div style="margin-top:4px;padding-top:3px;border-top:1px solid ${tokens.border};color:${tokens.mutedForeground};font-size:11px;">Day total <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatAiCost(total))}</strong></div>`,
+          ].join("");
+        },
+      },
+      xAxis: {
+        type: "category",
+        data: data.map((datum) => datum.day),
+        ...axis,
+        splitLine: { show: false },
+        axisLabel: {
+          ...axis.axisLabel,
+          interval: (index: number) =>
+            index % stride === 0 || index === data.length - 1,
+          formatter: (value: string) => formatCalendarDay(value, "dateShort"),
+        },
+      },
+      yAxis: {
+        type: "value",
+        splitNumber: 5,
+        ...axis,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (value: number) => formatAiCost(value),
+        },
+      },
+      series: keys.map((key) => {
+        const cssColor = colors[key] ?? "var(--chart-neutral)";
+        return {
+          id: key,
+          name: label(key),
+          type: "bar",
+          stack: "ai-usage",
+          barMaxWidth: 28,
+          itemStyle: {
+            color: tokens.resolveColor(cssColor),
+            opacity: dimmed(key) ? 0.25 : 1,
+            borderColor: tokens.card,
+            borderWidth: 1,
+            borderRadius: 1,
+          },
+          data: data.map((datum) => Number(datum[key] ?? 0)),
+        };
+      }),
+    };
+  }, [tokens, data, keys, colors, dimmed, label]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -244,8 +325,6 @@ export function AiUsageChart({
           </Row>
         ) : null}
       </Row>
-      {/* Every state keeps the plotted height and a legend line, so the
-          tables below never move when the chart chunk lands. */}
       {keys.length === 0 ? (
         <Visualization
           state={{ status: "empty" }}
@@ -260,54 +339,12 @@ export function AiUsageChart({
       ) : (
         <>
           <div style={{ height: CHART_HEIGHT }}>
-            <ResponsiveBar
-              data={data}
-              keys={keys}
-              indexBy="day"
-              groupMode="stacked"
-              colors={({ id }) => {
-                const color = colors[String(id)] ?? "var(--chart-neutral)";
-                return dimmed(String(id))
-                  ? `color-mix(in oklch, ${color} 25%, var(--background))`
-                  : color;
+            <EChart
+              option={option}
+              interactive={selectable}
+              onClick={(event) => {
+                if (event.seriesId) select(event.seriesId);
               }}
-              margin={{ top: 10, right: 16, bottom: 32, left: 64 }}
-              padding={0.25}
-              {...nivoBarChrome}
-              theme={nivoChartTheme}
-              enableLabel={false}
-              enableGridY
-              enableGridX={false}
-              axisBottom={{
-                tickSize: 0,
-                tickPadding: 8,
-                tickRotation: 0,
-                tickValues,
-                format: (value) =>
-                  formatCalendarDay(String(value), "dateShort"),
-              }}
-              axisLeft={{
-                tickValues: 5,
-                format: (value) => formatAiCost(value),
-              }}
-              onClick={(bar) => select(String(bar.id))}
-              tooltip={({ id, value, indexValue, data: datum }) => (
-                <ChartTooltip>
-                  <div className="font-semibold">{indexValue}</div>
-                  <div>
-                    {label(String(id))} — {formatAiCost(value)}
-                  </div>
-                  <div className="text-muted-foreground">
-                    Day total{" "}
-                    {formatAiCost(
-                      keys.reduce(
-                        (sum, key) => sum + Number(datum[key] ?? 0),
-                        0,
-                      ),
-                    )}
-                  </div>
-                </ChartTooltip>
-              )}
               ariaLabel={`Daily ${measure} AI cost${
                 selectable
                   ? ` by ${usageChartDimensions[dimension].toLowerCase()}`

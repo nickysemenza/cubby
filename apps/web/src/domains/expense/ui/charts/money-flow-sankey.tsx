@@ -3,22 +3,20 @@ import type {
   ExpenseFlowSankeyNode,
   ExpenseFlowSankeyOut,
 } from "@cubby/schemas/project";
-import type {
-  DefaultLink,
-  DefaultNode,
-  SankeyLinkDatum,
-  SankeyNodeDatum,
-} from "@nivo/sankey";
 import { useQuery } from "@tanstack/react-query";
+import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
+import {
+  escapeTooltipHtml,
+  orchardBaseOption,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
-import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
-import { ResponsiveSankey } from "~/ui/data-ink/nivo-responsive";
+import { ChartCard } from "~/ui/data-ink/chart-card";
+import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { FlowIcon } from "~/ui/icons/flow.gen";
 
@@ -27,6 +25,7 @@ const COLUMN_COLOR = {
   project: "var(--chart-1)",
   spendingCategory: "var(--chart-3)",
 } satisfies Record<ExpenseFlowSankeyNode["column"], string>;
+
 /** Grouped and unresolved buckets stay quiet beside named ones. */
 const QUIET_BUCKETS = new Set([
   "funder:unknown",
@@ -58,6 +57,7 @@ export function MoneyFlowSankey({
   onOpenLedger: (filter: Record<string, string>) => void;
 }) {
   const hydrated = useHydrated();
+  const tokens = useChartTokens();
   const query = useQuery(expense.flowSankey.queryOptions(filters));
   const data = hydrated ? query.data : undefined;
   const visualization = visualizationState({
@@ -67,6 +67,7 @@ export function MoneyFlowSankey({
     empty: (data?.links.length ?? 0) === 0,
     onRetry: () => void query.refetch(),
   });
+
   const view = useMemo(() => {
     if (!data) return null;
     const linked = new Set(
@@ -75,7 +76,6 @@ export function MoneyFlowSankey({
     const nodeById = new Map(data.nodes.map((node) => [node.id, node]));
     const names = new Map(data.nodes.map((node) => [node.id, node.label]));
     const labels = new Map(
-      // Nivo paints node labels as SVG text, so the emoji leads the string.
       data.nodes.map((node) => [
         node.id,
         node.emoji ? `${node.emoji} ${node.label}` : node.label,
@@ -89,19 +89,100 @@ export function MoneyFlowSankey({
         (link) =>
           `${names.get(link.source)} to ${names.get(link.target)} ${formatCurrency(link.value)}`,
       );
+
+    const nodes = data.nodes
+      .filter((node) => linked.has(node.id))
+      .map((node) => {
+        const cssColor = QUIET_BUCKETS.has(node.id)
+          ? "var(--chart-neutral)"
+          : COLUMN_COLOR[node.column];
+        return {
+          name: node.id,
+          depth:
+            node.column === "funder" ? 0 : node.column === "project" ? 1 : 2,
+          itemStyle: {
+            color: tokens.resolveColor(cssColor),
+            borderWidth: 0,
+          },
+          label: {
+            formatter: () => labels.get(node.id) ?? node.id,
+            position:
+              node.column === "funder"
+                ? ("left" as const)
+                : node.column === "spendingCategory"
+                  ? ("right" as const)
+                  : ("right" as const),
+          },
+        };
+      });
+
+    const links = data.links.map(({ source, target, value }) => ({
+      source,
+      target,
+      value,
+    }));
+
+    const option: EChartsCoreOption = {
+      ...orchardBaseOption(tokens),
+      tooltip: {
+        ...orchardBaseOption(tokens).tooltip,
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const item = params as {
+            dataType?: string;
+            data?: {
+              source?: string;
+              target?: string;
+              name?: string;
+              value?: number;
+            };
+            value?: number;
+          };
+          if (
+            item.dataType === "edge" &&
+            item.data?.source &&
+            item.data.target
+          ) {
+            const src = labels.get(item.data.source) ?? item.data.source;
+            const tgt = labels.get(item.data.target) ?? item.data.target;
+            return `${escapeTooltipHtml(src)} → ${escapeTooltipHtml(tgt)} — <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.data.value ?? item.value ?? 0)))}</strong>`;
+          }
+          const id = item.data?.name ?? "";
+          return `<strong>${escapeTooltipHtml(labels.get(id) ?? id)}</strong> — <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.value ?? 0)))}</span>`;
+        },
+      },
+      series: [
+        {
+          type: "sankey",
+          left: 148,
+          right: 160,
+          top: 8,
+          bottom: 8,
+          nodeWidth: 12,
+          nodeGap: 14,
+          nodeAlign: "justify",
+          draggable: false,
+          emphasis: { focus: "adjacency" },
+          lineStyle: {
+            color: "source",
+            opacity: 0.3,
+            curveness: 0.5,
+          },
+          label: {
+            color: tokens.foreground,
+            fontFamily: tokens.fontSans,
+            fontSize: 11,
+          },
+          data: nodes,
+          links,
+        },
+      ],
+    };
+
     return {
       nodeById,
       labels,
-      chart: {
-        nodes: data.nodes
-          .filter((node) => linked.has(node.id))
-          .map((node) => ({ id: node.id })),
-        links: data.links.map(({ source, target, value }) => ({
-          source,
-          target,
-          value,
-        })),
-      },
+      option,
       linkFilter: new Map(
         data.links.map((link) => [
           `${link.source}\u0000${link.target}`,
@@ -110,11 +191,10 @@ export function MoneyFlowSankey({
       ),
       summary: `Money flow of ${formatCurrency(data.totals.linked)} from funders through projects to spending categories. Largest flows: ${topLinks.join("; ")}`,
     };
-  }, [data]);
+  }, [data, tokens]);
 
   const labels = view?.labels ?? new Map<string, string>();
-  // Listed outside the chart's ready/empty state: a refund-only scope has no
-  // positive link to draw but still has paths to reconcile.
+
   return (
     <div className="space-y-3">
       <Visualization
@@ -124,7 +204,7 @@ export function MoneyFlowSankey({
         height={420}
       >
         {data && view ? (
-          <NivoChartCard
+          <ChartCard
             rows={[...data.links]
               .sort((a, b) => b.value - a.value)
               .map(({ filter, ...link }) => ({
@@ -137,8 +217,6 @@ export function MoneyFlowSankey({
                       view.nodeById.get(link.target)?.column ??
                         "spendingCategory"
                     ],
-                // Money that reached Uncategorized/Unclassified is not yet
-                // reconciled to a category.
                 pattern: QUIET_BUCKETS.has(link.target)
                   ? ("hatch" as const)
                   : undefined,
@@ -150,69 +228,32 @@ export function MoneyFlowSankey({
             <figure aria-label={view.summary} className="space-y-3">
               <figcaption className="sr-only">{view.summary}.</figcaption>
               <div style={{ height: 420 }}>
-                <ResponsiveSankey
-                  {...nivoMotion}
-                  data={view.chart}
-                  margin={{ top: 8, right: 168, bottom: 8, left: 168 }}
-                  align="justify"
-                  sort="descending"
-                  colors={(node) =>
-                    QUIET_BUCKETS.has(node.id)
-                      ? "var(--chart-neutral)"
-                      : COLUMN_COLOR[
-                          view.nodeById.get(node.id)?.column ??
-                            "spendingCategory"
-                        ]
-                  }
-                  nodeOpacity={1}
-                  nodeThickness={12}
-                  nodeSpacing={14}
-                  nodeBorderWidth={0}
-                  nodeBorderRadius={0}
-                  linkOpacity={0.3}
-                  linkHoverOpacity={0.55}
-                  linkHoverOthersOpacity={0.12}
-                  enableLinkGradient={false}
-                  label={(node) => view.labels.get(node.id) ?? node.id}
-                  labelPosition="outside"
-                  labelPadding={8}
-                  labelTextColor="var(--foreground)"
-                  theme={nivoChartTheme}
-                  valueFormat={(value) => formatCurrency(value)}
-                  onClick={(datum) => {
-                    const filter =
-                      "source" in datum
-                        ? view.linkFilter.get(
-                            `${datum.source.id}\u0000${datum.target.id}`,
-                          )
-                        : view.nodeById.get(datum.id)?.filter;
-                    if (filter) onOpenLedger(filter);
+                <EChart
+                  option={view.option}
+                  ariaLabel={view.summary}
+                  interactive
+                  onClick={(event) => {
+                    const raw = event.data as
+                      | { source?: string; target?: string; name?: string }
+                      | undefined;
+                    if (
+                      event.dataType === "edge" &&
+                      raw?.source &&
+                      raw.target
+                    ) {
+                      const filter = view.linkFilter.get(
+                        `${raw.source}\u0000${raw.target}`,
+                      );
+                      if (filter) onOpenLedger(filter);
+                    } else if (raw?.name) {
+                      const filter = view.nodeById.get(raw.name)?.filter;
+                      if (filter) onOpenLedger(filter);
+                    }
                   }}
-                  nodeTooltip={({
-                    node,
-                  }: {
-                    node: SankeyNodeDatum<DefaultNode, DefaultLink>;
-                  }) => (
-                    <ChartTooltip>
-                      <strong>{view.labels.get(node.id)}</strong> —{" "}
-                      {formatCurrency(node.value)}
-                    </ChartTooltip>
-                  )}
-                  linkTooltip={({
-                    link,
-                  }: {
-                    link: SankeyLinkDatum<DefaultNode, DefaultLink>;
-                  }) => (
-                    <ChartTooltip>
-                      {view.labels.get(link.source.id)} →{" "}
-                      {view.labels.get(link.target.id)} —{" "}
-                      <strong>{formatCurrency(link.value)}</strong>
-                    </ChartTooltip>
-                  )}
                 />
               </div>
             </figure>
-          </NivoChartCard>
+          </ChartCard>
         ) : null}
       </Visualization>
       {data && data.nonPositivePaths.length > 0 ? (

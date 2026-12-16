@@ -7,7 +7,7 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { z } from "zod";
 
@@ -24,7 +24,9 @@ import {
   IndexedSections,
 } from "~/ui/data-ink/table/indexed-sections";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -176,14 +178,49 @@ export function ExpenseAnalyticsView() {
   );
 
   return (
-    <ExpenseAnalytics
-      filters={filters}
-      analyzeConfig={analyzeConfig}
-      onAnalyzeConfigChange={handleAnalyzeConfigChange}
-      activeCell={activeCell}
-      onCellClick={handleCellClick}
-      onOpenLedger={handleOpenLedger}
-    />
+    <Stack gap="md">
+      <Row
+        justify="between"
+        align="center"
+        className="flex-wrap gap-2 rounded-well border border-hairline bg-well/60 px-3 py-2 text-xs"
+      >
+        <span className="text-muted-foreground">
+          Showing analytics for the active Ledger filters. For category trends
+          over time, subcategory drill-down, and period comparisons:
+        </span>
+        <Row gap="xs">
+          <Link
+            to="/finance/spending"
+            search={{
+              from: filters.dateFrom,
+              to: filters.dateTo,
+            }}
+            className={buttonVariants({ size: "sm", variant: "secondary" })}
+          >
+            Open Spending hub →
+          </Link>
+          <Link
+            to="/explore"
+            search={{
+              preset: "finance-spending-by-category",
+              from: filters.dateFrom,
+              to: filters.dateTo,
+            }}
+            className={buttonVariants({ size: "sm", variant: "ghost" })}
+          >
+            Explore
+          </Link>
+        </Row>
+      </Row>
+      <ExpenseAnalytics
+        filters={filters}
+        analyzeConfig={analyzeConfig}
+        onAnalyzeConfigChange={handleAnalyzeConfigChange}
+        activeCell={activeCell}
+        onCellClick={handleCellClick}
+        onOpenLedger={handleOpenLedger}
+      />
+    </Stack>
   );
 }
 
