@@ -42,6 +42,7 @@ import type {
   browserStatementDiffInput,
 } from "@cubby/schemas/browser-companion";
 
+import { BROWSER_NAME } from "./capture-origins.ts";
 import {
   isAllowedCaptureOrigin,
   readState,
@@ -197,10 +198,12 @@ export class CubbyUnavailable extends Error {}
 
 function defaultBrowserLabel(): string {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (/Macintosh|Mac OS X/iu.test(ua)) return "Mac Chrome";
-  if (/Windows/iu.test(ua)) return "Windows Chrome";
-  if (/Linux/iu.test(ua)) return "Linux Chrome";
-  return "Chrome";
+  if (/iPad/iu.test(ua)) return `iPad ${BROWSER_NAME}`;
+  if (/iPhone|iPod/iu.test(ua)) return `iPhone ${BROWSER_NAME}`;
+  if (/Macintosh|Mac OS X/iu.test(ua)) return `Mac ${BROWSER_NAME}`;
+  if (/Windows/iu.test(ua)) return `Windows ${BROWSER_NAME}`;
+  if (/Linux/iu.test(ua)) return `Linux ${BROWSER_NAME}`;
+  return BROWSER_NAME;
 }
 
 async function connected(connection: Connection) {

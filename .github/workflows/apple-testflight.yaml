@@ -87,7 +87,10 @@ jobs:
               - "!docker-compose*"
             native:
               - "apps/apple/**"
+              - "apps/chrome/**"
+              - "apps/web/public/favicon.svg"
               - "crates/cubby-ffi/**"
+              - "crates/cubby-capture/**"
               - "crates/recipebridge/**"
               - "crates/cubby-media/**"
               - "crates/cookbook-wasm/**"
@@ -127,6 +130,7 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/schemas..."
+          wasm: restore
           install-mode: defer-generation
       - name: Generate Apple inputs
         if: steps.preflight.outputs.needs_generate == 'true'
@@ -162,6 +166,12 @@ jobs:
             echo "::notice::$ACTION: $REASON (full=$FULL native=$NATIVE codegen=$CODEGEN)"
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Build Safari Web Extension
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          CUBBY_CAPTURE_RELEASE: "1"
+          CUBBY_CAPTURE_ORIGINS: "https://cubby.nickysemenza.com"
+        run: node apps/chrome/scripts/build.ts --target safari --out apps/apple/App/SafariExtension/dist
       - name: Upload Apple generated inputs
         if: steps.gate.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -169,7 +179,10 @@ jobs:
           name: apple-generated
           if-no-files-found: error
           retention-days: 3
-          path: ${{ steps.gen-hash.outputs.paths }}
+          # Their common root, apps/apple, is where the release legs restore them.
+          path: |
+            ${{ steps.gen-hash.outputs.paths }}
+            apps/apple/App/SafariExtension/dist
 
   # One leg per platform archives, verifies, and uploads its own build, so
   # the Rust FFI build compiles only the target that platform needs. A failed
@@ -298,6 +311,16 @@ jobs:
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
 
+      - name: Download Safari Web Extension provisioning profile
+        id: safari-extension-profile
+        uses: apple-actions/download-provisioning-profiles@233aa54e59082c0e8a8cf8b0b02c72dea2422ef9 # v7.1.0
+        with:
+          bundle-id: com.nickysemenza.cubby.SafariExtension
+          profile-type: ${{ matrix.platform == 'ios' && 'IOS_APP_STORE' || 'MAC_APP_STORE' }}
+          issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          api-private-key: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+
       - name: Download Live Activity provisioning profile
         id: live-activity-profile
         if: matrix.platform == 'ios'
@@ -325,6 +348,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
           RELEASE_BUILD_NUMBER: ${{ needs.plan.outputs.build }}
           NOTIFICATION_PROFILES_JSON: ${{ steps.notification-profile.outputs.profiles }}
+          SAFARI_EXTENSION_PROFILES_JSON: ${{ steps.safari-extension-profile.outputs.profiles }}
           PROFILES_JSON: ${{ steps.profile.outputs.profiles }}
           IOS_LIVE_ACTIVITY_PROFILES_JSON: ${{ steps.live-activity-profile.outputs.profiles }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}

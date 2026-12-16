@@ -7,5 +7,9 @@
 export const CAPTURE_ORIGINS: readonly string[] = [];
 /** Whether `localhost` / `127.0.0.1` servers are accepted (false in store release builds). */
 export const ALLOW_LOCAL_ORIGINS = true;
+/** Which browser manifest/runtime this build targets. */
+export const BROWSER_TARGET: "chrome" | "safari" = "chrome";
+/** Display name for user-facing browser access and error copy. */
+export const BROWSER_NAME: "Chrome" | "Safari" = "Chrome";
 /** Whether the native macOS auto-updater host is enabled (true only in release and `sync` builds). */
 export const UPDATER_ENABLED = false;

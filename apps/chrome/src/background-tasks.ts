@@ -20,6 +20,7 @@ import {
   type ClipDestination,
   type ClipIntent,
 } from "./api.ts";
+import { BROWSER_NAME } from "./capture-origins.ts";
 import {
   BUNDLE_TEXT_LIMIT,
   clipTab,
@@ -263,7 +264,7 @@ async function recoverRunner(
         outcome: "failed",
         claimToken: runner.claimToken,
         errorCode: "tab_closed",
-        errorMessage: "Chrome extension restarted during observation.",
+        errorMessage: `${BROWSER_NAME} extension restarted during observation.`,
       });
     }
   }
@@ -699,7 +700,7 @@ export async function inspectUrlInBackground<
   if (!(await hasHostPermission(url)))
     return {
       ok: false,
-      message: `Grant Chrome access to ${displayDomain(url)} in the extension first.`,
+      message: `Grant ${BROWSER_NAME} access to ${displayDomain(url)} in the extension first.`,
     };
   return navigator.locks.request(
     RUNNER_LOCK,
@@ -840,7 +841,7 @@ export async function captureUrlInBackground(options: {
   if (!(await hasHostPermission(options.url)))
     return {
       ok: false,
-      message: `Grant Chrome access to ${displayDomain(options.url)} in the extension first.`,
+      message: `Grant ${BROWSER_NAME} access to ${displayDomain(options.url)} in the extension first.`,
     };
   return navigator.locks.request(
     RUNNER_LOCK,
@@ -870,16 +871,15 @@ export async function captureUrlInBackground(options: {
               needsHuman: true,
               message:
                 guarded.reason === "captcha"
-                  ? "The site showed a challenge. Open the page in Chrome first."
-                  : "Sign in to the site in Chrome first.",
+                  ? `The site showed a challenge. Open the page in ${BROWSER_NAME} first.`
+                  : `Sign in to the site in ${BROWSER_NAME} first.`,
             };
           }
           if (guarded.kind === "root_redirect") {
             return {
               ok: false,
               needsHuman: true,
-              message:
-                "The site redirected to its homepage. Open it in Chrome to sign in first.",
+              message: `The site redirected to its homepage. Open it in ${BROWSER_NAME} to sign in first.`,
             };
           }
           return {
@@ -1372,7 +1372,7 @@ async function executeClaimedAgentCommand(
       outcome: "failed",
       claimToken,
       errorCode: "origin_not_approved",
-      errorMessage: `Chrome does not have host permission for ${displayDomain(command.url)}.`,
+      errorMessage: `${BROWSER_NAME} does not have host permission for ${displayDomain(command.url)}.`,
     });
   }
 
@@ -1594,7 +1594,7 @@ async function executeClaimedAgentCommand(
       errorMessage:
         error instanceof Error
           ? error.message.slice(0, 500)
-          : "Unexpected Chrome observation error.",
+          : `Unexpected ${BROWSER_NAME} observation error.`,
     });
   } finally {
     if (tabId !== undefined) await closeTab(tabId);

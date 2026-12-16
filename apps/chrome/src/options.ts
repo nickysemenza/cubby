@@ -31,6 +31,7 @@ import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
 import {
   ALLOW_LOCAL_ORIGINS,
+  BROWSER_NAME,
   CAPTURE_ORIGINS,
   UPDATER_ENABLED,
 } from "./capture-origins.ts";
@@ -100,9 +101,17 @@ const KIND_LABELS: Record<PageKind, string> = {
 // Always render in Cubby warm parchment Light Mode.
 document.documentElement.dataset["theme"] = "light";
 
+const hasSidePanelApi = Boolean(
+  (
+    chrome as unknown as {
+      sidePanel?: { open?: (opts: { windowId?: number }) => Promise<void> };
+    }
+  ).sidePanel?.open,
+);
 const isSidePanel =
   new URLSearchParams(window.location.search).get("surface") === "sidepanel";
 document.body.dataset["surface"] = isSidePanel ? "sidepanel" : "popup";
+byId("access-heading").textContent = `${BROWSER_NAME} access`;
 let sidePanelOpen = isSidePanel;
 
 async function refreshSidePanelOpen(windowId?: number) {
@@ -1450,7 +1459,7 @@ function buildRunActionBar(options: {
     .map((a) => a.id);
   const actions = element("div", { className: "actions" });
   const runHref = new URL(status?.runUrl ?? run.runUrl, origin).href;
-  if (!sidePanelOpen) {
+  if (hasSidePanelApi && !sidePanelOpen) {
     const openPanelBtn = element("button", { text: "Open Side Panel" });
     openPanelBtn.type = "button";
     openPanelBtn.addEventListener("click", () =>
@@ -1597,7 +1606,7 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   syncRunProposalSelection(run.runShortcode, proposal);
 
   const canAttachScreenshot = Boolean(
-    isSidePanel &&
+    (isSidePanel || !hasSidePanelApi) &&
     !state.paused &&
     page &&
     !page.denied &&
@@ -1992,7 +2001,7 @@ async function renderAccess(state: ExtensionState) {
   const item = element("li", { className: "card access-row" });
   item.append(
     element("span", {
-      text: "Chrome needs site access so Cubby can read pages and run investigations.",
+      text: `${BROWSER_NAME} needs site access so Cubby can read pages and run investigations.`,
     }),
   );
   const grant = element("button", { text: "Allow on all sites" });
@@ -2002,7 +2011,8 @@ async function renderAccess(state: ExtensionState) {
       .request({ origins: BROAD_ORIGINS })
       .catch(() => false)
       .then((allowed) => {
-        if (!allowed) showError("Chrome access to all sites is still off.");
+        if (!allowed)
+          showError(`${BROWSER_NAME} access to all sites is still off.`);
         void sendToWorker({ type: "sync-config" }).finally(() => {
           void render();
         });

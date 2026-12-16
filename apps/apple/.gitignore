@@ -5,6 +5,7 @@ xcuserdata/
 DerivedData/
 DerivedData-Host/
 CubbyKit/Frameworks/
+App/SafariExtension/dist/
 SourcePackages/
 # The app graph is pinned by apps/apple/Package.resolved; a CLI `swift build` here writes this.
 CubbyFeatures/Package.resolved

@@ -43,6 +43,7 @@ import {
   runAgentCommands,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
+import { BROWSER_TARGET } from "./capture-origins.ts";
 import {
   clipBundle,
   clipDirectMedia,
@@ -984,6 +985,7 @@ let nativeHostMissing = false;
 
 function connectNativeHost() {
   if (
+    BROWSER_TARGET === "safari" ||
     nativePort ||
     nativeHostMissing ||
     typeof chrome.runtime.connectNative !== "function"

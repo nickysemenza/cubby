@@ -32,6 +32,7 @@ import {
   type LineEvidence,
   type PageContext,
 } from "./api.ts";
+import { BROWSER_NAME } from "./capture-origins.ts";
 import {
   compactPageBundle,
   type BundleReadMode,
@@ -742,7 +743,10 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
   try {
     bundle = await readBundle(request.tabId);
   } catch {
-    return failure("unreadable", "Chrome didn’t let Cubby read this page.");
+    return failure(
+      "unreadable",
+      `${BROWSER_NAME} didn’t let Cubby read this page.`,
+    );
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
   return clipBundle(
@@ -773,7 +777,10 @@ export async function clipDirectMedia(options: {
   try {
     bundle = await readBundle(options.tabId);
   } catch {
-    return failure("unreadable", "Chrome didn’t let Cubby read this page.");
+    return failure(
+      "unreadable",
+      `${BROWSER_NAME} didn’t let Cubby read this page.`,
+    );
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
   const midState = await readState();

@@ -11,6 +11,7 @@ export function checkApple(root: string, scope = "all") {
 
   run(process.execPath, ["scripts/ensure.ts", "generate"]);
   run(process.execPath, ["scripts/ensure.ts", "apple-ffi"]);
+  run(process.execPath, ["scripts/ensure.ts", "safari-extension"]);
   run("pnpm", [
     "exec",
     "nx",

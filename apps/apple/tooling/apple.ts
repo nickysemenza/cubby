@@ -162,6 +162,9 @@ const ensureGenerate = () => {
   process.env.CUBBY_GENERATE_DONE = "1";
 };
 
+const ensureSafariExtension = () =>
+  run("node", [join(ROOT, "scripts/ensure.ts"), "safari-extension"]);
+
 // `--use-cache` regenerates only when the spec or its tracked file set
 // changed (or the gitignored project is missing), so a project.yml edit takes
 // effect without deleting Cubby.xcodeproj by hand.
@@ -305,6 +308,7 @@ const assertTeamSigned = (app: string) => {
 const mac = async (options: Options) => {
   ensureFfi();
   ensureGenerate();
+  ensureSafariExtension();
   ensureProject();
   xcodebuild("Cubby-macOS", "platform=macOS,arch=arm64", options);
   const app = productPath("Debug", `${MAC_IDENTITY.productName}.app`);
@@ -405,6 +409,7 @@ const ios = (options: Options) => {
   const device = pickDevice(options.device);
   ensureGenerate();
   ensureFfi();
+  ensureSafariExtension();
   ensureProject();
   xcodebuild("Cubby-iOS", `platform=iOS,id=${device.id}`, options);
   const app = productPath("Debug-iphoneos");
@@ -453,6 +458,7 @@ const sim = (options: Options) => {
   }
   ensureGenerate();
   ensureFfi();
+  ensureSafariExtension();
   ensureProject();
   xcodebuild(
     "Cubby-iOS",
@@ -480,6 +486,7 @@ const sim = (options: Options) => {
 const gen = () => {
   ensureFfi();
   ensureGenerate();
+  ensureSafariExtension();
   ensureProject();
 };
 

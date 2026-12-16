@@ -94,6 +94,49 @@ targetTemplates:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER: "$(CUBBY_NOTIFICATION_PROVISIONING_PROFILE_SPECIFIER)"
+  CubbySafariExtension:
+    type: app-extension
+    sources:
+      - path: App/SafariExtension
+        excludes:
+          ["Info-iOS.plist", "Info-macOS.plist", "macOS.entitlements", "dist"]
+    info:
+      path: App/SafariExtension/Info-${plat}.plist
+      properties:
+        CFBundleDisplayName: Cubby Capture
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    dependencies:
+      - sdk: SafariServices.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CUBBY_APP_BUNDLE_IDENTIFIER).SafariExtension
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: "$(CUBBY_SAFARI_EXTENSION_PROVISIONING_PROFILE_SPECIFIER)"
+    postBuildScripts:
+      # Copies the built Safari Web Extension bundle directly into the
+      # extension's resources root (Contents/Resources on macOS; .appex root on
+      # iOS) before CodeSign so manifest.json, JS, icons/, and wasm/ are sealed.
+      - name: Copy Safari Web Extension resources
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          src="${PROJECT_DIR}/App/SafariExtension/dist"
+          dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          if [ ! -f "${src}/manifest.json" ] || [ ! -f "${src}/wasm/cubby_capture_bg.wasm" ]; then
+            echo "error: Safari Web Extension bundle missing at ${src}; run 'node scripts/ensure.ts safari-extension' from the repo root."
+            exit 1
+          fi
+          mkdir -p "${dest}"
+          rm -rf "${dest}/wasm" "${dest}/icons"
+          cp -R "${src}/." "${dest}/"
   CubbyApp:
     type: application
     sources:
@@ -232,6 +275,21 @@ targets:
         com.apple.security.network.client: true
     configFiles:
       Debug: Generated/MacDebugAppIdentity.xcconfig
+  CubbySafariExtension-iOS:
+    templates: [CubbySafariExtension]
+    templateAttributes: { plat: iOS }
+    platform: iOS
+  CubbySafariExtension-macOS:
+    templates: [CubbySafariExtension]
+    templateAttributes: { plat: macOS }
+    platform: macOS
+    entitlements:
+      path: App/SafariExtension/macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+    configFiles:
+      Debug: Generated/MacDebugAppIdentity.xcconfig
   Cubby-iOS:
     templates: [CubbyApp]
     templateAttributes:
@@ -286,6 +344,8 @@ targets:
         embed: true
       - target: CubbyLiveActivity
         embed: true
+      - target: CubbySafariExtension-iOS
+        embed: true
   CubbyLiveActivity:
     type: app-extension
     platform: iOS
@@ -332,6 +392,8 @@ targets:
     templates: [CubbyApp]
     dependencies:
       - target: CubbyNotificationService-macOS
+        embed: true
+      - target: CubbySafariExtension-macOS
         embed: true
     templateAttributes:
       plat: macOS
@@ -435,7 +497,7 @@ schemes:
               exit 0
             fi
             tmp="${marker}.tmp"
-            if node scripts/ensure.ts generate > "$tmp" 2>&1; then
+            if node scripts/ensure.ts generate > "$tmp" 2>&1 && node scripts/ensure.ts safari-extension >> "$tmp" 2>&1; then
               rm -f "$tmp"
               # Keep mtime untouched when already clean so Xcode skips the check phase.
               if [ ! -f "$marker" ] || [ -s "$marker" ]; then
@@ -443,7 +505,7 @@ schemes:
               fi
             else
               if [ ! -s "$tmp" ]; then
-                echo "node scripts/ensure.ts generate failed" > "$tmp"
+                echo "node scripts/ensure.ts generate/safari-extension failed" > "$tmp"
               fi
               mv "$tmp" "$marker"
             fi

@@ -297,6 +297,29 @@ describe("POST /api/capture/clip with a browser key", () => {
     );
     expect(ok.headers.get("access-control-expose-headers")).toBe("ETag");
     expect(ok.headers.get("access-control-allow-credentials")).toBe("true");
+    const safariOrigin =
+      "safari-web-extension://12345678-1234-4123-8123-1234567890ab";
+    const safariOk = await handlers.clip.OPTIONS({
+      request: new Request(`${ORIGIN}/api/capture/clip`, {
+        method: "OPTIONS",
+        headers: { origin: safariOrigin },
+      }),
+      params: {},
+    });
+    expect(safariOk.headers.get("access-control-allow-origin")).toBe(
+      safariOrigin,
+    );
+    expect(safariOk.headers.get("access-control-allow-credentials")).toBe(
+      "true",
+    );
+    const safariBad = await handlers.clip.OPTIONS({
+      request: new Request(`${ORIGIN}/api/capture/clip`, {
+        method: "OPTIONS",
+        headers: { origin: "safari-web-extension://not-a-uuid" },
+      }),
+      params: {},
+    });
+    expect(safariBad.headers.get("access-control-allow-origin")).toBeNull();
     const otherExt = await handlers.clip.OPTIONS({
       request: new Request(`${ORIGIN}/api/capture/clip`, {
         method: "OPTIONS",

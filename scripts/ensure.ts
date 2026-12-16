@@ -8,12 +8,13 @@ import { fileURLToPath } from "node:url";
 import { ROOT } from "./rust-fingerprint.ts";
 
 const usage =
-  "Usage: ensure.ts web | generate [--force|--postinstall] | wasm [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint]";
+  "Usage: ensure.ts web | generate [--force|--postinstall] | wasm [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
 const [target, mode, ...extra] = process.argv.slice(2);
 const validMode =
   target === "generate"
     ? [undefined, "--force", "--postinstall"].includes(mode)
-    : (target === "web" && mode === undefined) ||
+    : ((target === "web" || target === "safari-extension") &&
+        mode === undefined) ||
       ((target === "wasm" || target === "apple-ffi") &&
         [undefined, "--build", "--fingerprint"].includes(mode)) ||
       (target === "apple-ffi" && mode === "--bindgen-fingerprint");
@@ -65,6 +66,8 @@ if (target === "web") {
     const { prepareWasm } = await import("./wasm.ts");
     prepareWasm(mode);
   }
+} else if (target === "safari-extension") {
+  runNx("run", "cubby-checks:safari-extension");
 } else {
   const { prepareAppleFfi } = await import("./apple-ffi.ts");
   prepareAppleFfi(mode, () => runNx("run", "cubby-checks:apple-ffi"));

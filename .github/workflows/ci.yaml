@@ -73,6 +73,10 @@ jobs:
           filters: |
             apple:
               - 'apps/apple/**'
+              - 'apps/chrome/manifest.json'
+              - 'apps/chrome/scripts/build.ts'
+              - 'apps/chrome/src/**'
+              - 'apps/web/public/favicon.svg'
             rust:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
@@ -114,12 +118,13 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/schemas..."
+          wasm: toolchain
           install-mode: defer-generation
       - name: Generate Apple inputs
         id: generated
         if: *run-apple
         run: |
-          pnpm exec nx run cubby-checks:generate --outputStyle=stream
+          pnpm exec nx run-many --projects=cubby-checks --targets=generate,safari-extension --outputStyle=stream
           node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
       - name: Upload Apple generated inputs
         if: *run-apple
@@ -128,7 +133,10 @@ jobs:
           name: apple-generated
           if-no-files-found: error
           retention-days: 1
-          path: ${{ steps.generated.outputs.paths }}
+          # Their common root, apps/apple, is where the Apple job restores them.
+          path: |
+            ${{ steps.generated.outputs.paths }}
+            apps/apple/App/SafariExtension/dist
 
   validation:
     name: Validation and docs

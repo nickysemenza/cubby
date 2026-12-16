@@ -82,6 +82,12 @@ import { ClipRefusal } from "./clip-handler";
 /** Pinned Chrome extension ID (`apps/chrome/manifest.json` `key`). */
 export const PINNED_CHROME_EXTENSION_ORIGIN =
   "chrome-extension://cpeohldannbiblflkbicnleahmbofmbk";
+/**
+ * Safari Web Extensions receive a random per-install/launch UUID origin that
+ * web pages can never forge as an `Origin` header.
+ */
+const SAFARI_EXTENSION_ORIGIN_RE =
+  /^safari-web-extension:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 export const BROWSER_INSTANCE_HEADER = "x-cubby-browser-instance";
 const BROWSER_LABEL_HEADER = "x-cubby-browser-label";
 
@@ -206,14 +212,20 @@ function isLoopbackHost(hostname: string): boolean {
 }
 
 /**
- * Only the pinned Cubby Capture Chrome extension (or Cubby itself) may send
+ * Only the pinned Cubby Capture Chrome extension, a Cubby Safari Web Extension
+ * origin (`safari-web-extension://<uuid>`), or Cubby itself may send
  * credentialed capture requests. Loopback dev/test servers additionally allow
- * unpacked extension IDs so local Playwright suites work without changing the
- * pinned production allowlist.
+ * unpacked Chrome extension IDs so local Playwright suites work without
+ * changing the pinned production allowlist.
  */
 function isAllowedCorsOrigin(request: Request, origin: string | null): boolean {
   if (!origin) return false;
-  if (origin === PINNED_CHROME_EXTENSION_ORIGIN) return true;
+  if (
+    origin === PINNED_CHROME_EXTENSION_ORIGIN ||
+    SAFARI_EXTENSION_ORIGIN_RE.test(origin)
+  ) {
+    return true;
+  }
   const requestUrl = new URL(request.url);
   if (origin === requestUrl.origin) return true;
   if (
@@ -446,7 +458,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         ok: false as const,
         refusal: refuse(
           "unauthorized",
-          "Sign in to Cubby in this Chrome profile to sync.",
+          "Sign in to Cubby in this browser to sync.",
           headers,
         ),
       };

@@ -39,7 +39,7 @@ require() {
 }
 
 require RELEASE_VERSION RELEASE_BUILD_NUMBER TESTFLIGHT_OUTPUT_DIR PROFILES_JSON NOTIFICATION_PROFILES_JSON \
-  ASC_API_KEY_PATH APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID
+  SAFARI_EXTENSION_PROFILES_JSON ASC_API_KEY_PATH APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID
 
 # `pnpm generate` writes both from packages/shared/src/apple-app-identity.ts.
 xcconfig_value() {
@@ -53,6 +53,7 @@ if [[ -z "$team_id" || -z "$bundle_id" ]]; then
   exit 1
 fi
 readonly notification_bundle_id="$bundle_id.NotificationService"
+readonly safari_extension_bundle_id="$bundle_id.SafariExtension"
 readonly live_activity_bundle_id="$bundle_id.LiveActivity"
 readonly project="apps/apple/Cubby.xcodeproj"
 readonly derived_data="$TESTFLIGHT_OUTPUT_DIR/DerivedData"
@@ -139,6 +140,7 @@ write_export_options() {
       -c "Add :provisioningProfiles:$live_activity_bundle_id string $live_activity_profile_uuid" "$path"
   fi
   /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:$notification_bundle_id string $notification_profile_uuid" "$path"
+  /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:$safari_extension_bundle_id string $safari_extension_profile_uuid" "$path"
   /usr/libexec/PlistBuddy -c 'Add :signingCertificate string Apple Distribution' "$path"
   /usr/libexec/PlistBuddy -c 'Add :signingStyle string manual' "$path"
   /usr/libexec/PlistBuddy -c "Add :teamID string $team_id" "$path"
@@ -210,6 +212,16 @@ verify_archive() {
       echo "error: $extension_info is missing CFBundleDisplayName" >&2
       exit 1
     }
+    if [[ "$(basename "$extension")" == CubbySafariExtension*.appex ]]; then
+      local safari_res="$extension"
+      [[ -d "$extension/Contents/Resources" ]] && safari_res="$extension/Contents/Resources"
+      for required_file in manifest.json background.js icon.svg wasm/cubby_capture_bg.wasm; do
+        [[ -f "$safari_res/$required_file" ]] || {
+          echo "error: $extension is missing Safari Web Extension resource $required_file" >&2
+          exit 1
+        }
+      done
+    fi
     if [[ "$(basename "$extension")" == "CubbyLiveActivity.appex" ]]; then
       local expected_keychain_group="$team_id.com.nickysemenza.cubby.shared"
       local app_keychain_group ext_keychain_group
@@ -263,8 +275,10 @@ case "$platform" in
     profile_uuid="$(resolve_profile "$PROFILES_JSON" "AppStore $bundle_id iOS" IOS_APP_STORE mobileprovision)"
     live_activity_profile_uuid="$(resolve_live_activity_profile)"
     notification_profile_uuid="$(resolve_profile "$NOTIFICATION_PROFILES_JSON" "AppStore Cubby Notification Service iOS" IOS_APP_STORE mobileprovision "$notification_bundle_id")"
+    safari_extension_profile_uuid="$(resolve_profile "$SAFARI_EXTENSION_PROFILES_JSON" "AppStore Cubby Safari Extension iOS" IOS_APP_STORE mobileprovision "$safari_extension_bundle_id")"
     archive_platform Cubby-iOS 'generic/platform=iOS' "$ios_archive" "$profile_uuid" \
       CUBBY_NOTIFICATION_PROVISIONING_PROFILE_SPECIFIER="$notification_profile_uuid" \
+      CUBBY_SAFARI_EXTENSION_PROVISIONING_PROFILE_SPECIFIER="$safari_extension_profile_uuid" \
       CUBBY_LIVE_ACTIVITY_PROVISIONING_PROFILE_SPECIFIER="$live_activity_profile_uuid"
     verify_archive \
       "$ios_archive" \
@@ -279,7 +293,11 @@ case "$platform" in
     require MAC_INSTALLER_SIGNING_CERTIFICATE
     profile_uuid="$(resolve_profile "$PROFILES_JSON" "AppStore $bundle_id macOS" MAC_APP_STORE provisionprofile)"
     notification_profile_uuid="$(resolve_profile "$NOTIFICATION_PROFILES_JSON" "AppStore Cubby Notification Service macOS" MAC_APP_STORE provisionprofile "$notification_bundle_id")"
-    archive_platform Cubby-macOS 'generic/platform=macOS' "$macos_archive" "$profile_uuid" CUBBY_NOTIFICATION_PROVISIONING_PROFILE_SPECIFIER="$notification_profile_uuid" ARCHS=arm64
+    safari_extension_profile_uuid="$(resolve_profile "$SAFARI_EXTENSION_PROFILES_JSON" "AppStore Cubby Safari Extension macOS" MAC_APP_STORE provisionprofile "$safari_extension_bundle_id")"
+    archive_platform Cubby-macOS 'generic/platform=macOS' "$macos_archive" "$profile_uuid" \
+      CUBBY_NOTIFICATION_PROVISIONING_PROFILE_SPECIFIER="$notification_profile_uuid" \
+      CUBBY_SAFARI_EXTENSION_PROVISIONING_PROFILE_SPECIFIER="$safari_extension_profile_uuid" \
+      ARCHS=arm64
     verify_archive \
       "$macos_archive" \
       "$macos_archive/Products/Applications/Cubby.app" \

@@ -6,13 +6,14 @@ import SwiftUI
 
 #if os(macOS)
     import AppKit
+    import SafariServices
 #else
     import UIKit
 #endif
 
-/// Browser Companion: Chrome installations syncing with this member's Cubby session
-/// and the one-time macOS setup command. The Mac Settings window shows it as the
-/// Browser pane; iOS shows it in Settings and as a sheet for `cubby://settings/browser`.
+/// Browser Companion: Chrome and Safari extensions syncing with this member's Cubby
+/// session, plus Safari enablement and Chrome macOS setup. The Mac Settings window shows
+/// it as the Browser pane; iOS shows it in Settings and as a sheet for `cubby://settings/browser`.
 struct BrowserCompanionSettingsSection: View {
     @Environment(AppModel.self) private var model
     @State private var overview: BrowserCompanionOverview?
@@ -26,6 +27,7 @@ struct BrowserCompanionSettingsSection: View {
     var body: some View {
         Group {
             connectedSection
+            safariSection
             installSection
             webSettingsSection
         }
@@ -38,7 +40,7 @@ struct BrowserCompanionSettingsSection: View {
             }
             Button("Cancel", role: .cancel) { pendingRevoke = nil }
         } message: { _ in
-            Text("Its extension stops syncing until you re-enable it from Chrome.")
+            Text("Its extension stops syncing until you re-enable it from that browser.")
         }
     }
 
@@ -84,6 +86,37 @@ struct BrowserCompanionSettingsSection: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var safariSection: some View {
+        Section {
+            #if os(macOS)
+                Button(
+                    "Open Safari Extensions Settings",
+                    systemImage: CubbyIcon.externalLink.systemName
+                ) {
+                    Task { await openSafariExtensionPreferences() }
+                }
+                .accessibilityIdentifier("settings.browser.openSafariExtensions")
+                Text(
+                    """
+                    Cubby Capture is bundled with this app. Enable it once in Safari → Settings → Extensions, allow websites, and sign in to Cubby in Safari.
+                    """
+                )
+                .font(.cubbyLabel)
+                .foregroundStyle(.secondary)
+            #else
+                Text(
+                    """
+                    Cubby Capture is bundled with this app. Enable it once in Settings → Apps → Safari → Extensions → Cubby Capture, allow websites, and sign in to Cubby in Safari.
+                    """
+                )
+                .font(.cubbyLabel)
+                .foregroundStyle(.secondary)
+            #endif
+        } header: {
+            Text("Safari")
+        }
+    }
+
     private var installSection: some View {
         Section {
             Button(
@@ -105,9 +138,9 @@ struct BrowserCompanionSettingsSection: View {
             .foregroundStyle(.secondary)
         } header: {
             #if os(macOS)
-                Text("Install on this Mac")
+                Text("Chrome on this Mac")
             #else
-                Text("Install on macOS")
+                Text("Chrome on macOS")
             #endif
         }
     }
@@ -159,6 +192,19 @@ struct BrowserCompanionSettingsSection: View {
             actionError = error.userMessage
         }
     }
+
+    #if os(macOS)
+        private func openSafariExtensionPreferences() async {
+            guard let appBundleID = Bundle.main.bundleIdentifier else { return }
+            let extensionID = "\(appBundleID).SafariExtension"
+            do {
+                try await SFSafariApplication.showPreferencesForExtension(withIdentifier: extensionID)
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    #endif
 
     // MARK: Formatting
 

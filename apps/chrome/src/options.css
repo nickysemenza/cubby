@@ -14,7 +14,7 @@
 
 body {
   margin: 0;
-  width: 396px;
+  width: min(396px, 100vw);
   min-height: 220px;
   background: var(--brand-canvas);
   color: var(--brand-foreground);
