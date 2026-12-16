@@ -61,6 +61,43 @@ describe("retailer CSV formats", () => {
     expect(mixed?.candidate).toBeUndefined();
   });
 
+  it("groups same-day Amazon shipments by tracking with single-card evidence", () => {
+    const header = `${amazonHeader},Carrier Name & Tracking Number,Ship Date,Shipment Status,Payment Method Type`;
+    const shipping = "2025-03-14T17:00:00Z,Shipped,Visa - 1234";
+    const third = second
+      .replace("Sample item", "Third item")
+      .replace("B000000002", "B000000003");
+    const rows = [
+      `${first},UPS(TEST0001),${shipping}`,
+      `${second},UPS(TEST0002),${shipping}`,
+      `${third},UPS(TEST0001),${shipping}`,
+    ];
+    const csv = [header, ...rows].join("\n");
+    const [order] = parseOrderExport(csv).rows;
+    expect(order?.amazonShipments).toEqual([
+      {
+        tracking: "UPS(TEST0001)",
+        shipDate: "2025-03-14",
+        amountMinor: 950n,
+        cardLastFour: "1234",
+      },
+      {
+        tracking: "UPS(TEST0002)",
+        shipDate: "2025-03-14",
+        amountMinor: 95n,
+        cardLastFour: "1234",
+      },
+    ]);
+    expect(order?.candidate?.payments).toEqual([]);
+    for (const revision of [
+      csv.replace("UPS(TEST0001)", "UPS(TEST0001) and UPS(TEST0003)"),
+      csv.replace("Visa - 1234", "Gift Certificate/Card and Visa - 1234"),
+      csv.replace("2025-03-14", "2025-03-15"),
+    ]) {
+      expect(parseOrderExport(revision).rows[0]?.amazonShipments).toEqual([]);
+    }
+  });
+
   it("recognizes eBay’s report preamble, signed fees and standalone payout and refund references", () => {
     const parsed = parseOrderExport(
       `"Transaction report"\n"Report period: Oct 1–31"\n\n${ebayHeader}\n${sale}\n${refund}\n${payout}\n${refund}`,

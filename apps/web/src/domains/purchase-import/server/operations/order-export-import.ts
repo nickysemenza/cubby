@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -19,21 +20,30 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import {
+  POSTING_WINDOW_DAYS,
+  withinPostingDateWindow,
+} from "~/domains/financial-transaction/server/policy/settlement-window";
 import { canRefineOrderPrincipals } from "~/domains/purchase-money/server/policy/order-source-descriptors";
+import { statementOrderReference } from "~/domains/purchase-money/server/policy/partial-settlement";
 import { reviewOrderTarget } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   insertOperation,
   readOperation,
 } from "~/domains/run/server/repo/run-operation";
+import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  financialAccount,
+  financialTransaction,
+  financialTransactionAllocation,
   purchase,
   run,
   runOperation,
@@ -87,6 +97,128 @@ async function amazonVendor(
     )
     .limit(2);
   return vendors.length === 1 ? vendors[0]! : null;
+}
+
+async function appendShipmentReview(
+  db: Database,
+  partyId: LedgerPartyId,
+  vendorId: VendorId,
+  page: Inspection[],
+  exportRows: ParsedOrderExportRow[],
+) {
+  const visible = page
+    .filter(({ entry }) => ["matched", "duplicate"].includes(entry.row.status))
+    .flatMap(({ entry }) => entry.amazonShipments ?? []);
+  if (!visible.length) return;
+  const dates = visible.map(({ shipDate }) => shipDate).sort();
+  const start = shiftPlainDate(dates[0]!, -POSTING_WINDOW_DAYS);
+  const end = shiftPlainDate(dates.at(-1)!, POSTING_WINDOW_DAYS);
+  const date = sql<string>`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})::text`;
+  const charges = await getDb(db)
+    .selectDistinct({
+      code: financialTransaction.shortcode,
+      amountMinor: financialTransaction.amount,
+      date,
+      description: financialTransaction.rawDescription,
+      merchant: financialTransaction.merchant,
+      bookedOrder: purchase.orderId,
+      cardNumbers: financialAccount.cardNumbers,
+    })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .innerJoin(
+      financialTransactionAllocation,
+      and(
+        eq(
+          financialTransactionAllocation.transactionId,
+          financialTransaction.id,
+        ),
+        eq(
+          financialTransactionAllocation.amountMinor,
+          financialTransaction.amount,
+        ),
+        notDeleted(financialTransactionAllocation),
+      ),
+    )
+    .innerJoin(
+      purchase,
+      eq(purchase.id, financialTransactionAllocation.purchaseId),
+    )
+    .where(
+      and(
+        eq(financialAccount.ledgerPartyId, partyId),
+        eq(purchase.vendorId, vendorId),
+        eq(purchase.lifecycleDisposition, "active"),
+        inArray(financialTransaction.status, ["posted", "observed"]),
+        eq(financialTransaction.kind, "purchase"),
+        isNull(financialTransaction.ledgerTransferId),
+        notDeleted(purchase),
+        notDeleted(financialAccount),
+        notDeleted(financialTransaction),
+        inArray(financialTransaction.amount, [
+          ...new Set(visible.map(({ amountMinor }) => amountMinor)),
+        ]),
+        sql`${date} between ${start} and ${end}`,
+      ),
+    )
+    .orderBy(financialTransaction.shortcode);
+
+  // Compare against every shipment in the input, including those on other pages.
+  const ownersByAmount = new Map<
+    bigint,
+    { key: string; shipment: (typeof visible)[number] }[]
+  >();
+  for (const { row, amazonShipments } of exportRows) {
+    for (const shipment of amazonShipments ?? []) {
+      const owners = ownersByAmount.get(shipment.amountMinor) ?? [];
+      owners.push({ key: row.key, shipment });
+      ownersByAmount.set(shipment.amountMinor, owners);
+    }
+  }
+  const candidates = charges.flatMap(
+    ({
+      code,
+      amountMinor,
+      date,
+      cardNumbers,
+      description,
+      merchant,
+      bookedOrder,
+    }) => {
+      if (
+        /\b(?:prime|tip|tips|audible|digital)\b/iu.test(
+          `${merchant ?? ""} ${description ?? ""}`,
+        )
+      )
+        return [];
+      const namedOrder = statementOrderReference(description);
+      const cards = cardLastFoursOn(cardNumbers, date);
+      const owners = (ownersByAmount.get(amountMinor) ?? []).filter(
+        ({ key, shipment }) =>
+          (!namedOrder || key === namedOrder) &&
+          withinPostingDateWindow(date, shipment.shipDate) &&
+          cards.includes(shipment.cardLastFour),
+      );
+      return owners.length === 1 ? [{ ...owners[0]!, code, bookedOrder }] : [];
+    },
+  );
+  const matchCount = new Map<(typeof visible)[number], number>();
+  for (const { shipment } of candidates)
+    matchCount.set(shipment, (matchCount.get(shipment) ?? 0) + 1);
+  for (const { entry } of page) {
+    if (!["matched", "duplicate"].includes(entry.row.status)) continue;
+    const matches = candidates.flatMap(({ key, shipment, code, bookedOrder }) =>
+      key === entry.row.key &&
+      bookedOrder === null &&
+      matchCount.get(shipment) === 1
+        ? [parseShortcodeFor("financialTransaction", code)]
+        : [],
+    );
+    if (matches.length) entry.row.possibleShipmentCharges = matches;
+  }
 }
 
 async function inspectAmazon(
@@ -316,6 +448,14 @@ async function inspectPage(
     inspected = [];
     for (const entry of page)
       inspected.push(await inspectAmazon(db, member.partyId, entry, seller));
+    if (seller)
+      await appendShipmentReview(
+        db,
+        member.partyId,
+        seller.id,
+        inspected,
+        parsed.rows,
+      );
   } else {
     inspected = await inspectEbay(db, member, page);
   }

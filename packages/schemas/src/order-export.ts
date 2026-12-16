@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   emailShortcode,
+  financialTransactionShortcode,
   purchaseShortcode,
   runShortcode,
   vendorShortcode,
@@ -39,6 +40,7 @@ const orderExportRow = z.object({
   ]),
   detail: z.string().nullable(),
   purchaseId: purchaseShortcode.nullable(),
+  possibleShipmentCharges: z.array(financialTransactionShortcode).optional(),
   selectable: z.boolean(),
   targetFingerprint: fingerprint.nullable(),
   amounts: z.array(orderExportAmount),
