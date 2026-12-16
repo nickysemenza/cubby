@@ -184,6 +184,20 @@ function ClassificationReview({
               setDraft({ ...request, spendingProfile })
             }
           />
+          {request.spendingProfile === vendorSpendingProfile.enum.unspecified &&
+            request.defaultSpendingCategoryId !== null && (
+              <Description>
+                Choose a merchant context before expenses can inherit this
+                category.
+              </Description>
+            )}
+          {request.spendingProfile ===
+            vendorSpendingProfile.enum.mixed_retail && (
+            <Description>
+              Categorize mixed retail purchases by item or set a category on the
+              purchase.
+            </Description>
+          )}
         </div>
       )}
       {request.action !== "products" &&

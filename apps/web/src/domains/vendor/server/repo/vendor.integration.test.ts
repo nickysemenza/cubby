@@ -88,6 +88,50 @@ import {
 
 const page = { pageIndex: 0, pageSize: 50 };
 
+describe("Vendor classification worklist", () => {
+  const ctx = withTestDb();
+
+  it("finds dormant defaults and missing defaults for profiles that use them", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic vendor spending",
+    });
+    const dormant = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic vendor with dormant default",
+      spendingProfile: "unspecified",
+      defaultSpendingCategoryId: category.id,
+    });
+    const missing = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic vendor missing default",
+      spendingProfile: "food_retail",
+    });
+    const configured = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic vendor with active default",
+      spendingProfile: "single_category",
+      defaultSpendingCategoryId: category.id,
+    });
+    const mixed = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic vendor with mixed inventory",
+      spendingProfile: "mixed_retail",
+    });
+    const result = await vendorScaffold.read(ctx.db, {
+      filters: {
+        ids: [
+          dormant.shortcode,
+          missing.shortcode,
+          configured.shortcode,
+          mixed.shortcode,
+        ],
+        needsClassification: true,
+      },
+      sorts: [],
+      pagination: page,
+    });
+    expect(result.data.map(({ id }) => id).sort()).toEqual(
+      [dormant.shortcode, missing.shortcode].sort(),
+    );
+  });
+});
+
 const sameOrders = (preview: VendorMergePreviewOut) =>
   preview.orderChoices.map(({ survivor, absorbed }) => ({
     survivor,
