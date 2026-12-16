@@ -98,6 +98,7 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
+import { parseInput } from "~/server/errors/parse-input";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import type { QualityReadContext } from "~/server/generic/data-quality/repo/registry";
 import {
@@ -1625,10 +1626,22 @@ export function listScaffold<
       filters: ListFilterValues,
       input: { cursor?: string; limit: number },
     ) {
+      let parsedCursor: unknown;
+      if (input.cursor !== undefined) {
+        try {
+          parsedCursor = JSON.parse(input.cursor);
+        } catch (cause) {
+          throw createAppError(
+            "INVALID_INPUT",
+            "Invalid selection cursor",
+            cause instanceof Error ? cause : undefined,
+          );
+        }
+      }
       const cursor =
         input.cursor === undefined
           ? null
-          : selectionCursorSchema.parse(JSON.parse(input.cursor));
+          : parseInput(selectionCursorSchema, parsedCursor);
       const context = await scaffold.context(db, {
         filters,
         readIntent: "count",

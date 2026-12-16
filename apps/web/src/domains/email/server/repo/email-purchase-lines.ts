@@ -3,13 +3,14 @@ import { type SQL, sql } from "drizzle-orm";
 import { emailPurchaseAssociationsSql } from "~/domains/email/server/repo/email-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { parseInput } from "~/server/errors/parse-input";
 import { optionalTextList } from "~/server/generic/list/repo/declared-filters";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** The Emails a list's `emailId` filter names, resolved once per read. */
 const requestedEmails = listPrepare(async (db, filters) => {
-  const codes = optionalTextList.parse(filters.emailId) ?? [];
+  const codes = parseInput(optionalTextList, filters.emailId) ?? [];
   return codes.length ? resolveAllOrThrow(db, "email", codes) : [];
 });
 

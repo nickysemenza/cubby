@@ -31,6 +31,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, purchase, vendor } from "~/server/db/schema";
+import { parseInput } from "~/server/errors/parse-input";
 import {
   ListContext,
   type DerivedSqlArg,
@@ -397,7 +398,7 @@ const filterShareKeys = [...shareKeys].filter(
  * expenses the list does.
  */
 const hasUnscopedAllocationFilters = (filters: ExpenseFilters): boolean => {
-  const values = listFilterValues.parse(filters);
+  const values = parseInput(listFilterValues, filters);
   return filterShareKeys.some(
     (key) =>
       !scopedAllocationKeys.has(key) &&

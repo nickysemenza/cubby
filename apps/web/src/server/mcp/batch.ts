@@ -20,6 +20,7 @@ import {
   translateDatabaseWriteFailure,
   withDatabaseWriteOutcome,
 } from "~/server/errors/db-errors";
+import { parseInput } from "~/server/errors/parse-input";
 import {
   MCP_TOOL_DEADLINE_MS,
   type Principal,
@@ -272,11 +273,14 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
       : null;
   if (suppliedKey !== null && suppliedKey !== undefined) {
     const suffixLength = 1 + String(Math.max(0, input.items.length - 1)).length;
-    z.string()
-      .trim()
-      .min(1)
-      .max(200 - suffixLength)
-      .parse(suppliedKey);
+    parseInput(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(200 - suffixLength),
+      suppliedKey,
+    );
   }
   const startedAt = Date.now();
   const budgetMs = MCP_TOOL_DEADLINE_MS[config.mutation ? "write" : "read"];

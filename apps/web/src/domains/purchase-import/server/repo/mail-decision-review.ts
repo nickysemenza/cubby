@@ -53,6 +53,7 @@ import {
 } from "~/server/db/schema";
 import { decision as decisionTable } from "~/server/db/tables/field-provenance";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { parseInput } from "~/server/errors/parse-input";
 
 type Review = z.infer<typeof reviewEmailEvidenceInput>;
 
@@ -165,12 +166,20 @@ function emailRelevanceApplication(
     throw new Error(
       "Email relevance application requires a current checksum and correction",
     );
-  return correctEmailRelevanceInput.omit({ id: true }).parse({
-    expectedChecksum: subject.checksum,
-    reviewedChecksum: subject.checksum,
-    classification: input.correction.value,
-    reason: input.reason ?? "Member reviewed the Email evidence",
-  });
+  const checksum = correctEmailRelevanceInput.shape.expectedChecksum.parse(
+    subject.checksum,
+  );
+  return {
+    expectedChecksum: checksum,
+    reviewedChecksum: checksum,
+    ...parseInput(
+      correctEmailRelevanceInput.pick({ classification: true, reason: true }),
+      {
+        classification: input.correction.value,
+        reason: input.reason ?? "Member reviewed the Email evidence",
+      },
+    ),
+  };
 }
 
 function assertReviewable(handle: MailDecisionHandle, input: Review) {
@@ -194,11 +203,14 @@ function assertReviewable(handle: MailDecisionHandle, input: Review) {
     );
   if (input.correction.present) {
     if (family === "mail_import_outcome")
-      emailEvidenceJudgments.mail_import_outcome.parse(input.correction.value);
+      parseInput(
+        emailEvidenceJudgments.mail_import_outcome,
+        input.correction.value,
+      );
     if (family === "email_link")
-      emailEvidenceJudgments.email_link.parse(input.correction.value);
+      parseInput(emailEvidenceJudgments.email_link, input.correction.value);
     if (family === "email_relevance")
-      mailboxClassification.parse(input.correction.value);
+      parseInput(mailboxClassification, input.correction.value);
   }
 }
 

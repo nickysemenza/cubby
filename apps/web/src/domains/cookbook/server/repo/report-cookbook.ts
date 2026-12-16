@@ -11,6 +11,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { cookbook } from "~/server/db/schema";
+import { parseInput } from "~/server/errors/parse-input";
 
 const RETIRED_FORMAT_NOTE: ReportBlock = {
   kind: "note",
@@ -150,7 +151,7 @@ export async function cookbookImportProgressReport(
   code: string,
   id: CookbookId,
 ): Promise<ReportBlock[]> {
-  const cookbookId = cookbookShortcode.parse(code);
+  const cookbookId = parseInput(cookbookShortcode, code);
   const [row] = await getDb(db)
     .select({ retired: retiredFormat })
     .from(cookbook)

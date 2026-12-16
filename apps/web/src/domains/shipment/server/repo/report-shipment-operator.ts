@@ -39,7 +39,16 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty } from "~/server/db/schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  expense as expenseTable,
+  ledgerParty,
+  product as productTable,
+  purchase as purchaseTable,
+  shipment as shipmentTable,
+  shipmentItem,
+  vendor as vendorTable,
+} from "~/server/db/schema";
 import {
   formatDuration,
   isoText,
@@ -335,31 +344,12 @@ function trackingApiSection(input: {
   };
 }
 
-const shipmentRow = z.object({
-  id: z.uuid(),
-  shortcode: z.string(),
-  trackingNumber: z.string().nullable(),
-  extraTrackingNumbers: z.unknown().nullable(),
-  carrier: z.string().nullable(),
-  carrierCode: z.string().nullable(),
-  purpose: z.string(),
-  purchase: z.string().nullable(),
-  orderId: z.string().nullable(),
-});
-
 const sourceRow = z.object({
   kind: z.string(),
   observations: z.number(),
   lastSeenAt: z.string(),
   firstSeenAt: z.string(),
   latestKind: z.string().nullable(),
-});
-
-const itemRow = z.object({
-  product: z.string(),
-  name: z.string().nullable(),
-  expense: z.string().nullable(),
-  quantity: z.number().nullable(),
 });
 
 const shopRow = z.object({
@@ -536,14 +526,28 @@ export async function shipmentOperatorReport(
   code: string,
   ports: ShipmentOperatorPorts = {},
 ): Promise<EntityReportOut> {
-  const [shipment] = await operatorRows(
-    db,
-    shipmentRow,
-    sql`SELECT s.id::text AS id, s.shortcode, s."trackingNumber", s."extraTrackingNumbers", v.name AS carrier, v.shortcode AS "carrierCode",
-      s.purpose, p.shortcode AS purchase, s."orderId"
-    FROM "Shipment" s LEFT JOIN "Vendor" v ON v.id = s."carrierId" LEFT JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
-    WHERE s.shortcode = ${code} AND ${notDeleted("s")} LIMIT 1`,
-  );
+  const [shipment] = await repositoryQueries(db)
+    .select({
+      id: shipmentTable.id,
+      shortcode: shipmentTable.shortcode,
+      trackingNumber: shipmentTable.trackingNumber,
+      extraTrackingNumbers: shipmentTable.extraTrackingNumbers,
+      carrier: vendorTable.name,
+      carrierCode: vendorTable.shortcode,
+      purchase: purchaseTable.shortcode,
+      orderId: shipmentTable.orderId,
+    })
+    .from(shipmentTable)
+    .leftJoin(vendorTable, eq(vendorTable.id, shipmentTable.carrierId))
+    .leftJoin(
+      purchaseTable,
+      and(
+        eq(purchaseTable.id, shipmentTable.purchaseId),
+        notDeleted(purchaseTable),
+      ),
+    )
+    .where(and(eq(shipmentTable.shortcode, code), notDeleted(shipmentTable)))
+    .limit(1);
   if (!shipment)
     return {
       blocks: [
@@ -577,14 +581,31 @@ export async function shipmentOperatorReport(
       sql`SELECT ${trackingLinkColumns} FROM "ShipmentTrackingLink" l LEFT JOIN "Shipment" s ON s.id = l."shipmentId"
       WHERE l."shipmentId" = ${shipment.id}::uuid ORDER BY l."createdAt" LIMIT 20`,
     ),
-    operatorRows(
-      db,
-      itemRow,
-      sql`SELECT pr.shortcode AS product, pr.name, e.shortcode AS expense, i.quantity
-      FROM "ShipmentItem" i JOIN "Product" pr ON pr.id = i."productId" AND ${notDeleted("pr")}
-      LEFT JOIN "Expense" e ON e.id = i."expenseId" AND ${notDeleted("e")}
-      WHERE i."shipmentId" = ${shipment.id}::uuid ORDER BY pr.name LIMIT 50`,
-    ),
+    repositoryQueries(db)
+      .select({
+        product: productTable.shortcode,
+        name: productTable.name,
+        expense: expenseTable.shortcode,
+        quantity: shipmentItem.quantity,
+      })
+      .from(shipmentItem)
+      .innerJoin(
+        productTable,
+        and(
+          eq(productTable.id, shipmentItem.productId),
+          notDeleted(productTable),
+        ),
+      )
+      .leftJoin(
+        expenseTable,
+        and(
+          eq(expenseTable.id, shipmentItem.expenseId),
+          notDeleted(expenseTable),
+        ),
+      )
+      .where(eq(shipmentItem.shipmentId, shipment.id))
+      .orderBy(productTable.name)
+      .limit(50),
     operatorRows(
       db,
       shopRow,
@@ -786,7 +807,7 @@ export async function shipmentOperatorReport(
         ...items.map((item): ReportRecordRow => ({
           entity: "product",
           id: item.product,
-          title: item.name ?? item.product,
+          title: item.name,
           trailing: item.quantity === null ? null : `× ${item.quantity}`,
           lines: item.expense
             ? [

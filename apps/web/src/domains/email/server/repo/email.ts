@@ -76,6 +76,7 @@ import {
   orderMail,
 } from "~/server/db/schema";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
+import { parseInput } from "~/server/errors/parse-input";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
@@ -203,7 +204,7 @@ export async function hasAcceptedEmailAssociation(
 // Link order is relative to the list's scope filter, so it reads the scope
 // the request resolves.
 const emailScope = listPrepare(async (db, filters) => {
-  const parsed = emailScopeFilters.parse(filters);
+  const parsed = parseInput(emailScopeFilters, filters);
   return {
     ...(await resolveEmailScope(db, parsed)),
     fixedLinkState: oneOrManyValues(parsed.linkState)?.length === 1,
@@ -604,7 +605,10 @@ export const emailScaffold = listScaffold("email", emailTable, {
   population: (filters) => {
     const after =
       "relevanceAfter" in filters
-        ? emailFiltersSchema.shape.relevanceAfter.parse(filters.relevanceAfter)
+        ? parseInput(
+            emailFiltersSchema.shape.relevanceAfter,
+            filters.relevanceAfter,
+          )
         : undefined;
     return and(
       "pendingRelevance" in filters && filters.pendingRelevance === true

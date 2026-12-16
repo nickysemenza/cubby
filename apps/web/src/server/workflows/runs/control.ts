@@ -34,6 +34,7 @@ import {
 import { outer, related } from "~/server/db/helpers/related";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { parseInput } from "~/server/errors/parse-input";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 
 import {
@@ -103,7 +104,7 @@ export async function controlWorkflowRun(
     })
     .from(runTable)
     .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-    .where(eq(runTable.shortcode, runShortcode.parse(input.runPublicId)))
+    .where(eq(runTable.shortcode, parseInput(runShortcode, input.runPublicId)))
     .limit(1);
   if (!row) throw createAppError("RUN_NOT_FOUND", "Run was not found");
   if (!row.controlled)
@@ -290,7 +291,7 @@ export async function promoteMailDiscovery(
   const [target] = await getDb(db)
     .select({ id: runTable.id })
     .from(runTable)
-    .where(eq(runTable.shortcode, runShortcode.parse(input.runPublicId)))
+    .where(eq(runTable.shortcode, parseInput(runShortcode, input.runPublicId)))
     .limit(1);
   if (!target) throw createAppError("RUN_NOT_FOUND", "Run was not found");
   return withTransactionDatabase(db, async (tx) => {

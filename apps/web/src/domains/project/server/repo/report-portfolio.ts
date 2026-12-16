@@ -12,6 +12,7 @@ import { sumBy } from "es-toolkit";
 import { projectPortfolioAnalytics } from "~/domains/project/server/repo/portfolio-analytics";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
+import { parseInput } from "~/server/errors/parse-input";
 
 export async function projectPortfolioReport(
   db: Database,
@@ -22,7 +23,7 @@ export async function projectPortfolioReport(
     throw new Error("Expected a Project collection report scope.");
   const filters =
     scope.kind === "list"
-      ? projectDashboardFiltersSchema.strict().parse(scope.filters)
+      ? parseInput(projectDashboardFiltersSchema.strict(), scope.filters)
       : {};
   const ids =
     scope.kind === "selection"

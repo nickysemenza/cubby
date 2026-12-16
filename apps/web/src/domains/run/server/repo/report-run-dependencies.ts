@@ -44,6 +44,7 @@ import { outer } from "~/server/db/helpers/related";
 import { run as runTable, runOperation, runStep } from "~/server/db/schema";
 import { identityShortcodes } from "~/server/entity-kernel/repo/entity-identity";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
+import { parseInput } from "~/server/errors/parse-input";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import {
   reportDependency,
@@ -140,7 +141,7 @@ const runDetail = reportDependency((execution) =>
 /** Only applicable import reports need full detail. Findings and a standalone
  * timeline use their own evidence projections. */
 const runBase = reportDependency(async (execution) => {
-  const code = runShortcode.parse(execution.request.id);
+  const code = parseInput(runShortcode, execution.request.id);
   const header = await execution.read(runHeader);
   const needsDetail =
     hasImportRunReports(header.purpose) &&

@@ -56,6 +56,7 @@ import {
 } from "~/server/entity-kernel/plugins";
 import type { OrderShipmentMatch } from "~/server/entity-kernel/ports";
 import { createAppError } from "~/server/errors/app-error";
+import { parseInput } from "~/server/errors/parse-input";
 import {
   resolveOrThrow,
   resolveLiveShortcode,
@@ -545,16 +546,17 @@ async function checkMailScope(
     return checkMailRecord(args);
   }
   if (action === "entity.update") {
-    z.strictObject({ notes: z.string() }).parse(args.data);
+    parseInput(z.strictObject({ notes: z.string() }), args.data);
     return checkMailRecord(args);
   }
   async function checkMailRecord(target: AgentToolArguments) {
-    const { entity, id: code } = z
-      .object({
+    const { entity, id: code } = parseInput(
+      z.object({
         entity: z.enum(["email", "purchase", "expense", "product"]),
         id: z.string(),
-      })
-      .parse(target);
+      }),
+      target,
+    );
     const assigned =
       entity === "email"
         ? code === source?.shortcode
@@ -641,7 +643,7 @@ async function checkPhotoScope(
   if (action === "entity.update" && args.entity === "image") {
     requireAssigned(typeof args.id === "string" && photos.has(args.id));
     await unchanged([await resolveOrThrow(db, "image", String(args.id))]);
-    const data = z.record(z.string(), z.unknown()).parse(args.data);
+    const data = parseInput(z.record(z.string(), z.unknown()), args.data);
     requireAssigned(
       Object.keys(data).every((key) => ["description", "notes"].includes(key)),
     );
@@ -674,12 +676,13 @@ async function checkProductMerge(
 ) {
   const q = getDb(db);
   requireProof(args.entity === "product");
-  const { keepId, mergeIds } = z
-    .strictObject({
+  const { keepId, mergeIds } = parseInput(
+    z.strictObject({
       keepId: z.string(),
       mergeIds: z.array(z.string()).length(1),
-    })
-    .parse(args.data);
+    }),
+    args.data,
+  );
   const keep = lines.find((row) => row.productCode === keepId)?.product;
   const retire = lines.find((row) => row.productCode === mergeIds[0])?.product;
   if (!keep || !retire || keep === retire) throw noProof();
@@ -792,7 +795,7 @@ async function checkSettlement(
   claimed: z.output<typeof mailClaim>["email"],
 ) {
   const q = getDb(db);
-  const parsed = z.object({ transactionId: z.string() }).parse(args);
+  const parsed = parseInput(z.object({ transactionId: z.string() }), args);
   const txId = await resolveLiveShortcode(
     db,
     parsed.transactionId,

@@ -4,9 +4,10 @@ import type {
   ReportBlock,
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
@@ -19,6 +20,8 @@ import { shopContract } from "~/domains/shop/shop.contract";
 import { vendorIdentityMatches } from "~/domains/vendor/server/repo/vendor";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { entityExternalId, shopOrder } from "~/server/db/schema";
 import {
   isoText,
   operatorRows,
@@ -80,12 +83,6 @@ const orderRow = z.object({
   purchaseOrderId: z.string().nullable(),
   lastSyncedAt: z.string().nullable(),
   rawPayload: z.unknown(),
-});
-
-const aliasRow = z.object({
-  source: z.string(),
-  kind: z.string(),
-  externalId: z.string(),
 });
 
 const shipmentRow = z.object({
@@ -174,13 +171,25 @@ export async function shopOrderOperatorReport(
             5,
           )
         : Promise.resolve([]),
-      operatorRows(
-        db,
-        aliasRow,
-        sql`SELECT x.source, x.kind, x."externalId" FROM "EntityExternalId" x
-      JOIN "ShopOrder" so ON so.id = ${order.id}::uuid
-      WHERE x."entityId" = so."linkedPurchaseId" AND ${notDeleted("x")} ORDER BY x.kind, x."externalId" LIMIT 20`,
-      ),
+      repositoryQueries(db)
+        .select({
+          source: entityExternalId.source,
+          kind: entityExternalId.kind,
+          externalId: entityExternalId.externalId,
+        })
+        .from(entityExternalId)
+        .innerJoin(
+          shopOrder,
+          eq(shopOrder.linkedPurchaseId, entityExternalId.entityId),
+        )
+        .where(
+          and(
+            eq(shopOrder.id, parseEntityId("shopOrder", order.id)),
+            notDeleted(entityExternalId),
+          ),
+        )
+        .orderBy(asc(entityExternalId.kind), asc(entityExternalId.externalId))
+        .limit(20),
       operatorRows(
         db,
         shipmentRow,
