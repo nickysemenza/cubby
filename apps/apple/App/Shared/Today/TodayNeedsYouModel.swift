@@ -8,33 +8,107 @@ import Observation
 @MainActor
 @Observable
 final class TodayNeedsYouModel {
-    private(set) var digest: NeedsYouListResponse?
-    private(set) var error: String?
-    private var loading = false
-    private let client: CubbyClient
+    enum Scope { case today, work }
 
-    init(client: CubbyClient) { self.client = client }
+    private(set) var digest: NeedsYouListResponse?
+    private(set) var groups: [NeedsYouListResponseGroupsItem] = []
+    private(set) var error: String?
+    private(set) var isRefreshing = false
+    private(set) var nextOffset = 0
+    private(set) var hasMore = false
+    private var loadingMore = false
+    private var revision = 0
+    private let client: CubbyClient
+    private let scope: Scope
+    private static let pageSize = 50
+
+    init(client: CubbyClient, scope: Scope = .today) {
+        self.client = client
+        self.scope = scope
+    }
 
     /// Open alerts: the only count a badge (Today heading, Work tab, Mac sidebar) may show.
     /// Missing facts stay quiet and never raise it.
     var badgeCount: Int? { digest?.badgeCount }
 
     var showsAlertsOrStatus: Bool { digest == nil || error != nil || (badgeCount ?? 0) > 0 }
-    var hasMissingFacts: Bool { digest?.missingFactGroups.isEmpty == false }
+    var hasMissingFacts: Bool { (digest?.missingFactCount ?? 0) > 0 }
 
     func refresh() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
+        isRefreshing = true
+        revision += 1
+        let activeRevision = revision
+        loadingMore = false
+        defer { if revision == activeRevision { isRefreshing = false } }
         do {
-            digest = try await client.todayNeedsYou()
+            if scope == .today {
+                let page = try await client.todayNeedsYou()
+                try Task.checkCancellation()
+                guard revision == activeRevision else { return }
+                digest = page
+                groups = page.groups
+            } else {
+                // Start at zero after an answer. Removing an earlier group shifts all later offsets.
+                let prefixCount = max(Self.pageSize, nextOffset)
+                var page = try await client.needsYouGroups(limit: Self.pageSize, offset: 0)
+                var prefix = page.groups
+                while prefix.count < prefixCount, Self.hasNextPage(page, offset: prefix.count) {
+                    try Task.checkCancellation()
+                    guard revision == activeRevision else { return }
+                    page = try await client.needsYouGroups(limit: Self.pageSize, offset: prefix.count)
+                    prefix.append(contentsOf: page.groups)
+                }
+                try Task.checkCancellation()
+                guard revision == activeRevision else { return }
+                digest = page
+                groups = Self.uniqueGroups(prefix)
+                nextOffset = prefix.count
+                hasMore = Self.hasNextPage(page, offset: nextOffset)
+            }
             error = nil
         } catch is CancellationError {
             return
         } catch {
-            self.error = error.localizedDescription
-            Diagnostics.report(error, context: "machinery.needsYou")
+            guard revision == activeRevision else { return }
+            report(error)
         }
+    }
+
+    func loadMore() async {
+        guard hasMore, !isRefreshing, !loadingMore, error == nil else { return }
+        let activeRevision = revision
+        loadingMore = true
+        defer { if revision == activeRevision { loadingMore = false } }
+        do {
+            let page = try await client.needsYouGroups(limit: Self.pageSize, offset: nextOffset)
+            try Task.checkCancellation()
+            guard revision == activeRevision else { return }
+            digest = page
+            groups = Self.uniqueGroups(groups + page.groups)
+            nextOffset += page.groups.count
+            hasMore = Self.hasNextPage(page, offset: nextOffset)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard revision == activeRevision else { return }
+            report(error)
+        }
+    }
+
+    private static func hasNextPage(_ page: NeedsYouListResponse, offset: Int) -> Bool {
+        page.groups.count == pageSize && offset < page.clusterCount
+    }
+
+    private static func uniqueGroups(_ groups: [NeedsYouListResponseGroupsItem])
+        -> [NeedsYouListResponseGroupsItem]
+    {
+        var seen = Set<String>()
+        return groups.filter { seen.insert($0.clusterKey).inserted }
+    }
+
+    private func report(_ error: any Error) {
+        self.error = error.localizedDescription
+        Diagnostics.report(error, context: "machinery.needsYou")
     }
 
     /// Runs `action` each time the network comes back after an outage. The caller scopes

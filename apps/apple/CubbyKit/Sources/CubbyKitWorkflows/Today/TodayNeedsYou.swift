@@ -8,6 +8,11 @@ extension CubbyClient {
         try await native_machinery_needsYou(body: .init(urgency: urgency, summary: true))
     }
 
+    /// One page of Work groups, with priority groups first.
+    public func needsYouGroups(limit: Int, offset: Int) async throws -> NeedsYouListResponse {
+        try await native_machinery_needsYou(body: .init(limit: limit, offset: offset))
+    }
+
     /// One cluster's open questions, oldest first, a page at a time.
     public func needsYouCluster(
         _ clusterKey: String, limit: Int = 50, offset: Int = 0, urgency: NeedsYouUrgency? = nil
