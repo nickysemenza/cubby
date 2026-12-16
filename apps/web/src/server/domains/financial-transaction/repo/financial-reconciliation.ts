@@ -226,7 +226,11 @@ const POSTED_STATUS_SQL = sqlEnumConstant(
   status.posted,
 );
 
-/** A historical proof applies to the exact live allocation and its retained source. */
+/**
+ * A historical proof applies to the exact live allocation and retained source.
+ * All three callers reject a broken allocation across the whole purchase
+ * before using this proof, including any refund counted below.
+ */
 export const partialSettlementProofTotalSql = (
   allocationId: SQLWrapper,
   purchaseId: SQLWrapper,
@@ -239,7 +243,7 @@ export const partialSettlementProofTotalSql = (
     JOIN "FinancialTransaction" refund ON refund.id = credit."transactionId"
     WHERE credit."purchaseId" = ${purchaseId} AND ${notDeleted("credit")} AND ${notDeleted("refund")}
       AND refund.status = ${POSTED_STATUS_SQL} AND refund.kind = ${financialTransactionKind.enum.refund}
-      AND credit."amountMinor" < 0 AND NOT ${allocationIntegrityDefectSql("refund")}
+      AND credit."amountMinor" < 0
       AND EXISTS (SELECT 1 FROM "Expense" returned WHERE returned."purchaseId" = credit."purchaseId"
         AND ${notDeleted("returned")} AND ${sql.raw(actualExpenseSql("returned"))}
         AND returned."bookingTransactionCode" = refund.shortcode AND returned."costMinor" = credit."amountMinor")
@@ -266,38 +270,33 @@ export const partialSettlementProofTotalSql = (
     )
 )`;
 
-const sqlCents = (value: SQLWrapper) => sql`floor(${value} * 100 + 0.5)`;
-
-/** Same cent and direction checks as the TypeScript reconciliation. */
-const explainedPartialSql = (
-  incurred: SQLWrapper,
-  posted: SQLWrapper,
-  projected: SQLWrapper,
-  proofTotal: SQLWrapper,
-) => sql`
-  ${sqlCents(proofTotal)} = ${sqlCents(incurred)}
-  AND ${sqlCents(posted)} > 0
-  AND ${sqlCents(posted)} < ${sqlCents(incurred)}
-  AND ${sqlCents(projected)} BETWEEN ${sqlCents(posted)} AND ${sqlCents(incurred)}
-`;
-
-/** Live settlement verdict for filters and transaction itemization. */
+/**
+ * Read expenses once, in minor units. A single broken allocation forces
+ * mismatch, so its amount and proof cannot affect the partial verdict.
+ */
 const purchaseFinancialMismatchRaw = (purchaseId: SQL) => {
-  const incurred = settleableExpenseTotal(purchaseId);
   return sql`
-    ${settleableUnpricedExpenseCount(purchaseId)} = 0
-    AND coalesce((
-      SELECT amounts.broken OR ${sqlCents(sql`amounts.projected`)} IS DISTINCT FROM ${sqlCents(incurred)}
-        AND NOT coalesce((${explainedPartialSql(incurred, sql`amounts.posted`, sql`amounts.projected`, sql`amounts.proof`)}), false)
+    coalesce((
+      SELECT costs.priced AND (amounts.broken OR (
+        amounts.projected <> costs.incurred
+        AND NOT coalesce((
+          amounts.proof * 100 = costs.incurred
+          AND amounts.posted > 0 AND amounts.posted < costs.incurred
+          AND amounts.projected BETWEEN amounts.posted AND costs.incurred
+        ), false)
+      ))
       FROM (
+        SELECT count(*) = count(e."costMinor") AS priced,
+               coalesce(sum(e."costMinor"),0) AS incurred
+        FROM "Expense" e
+        WHERE e."purchaseId" = ${purchaseId} AND ${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))}
+      ) costs CROSS JOIN (
         SELECT
           bool_or(${allocationIntegrityDefectSql("ft")}) AS broken,
-          sum(a."amountMinor") / 100.0 AS projected,
-          coalesce(sum(a."amountMinor") FILTER (WHERE ft.status = ${POSTED_STATUS_SQL}
-            AND NOT ${allocationIntegrityDefectSql("ft")}), 0) / 100.0 AS posted,
+          sum(a."amountMinor") AS projected,
+          sum(a."amountMinor") FILTER (WHERE ft.status = ${POSTED_STATUS_SQL}) AS posted,
           max(${partialSettlementProofTotalSql(sql`a.id`, sql`a."purchaseId"`, sql`a."amountMinor"`, sql`a."updatedAt"`)})
-            FILTER (WHERE ft.status = ${POSTED_STATUS_SQL}
-              AND NOT ${allocationIntegrityDefectSql("ft")}) AS proof
+            FILTER (WHERE ft.status = ${POSTED_STATUS_SQL}) AS proof
         FROM "FinancialTransactionAllocation" a
         JOIN "FinancialTransaction" ft ON ft.id = a."transactionId"
         WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}

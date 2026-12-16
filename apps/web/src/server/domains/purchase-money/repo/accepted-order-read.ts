@@ -86,13 +86,15 @@ export const acceptedOrdersBoundToSql = (
     reimport: bound(sql`live_owner.id`),
   });
 
+const lineExpenseColumns = sql`(binding->>'lineIndex')::int AS "lineIndex", (binding->>'productId')::uuid AS "productId",
+   CASE WHEN choice.kind=${"set"} AND jsonb_typeof(choice.value)='string' THEN (choice.value#>>'{}')::uuid
+     ELSE (binding->>'legacyExpenseId')::uuid END AS "expenseId"`;
+
 const acceptedOrderLineColumns = (accepted: string) => {
   const row = sql.identifier(accepted);
   return sql`${row}.id AS "sourceOrderId", ${row}."runId", ${row}."boundPurchaseId"::uuid AS "purchaseId",
    coalesce(binding->>'stableLineId',binding->>'lineIndex') AS "lineKey",
-   (binding->>'lineIndex')::int AS "lineIndex", (binding->>'productId')::uuid AS "productId",
-   CASE WHEN choice.kind=${"set"} AND jsonb_typeof(choice.value)='string' THEN (choice.value#>>'{}')::uuid
-     ELSE (binding->>'legacyExpenseId')::uuid END AS "expenseId",
+   ${lineExpenseColumns},
    ${row}.extraction, jsonb_build_object('checksum',${row}.checksum,'extraction',${row}.extraction) AS "originalOrder"`;
 };
 
@@ -115,15 +117,9 @@ export const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
  CROSS JOIN LATERAL ${acceptedOrderLineBindings("accepted")}
 )`;
 
-/**
- * The accepted lines of one already selected accepted-order row `accepted`,
- * with `acceptedOrderLinesFrom`'s columns. It reads the row's own bindings
- * rather than projecting every accepted observation again, so a read that
- * already holds the row never re-joins `SourceOrderObservation`, `Entity`,
- * `Purchase` or the reimport `Decision`s. Use it as a correlated relation.
- */
+/** Resolve only the line index and Expense for an already selected receipt. */
 export const acceptedOrderLinesOfRowSql = (accepted: string) => sql`(
- SELECT ${acceptedOrderLineColumns(accepted)}
+ SELECT ${lineExpenseColumns}
  FROM ${acceptedOrderLineBindings(accepted)}
 )`;
 

@@ -1,7 +1,11 @@
-import { applyFieldAnswerFixture } from "~/server/ai/fields/fields.fixtures";
+import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { eq } from "drizzle-orm";
 import { getDb } from "~/server/db/helpers/core";
-import { decision, product as productTable } from "~/server/db/schema";
+import {
+  auditLog,
+  decision,
+  product as productTable,
+} from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
@@ -15,7 +19,7 @@ import { expect, test } from "./support/e2e-test";
 test("Changes by Cubby lists a reconciled field and its provenance", async ({
   page,
 }, testInfo) => {
-  const { db } = await createEvidenceHarnessContext(page);
+  const { db, actor } = await createEvidenceHarnessContext(page);
   const categoryName = uniqueName(testInfo, "Synthetic category");
   const category = await createEntityFixture(page, "productCategory", {
     name: categoryName,
@@ -25,12 +29,41 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
     name: productName,
   });
   const itemId = await resolveOrThrow(db, "product", item.id);
-  await applyFieldAnswerFixture(db, {
-    entity: "product",
-    recordId: itemId,
-    field: "categoryId",
-    value: await resolveOrThrow(db, "productCategory", category.id),
-  });
+  // Replay a pre-existing automatic change. New guesses wait for calibration.
+  const categoryId = await resolveOrThrow(db, "productCategory", category.id);
+  async function recordCategoryChange(recordId: typeof itemId) {
+    const revision = await fieldWriteRevision(
+      db,
+      "product",
+      recordId,
+      "categoryId",
+    );
+    await getDb(db)
+      .update(productTable)
+      .set({ categoryId })
+      .where(eq(productTable.id, recordId));
+    await getDb(db)
+      .insert(auditLog)
+      .values({
+        entityKind: "product",
+        entityId: recordId,
+        action: "update",
+        channel: "system",
+        userId: actor.userId,
+        changes: { categoryId: { from: null, to: categoryId } },
+        provenance: {
+          scope: { kind: "fields", key: "product:" + recordId },
+          version: 8,
+          inputs: [
+            {
+              kind: "field_write_revision",
+              revision: String(BigInt(revision ?? "0") + 1n),
+            },
+          ],
+        },
+      });
+  }
+  await recordCategoryChange(itemId);
   expect(
     (
       await getDb(db)
@@ -57,7 +90,7 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
   await expect(provenance).toContainText("fields");
   await expect(provenance).toContainText("version");
   await feed.getByRole("button", { name: "Keep", exact: true }).first().click();
-  await expect(feed).toContainText("Decision recorded.");
+  await expect(feed).toContainText("Value kept.");
   const kept = await getDb(db)
     .select()
     .from(decision)
@@ -75,20 +108,13 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
     name: uniqueName(testInfo, "Synthetic incorrect category"),
   });
   const rejectedId = await resolveOrThrow(db, "product", rejected.id);
-  await applyFieldAnswerFixture(db, {
-    entity: "product",
-    recordId: rejectedId,
-    field: "categoryId",
-    value: await resolveOrThrow(db, "productCategory", category.id),
-  });
+  await recordCategoryChange(rejectedId);
   await gotoAuthenticatedPage(
     page,
     `/work/handled?status=automatic&record=product:${rejected.id}`,
   );
-  await feed
-    .getByRole("button", { name: "Wrong, clear it", exact: true })
-    .click();
-  await expect(feed).toContainText("Decision recorded.");
+  await feed.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(feed).toContainText("Change undone.");
   expect(
     (
       await getDb(db)

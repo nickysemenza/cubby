@@ -268,9 +268,9 @@ const purchaseHasForeignItemsSql = (purchaseId: SQL): SQL<boolean> => {
   );
   return sql<boolean>`(
   WITH ep_foreign_order AS MATERIALIZED (
-    SELECT accepted.*, jsonb_array_length(jsonb_path_query_array(accepted.extraction,'$.candidate.lines[*] ? (@.lineKind == "principal")')) AS "principalLines"
+    SELECT accepted.id, accepted."productBindings", accepted.extraction, jsonb_array_length(jsonb_path_query_array(accepted.extraction,'$.candidate.lines[*] ? (@.lineKind == "principal")')) AS "principalLines"
     FROM ${acceptedOrdersBoundToSql((id) => sql`${id}=${purchaseId}`)} accepted
-    WHERE ${foreignReceiptSourceSql(sql`jsonb_build_object('extraction',accepted.extraction)`)}
+    WHERE ${foreignReceiptSourceSql(sql`accepted.extraction`)}
   ), ep_foreign_line AS MATERIALIZED (
     SELECT ep_foreign_order.id AS "sourceOrderId", line."expenseId"
     FROM ep_foreign_order CROSS JOIN LATERAL ${acceptedOrderLinesOfRowSql("ep_foreign_order")} line
