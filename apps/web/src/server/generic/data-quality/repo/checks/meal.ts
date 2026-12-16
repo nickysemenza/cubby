@@ -1,4 +1,4 @@
-import { and, sql } from "drizzle-orm";
+import { and, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -7,6 +7,7 @@ import { effectiveMealRecipeCostSql } from "~/server/db/helpers/meal-recipe-tota
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { meal } from "~/server/db/retained-tables";
+import { mealFoodEntry } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
@@ -23,7 +24,7 @@ const mealRecipeCost = effectiveMealRecipeCostSql(
   "dq_recipe_cost",
 );
 
-const MEAL_QUALITY_RULES_VERSION = 2;
+const MEAL_QUALITY_RULES_VERSION = 3;
 
 type MealQualityRecord = Awaited<
   ReturnType<typeof loadMealQualityRecords>
@@ -38,6 +39,14 @@ export const mealChecks = defineStoredEntityChecks({
   rulesVersion: MEAL_QUALITY_RULES_VERSION,
   load: loadMealQualityRecords,
   checks: {
+    meal_food_nutrition_conflict: when(
+      (record) => record.hasManualNutrition,
+      observed((record) => !record.hasNutritionConflict),
+    ),
+    meal_food_calories_missing: when(
+      (record) => record.hasManualNutrition,
+      observed((record) => !record.hasMissingCalories),
+    ),
     meal_display_image: when(
       (record) => record.mealKind === "cooked",
       qualityCheck.hasImage,
@@ -57,7 +66,43 @@ async function loadMealQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
-  return unwrapDb(db)
+  // Only manual entries carry portion totals. No conversion or energy
+  // inference is valid for missing nutrients, servings or liquid volumes.
+  const foods = await unwrapDb(db)
+    .select({
+      mealId: mealFoodEntry.mealId,
+      amount: mealFoodEntry.amountValue,
+      unit: mealFoodEntry.amountUnit,
+      nutrients: mealFoodEntry.nutrients,
+      intent: mealFoodEntry.intakeIntent,
+    })
+    .from(mealFoodEntry)
+    .where(
+      and(
+        notDeleted(mealFoodEntry),
+        isNotNull(mealFoodEntry.nutrients),
+        sql`${mealFoodEntry.mealId} = ANY(${uuidArrayParam(ids)})`,
+      ),
+    );
+  const manual = new Set<string>();
+  const conflicts = new Set<string>();
+  const missing = new Set<string>();
+  for (const { mealId, amount, unit, nutrients, intent } of foods) {
+    if (!nutrients || intent === "skipped") continue;
+    manual.add(mealId);
+    const { kcal, protein, fat, fiber, carbs, sodium } = nutrients;
+    if (kcal == null) missing.add(mealId);
+    if (
+      (unit === "g" &&
+        amount != null &&
+        sodium != null &&
+        sodium > amount * 1000) ||
+      (fiber != null && carbs != null && fiber > carbs + 1) ||
+      (kcal === 0 && ((fat ?? 0) >= 1 || (protein ?? 0) >= 2))
+    )
+      conflicts.add(mealId);
+  }
+  const records = await unwrapDb(db)
     .select({
       id: meal.id,
       shortcode: meal.shortcode,
@@ -99,4 +144,10 @@ async function loadMealQualityRecords(
     .where(
       and(notDeleted(meal), sql`${meal.id} = ANY(${uuidArrayParam(ids)})`),
     );
+  return records.map((record) => ({
+    ...record,
+    hasManualNutrition: manual.has(record.id),
+    hasNutritionConflict: conflicts.has(record.id),
+    hasMissingCalories: missing.has(record.id),
+  }));
 }
