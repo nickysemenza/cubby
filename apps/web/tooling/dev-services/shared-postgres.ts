@@ -24,7 +24,8 @@ const SHARED_POSTGRES_USER = "postgres";
 // Synthetic, local-only credential — never used outside this container.
 const SHARED_POSTGRES_PASSWORD = "password";
 const DEFAULT_DATABASE = "cubby_dev";
-const IMAGE = "docker.io/pgvector/pgvector:pg17";
+const IMAGE = "docker.io/library/postgres:17";
+const RETIRED_IMAGES = new Set(["docker.io/pgvector/pgvector:pg17"]);
 
 const resources = ["--cpus", "4", "--memory", "1536M"];
 // Checkouts before the shared server refuse a container without this mount,
@@ -45,6 +46,7 @@ const settings = [
   // one `dataStatus: "complete"` FinancialTransaction list took ~25 s and
   // >1.5 GB, OOM-killing PostgreSQL and stalling other files' hooks.
   "jit=off",
+  "default_toast_compression=lz4",
   "log_destination=stderr",
 ];
 // A running container with other settings is recreated, empty.
@@ -69,8 +71,12 @@ async function inspectOwned() {
       mapping.hostPort === SHARED_POSTGRES_PORT &&
       mapping.containerPort === 5432,
   );
+  const imageReference = config?.image?.reference;
+  const recognizedImage =
+    imageReference === IMAGE ||
+    (typeof imageReference === "string" && RETIRED_IMAGES.has(imageReference));
   if (
-    config?.image?.reference !== IMAGE ||
+    !recognizedImage ||
     !port ||
     !environment.includes(`POSTGRES_USER=${SHARED_POSTGRES_USER}`) ||
     !environment.includes(`POSTGRES_PASSWORD=${SHARED_POSTGRES_PASSWORD}`) ||
@@ -80,7 +86,10 @@ async function inspectOwned() {
       `Refusing to operate on ${SHARED_POSTGRES}: container identity differs from Cubby's local PostgreSQL`,
     );
   }
-  return { current: environment.includes(CONFIGURATION_ENV) };
+  return {
+    current:
+      imageReference === IMAGE && environment.includes(CONFIGURATION_ENV),
+  };
 }
 
 /** Whether the owned container runs; throws for a foreign one. */
