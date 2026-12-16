@@ -1,4 +1,4 @@
-import { nutritionEstimate } from "./nutrition";
+import { measureEstimate, nutritionEstimate } from "./nutrition";
 import { z } from "zod";
 import { productNutritionDisplay } from "./product-read-fields";
 import { recipeUsageOut } from "./recipe-fields";
@@ -47,6 +47,23 @@ export function ingredientReadSchemas<S extends z.ZodRawShape>(
       .object({
         unit: z.union([z.literal("g"), z.literal("ml")]),
         per100: nutritionEstimate,
+        serving: z
+          .object({
+            nutrition: nutritionEstimate,
+            weight: measureEstimate,
+            products: z.array(
+              z.object({
+                productId: productShortcode,
+                nutrition: nutritionEstimate,
+                weight: measureEstimate,
+                formulationKey: z.string().optional(),
+                lowerFor: z.array(z.string()).optional(),
+                upperFor: z.array(z.string()).optional(),
+                referenceFdcId: z.number().int().optional(),
+              }),
+            ),
+          })
+          .optional(),
         products: z.array(
           ingredientNutritionProductOut.extend({
             stocked: z.boolean(),

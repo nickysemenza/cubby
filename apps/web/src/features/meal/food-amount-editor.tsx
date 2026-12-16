@@ -38,7 +38,7 @@ export type FoodAmountSourceKind =
 
 const BASE_UNIT_SUGGESTIONS = {
   product: ["g", "serving", "oz", "kg", "lb"],
-  ingredient: ["g", "oz", "kg", "lb", "cup", "tbsp", "tsp"],
+  ingredient: ["g", "serving", "oz", "kg", "lb", "cup", "tbsp", "tsp"],
   recipe: ["g", "serving", "batch", "oz", "kg", "lb"],
   manual: ["g", "oz", "kg", "lb"],
 } as const satisfies Record<FoodAmountSourceKind, readonly string[]>;

@@ -85,6 +85,12 @@ import {
 import { listProductProjectUses } from "~/server/domains/project/repo/tools";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { lookupShopifyVariants } from "~/server/domains/shop/service/catalog";
+import {
+  stageNutritionRepair,
+  previewNutritionRepair,
+  approveNutritionRepair,
+} from "~/server/domains/work/repo/nutrition-repair";
+import { createAppError } from "~/server/errors/app-error";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   readPublicEntityRow,
@@ -384,6 +390,24 @@ export async function* backfillProductUpcImagesWorkflow(
 }
 
 export const productHandlers = implementOperationDomain(productContract, {
+  stageNutritionRepair: (context, input) =>
+    stageNutritionRepair(context.db, input),
+  nutritionRepairPreview: (context, input) =>
+    previewNutritionRepair(context.db, input),
+  approveNutritionRepair: async (context, input) => {
+    const actor = context.actorContext;
+    if (
+      actor.runId ||
+      actor.agentId ||
+      actor.channel === "system" ||
+      !(await context.currentParty())
+    )
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A member must review these changes directly.",
+      );
+    return approveNutritionRepair(context.db, actor, input);
+  },
   createWithInventory: createProductWithInventory,
   search: searchProducts,
   resolveNames: (context, input) => resolveProductNames(context.db, input),

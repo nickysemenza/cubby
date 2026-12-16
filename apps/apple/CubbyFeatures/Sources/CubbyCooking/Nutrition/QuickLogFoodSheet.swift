@@ -323,14 +323,14 @@ struct QuickLogFoodSheet: View {
     private var previewImpacts: [BudgetImpactPreview] {
         guard !selectedPersonID.isEmpty else { return [] }
         let editedID = editing?.food.id
-        if mode == .search, let comparison = catalogNutrition?.ingredientComparison {
+        if mode == .search, let nutrition = catalogNutrition {
             var portions: [String: MacroRollup] = [:]
             if let amount = parsedAmount {
-                portions[selectedPersonID] = comparison.preview(
+                portions[selectedPersonID] = nutrition.preview(
                     quantity: amount.value, unit: amount.unit, estimated: isEstimate)
             }
             if logForBoth, let other = otherPerson, let amount = secondAmount {
-                portions[other.id] = comparison.preview(
+                portions[other.id] = nutrition.preview(
                     quantity: amount.value, unit: amount.unit, estimated: isEstimate)
             }
             return model.budgetImpacts(portionsByPerson: portions) { $0.id == editedID }
@@ -724,7 +724,10 @@ struct QuickLogFoodSheet: View {
                         selectedUsdaUnit == nil
                             ? ["50", "100", "150", "200", "1", "2"] : ["50", "100", "150", "200"], id: \.self
                     ) { preset in
-                        CubbyButton(preset, role: .quiet) {
+                        CubbyButton(
+                            selectedUsdaUnit == nil && ["1", "2"].contains(preset)
+                                ? "\(preset) \(preset == "1" ? "serving" : "servings")" : preset, role: .quiet
+                        ) {
                             let unit =
                                 selectedUsdaUnit
                                 ?? ((preset == "1" || preset == "2")
@@ -755,16 +758,18 @@ struct QuickLogFoodSheet: View {
             nutritionMappingNotice
             Toggle("Rough estimate", isOn: $isEstimate)
             if let comparison = catalogNutrition?.ingredientComparison, let amount = parsedAmount {
-                if amount.unit.lowercased() == comparison.unit {
+                if let portionComparison = comparison.comparison(for: amount.unit) {
                     DisclosureGroup("Nutrition preview") {
                         IngredientNutritionFacts(
-                            comparison: comparison, quantity: amount.value, estimated: isEstimate
+                            comparison: portionComparison, quantity: amount.value, estimated: isEstimate
                         )
                         .padding(.top, CubbyTokens.Space.xs)
                     }
                 } else {
-                    Text("Nutrition preview is available in \(comparison.unitLabel).")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Text(
+                        "Nutrition preview is available in \(comparison.unitLabel) or a verified package serving."
+                    )
+                    .font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
@@ -797,6 +802,15 @@ struct QuickLogFoodSheet: View {
                 NutritionWarningLine(
                     message: "Calories are unavailable for this food. You can still log the amount.")
                 Button("Review nutrition and serving mapping") { showingNutritionEditor = true }
+            } else if let comparison = nutrition.ingredientComparison,
+                ["serving", "servings"].contains(
+                    (usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit).lowercased()),
+                comparison.comparison(for: "serving") == nil
+            {
+                NutritionWarningLine(
+                    message:
+                        "Package serving sizes are unavailable. Log a weight or review the serving mappings.")
+                Button("Review serving mappings") { showingNutritionEditor = true }
             } else if nutrition.ingredientComparison == nil, nutrition.servingWeight == nil,
                 (usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit) == "serving",
                 nutrition.basis?.localizedCaseInsensitiveContains("100 g") == true
