@@ -20,13 +20,13 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { deviceInstall } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
+  readMutationById,
   asActor,
   createEntityCrud,
   defineMutationWriter,
-  defineRepository,
   type MutationReceipt,
+  defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -160,10 +160,7 @@ export const createDeviceInstall = defineMutationWriter({
     db: Database,
     _data: DeviceInstallCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await deviceInstallCrud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(deviceInstallCrud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -210,6 +207,5 @@ export const deviceInstallRepository = defineRepository("deviceInstall", {
   scaffold: deviceInstallScaffold,
   create: asActor(createDeviceInstall),
   update: asActor(updateDeviceInstall),
-  deleteHooks: DECLARED_EDGE_DELETE_HOOKS.deviceInstall,
   afterDelete: (ctx) => invalidateCompanionDevicesAfterCommit(ctx.db),
 });

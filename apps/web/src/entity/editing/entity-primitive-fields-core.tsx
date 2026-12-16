@@ -18,12 +18,15 @@ import {
   Suspense,
   useContext,
   useEffect,
+  useEffectEvent,
   useId,
+  useState,
   useMemo,
 } from "react";
 import {
   Controller,
   useFormContext,
+  useFormState,
   useWatch,
   type FieldValues,
   type UseFormReturn,
@@ -564,14 +567,12 @@ export function EntityPrimitiveFieldsCore({
   const model = metadata.fields;
   const editable: readonly string[] =
     mode === "create" ? model.create : model.update;
-  const sectionFields =
-    section === undefined
-      ? undefined
-      : new Set<string>(
-          metadata.summary.edit.sections.find(
-            (candidate) => candidate.id === section,
-          )?.fields,
-        );
+  const selected = metadata.summary.edit.sections.find(
+    (candidate) => candidate.id === section,
+  );
+  if (section !== undefined && !selected)
+    throw new Error(`Unknown editor section ${entity}.${section}`);
+  const sectionFields = selected && new Set<string>(selected.fields);
   const eligible = model.fields.filter(
     (field) =>
       editable.includes(field.key) &&
@@ -733,7 +734,7 @@ function specializedRendererFor(
   entity: Entity,
   name: string,
   extensions: EntityFieldExtensions,
-): ComponentType<SpecializedIntentRendererProps> | undefined {
+): ComponentType<SpecializedIntentRendererProps> | null | undefined {
   const pluginControls = getEntityWebPlugin(entity)?.controlRenderers;
   const genericControls =
     extensions === lazyEntityFieldExtensions
@@ -749,7 +750,7 @@ function specializedRendererFor(
         : undefined;
   if (!disposition) return undefined;
   if (disposition.kind === "implemented") return disposition.implementation;
-  if (disposition.kind === "ownedElsewhere") return () => null;
+  if (disposition.kind === "ownedElsewhere") return null;
   return undefined;
 }
 
@@ -882,6 +883,7 @@ export function renderIntentFieldCore({
       presentation.control.renderer ?? "",
       extensions,
     );
+    if (Renderer === null) return null;
     if (!Renderer) {
       throw new Error(
         `Field ${entity}.${field.key} has no specialized intent renderer for "${presentation.control.renderer}"`,
@@ -969,7 +971,6 @@ export function renderIntentFieldCore({
 type FieldGroup = Readonly<{
   id: string;
   title: string | null;
-  collapsed: boolean;
   fields: readonly PrimitiveFieldModel[];
 }>;
 
@@ -992,12 +993,11 @@ function buildFieldGroups(
     (section) => section.id === "main",
   )
     ? sections
-    : [{ id: "main", title: null, collapsed: false, fields: [] }, ...sections];
+    : [{ id: "main", title: null, fields: [] }, ...sections];
   return ordered
     .map((section) => ({
       id: section.id,
       title: section.title,
-      collapsed: section.collapsed,
       // Declared order, as the native editor renders it.
       fields: [
         ...section.fields.flatMap((key) => {
@@ -1036,6 +1036,73 @@ function pairHalfWidthFields(
     }
   }
   return rows;
+}
+
+function hasEditorValue(value: unknown): boolean {
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return value !== undefined && value !== null;
+}
+
+function EditorSection({
+  group,
+  required,
+  first,
+  children,
+}: {
+  group: FieldGroup;
+  required: readonly string[];
+  first: boolean;
+  children: ReactNode;
+}) {
+  const { control, setFocus } = useFormContext<FieldValues>();
+  const keys = group.fields.map((field) => field.key);
+  const values: unknown[] = useWatch({ control, name: keys });
+  const { errors, defaultValues, submitCount } = useFormState({ control });
+  const invalid = keys.find((key) => errors[key]);
+  const essential = group.fields.some(
+    (field) =>
+      required.includes(field.key) ||
+      (field.control?.required ?? field.requiredOnCreate),
+  );
+  // Keep an opened group in place while its last field is being cleared.
+  const [expanded, setExpanded] = useState<boolean>();
+  const open =
+    invalid !== undefined ||
+    (expanded ??
+      (values.some(hasEditorValue) ||
+        keys.some((key) => hasEditorValue(defaultValues?.[key]))));
+  // A correction can change which error comes first. Only a new submission
+  // should move focus away from the control the person is editing.
+  const focusRejected = useEffectEvent(() => {
+    if (invalid && invalid === Object.keys(errors)[0]) setFocus(invalid);
+  });
+  useEffect(() => {
+    if (!submitCount) return;
+    const frame = requestAnimationFrame(() => focusRejected());
+    return () => cancelAnimationFrame(frame);
+  }, [submitCount]);
+  return (
+    <Section
+      headingAs="h4"
+      title={group.title}
+      className={first ? undefined : "!mt-4"}
+      caption={
+        !essential &&
+        !open &&
+        (group.fields.length !== 1 || group.fields[0]?.label !== group.title)
+          ? group.fields.map((field) => field.label).join(", ")
+          : undefined
+      }
+      disclosure={
+        essential
+          ? undefined
+          : { open, onOpenChange: setExpanded, keepMounted: true }
+      }
+    >
+      {children}
+    </Section>
+  );
 }
 
 export function EntityIntentFieldsCore({
@@ -1141,6 +1208,14 @@ export function EntityIntentFieldsCore({
     (field) =>
       intentFieldKeys.includes(field.key) &&
       field.control !== null &&
+      !(
+        field.control.kind === "specialized" &&
+        specializedRendererFor(
+          entity,
+          field.control.renderer ?? "",
+          extensions,
+        ) === null
+      ) &&
       !policyHiddenFields.has(field.key) &&
       !hiddenFieldKeys.has(field.key),
   );
@@ -1168,6 +1243,10 @@ export function EntityIntentFieldsCore({
   );
   const declaredSections: readonly CompiledEditSection[] =
     metadata.summary.edit.sections;
+  const required =
+    Object.entries(declaredIntents?.required ?? {}).find(
+      ([key]) => key === intent,
+    )?.[1] ?? [];
   const groups = buildFieldGroups(declaredSections, fields);
 
   return (
@@ -1188,7 +1267,14 @@ export function EntityIntentFieldsCore({
         };
         const nodes = pairHalfWidthFields(group.fields).map((row) =>
           row.length === 2 ? (
-            <SideBySideFields key={`${row[0].key}-${row[1].key}`}>
+            <SideBySideFields
+              key={`${row[0].key}-${row[1].key}`}
+              className={
+                row.every((field) => field.control?.kind === "number")
+                  ? "min-[360px]:flex-row"
+                  : undefined
+              }
+            >
               {renderField(row[0])}
               {renderField(row[1])}
             </SideBySideFields>
@@ -1196,17 +1282,17 @@ export function EntityIntentFieldsCore({
             renderField(row[0])
           ),
         );
-        if (group.title === null) return nodes;
+        if (group.title === null || fieldScope || groups.length === 1)
+          return nodes;
         return (
-          <Section
-            headingAs="h4"
+          <EditorSection
             key={group.id}
-            title={group.title}
-            className={index === 0 ? undefined : "!mt-3"}
-            disclosure={group.collapsed ? {} : undefined}
+            group={group}
+            first={index === 0}
+            required={required}
           >
             {nodes}
-          </Section>
+          </EditorSection>
         );
       })}
     </>

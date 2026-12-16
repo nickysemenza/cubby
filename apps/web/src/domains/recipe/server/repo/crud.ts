@@ -137,7 +137,6 @@ import {
   isUniqueViolation,
   runWithConflictRecovery,
 } from "~/server/errors/db-errors";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,
@@ -1780,7 +1779,6 @@ export const deleteRecipes = (
     entity: "recipe",
     ids,
     actor,
-    ...DECLARED_EDGE_DELETE_HOOKS.recipe,
   });
 
 export const deleteRecipesByCookbookTx = async (

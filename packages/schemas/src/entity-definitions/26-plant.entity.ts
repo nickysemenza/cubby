@@ -24,17 +24,25 @@ import { z } from "zod";
 
 const optionalText = z.string().trim().min(1).nullable();
 const optionalDays = z.number().int().positive().nullable();
-const daysField = <const K extends string>(key: K, _label: string) =>
+const daysField = <const K extends string>(key: K, label: string) =>
   ({
     key,
     column: true,
     kind: "number",
     nullable: true,
 
-    control: { kind: "number" },
+    audit: false,
+    label,
+    control: { kind: "number", width: "half" },
     display: { list: false },
     validation: defaultVal(optionalDays, null),
   }) as const;
+const harvestFields = [
+  daysField("daysFromSowMin", "From sowing (min)"),
+  daysField("daysFromSowMax", "From sowing (max)"),
+  daysField("daysFromTransplantMin", "From transplant (min)"),
+  daysField("daysFromTransplantMax", "From transplant (max)"),
+] as const;
 const derivedText = <const K extends string>(
   key: K,
   _label: string,
@@ -94,6 +102,7 @@ const searchFields = [
   {
     audit: false,
     key: "latinName",
+    searchKeyword: true,
     column: true,
     kind: "text",
     nullable: true,
@@ -175,6 +184,21 @@ const { definition, readSchemas } = defineEntityModel({
   table: "Plant",
   identifiers: { brand: "PlantId", shortcode: "PLANT-" },
   presentation: {
+    edit: {
+      sections: [
+        {
+          id: "variety",
+          title: "Variety",
+          fields: searchFields.map(({ key }) => key),
+        },
+        {
+          id: "harvest",
+          title: "Days to harvest",
+          fields: harvestFields.map(({ key }) => key),
+        },
+        { id: "notes", title: "Notes", fields: ["notes"] },
+      ],
+    },
     searchFacts: searchFields.map(({ key }) => key),
     titleField: "displayName",
     domain: "garden",
@@ -259,6 +283,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "gardenGuideKey",
+        searchKeyword: true,
         column: true,
         kind: "text",
         nullable: true,
@@ -325,22 +350,7 @@ const { definition, readSchemas } = defineEntityModel({
       ...searchFields,
       // Cultivar days to first harvest, from the packet or vendor listing only;
       // crop-level estimates live in `garden-practice.ts`.
-      {
-        ...daysField("daysFromSowMin", "Days from sowing (min)"),
-        audit: false,
-      },
-      {
-        ...daysField("daysFromSowMax", "Days from sowing (max)"),
-        audit: false,
-      },
-      {
-        ...daysField("daysFromTransplantMin", "Days from transplant (min)"),
-        audit: false,
-      },
-      {
-        ...daysField("daysFromTransplantMax", "Days from transplant (max)"),
-        audit: false,
-      },
+      ...harvestFields,
       {
         key: "notes",
         column: true,
@@ -450,13 +460,6 @@ const { definition, readSchemas } = defineEntityModel({
           { value: "maybe", label: "Maybe" },
           { value: "no", label: "No" },
         ],
-      },
-      {
-        columnId: "ingredientId",
-        kind: "idMulti",
-        placeholder: "Filter by ingredient...",
-        brandRef: { entity: "ingredient" },
-        deriveSchema: true,
       },
     ],
   },

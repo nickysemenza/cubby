@@ -63,8 +63,9 @@ import {
 } from "~/server/entity-kernel/repo/detail-display-labels";
 import {
   type MutationReceipt,
-  defineMutationWriter,
-} from "~/server/entity-kernel/repo/repository";
+  readMutationById,
+} from "~/server/entity-kernel/repo/mutation-writer";
+import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   asActor,
   defineRepository,
@@ -507,10 +508,7 @@ export const createFinancialAccount = defineMutationWriter({
     db: Database,
     _data: FinancialAccountCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await getFinancialAccountByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(getFinancialAccountByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -605,10 +603,7 @@ export const updateFinancialAccount = defineMutationWriter({
     _id: FinancialAccountShortcode,
     _data: FinancialAccountUpdateData,
     _actor: ActorContext,
-  ) => ({
-    output: await getFinancialAccountByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(getFinancialAccountByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,

@@ -43,7 +43,6 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product, task } from "~/server/db/schema";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   type AuditEntryInput,
   computeChanges,
@@ -845,10 +844,7 @@ const liveSubtasks = (dbc: TaskQueryClient, ids: TaskId[]) =>
  * no independent existence (they're checklist items represented via their
  * parent), so they join the removal set and get every disposition too.
  */
-export const deleteTasks = policyDelete(
-  "task",
-  DECLARED_EDGE_DELETE_HOOKS.task,
-);
+export const deleteTasks = policyDelete("task");
 
 export const expandTaskRemoval = async (
   tx: DrizzleTransaction,

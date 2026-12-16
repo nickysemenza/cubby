@@ -82,6 +82,9 @@ test("source evidence uses generic records while provider facts remain immutable
   await expect(
     dialog.getByRole("textbox", { name: "Raw description", exact: true }),
   ).toHaveCount(0);
+  const notes = dialog.getByRole("button", { name: "Notes", exact: true });
+  await expect(notes).toHaveAttribute("aria-expanded", "false");
+  await notes.click();
   await dialog
     .getByRole("textbox", { name: "Notes", exact: true })
     .fill("Synthetic judgment reviewed against source");

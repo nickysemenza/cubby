@@ -202,6 +202,16 @@ export const { definition, readSchemas } = defineEntityModel(
     table: "Location",
     identifiers: { brand: "LocationId", shortcode: "LOC-" },
     presentation: {
+      edit: {
+        sections: [
+          {
+            id: "names-and-tags",
+            title: "Names & tags",
+            fields: ["aliases", "tags"],
+          },
+          { id: "notes", title: "Notes", fields: ["notes"] },
+        ],
+      },
       searchFacts: ["type"],
       titleField: "name",
       domain: "pantry",
@@ -463,6 +473,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "type",
+          searchKeyword: true,
           column: { specialized: "enum:type" },
           kind: "enum",
           // Auto-suggest is manifest-driven (`control.suggest`) now, not the

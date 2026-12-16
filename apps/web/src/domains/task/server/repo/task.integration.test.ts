@@ -1,8 +1,10 @@
 import { createRepoEntity } from "tooling/factories/repo";
+import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { updateTask } from "~/domains/task/server/repo/crud";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
@@ -59,5 +61,30 @@ describe("task repository — subtasks (parentTaskId)", () => {
         parentTaskId: parent.id,
       }),
     ).rejects.toThrow(/only one level/i);
+  });
+
+  it("reports both the parent and its cascaded subtask by shortcode", async () => {
+    const { output: parent } = await createRepoEntity(ctx, "task", {
+      trade: "other",
+      name: "parent to delete",
+    });
+    const { output: child } = await createRepoEntity(ctx, "task", {
+      trade: "other",
+      name: "child to delete",
+      parentTaskId: parent.id,
+    });
+
+    const result = await executeEntity(
+      buildKernelContext(ctx.db, ctx.actor.userId),
+      { action: "delete", entity: "task", ids: [parent.id] },
+    );
+
+    expect(result.deletedReferences).toHaveLength(2);
+    expect(result.deletedReferences).toEqual(
+      expect.arrayContaining([
+        { entity: "task", id: parent.id },
+        { entity: "task", id: child.id },
+      ]),
+    );
   });
 });

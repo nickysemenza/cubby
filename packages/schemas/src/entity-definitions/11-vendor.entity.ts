@@ -470,6 +470,15 @@ const { definition, readSchemas } = defineEntityModel({
     edit: {
       sections: [
         {
+          id: "spending-defaults",
+          title: "Spending defaults",
+          fields: [
+            "spendingProfile",
+            "defaultSpendingCategoryId",
+            "itemizationExpectation",
+          ],
+        },
+        {
           id: "details",
           title: "Details",
           fields: [
@@ -914,6 +923,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "website",
+        searchKeyword: true,
         column: true,
         kind: "text",
         nullable: true,

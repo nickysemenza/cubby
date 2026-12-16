@@ -191,89 +191,24 @@ export const ENTITY_IDENTITIES = [
   },
 ] as const satisfies readonly EntityIdentitySpec[];
 
-export const ENTITY_KEYS = [
-  "product",
-  "recipe",
-  "ingredient",
-  "cookbook",
-  "location",
-  "inventory",
-  "meal",
-  "ledgerParty",
-  "ledgerTransfer",
-  "project",
-  "task",
-  "vendor",
-  "purchase",
-  "financialAccount",
-  "financialTransaction",
-  "expense",
-  "usda-food",
-  "image",
-  "planting",
-  "gardenEntry",
-  "vendorAccount",
-  "productCategory",
-  "run",
-  "device",
-  "deviceInstall",
-  "plant",
-  "spendingCategory",
-  "email",
-  "imageJob",
-  "sourceTransactionRecord",
-  "transactionImport",
-  "shipment",
-  "shopOrder",
-] as const;
+type Identity = (typeof ENTITY_IDENTITIES)[number];
 
-export const SHORTCODE_PREFIX = {
-  product: "PRD-",
-  recipe: "RCP-",
-  ingredient: "ING-",
-  cookbook: "CKB-",
-  location: "LOC-",
-  inventory: "INV-",
-  meal: "MEL-",
-  ledgerParty: "LPY-",
-  ledgerTransfer: "LTR-",
-  project: "PRJ-",
-  task: "TSK-",
-  vendor: "VEN-",
-  purchase: "PUR-",
-  financialAccount: "FAC-",
-  financialTransaction: "FTX-",
-  expense: "EXP-",
-  image: "IMG-",
-  planting: "PLT-",
-  gardenEntry: "GDE-",
-  vendorAccount: "VACCT-",
-  productCategory: "CAT-",
-  run: "RUN-",
-  device: "DEV-",
-  deviceInstall: "DVI-",
-  plant: "PLANT-",
-  spendingCategory: "SPC-",
-  email: "EML-",
-  imageJob: "IPR-",
-  sourceTransactionRecord: "STR-",
-  transactionImport: "TIM-",
-  shipment: "SHIP-",
-  shopOrder: "SHO-",
-} as const;
+export const ENTITY_KEYS: readonly Identity["key"][] = ENTITY_IDENTITIES.map(
+  ({ key }) => key,
+);
 
-export const IMAGE_ASSOCIATION_STORAGE = {
-  product: "gallery",
-  recipe: "gallery",
-  location: "gallery",
-  meal: "gallery",
-  project: "gallery",
-  task: "gallery",
-  purchase: "gallery",
-  gardenEntry: "gallery",
-  plant: "gallery",
-  cookbook: "cover",
-  vendor: "logo",
-} as const;
+function identityValues<P extends "shortcode" | "imageStorage">(property: P) {
+  // SAFETY: each identity contributes its own literal value, excluding nulls.
+  return Object.fromEntries(
+    ENTITY_IDENTITIES.flatMap((entry) =>
+      entry[property] === null ? [] : [[entry.key, entry[property]]],
+    ),
+  ) as {
+    readonly [I in Identity as I[P] extends null ? never : I["key"]]: I[P];
+  };
+}
+
+export const SHORTCODE_PREFIX = identityValues("shortcode");
+export const IMAGE_ASSOCIATION_STORAGE = identityValues("imageStorage");
 
 export type ShortcodeType = RecordKey<typeof SHORTCODE_PREFIX>;

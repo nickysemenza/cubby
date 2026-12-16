@@ -363,10 +363,10 @@ export const { definition, readSchemas } = defineEntityModel({
             "disposition",
             "dispositionNote",
             "dispositionReason",
-            "notes",
             "supersededByRowId",
           ],
         },
+        { id: "notes", title: "Notes", fields: ["notes"] },
       ],
     },
   },
@@ -729,6 +729,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "merchant",
+        searchKeyword: true,
         column: {},
         kind: "text",
         nullable: true,
@@ -746,6 +747,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "sourceCategory",
+        searchKeyword: true,
         column: {},
         kind: "text",
         nullable: true,

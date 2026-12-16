@@ -689,14 +689,26 @@ export const productPresentation = defineEntityPresentation({
       {
         id: "identity",
         title: "Identity",
+        fields: ["name", "model", "brandId", "commodity", "categoryId"],
+      },
+      { id: "notes", title: "Notes", fields: ["notes"] },
+      {
+        id: "clothing",
+        title: "Clothing",
         fields: [
-          "name",
-          "model",
-          "brandId",
-          "commodity",
-          "categoryId",
-          "notes",
+          "sizeSystem",
+          "size",
+          "color",
+          "fit",
+          "materialComposition",
+          "careInstructions",
+          "season",
         ],
+      },
+      {
+        id: "container",
+        title: "Container",
+        fields: ["tareGrams", "usableCapacityMl"],
       },
       {
         id: "names-and-tags",
@@ -723,7 +735,6 @@ export const productPresentation = defineEntityPresentation({
       {
         id: "nutrition",
         title: "Nutrition",
-        collapsed: true,
         fields: [
           "fdc_id",
           "labelNutrition",

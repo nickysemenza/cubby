@@ -136,9 +136,10 @@ import { agentHintsLabel } from "~/server/entity-kernel/repo/detail-display-labe
 import { resolveEntityAttachments } from "~/server/entity-kernel/repo/entity-display-image";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
 import {
-  type MutationReceipt,
+  readMutationById,
   createEntityReader,
   defineMutationWriter,
+  type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import {
   replaceSingularAttachment,
@@ -147,10 +148,7 @@ import {
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { isUniqueViolation } from "~/server/errors/db-errors";
-import {
-  DECLARED_EDGE_MERGE_HOOKS,
-  DECLARED_EDGE_DELETE_HOOKS,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadVendorPurchaseEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
@@ -982,10 +980,7 @@ export const updateVendor = defineMutationWriter({
     _shortcode: VendorShortcode,
     _data: VendorWriterData,
     _actor: ActorContext,
-  ) => ({
-    output: await readVendorById(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(readVendorById, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -1929,9 +1924,7 @@ export const mergeVendors = async (
  * A vendor delete is its declared policy: live purchases, accounts and import
  * provenance block it; its logo attachment goes with it (ADR 0006).
  */
-export const deleteVendors = policyDelete("vendor", {
-  ...DECLARED_EDGE_DELETE_HOOKS.vendor,
-});
+export const deleteVendors = policyDelete("vendor");
 
 interface VendorMergeEdgeContext {
   tx: DrizzleTransaction;

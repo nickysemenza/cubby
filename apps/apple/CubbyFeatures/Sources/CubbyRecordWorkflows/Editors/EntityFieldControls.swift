@@ -16,6 +16,7 @@ package struct EntityFieldControl: View {
     @Binding package var pickedTitles: [String: String]
     @Environment(\.dynamicTypeSize) private var textSize
     enum Placement { case standalone, form, sources }
+    private let stackedNumber: Bool
     private var placement: Placement = .standalone
     @State private var picking = false
     @State private var newToken = ""
@@ -28,11 +29,13 @@ package struct EntityFieldControl: View {
         field: FieldDescriptor,
         model: GenericEntityEditModel,
         pickedTitles: Binding<[String: String]>,
-        expandRange: Bool = false
+        expandRange: Bool = false,
+        stackedNumber: Bool = false
     ) {
         self.field = field
         self.model = model
         self._pickedTitles = pickedTitles
+        self.stackedNumber = stackedNumber
         self._editingRange = State(initialValue: expandRange)
     }
 
@@ -330,11 +333,7 @@ package struct EntityFieldControl: View {
                     .accessibilityLabel(label)
                     .padding(.vertical, CubbyTokens.Space.xs)
             } else {
-                LabeledContent(label) {
-                    TextField(label, text: stringBinding, prompt: Text(emptyPrompt))
-                        .multilineTextAlignment(.trailing)
-                        .labelsHidden()
-                }
+                textControl
             }
         case .textarea:
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -364,27 +363,29 @@ package struct EntityFieldControl: View {
         case .dateRange:
             dateRangeControl
         case .number:
-            LabeledContent(label) {
-                TextField(
-                    label,
-                    value: Binding(
-                        get: { value.doubleValue },
-                        set: { model.draft[key] = $0.map(JSONValue.number) ?? .null }),
-                    format: .number,
-                    prompt: Text(emptyPrompt)
-                )
-                .multilineTextAlignment(.trailing)
-                .labelsHidden()
-                .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key)")
-                #if os(iOS)
-                    .keyboardType(.decimalPad)
-                #endif
-            }
+            inputRow(stacked: stackedNumber) { numberField }
         case .specialized:
             specialized
         case nil:
             EmptyView()
         }
+    }
+
+    private var numberField: some View {
+        TextField(
+            label,
+            value: Binding(
+                get: { value.doubleValue },
+                set: { model.draft[key] = $0.map(JSONValue.number) ?? .null }),
+            format: .number,
+            prompt: Text(emptyPrompt)
+        )
+        .labelsHidden()
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key)")
+        #if os(iOS)
+            .keyboardType(.decimalPad)
+        #endif
     }
 
     // MARK: - Specialized
@@ -460,11 +461,31 @@ package struct EntityFieldControl: View {
     }
 
     private var textControl: some View {
-        LabeledContent(label) {
+        inputRow {
             TextField(label, text: stringBinding, prompt: Text(emptyPrompt))
-                .multilineTextAlignment(.trailing)
                 .labelsHidden()
+                .accessibilityLabel(label)
                 .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key)")
+        }
+    }
+
+    @ViewBuilder
+    private func inputRow<Content: View>(
+        stacked: Bool = false, @ViewBuilder content: () -> Content
+    ) -> some View {
+        if stacked || textSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(label)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+                content()
+            }
+        } else {
+            LabeledContent(label) {
+                content().multilineTextAlignment(.trailing)
+            }
         }
     }
 

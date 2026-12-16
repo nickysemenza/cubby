@@ -44,6 +44,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import {
+  readMutationById,
   createEntityCrud,
   defineRepository,
   asActor,
@@ -290,10 +291,7 @@ const updateShipment = defineMutationWriter({
     _code: ShortcodeFor<"shipment">,
     _data: ShipmentUpdateData,
     _actor: ActorContext,
-  ) => ({
-    output: await reader.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(reader.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,

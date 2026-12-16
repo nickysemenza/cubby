@@ -66,15 +66,15 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { categoryPathLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import {
   type MutationReceipt,
-  defineMutationWriter,
-} from "~/server/entity-kernel/repo/repository";
+  readMutationById,
+} from "~/server/entity-kernel/repo/mutation-writer";
+import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -513,10 +513,7 @@ export const createProductCategory = defineMutationWriter({
     db: Database,
     _data: ProductCategoryCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await crud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(crud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -577,10 +574,7 @@ export const updateProductCategory = defineMutationWriter({
     _shortcode: ProductCategoryShortcode,
     _data: ProductCategoryWriterData,
     _actor: ActorContext,
-  ) => ({
-    output: await crud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(crud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -791,5 +785,4 @@ export const productCategoryRepository = defineRepository("productCategory", {
   scaffold: productCategoryScaffold,
   create: asActor(createProductCategory),
   update: asActor(updateProductCategory),
-  deleteHooks: DECLARED_EDGE_DELETE_HOOKS.productCategory,
 });

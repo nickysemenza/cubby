@@ -341,8 +341,14 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
     ports: z.strictObject({
       repository: orNull(
         z
-          .string()
-          .regex(/^~\/domains\/[a-z0-9-]+\/server\/repo(?:\/[a-z0-9.-]+)?$/u),
+          .literal("stored")
+          .or(
+            z
+              .string()
+              .regex(
+                /^~\/domains\/[a-z0-9-]+\/server\/repo(?:\/[a-z0-9.-]+)?$/u,
+              ),
+          ),
       ),
       reports: bool().default(false),
       /** Pure final projection over selected envelopes and already loaded facts. */

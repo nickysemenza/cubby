@@ -37,8 +37,9 @@ import {
 } from "~/server/db/schema";
 import {
   type MutationReceipt,
-  defineMutationWriter,
-} from "~/server/entity-kernel/repo/repository";
+  readMutationById,
+} from "~/server/entity-kernel/repo/mutation-writer";
+import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   asActor,
   defineRepository,
@@ -247,10 +248,7 @@ export const createLedgerTransfer = defineMutationWriter({
     db: Database,
     _data: LedgerTransferCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await crud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(crud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -298,10 +296,7 @@ export const updateLedgerTransfer = defineMutationWriter({
     _shortcode: LedgerTransferShortcode,
     _data: LedgerTransferUpdateData,
     _actor: ActorContext,
-  ) => ({
-    output: await crud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(crud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,

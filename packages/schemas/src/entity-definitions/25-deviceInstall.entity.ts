@@ -166,6 +166,20 @@ const { definition, readSchemas } = defineEntityModel({
   table: "DeviceInstall",
   identifiers: { brand: "DeviceInstallId", shortcode: "DVI-" },
   presentation: {
+    edit: {
+      sections: [
+        {
+          id: "software",
+          title: "Software",
+          fields: ["bundle", "appVersion", "osVersion", "lastSeenAt"],
+        },
+        {
+          id: "background-work",
+          title: "Background work",
+          fields: ["automaticWork", "remotePaused"],
+        },
+      ],
+    },
     list: {
       rail: [{ field: "lastSeenAt" }],
     },

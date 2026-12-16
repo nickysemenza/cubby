@@ -231,6 +231,20 @@ export const { definition, readSchemas } = defineEntityModel(
     table: "Ingredient",
     identifiers: { brand: "IngredientId", shortcode: "ING-" },
     presentation: {
+      edit: {
+        sections: [
+          {
+            id: "preparation",
+            title: "Preparation",
+            fields: ["derivedFromIngredientId", "derivedPart", "yieldFactor"],
+          },
+          {
+            id: "nutrition",
+            title: "Nutrition",
+            fields: ["naKinds", "nutritionMode"],
+          },
+        ],
+      },
       searchFacts: ["usuallyOnHand"],
       titleField: "name",
       domain: "cook",

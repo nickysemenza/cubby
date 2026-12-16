@@ -357,12 +357,16 @@ export const manifestWire = {
     milestones: "[string]",
     end: "string~",
   }),
+  EditVisibilityRule: record({
+    field: "string",
+    present: "boolean",
+    fields: "[string]",
+  }),
   EditSection: record(
     {
       id: "string",
       title: "string~",
       fields: "[string]",
-      collapsed: "boolean",
     },
     { conformances: identifiable },
   ),
@@ -449,6 +453,7 @@ export const manifestWire = {
     timelineFields: "[string]",
     lifecycle: "TimelineLifecycle~",
     editSections: "[EditSection]",
+    hiddenWhen: "[EditVisibilityRule]",
     initialFilters: "[SavedViewFilter]",
     savedViews: "[SavedView]",
   }),

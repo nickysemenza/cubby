@@ -38,8 +38,9 @@ import { productCategory } from "~/server/db/schema";
 import { spendingCategory } from "~/server/db/schema";
 import {
   type MutationReceipt,
-  defineMutationWriter,
-} from "~/server/entity-kernel/repo/repository";
+  readMutationById,
+} from "~/server/entity-kernel/repo/mutation-writer";
+import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   createEntityCrud,
   defineRepository,
@@ -50,10 +51,9 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import {
-  finalizeMerge,
+  mergeByPolicy,
   resolveMergeTargets,
 } from "~/server/generic/merge/repo/core";
-import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import {
   lookupEntityReferences,
@@ -235,10 +235,7 @@ const create = defineMutationWriter({
     db: Database,
     _data: SpendingCategoryCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await crud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(crud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -282,10 +279,7 @@ const update = defineMutationWriter({
     _code: ShortcodeFor<"spendingCategory">,
     _data: SpendingCategoryUpdateData,
     _actor: ActorContext,
-  ) => ({
-    output: await crud.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(crud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -392,20 +386,11 @@ async function mergeSpendingCategories(
     // (`spendingCategoryMerge`), which runs this same merge.
     if (await reclassifiesExpenses(tx, loserIds))
       assertReviewedSpendingClassification(tx, "spendingCategoryMerge");
-    const repointed = await applyMergePolicy(tx, {
+    const { removed, repointed } = await mergeByPolicy(tx, {
       entity: "spendingCategory",
       keepId,
       loserIds,
-      liveOnly: false,
-    });
-    const { removed } = await finalizeMerge(tx, {
-      entity: "spendingCategory",
-      table: spendingCategory,
-      keepId,
-      loserIds,
-      removal: "soft",
       actor,
-      survivorChanges: { mergedFrom: { from: null, to: loserIds } },
     });
     // Lines that moved into a `not_allowed` keeper cannot keep a Product.
     await validateProductPolicy(tx, {

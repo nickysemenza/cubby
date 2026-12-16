@@ -39,6 +39,24 @@ import {
   purchaseShortcode,
 } from "../identifier-fields.js";
 import { z } from "zod";
+const settlementFields = [
+  "accountId",
+  "purchaseId",
+  "kind",
+  "status",
+  "amount",
+  "transactionDate",
+  "postedDate",
+] as const;
+const captureFields = [
+  ...settlementFields,
+  "merchant",
+  "rawDescription",
+  "sourceCategory",
+  "sourceRefs",
+  "notes",
+] as const;
+
 export const { definition, readSchemas } = defineEntityModel(
   {
     key: "financialTransaction",
@@ -1071,44 +1089,9 @@ export const { definition, readSchemas } = defineEntityModel(
       },
       intents: {
         fields: {
-          capture: [
-            "accountId",
-            "purchaseId",
-            "kind",
-            "status",
-            "amount",
-            "transactionDate",
-            "postedDate",
-            "merchant",
-            "rawDescription",
-            "sourceCategory",
-            "sourceRefs",
-            "notes",
-          ],
-          full: [
-            "itemizationExpectation",
-            "accountId",
-            "purchaseId",
-            "kind",
-            "status",
-            "amount",
-            "transactionDate",
-            "postedDate",
-            "merchant",
-            "rawDescription",
-            "sourceCategory",
-            "sourceRefs",
-            "notes",
-          ],
-          settlement: [
-            "accountId",
-            "purchaseId",
-            "kind",
-            "status",
-            "amount",
-            "transactionDate",
-            "postedDate",
-          ],
+          capture: [...captureFields],
+          full: ["itemizationExpectation", ...captureFields],
+          settlement: [...settlementFields],
         },
         create: ["capture", "full"],
         update: ["full", "settlement"],

@@ -31,13 +31,13 @@ import { sourceTransactionSettlements } from "~/server/db/computed/source-transa
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import {
+  readMutationById,
   asActor,
   createEntityReader,
   defineMutationWriter,
   type MutationReceipt,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -316,10 +316,7 @@ const updateSource = defineMutationWriter({
     _code: ShortcodeFor<"sourceTransactionRecord">,
     _data: z.infer<typeof sourceTransactionRecordUpdateData>,
     _actor: ActorContext,
-  ) => ({
-    output: await sourceReader.getByID(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(sourceReader.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: ReaderDb,
@@ -369,7 +366,6 @@ export const sourceTransactionRecordRepository = defineRepository(
   "sourceTransactionRecord",
   {
     schemas: sourceTransactionRecordSchemaBindings,
-    deleteHooks: DECLARED_EDGE_DELETE_HOOKS.sourceTransactionRecord,
     afterDelete: (ctx, ids) =>
       retireDeletedLegacyOwners(ctx.db, ids, ctx.actorContext),
     scaffold: sourceTransactionRecordScaffold,

@@ -123,6 +123,7 @@ struct EntityBulkEditSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .keyboardDismissBar()
             .navigationTitle("Bulk edit")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -130,6 +131,7 @@ struct EntityBulkEditSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                         .disabled(model.isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {

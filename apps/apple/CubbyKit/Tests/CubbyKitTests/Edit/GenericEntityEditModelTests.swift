@@ -683,16 +683,38 @@ struct GenericEntityEditModelTests {
         let model = GenericEntityEditModel(
             descriptor: EntityCatalog[.product], mode: .create(prefill: [:]), client: try makeClient())
         let sections = model.sections
+        #expect(sections.first?.id == "identity")
         #expect(!sections.isEmpty)
         let placed = Set(sections.flatMap(\.fields))
         #expect(placed == Set(model.visibleFields.map(\.key)))
         #expect(model.visibleFields.allSatisfy { $0.inCreate && $0.controlKind != nil })
     }
 
-    @Test(arguments: [EntityKey.ingredient, .meal])
-    func smallEditorsUseOneMainSection(key: EntityKey) throws {
+    @Test func expenseProductSelectionSwitchesPresentedFields() throws {
         let model = GenericEntityEditModel(
-            descriptor: EntityCatalog[key], mode: .create(prefill: [:]), client: try makeClient())
-        #expect(model.sections.map(\.id) == ["main"])
+            descriptor: EntityCatalog[.expense], mode: .create(prefill: [:]), client: try makeClient())
+        #expect(model.sections.flatMap(\.fields).contains("lineKind"))
+        #expect(!model.sections.flatMap(\.fields).contains("productQuantity"))
+        #expect(model.visibleFields.contains { $0.key == "productQuantity" })
+
+        model.draft["lineKind"] = "principal"
+        model.draft["productId"] = "PRD-2345"
+        #expect(!model.sections.flatMap(\.fields).contains("lineKind"))
+        #expect(model.sections.flatMap(\.fields).contains("productQuantity"))
+        #expect(model.createBody()["lineKind"] == "principal")
+
+        model.draft["productId"] = .null
+        #expect(model.sections.flatMap(\.fields).contains("lineKind"))
+    }
+
+    @Test func smallEditorsUseOneMainSectionInSupportedModes() throws {
+        let client = try makeClient()
+        let meal = GenericEntityEditModel(
+            descriptor: EntityCatalog[.meal], mode: .create(prefill: [:]), client: client)
+        let cookbook = GenericEntityEditModel(
+            descriptor: EntityCatalog[.cookbook], mode: .update(id: "CKB-2345"), client: client)
+
+        #expect(meal.sections.map(\.id) == ["main"])
+        #expect(cookbook.sections.map(\.id) == ["main"])
     }
 }

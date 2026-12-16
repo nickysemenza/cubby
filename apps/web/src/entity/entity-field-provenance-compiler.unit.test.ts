@@ -6,6 +6,30 @@ import {
   compileEntity,
   validateEntityIdentities,
 } from "../../generator/entities/compile";
+import { renderEntitySchemaArtifacts } from "../../generator/entities/render/schema-contracts";
+
+describe("stored repository generation", () => {
+  it("requires an explicit opt-in and preserves domain report ownership", () => {
+    const path =
+      "apps/web/src/server/generated/entity-repository.vendorAccount.gen.ts";
+    const render = (ports: { repository: string; reports?: boolean }) =>
+      renderEntitySchemaArtifacts([
+        compileEntity(
+          { ...vendorAccountDeclaration, extensions: { ports } },
+          0,
+        ),
+      ]).find((artifact) => artifact.relativePath === path);
+
+    expect(render(vendorAccountDeclaration.extensions.ports)).toBeUndefined();
+    expect(() => render({ repository: "stored", reports: true })).toThrow(
+      /stored requires a table and no custom search, report or merge operation/u,
+    );
+    const source = render({ repository: "stored" })?.source;
+    expect(source).toContain("ENTITY_STORED_WRITES.vendorAccount");
+    expect(source).toContain("crud.createWriter(writers.create");
+    expect(source).toContain("crud.updateWriter(writers.update");
+  });
+});
 
 // Shipment declares the relation Purchase's Shipments section lists; compiled
 // alone, Purchase drops that section.

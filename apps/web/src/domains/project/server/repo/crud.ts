@@ -33,13 +33,13 @@ import { assertNoDependents } from "~/server/db/helpers/query";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { expense, project, task } from "~/server/db/schema";
 import {
-  type MutationReceipt,
+  readMutationById,
   savedAuthoredColumns,
   defineMutationWriter,
+  type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   type AuditChangeMap,
   computeChanges,
@@ -116,10 +116,7 @@ export const createProject = defineMutationWriter({
     db: Database,
     _data: ProjectCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await readProjectById(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(readProjectById, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -259,10 +256,7 @@ export const updateProject = defineMutationWriter({
     _shortcode: ProjectShortcode,
     _data: ProjectUpdateData,
     _actor: ActorContext,
-  ) => ({
-    output: await readProjectById(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(readProjectById, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -480,9 +474,7 @@ const refuseEffectiveMembers =
  * Returns the R2 keys of images the cascade reaped, for the caller to drop
  * after this commit — an object delete has no rollback.
  */
-export const deleteProjects = policyDelete("project", {
-  overrides: DECLARED_EDGE_DELETE_HOOKS.project.overrides,
-});
+export const deleteProjects = policyDelete("project");
 
 export const refuseProjectTaskMembership = refuseEffectiveMembers(
   fetchLiveProjectTasks,

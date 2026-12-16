@@ -59,6 +59,7 @@ import { entityAttachment, photoRunImage } from "~/server/db/schema";
 import { loadRemovalDomainHooks } from "~/server/entity-kernel/plugins";
 import { countByTarget, impact } from "~/server/entity-kernel/repo/impact";
 import { createAppError, createBlockedError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import {
   parseLinkEdgeKey,
@@ -101,6 +102,12 @@ export interface DeleteHooks<E extends RemovableEntity> {
   /** The root's own removal; child effects are always per edge. */
   removal?: "soft" | "hard";
 }
+
+// Factories close over domain state and must be resolved by the caller.
+type DeleteHookFactory = (context: never) => unknown;
+const declaredDeleteHooks: {
+  [E in RemovableEntity]?: DeleteHooks<E> | DeleteHookFactory;
+} = DECLARED_EDGE_DELETE_HOOKS;
 
 type EdgePhysical = {
   key: string;
@@ -398,9 +405,22 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
     shortcodes?: readonly string[];
     ids?: readonly EntityId<E>[];
     actor: ActorContext;
+    factoryHooks?: DeleteHooks<E>;
   } & DeleteHooks<E>,
 ): Promise<PolicyDeleteResult<E>> => {
-  const { entity, shortcodes, actor, removal = "soft" } = args;
+  const { entity, shortcodes, actor, factoryHooks } = args;
+  const declared = declaredDeleteHooks[entity] as
+    | DeleteHooks<E>
+    | DeleteHookFactory
+    | undefined;
+  if (typeof declared === "function" && !factoryHooks)
+    throw new Error(`${entity} deletion requires its declared hook factory.`);
+  const defaults = typeof declared === "function" ? factoryHooks : declared;
+  const hooks: DeleteHooks<E> = {
+    ...defaults,
+    ...args,
+    overrides: { ...defaults?.overrides, ...args.overrides },
+  };
   return withTransactionOn(db, async (tx) => {
     await acquireMoneyLock(tx);
     const requested = [
@@ -416,7 +436,7 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
         detachedImageKeys: [],
         deletedImageShortcodes: [],
       };
-    await args.beforeLock?.(tx, requested);
+    await hooks.beforeLock?.(tx, requested);
     const own: ShortcodeTable = SHORTCODE_TABLE[entity];
     const locked = await tx
       .select({ id: own.id })
@@ -429,28 +449,28 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
         ENTITY_NOT_FOUND_REASON[entity],
         `${ENTITY_LABEL[entity]} selected for deletion is no longer live.`,
       );
-    const ids = args.expand ? await args.expand(tx, requested) : requested;
+    const ids = hooks.expand ? await hooks.expand(tx, requested) : requested;
     const removedShortcodes = (
       await tx
         .select({ shortcode: own.shortcode })
         .from(own)
         .where(inArray(own.id, ids))
     ).map((row) => String(row.shortcode));
-    await args.beforeDelete?.(tx, ids);
+    await hooks.beforeDelete?.(tx, ids);
     const children = await applyDispositions(tx, {
       entity,
       ids,
       actor,
-      hooks: args,
+      hooks,
     });
     const removed = await removeEntity(tx, {
       entity,
       ids,
-      removal,
+      removal: hooks.removal ?? "soft",
       actor,
       children,
     });
-    await args.afterDelete?.(tx, ids);
+    await hooks.afterDelete?.(tx, ids);
     return { ids, shortcodes: removedShortcodes, ...removed };
   });
 };

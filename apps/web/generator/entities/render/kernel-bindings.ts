@@ -132,7 +132,19 @@ export const renderKernelBindingsArtifacts = (
       : "";
     return `${JSON.stringify(key)}: {titleSql: ${JSON.stringify(titleSql)}, load: ${lazyImport(requireRepositoryPort(entity))}${reports}}`;
   });
+  const keywords = Object.fromEntries(
+    entities
+      .filter((entity) => entity.searchKeywords.length)
+      .map((entity) => [entity.key, entity.searchKeywords]),
+  );
   return [
+    {
+      relativePath: "apps/web/src/server/generated/search-keywords.gen.ts",
+      source: rawSource(
+        generatedHeader +
+          `export const SEARCH_KEYWORDS = ${JSON.stringify(keywords)} as const;\n`,
+      ),
+    },
     {
       relativePath: "apps/web/src/server/generated/entity-loaders.gen.ts",
       source: rawSource(

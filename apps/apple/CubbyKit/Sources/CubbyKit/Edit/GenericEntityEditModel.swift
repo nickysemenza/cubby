@@ -119,7 +119,7 @@ public final class GenericEntityEditModel {
         return .object(values)
     }
 
-    /// The fields the editor shows: in the mode's payload roster and with a control.
+    /// The applicable controls in the mode's payload roster, before presentation rules.
     public var visibleFields: [FieldDescriptor] {
         editableFields(in: applicabilityRecord)
     }
@@ -135,17 +135,33 @@ public final class GenericEntityEditModel {
         }
     }
 
+    /// Presentation rules hide controls without changing the fields in the mutation roster.
+    public var presentedFields: [FieldDescriptor] {
+        let record = applicabilityRecord
+        let hidden = Set(
+            descriptor.presentation.hiddenWhen.flatMap { rule -> [String] in
+                let value = record.recordValue(rule.field)
+                let present: Bool
+                if let text = value?.stringValue ?? value?["id"]?.stringValue {
+                    present = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                } else {
+                    present = value?.arrayValue != nil || value?.objectValue != nil
+                }
+                return present == rule.present ? rule.fields : []
+            })
+        return editableFields(in: record).filter { !hidden.contains($0.key) }
+    }
+
     /// The compiled editor sections (every controlled field placed once; `main` untitled), each
     /// listing only its fields that are visible in this mode.
     public var sections: [EditSection] {
-        let visibleKeys = Set(visibleFields.map(\.key))
+        let visibleKeys = Set(presentedFields.map(\.key))
         return descriptor.presentation.editSections.compactMap { section in
             let fields = section.fields.filter { visibleKeys.contains($0) }
             return fields.isEmpty
                 ? nil
                 : EditSection(
-                    id: section.id, title: section.title, fields: fields,
-                    collapsed: section.collapsed)
+                    id: section.id, title: section.title, fields: fields)
         }
     }
 
@@ -448,7 +464,7 @@ public final class GenericEntityEditModel {
             var named: [String: String] = [:]
             var nested: [String: [[String]: String]] = [:]
             var unplaced: [String] = []
-            let visibleKeys = Set(visibleFields.map(\.key))
+            let visibleKeys = Set(presentedFields.map(\.key))
             for issue in issues {
                 // Kernel command validation includes the mutation's `data` envelope; domain
                 // validation starts at the field. Do not guess a key from deeper positions.

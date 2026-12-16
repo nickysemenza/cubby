@@ -172,6 +172,24 @@ const { definition, readSchemas } = defineEntityModel({
   table: "SpendingCategory",
   identifiers: { brand: "SpendingCategoryId", shortcode: "SPC-" },
   presentation: {
+    edit: {
+      sections: [
+        {
+          id: "defaults",
+          title: "Defaults",
+          fields: [
+            "itemizationExpectation",
+            "productExpectation",
+            "stockTracked",
+          ],
+        },
+        {
+          id: "organization",
+          title: "Organization",
+          fields: ["parentId", "emoji"],
+        },
+      ],
+    },
     recordEmojiField: "emoji",
     titleField: "name",
     domain: "finance",

@@ -9,6 +9,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { shipment as searchTableshipment } from "~/server/db/schema";
 import { shipment } from "~/server/db/schema";
+import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
 import type {
   EmbeddingLoadOptions,
   SearchableEntityText,
@@ -51,7 +52,7 @@ const loadEmbeddingText = async (
 export const shipmentSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.shipment}, s.id::text, s.shortcode, s.name, s."trackingNumber",
-        s.purpose, ARRAY[]::text[], ARRAY[s."orderId", s.notes]::text[]
+        s.purpose, ARRAY[]::text[], ${storedKeywords("shipment", "s")}
       FROM "Shipment" s WHERE ${notDeleted(alias(searchTableshipment, "s"))} AND ${entitySchema.enum.shipment} IN (${types}) AND ${requested?.match({ entity: "shipment", id: sql`s.id` }) ?? sql`TRUE`} AND ${bounded(sql`s."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

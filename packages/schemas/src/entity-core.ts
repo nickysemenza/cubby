@@ -2,12 +2,7 @@ import { z } from "zod";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 
-/**
- * The closed entity vocabulary, from the generated roster of declarations.
- * `ENTITY_KEYS` is emitted before declarations load and is a bare `as const` tuple with no `Entity` constraint, so it
- * can be the leaf every other generated roster (all `satisfies
- * Record<Entity, …>`) derives from without a circular initializer.
- */
+/** Identity keys load independently of declarations, which themselves use Entity. */
 export const entitySchema = withNativeMeta(z.enum(ENTITY_KEYS), {
   swiftType: "CubbyAPISupport.EntityKey",
 });

@@ -1,4 +1,9 @@
-import { tsModule, tsReference } from "../../artifacts.ts";
+import {
+  generatedHeader,
+  rawSource,
+  tsModule,
+  tsReference,
+} from "../../artifacts.ts";
 import {
   EntityDeclarationError,
   declaredGalleryEntities,
@@ -119,6 +124,59 @@ const ordinaryWriteFields = (
     return null;
   return fields.filter((field) => field !== null);
 };
+
+/** Opt-in only. Keep each concrete table and its inferred writer types together
+ * so no dynamic lookup or widening is needed in the kernel. */
+function storedRepository(entity: CompiledEntity): EntityArtifacts[] {
+  const { key, ports } = entity;
+  if (
+    ports.repository?.module !==
+    `~/server/generated/entity-repository.${key}.gen`
+  )
+    return [];
+  if (
+    !/^[a-z][a-zA-Z0-9]*$/u.test(key) ||
+    !entity.table ||
+    !entity.shortcode ||
+    !ordinaryWriteFields(entity, "create") ||
+    !ordinaryWriteFields(entity, "update")
+  ) {
+    throw new EntityDeclarationError(
+      `${key}: stored repository requires ordinary stored create and update writers.`,
+    );
+  }
+  return [
+    {
+      relativePath: `apps/web/src/server/generated/entity-repository.${key}.gen.ts`,
+      source: rawSource(
+        generatedHeader +
+          `
+import { ${key}RawOut } from "@cubby/schemas/entity-contracts/${key}";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { ${key}RepositoryReadSchema, ${key}SchemaBindings } from "~/entity/generated/entity-schema-bindings.${key}.gen";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { ${key} as table } from "~/server/db/schema";
+import { asActor, createEntityCrud, defineRepository } from "~/server/entity-kernel/repo/repository";
+import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
+import { listScaffold } from "~/server/generic/list/repo/list";
+
+const scaffold = listScaffold("${key}", table, {readSchema: ${key}RepositoryReadSchema});
+const writers = ENTITY_STORED_WRITES.${key};
+const crud = createEntityCrud({
+  entity: "${key}", table, scaffold, output: ${key}RawOut,
+  toUpdate: (data: Awaited<ReturnType<typeof writers.update>>["data"]) => buildPartialUpdateValues(data),
+  auditUpdateFields: [...entityFieldModels.${key}.audit],
+});
+export const ${key}Repository = defineRepository("${key}", {
+  schemas: ${key}SchemaBindings, scaffold,
+  create: asActor(crud.createWriter(writers.create, (output, entityId) => ({ output, entityId }))),
+  update: asActor(crud.updateWriter(writers.update, (output, entityId) => ({ output, entityId }))),
+});
+`,
+      ),
+    },
+  ];
+}
 
 export const renderEntitySchemaArtifacts = (
   entities: readonly CompiledEntity[],
@@ -326,6 +384,7 @@ export const renderEntitySchemaArtifacts = (
 
   return [
     ...entitySchemaArtifacts,
+    ...schemaEntitySpecs.flatMap(storedRepository),
     {
       relativePath:
         "apps/web/src/entity/generated/entity-edit-validation-types.gen.ts",

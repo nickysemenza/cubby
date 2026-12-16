@@ -442,6 +442,7 @@ export type CompiledEntity = Readonly<{
   /** `capabilities.dataQuality`, or null for an unscored entity. */
   dataQuality: EntityDeclarationMetadata["capabilities"]["dataQuality"];
   /** `search.inputs`: related rows a search document reads (ADR 0021). */
+  searchKeywords: readonly string[];
   searchInputs: EntityDeclarationMetadata["search"]["inputs"];
   /** `capabilities.classificationPolicies`; validated cross-entity. */
   classificationPolicies: EntityDeclarationMetadata["capabilities"]["classificationPolicies"];

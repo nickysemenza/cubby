@@ -8,6 +8,17 @@ export const purchasePresentation = defineEntityPresentation({
     // order is classified follows.
     sections: [
       {
+        id: "currency",
+        title: "Currency",
+        fields: [
+          "sourceCurrency",
+          "sourceStatedTotalMinor",
+          "fxStatus",
+          "fxRate",
+          "fxRateDate",
+        ],
+      },
+      {
         id: "order",
         title: "Order",
         fields: [

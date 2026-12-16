@@ -149,6 +149,20 @@ const buildMetadataSchemas = () => {
         return { ...section, fields };
       });
       const { repository, reports, ...ports } = extensions.ports;
+      if (
+        repository === "stored" &&
+        (reports ||
+          !table ||
+          declaration.search.enabled ||
+          declaration.capabilities.merge)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["extensions", "ports", "repository"],
+          message:
+            "stored requires a table and no custom search, report or merge operation",
+        });
+      }
       return {
         ...declaration,
         presentation: {
@@ -163,7 +177,10 @@ const buildMetadataSchemas = () => {
               repository === null
                 ? null
                 : {
-                    module: repository,
+                    module:
+                      repository === "stored"
+                        ? `~/server/generated/entity-repository.${declaration.key}.gen`
+                        : repository,
                     export: `${declaration.key}Repository`,
                   },
             reports:

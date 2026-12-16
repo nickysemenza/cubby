@@ -1018,7 +1018,6 @@ const compileEditSections = (
   const main: CompiledEditSection = {
     id: "main",
     title: null,
-    collapsed: false,
     fields: fieldModel.fields
       .filter(
         (field) =>
@@ -1031,10 +1030,7 @@ const compileEditSections = (
   };
   const declared = sections.some((section) => section.id === "main")
     ? sections
-    : [
-        { id: "main", title: null, fields: null, collapsed: false },
-        ...sections,
-      ];
+    : [{ id: "main", title: null, fields: null }, ...sections];
   return declared
     .map((section) =>
       section.fields === null
@@ -1043,7 +1039,6 @@ const compileEditSections = (
             id: section.id,
             title: section.title,
             fields: section.fields,
-            collapsed: section.collapsed,
           },
     )
     .filter((section) => section.fields.length > 0);

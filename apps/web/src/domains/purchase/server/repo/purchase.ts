@@ -213,6 +213,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
+  readMutationById,
   type MutationReceipt,
   createEntityReader,
   defineMutationWriter,
@@ -905,10 +906,7 @@ export const createPurchase = defineMutationWriter({
     db: Database,
     _data: PurchaseCreateInput,
     _actor: ActorContext,
-  ) => ({
-    output: await readPurchaseById(db, receipt.entityId),
-    entityId: receipt.entityId,
-  }),
+  ) => readMutationById(readPurchaseById, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -2809,11 +2807,11 @@ export const removePurchases = (
       entity: "purchase",
       ids,
       actor,
-      ...(await DECLARED_EDGE_DELETE_HOOKS.purchase({
+      factoryHooks: await DECLARED_EDGE_DELETE_HOOKS.purchase({
         ids,
         affectedTransactionIds,
         actor,
-      })),
+      }),
     });
     return {
       financialTransactionIds: affectedTransactionIds,

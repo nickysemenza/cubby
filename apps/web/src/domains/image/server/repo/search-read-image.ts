@@ -8,6 +8,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { image as searchTableimage } from "~/server/db/schema";
 import { aiAnalysis, image } from "~/server/db/schema";
+import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
 import type {
   EmbeddingLoadOptions,
   SearchableEntityText,
@@ -52,7 +53,7 @@ export const imageSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.image}::text AS "entityKind", i."id"::text AS "entityId", i."shortcode",
         i.filename AS title, NULL::text AS subtitle, ${entitySchema.enum.image}::text AS "typeHint",
-        ARRAY[]::text[] AS aliases, ARRAY[i."contentType"]::text[] AS keywords
+        ARRAY[]::text[] AS aliases, ${storedKeywords("image", "i")} AS keywords
       FROM "Image" i WHERE ${notDeleted(alias(searchTableimage, "i"))} AND ${entitySchema.enum.image} IN (${types}) AND ${requested?.match({ entity: "image", id: sql`i."id"` }) ?? sql`TRUE`} AND ${bounded(sql`i."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

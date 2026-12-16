@@ -34,6 +34,25 @@ export const { definition, readSchemas } = defineEntityModel({
   table: "Planting",
   identifiers: { brand: "PlantingId", shortcode: "PLT-" },
   presentation: {
+    edit: {
+      sections: [
+        {
+          id: "schedule",
+          title: "Schedule",
+          fields: [
+            "plannedWindow",
+            "season",
+            "plannedTransplantOn",
+            "transplantedOn",
+          ],
+        },
+        {
+          id: "connections",
+          title: "Connections",
+          fields: ["sourceProductId", "taskId"],
+        },
+      ],
+    },
     searchFacts: ["season", "quantity"],
     titleField: "displayName",
     domain: "garden",

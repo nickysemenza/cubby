@@ -795,11 +795,14 @@ const presentationJSON = (
             milestones: [...list.timeline.lifecycle.milestones],
             end: list.timeline.lifecycle.end ?? null,
           },
+    hiddenWhen: edit.hiddenWhen.map((rule) => ({
+      ...rule,
+      fields: [...rule.fields],
+    })),
     editSections: edit.sections.map((section) => ({
       id: section.id,
       title: section.title,
       fields: [...section.fields],
-      collapsed: section.collapsed,
     })),
     // The filter a fresh list opens with, as the same wire patch.
     initialFilters: savedViewFilters(

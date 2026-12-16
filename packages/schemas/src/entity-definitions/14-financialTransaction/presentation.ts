@@ -5,15 +5,17 @@ export const financialTransactionPresentation = defineEntityPresentation({
   edit: {
     sections: [
       {
-        id: "schedule",
-        title: "Schedule",
-        fields: ["transactionDate", "postedDate"],
-      },
-      {
         id: "identity",
         title: "Identity",
         fields: ["merchant"],
       },
+      { id: "main" },
+      {
+        id: "schedule",
+        title: "Schedule",
+        fields: ["transactionDate", "postedDate"],
+      },
+
       {
         id: "details",
         title: "Details",
