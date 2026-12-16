@@ -186,6 +186,144 @@ describe("cashFlowProjection", () => {
     ]);
   });
 
+  it("takes the observed range from recorded months only and flags incomplete ones", async () => {
+    await spend("first", 40, "2025-11-03");
+    await spend("priced", 90, "2026-02-03");
+    await spend("unpriced sibling", null, "2026-02-04");
+    const { history, totals } = await project6();
+    // Ten empty months no longer read as a $0 minimum, but still average in.
+    expect(history.minimum).toMatchObject({ month: "2025-11", recorded: 40 });
+    expect(history.maximum).toMatchObject({
+      month: "2026-02",
+      recorded: 90,
+      hasUnpricedExpenses: true,
+    });
+    expect(history).toMatchObject({ recordedMonths: 2, incompleteMonths: 1 });
+    expect(totals.baselineMonthly).toBe(10.83);
+  });
+
+  it("keeps the window's first month as the range when nothing is recorded", async () => {
+    const { history } = await project6();
+    expect(history).toMatchObject({
+      recordedMonths: 0,
+      incompleteMonths: 0,
+      minimum: { month: "2025-10", hasRecordedAmounts: false },
+      maximum: { month: "2025-10", hasRecordedAmounts: false },
+    });
+  });
+
+  it("keeps conflicting explicit and derived dates out of the schedule", async () => {
+    const parent = await projectRow("conflicting dates", {
+      costEstimate: 100,
+      endDate: "2027-01-01",
+    });
+    await projectRow("later child", {
+      parentProjectId: parent.id,
+      startDate: "2027-02-01",
+    });
+    const out = await project6();
+    expect(out.envelopes).toHaveLength(0);
+    expect(out.unscheduled).toMatchObject([
+      { id: parent.shortcode, dateConflict: true, remaining: 100 },
+    ]);
+  });
+
+  it("plans an extra sub-project beside its parent and draws each down once", async () => {
+    const parent = await projectRow("inclusive parent", {
+      costEstimate: 1000,
+      costEstimateUpper: 1250,
+      endDate: "2027-02-01",
+    });
+    const included = await projectRow("included part", {
+      costEstimate: 300,
+      parentProjectId: parent.id,
+    });
+    const extra = await projectRow("extra part", {
+      costEstimate: 200,
+      estimateMode: "extra",
+      parentProjectId: parent.id,
+      endDate: "2027-02-01",
+    });
+    await spend("included spend", 100.1, "2026-09-02", {
+      projectId: included.id,
+    });
+    await spend("extra spend", 50.2, "2026-09-02", { projectId: extra.id });
+    await spend("extra credit", -10.05, "2026-09-03", { projectId: extra.id });
+    await spend("unpriced", null, "2026-09-03", { projectId: extra.id });
+    const out = await project6();
+    const byId = new Map(out.envelopes.map((row) => [String(row.id), row]));
+    expect(byId.size).toBe(2);
+    expect(byId.get(parent.shortcode)).toMatchObject({
+      estimate: 1000,
+      estimateUpper: 1250,
+      actual: 100.1,
+      budgetBalance: 899.9,
+      remainingUpper: 1149.9,
+      unpricedExpenseCount: 0,
+    });
+    expect(byId.get(extra.shortcode)).toMatchObject({
+      estimate: 200,
+      estimateUpper: null,
+      actual: 40.15,
+      budgetBalance: 159.85,
+      unpricedExpenseCount: 1,
+    });
+    expect(out.totals.upperEstimateExtra).toBe(250);
+    expect(out.estimateCoverage.projectsCovered).toBe(3);
+  });
+
+  it("plans a live sub-project whose estimated parent is done", async () => {
+    const parent = await projectRow("finished parent", {
+      status: "done",
+      costEstimate: 1000,
+    });
+    const child = await projectRow("live child", {
+      costEstimate: 200,
+      parentProjectId: parent.id,
+      endDate: "2027-02-01",
+    });
+    const out = await project6();
+    expect(out.envelopes).toMatchObject([
+      { id: child.shortcode, estimate: 200, remaining: 200 },
+    ]);
+  });
+
+  it("separates foreign spend still priced at an estimated rate", async () => {
+    const trip = await projectRow("trip", { costEstimate: 500 });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic foreign vendor",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-02",
+      sourceCurrency: "EUR",
+      fxStatus: "estimated",
+      fxRate: 1.1,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "synthetic foreign line",
+      cost: nullableWholeCentToMinor(110),
+      sourceCurrency: "EUR",
+      sourceCostMinor: 10_000,
+      date: "2026-09-02",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      purchaseId: purchase.id,
+      projectId: trip.id,
+    });
+    await spend("settled", 40, "2026-09-03", { projectId: trip.id });
+    const out = await project6();
+    expect(out.unscheduled).toMatchObject([
+      {
+        id: trip.shortcode,
+        actual: 150,
+        remaining: 350,
+        rateEstimatedSpend: 110,
+      },
+    ]);
+  });
+
   it("moves a signed commitment once and keeps the current plan and horizon total", async () => {
     const budget = await projectRow("inclusive", {
       costEstimate: 500,

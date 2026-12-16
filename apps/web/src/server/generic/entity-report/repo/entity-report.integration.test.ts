@@ -199,10 +199,18 @@ describe("entity report", () => {
     const [subProjects] = blocksOf(blocks, "table");
     expect(subProjects).toMatchObject({
       title: "Sub-projects",
+      columns: [
+        "Sub-project",
+        "Estimate",
+        "Actual",
+        "Committed",
+        "Remaining",
+        "Parent estimate",
+      ],
       rows: [
         {
           id: child.id,
-          cells: ["Budget child", "—", "$100.00", "$50.00", "—"],
+          cells: ["Budget child", "—", "$100.00", "$50.00", "—", "Included"],
         },
       ],
     });

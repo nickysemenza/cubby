@@ -48,6 +48,7 @@ import {
   hasMissingAlternatives,
   supportedNutritionPoint,
 } from "./meal-measurement";
+import { PreparationDecisionImpact } from "./meal-preparation/decision-impact";
 import { PortionSheet } from "./meal-preparation/portion-sheet";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
@@ -56,6 +57,7 @@ import {
   buildShoppingColumns,
   buildShoppingRows,
   partitionShoppingRows,
+  shoppingCostInputs,
 } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -293,14 +295,7 @@ function MealMatrixMode({ meal }: { meal: MealDetail }) {
     return {
       toBuy: toBuy.length,
       onHand: matrixModel.buyRows.length - toBuy.length,
-      summary: computeDualCost(
-        toBuy.map((row) => ({
-          estimatedCost: row.item.estimatedCost,
-          checkoutCost: row.item.checkoutCost,
-          shortfall: row.shortfall,
-          presentation: row.item.presentation,
-        })),
-      ),
+      summary: computeDualCost(shoppingCostInputs(toBuy)),
     };
   }, [matrixModel]);
 
@@ -613,10 +608,22 @@ function LeftoverOverlays({
           onSave={preparation.save}
           isUpdatingDecisions={preparation.isUpdatingDecisions}
           onUpdateDecisions={(decisions) =>
-            preparation.updateDecisions(selected.mealRecipeId, decisions)
+            preparation.setDecisionReview({
+              mealId: selected.sourceMeal.id,
+              mealRecipeId: selected.mealRecipeId,
+              previous: selected.decisions,
+              decisions,
+            })
           }
         />
       ) : null}
+      {preparation.decisionReview && (
+        <PreparationDecisionImpact
+          request={preparation.decisionReview}
+          onDismiss={() => preparation.setDecisionReview(null)}
+          onSave={preparation.saveDecisions}
+        />
+      )}
     </>
   );
 }

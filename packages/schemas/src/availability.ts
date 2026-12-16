@@ -120,12 +120,28 @@ const quantityPresentationOut = z.object({
 });
 export type QuantityPresentation = z.infer<typeof quantityPresentationOut>;
 
+/** The exact product chosen for a need. `name` is null when it isn't linked to the ingredient. */
+const chosenProductOut = z.object({
+  id: productShortcode,
+  name: z.string().nullable(),
+});
+
+/** What sets apart two rows of one ingredient. Absent on an ordinary row. */
+const needIdentity = {
+  product: chosenProductOut.nullable().optional(),
+  /** The alternate ingredient meeting this need in place of `name`. */
+  alternateName: z.string().nullable().optional(),
+};
+
 const ingredientAvailabilityOut = z.object({
+  ...needIdentity,
   ingredientId: ingredientShortcode.nullable(),
   name: z.string(),
   need: amount.nullable(),
   basisUnit: z.string().nullable(),
   needValue: z.number().nullable(),
+  /** High bound of a ranged need. `status` and `covered` read the low bound, `needValue`. */
+  needUpperValue: z.number().nullable().optional(),
   haveValue: z.number().nullable(),
   status: ingredientAvailabilityStatus,
   usuallyOnHand: z.boolean(),
@@ -146,13 +162,32 @@ const ingredientAvailabilityOut = z.object({
 });
 export type IngredientAvailability = z.infer<typeof ingredientAvailabilityOut>;
 
+/** The ingredient, plus the exact product or alternate that sets its row apart. */
+export const needRowLabel = (
+  row: Pick<IngredientAvailability, "name" | "product" | "alternateName">,
+): string => {
+  if (row.product)
+    return `${row.name} · ${row.product.name ?? "unlinked product"}`;
+  return row.alternateName
+    ? `${row.name} · using ${row.alternateName}`
+    : row.name;
+};
+
 export const aggregatedNeedOut = z.object({
+  /**
+   * Unique among the rows, and stable for check-off. The ingredient id unless
+   * the ingredient spans several rows (an exact product, an alternate).
+   */
+  key: z.string().optional(),
+  ...needIdentity,
   ingredientId: ingredientShortcode.nullable(),
   name: z.string(),
   /** Category name of the ingredient's primary linked product (for aisle grouping). */
   categoryName: z.string().nullable(),
   basisUnit: z.string().nullable(),
   needValue: z.number().nullable(),
+  /** High bound of a ranged need. `status` and `covered` read the low bound, `needValue`. */
+  needUpperValue: z.number().nullable().optional(),
   haveValue: z.number().nullable(),
   status: ingredientAvailabilityStatus,
   usuallyOnHand: z.boolean(),
@@ -161,7 +196,13 @@ export const aggregatedNeedOut = z.object({
   quantityIssues: z.array(quantityIssue),
   shortfall: z.number().nullable(),
   /**
-   * What the fractional shortfall would cost to consume, in dollars.
+   * The most this could be short, when the need is a range stock does not fully
+   * cover. With `shortfall` at 0, buying is optional.
+   */
+  shortfallUpper: z.number().nullable().optional(),
+  /**
+   * What the fractional shortfall would cost to consume, in dollars. Prices
+   * `shortfallUpper` when present.
    *
    * Null whenever the answer isn't known — no product, no price, or no unit
    * path from the ingredient's basis unit to money. Deliberately NOT zero: a
@@ -170,9 +211,9 @@ export const aggregatedNeedOut = z.object({
    */
   estimatedCost: moneyNullable,
   /**
-   * What buying whole packages (with overages) to cover the shortfall would cost
-   * at checkout, in dollars. Falls back to `estimatedCost` when the item is sold
-   * by weight/bulk or lacks discrete package pricing.
+   * What buying whole packages (with overages) to cover the same quantity would
+   * cost at checkout, in dollars. Null when no package has a known price; never
+   * a copy of `estimatedCost`.
    */
   checkoutCost: moneyNullable,
   /** Multi-unit & retail-package presentation computed from the ingredient's product graph. */
@@ -190,6 +231,7 @@ export const aggregatedNeedOut = z.object({
        * Null for amount-less or incompatible-unit recipe contributions.
        */
       needValue: z.number().nullable(),
+      needUpperValue: z.number().nullable().optional(),
       /** The authored quantity, retained even when it cannot be summed. */
       amount: amount.nullable(),
       via: z.array(needViaOut),

@@ -14,7 +14,9 @@ import {
   type BatchAvailabilityGroup,
   buildAvailabilityGroupInput,
   evaluateBatchAvailabilityGroups,
+  needGroupsFor,
   rewriteDerivedNeedsOntoSources,
+  withStockScope,
 } from "./availability.service";
 
 /**
@@ -98,6 +100,7 @@ const need = (
   usage: null,
   densityQualifier: null,
   coProductPart: null,
+  productId: null,
   alternateOptions: [],
 });
 
@@ -370,5 +373,120 @@ describe("batch availability groups", () => {
     expect(groups[8]!.group.alternates?.[0]?.products[0]).toBe(
       groups[9]!.group.alternates?.[0]?.products[0],
     );
+  });
+});
+
+describe("exact products and alternates", () => {
+  const amounted = (c: Contribution, amount: Amount) => ({ ...c, amount });
+  const orRice = (c: Contribution): Contribution => ({
+    ...c,
+    alternateOptions: [
+      {
+        optionIndex: 1,
+        ingredientId: rice.id,
+        name: rice.name,
+        amount: g(80),
+        coProductPart: null,
+      },
+    ],
+  });
+
+  it("sends only the chosen product and leaves its line on its ingredient", () => {
+    const bottled = limeJuice.product[0]!.id;
+    const pinned = { ...need(limeJuice, g(100), 0), productId: bottled };
+    rewrite([pinned]);
+    expect(pinned.ingredientId).toBe(limeJuice.id);
+
+    const group = buildAvailabilityGroupInput(
+      "juice",
+      limeJuice.id,
+      [amounted(pinned, g(100))],
+      ingMap,
+      new Map(),
+    );
+    expect(group.pinned).toBe(true);
+    expect(group.products.map((p) => p.product.id)).toEqual([bottled]);
+
+    const elsewhere = buildAvailabilityGroupInput(
+      "juice",
+      limeJuice.id,
+      [amounted({ ...pinned, productId: rice.product[0]!.id }, g(100))],
+      ingMap,
+      new Map(),
+    );
+    expect(elsewhere.products).toEqual([]);
+  });
+
+  it("splits off only the lines an alternate covers", () => {
+    const lines = [
+      amounted(need(limes, g(100), 0), g(100)),
+      amounted(orRice(need(limes, g(100), 1)), g(100)),
+    ];
+    const inventory = stock([
+      [limes, g(60)],
+      [rice, g(500)],
+    ]);
+    const group = buildAvailabilityGroupInput(
+      limes.id,
+      limes.id,
+      lines,
+      ingMap,
+      inventory,
+    );
+    expect(group.alternates?.[0]).toMatchObject({
+      need_indices: [1],
+      needs: [{ line_index: 1, amount: { value: 80 } }],
+    });
+
+    const rows = needGroupsFor(
+      limes.id,
+      limes.id,
+      lines,
+      lines,
+      evaluateAvailability({ groups: [group] }).groups[0],
+      ingMap,
+    );
+    expect(
+      rows.map((row) => [
+        row.alternateName,
+        row.result?.status,
+        row.result?.need_value,
+        row.result?.sources.map((source) => source.line_index),
+      ]),
+    ).toEqual([
+      [null, "short", 100, [0]],
+      ["Rice", "ok", 80, [1]],
+    ]);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(2);
+  });
+
+  it("shares a shelf only between groups that name the same product", () => {
+    const group = (ing: AvailabilityIngredient, c: Contribution) =>
+      buildAvailabilityGroupInput(
+        ing.id,
+        ing.id,
+        [amounted(c, g(100))],
+        ingMap,
+        stock([[rice, g(100)]]),
+      );
+    const apart = withStockScope(
+      [
+        group(limes, need(limes, g(100), 0)),
+        group(rice, need(rice, g(100), 0)),
+      ],
+      "plan",
+    );
+    expect(apart.every((entry) => !("stock_scope" in entry))).toBe(true);
+
+    const shared = withStockScope(
+      [
+        group(limes, orRice(need(limes, g(100), 0))),
+        group(rice, need(rice, g(100), 1)),
+      ],
+      "plan",
+    );
+    const [limesRow, riceRow] = evaluateAvailability({ groups: shared }).groups;
+    expect(riceRow?.status).toBe("ok");
+    expect(limesRow?.status).not.toBe("ok");
   });
 });

@@ -109,7 +109,7 @@ struct QuickLogFoodSheet: View {
     @State private var selectedHit: NutritionDiaryModel.FoodSearchHit?
     @State private var selectedRecent: RecentFrequentFood?
     @State private var selectedRecipe: RecipeQuickLogSheet.Recipe?
-    @State private var catalogNutrition: CatalogFoodNutrition?
+    @State private var loadedCatalogNutrition: (request: CatalogRequest, nutrition: CatalogFoodNutrition)?
     @State private var showingNutritionEditor = false
     @State private var catalogRevision = 0
     private struct MemberAmountDraft: Equatable {
@@ -321,6 +321,20 @@ struct QuickLogFoodSheet: View {
     }
 
     private var previewImpacts: [BudgetImpactPreview] {
+        guard !selectedPersonID.isEmpty else { return [] }
+        let editedID = editing?.food.id
+        if mode == .search, let comparison = catalogNutrition?.ingredientComparison {
+            var portions: [String: MacroRollup] = [:]
+            if let amount = parsedAmount {
+                portions[selectedPersonID] = comparison.preview(
+                    quantity: amount.value, unit: amount.unit, estimated: isEstimate)
+            }
+            if logForBoth, let other = otherPerson, let amount = secondAmount {
+                portions[other.id] = comparison.preview(
+                    quantity: amount.value, unit: amount.unit, estimated: isEstimate)
+            }
+            return model.budgetImpacts(portionsByPerson: portions) { $0.id == editedID }
+        }
         let portion: MacroRollup?
         if mode == .quickMacros {
             let nutrients = quickMacrosNutrients
@@ -342,12 +356,11 @@ struct QuickLogFoodSheet: View {
         } else {
             portion = nil
         }
-        guard let portion, !selectedPersonID.isEmpty else { return [] }
+        guard let portion else { return [] }
         var portions = [selectedPersonID: portion]
         if logForBoth, let other = otherPerson {
             portions[other.id] = portion.scaled(by: secondPersonScale)
         }
-        let editedID = editing?.food.id
         return model.budgetImpacts(portionsByPerson: portions) { $0.id == editedID }
     }
 
@@ -384,9 +397,10 @@ struct QuickLogFoodSheet: View {
                     quickMacrosContent
                 }
 
-                if !previewImpacts.isEmpty {
+                let impacts = previewImpacts
+                if !impacts.isEmpty {
                     Section {
-                        BothBudgetsImpactCard(impacts: previewImpacts)
+                        BothBudgetsImpactCard(impacts: impacts)
                     }
                 }
             }
@@ -426,12 +440,14 @@ struct QuickLogFoodSheet: View {
                     ) { catalogRevision += 1 }
                 }
             }
-            .task(id: CatalogRequest(subject: catalogSubject, revision: catalogRevision)) {
-                catalogNutrition = nil
-                guard let catalogSubject else { return }
-                let value = await model.catalogNutrition(for: catalogSubject)
-                guard !Task.isCancelled else { return }
-                catalogNutrition = value
+            .task(id: catalogRequest) {
+                let request = catalogRequest
+                loadedCatalogNutrition = nil
+                guard let subject = request.subject,
+                    let value = await model.catalogNutrition(for: subject),
+                    !Task.isCancelled, request == catalogRequest
+                else { return }
+                loadedCatalogNutrition = (request, value)
             }
             .task(id: usualAmountRequest) {
                 await applyUsualAmounts()
@@ -710,7 +726,9 @@ struct QuickLogFoodSheet: View {
                     ) { preset in
                         CubbyButton(preset, role: .quiet) {
                             let unit =
-                                selectedUsdaUnit ?? ((preset == "1" || preset == "2") ? "serving" : "g")
+                                selectedUsdaUnit
+                                ?? ((preset == "1" || preset == "2")
+                                    ? "serving" : catalogNutrition?.ingredientComparison?.unit ?? "g")
                             if usesMemberDrafts {
                                 setMemberDraft(
                                     personID: selectedPersonID, valueText: preset, unit: unit, edited: true)
@@ -723,7 +741,11 @@ struct QuickLogFoodSheet: View {
                 }
             }
 
-            if let source = editing?.food.sourceLabel ?? catalogNutrition?.source ?? selectedSourceLabel {
+            let source =
+                catalogNutrition?.ingredientComparison == nil
+                ? editing?.food.sourceLabel ?? catalogNutrition?.source ?? selectedSourceLabel
+                : catalogNutrition?.source
+            if let source {
                 LabeledContent("Nutrition source", value: source)
             }
             if let nutrition = catalogNutrition, !nutrition.facts.isEmpty {
@@ -732,6 +754,19 @@ struct QuickLogFoodSheet: View {
             }
             nutritionMappingNotice
             Toggle("Rough estimate", isOn: $isEstimate)
+            if let comparison = catalogNutrition?.ingredientComparison, let amount = parsedAmount {
+                if amount.unit.lowercased() == comparison.unit {
+                    DisclosureGroup("Nutrition preview") {
+                        IngredientNutritionFacts(
+                            comparison: comparison, quantity: amount.value, estimated: isEstimate
+                        )
+                        .padding(.top, CubbyTokens.Space.xs)
+                    }
+                } else {
+                    Text("Nutrition preview is available in \(comparison.unitLabel).")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -747,13 +782,22 @@ struct QuickLogFoodSheet: View {
         let revision: Int
     }
 
+    private var catalogRequest: CatalogRequest {
+        CatalogRequest(subject: catalogSubject, revision: catalogRevision)
+    }
+
+    private var catalogNutrition: CatalogFoodNutrition? {
+        guard let loadedCatalogNutrition, loadedCatalogNutrition.request == catalogRequest else { return nil }
+        return loadedCatalogNutrition.nutrition
+    }
+
     @ViewBuilder private var nutritionMappingNotice: some View {
         if let nutrition = catalogNutrition {
             if !nutrition.hasCalories {
                 NutritionWarningLine(
                     message: "Calories are unavailable for this food. You can still log the amount.")
                 Button("Review nutrition and serving mapping") { showingNutritionEditor = true }
-            } else if nutrition.servingWeight == nil,
+            } else if nutrition.ingredientComparison == nil, nutrition.servingWeight == nil,
                 (usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit) == "serving",
                 nutrition.basis?.localizedCaseInsensitiveContains("100 g") == true
             {
@@ -829,13 +873,14 @@ struct QuickLogFoodSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(recipe.name).font(.subheadline.weight(.medium))
                 if let kcal = recipe.kcalPerServing {
-                    Text("\(NutritionFormat.kcal(kcal)) kcal / serving")
+                    let range = MeasuredBounds(lower: kcal, upper: recipe.kcalPerServingUpper)
+                    Text("\(MeasuredText.figure(range, style: .calories)) kcal / serving")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let prep = recipe.recentPreparation {
                     let caption = FoodIdentityPresentation.leftovers(
-                        cookedOn: prep.cookedOn.rawValue, grams: prep.remainingGrams,
-                        servings: prep.remainingServings.map { MeasuredBounds($0) })
+                        cookedOn: prep.cookedOn.rawValue, grams: prep.gramsLeft,
+                        servings: prep.servingsLeft)
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         Image(.history).accessibilityHidden(true)
                         Text("Leftovers · \(caption)")

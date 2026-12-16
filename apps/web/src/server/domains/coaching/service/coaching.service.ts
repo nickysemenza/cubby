@@ -217,7 +217,7 @@ function extractEstimateValue(estimate: MeasureEstimate): number | null {
 }
 
 /** Bumped whenever `extractDiaryDay` output changes shape or meaning. */
-const DIARY_EXTRACT_VERSION = "d4";
+const DIARY_EXTRACT_VERSION = "d5";
 const DIARY_CACHE_TTL_MS = 21 * 24 * 60 * 60 * 1000;
 const DIARY_CACHE_JITTER_DAYS = 7;
 /** Dirty days closer than this are hydrated in one range read. */

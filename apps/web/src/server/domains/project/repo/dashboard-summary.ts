@@ -18,6 +18,7 @@ import {
   rawProjectOut,
   rawTaskOut,
 } from "@cubby/schemas/work-raw-read";
+import { cents, dollars } from "@cubby/shared";
 import type { SQL } from "drizzle-orm";
 import {
   and,
@@ -48,6 +49,7 @@ import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
 
 import { computeAttentionItems } from "./attention";
+import { projectEstimateCoverage } from "./budget";
 import {
   buildDashboardProjectWhere,
   buildUndatedProjectWhere,
@@ -58,8 +60,8 @@ import {
 import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
 import {
   collectDescendantIds,
+  countUnpricedExpenses,
   loadProjectSubtreeRollups,
-  projectEstimateCoverage,
   projectCompletionYear,
 } from "./subtree";
 
@@ -361,19 +363,29 @@ export async function projectDashboardSummary(
     }
     return true;
   });
-  const actualSpend = sumBy(scopeRoots, (id) => subtreeOf(id).actualSpent);
-  const committedSpend = sumBy(
-    scopeRoots,
-    (id) => subtreeOf(id).committedSpent,
-  );
+  const totalMoney = (value: (id: ProjectId) => number) =>
+    dollars(sumBy(scopeRoots, (id) => cents(value(id))));
+  const actualSpend = totalMoney((id) => subtreeOf(id).actualSpent);
+  const committedSpend = totalMoney((id) => subtreeOf(id).committedSpent);
   const budgets = scopeRoots.map((id) =>
     projectEstimateCoverage(subtreeLoad, id),
   );
   const estimatedBudgets = budgets.filter((budget) => budget.estimate !== null);
   const estimateTotal =
     estimatedBudgets.length > 0
-      ? sumBy(estimatedBudgets, (budget) => budget.estimate ?? 0)
+      ? dollars(
+          sumBy(estimatedBudgets, (budget) => cents(budget.estimate ?? 0)),
+        )
       : null;
+  const estimateUpperTotal = estimatedBudgets.some(
+    (budget) => budget.estimateUpper !== null,
+  )
+    ? dollars(
+        sumBy(estimatedBudgets, (budget) =>
+          cents(budget.estimateUpper ?? budget.estimate ?? 0),
+        ),
+      )
+    : null;
   const estimateCoverage = {
     projectsWithEstimate: sumBy(budgets, (budget) => budget.projectsCovered),
     projectsInScope: sumBy(budgets, (budget) => budget.projectsInScope),
@@ -442,6 +454,11 @@ export async function projectDashboardSummary(
       actualSpend,
       committedSpend,
       estimateTotal,
+      estimateUpperTotal,
+      unpricedExpenseCount: countUnpricedExpenses(
+        subtreeLoad,
+        expandedProjectIds,
+      ),
       estimateCoverage,
       forwardCommittedSpend,
     },

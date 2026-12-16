@@ -19,6 +19,8 @@ interface DirectAgg {
   itemCount: number;
   priced: number;
   missingPricing: number;
+  missingConversion: number;
+  unknownValuation: number;
   miscNoPrice: number;
   /** Fixed installations, tallied apart from the countable figures above. */
   installedValuation: number;
@@ -37,6 +39,8 @@ const emptyAgg = (): DirectAgg => ({
   itemCount: 0,
   priced: 0,
   missingPricing: 0,
+  missingConversion: 0,
+  unknownValuation: 0,
   miscNoPrice: 0,
   installedValuation: 0,
   installedItemCount: 0,
@@ -46,13 +50,13 @@ const emptyAgg = (): DirectAgg => ({
 
 /**
  * Compute every location's valuation rollup from the flat inventory + location
- * lists. An item counts as `priced` when its precomputed valuation is > 0, else
- * `miscNoPrice` for misc-named products, else `missingPricing`.
+ * lists. A computed amount, including zero, counts as priced.
  */
 export function rollupLocationValuations(
   entries: {
     locationId: LocationId;
     valuation: number | null;
+    valuationGap?: "price" | "conversion" | "unknown";
     placement?: "stock" | "installed";
     productName: string;
   }[],
@@ -75,15 +79,19 @@ export function rollupLocationValuations(
     // shelf is noise, and it would cap the pricing coverage meter forever.
     if (e.placement === "installed") {
       agg.installedItemCount += 1;
-      if (e.valuation != null && e.valuation > 0) {
+      if (e.valuation !== null) {
         agg.installedValuation += e.valuation;
       }
       continue;
     }
     agg.itemCount += 1;
-    if (e.valuation != null && e.valuation > 0) {
+    if (e.valuation !== null) {
       agg.valuation += e.valuation;
       agg.priced += 1;
+    } else if (e.valuationGap === "conversion") {
+      agg.missingConversion += 1;
+    } else if (e.valuationGap === "unknown") {
+      agg.unknownValuation += 1;
     } else if (isMiscProduct(e.productName)) {
       agg.miscNoPrice += 1;
     } else {
@@ -128,6 +136,8 @@ export function rollupLocationValuations(
     let totalItemCount = d.itemCount;
     let tPriced = d.priced;
     let tMissing = d.missingPricing;
+    let tConversion = d.missingConversion;
+    let tUnknown = d.unknownValuation;
     let tMisc = d.miscNoPrice;
     let totalInstalledValuation = d.installedValuation;
     let totalInstalledItemCount = d.installedItemCount;
@@ -143,6 +153,8 @@ export function rollupLocationValuations(
         totalItemCount += ct.totalItemCount;
         tPriced += ct.total.priced;
         tMissing += ct.total.missingPricing;
+        tConversion += ct.total.missingConversion ?? 0;
+        tUnknown += ct.total.unknownValuation ?? 0;
         tMisc += ct.total.miscNoPrice;
         totalInstalledValuation += ct.installed?.totalValuation ?? 0;
         totalInstalledItemCount += ct.installed?.totalItemCount ?? 0;
@@ -159,9 +171,17 @@ export function rollupLocationValuations(
       direct: {
         priced: d.priced,
         missingPricing: d.missingPricing,
+        missingConversion: d.missingConversion,
+        unknownValuation: d.unknownValuation,
         miscNoPrice: d.miscNoPrice,
       },
-      total: { priced: tPriced, missingPricing: tMissing, miscNoPrice: tMisc },
+      total: {
+        priced: tPriced,
+        missingPricing: tMissing,
+        missingConversion: tConversion,
+        unknownValuation: tUnknown,
+        miscNoPrice: tMisc,
+      },
       installed: {
         directValuation: round2(d.installedValuation),
         totalValuation: round2(totalInstalledValuation),

@@ -5,7 +5,6 @@
  */
 import type { LocationId } from "@cubby/schemas/identifiers";
 
-import { loadStoredInventoryValuations } from "~/server/domains/inventory/repo/valuation";
 import type {
   DerivedCompute,
   DerivedComputed,
@@ -14,10 +13,7 @@ import type {
 import { computeLocationValuations } from "./valuation";
 
 const locationRollupCompute: DerivedCompute = async (db, ids) => {
-  const rollups = await computeLocationValuations(
-    db,
-    await loadStoredInventoryValuations(db),
-  );
+  const rollups = await computeLocationValuations(db, true);
   const out = new Map<string, DerivedComputed>();
   for (const id of ids) {
     // SAFETY: the drain passes ids of `location.valuationRollup` marks only.

@@ -1,0 +1,140 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "2f3f8f6c-7865-498d-a963-59ea013aea0d",
+  "prevIds": [
+    "7d173b46-f130-4ae9-9e71-e24fd0d7a8ec"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Project",
+        "costEstimateUpper"
+      ],
+      "writes": [
+        "s|col|public.Project.costEstimateUpper",
+        "n|col|public.Project.costEstimateUpper",
+        "e|col|public.Project.costEstimateUpper"
+      ],
+      "reads": [
+        "n|tbl|public.Project",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Project",
+        "estimateMode"
+      ],
+      "writes": [
+        "s|col|public.Project.estimateMode",
+        "n|col|public.Project.estimateMode",
+        "e|col|public.Project.estimateMode"
+      ],
+      "reads": [
+        "n|tbl|public.Project",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Project"
+      ],
+      "writes": [
+        "s|ck|public.Project.Project_estimateMode_check",
+        "n|ck|public.Project.Project_estimateMode_check",
+        "e|ck|public.Project.Project_estimateMode_check",
+        "n|con|public.Project.Project_estimateMode_check"
+      ],
+      "reads": [
+        "n|tbl|public.Project",
+        "n|sch|public",
+        "n|col|public.Project.estimateMode"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Project"
+      ],
+      "writes": [
+        "s|ck|public.Project.Project_costEstimateUpper_check",
+        "n|ck|public.Project.Project_costEstimateUpper_check",
+        "e|ck|public.Project.Project_costEstimateUpper_check",
+        "n|con|public.Project.Project_costEstimateUpper_check"
+      ],
+      "reads": [
+        "n|tbl|public.Project",
+        "n|sch|public",
+        "n|col|public.Project.costEstimateUpper",
+        "n|col|public.Project.costEstimate"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Project",
+        "name": "costEstimateUpper",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Project",
+        "name": "estimateMode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'included'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Project",
+        "name": "Project_estimateMode_check",
+        "value": "\"estimateMode\" IN ('included', 'extra')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Project",
+        "name": "Project_costEstimateUpper_check",
+        "value": "\"costEstimateUpper\" IS NULL OR (\"costEstimate\" IS NOT NULL AND \"costEstimateUpper\" >= \"costEstimate\")",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

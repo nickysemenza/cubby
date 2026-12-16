@@ -18,7 +18,9 @@ package struct IngredientNutritionProductSlot: View {
 
     package var body: some View {
         if let comparison = IngredientNutritionComparison(row.raw["nutritionComparison"]) {
-            IngredientNutritionComparisonView(comparison: comparison)
+            IngredientNutritionComparisonView(
+                comparison: comparison,
+                recipeQuantity: comparison.recipeQuantity(from: row.raw["recipeUsages"]))
         } else if let chosen = row.raw["nutritionProduct"], let display = chosen["display"],
             display["title"]?.stringValue != nil
         {

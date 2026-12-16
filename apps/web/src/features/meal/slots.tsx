@@ -8,10 +8,7 @@ import {
   contributesToShoppingList,
   MEAL_KIND_LABELS,
 } from "@cubby/schemas/meal-classification";
-import {
-  recipeDecisions,
-  type RecipeDecisions,
-} from "@cubby/schemas/recipe-shared";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -45,6 +42,7 @@ import { Stack } from "~/ui/surfaces/stack";
 import { AddFoodDialog } from "./add-food-dialog";
 import { MealDependencyTree } from "./meal-dependency-tree";
 import { MealNutritionSummary } from "./meal-nutrition-summary";
+import { PreparationDecisionImpact } from "./meal-preparation/decision-impact";
 import { PortionSheet } from "./meal-preparation/portion-sheet";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
@@ -54,6 +52,7 @@ import {
   buildShoppingColumns,
   buildShoppingRows,
   partitionShoppingRows,
+  shoppingCostInputs,
 } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -124,10 +123,6 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
     onMutate: async (variables) => {
       await queryClient.cancelQueries({ queryKey: mealKey });
       const previous = queryClient.getQueryData<MealDetail | null>(mealKey);
-      const parsedDecisions =
-        variables.decisions !== undefined
-          ? recipeDecisions.parse(variables.decisions)
-          : undefined;
       patchMeal((current) => ({
         ...current,
         recipes: current.recipes.map((recipe) =>
@@ -135,9 +130,6 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
             ? {
                 ...recipe,
                 scale: variables.scale ?? recipe.scale,
-                ...(parsedDecisions !== undefined
-                  ? { decisions: parsedDecisions }
-                  : {}),
               }
             : recipe,
         ),
@@ -223,14 +215,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
 
   const mealCostSummary = useMemo(() => {
     if (!matrixModel) return null;
-    return computeDualCost(
-      matrixModel.buyRows.map((row) => ({
-        estimatedCost: row.item.estimatedCost,
-        checkoutCost: row.item.checkoutCost,
-        shortfall: row.shortfall,
-        presentation: row.item.presentation,
-      })),
-    );
+    return computeDualCost(shoppingCostInputs(matrixModel.buyRows));
   }, [matrixModel]);
 
   const leftoverPreparations = useMemo(
@@ -344,7 +329,18 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
           onUpdateDecisions={(
             mealRecipeId: MealRecipeId,
             decisions: RecipeDecisions,
-          ) => updateRecipe.mutate({ id: mealRecipeId, decisions })}
+          ) => {
+            const batch = meal.recipes.find(
+              (entry) => entry.id === mealRecipeId,
+            );
+            if (batch)
+              preparation.setDecisionReview({
+                mealId,
+                mealRecipeId,
+                previous: batch.decisions ?? undefined,
+                decisions,
+              });
+          }}
           onRemoveRecipe={(mealRecipeId: MealRecipeId) =>
             removeRecipe.mutate({ id: mealRecipeId })
           }
@@ -448,6 +444,7 @@ function MealPreparationOverlays({
   preparation: ReturnType<typeof useMealPreparationController>;
   currentMealId: MealShortcode;
 }) {
+  const selected = preparation.selectedPreparation;
   return (
     <>
       <Overlay
@@ -485,9 +482,9 @@ function MealPreparationOverlays({
           </Description>
         )}
       </Overlay>
-      {preparation.selectedPreparation ? (
+      {selected ? (
         <PortionSheet
-          source={preparation.selectedPreparation}
+          source={selected}
           currentMealId={currentMealId}
           targetMeals={preparation.targetMeals}
           eaters={preparation.eaters}
@@ -499,13 +496,22 @@ function MealPreparationOverlays({
           onSave={preparation.save}
           isUpdatingDecisions={preparation.isUpdatingDecisions}
           onUpdateDecisions={(decisions) =>
-            preparation.updateDecisions(
-              preparation.selectedPreparation!.mealRecipeId,
+            preparation.setDecisionReview({
+              mealId: selected.sourceMeal.id,
+              mealRecipeId: selected.mealRecipeId,
+              previous: selected.decisions,
               decisions,
-            )
+            })
           }
         />
       ) : null}
+      {preparation.decisionReview && (
+        <PreparationDecisionImpact
+          request={preparation.decisionReview}
+          onDismiss={() => preparation.setDecisionReview(null)}
+          onSave={preparation.saveDecisions}
+        />
+      )}
     </>
   );
 }

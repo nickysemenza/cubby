@@ -19,16 +19,12 @@ import type {
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 
-import { hasCurrentNutritionTotals } from "~/lib/nutrition-estimates";
 import {
   aggregateTotals,
   pendingTotals,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
-import {
-  hasNutritionAffectingDecisions,
-  hasRecipeProductChoices,
-} from "~/lib/recipe-decisions";
+import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import { mealCostLabel } from "~/server/generic/list/repo/list-display-labels";
 
@@ -56,16 +52,13 @@ type MealRecipeTotalsSource = {
 /**
  * The unscaled stored totals a planned occurrence contributes: its
  * decision-adjusted `decisionTotals` while its decisions change cost or
- * nutrition and the drain has stored them, else its recipe's `totals`. A
- * stale `decisionTotalsComputedAt` reads as stale, like a stale recipe.
- * Product choices require their own totals so the batch can never display
- * the unresolved recipe estimate as though it describes the chosen product.
+ * nutrition, else its recipe's `totals`. An adjusted batch stays pending
+ * until it has a calculation for its own decisions.
  */
 export const effectiveMealRecipeTotals = (
   entry: MealRecipeTotalsSource,
 ): { totals: StoredRecipeTotals | null; computedAt: Date | null } =>
-  (hasNutritionAffectingDecisions(entry.decisions) && entry.decisionTotals) ||
-  hasRecipeProductChoices(entry.decisions)
+  hasNutritionAffectingDecisions(entry.decisions)
     ? {
         totals: entry.decisionTotals,
         computedAt: entry.decisionTotalsComputedAt,
@@ -76,9 +69,9 @@ export const effectiveMealRecipeTotals = (
       };
 
 /**
- * True when an occurrence's decisions change its totals but no fresh stored
- * decision totals exist yet, so a reader that can afford the engine should
- * compute them live instead of reading the fallback.
+ * True when a reader should compute an occurrence's adjusted totals live.
+ * A published calculation for these decisions remains visible during version
+ * catch-up.
  */
 export const needsLiveDecisionTotals = (
   entry: Pick<
@@ -87,8 +80,7 @@ export const needsLiveDecisionTotals = (
   >,
 ): boolean =>
   hasNutritionAffectingDecisions(entry.decisions) &&
-  (!hasCurrentNutritionTotals(entry.decisionTotals) ||
-    entry.decisionTotalsComputedAt == null);
+  (entry.decisionTotals == null || entry.decisionTotalsComputedAt == null);
 
 const scaledMealRecipeTotals = (
   entry: MealRecipeTotalsSource & { scale: number },

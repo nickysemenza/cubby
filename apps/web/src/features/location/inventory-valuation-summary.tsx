@@ -2,7 +2,10 @@ import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelo
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 
 import { formatCurrency } from "~/lib/number-format";
-import { formatPricingCountsSummary } from "~/lib/pricing-counts";
+import {
+  formatPricingCountsSummary,
+  knownStockValue,
+} from "~/lib/pricing-counts";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Description } from "~/ui/primitives/description";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -28,13 +31,16 @@ export function InventoryValuationSummary({
   const pricingSummary = effectiveValuation
     ? formatPricingCountsSummary(effectiveValuation.direct)
     : null;
+  const directValue = effectiveValuation
+    ? knownStockValue(
+        effectiveValuation.directValuation,
+        effectiveValuation.directItemCount,
+        effectiveValuation.direct,
+      )
+    : null;
   const value = (
     <FieldRecordValue record={{ fields: { valuation } }} field="valuation">
-      {effectiveValuation === null ? (
-        <NoneValue />
-      ) : (
-        formatCurrency(effectiveValuation.directValuation)
-      )}
+      {directValue === null ? <NoneValue /> : formatCurrency(directValue)}
     </FieldRecordValue>
   );
 

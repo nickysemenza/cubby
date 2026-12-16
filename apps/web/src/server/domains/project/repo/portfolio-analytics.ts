@@ -25,6 +25,7 @@ import type {
   ProjectPortfolioAnalyticsOut,
   Trade,
 } from "@cubby/schemas/project";
+import { dollars } from "@cubby/shared";
 import {
   and,
   asc,
@@ -36,6 +37,7 @@ import {
   ne,
   sql,
 } from "drizzle-orm";
+import { sumBy } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -54,13 +56,19 @@ import {
   expenseSelectionForWhere,
 } from "~/server/domains/expense/repo/expense-derived-read";
 
+import { projectRateEstimatedCents } from "./analytics";
+import { projectBudgetBalance, projectEstimateCoverage } from "./budget";
 import {
   buildDashboardProjectWhere,
   completionScopeIds,
   completionYearScoped,
 } from "./dashboard-shared";
 import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
-import { loadProjectSubtreeRollups } from "./subtree";
+import {
+  collectDescendantIds,
+  countUnpricedExpenses,
+  loadProjectSubtreeRollups,
+} from "./subtree";
 
 const EMPTY_OUT: ProjectPortfolioAnalyticsOut = {
   costVsEstimate: [],
@@ -103,7 +111,10 @@ export async function projectPortfolioAnalytics(
   const shortcodeById = new Map(
     projectRows.map((r) => [r.id, parseShortcodeFor("project", r.shortcode)]),
   );
-  const subtreeLoad = wholeTree ?? (await loadProjectSubtreeRollups(db, ids));
+  const [subtreeLoad, rateEstimated] = await Promise.all([
+    wholeTree ?? loadProjectSubtreeRollups(db, ids),
+    projectRateEstimatedCents(db),
+  ]);
   const { subtreeRollups } = subtreeLoad;
 
   // Each row below is a SUBTREE rollup, so summing them across parents and
@@ -127,12 +138,29 @@ export async function projectPortfolioAnalytics(
       }
       parent = parentById.get(parent);
     }
+    const coverage = projectEstimateCoverage(subtreeLoad, id);
+    const memberIds = [
+      id,
+      ...collectDescendantIds(subtreeLoad.childrenByParent, id),
+    ];
+    const unpricedExpenseCount = countUnpricedExpenses(subtreeLoad, memberIds);
     return {
       projectId: shortcodeById.get(id)!,
       projectName: nameById.get(id) ?? "",
       actual: subtree.actualSpent,
       committed: subtree.committedSpent,
-      estimate: subtree.costEstimate,
+      estimate: coverage.estimate,
+      estimateUpper: coverage.estimateUpper,
+      credits: subtree.credits,
+      budgetBalance: projectBudgetBalance(
+        coverage,
+        subtree.spent,
+        unpricedExpenseCount,
+      ),
+      unpricedExpenseCount,
+      rateEstimatedSpend: dollars(
+        sumBy(memberIds, (memberId) => rateEstimated.get(memberId) ?? 0),
+      ),
       isScopeRoot,
     };
   });

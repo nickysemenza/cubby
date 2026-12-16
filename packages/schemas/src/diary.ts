@@ -126,6 +126,38 @@ const diaryMealTypeCount = z.object({
   entries: z.number().int().nonnegative(),
 });
 
+const diaryCalorieGapReason = z
+  .enum([
+    "no_data",
+    "yield_missing",
+    "totals_missing",
+    "totals_stale",
+    "partial",
+    "missing_alternatives",
+    "estimated",
+  ])
+  .meta({ id: "DiaryCalorieGapReason" });
+export type DiaryCalorieGapReason = z.infer<typeof diaryCalorieGapReason>;
+
+const diaryCalorieContributor = z
+  .object({
+    name: z.string(),
+    intakeState: mealIntakeState,
+    kcal: compactNutrientEstimate,
+    gapReasons: z.array(diaryCalorieGapReason),
+  })
+  .meta({ id: "DiaryCalorieContributor" });
+export type DiaryCalorieContributor = z.infer<typeof diaryCalorieContributor>;
+
+const diaryCalorieContributors = z
+  .object({
+    largest: z.array(diaryCalorieContributor).max(3),
+    gaps: z.array(diaryCalorieContributor).max(3),
+    gapCount: z.number().int().nonnegative(),
+  })
+  .meta({ id: "DiaryCalorieContributors" });
+export type DiaryCalorieContributors = z.infer<typeof diaryCalorieContributors>;
+
 const diaryWeekDay = z
   .object({
     date: plainDate,
@@ -144,6 +176,14 @@ const diaryWeekDay = z
     nutrition: diaryMacros,
     /** Actual plus planned; excludes skipped. */
     projectedNutrition: diaryMacros,
+    /** Ranked rows and gaps from the same intake and clock as the totals. */
+    contributors: z
+      .object({
+        actual: diaryCalorieContributors,
+        projected: diaryCalorieContributors,
+      })
+      .meta({ id: "DiaryDayCalorieContributors" })
+      .optional(),
     mealTypes: z.array(diaryMealTypeCount),
     /**
      * The member's stored completeness review for the day, when they may read

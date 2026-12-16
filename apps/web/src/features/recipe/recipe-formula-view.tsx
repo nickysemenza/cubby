@@ -848,7 +848,10 @@ export function RecipeFormulaView({
   const pantryById = useMemo(() => {
     const map = new Map<string, IngredientAvailabilityStatus>();
     for (const item of availability?.ingredients ?? []) {
-      if (item.ingredientId) map.set(item.ingredientId, item.status);
+      // An ingredient can span rows (an exact product, an alternate); one that
+      // still needs buying speaks for it.
+      if (item.ingredientId && (map.get(item.ingredientId) ?? "ok") === "ok")
+        map.set(item.ingredientId, item.status);
     }
     return map;
   }, [availability]);

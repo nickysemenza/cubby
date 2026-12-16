@@ -158,8 +158,7 @@ export const recipeAmountSource = async (
 
 /**
  * A flat occurrence row's scaled batch totals from its effective stored
- * totals: fresh decision totals while its decisions affect totals, else its
- * recipe's.
+ * totals. Affecting decisions require their own published calculation.
  */
 export const effectiveBatchTotalsFor = (row: {
   decisions: RecipeDecisions | null;
@@ -1091,8 +1090,8 @@ const getMealPreparationsRaw = async (
     }
   }
 
-  // Stored decision totals serve fresh rows; only rows the drain has not
-  // reached yet pay for a live engine call.
+  // Only occurrences without published totals for their decisions need a
+  // live engine call.
   if (recipeCosting) {
     const decisionPreparations = [...preparations.values()].filter(
       (preparation) => preparation.liveDecisionTotals && preparation.decisions,

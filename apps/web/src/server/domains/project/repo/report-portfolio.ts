@@ -5,6 +5,9 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { projectDashboardFiltersSchema } from "@cubby/schemas/project";
+import { cents, dollars } from "@cubby/shared";
+import { countLabel } from "@cubby/shared/pluralize";
+import { sumBy } from "es-toolkit";
 
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
@@ -27,11 +30,27 @@ export async function projectPortfolioReport(
       : undefined;
   const data = await projectPortfolioAnalytics(db, filters, ids);
   const roots = data.costVsEstimate.filter((row) => row.isScopeRoot);
-  const estimates = roots.flatMap((row) =>
-    row.estimate === null ? [] : [row.estimate],
-  );
-  const total = (field: "actual" | "committed") =>
-    roots.reduce((sum, row) => sum + row[field], 0);
+  const estimated = roots.filter((row) => row.estimate !== null);
+  const totalOf = (
+    rows: typeof roots,
+    value: (row: (typeof roots)[number]) => number | null,
+  ) => dollars(sumBy(rows, (row) => cents(value(row) ?? 0)));
+  const total = (
+    field:
+      | "actual"
+      | "committed"
+      | "credits"
+      | "budgetBalance"
+      | "rateEstimatedSpend",
+  ) => totalOf(roots, (row) => row[field]);
+  const hasUpper = roots.some((row) => row.estimateUpper !== null);
+  const balanceKnown =
+    roots.length > 0 && roots.every((row) => row.budgetBalance !== null);
+  // Scope roots are disjoint, but one unpriced line can be shared by two.
+  const withUnpriced = roots.filter((row) => row.unpricedExpenseCount > 0);
+  const rateEstimatedSpend = total("rateEstimatedSpend");
+  const optionalMoney = (value: number | null) =>
+    value === null ? "—" : formatCurrency(value, 2, { fixedCents: true });
   const blocks: ReportBlock[] = [
     {
       kind: "stats",
@@ -44,19 +63,61 @@ export async function projectPortfolioReport(
         },
         {
           label: "Estimate",
-          value: estimates.length
-            ? estimates.reduce((sum, value) => sum + value, 0)
+          value: estimated.length
+            ? totalOf(estimated, (row) => row.estimate)
             : null,
           format: "money",
         },
+        ...(hasUpper
+          ? [
+              {
+                label: "Upper estimate",
+                value: totalOf(
+                  estimated,
+                  (row) => row.estimateUpper ?? row.estimate,
+                ),
+                format: "money" as const,
+              },
+            ]
+          : []),
         { label: "Actual", value: total("actual"), format: "money" },
         { label: "Committed", value: total("committed"), format: "money" },
+        { label: "Credits", value: 0 - total("credits"), format: "money" },
+        {
+          label: "Remaining",
+          value: balanceKnown ? total("budgetBalance") : null,
+          format: "money",
+        },
       ],
     },
+    ...(withUnpriced.length > 0
+      ? [
+          {
+            kind: "note" as const,
+            text: `${countLabel(withUnpriced.length, "project")} ${withUnpriced.length === 1 ? "has" : "have"} expenses with no recorded cost, so the portfolio's remaining budget is unknown.`,
+          },
+        ]
+      : []),
+    ...(rateEstimatedSpend !== 0
+      ? [
+          {
+            kind: "note" as const,
+            text: `${formatCurrency(rateEstimatedSpend)} of this spend uses an estimated exchange rate and may change when the charges settle.`,
+          },
+        ]
+      : []),
     {
       kind: "table",
       title: "Cost vs estimate",
-      columns: ["Project", "Actual", "Committed", "Estimate"],
+      columns: [
+        "Project",
+        "Actual",
+        "Committed",
+        "Estimate",
+        "Upper estimate",
+        "Remaining",
+        "Unpriced",
+      ],
       empty: "No projects in this scope.",
       rows: data.costVsEstimate.map((row) => ({
         id: row.projectId,
@@ -64,9 +125,10 @@ export async function projectPortfolioReport(
           row.projectName,
           formatCurrency(row.actual, 2, { fixedCents: true }),
           formatCurrency(row.committed, 2, { fixedCents: true }),
-          row.estimate === null
-            ? "—"
-            : formatCurrency(row.estimate, 2, { fixedCents: true }),
+          optionalMoney(row.estimate),
+          optionalMoney(row.estimateUpper),
+          optionalMoney(row.budgetBalance),
+          row.unpricedExpenseCount === 0 ? "—" : `${row.unpricedExpenseCount}`,
         ],
         ref: { entity: "project", id: row.projectId },
       })),

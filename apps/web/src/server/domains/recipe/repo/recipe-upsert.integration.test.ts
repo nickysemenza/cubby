@@ -1,4 +1,5 @@
 import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
+import { buildNutrition } from "@cubby/schemas/nutrition";
 import { asc, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
@@ -21,6 +22,7 @@ import {
 
 import { getRecipesForCosting, readRecipeById, upsertRecipe } from "./crud";
 import { RecipeCostingService } from "./recipe-costing";
+import { commitRecipeTotals } from "./totals";
 
 describe("upsertRecipe", () => {
   const ctx = withTestDb();
@@ -234,5 +236,46 @@ describe("upsertRecipe", () => {
     await expect(
       costing.dryRunRecomputeTotals({ cursor: "rcp_dry_run_not_valid" }),
     ).rejects.toMatchObject({ reason: "INVALID_LIST_INPUT" });
+  });
+
+  it("keeps the base publication out of a decision preview's drift comparison", async () => {
+    const created = await upsertRecipe(getMockRecipeInput(), ctx.db, ctx.actor);
+    const [graph] = await getRecipesForCosting(ctx.db, [created.id]);
+    const line = graph?.sections[0]?.ingredients[0];
+    if (!line) throw new Error("Fixture recipe is missing its ingredient");
+    await commitRecipeTotals(ctx.db, {
+      updates: [
+        {
+          id: created.id,
+          totals: {
+            cost: {
+              status: "complete",
+              lower: 42,
+              upper: null,
+              coverage: { covered: 1, total: 1 },
+            },
+            nutrition: buildNutrition(() => ({
+              status: "unavailable",
+              reason: "no_data",
+            })),
+          },
+        },
+      ],
+      freshOnlyIds: [],
+    });
+
+    const costing = new RecipeCostingService(ctx.db, {
+      findFoodsBatch: async (lookups) => lookups.map(() => null),
+    });
+    const base = await costing.explainRecipe(created.id);
+    const preview = await costing.explainRecipe(created.id, {
+      [line.id]: { excluded: true },
+    });
+
+    expect(base.persisted.totals?.cost).toMatchObject({ lower: 42 });
+    expect(base.drift.cost).toBe(true);
+    expect(preview.persisted.totals).toBeNull();
+    expect(preview.drift.cost).toBe(false);
+    expect(Object.values(preview.drift.nutrition)).not.toContain(true);
   });
 });

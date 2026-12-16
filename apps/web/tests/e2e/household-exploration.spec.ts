@@ -69,6 +69,8 @@ for (const name of ["Rolled oats", "Crunchy granola"]) {
   test(`${name} shows Nutrition Facts and source coverage on Overview`, async ({
     page,
   }, testInfo) => {
+    if (name === "Crunchy granola")
+      await page.setViewportSize({ width: 390, height: 844 });
     const db = getDb(getFixtureDb());
     const [ingredient] = await db
       .select({ shortcode: schema.ingredient.shortcode })
@@ -80,19 +82,41 @@ for (const name of ["Rolled oats", "Crunchy granola"]) {
       page.getByRole("heading", { name: "Nutrition Facts" }),
     ).toBeVisible();
     const calories = page.getByRole("button", { name: /^Calories/ });
+    await expect(calories).toContainText(
+      name === "Rolled oats" ? "360–380 kcal" : "proxy 1/4",
+    );
+    await testInfo.attach(`${name} overview`, {
+      body: await page.screenshot({ fullPage: true, animations: "disabled" }),
+      contentType: "image/png",
+    });
     await calories.click();
+    const sources = page.getByRole("dialog", { name: "Calories" });
+    await expect(sources).toBeVisible();
+    await testInfo.attach(`${name} sources`, {
+      body: await page.screenshot({ animations: "disabled" }),
+      contentType: "image/png",
+    });
     if (name === "Rolled oats") {
-      await expect(calories).toContainText("360–380 kcal");
+      await expect(sources.getByText("Low · 360 kcal")).toHaveCount(2);
       await expect(
         page.getByText("3 of 3 formulations report this nutrient."),
       ).toBeVisible();
+      await expect(
+        sources.getByRole("button", { name: "2 packages" }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
       await page.getByRole("button", { name: /Compare products/ }).click();
       await expect(page.getByText("In stock", { exact: true })).toHaveCount(2);
       await expect(
         page.getByRole("button", { name: /Label and sources/ }),
       ).toHaveCount(4);
     } else {
-      await expect(calories).toContainText("proxy 1/4");
+      await expect(sources.getByText("Not counted")).toHaveCount(3);
+      await expect(
+        sources.getByText("Maple oat clusters", { exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(calories).toBeVisible();
       await expect(page.getByText(/A serving size alone/)).toBeVisible();
     }
     await testInfo.attach(name, {

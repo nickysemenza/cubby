@@ -295,13 +295,18 @@ const presentShoppingRequirements = ({
   Awaited<ReturnType<AvailabilityService["getAggregatedNeeds"]>>) => {
   const items = needs
     .map((n: AggregatedNeed) => ({
+      key: n.key,
+      product: n.product ?? null,
+      alternateName: n.alternateName ?? null,
       ingredientId: n.ingredientId,
       name: n.name,
       categoryName: n.categoryName,
       basisUnit: n.basisUnit,
       needValue: n.needValue,
+      needUpperValue: n.needUpperValue ?? null,
       haveValue: n.haveValue,
       shortfall: n.shortfall,
+      shortfallUpper: n.shortfallUpper ?? null,
       status: n.status,
       usuallyOnHand: n.usuallyOnHand,
       covered: n.covered,
@@ -310,7 +315,7 @@ const presentShoppingRequirements = ({
       satisfiedByOptionIndex: n.satisfiedByOptionIndex ?? null,
       membership: n.usuallyOnHand
         ? ("usuallyOnHand" as const)
-        : n.covered && n.quantityIssues.length === 0
+        : n.covered && n.quantityIssues.length === 0 && n.shortfallUpper == null
           ? ("covered" as const)
           : ("buy" as const),
       estimatedCost: n.usuallyOnHand ? null : n.estimatedCost,
@@ -324,6 +329,7 @@ const presentShoppingRequirements = ({
           {
             ...contributionMeta,
             needValue: s.needValue,
+            needUpperValue: s.needUpperValue ?? null,
             amount: s.amount,
             lineIndex: s.lineIndex,
             via: s.via,
@@ -332,21 +338,22 @@ const presentShoppingRequirements = ({
       }),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
+  // A purchase the low end of a range doesn't call for stays out of the totals.
+  const required = items.filter(
+    (i) =>
+      i.membership === "buy" &&
+      !(i.status === "ok" && i.shortfallUpper != null),
+  );
   return {
     from: input.from,
     to: input.to,
     meals: cookedMeals.map((m) => ({ id: m.id, name: m.name, date: m.date })),
     omittedMeals,
     items,
-    estimatedTotal: sumBy(items, (i) =>
-      i.membership === "buy" ? (i.estimatedCost ?? 0) : 0,
-    ),
-    checkoutTotal: sumBy(items, (i) =>
-      i.membership === "buy" ? (i.checkoutCost ?? i.estimatedCost ?? 0) : 0,
-    ),
-    pricedItems: items.filter(
-      (i) => i.membership === "buy" && i.estimatedCost != null,
-    ).length,
+    estimatedTotal: sumBy(required, (i) => i.estimatedCost ?? 0),
+    checkoutTotal: sumBy(required, (i) => i.checkoutCost ?? 0),
+    pricedItems: required.filter((i) => i.estimatedCost != null).length,
+    checkoutPricedItems: required.filter((i) => i.checkoutCost != null).length,
     unexpanded: unexpanded.flatMap((b: BlockedSubRecipe) => {
       const meta = lineMeta[b.lineIndex];
       return meta

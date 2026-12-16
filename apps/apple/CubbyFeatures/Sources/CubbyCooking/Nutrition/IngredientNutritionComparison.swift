@@ -4,57 +4,136 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// An ingredient's `nutritionComparison`: what 100 g or 100 mL holds across every product that could
-/// supply it. The products are alternatives, so their figures bound one amount and never add up.
+/// An ingredient's `nutritionComparison` reports what one amount holds across its alternatives.
 struct IngredientNutritionComparison {
     struct Product: Identifiable {
         let id: String
         let name: String
         let isStocked: Bool
         let display: JSONValue?
+        let formulationKey: String
+        let lowerFor: Set<String>
+        let upperFor: Set<String>
+        let referenceFDCID: Int?
+
+        init?(_ raw: JSONValue) {
+            guard let id = raw["productId"]?.stringValue else { return nil }
+            self.id = id
+            name = FoodIdentityPresentation.productCaption(raw)
+            isStocked = raw["stocked"]?.boolValue == true
+            display = raw["display"]
+            formulationKey = raw["formulationKey"]?.stringValue ?? id
+            lowerFor = Set(raw["lowerFor"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            upperFor = Set(raw["upperFor"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            referenceFDCID = raw["referenceFdcId"]?.doubleValue.flatMap { Int(exactly: $0) }
+        }
+
+        func source(for nutrient: String) -> String? {
+            switch display?["source"]?.stringValue {
+            case "usda": return "USDA"
+            case "label":
+                let row = display?["rows"]?.arrayValue?.first { $0["key"]?.stringValue == nutrient }
+                if row?["inferred"]?.boolValue == true { return "Zero inferred from package label" }
+                if row?["label"]?.stringValue?.hasSuffix(" · USDA") == true { return "USDA supplement" }
+                return "Package label"
+            default: return nil
+            }
+        }
+    }
+
+    struct Formulation: Identifiable {
+        let id: String
+        let packages: [Product]
+    }
+
+    struct Evidence {
+        let bounds: MeasuredBounds
+        let isPoint: Bool
+        let lowest: [Formulation]
+        let highest: [Formulation]
+        let mean: Double?
+        let covered: Int
+        let total: Int
     }
 
     let unit: String
-    let per100: [String: MeasuredAmount]
     let products: [Product]
-    /// Products with a calorie figure, of those compared; nil when the server does not say.
-    let calorieCoverage: (known: Int, total: Int)?
-    let meanCalories: Double?
-    let lowestCalorieProduct: String?
-    let highestCalorieProduct: String?
+    private let per100: [String: MeasuredAmount]
+    private let estimates: [String: JSONValue]
 
-    /// Nil on a server without the comparison, or when there is nothing to compare.
+    var unitLabel: String { unit == "ml" ? "mL" : unit }
+
     init?(_ raw: JSONValue?) {
-        guard let raw, let unit = raw["unit"]?.stringValue,
+        guard let raw, let unit = raw["unit"]?.stringValue, ["g", "ml"].contains(unit),
             case .object(let estimates) = raw["per100"] ?? .null
         else { return nil }
-        self.unit = unit
-        per100 = estimates.mapValues { MeasuredAmount(json: $0) }
-        let products = (raw["products"]?.arrayValue ?? []).compactMap { product in
-            product["productId"]?.stringValue.map { id in
-                Product(
-                    id: id, name: FoodIdentityPresentation.productCaption(product),
-                    isStocked: product["stocked"]?.boolValue == true, display: product["display"])
-            }
-        }
+        let products = (raw["products"]?.arrayValue ?? []).compactMap(Product.init)
         guard !products.isEmpty else { return nil }
+        self.unit = unit
+        self.estimates = estimates
         self.products = products
-        let coverage = estimates["kcal"]?["coverage"]
-        calorieCoverage =
-            if let known = coverage?["alternativesCovered"]?.doubleValue,
-                let total = coverage?["alternativesTotal"]?.doubleValue
-            { (Int(known), Int(total)) } else { nil }
-        meanCalories = coverage?["mean"]?.doubleValue
-        func name(_ key: String) -> String? {
-            let id = coverage?[key]?.stringValue
-            return products.first { $0.id == id }?.name
-        }
-        lowestCalorieProduct = name("lowerProductId")
-        highestCalorieProduct = name("upperProductId")
+        per100 = estimates.mapValues { MeasuredAmount(json: $0) }
     }
 
     func amount(_ key: String, quantity: Double) -> MeasuredAmount {
         (per100[key] ?? .missing).scaled(by: quantity / 100)
+    }
+
+    func evidence(_ key: String, quantity: Double) -> Evidence? {
+        let nutrient = amount(key, quantity: quantity)
+        guard let basis = per100[key]?.bounds, let bounds = nutrient.bounds else { return nil }
+        let coverage = estimates[key]?["coverage"]
+        let lower = products.filter {
+            $0.lowerFor.contains(key) || (basis.isPoint && $0.upperFor.contains(key))
+        }
+        let upper = basis.isPoint ? [] : products.filter { $0.upperFor.contains(key) }
+        let lowerID = coverage?["lowerProductId"]?.stringValue
+        let upperID = coverage?["upperProductId"]?.stringValue
+        return Evidence(
+            bounds: bounds, isPoint: basis.isPoint,
+            lowest: formulations(lower, representative: lowerID ?? (basis.isPoint ? upperID : nil)),
+            highest: basis.isPoint ? [] : formulations(upper, representative: upperID),
+            mean: coverage?["mean"]?.doubleValue.map { $0 * (quantity / 100) },
+            covered: nutrient.covered,
+            total: nutrient.alternatives)
+    }
+
+    private func formulations(_ matched: [Product], representative: String?) -> [Formulation] {
+        // Older records name one endpoint product and have no per-package match flags.
+        let candidates = matched.isEmpty ? products.filter { $0.id == representative } : matched
+        let grouped = Dictionary(grouping: candidates, by: \.formulationKey)
+        return candidates.compactMap { product in
+            let key = product.formulationKey
+            guard let packages = grouped[key], packages.first?.id == product.id else { return nil }
+            return Formulation(id: key, packages: packages)
+        }
+    }
+
+    /// A recipe preset is meaningful when every use specifies the same single amount in this basis.
+    func recipeQuantity(from usages: JSONValue?) -> Double? {
+        guard let usages = usages?.arrayValue, let first = usages.first,
+            let amount = recipeAmount(in: first), usages.allSatisfy({ recipeAmount(in: $0) == amount })
+        else { return nil }
+        return amount
+    }
+
+    private func recipeAmount(in usage: JSONValue) -> Double? {
+        guard let amounts = usage["amounts"]?.arrayValue, amounts.count == 1, let amount = amounts.first,
+            amount["unit"]?.stringValue == unit, let value = amount["value"]?.doubleValue,
+            value.isFinite, value > 0, amount["upperValue"] == nil || amount["upperValue"] == .null
+        else { return nil }
+        return value
+    }
+
+    func preview(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
+        guard unit.lowercased() == self.unit, quantity.isFinite, quantity > 0 else { return nil }
+        var rollup = MacroRollup()
+        rollup.entryCount = 1
+        rollup.hasEstimates = estimated
+        for nutrient in DiaryNutrient.allCases {
+            rollup[nutrient] = amount(nutrient.manualKey, quantity: quantity)
+        }
+        return DiaryNutrient.allCases.contains { rollup[$0].bounds != nil } ? rollup : nil
     }
 }
 
@@ -66,124 +145,252 @@ extension FoodIdentityPresentation {
     }
 }
 
-/// The ingredient overview: an amount the person can change, the key figures for it as ranges across
-/// products, how much is known, and then each product's own label or USDA figures.
 struct IngredientNutritionComparisonView: View {
     let comparison: IngredientNutritionComparison
+    var recipeQuantity: Double?
 
-    @State private var quantityText = "100"
-    @State private var showsAll = false
+    @State private var quantityOverride: String?
 
-    private static let keyNutrients = [DiaryNutrient.calories, .protein, .carbs, .fat]
-
+    private var defaultQuantity: Double { recipeQuantity ?? 100 }
+    private var quantityText: String { quantityOverride ?? quantityLabel(defaultQuantity) }
     private var quantity: Double? {
-        guard let value = try? Double(quantityText, format: .number), value.isFinite, value > 0 else {
+        guard let quantityOverride else { return defaultQuantity }
+        guard let value = try? Double(quantityOverride, format: .number), value.isFinite, value > 0 else {
             return nil
         }
         return value
     }
 
-    private var unitLabel: String { comparison.unit == "ml" ? "mL" : comparison.unit }
-
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             quantityField
             if let quantity {
-                NutrientGrid(
-                    facts: Self.keyNutrients.map {
-                        NutrientFact(
-                            id: $0.manualKey, label: $0.label,
-                            amount: comparison.amount($0.manualKey, quantity: quantity), style: $0.style)
-                    }, prominent: true)
-                evidence(quantity: quantity)
-                DisclosureGroup("All nutrients", isExpanded: $showsAll) {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                        NutrientCatalogRows(excluding: Set(Self.keyNutrients.map(\.manualKey))) {
-                            comparison.amount($0.key, quantity: quantity)
-                        }
-                    }
-                    .padding(.top, CubbyTokens.Space.xs)
-                }
+                IngredientNutritionFacts(comparison: comparison, quantity: quantity)
             } else {
                 Text("Enter an amount above zero.").font(.caption).foregroundStyle(.secondary)
             }
-            products
+            DisclosureGroup(comparison.products.count == 1 ? "Product and source" : "Compare products") {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    ForEach(comparison.products) { product in
+                        DisclosureGroup {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                                ProductNutritionFacts(display: product.display)
+                                NavigationLink(value: Route.entityDetail(.product, id: product.id)) {
+                                    Text("Open product").frame(minHeight: CubbyTokens.hitTarget)
+                                }
+                            }
+                            .padding(.top, CubbyTokens.Space.xs)
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                                Text(product.name)
+                                if product.isStocked { StatusPill(text: "In stock", tone: .positive) }
+                            }
+                            .font(.subheadline)
+                        }
+                    }
+                }
+                .padding(.top, CubbyTokens.Space.xs)
+            }
         }
     }
 
+    private func quantityLabel(_ value: Double) -> String {
+        value.formatted(.number.grouping(.never).precision(.significantDigits(1...17)))
+    }
+
     private var quantityField: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Text("For").foregroundStyle(.secondary)
-            TextField("Amount", text: $quantityText)
-                #if os(iOS)
-                    .keyboardType(.decimalPad)
-                #endif
-                .multilineTextAlignment(.trailing)
-                .frame(minWidth: 56, maxWidth: 96, minHeight: CubbyTokens.hitTarget)
-                .padding(.horizontal, CubbyTokens.Space.sm)
-                .background(CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))
-                .accessibilityLabel("Amount in \(comparison.unit == "ml" ? "milliliters" : "grams")")
-            Text(unitLabel)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Text("For").foregroundStyle(.secondary)
+                TextField("Amount", text: Binding(get: { quantityText }, set: { quantityOverride = $0 }))
+                    #if os(iOS)
+                        .keyboardType(.decimalPad)
+                    #endif
+                    .multilineTextAlignment(.trailing)
+                    .frame(minWidth: 56, maxWidth: 96, minHeight: CubbyTokens.hitTarget)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .background(CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))
+                    .accessibilityLabel("Amount in \(comparison.unit == "ml" ? "milliliters" : "grams")")
+                Text(comparison.unitLabel)
+            }
             if quantity != 100 {
-                Button("Reset to 100 \(unitLabel)") { quantityText = "100" }
+                Button("Use 100 \(comparison.unitLabel)") { quantityOverride = "100" }
                     .font(.caption)
                     .buttonStyle(.borderless)
                     .frame(minHeight: CubbyTokens.hitTarget)
             }
+            if let recipeQuantity, quantity != recipeQuantity {
+                Button("Use recipe amount") { quantityOverride = nil }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+            } else if let recipeQuantity, recipeQuantity != 100 {
+                Text("Amount used in recipes")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .font(.subheadline)
     }
+}
 
-    private func evidence(quantity: Double) -> some View {
-        let count = comparison.products.count
-        let scope =
-            count == 1
-            ? "From one product linked to this ingredient."
-            : "Range across \(count) products. This is not a package label."
-        let coverage = comparison.calorieCoverage.flatMap { known, total in
-            known < total
-                ? "Calories are known for \(known) of \(total) products; the rest could fall outside this range."
-                : nil
-        }
-        let mean = comparison.meanCalories.flatMap { mean -> String? in
-            guard count > 1 else { return nil }
-            let amount = MeasuredAmount(known: mean * quantity / 100)
-            return "Average \(MeasuredText.label(amount, style: .calories)) across products with a figure."
-        }
-        let ends: String? =
-            if let low = comparison.lowestCalorieProduct, let high = comparison.highestCalorieProduct,
-                low != high
-            { "Fewest calories: \(low). Most: \(high)." } else { nil }
-        return VStack(alignment: .leading, spacing: 2) {
-            ForEach([scope, coverage, mean, ends].compactMap { $0 }, id: \.self) { Text($0) }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+struct IngredientNutritionFacts: View {
+    let comparison: IngredientNutritionComparison
+    let quantity: Double
+    var estimated = false
+
+    @State private var selection: NutrientCatalogItem?
+
+    private static let core = [
+        "kcal", "fat", "saturated_fat", "cholesterol", "sodium", "carbs", "fiber", "protein",
+    ]
+
+    private var nutrients: [NutrientCatalogItem] {
+        let catalog = NutrientCatalogItem.all
+        let core = Self.core.compactMap { key in catalog.first { $0.key == key } }
+        return core
+            + catalog.filter { item in
+                guard !Self.core.contains(item.key) else { return false }
+                let amount = comparison.amount(item.key, quantity: quantity)
+                return amount.bounds != nil || amount.hasPending
+            }
     }
 
-    private var products: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            Text("Products").cubbyEyebrow().accessibilityAddTraits(.isHeader)
-            ForEach(comparison.products) { product in
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        ProductNutritionFacts(display: product.display)
-                        NavigationLink(value: Route.entityDetail(.product, id: product.id)) {
-                            Text("Open product").frame(minHeight: CubbyTokens.hitTarget)
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text("Nutrition Facts").font(.headline).accessibilityAddTraits(.isHeader)
+            let count = comparison.products.count
+            Text(
+                "Per \(quantity.formatted(.number.precision(.significantDigits(1...10)))) \(comparison.unitLabel) · \(count) \(count == 1 ? "product" : "products")"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            Divider()
+            ForEach(nutrients) { item in
+                let amount = comparison.amount(item.key, quantity: quantity)
+                let fact = NutrientFact(
+                    id: item.key, label: item.label, amount: amount, style: item.style,
+                    estimated: estimated, dailyValue: amount.isPartial ? nil : item.dailyValue)
+                if amount.bounds != nil {
+                    Button {
+                        selection = item
+                    } label: {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            NutrientRow(fact: fact)
+                            Image(.info).font(.caption).foregroundStyle(CubbyTokens.interaction)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows nutrition evidence")
+                } else {
+                    NutrientRow(fact: fact).frame(minHeight: CubbyTokens.hitTarget)
+                }
+                Divider()
+            }
+        }
+        .sheet(item: $selection) { item in
+            if let evidence = comparison.evidence(item.key, quantity: quantity) {
+                IngredientNutrientEvidenceSheet(
+                    item: item, evidence: evidence, quantity: quantity, unit: comparison.unitLabel)
+            }
+        }
+    }
+}
+
+private struct IngredientNutrientEvidenceSheet: View {
+    let item: NutrientCatalogItem
+    let evidence: IngredientNutritionComparison.Evidence
+    let quantity: Double
+    let unit: String
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Basis") {
+                    Text(
+                        "Per \(quantity.formatted(.number.precision(.significantDigits(1...10)))) \(unit), scaled from 100 \(unit)."
+                    )
+                    if evidence.total == 1, evidence.covered == 1 {
+                        Text("One formulation reports this nutrient.")
+                    } else if evidence.total > 0 {
+                        Text("\(evidence.covered) of \(evidence.total) formulations report this nutrient.")
+                        if evidence.covered < evidence.total {
+                            Text("Formulations with missing figures could fall outside these bounds.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.top, CubbyTokens.Space.xs)
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        Text(product.name)
-                            .font(.subheadline)
-                            .multilineTextAlignment(.leading)
-                        if product.isStocked { StatusPill(text: "In stock", tone: .positive) }
+                    if let mean = evidence.mean {
+                        LabeledContent("Mean of reporting formulations", value: figure(mean))
+                    }
+                }
+                endpoint(
+                    evidence.isPoint ? "Reported amount" : "Lowest reported", evidence.bounds.lower,
+                    evidence.lowest)
+                if !evidence.isPoint {
+                    endpoint("Highest reported", evidence.bounds.upper, evidence.highest)
+                }
+            }
+            .navigationTitle(item.label)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+        }
+    }
+
+    private func endpoint(
+        _ title: String, _ amount: Double, _ formulations: [IngredientNutritionComparison.Formulation]
+    ) -> some View {
+        Section {
+            if formulations.isEmpty {
+                Text("Product evidence is unavailable.").foregroundStyle(.secondary)
+            }
+            ForEach(formulations) { formulation in
+                if formulation.packages.count > 1 {
+                    Text("Same formulation").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(formulation.packages) { product in
+                    NavigationLink(value: Route.entityDetail(.product, id: product.id)) {
+                        productEvidence(product)
                     }
                 }
             }
+        } header: {
+            Text("\(title) · \(figure(amount))")
         }
+    }
+
+    private func productEvidence(_ product: IngredientNutritionComparison.Product) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(product.name)
+            let source = product.source(for: item.key)
+            if let source {
+                let basis = product.display?["basis"]?.stringValue
+                let origin = product.referenceFDCID == nil ? source : "Generic USDA reference"
+                Text([origin, basis].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let description = product.display?["usda"]?["description"]?.stringValue,
+                product.display?["source"]?.stringValue == "usda"
+                    || product.source(for: item.key) == "USDA supplement"
+            {
+                Text(description).font(.caption).foregroundStyle(.secondary)
+            }
+            if let note = product.display?["sourceNote"]?.stringValue, !note.isEmpty {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(minHeight: CubbyTokens.hitTarget)
+    }
+
+    private func figure(_ value: Double) -> String {
+        "\(value.formatted(.number.precision(.significantDigits(1...6)))) \(item.unit)"
     }
 }
 

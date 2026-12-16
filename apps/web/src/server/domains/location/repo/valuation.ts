@@ -26,8 +26,10 @@ import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import {
-  type InventoryValuations,
+  inventoryValuationGap,
+  loadInventoryValuationFacts,
   loadInventoryValuations,
+  loadPublishedInventoryValuations,
 } from "~/server/domains/inventory/repo/valuation";
 import { rollupLocationValuations } from "~/server/domains/location/repo/location-valuation-rollup";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
@@ -57,6 +59,7 @@ interface ValuationInventoryRow {
   id: InventoryId;
   locationId: LocationId;
   valuation: number | null;
+  valuationGap?: ReturnType<typeof inventoryValuationGap>;
   /** Fixtures roll up apart from countable stock — the rollup splits on this. */
   placement: "stock" | "installed";
   productName: string;
@@ -160,7 +163,7 @@ export const getLocationValuationSummary = async (
  */
 const loadLocationValuationInputs = async (
   db: Database | DrizzleTransaction,
-  entryValuations?: InventoryValuations,
+  usePublishedInventory = false,
 ): Promise<{
   entries: ValuationInventoryRow[];
   locations: ValuationLocationRow[];
@@ -185,15 +188,27 @@ const loadLocationValuationInputs = async (
         and(eq(inventoryEntry.productId, product.id), notDeleted(product)),
       )
       .where(notDeleted(inventoryEntry));
-    const valuations =
-      entryValuations ?? (await loadInventoryValuations(db, entryRows));
-    return entryRows.map(({ id, locationId, placement, productName }) => ({
-      id,
-      locationId,
-      placement,
-      productName,
-      valuation: valuations.get(id) ?? null,
-    }));
+    const valuations = usePublishedInventory
+      ? await loadPublishedInventoryValuations(
+          db,
+          entryRows.map((row) => row.id),
+        )
+      : await loadInventoryValuationFacts(db, entryRows);
+    return entryRows.map(({ id, locationId, placement, productName }) => {
+      const facts = valuations.get(id);
+      const valuation = facts?.value ?? null;
+      return {
+        id,
+        locationId,
+        placement,
+        productName,
+        valuation,
+        valuationGap:
+          valuation === null
+            ? inventoryValuationGap(facts?.evidence)
+            : undefined,
+      };
+    });
   };
   const locationSide = async () => {
     // Every live location, product-linked or not: the tree must be whole for
@@ -239,11 +254,11 @@ const loadLocationValuationInputs = async (
  */
 export const computeLocationValuations = async (
   db: Database | DrizzleTransaction,
-  entryValuations?: InventoryValuations,
+  usePublishedInventory = false,
 ): Promise<Map<LocationId, LocationValuation>> => {
   const { entries, locations } = await loadLocationValuationInputs(
     db,
-    entryValuations,
+    usePublishedInventory,
   );
   return rollupLocationValuations(entries, locations);
 };

@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createIntakeClock, mealTargetTime } from "~/lib/meal-intake";
 import { mock } from "~/lib/test/mock-schema";
+import { diaryDay } from "~/server/domains/diary/service/diary.service";
 import { dailyIntake } from "~/server/domains/meal/operations.server";
 import * as foodRepo from "~/server/domains/meal/repo/food";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
@@ -370,6 +371,55 @@ describe("meal nutrition intake unification", () => {
     expect(projectedDaily.nextTransitionAt).toEqual(dinnerTime);
     expect(projectedDaily.nutrition?.kcal).toBe(800);
     expect(projectedDaily.projectedNutrition?.kcal).toBe(1550);
+
+    const day = diaryDay({
+      date: "2026-08-15",
+      summary: out,
+      ledgerPartyId: eaterCode,
+      mealTypeByMealId: new Map(),
+      coaching: { review: null, targets: null },
+    });
+    expect(day.contributors).toEqual({
+      actual: {
+        largest: [
+          {
+            name: "Stir fry",
+            intakeState: "assumed_eaten",
+            kcal: 500,
+            gapReasons: [],
+          },
+          { name: "Oatmeal", intakeState: "logged", kcal: 300, gapReasons: [] },
+        ],
+        gaps: [],
+        gapCount: 0,
+      },
+      projected: {
+        largest: [
+          {
+            name: "Stir fry",
+            intakeState: "assumed_eaten",
+            kcal: 500,
+            gapReasons: [],
+          },
+          {
+            name: "Stir fry",
+            intakeState: "planned",
+            kcal: 500,
+            gapReasons: [],
+          },
+          { name: "Oatmeal", intakeState: "logged", kcal: 300, gapReasons: [] },
+        ],
+        gaps: [
+          {
+            name: "Planned gelato",
+            intakeState: "planned",
+            kcal: 250,
+            gapReasons: ["estimated"],
+          },
+        ],
+        gapCount: 1,
+      },
+    });
   });
 
   it("batches range queries once across dates and includes empty days in chronological order", async () => {

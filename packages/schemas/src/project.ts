@@ -1319,6 +1319,10 @@ export const projectDashboardSummaryOut = z.object({
      * estimateCoverage, and a scope with no estimates has a null total.
      */
     estimateTotal: moneyNullable,
+    /** Total if every upper estimate is reached; null when none is recorded. */
+    estimateUpperTotal: moneyNullable,
+    /** Expenses in scope with no recorded cost, counted in no money figure. */
+    unpricedExpenseCount: z.number().int().nonnegative(),
     estimateCoverage: z.object({
       /** Includes descendants covered by an inclusive parent estimate. */
       projectsWithEstimate: z.number().int(),
@@ -1352,6 +1356,17 @@ export const projectPortfolioAnalyticsOut = z.object({
       actual: money,
       committed: money,
       estimate: moneyNullable,
+      estimateUpper: moneyNullable,
+      /** Refunds and price adjustments already received, positive magnitude. */
+      credits: money,
+      /**
+       * Estimate less net spend, as the project's own budget shows it. Null
+       * when part of the subtree has no budget or an expense is unpriced.
+       */
+      budgetBalance: moneyNullable,
+      unpricedExpenseCount: z.number().int().nonnegative(),
+      /** Net spend priced from an estimated exchange rate, already inside the totals. */
+      rateEstimatedSpend: money,
       /**
        * Whether this row's parent is absent from the same scope. Every row is a
        * SUBTREE rollup, so a portfolio total must sum only the roots — adding a

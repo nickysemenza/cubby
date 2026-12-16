@@ -5,6 +5,7 @@ import {
   groupEquivalentsByFamily,
   resolvePackageBuy,
   resolveQuantityDisplay,
+  resolveRangedShort,
   UNIT_SYSTEM_PREFERENCE_OPTIONS,
   type UnitSystemPreference,
 } from "~/lib/quantity-presentation";
@@ -19,6 +20,7 @@ import { LazyTooltip } from "~/ui/primitives/tooltip";
  */
 export function QuantityDisplay({
   value,
+  upperValue,
   basisUnit,
   presentation,
   preference = "auto",
@@ -27,6 +29,8 @@ export function QuantityDisplay({
   secondaryClassName,
 }: {
   value: number;
+  /** High end when the quantity is a range. */
+  upperValue?: number | null;
   basisUnit: string | null;
   presentation?: QuantityPresentation | null;
   preference?: UnitSystemPreference;
@@ -39,6 +43,7 @@ export function QuantityDisplay({
     basisUnit,
     presentation,
     preference,
+    upperValue,
   );
   const hasMultipleSystems = resolved.equivalents.length > 1;
 
@@ -116,23 +121,46 @@ export function QuantityDisplay({
  */
 export function PackageBuyDisplay({
   shortfall,
+  shortfallUpper,
+  optional = false,
   basisUnit,
   presentation,
   preference = "auto",
   className,
 }: {
   shortfall: number;
+  /** High end when the need is a range; the package covers all of it. */
+  shortfallUpper?: number | null;
+  /** The low end is already covered, so nothing has to be bought. */
+  optional?: boolean;
   basisUnit: string | null;
   presentation?: QuantityPresentation | null;
   preference?: UnitSystemPreference;
   className?: string;
 }) {
-  const buy = resolvePackageBuy(shortfall, basisUnit, presentation, preference);
+  const buy = resolvePackageBuy(
+    shortfallUpper ?? shortfall,
+    basisUnit,
+    presentation,
+    preference,
+  );
+  const ranged =
+    shortfallUpper == null
+      ? null
+      : resolveRangedShort(
+          shortfall,
+          shortfallUpper,
+          optional,
+          basisUnit,
+          presentation,
+          preference,
+        );
   const resolvedNeed = resolveQuantityDisplay(
     shortfall,
     basisUnit,
     presentation,
     preference,
+    shortfallUpper,
   );
   const showTooltip =
     buy.hasPackage ||
@@ -143,12 +171,20 @@ export function PackageBuyDisplay({
     <span
       className={cn(
         "inline-flex items-baseline gap-1 font-mono tabular-nums",
+        ranged && "flex-wrap justify-end",
         showTooltip && "cursor-help",
         className,
       )}
     >
-      <span className="font-semibold text-foreground">{buy.primary}</span>
-      {buy.sizeLabel ? (
+      <span className="font-semibold text-foreground">
+        {ranged?.short ?? buy.primary}
+      </span>
+      {ranged?.action ? (
+        <span className="text-2xs font-normal text-muted-foreground">
+          {ranged.action}
+        </span>
+      ) : null}
+      {!ranged && buy.sizeLabel ? (
         <span className="text-2xs font-normal text-muted-foreground">
           ({buy.sizeLabel})
         </span>

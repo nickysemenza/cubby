@@ -4,13 +4,13 @@ Use a fresh dev instance to explore these records. Existing dev databases keep t
 
 ## Rolled oats
 
-Open **Rolled oats** and select **Calories** in the Nutrition Facts card on Overview. The 96 g recipe amount provides 360–380 kcal. The two Good & Gather packages have matching formulations, so they contribute once to the mean. **Compare products** still lists all four packages for pricing. Both stocked products share one pantry.
+Open **Rolled oats** and select **Calories** in the Nutrition Facts card on Overview. The 96 g recipe amount provides 360–380 kcal. Open Calories to see both formulations at the low end. Expand a formulation to see its packages. The two Good & Gather packages have matching formulations, so they contribute once to the mean. **Compare products** still lists all four packages for pricing. Both stocked products share one pantry.
 
 | Before                                              | After                                                                        |
 | --------------------------------------------------- | ---------------------------------------------------------------------------- |
 | ![Original single-product oats fixture](before.png) | ![Recipe amount with calorie sources and formulation coverage](overview.png) |
 
-[See the expanded product comparison](comparison.png)
+[See both calorie sources at the low end](sources.png) · [Compare all packages](comparison.png)
 
 The first market receipt contains two canisters at $5 each and two bags at $7 each. One shopper paid $24. Each shopper has a $12 share.
 
@@ -24,6 +24,7 @@ Only the maple variety has nutrition data. Its label gives a serving weight, so 
 
 ## Around the house
 
+- **Plant the kitchen garden** has a $120–$160 budget. Sowing lettuce and carrots uses $25 of that budget. The $40 drip line is extra, bringing the total to $160–$200.
 - In **Raised beds**, follow Buttercrunch lettuce from the seed packet through a planting and harvest. The Nantes carrots show a failed crop and a plan to try again.
 - In **Wardrobe**, open the cotton field shirt to trace its inventory photo back to the product.
 - In **Workshop**, look for the drill and its battery inspection task. Open a Corner Hardware receipt to compare the purchased supplies with the tools on hand.

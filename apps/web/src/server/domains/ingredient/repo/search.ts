@@ -37,6 +37,7 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { ingredientRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.ingredient.gen";
+import { ingredientSources } from "~/lib/ingredient-sources";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import { servingBasisUnit } from "~/lib/unit-mapping-utils";
@@ -702,6 +703,18 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
                 },
               },
             ).totals.nutrition;
+            const sourcesByProduct = new Map(
+              ingredientSources(products, { value: 100, unit }, per100).flatMap(
+                ({ supplies, formulationKey, referenceFdcId }) =>
+                  supplies.map(
+                    ({ product: p, lowerFor, upperFor }) =>
+                      [
+                        p.id,
+                        { formulationKey, lowerFor, upperFor, referenceFdcId },
+                      ] as const,
+                  ),
+              ),
+            );
             return {
               nutritionComparison: {
                 unit,
@@ -710,6 +723,7 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
                   productId: p.id,
                   name: p.name,
                   brandName: p.brandName,
+                  ...sourcesByProduct.get(p.id),
                   stocked: stocked.has(p.id),
                   display: buildNutritionDisplay(p),
                 })),

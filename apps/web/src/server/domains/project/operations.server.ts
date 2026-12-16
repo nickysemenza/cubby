@@ -8,12 +8,14 @@ import {
   LIVE_PROJECT_STATUSES,
   type repointProjectUsesInput,
 } from "@cubby/schemas/project";
+import { cents, dollars } from "@cubby/shared";
 import { sumBy } from "es-toolkit";
 import type { z } from "zod";
 
 import { projectContract } from "~/contracts/project.contract";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { budgetIndicators } from "~/server/domains/project/repo/budget";
 import { createProjectFromTasks } from "~/server/domains/project/repo/create-from-tasks";
 import { projectDashboardSummary } from "~/server/domains/project/repo/dashboard-summary";
 import { getProjectDependencyGraph } from "~/server/domains/project/repo/dependency-graph";
@@ -168,21 +170,9 @@ function projectBudget(
   analytics: Awaited<ReturnType<typeof projectPortfolioAnalytics>>,
 ) {
   const projects = analytics.costVsEstimate
-    .map((row) => {
-      const projected = row.actual + row.committed;
-      const estimate = row.estimate;
-      return {
-        ...row,
-        projected,
-        remaining: estimate === null ? null : estimate - projected,
-        percentUsed:
-          estimate === null || estimate <= 0
-            ? null
-            : Math.round((projected / estimate) * 100),
-        overBudget: estimate !== null && projected > estimate,
-      };
-    })
+    .map((row) => ({ ...row, ...budgetIndicators(row) }))
     .sort((a, b) => {
+      if (a.overBudget !== b.overBudget) return a.overBudget ? -1 : 1;
       if (a.remaining === null || b.remaining === null) {
         if (a.remaining === b.remaining) return b.projected - a.projected;
         return a.remaining === null ? 1 : -1;
@@ -194,13 +184,15 @@ function projectBudget(
   // all of them counts an in-scope child twice — once in its own row and once
   // inside its parent's. The rows stay complete; only totals are deduplicated.
   const scopeRoots = projects.filter((p) => p.isScopeRoot);
+  const total = (value: (row: (typeof projects)[number]) => number) =>
+    dollars(sumBy(scopeRoots, (row) => cents(value(row))));
   return {
     projects,
     totals: {
-      estimate: sumBy(scopeRoots, (p) => p.estimate ?? 0),
-      actual: sumBy(scopeRoots, (p) => p.actual),
-      committed: sumBy(scopeRoots, (p) => p.committed),
-      projected: sumBy(scopeRoots, (p) => p.projected),
+      estimate: total((p) => p.estimate ?? 0),
+      actual: total((p) => p.actual),
+      committed: total((p) => p.committed),
+      projected: total((p) => p.projected),
       overBudgetCount: projects.filter((p) => p.overBudget).length,
       missingEstimateCount: projects.filter((p) => p.estimate === null).length,
     },

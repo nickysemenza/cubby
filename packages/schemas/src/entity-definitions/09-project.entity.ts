@@ -28,10 +28,11 @@ import {
   ledgerPartyShortcode,
   projectShortcode,
 } from "../identifier-fields.js";
-import { positiveMoneyNullable } from "@cubby/schemas/money";
+import { positiveMoneyNullable, wholeCentAmount } from "@cubby/schemas/money";
 import {
   googleDriveFolderUrl,
   portfolioUrl,
+  projectEstimateModeSchema,
   projectKindSchema,
   projectStatusSchema,
 } from "@cubby/schemas/project-fields";
@@ -148,7 +149,13 @@ const PROJECT_ROLLUP_INPUTS: DerivedStoredInput[] = [
   {
     table: "Project",
     match: { id: "id" },
-    columns: ["costEstimate", "deletedAt", "parentProjectId"],
+    columns: [
+      "costEstimate",
+      "costEstimateUpper",
+      "estimateMode",
+      "deletedAt",
+      "parentProjectId",
+    ],
   },
   {
     table: "Expense",
@@ -364,7 +371,7 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           id: "budget",
           title: "Budget",
-          fields: ["costEstimate"],
+          fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
         },
         {
           id: "schedule",
@@ -493,7 +500,7 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "budget-estimate",
           title: "Budget",
-          fields: ["costEstimate"],
+          fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
         },
         {
           kind: "fields",
@@ -870,6 +877,56 @@ Rules:
         },
       },
       {
+        key: "costEstimateUpper",
+        label: "Upper estimate",
+        kind: "number",
+        nullable: true,
+        description:
+          "Optional top of the estimate range. The plan uses the cost estimate; this shows how far it could run.",
+        control: {
+          kind: "number",
+          renderer: "money",
+          width: "half",
+          placeholder: "Optional",
+        },
+        display: {
+          columnGroup: "Plan",
+          columnLabel: "Upper estimate",
+          listHidden: true,
+        },
+        validation: {
+          read: wholeCentAmount
+            .describe("Upper budget estimate in dollars, at least costEstimate")
+            .nullable(),
+          create: wholeCentAmount.nonnegative().nullable().default(null),
+          update: wholeCentAmount.nonnegative().nullable().optional(),
+        },
+      },
+      {
+        key: "estimateMode",
+        label: "Parent estimate",
+        kind: "enum",
+        description:
+          "Whether a parent project's estimate already includes this sub-project, or this sub-project's budget is extra to it. Ignored without a parent.",
+        control: {
+          kind: "select",
+          width: "half",
+          options: [
+            { value: "included", label: "Included in parent", color: "info" },
+            { value: "extra", label: "Extra to parent", color: "warning" },
+          ],
+        },
+        display: {
+          columnGroup: "Plan",
+          columnLabel: "In parent",
+          listHidden: true,
+          optionRole: "category",
+          optionColor: "domain-house",
+          optionGlyph: "finance",
+        },
+        validation: defaultVal(projectEstimateModeSchema, "included"),
+      },
+      {
         key: "parentProjectId",
         kind: "identifier",
         nullable: true,
@@ -1077,6 +1134,12 @@ Rules:
       },
       { key: "defaultTrade", specialized: "enum:defaultTrade" },
       { key: "costEstimate", specialized: "double-precision" },
+      { key: "costEstimateUpper", specialized: "double-precision" },
+      {
+        key: "estimateMode",
+        defaultValue: "'included'",
+        specialized: "enum:estimateMode",
+      },
       "parentProjectId",
       "startDate",
       "endDate",
@@ -1209,7 +1272,9 @@ Rules:
           "status",
           "kind",
           "costEstimate",
+          "costEstimateUpper",
           "parentProjectId",
+          "estimateMode",
           "locations",
           "locationsMode",
           "assigneeId",
@@ -1223,9 +1288,11 @@ Rules:
           "status",
           "kind",
           "parentProjectId",
+          "estimateMode",
           "dates",
 
           "costEstimate",
+          "costEstimateUpper",
           "locations",
           "locationsMode",
           "assigneeId",
@@ -1239,7 +1306,7 @@ Rules:
         status: ["emoji", "status"],
         kind: ["emoji", "kind"],
         dates: ["emoji", "dates"],
-        parent: ["emoji", "parentProjectId"],
+        parent: ["emoji", "parentProjectId", "estimateMode"],
       },
       create: ["capture", "full"],
       update: ["full", "status", "kind", "dates", "parent"],
@@ -1274,6 +1341,13 @@ Rules:
         name: "Project_name_active_idx",
         on: ["name"],
         where: "{deletedAt} IS NULL",
+      },
+    ],
+    checks: [
+      { column: "estimateMode" },
+      {
+        name: "Project_costEstimateUpper_check",
+        sql: "{costEstimateUpper} IS NULL OR ({costEstimate} IS NOT NULL AND {costEstimateUpper} >= {costEstimate})",
       },
     ],
     relations: {

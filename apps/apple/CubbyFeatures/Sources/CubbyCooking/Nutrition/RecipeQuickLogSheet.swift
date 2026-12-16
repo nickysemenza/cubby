@@ -360,7 +360,9 @@ struct RecipeQuickLogSheet: View {
                 BatchNutrition(
                     totals: MacroRollup(json: row.raw["totals"]),
                     yieldGrams: RecipeSummaryModel.yieldGrams(in: row.raw)
-                        ?? recipe.suggestion?.yieldGrams.map { MeasuredBounds($0) },
+                        ?? recipe.suggestion?.yieldGrams.map {
+                            MeasuredBounds(lower: $0, upper: recipe.suggestion?.yieldGramsUpper)
+                        },
                     servings: RecipeSummaryModel.servings(in: row.raw))
             }
             recipeWarnings = RecipeSummaryModel.warningMessages(in: row?.raw)
@@ -373,26 +375,32 @@ struct RecipeQuickLogSheet: View {
         from batch: GetMealPreparationsOutPreparationsItem, suggested: DiaryRecentPreparation?
     ) -> Preparation? {
         let summary = batch.sourceSummary
-        let grams = summary?.unassignedGrams ?? suggested?.remainingGrams
-        let servings: MeasuredBounds?
-        if let known = suggested?.remainingServings {
-            servings = MeasuredBounds(known)
-        } else if let summary, summary.sharedGrams == 0, case .complete(let share) = summary.assignedShare {
-            // The most that is left follows from the least that was assigned.
-            servings = batch.recipeServings.map { count in
-                MeasuredBounds(
-                    lower: max(0, 1 - (share.upper ?? share.lower)), upper: max(0, 1 - share.lower)
-                ).scaled(by: count * batch.scale)
-            }
-        } else {
-            servings = nil
+        let grams = summary?.unassignedGrams.map { MeasuredBounds(max(0, $0)) } ?? suggested?.gramsLeft
+        let batchServings = batch.recipeServings.map {
+            MeasuredBounds(lower: $0, upper: batch.recipeServingsUpper).scaled(by: batch.scale)
         }
-        if grams.map({ $0 <= 0 }) == true || servings.map({ $0.upper <= 0 }) == true { return nil }
+        let servings: MeasuredBounds?
+        if let summary, summary.sharedGrams == 0, case .complete(let share) = summary.assignedShare {
+            // The most that is left follows from the least that was assigned.
+            servings =
+                batchServings.map { count in
+                    MeasuredBounds(
+                        lower: count.lower * max(0, 1 - (share.upper ?? share.lower)),
+                        upper: count.upper * max(0, 1 - share.lower)
+                    )
+                } ?? suggested?.servingsLeft
+        } else {
+            servings = suggested?.servingsLeft
+        }
+        if grams.map({ $0.upper <= 0 }) == true || servings.map({ $0.upper <= 0 }) == true { return nil }
         guard grams != nil || servings != nil || suggested != nil else { return nil }
         let yield: MeasuredBounds? =
             switch batch.yieldBasis {
             case .value1(let basis): MeasuredBounds(lower: basis.lowerGrams, upper: basis.upperGrams)
-            case .value2, .unrecognized: suggested?.totalYieldGrams.map { MeasuredBounds($0) }
+            case .value2, .unrecognized:
+                suggested?.totalYieldGrams.map {
+                    MeasuredBounds(lower: $0, upper: suggested?.totalYieldGramsUpper)
+                }
             }
         var totals = MacroRollup()
         totals.add(totals: batch.totals)
@@ -402,7 +410,7 @@ struct RecipeQuickLogSheet: View {
                 cookedOn: batch.sourceMeal.date.rawValue, grams: grams, servings: servings),
             nutrition: BatchNutrition(
                 totals: totals, yieldGrams: yield,
-                servings: batch.recipeServings.map { MeasuredBounds($0 * batch.scale) }),
+                servings: batchServings),
             warnings: batch.warnings?.map(\.message) ?? [])
     }
 

@@ -404,6 +404,7 @@ export const shoppingListContribution = z.object({
   recipeName: z.string(),
   scale: mealScale,
   needValue: z.number().nullable(),
+  needUpperValue: z.number().nullable().optional(),
   amount: amount.nullable(),
   lineIndex: z.number().int().nonnegative(),
   via: z.array(needViaOut),
@@ -478,17 +479,20 @@ export const shoppingListOut = z.object({
   ),
   items: z.array(shoppingListItem),
   /**
-   * Sum of fractional consumption cost across priced buy rows only.
+   * Sum of fractional consumption cost across priced buy rows only. Optional
+   * purchases (`shortfall` 0, `shortfallUpper` above it) are left out.
    * `pricedItems` vs the buy-row count makes it honest — a partial estimate
    * must not read as the whole trip's cost.
    */
   estimatedTotal: money,
   /**
-   * Sum of whole-package checkout cost (with overages) across priced buy rows.
-   * Items sold by weight/bulk contribute their fractional `estimatedCost`.
+   * Sum of whole-package checkout cost (with overages) across the buy rows
+   * whose package price is known: `checkoutPricedItems` of them. Partial when
+   * that is below the buy-row count.
    */
   checkoutTotal: money,
   pricedItems: z.number().int(),
+  checkoutPricedItems: z.number().int().optional(),
   /** Sub-recipes whose ingredients this list could NOT account for. */
   unexpanded: z.array(unexpandedSubRecipeOut),
   /** Interactive choice / sub-recipe / optional decision points for planned meals. */

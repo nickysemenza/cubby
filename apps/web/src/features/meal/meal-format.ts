@@ -12,6 +12,7 @@ import {
   formatDisplayQuantity,
   resolvePackageBuy,
   resolveQuantityDisplay,
+  resolveRangedShort,
   type UnitSystemPreference,
 } from "~/lib/quantity-presentation";
 
@@ -83,6 +84,7 @@ export const needText = (
     row.item.basisUnit,
     row.item.presentation,
     preference,
+    row.item.needUpperValue,
   );
   return resolved.secondary
     ? `${resolved.primary} · ${resolved.secondary}`
@@ -110,6 +112,17 @@ export const shortText = (
   if (row.item.membership === "usuallyOnHand") return "Assumed";
   if (row.item.quantityIssues.length > 0) return "Quantity unresolved";
   if (row.shortfall == null) return "?";
+  if (row.item.shortfallUpper != null) {
+    const { short, action } = resolveRangedShort(
+      row.shortfall,
+      row.item.shortfallUpper,
+      row.status === "ok",
+      row.item.basisUnit,
+      row.item.presentation,
+      preference,
+    );
+    return action ? `${short} · ${action}` : short;
+  }
   if (row.shortfall <= 0) return "✓";
   return resolvePackageBuy(
     row.shortfall,

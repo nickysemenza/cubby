@@ -79,6 +79,11 @@ export const PROJECT_STATUS_LABELS = {
   done: "Done",
 } as const satisfies Record<ProjectStatus, string>;
 
+/** How a sub-project's budget relates to its parent's inclusive estimate. */
+const projectEstimateModeValues = ["included", "extra"] as const;
+export const projectEstimateModeSchema = z.enum(projectEstimateModeValues);
+export type ProjectEstimateMode = z.infer<typeof projectEstimateModeSchema>;
+
 export const projectKindValues = [
   "furniture",
   "workshop",

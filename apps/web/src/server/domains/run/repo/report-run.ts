@@ -14,10 +14,7 @@ import {
   hasImportRunReports,
   runStepDeclaration,
 } from "@cubby/schemas/run-fields";
-import {
-  formatRunWorkEstimate,
-  runWorkEstimate,
-} from "@cubby/schemas/run-work-progress";
+import { formatRunWorkPhaseEstimate } from "@cubby/schemas/run-work-progress";
 import { TRADE_LABELS, tradeValues } from "@cubby/schemas/task-fields";
 import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
@@ -1109,18 +1106,26 @@ function workProgressBlocks(
 ): ReportBlock[] {
   if (!progress) return [];
   const phase = progress.current;
-  const range = runWorkEstimate(phase);
+  const workEstimate = formatRunWorkPhaseEstimate(
+    phase,
+    formatInstant(phase.sampledAt, "dateShortTime"),
+  );
   const summary = (work: typeof phase) =>
     `${formatCount(work.processed)} / ${work.total === null ? "unknown" : formatCount(work.total)} ${work.unit} · ${formatCount(work.failures)} failed`;
   const rate =
-    phase.ratePerSecond === null
+    phase.ratePerSecond === null ||
+    phase.estimateState !== "current" ||
+    phase.finished
       ? null
       : `${formatCount(Math.round(phase.ratePerSecond * 60))} ${phase.unit}/min`;
   const estimate = phase.finished
     ? phase.state === "failed"
       ? "Phase ended with failures"
       : "Phase complete"
-    : `Step ETA: ${range && phase.estimateState === "current" && phase.state === "running" ? formatRunWorkEstimate(range) : phase.total === null ? "Unknown — input total unknown" : phase.estimateState === "paused" || phase.estimateState === "stale" ? "Unknown — rate paused or stale" : "Unknown — collecting progress intervals"}`;
+    : (workEstimate ??
+      (phase.total === null
+        ? "Active work remaining unknown · input total unknown"
+        : "Active work remaining unknown · collecting progress intervals"));
   return [
     {
       kind: "progress",
@@ -1144,9 +1149,6 @@ function workProgressBlocks(
           : null,
         rate,
         estimate,
-        phase.estimateState === "paused" || phase.estimateState === "stale"
-          ? `Using ${phase.estimateState} rate · last progress ${formatInstant(phase.sampledAt, "dateShortTime")}`
-          : null,
       ]
         .filter(Boolean)
         .join(" · "),

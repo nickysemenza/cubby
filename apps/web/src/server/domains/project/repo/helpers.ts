@@ -7,6 +7,8 @@ import {
 import type { ProjectDateWindow, ProjectRollup } from "@cubby/schemas/project";
 import type { RawProjectOut } from "@cubby/schemas/work-raw-read";
 
+import { constraintViolation } from "~/server/errors/app-error";
+
 import type { ProjectParentRow } from "./subtree";
 
 /** Shape of a `project` row as returned by a plain (no relations) select. */
@@ -22,6 +24,8 @@ export type ProjectRow = {
   locationsMode: "inherit" | "explicit";
   defaultTrade: RawProjectOut["defaultTrade"];
   costEstimate: number | null;
+  costEstimateUpper: number | null;
+  estimateMode: RawProjectOut["estimateMode"];
   parentProjectId: ProjectId | null;
   startDate: string | null;
   endDate: string | null;
@@ -31,6 +35,35 @@ export type ProjectRow = {
   portfolioUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
+};
+
+/**
+ * The upper estimate to store with a write, or undefined to leave it alone.
+ * A write that names an upper below its estimate is refused. A write that
+ * only moves the estimate (every client that predates the range) instead
+ * clears an upper it has overtaken, and the audit log records both changes.
+ */
+export const upperEstimateToStore = (
+  before: Pick<ProjectRow, "costEstimate" | "costEstimateUpper"> | null,
+  data: { costEstimate?: number | null; costEstimateUpper?: number | null },
+): number | null | undefined => {
+  const estimate =
+    data.costEstimate === undefined
+      ? (before?.costEstimate ?? null)
+      : data.costEstimate;
+  const bounds = (upper: number) => estimate !== null && upper >= estimate;
+  const requested = data.costEstimateUpper;
+  if (requested === undefined) {
+    const stored = before?.costEstimateUpper ?? null;
+    return stored === null || bounds(stored) ? undefined : null;
+  }
+  if (requested !== null && !bounds(requested))
+    constraintViolation(
+      estimate === null
+        ? "Set a cost estimate before its upper estimate."
+        : "The upper estimate must be at least the cost estimate.",
+    );
+  return requested;
 };
 
 /**

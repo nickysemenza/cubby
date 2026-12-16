@@ -164,6 +164,11 @@ pub struct WExpandedNeed {
     pub line_index: u32,
     pub line_path: String,
     pub active_option_index: u32,
+    /// Exact product chosen for this line. Only its stock and package can meet
+    /// the need, so a pinned need carries no `alternate_options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub product_id: Option<String>,
     /// Empty for a row written directly on the planned recipe.
     pub via: Vec<WNeedsVia>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -360,12 +365,22 @@ pub fn yield_verdict(
     yield_verdict_multi(recipe_yield, &[], amounts)
 }
 
-/// Multi-equivalent + `Unit::Batch` verdict ladder.
+/// Multi-equivalent + `Unit::Batch` verdict ladder, on the low bound.
 pub fn yield_verdict_multi(
     recipe_yield: Option<&WAmount>,
     equivalents: &[WAmount],
     amounts: &[WAmount],
 ) -> Result<f64, WNeedsBlockReason> {
+    yield_verdict_range(recipe_yield, equivalents, amounts).map(|batches| batches.value())
+}
+
+/// The verdict ladder with both bounds: one cup of a sauce that yields 2–4 cups
+/// is a quarter to a half of a batch.
+fn yield_verdict_range(
+    recipe_yield: Option<&WAmount>,
+    equivalents: &[WAmount],
+    amounts: &[WAmount],
+) -> Result<Measure, WNeedsBlockReason> {
     if amounts.is_empty() {
         return Err(WNeedsBlockReason::NoAmount);
     }
@@ -378,13 +393,11 @@ pub fn yield_verdict_multi(
     if all_yields.is_empty() {
         // "1 batch" / "0.5 recipe" is self-denominating even without a declared yield.
         if let Some(batch) = yield_ratio_measure_multi(&[], amounts) {
-            return Ok(batch.value());
+            return Ok(batch);
         }
         return Err(WNeedsBlockReason::MissingYield);
     }
-    yield_ratio_measure_multi(&all_yields, amounts)
-        .map(|m| m.value())
-        .ok_or(WNeedsBlockReason::Unscalable)
+    yield_ratio_measure_multi(&all_yields, amounts).ok_or(WNeedsBlockReason::Unscalable)
 }
 
 #[derive(Clone)]
@@ -394,6 +407,7 @@ struct PartialNeed {
     amount: Option<WAmount>,
     line_path: String,
     active_option_index: u32,
+    product_id: Option<String>,
     via: Vec<WNeedsVia>,
     optional: bool,
     usage: Option<IngredientUsage>,
@@ -435,14 +449,29 @@ struct BatchExpansion {
     decision_nodes: Vec<PartialDecisionNode>,
 }
 
+/// Scale by a batch fraction that may itself be a range: the low bound takes
+/// the low fraction and the high bound the high one.
+fn scale_by_batches(amount: &WAmount, batches: &Measure) -> WAmount {
+    let low = amount.scale(batches.value());
+    let Some(most) = batches.upper_value() else {
+        return low;
+    };
+    let high = amount.scale(most);
+    let upper = high.upper_value.unwrap_or(high.value);
+    WAmount {
+        upper_value: (upper > low.value).then_some(upper),
+        ..low
+    }
+}
+
 fn scale_expanded_options(
     options: Vec<WExpandedNeedOption>,
-    factor: f64,
+    scale: impl Fn(&WAmount) -> WAmount,
 ) -> Vec<WExpandedNeedOption> {
     options
         .into_iter()
         .map(|opt| WExpandedNeedOption {
-            amount: opt.amount.map(|a| a.scale(factor)),
+            amount: opt.amount.as_ref().map(&scale),
             ..opt
         })
         .collect()
@@ -450,12 +479,12 @@ fn scale_expanded_options(
 
 fn scale_decision_options(
     options: Vec<WDecisionNodeOption>,
-    factor: f64,
+    scale: impl Fn(&WAmount) -> WAmount,
 ) -> Vec<WDecisionNodeOption> {
     options
         .into_iter()
         .map(|opt| WDecisionNodeOption {
-            amount: opt.amount.map(|a| a.scale(factor)),
+            amount: opt.amount.as_ref().map(&scale),
             ..opt
         })
         .collect()
@@ -690,8 +719,14 @@ impl<'a> Expander<'a> {
                     } else {
                         canonical_w_amount(&resolved_amounts)
                     };
+                    // An exact product choice is the cook's answer, so the line's
+                    // other options are no longer candidates.
+                    let pinned = resolved.product_id.is_some();
                     let mut alternate_options = Vec::new();
-                    if row.kind == WRowKind::Ingredient && resolved.active_option_index != Some(0) {
+                    if !pinned
+                        && row.kind == WRowKind::Ingredient
+                        && resolved.active_option_index != Some(0)
+                    {
                         alternate_options.push(WExpandedNeedOption {
                             option_index: 0,
                             ingredient_id: row.target_id.clone(),
@@ -701,7 +736,8 @@ impl<'a> Expander<'a> {
                     }
                     for (i, opt) in row.options.iter().enumerate() {
                         let opt_idx = u32::try_from(i + 1).unwrap_or(u32::MAX);
-                        if opt.kind == WRowKind::Ingredient
+                        if !pinned
+                            && opt.kind == WRowKind::Ingredient
                             && resolved.active_option_index != Some(opt_idx)
                         {
                             let (raw_amts, raw_qty) =
@@ -721,6 +757,7 @@ impl<'a> Expander<'a> {
                         amount: need_amount,
                         line_path: row.id.clone(),
                         active_option_index: resolved.active_option_index.unwrap_or(0),
+                        product_id: resolved.product_id.clone(),
                         via: Vec::new(),
                         optional: effective_optional,
                         usage: Some(effective_usage),
@@ -737,6 +774,7 @@ impl<'a> Expander<'a> {
                             amount: Some(extra_amt.clone()),
                             line_path: row.id.clone(),
                             active_option_index: resolved.active_option_index.unwrap_or(0),
+                            product_id: resolved.product_id.clone(),
                             via: Vec::new(),
                             optional: effective_optional,
                             usage: Some(effective_usage),
@@ -766,12 +804,12 @@ impl<'a> Expander<'a> {
                         out.blocked.push(blocked(WNeedsBlockReason::UnknownRecipe));
                         continue;
                     };
-                    let fraction = match yield_verdict_multi(
+                    let batches = match yield_verdict_range(
                         sub.recipe_yield.as_ref(),
                         &sub.recipe_yield_equivalents,
                         &resolved_amounts,
                     ) {
-                        Ok(fraction) => fraction,
+                        Ok(batches) => batches,
                         Err(reason) => {
                             out.blocked.push(blocked(reason));
                             continue;
@@ -787,16 +825,17 @@ impl<'a> Expander<'a> {
                         out.needs.push(PartialNeed {
                             ingredient_id: need.ingredient_id,
                             name: need.name,
-                            amount: need.amount.map(|a| a.scale(fraction)),
+                            amount: need.amount.map(|a| scale_by_batches(&a, &batches)),
                             line_path: join_path(&row.id, &need.line_path),
                             active_option_index: need.active_option_index,
+                            product_id: need.product_id,
                             via: prepend(&hop, need.via),
                             optional: effective_optional || need.optional,
                             usage: need.usage,
                             density_qualifier: need.density_qualifier,
                             alternate_options: scale_expanded_options(
                                 need.alternate_options,
-                                fraction,
+                                |a| scale_by_batches(a, &batches),
                             ),
                         });
                     }
@@ -810,7 +849,9 @@ impl<'a> Expander<'a> {
                         out.decision_nodes.push(PartialDecisionNode {
                             line_path: join_path(&row.id, &node.line_path),
                             via: prepend(&hop, node.via),
-                            options: scale_decision_options(node.options, fraction),
+                            options: scale_decision_options(node.options, |a| {
+                                scale_by_batches(a, &batches)
+                            }),
                             ..node
                         });
                     }
@@ -856,11 +897,14 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
                 line_index: line.line_index,
                 line_path: need.line_path,
                 active_option_index: need.active_option_index,
+                product_id: need.product_id,
                 via: need.via,
                 optional: need.optional,
                 usage: need.usage,
                 density_qualifier: need.density_qualifier,
-                alternate_options: scale_expanded_options(need.alternate_options, line.scale),
+                alternate_options: scale_expanded_options(need.alternate_options, |a| {
+                    a.scale(line.scale)
+                }),
             });
         }
         for block in expansion.blocked {
@@ -886,7 +930,7 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
                 sub_recipe_mode: node.sub_recipe_mode,
                 active_option_index: node.active_option_index,
                 decision_source: node.decision_source,
-                options: scale_decision_options(node.options, line.scale),
+                options: scale_decision_options(node.options, |a| a.scale(line.scale)),
             });
         }
     }

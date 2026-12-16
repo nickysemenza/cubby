@@ -12,11 +12,8 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
-import {
-  DisclosureRoot,
-  DisclosureTrigger,
-  DisclosureBody,
-} from "~/ui/surfaces/disclosure";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { Button } from "~/ui/primitives/button";
 
 /**
  * FDA label order for the macro block — Total Fat (Saturated Fat), Cholesterol,
@@ -88,30 +85,35 @@ const formatDailyValue = (
 
 function Fact({
   children,
-  evidence,
+  inspect,
 }: {
   children: ReactNode;
-  evidence?: ReactNode;
+  inspect?: () => void;
 }) {
-  if (!evidence) return children;
+  if (!inspect) return children;
   return (
-    <DisclosureRoot state={{}}>
-      <DisclosureTrigger className="w-full [&>span]:flex-1">
-        {children}
-      </DisclosureTrigger>
-      <DisclosureBody className="space-y-1 py-2 font-sans">
-        {evidence}
-      </DisclosureBody>
-    </DisclosureRoot>
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-haspopup="dialog"
+      onClick={inspect}
+      className="h-auto w-full justify-start p-0 text-left font-normal whitespace-normal pointer-coarse:min-h-11 [&>span]:flex-1"
+    >
+      {children}
+      <ChevronRightIcon
+        aria-hidden="true"
+        className="size-3 text-muted-foreground"
+      />
+    </Button>
   );
 }
 
 function NutrientRow({
   nutrientKey,
   estimate,
-  evidence,
+  inspect,
 }: {
-  evidence?: ReactNode;
+  inspect?: () => void;
   nutrientKey: NutrientKey;
   estimate: NutritionEstimate[NutrientKey];
 }) {
@@ -129,7 +131,7 @@ function NutrientRow({
       aria-label={info.displayName}
       className={cn("border-t border-border py-1 text-sm", indented && "pl-4")}
     >
-      <Fact evidence={evidence}>
+      <Fact inspect={inspect}>
         <span className="flex items-baseline justify-between gap-2">
           <span className={indented ? "text-muted-foreground" : "font-medium"}>
             {info.displayName}{" "}
@@ -168,7 +170,7 @@ export function NutritionLabel({
   estimates: NutritionEstimate;
   servingLabel: string;
   note?: string;
-  explain?: (key: NutrientKey) => ReactNode;
+  explain?: (key: NutrientKey) => void;
 }) {
   const kcalEstimate = estimates.kcal;
   const rows = ROW_ORDER.filter((key) => {
@@ -190,7 +192,7 @@ export function NutritionLabel({
       </div>
 
       <div className="border-b-4 border-foreground py-1">
-        <Fact evidence={explain?.("kcal")}>
+        <Fact inspect={explain && (() => explain("kcal"))}>
           <span className="flex flex-wrap items-baseline justify-between gap-x-2">
             <span className="text-lg font-bold">Calories</span>
             <span className="text-xl font-bold tabular-nums sm:text-2xl">
@@ -215,7 +217,7 @@ export function NutritionLabel({
           key={key}
           nutrientKey={key}
           estimate={estimates[key]}
-          evidence={explain?.(key)}
+          inspect={explain && (() => explain(key))}
         />
       ))}
 

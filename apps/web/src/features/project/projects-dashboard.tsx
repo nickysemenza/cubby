@@ -292,9 +292,16 @@ function OverviewView({
         value: formatCurrency(data.summary.actualSpend),
         money: true,
         context:
-          data.summary.committedSpend > 0
-            ? `+${formatCurrency(data.summary.committedSpend)} committed`
-            : undefined,
+          [
+            data.summary.committedSpend > 0
+              ? `+${formatCurrency(data.summary.committedSpend)} committed`
+              : null,
+            data.summary.unpricedExpenseCount > 0
+              ? `${countLabel(data.summary.unpricedExpenseCount, "unpriced expense")} not counted`
+              : null,
+          ]
+            .filter((part) => part !== null)
+            .join(" · ") || undefined,
       },
       {
         label: "Estimate",
@@ -304,10 +311,17 @@ function OverviewView({
             : "—",
         money: true,
         context:
-          data.summary.estimateCoverage.projectsWithEstimate <
-          data.summary.estimateCoverage.projectsInScope
-            ? `covers ${data.summary.estimateCoverage.projectsWithEstimate} of ${data.summary.estimateCoverage.projectsInScope} projects`
-            : undefined,
+          [
+            data.summary.estimateUpperTotal === null
+              ? null
+              : `up to ${formatCurrency(data.summary.estimateUpperTotal)}`,
+            data.summary.estimateCoverage.projectsWithEstimate <
+            data.summary.estimateCoverage.projectsInScope
+              ? `covers ${data.summary.estimateCoverage.projectsWithEstimate} of ${data.summary.estimateCoverage.projectsInScope} projects`
+              : null,
+          ]
+            .filter((part) => part !== null)
+            .join(" · ") || undefined,
       },
       {
         // Portfolio equivalent of the per-project budget's "Committed"
@@ -541,8 +555,12 @@ function ProjectCard({
   const rollup = fieldValueOf(project.fields.rollup);
   const dateWindow = fieldValueOf(project.fields.dateWindow);
   const spent = rollup?.subtree.actualSpent;
-  // Only an entered budget covers the whole subtree shown on the card.
-  const estimate = project.costEstimate;
+  // Only an entered budget covers the whole subtree shown on the card; the
+  // rollup adds any sub-project marked extra to it.
+  const estimate =
+    project.costEstimate == null
+      ? null
+      : (rollup?.subtree.costEstimate ?? project.costEstimate);
   const hasEstimate = estimate != null;
   const overBudget = estimate != null && spent != null && spent > estimate;
   // Same subtree scope as the spend badge: a parent card counts its

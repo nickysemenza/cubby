@@ -613,3 +613,64 @@ fn unmeasured_garnish_pan_grease_and_seasoning_follow_costing_usage_model() {
     // Unmeasured seasoning ("salt to taste") is omitted so it never poisons salt groups.
     assert!(needs.iter().all(|n| n.ingredient_id != "salt"));
 }
+
+#[test]
+fn a_ranged_yield_carries_both_bounds_through_nesting() {
+    // 400 g tomatoes make 2–4 cups of sauce, so one cup takes 100–200 g.
+    let sauce_yield = WAmount {
+        upper_value: Some(4.0),
+        ..amount("cup", 2.0)
+    };
+    let (needs, blocked) = expand(WNeedsInput {
+        lines: vec![line("dinner", 1.0, 0), line("menu", 2.0, 1)],
+        recipes: vec![
+            recipe("menu", None, vec![sub_row("dinner", "batch", 1.0)]),
+            recipe("dinner", None, vec![sub_row("sauce", "cup", 1.0)]),
+            recipe(
+                "sauce",
+                Some(sauce_yield),
+                vec![ingredient_row("tomato", "g", 400.0)],
+            ),
+        ],
+    });
+    assert!(blocked.is_empty());
+    let bounds: Vec<_> = needs
+        .iter()
+        .map(|n| n.amount.as_ref().unwrap())
+        .map(|a| (a.value, a.upper_value.unwrap()))
+        .collect();
+    assert_eq!(bounds, vec![(100.0, 200.0), (200.0, 400.0)]);
+}
+
+#[test]
+fn a_product_choice_survives_expansion_and_drops_other_options() {
+    let mut row = ingredient_row("butter", "g", 100.0);
+    row.id = "r-butter".into();
+    row.options = vec![recipebridge::WLineOption {
+        kind: WRowKind::Ingredient,
+        target_id: "margarine".into(),
+        name: "margarine".into(),
+        ..Default::default()
+    }];
+    let mut sub = sub_row("sauce", "batch", 1.0);
+    sub.id = "r-sauce".into();
+    let mut pinned = line("dinner", 1.0, 0);
+    pinned.decisions.insert(
+        "r-sauce/r-butter".into(),
+        recipebridge::WRecipeLineDecision {
+            product_id: Some("p-butter".into()),
+            ..Default::default()
+        },
+    );
+    let (needs, _) = expand(WNeedsInput {
+        lines: vec![pinned, line("dinner", 1.0, 1)],
+        recipes: vec![
+            recipe("dinner", None, vec![sub]),
+            recipe("sauce", None, vec![row]),
+        ],
+    });
+    assert_eq!(needs[0].product_id.as_deref(), Some("p-butter"));
+    assert!(needs[0].alternate_options.is_empty());
+    assert_eq!(needs[1].product_id, None);
+    assert_eq!(needs[1].alternate_options.len(), 1);
+}

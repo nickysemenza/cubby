@@ -46,7 +46,10 @@ import {
   type RecipeCostingInput,
   recipeWasmInput,
 } from "~/lib/recipe-costing";
-import { collectDecisionSubstituteIds } from "~/lib/recipe-decisions";
+import {
+  collectDecisionSubstituteIds,
+  hasNutritionAffectingDecisions,
+} from "~/lib/recipe-decisions";
 import {
   collectIngredientIds,
   getRecipeIngredientName,
@@ -215,7 +218,7 @@ export class RecipeCostingService {
     const ingredients = [...initialIngredients, ...derivedSources];
     const fingerprint = await sha256Hex(
       JSON.stringify([
-        "recipe-costing-input-v7",
+        "recipe-costing-input-v8",
         closure
           .map((recipe) => recipeWasmInput(recipe, getRecipeIngredientName))
           .sort((a, b) => a.id.localeCompare(b.id)),
@@ -468,12 +471,14 @@ export class RecipeCostingService {
     recipeId: RecipeId,
     decisions?: RecipeDecisions,
   ): Promise<RecipeCostingExplain> {
+    // An ad-hoc preview has no publication for these inputs.
+    const adjusted = hasNutritionAffectingDecisions(decisions);
     const [state, recipes] = await Promise.all([
-      getRecipeTotalsState(this.db, recipeId),
+      adjusted ? null : getRecipeTotalsState(this.db, recipeId),
       getRecipesForCosting(this.db, [recipeId]),
     ]);
     const recipe = recipes[0];
-    if (!state || !recipe) {
+    if (!recipe || (!adjusted && !state)) {
       throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
     }
 
@@ -498,7 +503,8 @@ export class RecipeCostingService {
     const usdaMisses = usdaMissesFor(costing.rows, ingMap);
     const diagnostics = costing.totals.diagnostics;
 
-    const persisted = state.totals;
+    const persisted = state?.totals ?? null;
+    const totalsComputedAt = state?.totalsComputedAt ?? null;
     const drift = {
       cost: persisted != null && !isEqual(persisted.cost, computedTotals.cost),
       nutrition: z
@@ -519,11 +525,10 @@ export class RecipeCostingService {
 
     return {
       persisted: {
-        totals: state.totals ? withMacros(state.totals) : null,
-        totalsComputedAt: state.totalsComputedAt,
+        totals: persisted ? withMacros(persisted) : null,
+        totalsComputedAt,
         stale:
-          state.totalsComputedAt == null ||
-          !hasCurrentNutritionTotals(state.totals),
+          totalsComputedAt == null || !hasCurrentNutritionTotals(persisted),
       },
       computed: {
         totals: computedTotals,

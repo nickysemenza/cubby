@@ -30,6 +30,8 @@ export const locationListRefOut = locationRefOut.extend({
 const pricingCounts = z.object({
   priced: z.number().int().nonnegative(),
   missingPricing: z.number().int().nonnegative(),
+  missingConversion: z.number().int().nonnegative().optional(),
+  unknownValuation: z.number().int().nonnegative().optional(),
   miscNoPrice: z.number().int().nonnegative(),
 });
 

@@ -65,6 +65,7 @@ import {
 } from "~/server/domains/expense/repo/expense-inheritance";
 import { readTaskActionability } from "~/server/domains/task/repo/actionability";
 
+import { isCoveredByAncestorEstimate } from "./budget";
 import { loadStoredProjectRollups } from "./subtree";
 
 /** `stalled_project`'s no-activity window. */
@@ -355,25 +356,15 @@ export async function computeAttentionItems(
   // estimated ancestor (an ancestor's estimate already covers this subtree),
   // and subtree actual spend under the threshold.
   const appendSpendBelowEstimate = () => {
-    const hasEstimatedAncestor = (parentId: ProjectId | null): boolean => {
-      const seen = new Set<ProjectId>();
-      let current = parentId;
-      while (current !== null && !seen.has(current)) {
-        seen.add(current);
-        const parent = projectRowById.get(current);
-        if (!parent) return false;
-        if (parent.costEstimate !== null) return true;
-        current = parent.parentProjectId;
-      }
-      return false;
-    };
     for (const row of allProjectRows) {
       if (!projectInScope(row.id) || row.status !== "done") continue;
-      const costEstimate = row.costEstimate;
-      if (costEstimate === null || costEstimate <= 0) continue;
-      if (hasEstimatedAncestor(row.parentProjectId)) continue;
+      if (row.costEstimate === null) continue;
+      if (isCoveredByAncestorEstimate(projectRowById, row.id)) continue;
       const subtree = subtreeRollups.get(row.id);
       if (!subtree) continue;
+      // The subtree budget, so an extra sub-project's spend meets its own share.
+      const costEstimate = subtree.costEstimate ?? row.costEstimate;
+      if (costEstimate <= 0) continue;
       const actualSpend = subtree.actualSpent;
       if (actualSpend * 100 >= costEstimate * SPEND_BELOW_ESTIMATE_PERCENT)
         continue;

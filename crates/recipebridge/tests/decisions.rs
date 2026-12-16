@@ -800,7 +800,10 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
                         density_qualifier: None,
                         co_product_part: None,
                     }]),
+                    need_indices: None,
                 }],
+                pinned: false,
+                stock_scope: None,
             }],
         });
         let g = &avail.groups[0];

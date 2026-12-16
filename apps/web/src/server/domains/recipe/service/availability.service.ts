@@ -27,6 +27,7 @@ import {
   ingredientShortcode,
   type IngredientShortcode,
   parseShortcodeFor,
+  type ProductShortcode,
   productShortcode,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
@@ -109,6 +110,8 @@ type NeedContribution = {
    * consumes the ingredient outright.
    */
   coProductPart: DerivedPart | null;
+  /** The exact product chosen for this line; nothing else can meet the need. */
+  productId: ProductShortcode | null;
   alternateOptions: NeedAlternateOption[];
 };
 
@@ -116,6 +119,9 @@ type NeedContribution = {
 type AmountedContribution = NeedContribution & { amount: Amount };
 
 type NeedGroup = {
+  key: string;
+  product: AggregatedNeed["product"];
+  alternateName: string | null;
   ingredientId: IngredientShortcode;
   name: string;
   categoryName: string | null;
@@ -174,6 +180,86 @@ const primaryCategoryNameOf = (
   return null;
 };
 
+/** Exact product choices get a row of their own beside the flexible lines. */
+const needGroupKey = (
+  c: Pick<NeedContribution, "ingredientId" | "productId">,
+): string =>
+  c.productId ? `${c.ingredientId}|${c.productId}` : c.ingredientId;
+
+/**
+ * One evaluated group as rows: itself, plus one per alternate that took over
+ * only some of its lines.
+ */
+export const needGroupsFor = (
+  key: string,
+  ingredientId: IngredientShortcode,
+  all: NeedContribution[],
+  withAmount: AmountedContribution[],
+  result: WAvailabilityGroupResult | undefined,
+  ingMap: ReadonlyMap<IngredientShortcode, AvailabilityIngredient>,
+): NeedGroup[] => {
+  const ingredient = ingMap.get(ingredientId);
+  const productId = all[0]?.productId ?? null;
+  const alternateNameOf = (
+    contributions: readonly NeedContribution[],
+    alternateId: string | null | undefined,
+  ): string | null =>
+    contributions
+      .flatMap((c) => c.alternateOptions)
+      .find((opt) => opt.ingredientId === alternateId)?.name ?? null;
+  const base = {
+    ingredientId,
+    product: productId
+      ? {
+          id: productId,
+          name:
+            ingredient?.product.find((p) => p.id === productId)?.name ?? null,
+        }
+      : null,
+    name: all[0]?.name ?? "",
+    categoryName: primaryCategoryNameOf(ingredient),
+    usuallyOnHand: ingredient?.usuallyOnHand ?? false,
+  };
+  const pick = <T>(list: readonly T[], indices: readonly number[]): T[] =>
+    indices.flatMap((index) => list.slice(index, index + 1));
+
+  const splits = result?.alternate_splits ?? [];
+  const moved = new Set(splits.flatMap((split) => split.need_indices));
+  const kept = withAmount.flatMap((_, index) =>
+    moved.has(index) ? [] : [index],
+  );
+  const movedContributions = new Set<NeedContribution>(
+    pick(withAmount, [...moved]),
+  );
+  return [
+    {
+      ...base,
+      key,
+      alternateName: alternateNameOf(all, result?.satisfied_by_alternate_id),
+      contributions: all.filter((c) => !movedContributions.has(c)),
+      amountedContributions: pick(withAmount, kept),
+      result: result && { ...result, sources: pick(result.sources, kept) },
+    },
+    ...splits.map((split) => {
+      const contributions = pick(withAmount, split.need_indices);
+      const alternateId = split.result.satisfied_by_alternate_id;
+      return {
+        ...base,
+        key: `${key}|${alternateId}`,
+        alternateName: alternateNameOf(contributions, alternateId),
+        // The alternate's own on-hand assumption is already in its verdict.
+        usuallyOnHand: split.result.availability_source === "assumed",
+        contributions,
+        amountedContributions: contributions,
+        result: {
+          ...split.result,
+          sources: pick(split.result.sources, split.need_indices),
+        },
+      };
+    }),
+  ];
+};
+
 type EvaluatedNeeds = {
   /** One entry per distinct ingredient, in first-appearance order. */
   groups: NeedGroup[];
@@ -191,6 +277,7 @@ const aggregatedNeedSources = (group: NeedGroup): AggregatedNeed["sources"] => {
     return {
       lineIndex: contribution.lineIndex,
       needValue: source?.need_value ?? null,
+      needUpperValue: source?.need_upper_value ?? null,
       amount: contribution.amount,
       via: contribution.via,
     };
@@ -227,6 +314,9 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
   const availability = availabilityFieldsForGroup(group);
   return [
     {
+      key: group.key,
+      product: group.product,
+      alternateName: group.alternateName,
       ingredientId: group.ingredientId,
       name: group.name,
       categoryName: group.categoryName,
@@ -234,6 +324,9 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
       needValue: availability.quantityIssues.includes("missingAmount")
         ? null
         : (group.result?.need_value ?? null),
+      needUpperValue: availability.quantityIssues.includes("missingAmount")
+        ? null
+        : (group.result?.need_upper_value ?? null),
       haveValue: group.result?.have_value ?? null,
       status: group.result?.status ?? "missing",
       ...availability,
@@ -241,6 +334,7 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
       // `quantityIssues` prevents callers from presenting it as a complete
       // purchase requirement.
       shortfall: group.result?.shortfall ?? null,
+      shortfallUpper: group.result?.shortfall_upper ?? null,
       // No unit path from the basis unit to money is unknown, not zero;
       // zero would silently understate the trip total.
       estimatedCost:
@@ -287,7 +381,13 @@ const recipeIngredientAvailabilityForGroup = (
       satisfiedByOptionIndex: null,
     };
   }
+  // Covered at the low end of a range: the recipe can be made, so any further
+  // purchase is optional and costs it nothing.
+  const unpriced =
+    availability.quantityIssues.length > 0 || group.result?.status === "ok";
   return {
+    product: group.product,
+    alternateName: group.alternateName,
     ingredientId: group.ingredientId,
     name: group.name,
     need: group.contributions.length === 1 ? first.amount : null,
@@ -295,20 +395,17 @@ const recipeIngredientAvailabilityForGroup = (
     needValue: availability.quantityIssues.includes("missingAmount")
       ? null
       : (group.result?.need_value ?? null),
+    needUpperValue: availability.quantityIssues.includes("missingAmount")
+      ? null
+      : (group.result?.need_upper_value ?? null),
     haveValue: group.result?.have_value ?? null,
     status: group.result?.status ?? "missing",
     ...availability,
     via: first.via,
     blockedReason: null,
     satisfiedByOptionIndex: group.result?.satisfied_by_option_index ?? null,
-    estimatedCost:
-      availability.quantityIssues.length > 0
-        ? null
-        : (group.result?.estimated_cost ?? null),
-    checkoutCost:
-      availability.quantityIssues.length > 0
-        ? null
-        : (group.result?.checkout_cost ?? null),
+    estimatedCost: unpriced ? null : (group.result?.estimated_cost ?? null),
+    checkoutCost: unpriced ? null : (group.result?.checkout_cost ?? null),
     presentation:
       availability.quantityIssues.length > 0
         ? null
@@ -440,6 +537,7 @@ export const buildAvailabilityGroupInput = (
   inventoryByProduct: ReadonlyMap<string, Amount[]>,
   productInputs?: ProductInputCache,
 ): WAvailabilityGroup => {
+  const productId = withAmount[0]?.productId ?? null;
   // Distinct candidate alternate ingredients (first-appearance order),
   // carrying their option_index and per-option scaled needs when present.
   const alternateOptionMeta = new Map<IngredientShortcode, number>();
@@ -458,15 +556,19 @@ export const buildAvailabilityGroupInput = (
   ).flatMap(([altId, optionIndex]) => {
     const altEntry = ingMap.get(altId);
     if (!altEntry) return [];
-    const altNeeds: WAvailabilityNeed[] = withAmount.map((c) => {
-      const matchedOpt = c.alternateOptions.find(
+    // Only the lines that offer this alternate may move to it.
+    const eligible = withAmount.flatMap((c, index) => {
+      const option = c.alternateOptions.find(
         (opt) => opt.ingredientId === altId,
       );
-      return toWNeed(
-        matchedOpt?.amount ?? c.amount,
-        c,
-        matchedOpt?.coProductPart ?? null,
-      );
+      return option
+        ? [
+            {
+              index,
+              need: toWNeed(option.amount ?? c.amount, c, option.coProductPart),
+            },
+          ]
+        : [];
     });
     return [
       {
@@ -476,7 +578,8 @@ export const buildAvailabilityGroupInput = (
         products: altEntry.product.map((p) =>
           productInput(productInputs, "alternate", p, inventoryByProduct),
         ),
-        needs: altNeeds,
+        needs: eligible.map((entry) => entry.need),
+        need_indices: eligible.map((entry) => entry.index),
       },
     ];
   });
@@ -484,9 +587,12 @@ export const buildAvailabilityGroupInput = (
     key,
     usually_on_hand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
     needs: withAmount.map((c) => toWNeed(c.amount, c, c.coProductPart)),
-    products: (ingMap.get(ingredientId)?.product ?? []).map((p) =>
-      productInput(productInputs, "primary", p, inventoryByProduct),
-    ),
+    products: (ingMap.get(ingredientId)?.product ?? [])
+      .filter((p) => productId == null || p.id === productId)
+      .map((p) =>
+        productInput(productInputs, "primary", p, inventoryByProduct),
+      ),
+    ...(productId ? { pinned: true } : {}),
     ...(alternates.length > 0 ? { alternates } : {}),
   };
 };
@@ -554,7 +660,8 @@ export const rewriteDerivedNeedsOntoSources = (
     apply: (sourceAmount: Amount) => void;
   }> = [];
   for (const c of contributions) {
-    const sourcing = sourcingOf(c.ingredientId);
+    // An exact product is used as it is, never made from its source.
+    const sourcing = c.productId ? undefined : sourcingOf(c.ingredientId);
     if (sourcing) {
       const { derived, source, yieldFactor, coProductPart } = sourcing;
       if (c.amount == null) {
@@ -692,8 +799,54 @@ const batchGroupSignature = ({
       alt.option_index,
       alt.usually_on_hand,
       alt.needs ? needs(alt.needs) : null,
+      alt.need_indices ?? null,
     ]),
+    group.stock_scope ?? null,
   ]);
+};
+
+const withLineIndex = (
+  result: WAvailabilityGroupResult,
+  lineIndex: number,
+): WAvailabilityGroupResult => ({
+  ...result,
+  sources: result.sources.map((source) => ({
+    ...source,
+    line_index: lineIndex,
+  })),
+  ...(result.alternate_splits
+    ? {
+        alternate_splits: result.alternate_splits.map((split) => ({
+          ...split,
+          result: withLineIndex(split.result, lineIndex),
+        })),
+      }
+    : {}),
+});
+
+/**
+ * Groups of one plan share a shelf only where they name the same product, which
+ * takes an alternate or an exact choice. Without an overlap they stay
+ * independent, and identical batch groups can still be evaluated once.
+ */
+export const withStockScope = (
+  groups: readonly WAvailabilityGroup[],
+  scope: string,
+): WAvailabilityGroup[] => {
+  const seen = new Set<string>();
+  const overlaps = groups.some((group) => {
+    const ids = new Set(
+      [group, ...(group.alternates ?? [])].flatMap((source) =>
+        source.products.map((p) => p.product.id),
+      ),
+    );
+    const repeated = [...ids].some((id) => seen.has(id));
+    for (const id of ids) seen.add(id);
+    return repeated;
+  });
+  return groups.map((group) =>
+    overlaps ? { ...group, stock_scope: scope } : group,
+  );
 };
 
 /**
@@ -737,14 +890,7 @@ export const evaluateBatchAvailabilityGroups = (
       group.key,
       canonical === group.key
         ? result
-        : {
-            ...result,
-            key: group.key,
-            sources: result.sources.map((source) => ({
-              ...source,
-              line_index: lineIndex,
-            })),
-          },
+        : { ...withLineIndex(result, lineIndex), key: group.key },
     );
   }
   return out;
@@ -816,6 +962,7 @@ export class AvailabilityService {
       usage: n.usage ?? null,
       densityQualifier: n.density_qualifier ?? null,
       coProductPart: null,
+      productId: productShortcode.safeParse(n.product_id).data ?? null,
       alternateOptions: (n.alternate_options ?? []).flatMap((opt) => {
         const parsed = ingredientShortcode.safeParse(opt.ingredient_id);
         return parsed.success
@@ -998,35 +1145,45 @@ export class AvailabilityService {
       };
     }
 
-    // Group by ingredient, preserving first-appearance order.
-    const byIngredient = new Map<IngredientShortcode, NeedContribution[]>();
+    // Group by ingredient (and exact product), preserving first-appearance order.
+    const byGroup = new Map<string, NeedContribution[]>();
     for (const c of contributions) {
-      const list = byIngredient.get(c.ingredientId);
+      const key = needGroupKey(c);
+      const list = byGroup.get(key);
       if (list) list.push(c);
-      else byIngredient.set(c.ingredientId, [c]);
+      else byGroup.set(key, [c]);
     }
 
-    const evaluable = Array.from(byIngredient.entries()).map(
-      ([ingredientId, all]) => ({
-        ingredientId,
-        all,
-        withAmount: all.filter(
-          (c): c is AmountedContribution => c.amount != null,
-        ),
-      }),
-    );
+    const evaluable = Array.from(byGroup.entries()).flatMap(([key, all]) => {
+      const first = all[0];
+      return first
+        ? [
+            {
+              key,
+              ingredientId: first.ingredientId,
+              all,
+              withAmount: all.filter(
+                (c): c is AmountedContribution => c.amount != null,
+              ),
+            },
+          ]
+        : [];
+    });
 
-    const groupsInput: WAvailabilityGroup[] = evaluable
-      .filter((g) => g.withAmount.length > 0)
-      .map((g) =>
-        buildAvailabilityGroupInput(
-          g.ingredientId,
-          g.ingredientId,
-          g.withAmount,
-          ingMap,
-          inventoryByProduct,
+    const groupsInput = withStockScope(
+      evaluable
+        .filter((g) => g.withAmount.length > 0)
+        .map((g) =>
+          buildAvailabilityGroupInput(
+            g.key,
+            g.ingredientId,
+            g.withAmount,
+            ingMap,
+            inventoryByProduct,
+          ),
         ),
-      );
+      "plan",
+    );
 
     const byKey = new Map(
       (groupsInput.length
@@ -1036,15 +1193,16 @@ export class AvailabilityService {
     );
 
     return {
-      groups: evaluable.map(({ ingredientId, all, withAmount }) => ({
-        ingredientId,
-        name: all[0]?.name ?? "",
-        categoryName: primaryCategoryNameOf(ingMap.get(ingredientId)),
-        usuallyOnHand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
-        contributions: all,
-        amountedContributions: withAmount,
-        result: byKey.get(ingredientId),
-      })),
+      groups: evaluable.flatMap(({ key, ingredientId, all, withAmount }) =>
+        needGroupsFor(
+          key,
+          ingredientId,
+          all,
+          withAmount,
+          byKey.get(key),
+          ingMap,
+        ),
+      ),
       blocked,
       decisionNodes,
       rootsByShortcode,
@@ -1112,23 +1270,33 @@ export class AvailabilityService {
             (c): c is AmountedContribution => c.amount != null,
           );
           const key = `${lineIndex}:${ingredientId}`;
-          if (withAmount.length > 0) {
-            batchGroups.push({
-              ingredientId,
-              lineIndex,
-              group: buildAvailabilityGroupInput(
-                key,
-                ingredientId,
-                withAmount,
-                ingMap,
-                inventoryByProduct,
-                productInputs,
-              ),
-            });
-          }
           return { key, ingredientId, all, withAmount };
         },
       );
+      const amounted = entries.filter((entry) => entry.withAmount.length > 0);
+      const lineGroups = withStockScope(
+        amounted.map((entry) =>
+          buildAvailabilityGroupInput(
+            entry.key,
+            entry.ingredientId,
+            entry.withAmount,
+            ingMap,
+            inventoryByProduct,
+            productInputs,
+          ),
+        ),
+        String(lineIndex),
+      );
+      for (const [index, entry] of amounted.entries()) {
+        const group = lineGroups[index];
+        if (group) {
+          batchGroups.push({
+            ingredientId: entry.ingredientId,
+            lineIndex,
+            group,
+          });
+        }
+      }
       evaluableByLine.set(lineIndex, entries);
     }
 
@@ -1138,16 +1306,16 @@ export class AvailabilityService {
     for (const [lineIndex, shortcode] of recipeShortcodes.entries()) {
       const recipe = rootsByShortcode.get(shortcode);
       if (!recipe) continue;
-      const groups: NeedGroup[] = (evaluableByLine.get(lineIndex) ?? []).map(
-        ({ key, ingredientId, all, withAmount }) => ({
-          ingredientId,
-          name: all[0]?.name ?? "",
-          categoryName: primaryCategoryNameOf(ingMap.get(ingredientId)),
-          usuallyOnHand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
-          contributions: all,
-          amountedContributions: withAmount,
-          result: byKey.get(key),
-        }),
+      const groups = (evaluableByLine.get(lineIndex) ?? []).flatMap(
+        ({ key, ingredientId, all, withAmount }) =>
+          needGroupsFor(
+            key,
+            ingredientId,
+            all,
+            withAmount,
+            byKey.get(key),
+            ingMap,
+          ),
       );
       results.push(
         buildRecipeAvailability(

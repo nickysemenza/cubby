@@ -9,11 +9,7 @@ import {
   type CashFlowUnscheduled,
 } from "@cubby/schemas/cash-flow";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import {
-  expenseShortcode,
-  type ProjectId,
-  projectShortcode,
-} from "@cubby/schemas/identifiers";
+import { expenseShortcode, projectShortcode } from "@cubby/schemas/identifiers";
 import {
   HOUSEHOLD_PROJECT_SHORTCODE,
   type ProjectStatus,
@@ -21,6 +17,7 @@ import {
 import { cents, dollars, nullableMinorToMoney } from "@cubby/shared";
 import { and, asc, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { sumBy } from "es-toolkit";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -35,7 +32,17 @@ import {
   rootSpendingCategoryKeySql,
   rootSpendingCategoryLabelSql,
 } from "~/server/domains/expense/repo/spending-category-root";
-import { loadProjectSubtreeRollups } from "~/server/domains/project/repo/subtree";
+import { projectRateEstimatedCents } from "~/server/domains/project/repo/analytics";
+import {
+  assignProjectBudgets,
+  budgetRootIds,
+} from "~/server/domains/project/repo/budget";
+import { EMPTY_PROJECT_OWN_ROLLUP } from "~/server/domains/project/repo/helpers";
+import {
+  countUnpricedExpenses,
+  loadProjectSubtreeRollups,
+  type ProjectParentRow,
+} from "~/server/domains/project/repo/subtree";
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -219,10 +226,11 @@ export async function cashFlowProjection(
   if (input.categoryIds?.length)
     await assertRootCategories(db, input.categoryIds);
 
-  const [shares, committedRows, tree] = await Promise.all([
+  const [shares, committedRows, tree, rateEstimated] = await Promise.all([
     loadBaselineShares(db, baselineWindow),
     loadCommitted(db),
     loadProjectSubtreeRollups(db),
+    projectRateEstimatedCents(db),
   ]);
 
   // Baseline: per bucket, 12 monthly net figures with empty months as 0.
@@ -355,78 +363,101 @@ export async function cashFlowProjection(
       },
     };
   });
+  // Only months with a priced entry are observations; a recorded $0 is one.
+  const recordedMonths = observedMonths.filter((row) => row.hasRecordedAmounts);
+  const comparable =
+    recordedMonths.length > 0 ? recordedMonths : observedMonths;
   const history = {
     months: observedMonths,
-    minimum: observedMonths.reduce((min, row) =>
+    minimum: comparable.reduce((min, row) =>
       row.recorded < min.recorded ? row : min,
     ),
-    maximum: observedMonths.reduce((max, row) =>
+    maximum: comparable.reduce((max, row) =>
       row.recorded > max.recorded ? row : max,
     ),
+    recordedMonths: recordedMonths.length,
+    incompleteMonths: observedMonths.filter((row) => row.hasUnpricedExpenses)
+      .length,
     recordedTotal: dollars(
       [...observed.values()].reduce((sum, row) => sum + row.cents, 0),
     ),
   };
 
   // Envelopes (decisions 15–16).
-  const { allRows, rowsById, subtreeRollups, dateWindows } = tree;
+  const { allRows, rowsById, ownRollups, dateWindows } = tree;
+  const isEligible = (row: ProjectParentRow) =>
+    row.shortcode !== HOUSEHOLD_PROJECT_SHORTCODE &&
+    COUNTED_STATUSES.has(row.status) &&
+    (row.status !== "not_started" || input.includeNotStarted);
   const projectRows = allRows.filter(
     (row) => row.shortcode !== HOUSEHOLD_PROJECT_SHORTCODE,
   );
-  const eligibleProjects = projectRows.filter(
-    (row) =>
-      COUNTED_STATUSES.has(row.status) &&
-      (row.status !== "not_started" || input.includeNotStarted),
+  const eligibleProjects = projectRows.filter(isEligible);
+  const budgets = assignProjectBudgets(
+    tree,
+    budgetRootIds(rowsById),
+    isEligible,
   );
-  const estimateIds = new Set(
-    projectRows.filter((row) => row.costEstimate !== null).map((row) => row.id),
+  const projectsCovered = eligibleProjects.filter((row) =>
+    budgets.coveredIds.has(row.id),
+  ).length;
+  const envelopeById = new Map(
+    budgets.envelopes.map((envelope) => [envelope.id, envelope]),
   );
-  const hasEstimatedAncestor = (parentId: ProjectId | null): boolean => {
-    const seen = new Set<ProjectId>();
-    for (let current = parentId; current !== null && !seen.has(current);) {
-      seen.add(current);
-      const parent = rowsById.get(current);
-      if (!parent) return false;
-      if (estimateIds.has(current)) return true;
-      current = parent.parentProjectId;
-    }
-    return false;
-  };
   const envelopes: Omit<CashFlowEnvelope, "emoji">[] = [];
   const unscheduled: Omit<CashFlowUnscheduled, "emoji">[] = [];
   const envelopeCents = new Map<string, Map<string, number>>();
   let beyondHorizonCents = 0;
-  let projectsCovered = 0;
+  let upperEstimateExtraCents = 0;
   for (const row of eligibleProjects) {
-    if (hasEstimatedAncestor(row.parentProjectId)) {
-      projectsCovered++;
-      continue;
-    }
-    if (row.costEstimate === null) continue;
-    projectsCovered++;
-    if (row.costEstimate <= 0) continue;
-    const subtree = subtreeRollups.get(row.id);
-    const actual = dollars(
-      cents(subtree?.actualSpent ?? 0) - cents(subtree?.credits ?? 0),
+    const envelope = envelopeById.get(row.id);
+    if (!envelope) continue;
+    const { estimateCents, upperCents, memberIds } = envelope;
+    if (Math.max(estimateCents, upperCents ?? 0) <= 0) continue;
+    // Each project draws down one envelope, so its spend counts once.
+    const own = memberIds.map(
+      (id) => ownRollups.get(id) ?? EMPTY_PROJECT_OWN_ROLLUP,
     );
-    const committed = subtree?.committedSpent ?? 0;
+    const actual = sumBy(
+      own,
+      (rollup) => cents(rollup.actualSpent) - cents(rollup.credits),
+    );
+    const committed = sumBy(own, (rollup) => cents(rollup.committedSpent));
     // Net spend (decision 15): `spent` already includes committed and nets
     // credits, so a refund restores the envelope.
-    const budgetBalance = cents(row.costEstimate) - cents(subtree?.spent ?? 0);
+    const spentCents = sumBy(own, (rollup) => cents(rollup.spent));
+    const budgetBalance = estimateCents - spentCents;
     const remainingCents = Math.max(0, budgetBalance);
-    const endDate = dateWindows.get(row.id)?.effectiveEnd ?? null;
+    const remainingUpperCents =
+      upperCents === null ? null : Math.max(0, upperCents - spentCents);
+    if (remainingUpperCents !== null)
+      upperEstimateExtraCents += remainingUpperCents - remainingCents;
+    const window = dateWindows.get(row.id);
+    const endDate = window?.effectiveEnd ?? null;
+    const dateConflict =
+      !!window?.effectiveStart &&
+      endDate !== null &&
+      window.effectiveStart > endDate;
     const base = {
       id: projectShortcode.parse(row.shortcode),
       name: row.name,
       status: row.status,
-      estimate: row.costEstimate,
-      actual,
-      committed,
+      estimate: dollars(estimateCents),
+      estimateUpper: upperCents === null ? null : dollars(upperCents),
+      actual: dollars(actual),
+      committed: dollars(committed),
       remaining: dollars(remainingCents),
       budgetBalance: dollars(budgetBalance),
+      remainingUpper:
+        remainingUpperCents === null ? null : dollars(remainingUpperCents),
+      unpricedExpenseCount: countUnpricedExpenses(tree, memberIds),
+      rateEstimatedSpend: dollars(
+        sumBy(memberIds, (id) => rateEstimated.get(id) ?? 0),
+      ),
       endDate,
+      dateConflict,
     };
-    if (endDate === null || endDate <= today) {
+    if (dateConflict || endDate === null || endDate <= today) {
       unscheduled.push(base);
       continue;
     }
@@ -588,6 +619,7 @@ export async function cashFlowProjection(
       unscheduledTotal: dollars(
         unscheduled.reduce((sum, row) => sum + cents(row.remaining), 0),
       ),
+      upperEstimateExtra: dollars(upperEstimateExtraCents),
       beyondHorizon: dollars(beyondHorizonCents),
       committedBeyondHorizon: dollars(committedBeyondCents),
       netAfterScenarios: dollars(horizonInflowCents - horizonOutflowCents),

@@ -5,10 +5,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { updateTask } from "~/server/domains/task/repo/crud";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 
+import { projectEstimateCoverage } from "./budget";
 import { readProjectById, updateProject } from "./crud";
 import { projectScaffold } from "./lookup";
+import { projectPortfolioAnalytics } from "./portfolio-analytics";
 import { projectBudgetReport } from "./report-project";
-import { loadProjectSubtreeRollups, projectEstimateCoverage } from "./subtree";
+import { loadProjectSubtreeRollups } from "./subtree";
 
 describe("project repository", () => {
   const ctx = withTestDb();
@@ -114,6 +116,7 @@ describe("project repository — sub-projects (parentProjectId)", () => {
     expect(tree.subtreeRollups.get(budget.entityId)?.costEstimate).toBe(500.01);
     expect(projectEstimateCoverage(tree, overview.entityId)).toEqual({
       estimate: 500.01,
+      estimateUpper: null,
       projectsCovered: 2,
       projectsInScope: 3,
     });
@@ -152,6 +155,70 @@ describe("project repository — sub-projects (parentProjectId)", () => {
         text: expect.stringContaining("1 expense has no recorded cost"),
       }),
     );
+  });
+
+  it("adds an extra sub-project, carries the upper estimate and refuses an inverted range", async () => {
+    const parent = await createRepoEntity(ctx, "project", {
+      name: "Synthetic parent",
+      costEstimate: 1000,
+      costEstimateUpper: 1300,
+    });
+    const child = await createRepoEntity(ctx, "project", {
+      name: "Synthetic child",
+      parentProjectId: parent.output.id,
+      costEstimate: 200,
+    });
+    for (const projectId of [parent.output.id, child.output.id])
+      await createRepoEntity(ctx, "expense", {
+        date: "2026-01-15",
+        trade: "other",
+        costType: "materials",
+        name: "synthetic share",
+        projectId,
+        cost: 50.1,
+      });
+    const parentRow = async () =>
+      (await projectPortfolioAnalytics(ctx.db, {})).costVsEstimate.find(
+        (row) => row.projectId === parent.output.id,
+      );
+    expect(await parentRow()).toMatchObject({
+      estimate: 1000,
+      estimateUpper: 1300,
+      budgetBalance: 899.8,
+    });
+
+    await updateProject(
+      ctx.db,
+      child.output.id,
+      { estimateMode: "extra" },
+      ctx.actor,
+    );
+    expect(await parentRow()).toMatchObject({
+      estimate: 1200,
+      estimateUpper: 1500,
+      budgetBalance: 1099.8,
+      unpricedExpenseCount: 0,
+    });
+
+    await expect(
+      updateProject(
+        ctx.db,
+        parent.output.id,
+        { costEstimateUpper: 999 },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/at least the cost estimate/u);
+    // A client that predates the range can still move the estimate.
+    const { output: raised } = await updateProject(
+      ctx.db,
+      parent.output.id,
+      { costEstimate: 1400 },
+      ctx.actor,
+    );
+    expect(raised).toMatchObject({
+      costEstimate: 1400,
+      costEstimateUpper: null,
+    });
   });
 
   it("rejects a cycle (A -> B -> C; making A a child of C) with PROJECT_CYCLE", async () => {

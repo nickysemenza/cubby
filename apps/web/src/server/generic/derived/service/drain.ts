@@ -67,7 +67,10 @@ export async function drainDerivedWrites(
   db: Database,
   computes: DerivedComputes,
   options: {
-    afterRefresh?: (writes: readonly DerivedWrite[]) => Promise<void>;
+    afterRefresh?: (
+      writes: readonly DerivedWrite[],
+      broadTables: readonly string[],
+    ) => Promise<void>;
     reconcilers?: DerivedReconcilers;
   } = {},
 ): Promise<DerivedDrainOutcome> {
@@ -88,7 +91,7 @@ export async function drainDerivedWrites(
         reconcilers: options.reconcilers,
       });
       for (const target of refresh.broad) await requestTargetSweep(db, target);
-      await options.afterRefresh?.(writes);
+      await options.afterRefresh?.(writes, broadTables);
       outcome = {
         skipped: false,
         drained: rows.length,
