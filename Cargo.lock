@@ -267,7 +267,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "cookbook"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0#ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
 dependencies = [
  "ego-tree",
  "futures",
@@ -276,7 +276,7 @@ dependencies = [
  "llm_models_spider",
  "mime_guess",
  "petgraph",
- "recipe-types",
+ "recipe",
  "regex",
  "roxmltree",
  "schemars",
@@ -383,8 +383,8 @@ name = "cubby-html"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
+ "recipe",
  "recipe-scraper",
- "recipe-types",
  "scraper",
  "serde",
  "serde-wasm-bindgen",
@@ -908,7 +908,7 @@ dependencies = [
 [[package]]
 name = "ingredient"
 version = "0.4.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0#ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
 dependencies = [
  "nom 8.0.0",
  "nom-language",
@@ -1321,23 +1321,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "recipe-parsing"
+name = "recipe"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0#ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
 dependencies = [
  "ingredient",
- "recipe-types",
  "serde",
+ "tsify-next",
+ "wasm-bindgen",
 ]
 
 [[package]]
 name = "recipe-scraper"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0#ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=b4c02bf3f7c153d043ed3e494e50569573df3a1d#b4c02bf3f7c153d043ed3e494e50569573df3a1d"
 dependencies = [
  "html-escape",
- "recipe-parsing",
- "recipe-types",
+ "recipe",
  "scraper",
  "serde",
  "serde_json",
@@ -1347,22 +1347,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "recipe-types"
-version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0#ec2f3db7ef21d53bcffd6847396fb6ac5b30d6b0"
-dependencies = [
- "serde",
- "tsify-next",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "recipebridge"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "ingredient",
- "recipe-types",
+ "recipe",
  "regex",
  "rstest",
  "serde",
