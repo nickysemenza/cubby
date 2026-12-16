@@ -194,8 +194,8 @@ function ClassificationReview({
           {request.spendingProfile ===
             vendorSpendingProfile.enum.mixed_retail && (
             <Description>
-              Categorize mixed retail purchases by item or set a category on the
-              purchase.
+              Mixed retail expenses do not inherit a vendor default. Categorize
+              by item or set a category on the purchase.
             </Description>
           )}
         </div>
@@ -411,6 +411,7 @@ export function VendorClassification({ record }: { record: VendorOut }) {
 
   return (
     <ClassificationReview
+      key={record.id}
       initialCategory={
         effectiveRecordDefaultSpendingCategoryId
           ? buildRecordComboboxItem(queryClient, "spendingCategory", {
