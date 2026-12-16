@@ -759,6 +759,7 @@ Rules:
       },
       {
         key: "assigneeId",
+        navigation: true,
         column: true,
         label: "Default assignee",
         kind: "identifier",
@@ -1357,7 +1358,6 @@ Rules:
       },
     ],
     relations: {
-      assignee: "assigneeId",
       tasks: { many: "task" },
       expenses: { many: "expense" },
       images: { many: "entityAttachment" },
@@ -1924,153 +1924,108 @@ Rules:
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("assigneeId").named("assignee", "Default assignee"),
-        "ledgerParty.projects",
-      ),
-      r.declare(
-        r
-          .path("project", "many", [
-            { edge: "Project.parentProjectId", direction: "incoming" },
-          ])
-          .named("sub-projects", "Sub-projects"),
-        "project.parent",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "Expense.projectId", direction: "incoming" },
-            { edge: "Expense.purchaseId", direction: "outgoing" },
-          ])
-          .named("purchases", "Purchases"),
-        "purchase.projects",
-      ),
-      r.declare(
-        r.field("parentProjectId").named("parent", "Parent project"),
-        "project.sub-projects",
-      ),
-      r.declare(
-        r
-          .link("projectDependency", "outgoing")
-          .named("blocked-by", "Blocked by", {
-            view: {
-              key: "blockedBy",
-              columnGroup: "Dependencies",
-              // The editable blockedByIds column already reads "Blocked by".
-              defaultVisible: false,
-            },
-          }),
-        "project.project.blocked-by",
-      ),
-      r.declare(
-        r
-          .link("projectTool", "outgoing")
-          .named("resources", "Reusable resources", {
-            view: {
-              key: "usedTools",
-              columnGroup: "Work",
-              filterPrefix: "usedTool",
-              inverseKey: "product.usedOnProjects",
-              defaultVisible: true,
-            },
-            sourceKey: "explicit",
-            mutation: {
-              source: "explicit",
-              itemSchema: {
-                module: "@cubby/schemas/common",
-                export: "entityRelationReferenceItemSchema",
-              },
-              rowSchema: {
-                module: "@cubby/schemas/project",
-                export: "projectResourceOut",
-              },
-              adapter: {
-                module: "~/domains/project/server/repo/tools",
-                export: "projectResourcesRelationAdapter",
-              },
-              audiences: ["browser", "mcp"],
-            },
-          }),
-        "product.usedOnProjects",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "Purchase.defaultProjectId", direction: "incoming" },
-          ])
-          .named("defaultPurchases", "Purchases using this default"),
-        "purchase.defaultProject",
-      ),
-      r.declare(
-        r
-          .path("task", "many", [
-            { edge: "Task.projectId", direction: "incoming" },
-          ])
-          .named("tasks", "Tasks", {
-            view: { columnGroup: "Work", order: "task" },
-          }),
-        "task.project",
-      ),
-      r.declare(
-        r
-          .path("expense", "many", [
-            { edge: "Expense.projectId", direction: "incoming" },
-          ])
-          .named("expenses", "Expenses", {
-            view: { columnGroup: "Purchasing", order: "newest" },
-          }),
-        "expense.project",
-      ),
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Task.projectId", direction: "incoming" },
-            { edge: "Task.subjectProductId", direction: "outgoing" },
-          ])
-          .named("task-products", "Task products", {
-            view: {
-              key: "taskProducts",
-              columnGroup: "Work",
-              filterPrefix: "taskProduct",
-            },
-          }),
-        "product.project.task-products",
-      ),
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Expense.projectId", direction: "incoming" },
-            { edge: "Expense.productId", direction: "outgoing" },
-          ])
-          .named("purchased-products", "Purchased products", {
-            view: {
-              key: "purchasedProducts",
-              columnGroup: "Purchasing",
-              filterPrefix: "purchasedProduct",
-              inverseKey: "product.projects",
-            },
-          }),
-        "product.projects",
-      ),
-      r.declare(
-        r
-          .path("vendor", "many", [
-            { edge: "Expense.projectId", direction: "incoming" },
-            { edge: "Expense.purchaseId", direction: "outgoing" },
-            { edge: "Purchase.vendorId", direction: "outgoing" },
-          ])
-          .named("vendors", "Vendors", {
-            view: {
-              columnGroup: "Purchasing",
-              inverseKey: "vendor.projects",
-            },
-          }),
-        "vendor.projects",
-      ),
-      r.declare(r.images(), "image.project.images"),
-    ],
-  }),
+  (r) => [
+    r
+      .path("project", "many", [
+        { edge: "Project.parentProjectId", direction: "incoming" },
+      ])
+      .named("sub-projects", "Sub-projects"),
+    r
+      .path("purchase", "many", [
+        { edge: "Expense.projectId", direction: "incoming" },
+        { edge: "Expense.purchaseId", direction: "outgoing" },
+      ])
+      .named("purchases", "Purchases"),
+    r.field("parentProjectId").named("parent", "Parent project"),
+    r.link("projectDependency", "outgoing").named("blocked-by", "Blocked by", {
+      view: {
+        key: "blockedBy",
+        columnGroup: "Dependencies",
+        // The editable blockedByIds column already reads "Blocked by".
+        defaultVisible: false,
+      },
+    }),
+    r.link("projectTool", "outgoing").named("resources", "Reusable resources", {
+      view: {
+        key: "usedTools",
+        columnGroup: "Work",
+        filterPrefix: "usedTool",
+        inverseKey: "product.usedOnProjects",
+        defaultVisible: true,
+      },
+      sourceKey: "explicit",
+      mutation: {
+        source: "explicit",
+        itemSchema: {
+          module: "@cubby/schemas/common",
+          export: "entityRelationReferenceItemSchema",
+        },
+        rowSchema: {
+          module: "@cubby/schemas/project",
+          export: "projectResourceOut",
+        },
+        adapter: {
+          module: "~/domains/project/server/repo/tools",
+          export: "projectResourcesRelationAdapter",
+        },
+        audiences: ["browser", "mcp"],
+      },
+    }),
+    r
+      .path("purchase", "many", [
+        { edge: "Purchase.defaultProjectId", direction: "incoming" },
+      ])
+      .named("defaultPurchases", "Purchases using this default"),
+    r
+      .path("task", "many", [{ edge: "Task.projectId", direction: "incoming" }])
+      .named("tasks", "Tasks", {
+        view: { columnGroup: "Work", order: "task" },
+      }),
+    r
+      .path("expense", "many", [
+        { edge: "Expense.projectId", direction: "incoming" },
+      ])
+      .named("expenses", "Expenses", {
+        view: { columnGroup: "Purchasing", order: "newest" },
+      }),
+    r
+      .path("product", "many", [
+        { edge: "Task.projectId", direction: "incoming" },
+        { edge: "Task.subjectProductId", direction: "outgoing" },
+      ])
+      .named("task-products", "Task products", {
+        view: {
+          key: "taskProducts",
+          columnGroup: "Work",
+          filterPrefix: "taskProduct",
+        },
+      }),
+    r
+      .path("product", "many", [
+        { edge: "Expense.projectId", direction: "incoming" },
+        { edge: "Expense.productId", direction: "outgoing" },
+      ])
+      .named("purchased-products", "Purchased products", {
+        view: {
+          key: "purchasedProducts",
+          columnGroup: "Purchasing",
+          filterPrefix: "purchasedProduct",
+          inverseKey: "product.projects",
+        },
+      }),
+    r
+      .path("vendor", "many", [
+        { edge: "Expense.projectId", direction: "incoming" },
+        { edge: "Expense.purchaseId", direction: "outgoing" },
+        { edge: "Purchase.vendorId", direction: "outgoing" },
+      ])
+      .named("vendors", "Vendors", {
+        view: {
+          columnGroup: "Purchasing",
+          inverseKey: "vendor.projects",
+        },
+      }),
+    r.images(),
+  ],
   readSchemas,
 );

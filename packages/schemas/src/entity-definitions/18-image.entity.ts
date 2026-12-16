@@ -1471,31 +1471,20 @@ export const { definition, readSchemas } = defineEntityModel(
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("device", "many", [
-            { edge: "ImageSighting.imageId", direction: "incoming" },
-            { edge: "ImageSighting.deviceId", direction: "outgoing" },
-          ])
-          .named("sighting-devices", "Sighting devices"),
-        "device.image.sighting-devices",
-      ),
-      r.declare(
-        r
-          .path("ledgerParty", "many", [
-            { edge: "ImageSighting.imageId", direction: "incoming" },
-            { edge: "ImageSighting.ledgerPartyId", direction: "outgoing" },
-          ])
-          .named("sighting-members", "Observed by"),
-        "ledgerParty.image.sighting-members",
-      ),
-      r.declare(
-        r.field("capturedByPartyId").named("captured-by", "Captured by"),
-        "ledgerParty.images",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("device", "many", [
+        { edge: "ImageSighting.imageId", direction: "incoming" },
+        { edge: "ImageSighting.deviceId", direction: "outgoing" },
+      ])
+      .named("sighting-devices", "Sighting devices"),
+    r
+      .path("ledgerParty", "many", [
+        { edge: "ImageSighting.imageId", direction: "incoming" },
+        { edge: "ImageSighting.ledgerPartyId", direction: "outgoing" },
+      ])
+      .named("sighting-members", "Observed by"),
+    r.field("capturedByPartyId").named("captured-by", "Captured by"),
+  ],
   readSchemas,
 );

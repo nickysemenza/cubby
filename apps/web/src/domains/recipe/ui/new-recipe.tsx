@@ -1,4 +1,5 @@
 import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
+import { useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { useEntityCreateController } from "~/entity/editing/use-entity-create-controller";
@@ -19,6 +20,7 @@ export default function NewRecipeForm({
   initialName,
   autoScrape,
 }: NewRecipeFormProps = {}) {
+  const router = useRouter();
   const { error, isPending, submit } = useEntityCreateController<
     "recipe",
     RecipeCreateInput
@@ -37,7 +39,10 @@ export default function NewRecipeForm({
       initialName={initialName}
       initialUrl={initialUrl}
       autoScrape={autoScrape}
-      onCancel={() => window.history.back()}
+      onCancel={() => {
+        if (router.history.canGoBack()) router.history.back();
+        else void router.navigate({ to: "/recipes" });
+      }}
     />
   );
 }

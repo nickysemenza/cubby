@@ -459,22 +459,11 @@ const { definition, readSchemas } = defineEntityModel({
 });
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("ledgerPartyId").named("member", "Connected member"),
-        "ledgerParty.shop-orders",
-      ),
-      r.declare(
-        r.field("linkedPurchaseId").named("purchase", "Linked purchase"),
-        "purchase.shop-orders",
-      ),
-      r.declare(
-        r.field("vendorId").named("vendor", "Vendor"),
-        "vendor.shop-orders",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("ledgerPartyId").named("member", "Connected member"),
+    r.field("linkedPurchaseId").named("purchase", "Linked purchase"),
+    r.field("vendorId").named("vendor", "Vendor"),
+  ],
   readSchemas,
 );
 

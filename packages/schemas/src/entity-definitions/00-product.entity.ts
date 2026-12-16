@@ -911,6 +911,7 @@ Rules:
         },
         {
           key: "brandId",
+          navigation: true,
           column: true,
           kind: "identifier",
           nullable: true,
@@ -2612,7 +2613,6 @@ Rules:
         { column: "packageForm", nullClause: true },
       ],
       relations: {
-        brand: "brandId",
         category: "categoryId",
         ingredient: {
           field: "ingredientId",
@@ -3024,227 +3024,165 @@ Rules:
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("brandId").named("brand", "Brand"),
-        "vendor.branded-products",
-      ),
-      // The Emails behind the Purchases on this Product's lines (#2264).
-      r.declare(
-        r
-          .derived("email", "many", "productId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-            "Expense",
-          ])
-          .named("emails", "Emails"),
-        "email.products",
-      ),
-      r.declare(
-        r.field("categoryId").named("category", "Classification"),
-        "productCategory.products",
-      ),
-      r.declare(
-        r.field("ingredientId").named("ingredient", "Ingredient"),
-        "ingredient.products",
-      ),
-      r.declare(
-        r.field("growsPlantId").named("grows-plant", "Grows plant"),
-        "plant.products",
-      ),
-      r.declare(
-        r
-          .path("planting", "many", [
-            { edge: "Planting.sourceProductId", direction: "incoming" },
-          ])
-          .named("plantings", "Plantings"),
-        "planting.source-product",
-      ),
-      r.declare(
-        r
-          .link("projectTool", "incoming")
-          .named("project-uses", "Used on projects", {
-            view: {
-              key: "usedOnProjects",
-              columnGroup: "Work",
-              filterPrefix: "usedOnProject",
-              inverseKey: "project.usedTools",
-            },
-          }),
-        "project.usedTools",
-      ),
-      r.declare(
-        r
-          .path("vendor", "many", [
-            { edge: "Expense.productId", direction: "incoming" },
-            { edge: "Expense.purchaseId", direction: "outgoing" },
-            { edge: "Purchase.vendorId", direction: "outgoing" },
-          ])
-          .named("vendors", "Vendors", {
-            view: {
-              columnGroup: "Purchasing",
-              inverseKey: "vendor.products",
-            },
-          }),
-        "vendor.products",
-      ),
-      r.declare(
-        r
-          .path("project", "many", [
-            { edge: "Expense.productId", direction: "incoming" },
-            { edge: "Expense.projectId", direction: "outgoing" },
-          ])
-          .named("purchased-projects", "Projects", {
-            view: {
-              key: "projects",
-              columnGroup: "Work",
-              inverseKey: "project.purchasedProducts",
-            },
-          }),
-        "project.purchasedProducts",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "Expense.productId", direction: "incoming" },
-            { edge: "Expense.purchaseId", direction: "outgoing" },
-          ])
-          .named("purchases", "Purchases", {
-            view: { columnGroup: "Purchasing", order: "newest" },
-            sourceKey: "expense",
-            list: {
-              rowSchema: {
-                module: "@cubby/schemas/purchase",
-                export: "productPurchaseOut",
-              },
-              adapter: {
-                module: "~/domains/purchase/server/repo/purchase-products",
-                export: "productPurchasesRelationAdapter",
-              },
-            },
-            sources: [
-              r
-                .link("purchaseProduct", "incoming")
-                .source("explicit", "Explicit purchase link"),
-            ],
-          }),
-        "purchase.products",
-      ),
-      r.declare(
-        r
-          .path("expense", "many", [
-            { edge: "Expense.productId", direction: "incoming" },
-          ])
-          .named("expenses", "Expenses", {
-            view: { columnGroup: "Purchasing", order: "newest" },
-          }),
-        "expense.product",
-      ),
-      r.declare(
-        r
-          .path("inventory", "many", [
-            { edge: "InventoryEntry.productId", direction: "incoming" },
-          ])
-          .named("inventory", "Inventory", {
-            view: {
-              columnGroup: "Stock",
-              order: "newest",
-              filterPrefix: "relatedInventory",
-            },
-          }),
-        "inventory.product",
-      ),
-      r.declare(
-        r
-          .path("task", "many", [
-            { edge: "Task.subjectProductId", direction: "incoming" },
-          ])
-          .named("tasks", "Tasks", {
-            view: { columnGroup: "Work", order: "task" },
-          }),
-        "task.subject",
-      ),
-      r.declare(
-        r
-          .path("meal", "many", [
-            { edge: "MealFoodEntry.productId", direction: "incoming" },
-            { edge: "MealFoodEntry.mealId", direction: "outgoing" },
-          ])
-          .named("meals", "Eaten at meals", {
-            view: {
-              columnGroup: "Food",
-              order: "newest",
-              inverseKey: "meal.foodProducts",
-            },
-          }),
-        "meal.foodProducts",
-      ),
-      r.declare(
-        r
-          .path("ledgerParty", "many", [
-            { edge: "MealFoodEntry.productId", direction: "incoming" },
-            { edge: "MealFoodEntry.ledgerPartyId", direction: "outgoing" },
-          ])
-          .named("eaters", "Eaten by", {
-            view: { columnGroup: "Food", filterPrefix: "eater" },
-          }),
-        "ledgerParty.product.eaters",
-      ),
-      r.declare(
-        r
-          .path("location", "many", [
-            { edge: "Location.productId", direction: "incoming" },
-          ])
-          .named("locations", "Serving as locations"),
-        "location.product",
-      ),
-      r.declare(r.images(), "image.product.images"),
-      r.declare(
-        r
-          .link("productComponent", "outgoing")
-          .named("components", "Components", {
-            empty: "This isn't a kit yet — no components added.",
-            sourceKey: "explicit",
-            mutation: {
-              source: "explicit",
-              itemSchema: {
-                module: "@cubby/schemas/common",
-                export: "productComponentRelationItemSchema",
-              },
-              rowSchema: {
-                module: "@cubby/schemas/product-components",
-                export: "productComponentOut",
-              },
-              adapter: {
-                module: "~/domains/product/server/repo/product-components",
-                export: "productComponentsRelationAdapter",
-              },
-              audiences: ["browser", "mcp"],
-            },
-          }),
-        "product.containing-kits",
-      ),
-      r.declare(
-        r
-          .link("productComponent", "incoming")
-          .named("containing-kits", "Containing kits", {
-            empty: "Not used as a component in any kit yet.",
-            sourceKey: "explicit",
-          }),
-        "product.components",
-      ),
-      r.declare(
-        r
-          .external("usda-food", "usda", [
-            "EntityExternalId.externalId",
-            "Product.fdc_id",
-          ])
-          .named("usda-food", "USDA food"),
-        "usda-food.product.usda-food",
-      ),
-    ],
-  }),
+  (r) => [
+    // The Emails behind the Purchases on this Product's lines (#2264).
+    r
+      .derived("email", "many", "productId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+        "Expense",
+      ])
+      .named("emails", "Emails"),
+    r.field("categoryId").named("category", "Classification"),
+    r.field("ingredientId").named("ingredient", "Ingredient"),
+    r.field("growsPlantId").named("grows-plant", "Grows plant"),
+    r
+      .path("planting", "many", [
+        { edge: "Planting.sourceProductId", direction: "incoming" },
+      ])
+      .named("plantings", "Plantings"),
+    r
+      .link("projectTool", "incoming")
+      .named("project-uses", "Used on projects", {
+        view: {
+          key: "usedOnProjects",
+          columnGroup: "Work",
+          filterPrefix: "usedOnProject",
+          inverseKey: "project.usedTools",
+        },
+      }),
+    r
+      .path("vendor", "many", [
+        { edge: "Expense.productId", direction: "incoming" },
+        { edge: "Expense.purchaseId", direction: "outgoing" },
+        { edge: "Purchase.vendorId", direction: "outgoing" },
+      ])
+      .named("vendors", "Vendors", {
+        view: {
+          columnGroup: "Purchasing",
+          inverseKey: "vendor.products",
+        },
+      }),
+    r
+      .path("project", "many", [
+        { edge: "Expense.productId", direction: "incoming" },
+        { edge: "Expense.projectId", direction: "outgoing" },
+      ])
+      .named("purchased-projects", "Projects", {
+        view: {
+          key: "projects",
+          columnGroup: "Work",
+          inverseKey: "project.purchasedProducts",
+        },
+      }),
+    r
+      .path("purchase", "many", [
+        { edge: "Expense.productId", direction: "incoming" },
+        { edge: "Expense.purchaseId", direction: "outgoing" },
+      ])
+      .named("purchases", "Purchases", {
+        view: { columnGroup: "Purchasing", order: "newest" },
+        sourceKey: "expense",
+        list: {
+          rowSchema: {
+            module: "@cubby/schemas/purchase",
+            export: "productPurchaseOut",
+          },
+          adapter: {
+            module: "~/domains/purchase/server/repo/purchase-products",
+            export: "productPurchasesRelationAdapter",
+          },
+        },
+        sources: [
+          r
+            .link("purchaseProduct", "incoming")
+            .source("explicit", "Explicit purchase link"),
+        ],
+      }),
+    r
+      .path("expense", "many", [
+        { edge: "Expense.productId", direction: "incoming" },
+      ])
+      .named("expenses", "Expenses", {
+        view: { columnGroup: "Purchasing", order: "newest" },
+      }),
+    r
+      .path("inventory", "many", [
+        { edge: "InventoryEntry.productId", direction: "incoming" },
+      ])
+      .named("inventory", "Inventory", {
+        view: {
+          columnGroup: "Stock",
+          order: "newest",
+          filterPrefix: "relatedInventory",
+        },
+      }),
+    r
+      .path("task", "many", [
+        { edge: "Task.subjectProductId", direction: "incoming" },
+      ])
+      .named("tasks", "Tasks", {
+        view: { columnGroup: "Work", order: "task" },
+      }),
+    r
+      .path("meal", "many", [
+        { edge: "MealFoodEntry.productId", direction: "incoming" },
+        { edge: "MealFoodEntry.mealId", direction: "outgoing" },
+      ])
+      .named("meals", "Eaten at meals", {
+        view: {
+          columnGroup: "Food",
+          order: "newest",
+          inverseKey: "meal.foodProducts",
+        },
+      }),
+    r
+      .path("ledgerParty", "many", [
+        { edge: "MealFoodEntry.productId", direction: "incoming" },
+        { edge: "MealFoodEntry.ledgerPartyId", direction: "outgoing" },
+      ])
+      .named("eaters", "Eaten by", {
+        view: { columnGroup: "Food", filterPrefix: "eater" },
+      }),
+    r
+      .path("location", "many", [
+        { edge: "Location.productId", direction: "incoming" },
+      ])
+      .named("locations", "Serving as locations"),
+    r.images(),
+    r.link("productComponent", "outgoing").named("components", "Components", {
+      empty: "This isn't a kit yet — no components added.",
+      sourceKey: "explicit",
+      mutation: {
+        source: "explicit",
+        itemSchema: {
+          module: "@cubby/schemas/common",
+          export: "productComponentRelationItemSchema",
+        },
+        rowSchema: {
+          module: "@cubby/schemas/product-components",
+          export: "productComponentOut",
+        },
+        adapter: {
+          module: "~/domains/product/server/repo/product-components",
+          export: "productComponentsRelationAdapter",
+        },
+        audiences: ["browser", "mcp"],
+      },
+    }),
+    r
+      .link("productComponent", "incoming")
+      .named("containing-kits", "Containing kits", {
+        empty: "Not used as a component in any kit yet.",
+        sourceKey: "explicit",
+      }),
+    r
+      .external("usda-food", "usda", [
+        "EntityExternalId.externalId",
+        "Product.fdc_id",
+      ])
+      .named("usda-food", "USDA food"),
+  ],
   readSchemas,
 );

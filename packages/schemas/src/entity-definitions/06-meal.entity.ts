@@ -971,102 +971,82 @@ Rules:
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("recipe", "many", [
-            { edge: "MealRecipe.mealId", direction: "incoming" },
-            { edge: "MealRecipe.recipeId", direction: "outgoing" },
-          ])
-          .named("recipes", "Recipes", {
-            view: { columnGroup: "Food", inverseKey: "recipe.meals" },
-            sources: [
-              r
-                .path("recipe", "many", [
-                  { edge: "MealRecipePortion.mealId", direction: "incoming" },
-                  {
-                    edge: "MealRecipePortion.mealRecipeId",
-                    direction: "outgoing",
-                  },
-                  { edge: "MealRecipe.recipeId", direction: "outgoing" },
-                ])
-                .source("served-portions", "Served portions"),
-            ],
-          }),
-        "recipe.meals",
-      ),
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "MealFoodEntry.mealId", direction: "incoming" },
-            { edge: "MealFoodEntry.productId", direction: "outgoing" },
-          ])
-          .named("food-products", "Food products", {
-            view: {
-              key: "foodProducts",
-              columnGroup: "Food",
-              filterPrefix: "foodProduct",
-              inverseKey: "product.meals",
-            },
-          }),
-        "product.meals",
-      ),
-      r.declare(
-        r
-          .path("ingredient", "many", [
-            { edge: "MealFoodEntry.mealId", direction: "incoming" },
-            { edge: "MealFoodEntry.ingredientId", direction: "outgoing" },
-          ])
-          .named("food-ingredients", "Food ingredients", {
-            view: {
-              key: "foodIngredients",
-              columnGroup: "Food",
-              filterPrefix: "foodIngredient",
-              inverseKey: "ingredient.meals",
-            },
-          }),
-        "ingredient.meals",
-      ),
-      r.declare(
-        r
-          .path("ledgerParty", "many", [
-            { edge: "MealFoodEntry.mealId", direction: "incoming" },
-            { edge: "MealFoodEntry.ledgerPartyId", direction: "outgoing" },
-          ])
-          .named("eaters", "Eaters", {
-            view: {
-              columnGroup: "People",
-              filterPrefix: "eater",
-              inverseKey: "ledgerParty.meals",
-            },
-            sourceKey: "food-entries",
-            sources: [
-              r
-                .path("ledgerParty", "many", [
-                  { edge: "MealRecipePortion.mealId", direction: "incoming" },
-                  {
-                    edge: "MealRecipePortion.ledgerPartyId",
-                    direction: "outgoing",
-                  },
-                ])
-                .source("portions", "Served portions"),
-            ],
-          }),
-        "ledgerParty.meals",
-      ),
-      r.declare(
-        r.query("mealSourceMeals", "many").named("sourceMeals", "Source meals"),
-        "meal.leftoverMeals",
-      ),
-      r.declare(
-        r
-          .query("mealSourceMeals", "many", true)
-          .named("leftoverMeals", "Leftover meals"),
-        "meal.sourceMeals",
-      ),
-      r.declare(r.images(), "image.meal.images"),
-    ],
-  }),
+  (r) => [
+    r
+      .path("recipe", "many", [
+        { edge: "MealRecipe.mealId", direction: "incoming" },
+        { edge: "MealRecipe.recipeId", direction: "outgoing" },
+      ])
+      .named("recipes", "Recipes", {
+        view: { columnGroup: "Food", inverseKey: "recipe.meals" },
+        sources: [
+          r
+            .path("recipe", "many", [
+              { edge: "MealRecipePortion.mealId", direction: "incoming" },
+              {
+                edge: "MealRecipePortion.mealRecipeId",
+                direction: "outgoing",
+              },
+              { edge: "MealRecipe.recipeId", direction: "outgoing" },
+            ])
+            .source("served-portions", "Served portions"),
+        ],
+      }),
+    r
+      .path("product", "many", [
+        { edge: "MealFoodEntry.mealId", direction: "incoming" },
+        { edge: "MealFoodEntry.productId", direction: "outgoing" },
+      ])
+      .named("food-products", "Food products", {
+        view: {
+          key: "foodProducts",
+          columnGroup: "Food",
+          filterPrefix: "foodProduct",
+          inverseKey: "product.meals",
+        },
+      }),
+    r
+      .path("ingredient", "many", [
+        { edge: "MealFoodEntry.mealId", direction: "incoming" },
+        { edge: "MealFoodEntry.ingredientId", direction: "outgoing" },
+      ])
+      .named("food-ingredients", "Food ingredients", {
+        view: {
+          key: "foodIngredients",
+          columnGroup: "Food",
+          filterPrefix: "foodIngredient",
+          inverseKey: "ingredient.meals",
+        },
+      }),
+    r
+      .path("ledgerParty", "many", [
+        { edge: "MealFoodEntry.mealId", direction: "incoming" },
+        { edge: "MealFoodEntry.ledgerPartyId", direction: "outgoing" },
+      ])
+      .named("eaters", "Eaters", {
+        view: {
+          columnGroup: "People",
+          filterPrefix: "eater",
+          inverseKey: "ledgerParty.meals",
+        },
+        sourceKey: "food-entries",
+        sources: [
+          r
+            .path("ledgerParty", "many", [
+              { edge: "MealRecipePortion.mealId", direction: "incoming" },
+              {
+                edge: "MealRecipePortion.ledgerPartyId",
+                direction: "outgoing",
+              },
+            ])
+            .source("portions", "Served portions"),
+        ],
+      }),
+    r.query("mealSourceMeals", "many").named("sourceMeals", "Source meals"),
+    r
+      .query("mealSourceMeals", "many", true)
+      .named("leftoverMeals", "Leftover meals"),
+    r.images(),
+  ],
   readSchemas,
 );

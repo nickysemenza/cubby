@@ -279,6 +279,7 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       {
         key: "deviceId",
+        navigation: true,
         column: true,
         kind: "identifier",
         reference: { entity: "device" },
@@ -489,9 +490,6 @@ const { definition, readSchemas } = defineEntityModel({
       { on: ["installationId"], unique: true, where: "{deletedAt} IS NULL" },
     ],
     checks: [{ column: "bundle", nullClause: true }],
-    relations: {
-      device: "deviceId",
-    },
   },
   filters: {
     audit: true,
@@ -582,17 +580,6 @@ const { definition, readSchemas } = defineEntityModel({
   },
 });
 
-export default defineEntity(
-  definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("deviceId").named("device", "Device"),
-        "device.installs",
-      ),
-    ],
-  }),
-  readSchemas,
-);
+export default defineEntity(definition, () => [], readSchemas);
 
 export { definition };

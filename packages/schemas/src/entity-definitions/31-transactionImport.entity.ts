@@ -379,35 +379,24 @@ export const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("sourceTransactionRecord", "many", [
-            { edge: "TransactionImportRecord.importId", direction: "incoming" },
-            {
-              edge: "TransactionImportRecord.statementRowId",
-              direction: "outgoing",
-            },
-          ])
-          .named("records", "Source transaction records"),
-        "sourceTransactionRecord.imports",
-      ),
-      r.declare(
-        r
-          .path("sourceTransactionRecord", "many", [
-            { edge: "SourceTransactionRecord.batchId", direction: "incoming" },
-          ])
-          .named("firstRecords", "First recorded here"),
-        "sourceTransactionRecord.firstImport",
-      ),
-      r.declare(
-        r
-          .query("sourceObservationWithdrawal", "many", true)
-          .named("withdrawnRecords", "Withdrawal proof for"),
-        "sourceTransactionRecord.transactionImport.withdrawnRecords",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("sourceTransactionRecord", "many", [
+        { edge: "TransactionImportRecord.importId", direction: "incoming" },
+        {
+          edge: "TransactionImportRecord.statementRowId",
+          direction: "outgoing",
+        },
+      ])
+      .named("records", "Source transaction records"),
+    r
+      .path("sourceTransactionRecord", "many", [
+        { edge: "SourceTransactionRecord.batchId", direction: "incoming" },
+      ])
+      .named("firstRecords", "First recorded here"),
+    r
+      .query("sourceObservationWithdrawal", "many", true)
+      .named("withdrawnRecords", "Withdrawal proof for"),
+  ],
   readSchemas,
 );

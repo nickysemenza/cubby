@@ -146,100 +146,120 @@ export function FinancialTransactionFormFields({
 
   return (
     <FormProvider {...form}>
-      <PickerField
-        store="id"
-        form={form}
-        name="accountId"
-        entity="financialAccount"
-        label="Account"
-        placeholder="Select account"
-        SearchProvider={AccountSearch}
-      />
-      <EntityPrimitiveFields
-        entity="financialTransaction"
-        mode={mode}
-        section="identity"
-      />
-      <Stack gap="tight">
-        {scopedVendorId && suggested ? (
-          <Row align="center" justify="between" gap="sm" wrap>
-            <span className="text-xs text-muted-foreground">
-              Suggested purchases · Showing purchases from{" "}
-              <EntityRefLink
-                entity="vendor"
-                id={scopedVendorId}
-                name={suggested.vendorName}
+      <div className="@container">
+        <div className="grid min-w-0 gap-6 @2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <section aria-label="Transaction" className="min-w-0 space-y-3">
+            <EntityPrimitiveFields
+              entity="financialTransaction"
+              mode={mode}
+              section="identity"
+            />
+            <EntityPrimitiveFields
+              entity="financialTransaction"
+              mode={mode}
+              include={["amount"]}
+              options={{ amount: { step: "0.01" } }}
+            />
+            <EntityPrimitiveFields
+              entity="financialTransaction"
+              mode={mode}
+              section="schedule"
+            />
+            <PickerField
+              store="id"
+              form={form}
+              name="accountId"
+              entity="financialAccount"
+              label="Account"
+              placeholder="Select account"
+              SearchProvider={AccountSearch}
+            />
+            <Stack gap="tight">
+              {scopedVendorId && suggested ? (
+                <Row align="center" justify="between" gap="sm" wrap>
+                  <span className="text-xs text-muted-foreground">
+                    Suggested purchases · Showing purchases from{" "}
+                    <EntityRefLink
+                      entity="vendor"
+                      id={scopedVendorId}
+                      name={suggested.vendorName}
+                    />
+                  </span>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    onClick={() => setAllPurchasesVendorId(scopedVendorId)}
+                  >
+                    All purchases
+                  </Button>
+                </Row>
+              ) : null}
+              <PickerField
+                store="id"
+                form={form}
+                name="purchaseId"
+                entity="purchase"
+                label="Purchase"
+                placeholder="Optional linked purchase"
+                SearchProvider={PurchaseSearch}
+                scope={
+                  scopedVendorId ? { vendorId: scopedVendorId } : undefined
+                }
+                clearable
               />
-            </span>
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              onClick={() => setAllPurchasesVendorId(scopedVendorId)}
-            >
-              All purchases
-            </Button>
-          </Row>
-        ) : null}
-        <PickerField
-          store="id"
-          form={form}
-          name="purchaseId"
-          entity="purchase"
-          label="Purchase"
-          placeholder="Optional linked purchase"
-          SearchProvider={PurchaseSearch}
-          scope={scopedVendorId ? { vendorId: scopedVendorId } : undefined}
-          clearable
-        />
-      </Stack>
-      <PickerField
-        store="id"
-        form={form}
-        name="spendingCategoryId"
-        suggestField="spendingCategoryId"
-        entity="spendingCategory"
-        label="Spending category"
-        placeholder="Optional spending category"
-        SearchProvider={SpendingCategorySearch}
-        clearable
-      />
-      <EntityPrimitiveFields
-        entity="financialTransaction"
-        mode={mode}
-        section="main"
-        options={{ amount: { step: "0.01" } }}
-      />
-      <EntityPrimitiveFields
-        entity="financialTransaction"
-        mode={mode}
-        section="schedule"
-      />
-      <EntityPrimitiveFields
-        entity="financialTransaction"
-        mode={mode}
-        section="details"
-      />
-      {renderIntentField({
-        queryClient,
-        entity: "financialTransaction",
-        field: financialTransactionSourceRefsField,
-        // SAFETY: `renderIntentField` is shared across every entity's form
-        // and so takes the broad `UseFormReturn<FieldValues>` RHF uses
-        // internally; this form's own values (`FinancialTransactionFormValues`)
-        // are a `FieldValues`-compatible shape, just not the literal generic
-        // parameter RHF's invariant-ish method signatures expect here.
-        form: form as never,
-        idPrefix,
-        mode,
-        scopedValueRecord: {},
-      })}
-      <EntityPrimitiveFields
-        entity="financialTransaction"
-        mode={mode}
-        section="notes"
-        options={{ notes: { placeholder: "Optional evidence" } }}
-      />
+            </Stack>
+            <PickerField
+              store="id"
+              form={form}
+              name="spendingCategoryId"
+              suggestField="spendingCategoryId"
+              entity="spendingCategory"
+              label="Spending category"
+              placeholder="Optional spending category"
+              SearchProvider={SpendingCategorySearch}
+              clearable
+            />
+            <EntityPrimitiveFields
+              entity="financialTransaction"
+              mode={mode}
+              section="main"
+              exclude={["amount"]}
+            />
+          </section>
+          <section
+            aria-label="Statement"
+            className="min-w-0 space-y-3 border-t border-border pt-4 @2xl:border-t-0 @2xl:border-l @2xl:pt-0 @2xl:pl-5"
+          >
+            <h3 className="eyebrow">Statement</h3>
+            <EntityPrimitiveFields
+              entity="financialTransaction"
+              mode={mode}
+              section="details"
+            />
+            {renderIntentField({
+              queryClient,
+              entity: "financialTransaction",
+              field: financialTransactionSourceRefsField,
+              // SAFETY: `renderIntentField` is shared across every entity's form
+              // and so takes the broad `UseFormReturn<FieldValues>` RHF uses
+              // internally; this form's own values (`FinancialTransactionFormValues`)
+              // are a `FieldValues`-compatible shape, just not the literal generic
+              // parameter RHF's invariant-ish method signatures expect here.
+              form: form as never,
+              idPrefix,
+              mode,
+              scopedValueRecord: {},
+            })}
+            <EntityPrimitiveFields
+              entity="financialTransaction"
+              mode={mode}
+              section="notes"
+              options={{ notes: { placeholder: "Optional evidence" } }}
+            />
+          </section>
+        </div>
+      </div>
     </FormProvider>
   );
 }

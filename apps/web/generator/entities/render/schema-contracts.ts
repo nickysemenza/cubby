@@ -152,11 +152,10 @@ function storedRepository(entity: CompiledEntity): EntityArtifacts[] {
         generatedHeader +
           `
 import { ${key}RawOut } from "@cubby/schemas/entity-contracts/${key}";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { ${key}RepositoryReadSchema, ${key}SchemaBindings } from "~/entity/generated/entity-schema-bindings.${key}.gen";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { ${key} as table } from "~/server/db/schema";
-import { asActor, createEntityCrud, defineRepository } from "~/server/entity-kernel/repo/repository";
+import { asActor, createEntityCrud, defineRepository, writerResult } from "~/server/entity-kernel/repo/repository";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 
@@ -165,12 +164,11 @@ const writers = ENTITY_STORED_WRITES.${key};
 const crud = createEntityCrud({
   entity: "${key}", table, scaffold, output: ${key}RawOut,
   toUpdate: (data: Awaited<ReturnType<typeof writers.update>>["data"]) => buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.${key}.audit],
 });
 export const ${key}Repository = defineRepository("${key}", {
   schemas: ${key}SchemaBindings, scaffold,
-  create: asActor(crud.createWriter(writers.create, (output, entityId) => ({ output, entityId }))),
-  update: asActor(crud.updateWriter(writers.update, (output, entityId) => ({ output, entityId }))),
+  create: asActor(crud.createWriter(writers.create, writerResult)),
+  update: asActor(crud.updateWriter(writers.update, writerResult)),
 });
 `,
       ),

@@ -959,76 +959,54 @@ export const { definition, readSchemas } = defineEntityModel(
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Product.ingredientId", direction: "incoming" },
-          ])
-          .named("products", "Products"),
-        "product.ingredient",
-      ),
-      r.declare(
-        r
-          .path("plant", "many", [
-            { edge: "Plant.ingredientId", direction: "incoming" },
-          ])
-          .named("plants", "Plants"),
-        "plant.ingredient",
-      ),
-      r.declare(
-        r
-          .path("recipe", "many", [
-            {
-              edge: "RecipeSectionIngredient.ingredientId",
-              direction: "incoming",
-            },
-            {
-              edge: "RecipeSectionIngredient.recipeSectionId",
-              direction: "outgoing",
-            },
-            { edge: "RecipeSection.recipeId", direction: "outgoing" },
-          ])
-          .named("recipes", "Recipes"),
-        "recipe.ingredients",
-      ),
-      r.declare(
-        r
-          .field("derivedFromIngredientId")
-          .named("derivedFrom", "Derived from", {
-            inverseOmit:
-              "Derived cooked/prepared states are configured on each derived ingredient.",
-          }),
-        "ingredient.ingredient.derivedFrom",
-      ),
-      r.declare(
-        r
-          .path("meal", "many", [
-            { edge: "MealFoodEntry.ingredientId", direction: "incoming" },
-            { edge: "MealFoodEntry.mealId", direction: "outgoing" },
-          ])
-          .named("meals", "Eaten at meals", {
-            view: {
-              columnGroup: "Use",
-              order: "newest",
-              inverseKey: "meal.foodIngredients",
-            },
-          }),
-        "meal.foodIngredients",
-      ),
-      r.declare(
-        r
-          .path("ledgerParty", "many", [
-            { edge: "MealFoodEntry.ingredientId", direction: "incoming" },
-            { edge: "MealFoodEntry.ledgerPartyId", direction: "outgoing" },
-          ])
-          .named("eaters", "Eaten by", {
-            view: { columnGroup: "Use", filterPrefix: "eater" },
-          }),
-        "ledgerParty.ingredient.eaters",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("product", "many", [
+        { edge: "Product.ingredientId", direction: "incoming" },
+      ])
+      .named("products", "Products"),
+    r
+      .path("plant", "many", [
+        { edge: "Plant.ingredientId", direction: "incoming" },
+      ])
+      .named("plants", "Plants"),
+    r
+      .path("recipe", "many", [
+        {
+          edge: "RecipeSectionIngredient.ingredientId",
+          direction: "incoming",
+        },
+        {
+          edge: "RecipeSectionIngredient.recipeSectionId",
+          direction: "outgoing",
+        },
+        { edge: "RecipeSection.recipeId", direction: "outgoing" },
+      ])
+      .named("recipes", "Recipes"),
+    r.field("derivedFromIngredientId").named("derivedFrom", "Derived from", {
+      inverseOmit:
+        "Derived cooked/prepared states are configured on each derived ingredient.",
+    }),
+    r
+      .path("meal", "many", [
+        { edge: "MealFoodEntry.ingredientId", direction: "incoming" },
+        { edge: "MealFoodEntry.mealId", direction: "outgoing" },
+      ])
+      .named("meals", "Eaten at meals", {
+        view: {
+          columnGroup: "Use",
+          order: "newest",
+          inverseKey: "meal.foodIngredients",
+        },
+      }),
+    r
+      .path("ledgerParty", "many", [
+        { edge: "MealFoodEntry.ingredientId", direction: "incoming" },
+        { edge: "MealFoodEntry.ledgerPartyId", direction: "outgoing" },
+      ])
+      .named("eaters", "Eaten by", {
+        view: { columnGroup: "Use", filterPrefix: "eater" },
+      }),
+  ],
   readSchemas,
 );

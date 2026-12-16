@@ -43,7 +43,7 @@ export function GalleryHeader({
           label="Find a location or item"
           value={query}
           onChange={onQueryChange}
-          className="flex-1"
+          className="basis-full sm:flex-1"
         />
         <Picker
           mode="choose"
@@ -57,7 +57,7 @@ export function GalleryHeader({
                 : (locationType.safeParse(value).data ?? null),
             )
           }
-          className="w-32"
+          className="flex-1 sm:w-32 sm:flex-none"
         />
         <Picker
           mode="choose"
@@ -69,7 +69,7 @@ export function GalleryHeader({
               value === "withItems" || value === "empty" ? value : "all",
             )
           }
-          className="w-40"
+          className="flex-1 sm:w-40 sm:flex-none"
         />
         {filtered && (
           <Button variant="ghost" size="sm" onClick={onClear}>

@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/device-fields";
 import type { DeviceInstallCreateInput } from "@cubby/schemas/entities/deviceInstall";
 import { deviceInstallRawOut as rawDeviceInstallOut } from "@cubby/schemas/entity-contracts/deviceInstall";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
 
@@ -26,6 +25,7 @@ import {
   defineMutationWriter,
   type MutationReceipt,
   defineRepository,
+  writerResult,
 } from "~/server/entity-kernel/repo/repository";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -148,7 +148,6 @@ const deviceInstallCrud = createEntityCrud({
       ReturnType<typeof ENTITY_STORED_WRITES.deviceInstall.update>
     >["data"],
   ) => buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.deviceInstall.audit],
 });
 
 export const readDeviceInstallById = deviceInstallCrud.getByID;
@@ -199,7 +198,7 @@ export const updateDeviceInstall = deviceInstallCrud.updateWriter(
     await invalidateCompanionDevicesAfterCommit(args[0]);
     return prepared;
   },
-  (output, entityId) => ({ output, entityId }),
+  writerResult,
 );
 
 export const deviceInstallRepository = defineRepository("deviceInstall", {

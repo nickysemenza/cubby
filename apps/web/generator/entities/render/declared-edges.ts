@@ -57,10 +57,7 @@ export const renderDeclaredEdges = (
     if (life.delete !== null) deletes.set(entity.key, []);
     if (life.merge) merges.set(entity.key, []);
   }
-  const ownerFor = (
-    edge: Extract<EdgeDefinition, { fromEnd: object }>,
-    table: string,
-  ) => {
+  const ownerFor = (edge: EdgeDefinition, table: string) => {
     if (edge.ownership.kind === "entity") return;
     let owner: string;
     switch (edge.ownership.kind) {
@@ -93,7 +90,6 @@ export const renderDeclaredEdges = (
     owners.set(table, owner);
   };
   for (const edge of edges) {
-    if (!("toEnd" in edge) || !("to" in edge.policies)) continue;
     const storage = edge.storage;
 
     const ends =

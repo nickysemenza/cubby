@@ -1172,101 +1172,78 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      // The Purchases whose effective purchaserId is this member (ADR 0011).
-      r.declare(
-        r
-          .derived("purchase", "many", "purchaserId", [
-            "Purchase",
-            "FinancialTransactionAllocation",
-            "VendorAccount",
-            "ImportSourceOrder",
-            "OrderMailEvent",
-          ])
-          .named("purchases", "Purchases", {
-            sources: [
-              r
-                .query("memberPurchases", "many")
-                .source("effective-purchaser", "Effective purchaser"),
-            ],
-          }),
-        "purchase.ledgerParty.purchases",
-      ),
-      r.declare(
-        r
-          .path("expense", "many", [
-            { edge: "ExpenseAttribution.ledgerPartyId", direction: "incoming" },
-            { edge: "ExpenseAttribution.expenseId", direction: "outgoing" },
-          ])
-          .named("expenses", "Attributed expenses"),
-        "expense.ledgerParty.expenses",
-      ),
-      r.declare(
-        r
-          .path("financialAccount", "many", [
-            { edge: "FinancialAccount.ledgerPartyId", direction: "incoming" },
-          ])
-          .named("financial-accounts", "Financial accounts"),
-        "financialAccount.ledger-party",
-      ),
-      r.declare(
-        r
-          .path("ledgerTransfer", "many", [
-            { edge: "LedgerTransfer.fromPartyId", direction: "incoming" },
-          ])
-          .named("outgoing-transfers", "Outgoing transfers"),
-        "ledgerTransfer.from-party",
-      ),
-      r.declare(
-        r
-          .path("ledgerTransfer", "many", [
-            { edge: "LedgerTransfer.toPartyId", direction: "incoming" },
-          ])
-          .named("incoming-transfers", "Incoming transfers"),
-        "ledgerTransfer.to-party",
-      ),
-      r.declare(
-        r
-          .path("meal", "many", [
-            { edge: "MealFoodEntry.ledgerPartyId", direction: "incoming" },
-            { edge: "MealFoodEntry.mealId", direction: "outgoing" },
-          ])
-          .named("meals", "Meals eaten", {
-            view: {
-              columnGroup: "Meals",
-              order: "newest",
-              inverseKey: "meal.eaters",
-            },
-            sourceKey: "food-entries",
-            sources: [
-              r
-                .path("meal", "many", [
-                  {
-                    edge: "MealRecipePortion.ledgerPartyId",
-                    direction: "incoming",
-                  },
-                  { edge: "MealRecipePortion.mealId", direction: "outgoing" },
-                ])
-                .source("portions", "Served portions"),
-            ],
-          }),
-        "meal.eaters",
-      ),
-      r.declare(
-        r
-          .path("recipe", "many", [
-            { edge: "MealRecipePortion.ledgerPartyId", direction: "incoming" },
-            { edge: "MealRecipePortion.mealRecipeId", direction: "outgoing" },
-            { edge: "MealRecipe.recipeId", direction: "outgoing" },
-          ])
-          .named("recipes-eaten", "Recipes eaten", {
-            view: { key: "recipesEaten", columnGroup: "Meals" },
-          }),
-        "recipe.ledgerParty.recipes-eaten",
-      ),
-    ],
-  }),
+  (r) => [
+    // The Purchases whose effective purchaserId is this member (ADR 0011).
+    r
+      .derived("purchase", "many", "purchaserId", [
+        "Purchase",
+        "FinancialTransactionAllocation",
+        "VendorAccount",
+        "ImportSourceOrder",
+        "OrderMailEvent",
+      ])
+      .named("purchases", "Purchases", {
+        sources: [
+          r
+            .query("memberPurchases", "many")
+            .source("effective-purchaser", "Effective purchaser"),
+        ],
+      }),
+    r
+      .path("expense", "many", [
+        { edge: "ExpenseAttribution.ledgerPartyId", direction: "incoming" },
+        { edge: "ExpenseAttribution.expenseId", direction: "outgoing" },
+      ])
+      .named("expenses", "Attributed expenses"),
+    r
+      .path("financialAccount", "many", [
+        { edge: "FinancialAccount.ledgerPartyId", direction: "incoming" },
+      ])
+      .named("financial-accounts", "Financial accounts"),
+    r
+      .path("ledgerTransfer", "many", [
+        { edge: "LedgerTransfer.fromPartyId", direction: "incoming" },
+      ])
+      .named("outgoing-transfers", "Outgoing transfers"),
+    r
+      .path("ledgerTransfer", "many", [
+        { edge: "LedgerTransfer.toPartyId", direction: "incoming" },
+      ])
+      .named("incoming-transfers", "Incoming transfers"),
+    r
+      .path("meal", "many", [
+        { edge: "MealFoodEntry.ledgerPartyId", direction: "incoming" },
+        { edge: "MealFoodEntry.mealId", direction: "outgoing" },
+      ])
+      .named("meals", "Meals eaten", {
+        view: {
+          columnGroup: "Meals",
+          order: "newest",
+          inverseKey: "meal.eaters",
+        },
+        sourceKey: "food-entries",
+        sources: [
+          r
+            .path("meal", "many", [
+              {
+                edge: "MealRecipePortion.ledgerPartyId",
+                direction: "incoming",
+              },
+              { edge: "MealRecipePortion.mealId", direction: "outgoing" },
+            ])
+            .source("portions", "Served portions"),
+        ],
+      }),
+    r
+      .path("recipe", "many", [
+        { edge: "MealRecipePortion.ledgerPartyId", direction: "incoming" },
+        { edge: "MealRecipePortion.mealRecipeId", direction: "outgoing" },
+        { edge: "MealRecipe.recipeId", direction: "outgoing" },
+      ])
+      .named("recipes-eaten", "Recipes eaten", {
+        view: { key: "recipesEaten", columnGroup: "Meals" },
+      }),
+  ],
   readSchemas,
 );
 

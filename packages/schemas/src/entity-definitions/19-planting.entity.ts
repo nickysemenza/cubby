@@ -179,6 +179,7 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "plantId",
+        navigation: true,
         column: true,
         kind: "identifier",
         reference: { entity: "plant" },
@@ -538,7 +539,6 @@ export const { definition, readSchemas } = defineEntityModel({
   storage: {
     indexes: [{ on: ["status"] }],
     relations: {
-      plant: "plantId",
       sourceProduct: "sourceProductId",
       location: "locationId",
       task: "taskId",
@@ -889,25 +889,13 @@ export const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(r.field("plantId").named("plant", "Plant"), "plant.plantings"),
-      r.declare(
-        r.field("sourceProductId").named("source-product", "Source product"),
-        "product.plantings",
-      ),
-      r.declare(
-        r.field("locationId").named("location", "Current location"),
-        "location.plantings",
-      ),
-      r.declare(r.field("taskId").named("task", "Task"), "task.plantings"),
-      r.declare(
-        r
-          .link("gardenEntryPlanting", "incoming")
-          .named("entries", "Journal entries"),
-        "gardenEntry.plantings",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("sourceProductId").named("source-product", "Source product"),
+    r.field("locationId").named("location", "Current location"),
+    r.field("taskId").named("task", "Task"),
+    r
+      .link("gardenEntryPlanting", "incoming")
+      .named("entries", "Journal entries"),
+  ],
   readSchemas,
 );

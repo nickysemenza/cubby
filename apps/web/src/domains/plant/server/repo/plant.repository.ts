@@ -5,6 +5,8 @@ import { plantSchemaBindings } from "~/entity/generated/entity-schema-bindings.p
 import {
   asActor,
   defineRepository,
+  mergeInputFor,
+  mergeWithReadback,
 } from "~/server/entity-kernel/repo/repository";
 
 import {
@@ -15,10 +17,7 @@ import {
   updatePlant,
 } from "./plant";
 
-const mergeInput = z.object({
-  keepId: plantSchemaBindings.id,
-  mergeIds: z.array(plantSchemaBindings.id).min(1),
-});
+const mergeInput = mergeInputFor(plantSchemaBindings.id);
 
 const plantMergeSummary = z.object({
   deletedIds: z.array(plantSchemaBindings.id),
@@ -38,19 +37,10 @@ export const plantRepository = defineRepository("plant", {
     output: z.object({ plant: rawPlantOut, mergeSummary: plantMergeSummary }),
     item: (output) => output.plant,
     summary: (output) => output.mergeSummary,
-    execute: async (ctx, input) => {
-      const { mergeSummary } = await mergePlants(
-        ctx.db,
-        input,
-        ctx.actorContext,
-      );
-      const plant = await readPlant(ctx.db, input.keepId);
-      if (!plant) throw new Error("Merged Plant keeper disappeared");
-      return {
-        output: { plant, mergeSummary },
-        entityId: null,
-        detachedImageKeys: [],
-      };
-    },
+    execute: mergeWithReadback(
+      mergePlants,
+      readPlant,
+      (plant, mergeSummary) => ({ plant, mergeSummary }),
+    ),
   },
 });

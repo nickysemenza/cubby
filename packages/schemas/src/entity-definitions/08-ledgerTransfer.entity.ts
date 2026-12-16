@@ -442,29 +442,18 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("fromPartyId").named("from-party", "From party"),
-        "ledgerParty.outgoing-transfers",
-      ),
-      r.declare(
-        r.field("toPartyId").named("to-party", "To party"),
-        "ledgerParty.incoming-transfers",
-      ),
-      r.declare(
-        r
-          .path("financialTransaction", "many", [
-            {
-              edge: "FinancialTransaction.ledgerTransferId",
-              direction: "incoming",
-            },
-          ])
-          .named("evidence-transactions", "Evidence transactions"),
-        "financialTransaction.ledger-transfer",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("fromPartyId").named("from-party", "From party"),
+    r.field("toPartyId").named("to-party", "To party"),
+    r
+      .path("financialTransaction", "many", [
+        {
+          edge: "FinancialTransaction.ledgerTransferId",
+          direction: "incoming",
+        },
+      ])
+      .named("evidence-transactions", "Evidence transactions"),
+  ],
   readSchemas,
 );
 

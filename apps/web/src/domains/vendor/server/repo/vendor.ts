@@ -137,6 +137,7 @@ import { resolveEntityAttachments } from "~/server/entity-kernel/repo/entity-dis
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
 import {
   readMutationById,
+  writerResult,
   createEntityReader,
   defineMutationWriter,
   type MutationReceipt,
@@ -884,7 +885,7 @@ export const createVendor = vendorReader.createWriter(
       );
     return values;
   },
-  (output, entityId) => ({ output, entityId }),
+  writerResult,
 );
 
 export async function decideVendorIdentity(

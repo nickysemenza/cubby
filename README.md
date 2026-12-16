@@ -257,6 +257,10 @@ Declare a stored field once in `model.fields`, as in
   [Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
 - Group controls in `presentation.edit.sections`. Unassigned fields lead unless
   you place `{ id: "main" }`. Filled, required or invalid groups open on both clients.
+- Plant's `ingredientId` declares `navigation: true` for a matching join and
+  link. These singular references lead in field order. Use `r.field` for custom
+  labels, views or placement. Name inverses on the target for hierarchies or
+  multiple paths like Ledger Transfer.
 - Plant's ingredient filter follows the inverse relationship. Specify filters
   for custom order, scope or labels. Keep delete and merge decisions on edges.
 - With `storedKeywords` in the search query, mark public text or enum
@@ -265,7 +269,8 @@ Declare a stored field once in `model.fields`, as in
 Run `pnpm generate` and check migrations. Register identities once in
 `values/entity-identities.ts`. Use `extensions.ports.repository: "stored"`
 for plain stored create and update, or a module exporting `<key>Repository`
-for custom reads, writes, search, reports or merges.
+for custom reads, writes, search, reports or merges. Override `createEntityCrud`'s
+`auditUpdateFields` only for snapshots that differ from the field model.
 
 The generator wires reads, writes and [reports](docs/guide/operator-inspector.md#deep-inspectors).
 Declare delete and merge policies on the edges. Web plugins load on demand

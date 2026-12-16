@@ -4,7 +4,6 @@ import {
   type SpendingCategoryUpdateData,
 } from "@cubby/schemas/entities/spendingCategory";
 import { spendingCategoryRawOut as rawSpendingCategoryOut } from "@cubby/schemas/entity-contracts/spendingCategory";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { EntityId, ShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   ENTITY_NOT_FOUND_REASON,
@@ -44,6 +43,8 @@ import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   createEntityCrud,
   defineRepository,
+  mergeInputFor,
+  mergeWithReadback,
   asActor,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
@@ -191,7 +192,6 @@ const crud = createEntityCrud({
       parentId?: EntityId<"spendingCategory"> | null;
     },
   ) => buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.spendingCategory.audit],
 });
 export const getSpendingCategoryByShortcode = crud.getByShortcode;
 /** The category and every live ancestor above it. */
@@ -314,10 +314,7 @@ const update = defineMutationWriter({
  */
 
 const spendingCategoryCode = spendingCategorySchemaBindings.id;
-const mergeInput = z.object({
-  keepId: spendingCategoryCode,
-  mergeIds: z.array(spendingCategoryCode).min(1),
-});
+const mergeInput = mergeInputFor(spendingCategoryCode);
 const mergeSummary = z.object({
   deletedIds: z.array(spendingCategoryCode),
   merged: z.number().int().nonnegative(),
@@ -396,11 +393,13 @@ async function mergeSpendingCategories(
     await validateProductPolicy(tx, {
       inherited: { kind: "spendingCategory", ids: [keepId] },
     });
-    return mergeSummary.parse({
-      deletedIds: uniq(input.mergeIds),
-      merged: removed,
-      repointed,
-    });
+    return {
+      mergeSummary: mergeSummary.parse({
+        deletedIds: uniq(input.mergeIds),
+        merged: removed,
+        repointed,
+      }),
+    };
   });
 }
 
@@ -417,20 +416,10 @@ export const spendingCategoryRepository = defineRepository("spendingCategory", {
     }),
     item: (output) => output.spendingCategory,
     summary: (output) => output.mergeSummary,
-    execute: async (ctx, input) => {
-      const summary = await mergeSpendingCategories(
-        ctx.db,
-        input,
-        ctx.actorContext,
-      );
-      const keeper = await crud.getByShortcode(ctx.db, input.keepId);
-      if (!keeper)
-        throw new Error("Merged Spending Category keeper disappeared");
-      return {
-        output: { spendingCategory: keeper, mergeSummary: summary },
-        entityId: null,
-        detachedImageKeys: [],
-      };
-    },
+    execute: mergeWithReadback(
+      mergeSpendingCategories,
+      crud.getByShortcode,
+      (spendingCategory, mergeSummary) => ({ spendingCategory, mergeSummary }),
+    ),
   },
 });

@@ -363,6 +363,12 @@ async function syncOrdinaryGallery(
   return detachedImageKeys.length ? detachedImageKeys : undefined;
 }
 
+/** Standard full readback. Ingredient imports publish just the record. */
+export const writerResult = <T, Id>(output: T, entityId: Id) => ({
+  output,
+  entityId,
+});
+
 /** A writer's published result carries the images its gallery sync detached. */
 const withDetachedImages = <Full>(
   full: Full,
@@ -398,8 +404,7 @@ type EntityCrudConfig<
     data: TUpdate,
     before: InferSelectModel<TTable>,
   ) => PgUpdateSetSource<TTable>;
-  /** Fields recorded in the audit diff: columns, or keys of `relations`. */
-  auditUpdateFields: readonly (keyof InferSelectModel<TTable> | TRelKey)[];
+
   /**
    * Runs first in the update transaction, before the before-state is read:
    * take a row lock and refuse transitions that depend on the stored state.
@@ -427,7 +432,15 @@ type EntityCrudConfig<
       data: TUpdate,
     ) => Promise<void>;
   };
-};
+} & AuditFields<
+    (typeof entityFieldModels)[E]["audit"][number],
+    keyof InferSelectModel<TTable> | TRelKey
+  >;
+
+// Only default to the generated roster if every entry is available in the audit snapshot.
+type AuditFields<Field, Key> = [Field] extends [Key]
+  ? { auditUpdateFields?: readonly Key[] }
+  : { auditUpdateFields: readonly Key[] };
 
 /**
  * The collections an entity's `relations` hook reports, keyed by audited
@@ -526,7 +539,10 @@ export function createEntityCrud<
         const changes = computeChanges(
           snapshot({ ...before, ...relationsBefore }),
           snapshot({ ...before, ...updated, ...relationsAfter }),
-          [...config.auditUpdateFields],
+          [
+            ...(config.auditUpdateFields ??
+              entityFieldModels[config.entity].audit),
+          ],
         );
         if (changes)
           await logAuditEntry(tx, actor, {
@@ -632,6 +648,34 @@ export function createEntityCrud<
 /* -------------------------------------------------------------------------- */
 /* defineRepository                                                            */
 /* -------------------------------------------------------------------------- */
+
+export const mergeInputFor = <S extends ZodSchema>(id: S) =>
+  z.object({ keepId: id, mergeIds: z.array(id).min(1) });
+
+/** These merges return a summary and use the normal record reader for the keeper. */
+export function mergeWithReadback<Id, Summary, Item, Output>(
+  merge: (
+    db: Database,
+    input: { keepId: Id; mergeIds: Id[] },
+    actor: ActorContext,
+  ) => Promise<{ mergeSummary: Summary }>,
+  read: (db: Database, id: Id) => Promise<Item | null | undefined>,
+  output: (keeper: Item, summary: Summary) => Output,
+) {
+  return async (
+    ctx: EntityKernelContext,
+    input: { keepId: Id; mergeIds: Id[] },
+  ) => {
+    const { mergeSummary } = await merge(ctx.db, input, ctx.actorContext);
+    const keeper = await read(ctx.db, input.keepId);
+    if (!keeper) throw new Error("Merged keeper disappeared");
+    return {
+      output: output(keeper, mergeSummary),
+      entityId: null,
+      detachedImageKeys: [],
+    };
+  };
+}
 
 /** What a declared read takes from the kernel context. */
 const readerOf = (ctx: EntityKernelContext): ListReader => ({

@@ -2,7 +2,8 @@ import {
   ENTITY_IDENTITIES,
   ENTITY_KEYS,
 } from "@cubby/schemas/values/entity-identities";
-import { compileEntityDeclarations } from "./compile.ts";
+import type { EdgeDefinition } from "@cubby/schemas/entity-definitions/edges";
+import { compileEntityDeclarations, parsedEntity } from "./compile.ts";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -28,6 +29,7 @@ export const compileLoadedEntityDeclarations = (
 export const loadEntityDeclarationBundle = async (): Promise<{
   entities: CompiledEntity[];
   declarations: DeclarationObject[];
+  edges: EdgeDefinition[];
 }> => {
   const entries = (await readdir(SPEC_DIRECTORY, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && entry.name.endsWith(".entity.ts"))
@@ -78,7 +80,11 @@ export const loadEntityDeclarationBundle = async (): Promise<{
   const entities = compileLoadedEntityDeclarations(loaded);
   validateEntityIdentitiesParity(entities);
   validatePredicateBaseline(entities);
-  return { entities, declarations: loaded };
+  return {
+    entities,
+    declarations: loaded,
+    edges: loaded.flatMap((raw, index) => parsedEntity(raw, index).edges),
+  };
 };
 
 const validateEntityIdentitiesParity = (

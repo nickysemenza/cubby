@@ -289,6 +289,7 @@ const presentations = {
     title: () => "New Transaction",
     description: () =>
       "Settlement evidence only. Amounts never change expense spend or project budgets.",
+    size: "xl",
     Fields: FinancialTransactionFields,
     successMessage: () => "Transaction created",
   },
@@ -297,6 +298,7 @@ const presentations = {
     description: () =>
       "References replace the complete evidence list. Preserve previous statement references when appending new evidence.",
     submitLabel: "Save transaction",
+    size: "xl",
     Fields: FinancialTransactionFields,
     successMessage: () => "Transaction updated",
   },

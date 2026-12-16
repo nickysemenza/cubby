@@ -78,7 +78,10 @@ import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { cookbook, product, recipe } from "~/server/db/schema";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
-import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
+import {
+  createEntityCrud,
+  writerResult,
+} from "~/server/entity-kernel/repo/repository";
 import {
   replaceSingularAttachment,
   singularAttachmentImageIds,
@@ -482,7 +485,7 @@ export const setCookbookProduct = async (
  */
 export const updateCookbook = cookbookCrud.updateWriter(
   ENTITY_STORED_WRITES.cookbook.update,
-  (output, entityId) => ({ output, entityId }),
+  writerResult,
 );
 
 /**

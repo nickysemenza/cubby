@@ -1,5 +1,8 @@
 import { cookbookSchemaBindings } from "~/entity/generated/entity-schema-bindings.cookbook.gen";
-import { defineRepository } from "~/server/entity-kernel/repo/repository";
+import {
+  asActor,
+  defineRepository,
+} from "~/server/entity-kernel/repo/repository";
 
 import { cookbookScaffold, updateCookbook } from "./cookbook";
 
@@ -11,8 +14,5 @@ import { cookbookScaffold, updateCookbook } from "./cookbook";
 export const cookbookRepository = defineRepository("cookbook", {
   schemas: cookbookSchemaBindings,
   scaffold: cookbookScaffold,
-  update: (ctx, shortcode, data) =>
-    updateCookbook(ctx.db, shortcode, data, ctx.actorContext),
-  updateRead: (ctx, shortcode, data, fields) =>
-    updateCookbook.read(fields, ctx.db, shortcode, data, ctx.actorContext),
+  update: asActor(updateCookbook),
 });

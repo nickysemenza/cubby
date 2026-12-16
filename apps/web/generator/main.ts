@@ -104,7 +104,6 @@ const main = async () => {
   const { declaredLinkEdges } =
     await import("@cubby/schemas/entity-definitions/link-edges");
   const {
-    collectEdgeDeclarations,
     validateEdgeDeclarations,
     validateEdgeStorageCoverage,
     collectStructuralEdgePaths,
@@ -132,12 +131,13 @@ const main = async () => {
   const { renderTimelineArtifacts } =
     await import("./entities/render/entity-timelines.ts");
   validateEntityDeclarationImportBoundary();
-  const { entities, declarations } = await loadEntityDeclarationBundle();
+  const {
+    entities,
+    declarations,
+    edges: physicalEdges,
+  } = await loadEntityDeclarationBundle();
   await validateConnectedViews(entities);
-  const edges = [
-    ...collectEdgeDeclarations(declarations),
-    ...declaredLinkEdges,
-  ];
+  const edges = [...physicalEdges, ...declaredLinkEdges];
   const { renderIconArtifacts } = await import("./icons.ts");
   await bootstrap([
     ...renderIconArtifacts(),
@@ -175,6 +175,7 @@ const main = async () => {
   validateEdgeDeclarations(
     edges,
     collectStructuralEdgePaths(entities, drizzleSchema),
+    entities,
   );
   validateEdgeStorageCoverage(edges, entities, drizzleSchema);
   const missingRoutes = missingBrowserRouteFiles(entities);

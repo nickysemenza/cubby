@@ -208,6 +208,29 @@ export function EntityPhotosSection<E extends GalleryEntity>({
       )}
     >
       <Stack gap="md">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isCapturing}
+            onClick={() => inputRef.current?.click()}
+          >
+            {isCapturing ? (
+              <Spinner className="size-4" aria-hidden="true" />
+            ) : (
+              <AddPhotoIcon />
+            )}
+            {isCapturing ? "Adding photos…" : "Add photos"}
+          </Button>
+          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+            <UploadIcon className="size-3.5" />
+            {draggingOver
+              ? "Drop photos here"
+              : "Drop or paste photos (⌘V or Ctrl+V)"}
+          </span>
+        </div>
+
         {images.length > 0 ? (
           <EntityImageList
             images={images}
@@ -223,8 +246,13 @@ export function EntityPhotosSection<E extends GalleryEntity>({
           />
         ) : null}
 
+        <output className="sr-only">
+          {optimisticTiles.length > 0
+            ? `Uploading ${optimisticTiles.length} ${optimisticTiles.length === 1 ? "photo" : "photos"}`
+            : ""}
+        </output>
         {optimisticTiles.length > 0 ? (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-2">
             {optimisticTiles.map((tile) => (
               <div
                 key={tile.id}
@@ -236,7 +264,7 @@ export function EntityPhotosSection<E extends GalleryEntity>({
                   className="h-full w-full object-cover opacity-70"
                 />
                 <div className="absolute inset-0 flex items-center justify-center bg-background/40">
-                  <Spinner className="size-5" aria-label="Uploading photo" />
+                  <Spinner className="size-5" aria-hidden="true" />
                 </div>
               </div>
             ))}
@@ -256,26 +284,6 @@ export function EntityPhotosSection<E extends GalleryEntity>({
             if (files.length > 0) void addPhotos(files);
           }}
         />
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isCapturing}
-            onClick={() => inputRef.current?.click()}
-          >
-            {isCapturing ? (
-              <Spinner className="size-4" aria-hidden="true" />
-            ) : (
-              <AddPhotoIcon />
-            )}
-            Add photos
-          </Button>
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-            <UploadIcon className="size-3.5" />
-            Drop files or paste (⌘V)
-          </span>
-        </div>
       </Stack>
     </div>
   );

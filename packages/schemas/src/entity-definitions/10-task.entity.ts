@@ -392,6 +392,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         key: "assigneeId",
         column: true,
+        navigation: true,
         kind: "identifier",
         nullable: true,
         reference: {
@@ -879,7 +880,6 @@ export const { definition, readSchemas } = defineEntityModel({
   storage: {
     indexes: [{ on: ["status"] }, { on: ["dueDate"] }],
     relations: {
-      assignee: "assigneeId",
       project: "projectId",
       subjectProduct: "subjectProductId",
       parentTask: { field: "parentTaskId", relationName: "TaskToTask" },
@@ -1800,52 +1800,27 @@ export const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("assigneeId").named("assignee", "Assignee"),
-        "ledgerParty.tasks",
-      ),
-      r.declare(
-        r
-          .path("task", "many", [
-            { edge: "Task.parentTaskId", direction: "incoming" },
-          ])
-          .named("subtasks", "Subtasks"),
-        "task.parent",
-      ),
-      r.declare(
-        r.field("projectId").named("project", "Project"),
-        "project.tasks",
-      ),
-      r.declare(
-        r.field("subjectProductId").named("subject", "Subject product"),
-        "product.tasks",
-      ),
-      r.declare(
-        r.field("parentTaskId").named("parent", "Parent task", {
-          view: {
-            columnGroup: "Dependencies",
-            order: "task",
-            filterPrefix: "parentTask",
-          },
-        }),
-        "task.subtasks",
-      ),
-      r.declare(
-        r.link("taskDependency", "outgoing").named("blocked-by", "Blocked by", {
-          view: {
-            key: "blockedBy",
-            columnGroup: "Dependencies",
-            order: "task",
-            filterPrefix: "blockedByTask",
-            defaultVisible: true,
-          },
-        }),
-        "task.task.blocked-by",
-      ),
-      r.declare(r.images(), "image.task.images"),
-    ],
-  }),
+  (r) => [
+    r.field("parentTaskId").inverse().named("subtasks", "Subtasks"),
+    r.field("projectId").named("project", "Project"),
+    r.field("subjectProductId").named("subject", "Subject product"),
+    r.field("parentTaskId").named("parent", "Parent task", {
+      view: {
+        columnGroup: "Dependencies",
+        order: "task",
+        filterPrefix: "parentTask",
+      },
+    }),
+    r.link("taskDependency", "outgoing").named("blocked-by", "Blocked by", {
+      view: {
+        key: "blockedBy",
+        columnGroup: "Dependencies",
+        order: "task",
+        filterPrefix: "blockedByTask",
+        defaultVisible: true,
+      },
+    }),
+    r.images(),
+  ],
   readSchemas,
 );

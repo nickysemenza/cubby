@@ -45,7 +45,7 @@ export function GallerySidebar({
       aria-label="Location navigation"
       className={cn(
         "flex shrink-0 flex-col border-b border-border md:min-h-0 md:border-r md:border-b-0",
-        collapsed ? "md:w-9" : "md:w-56",
+        collapsed ? "md:w-9" : "md:w-56 xl:w-64",
       )}
     >
       <div className="flex min-h-9 items-center justify-between border-b border-border px-1">

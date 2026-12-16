@@ -1268,62 +1268,39 @@ Rules:
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("location", "many", [
-            { edge: "Location.parentId", direction: "incoming" },
-          ])
-          .named("children", "Child locations"),
-        "location.parent",
-      ),
-      r.declare(
-        r
-          .path("inventory", "many", [
-            { edge: "InventoryEntry.locationId", direction: "incoming" },
-          ])
-          .named("inventory", "Inventory"),
-        "inventory.location",
-      ),
-      r.declare(
-        r.field("parentId").named("parent", "Parent location"),
-        "location.children",
-      ),
-      r.declare(
-        r.field("productId").named("product", "Product"),
-        "product.locations",
-      ),
-      r.declare(
-        r
-          .path("ingredient", "many", [
-            { edge: "InventoryEntry.locationId", direction: "incoming" },
-            { edge: "InventoryEntry.productId", direction: "outgoing" },
-            { edge: "Product.ingredientId", direction: "outgoing" },
-          ])
-          .named("ingredients", "Ingredients", {
-            view: { columnGroup: "Stock" },
-          }),
-        "ingredient.location.ingredients",
-      ),
-      r.declare(r.images(), "image.location.images"),
-      r.declare(
-        r
-          .path("planting", "many", [
-            { edge: "Planting.locationId", direction: "incoming" },
-          ])
-          .named("plantings", "Plantings"),
-        "planting.location",
-      ),
-      r.declare(
-        r
-          .path("gardenEntry", "many", [
-            { edge: "GardenEntry.locationId", direction: "incoming" },
-          ])
-          .named("garden-entries", "Garden log"),
-        "gardenEntry.location",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("location", "many", [
+        { edge: "Location.parentId", direction: "incoming" },
+      ])
+      .named("children", "Child locations"),
+    r
+      .path("inventory", "many", [
+        { edge: "InventoryEntry.locationId", direction: "incoming" },
+      ])
+      .named("inventory", "Inventory"),
+    r.field("parentId").named("parent", "Parent location"),
+    r.field("productId").named("product", "Product"),
+    r
+      .path("ingredient", "many", [
+        { edge: "InventoryEntry.locationId", direction: "incoming" },
+        { edge: "InventoryEntry.productId", direction: "outgoing" },
+        { edge: "Product.ingredientId", direction: "outgoing" },
+      ])
+      .named("ingredients", "Ingredients", {
+        view: { columnGroup: "Stock" },
+      }),
+    r.images(),
+    r
+      .path("planting", "many", [
+        { edge: "Planting.locationId", direction: "incoming" },
+      ])
+      .named("plantings", "Plantings"),
+    r
+      .path("gardenEntry", "many", [
+        { edge: "GardenEntry.locationId", direction: "incoming" },
+      ])
+      .named("garden-entries", "Garden log"),
+  ],
   readSchemas,
 );

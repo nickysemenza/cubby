@@ -898,55 +898,41 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("email", "many", [
-            { edge: "ShipmentObservation.shipmentId", direction: "incoming" },
-            {
-              edge: "ShipmentObservationCapture.observationId",
-              direction: "incoming",
-            },
-            {
-              edge: "ShipmentObservationCapture.captureId",
-              direction: "outgoing",
-            },
-            { edge: "ShipmentSourceCapture.emailId", direction: "outgoing" },
-          ])
-          .named("tracking-emails", "Tracking evidence"),
-        "email.shipment.tracking-emails",
-      ),
-      r.declare(
-        r
-          .path("shopOrder", "many", [
-            { edge: "ShipmentObservation.shipmentId", direction: "incoming" },
-            {
-              edge: "ShipmentObservationCapture.observationId",
-              direction: "incoming",
-            },
-            {
-              edge: "ShipmentObservationCapture.captureId",
-              direction: "outgoing",
-            },
-            {
-              edge: "ShipmentSourceCapture.shopOrderId",
-              direction: "outgoing",
-            },
-          ])
-          .named("tracking-shop-orders", "Tracking evidence"),
-        "shopOrder.shipment.tracking-shop-orders",
-      ),
-      r.declare(
-        r.field("purchaseId").named("purchase", "Purchase"),
-        "purchase.shipments",
-      ),
-      r.declare(
-        r.field("carrierId").named("carrier", "Carrier"),
-        "vendor.shipments",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("email", "many", [
+        { edge: "ShipmentObservation.shipmentId", direction: "incoming" },
+        {
+          edge: "ShipmentObservationCapture.observationId",
+          direction: "incoming",
+        },
+        {
+          edge: "ShipmentObservationCapture.captureId",
+          direction: "outgoing",
+        },
+        { edge: "ShipmentSourceCapture.emailId", direction: "outgoing" },
+      ])
+      .named("tracking-emails", "Tracking evidence"),
+    r
+      .path("shopOrder", "many", [
+        { edge: "ShipmentObservation.shipmentId", direction: "incoming" },
+        {
+          edge: "ShipmentObservationCapture.observationId",
+          direction: "incoming",
+        },
+        {
+          edge: "ShipmentObservationCapture.captureId",
+          direction: "outgoing",
+        },
+        {
+          edge: "ShipmentSourceCapture.shopOrderId",
+          direction: "outgoing",
+        },
+      ])
+      .named("tracking-shop-orders", "Tracking evidence"),
+    r.field("purchaseId").named("purchase", "Purchase"),
+    r.field("carrierId").named("carrier", "Carrier"),
+  ],
   readSchemas,
 );
 

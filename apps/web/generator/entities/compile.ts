@@ -2392,14 +2392,25 @@ export const compileEntity = (
 ): CompiledEntity => {
   const context = `ENTITY_DECLARATIONS[${index}]`;
   const raw = objectValue(value, context);
-  const declared = raw;
-  let declaration;
+  return compileParsedEntity(raw, parsedEntity(raw, index), index);
+};
+
+export function parsedEntity(raw: DeclarationObject, index: number) {
   try {
-    declaration = resolveDefaultContracts(parseDeclaration(declared, context));
+    return parseDeclaration(raw, `ENTITY_DECLARATIONS[${index}]`);
   } catch (error) {
     if (error instanceof Error) throw new EntityDeclarationError(error.message);
     throw error;
   }
+}
+
+const compileParsedEntity = (
+  raw: DeclarationObject,
+  parsed: EntityDeclarationMetadata,
+  index: number,
+): CompiledEntity => {
+  const context = `ENTITY_DECLARATIONS[${index}]`;
+  const declaration = resolveDefaultContracts(parsed);
   const rawReadSchemas =
     declaration.readSchemas ?? defaultReadSchemas(declaration);
   const key = declaration.key;
@@ -3614,16 +3625,10 @@ export const compileEntityDeclarations = (
   const raw = declarations.map((value, index) =>
     objectValue(value, `ENTITY_DECLARATIONS[${index}]`),
   );
-  const declaredOverrides = new Map(
-    raw.map((declaration) => [
-      String(declaration.key),
-      collectEntityOverrides(declaration),
-    ]),
+  const compiled = deriveInverseRelations(raw.map(parsedEntity)).map(
+    (declaration, index) =>
+      compileParsedEntity(raw[index]!, declaration, index),
   );
-  const compiled = deriveInverseRelations(raw).map((declaration, index) => ({
-    ...compileEntity(declaration, index),
-    overrides: declaredOverrides.get(String(declaration.key)) ?? [],
-  }));
   const entities = resolveRelationSectionPlans(
     compileListFields(
       validateDataQualityDeclarations(deriveRelationSections(compiled)),

@@ -5,6 +5,8 @@ import { ledgerPartySchemaBindings } from "~/entity/generated/entity-schema-bind
 import {
   asActor,
   defineRepository,
+  mergeInputFor,
+  mergeWithReadback,
 } from "~/server/entity-kernel/repo/repository";
 
 import {
@@ -16,10 +18,7 @@ import {
   updateLedgerParty,
 } from "./ledger-party";
 
-const mergeInput = z.object({
-  keepId: ledgerPartySchemaBindings.id,
-  mergeIds: z.array(ledgerPartySchemaBindings.id).min(1),
-});
+const mergeInput = mergeInputFor(ledgerPartySchemaBindings.id);
 
 const ledgerPartyMergeSummary = z.object({
   deletedIds: z.array(ledgerPartySchemaBindings.id),
@@ -48,20 +47,10 @@ export const ledgerPartyRepository = defineRepository("ledgerParty", {
     }),
     item: (output) => output.ledgerParty,
     summary: (output) => output.mergeSummary,
-    execute: async (ctx, input) => {
-      const { mergeSummary } = await mergeLedgerParties(
-        ctx.db,
-        input,
-        ctx.actorContext,
-      );
-      const ledgerParty = await readLedgerParty(ctx.db, input.keepId);
-      if (!ledgerParty)
-        throw new Error("Merged Ledger Party keeper disappeared");
-      return {
-        output: { ledgerParty, mergeSummary },
-        entityId: null,
-        detachedImageKeys: [],
-      };
-    },
+    execute: mergeWithReadback(
+      mergeLedgerParties,
+      readLedgerParty,
+      (ledgerParty, mergeSummary) => ({ ledgerParty, mergeSummary }),
+    ),
   },
 });

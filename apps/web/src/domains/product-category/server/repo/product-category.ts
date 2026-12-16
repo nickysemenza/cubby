@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/entities/productCategory";
 import { productCategoryRawOut as rawProductCategoryOut } from "@cubby/schemas/entity-contracts/productCategory";
 import { normalizeAliases } from "@cubby/schemas/entity-definitions/field-policy";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type {
   FieldResolution,
   FieldResolutions,
@@ -412,7 +411,6 @@ const crud = createEntityCrud({
   scaffold: productCategoryScaffold,
   output: rawProductCategoryOut,
   toUpdate: (values: Partial<typeof productCategory.$inferInsert>) => values,
-  auditUpdateFields: [...entityFieldModels.productCategory.audit],
 });
 
 /** One live product category by public code, or null. */

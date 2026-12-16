@@ -24,6 +24,7 @@ import { useImageState } from "~/entity/entity-media/use-image-state";
 import { PickerField } from "~/entity/forms/picker-field";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import {
   recipeServingBoundsForRead,
   recipeYieldServingBounds,
@@ -40,6 +41,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -250,6 +252,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   const autoScrape = mode === "create" ? props.autoScrape : false;
 
   // Initialize form with default values or existing recipe data
+  const wide = useMediaQuery("(min-width: 64rem)");
   const form = useForm<RecipeFormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: recipeToFormValues(recipe, initialName, initialUrl),
@@ -741,198 +744,208 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
           proposedServings={proposedServings}
         />
       )}
-      <div className="gap-6 xl:grid xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start">
-        <Stack>
-          <ImportToolsPanel
-            mode={mode}
-            openTool={openTool}
-            onToggleTool={toggleTool}
-            urlValue={urlValue}
-            textImportMode={textImportMode}
-            onTextImportModeChange={setTextImportMode}
-            proseInput={proseInput}
-            onProseInputChange={setProseInput}
-            textImportIngredients={textImportIngredients}
-            onTextImportIngredientsChange={setTextImportIngredients}
-            textImportInstructions={textImportInstructions}
-            onTextImportInstructionsChange={setTextImportInstructions}
-            htmlInput={htmlInput}
-            onHtmlInputChange={setHtmlInput}
-            onPasteHtml={handlePasteHtml}
-            stagedImages={stagedImages}
-            imageContextText={imageContextText}
-            onImageContextTextChange={setImageContextText}
-            onAddImageFiles={(files) => void handleAddImageFiles(files)}
-            onRemoveImage={handleRemoveImage}
-            stagedPdf={stagedPdf}
-            onSelectPdfFile={(file) => void handleSelectPdfFile(file)}
-            onClearPdf={() => setStagedPdf(null)}
-            ingredientLines={ingredientLines}
-            instructionLines={instructionLines}
-            richInstructions={richInstructions}
-            ingredientImport={ingredientImport}
-            isResolving={isResolving}
-            progress={progress}
-            scrapePending={scrapeMutation.isPending}
-            parseHtmlPending={parseHtmlMutation.isPending}
-            extractTextPending={extractTextMutation.isPending}
-            extractImagePending={extractImageMutation.isPending}
-            extractPdfPending={extractPdfMutation.isPending}
-            onScrape={handleScrape}
-            onParseHtml={handleParseHtml}
-            onExtractText={handleExtractText}
-            onExtractImages={handleExtractImages}
-            onExtractPdf={handleExtractPdf}
-            onImportAll={handleImportAll}
-          />
-
-          {/* Spec plate: the recipe's vitals in one chunky placard */}
-          <div className="space-y-2">
+      <div className="@container">
+        <div className="grid min-w-0 items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_20rem]">
+          <div className="@container min-w-0 space-y-4">
             <EntityPrimitiveFields
               entity="recipe"
               mode={mode}
               section="identity"
               options={{ name: { placeholder: "Enter recipe name" } }}
             />
-            {mode === "edit" && <RecipeCookbookField form={form} />}
-            <RecipeDefaultSubstituteField form={form} />
-            <YieldServingsFields mode={mode} />
-            {originalRange?.upper != null &&
-              draftServings === originalRange.lower && (
-                <Description size="xs">
-                  The original yield serves {originalRange.lower}–
-                  {originalRange.upper}. The serving count of {draftServings}{" "}
-                  takes precedence. Clear Servings to use the yield.
-                </Description>
-              )}
-            <Controller
-              control={form.control}
-              name="tags"
-              render={({ field }) => (
-                <FormFieldGroup htmlFor={tagsId} label="Tags (Optional)">
-                  <TagInput
-                    id={tagsId}
-                    value={field.value}
-                    onChange={field.onChange}
-                  />
-                </FormFieldGroup>
-              )}
-            />
-            <EntityPrimitiveFields
-              entity="recipe"
+            <ImportToolsPanel
               mode={mode}
-              section="main"
-              options={{
-                notes: {
-                  placeholder: "Headnote, do-ahead tips, serving suggestions…",
-                  rows: 4,
-                },
-              }}
+              openTool={openTool}
+              onToggleTool={toggleTool}
+              urlValue={urlValue}
+              textImportMode={textImportMode}
+              onTextImportModeChange={setTextImportMode}
+              proseInput={proseInput}
+              onProseInputChange={setProseInput}
+              textImportIngredients={textImportIngredients}
+              onTextImportIngredientsChange={setTextImportIngredients}
+              textImportInstructions={textImportInstructions}
+              onTextImportInstructionsChange={setTextImportInstructions}
+              htmlInput={htmlInput}
+              onHtmlInputChange={setHtmlInput}
+              onPasteHtml={handlePasteHtml}
+              stagedImages={stagedImages}
+              imageContextText={imageContextText}
+              onImageContextTextChange={setImageContextText}
+              onAddImageFiles={(files) => void handleAddImageFiles(files)}
+              onRemoveImage={handleRemoveImage}
+              stagedPdf={stagedPdf}
+              onSelectPdfFile={(file) => void handleSelectPdfFile(file)}
+              onClearPdf={() => setStagedPdf(null)}
+              ingredientLines={ingredientLines}
+              instructionLines={instructionLines}
+              richInstructions={richInstructions}
+              ingredientImport={ingredientImport}
+              isResolving={isResolving}
+              progress={progress}
+              scrapePending={scrapeMutation.isPending}
+              parseHtmlPending={parseHtmlMutation.isPending}
+              extractTextPending={extractTextMutation.isPending}
+              extractImagePending={extractImageMutation.isPending}
+              extractPdfPending={extractPdfMutation.isPending}
+              onScrape={handleScrape}
+              onParseHtml={handleParseHtml}
+              onExtractText={handleExtractText}
+              onExtractImages={handleExtractImages}
+              onExtractPdf={handleExtractPdf}
+              onImportAll={handleImportAll}
             />
-          </div>
 
-          {/* Photos: a first-class field. Kept always-mounted so scraped
-              images still auto-import via autoImportUrl. */}
-          <Section headingAs="h2" title="Photos">
-            <PendingImageUpload
-              entityKind="RECIPE"
-              onImagesChange={handlePendingImagesChange}
-              existingImages={
-                mode === "edit" && recipe
-                  ? (fieldValueOf(recipe.fields.images) ?? []).map((image) => ({
-                      id: image.id,
-                      url: publicImageUrl(image) ?? "",
-                      filename: image.filename,
-                      key: image.key,
-                    }))
-                  : []
-              }
-              onExistingImagesRemove={handleRemovedImagesChange}
-              autoImportUrl={scrapedImageUrl}
-            />
-          </Section>
+            <Stack gap="sm">
+              <Row align="center" justify="between">
+                <h3 className="my-0 eyebrow font-medium">Recipe sections</h3>
+              </Row>
 
-          <Stack gap="sm">
-            <Row align="center" justify="between">
-              <h3 className="my-0 eyebrow font-medium">Recipe sections</h3>
-            </Row>
-
-            {sectionFields.map((sectionField, sectionIndex) => (
-              <Section
-                key={sectionField.id}
-                className="border border-[var(--border)] bg-sheet p-4"
-                title={`Section ${sectionIndex + 1}${sectionField.name ? `: ${sectionField.name}` : ""}`}
-                headingAs="h4"
-                compact
-                actions={
-                  <FieldArrayItemControls
-                    move={moveSection}
-                    remove={removeSection}
-                    index={sectionIndex}
-                    fieldsLength={sectionFields.length}
-                    itemLabel="section"
-                    className="flex items-center gap-2"
-                    removeDisabled={sectionFields.length === 1}
+              {sectionFields.map((sectionField, sectionIndex) => (
+                <Section
+                  key={sectionField.id}
+                  className="border-t border-border pt-4"
+                  title={`Section ${sectionIndex + 1}${sectionField.name ? `: ${sectionField.name}` : ""}`}
+                  headingAs="h4"
+                  compact
+                  actions={
+                    <FieldArrayItemControls
+                      move={moveSection}
+                      remove={removeSection}
+                      index={sectionIndex}
+                      fieldsLength={sectionFields.length}
+                      itemLabel="section"
+                      className="flex items-center gap-2"
+                      removeDisabled={sectionFields.length === 1}
+                    />
+                  }
+                >
+                  <UnifiedTextField
+                    form={form}
+                    name={`sections.${sectionIndex}.name`}
+                    label="Section Name (Optional)"
+                    placeholder="E.g., 'Main Course', 'Sauce', etc."
+                    nullable={true}
                   />
-                }
-              >
-                {/* Ingredients and Instructions side by side */}
-                <div className="flex flex-col space-y-2 md:flex-row md:space-y-0 md:space-x-2">
-                  {/* Ingredients */}
-                  <div className="md:w-1/2">
-                    <h5 className="mb-2 eyebrow font-medium">Ingredients</h5>
-                    <IngredientFieldArray
-                      form={form}
-                      sectionIndex={sectionIndex}
-                    />
+
+                  <div className="grid min-w-0 gap-5 @2xl:grid-cols-2">
+                    {/* Ingredients */}
+                    <div className="min-w-0">
+                      <h5 className="mb-2 eyebrow font-medium">Ingredients</h5>
+                      <IngredientFieldArray
+                        form={form}
+                        sectionIndex={sectionIndex}
+                      />
+                    </div>
+
+                    {/* Instructions */}
+                    <div className="min-w-0">
+                      <h5 className="mb-2 eyebrow font-medium">Instructions</h5>
+                      <InstructionFieldArray
+                        form={form}
+                        sectionIndex={sectionIndex}
+                      />
+                    </div>
                   </div>
+                </Section>
+              ))}
 
-                  {/* Instructions */}
-                  <div className="md:w-1/2">
-                    <UnifiedTextField
-                      form={form}
-                      name={`sections.${sectionIndex}.name`}
-                      label="Section Name (Optional)"
-                      placeholder="E.g., 'Main Course', 'Sauce', etc."
-                      nullable={true}
-                    />
-                    <h5 className="mb-2 eyebrow font-medium">Instructions</h5>
-                    <InstructionFieldArray
-                      form={form}
-                      sectionIndex={sectionIndex}
-                    />
-                  </div>
-                </div>
-              </Section>
-            ))}
-
-            <Row justify="center" className="mt-4">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  appendSection({
-                    name: null,
-                    ingredients: [],
-                    instructions: [],
-                  })
-                }
-              >
-                <AddIcon className="mr-2 size-4" />
-                Add Section
-              </Button>
-            </Row>
-          </Stack>
-        </Stack>
-
-        {/* Live page preview — the cookbook spread builds as you type */}
-        <aside className="hidden xl:sticky xl:top-20 xl:block">
-          <div className="max-h-[75vh] overflow-y-auto border border-[var(--border)] bg-sheet p-4">
-            <p className="mb-2 eyebrow">Live preview</p>
-            <RecipeLivePreview control={form.control} />
+              <Row justify="center" className="mt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    appendSection({
+                      name: null,
+                      ingredients: [],
+                      instructions: [],
+                    })
+                  }
+                >
+                  <AddIcon className="mr-2 size-4" />
+                  Add Section
+                </Button>
+              </Row>
+            </Stack>
           </div>
-        </aside>
+          <aside
+            aria-label="Recipe details"
+            className="min-w-0 space-y-5 border-t border-border pt-4 @5xl:border-t-0 @5xl:border-l @5xl:pt-0 @5xl:pl-5"
+          >
+            <Section headingAs="h2" title="Recipe details" compact>
+              <div className="space-y-3">
+                <YieldServingsFields mode={mode} />
+                {originalRange?.upper != null &&
+                  draftServings === originalRange.lower && (
+                    <Description size="xs">
+                      The original yield serves {originalRange.lower}–
+                      {originalRange.upper}. The serving count of{" "}
+                      {draftServings} takes precedence. Clear Servings to use
+                      the yield.
+                    </Description>
+                  )}
+                {mode === "edit" && <RecipeCookbookField form={form} />}
+                <RecipeDefaultSubstituteField form={form} />
+                <Controller
+                  control={form.control}
+                  name="tags"
+                  render={({ field }) => (
+                    <FormFieldGroup htmlFor={tagsId} label="Tags (Optional)">
+                      <TagInput
+                        id={tagsId}
+                        value={field.value}
+                        onChange={field.onChange}
+                      />
+                    </FormFieldGroup>
+                  )}
+                />
+                <EntityPrimitiveFields
+                  entity="recipe"
+                  mode={mode}
+                  section="main"
+                  options={{
+                    notes: {
+                      placeholder:
+                        "Headnote, do-ahead tips, serving suggestions…",
+                      rows: 4,
+                    },
+                  }}
+                />
+              </div>
+            </Section>
+            {/* Photos: a first-class field. Kept always-mounted so scraped
+              images still auto-import via autoImportUrl. */}
+            <Section headingAs="h2" title="Photos">
+              <PendingImageUpload
+                entityKind="RECIPE"
+                onImagesChange={handlePendingImagesChange}
+                existingImages={
+                  mode === "edit" && recipe
+                    ? (fieldValueOf(recipe.fields.images) ?? []).map(
+                        (image) => ({
+                          id: image.id,
+                          url: publicImageUrl(image) ?? "",
+                          filename: image.filename,
+                          key: image.key,
+                        }),
+                      )
+                    : []
+                }
+                onExistingImagesRemove={handleRemovedImagesChange}
+                autoImportUrl={scrapedImageUrl}
+              />
+            </Section>
+
+            <Disclosure
+              summary="Live preview"
+              defaultOpen={wide}
+              className="border-t border-border pt-3"
+            >
+              <RecipeLivePreview control={form.control} />
+            </Disclosure>
+          </aside>
+        </div>
       </div>
 
       <ConfirmDialog

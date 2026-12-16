@@ -1,5 +1,4 @@
-import { entitySchema } from "../entity-core";
-import { defineRelationshipEdge } from "./edges";
+import { sentenceCase } from "../values/text-case";
 import { z } from "zod";
 import {
   ENTITY_LINK_KINDS,
@@ -174,6 +173,8 @@ const traversable = <F extends string, T extends string, C extends Cardinality>(
 type Field = {
   readonly key: string;
   readonly kind?: string;
+  readonly navigation?: true;
+  readonly label?: string;
   readonly column?: true | Readonly<Record<string, unknown>>;
   readonly reference?: {
     readonly entity: string;
@@ -230,15 +231,38 @@ type QueryDestination<
   ? RelationshipQuerySource<K>
   : RelationshipQueryTarget<K>;
 
+/** Opt in only when navigation and the Drizzle join share the field's name. */
+export function fieldNavigation(owner: Owner) {
+  const relations: Relation[] = [];
+  const joins: Record<string, string> = {};
+  for (const field of owner.model?.fields ?? []) {
+    if (!field.navigation) continue;
+    if (
+      !owner.table ||
+      field.kind !== "identifier" ||
+      !field.reference ||
+      field.reference.multiple ||
+      !field.column ||
+      (field.column !== true && field.column.reference === null) ||
+      !field.key.endsWith("Id")
+    )
+      throw new Error(
+        `${owner.key}.${field.key} navigation requires a singular stored reference ending in Id.`,
+      );
+    const name = field.key.slice(0, -2);
+    joins[name] = field.key;
+    relations.push(
+      traversable(owner.key, field.reference.entity, "one", {
+        kind: "local-path",
+        steps: [{ edge: `${owner.table}.${field.key}`, direction: "outgoing" }],
+      }).named(name, field.label ?? sentenceCase(name)),
+    );
+  }
+  return { relations, joins };
+}
+
 /** Source-only relationship construction; the compiler validates physical paths against the complete catalog. */
 export const createRelationships = <const O extends Owner>(owner: O) => ({
-  declare(relation: Relation, inverseKey: string) {
-    return defineRelationshipEdge(
-      entitySchema.parse(owner.key),
-      relation,
-      inverseKey,
-    );
-  },
   field<const K extends ReferenceField<O>["key"]>(
     key: K,
   ): TraversableRelationshipHandle<

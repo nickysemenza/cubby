@@ -1281,40 +1281,20 @@ export const { definition, readSchemas } = defineEntityModel(
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("productId").named("product", "Product"),
-        "product.inventory",
-      ),
-      r.declare(
-        r.field("locationId").named("location", "Location"),
-        "location.inventory",
-      ),
-      r.declare(
-        r.field("ownerLedgerPartyId").named("owner", "Owner"),
-        "ledgerParty.inventory",
-      ),
-      r.declare(
-        r.field("sourceExpenseId").named("sourceExpense", "Source expense"),
-        "expense.inventory",
-      ),
-      r.declare(
-        r.field("sourcePurchaseId").named("sourcePurchase", "Source purchase"),
-        "purchase.inventory",
-      ),
-      r.declare(
-        r
-          .path("ingredient", "one", [
-            { edge: "InventoryEntry.productId", direction: "outgoing" },
-            { edge: "Product.ingredientId", direction: "outgoing" },
-          ])
-          .named("ingredient", "Ingredient", {
-            view: { columnGroup: "Catalog" },
-          }),
-        "ingredient.inventory",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("productId").named("product", "Product"),
+    r.field("locationId").named("location", "Location"),
+    r.field("ownerLedgerPartyId").named("owner", "Owner"),
+    r.field("sourceExpenseId").named("sourceExpense", "Source expense"),
+    r.field("sourcePurchaseId").named("sourcePurchase", "Source purchase"),
+    r
+      .path("ingredient", "one", [
+        { edge: "InventoryEntry.productId", direction: "outgoing" },
+        { edge: "Product.ingredientId", direction: "outgoing" },
+      ])
+      .named("ingredient", "Ingredient", {
+        view: { columnGroup: "Catalog" },
+      }),
+  ],
   readSchemas,
 );

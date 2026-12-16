@@ -1622,55 +1622,30 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("image", "many", [
-            { edge: "PhotoRunImage.runId", direction: "incoming" },
-            { edge: "PhotoRunImage.imageId", direction: "outgoing" },
-          ])
-          .named("source-images", "Source images"),
-        "image.run.source-images",
-      ),
-      r.declare(
-        r.field("vendorAccountId").named("vendor-account", "Vendor account"),
-        "vendorAccount.runs",
-      ),
-      r.declare(r.field("vendorId").named("vendor", "Vendor"), "vendor.runs"),
-      r.declare(
-        r.field("ledgerPartyId").named("ledger-party", "Member"),
-        "ledgerParty.runs",
-      ),
-      r.declare(
-        r.field("predecessorRunId").named("predecessor", "Predecessor", {
-          inverseOmit:
-            "A run links its predecessor; a retry chain is short and read from the newest run back.",
-        }),
-        "run.run.predecessor",
-      ),
-      r.declare(
-        r.field("parentRunId").named("parent", "Parent Run"),
-        "run.children",
-      ),
-      r.declare(
-        r
-          .path("run", "many", [
-            { edge: "Run.parentRunId", direction: "incoming" },
-          ])
-          .named("children", "Child Runs"),
-        "run.parent",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "Purchase.runId", direction: "incoming" },
-          ])
-          .named("purchases", "Purchases"),
-        "purchase.run.purchases",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("image", "many", [
+        { edge: "PhotoRunImage.runId", direction: "incoming" },
+        { edge: "PhotoRunImage.imageId", direction: "outgoing" },
+      ])
+      .named("source-images", "Source images"),
+    r.field("vendorAccountId").named("vendor-account", "Vendor account"),
+    r.field("vendorId").named("vendor", "Vendor"),
+    r.field("ledgerPartyId").named("ledger-party", "Member"),
+    r.field("predecessorRunId").named("predecessor", "Predecessor", {
+      inverseOmit:
+        "A run links its predecessor; a retry chain is short and read from the newest run back.",
+    }),
+    r.field("parentRunId").named("parent", "Parent Run"),
+    r
+      .path("run", "many", [{ edge: "Run.parentRunId", direction: "incoming" }])
+      .named("children", "Child Runs"),
+    r
+      .path("purchase", "many", [
+        { edge: "Purchase.runId", direction: "incoming" },
+      ])
+      .named("purchases", "Purchases"),
+  ],
   readSchemas,
 );
 

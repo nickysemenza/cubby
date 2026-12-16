@@ -168,8 +168,8 @@ export async function financialTransactionOperatorReport(
           candidateRow,
           sql`SELECT p.shortcode AS purchase, p."orderId", p."statedTotalMinor"::float8 AS "statedMinor", p.date::text AS date, v.name AS vendor
           FROM "Purchase" p LEFT JOIN "Vendor" v ON v.id = p."vendorId"
-          WHERE ${notDeleted("p")} AND p."statedTotalMinor" = abs(${transaction.amountMinor})::bigint
-            AND p.date BETWEEN ${transaction.date}::date - ${CANDIDATE_DAYS} AND ${transaction.date}::date + ${CANDIDATE_DAYS}
+          WHERE ${notDeleted("p")} AND p."statedTotalMinor" = abs(${transaction.amountMinor}::bigint)
+            AND p.date BETWEEN ${transaction.date}::date - ${CANDIDATE_DAYS}::int AND ${transaction.date}::date + ${CANDIDATE_DAYS}::int
             AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" fa WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")})
           ORDER BY abs(p.date - ${transaction.date}::date), p.shortcode LIMIT 5`,
         )

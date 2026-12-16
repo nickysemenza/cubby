@@ -596,26 +596,15 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("ledgerPartyId").named("owner", "Owner"),
-        "ledgerParty.devices",
-      ),
-      r.declare(
-        r.field("productId").named("hardware", "Hardware"),
-        "product.devices",
-      ),
-      r.declare(
-        r
-          .path("deviceInstall", "many", [
-            { edge: "DeviceInstall.deviceId", direction: "incoming" },
-          ])
-          .named("installs", "Installs"),
-        "deviceInstall.device",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("ledgerPartyId").named("owner", "Owner"),
+    r.field("productId").named("hardware", "Hardware"),
+    r
+      .path("deviceInstall", "many", [
+        { edge: "DeviceInstall.deviceId", direction: "incoming" },
+      ])
+      .named("installs", "Installs"),
+  ],
   readSchemas,
 );
 

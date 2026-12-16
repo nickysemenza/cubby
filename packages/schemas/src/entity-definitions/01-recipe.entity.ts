@@ -1926,91 +1926,71 @@ export const { definition, readSchemas } = defineEntityModel(
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("cookbookId").named("cookbook", "Cookbook"),
-        "cookbook.recipes",
-      ),
-      r.declare(
-        r.field("forkedFromRecipeId").named("forkedFrom", "Forked from", {
-          inverseOmit:
-            "The recipe page is custom; its detail read lists a recipe's forks as `variants`.",
-        }),
-        "recipe.recipe.forkedFrom",
-      ),
-      r.declare(
-        r
-          .field("defaultSubstituteIngredientId")
-          .named("defaultSubstituteIngredient", "Default substitute", {
-            inverseOmit:
-              "Recipes that default to a store-bought substitute are configured on each sub-recipe.",
-          }),
-        "recipe.ingredient.defaultSubstitute",
-      ),
-      r.declare(r.images(), "image.recipe.images"),
-      r.declare(
-        r
-          .path("ingredient", "many", [
-            { edge: "RecipeSection.recipeId", direction: "incoming" },
-            {
-              edge: "RecipeSectionIngredient.recipeSectionId",
-              direction: "incoming",
-            },
-            {
-              edge: "RecipeSectionIngredient.ingredientId",
-              direction: "outgoing",
-            },
-          ])
-          .named("ingredients", "Ingredients", {
-            view: { columnGroup: "Recipe" },
-          }),
-        "ingredient.recipes",
-      ),
-      r.declare(
-        r
-          .path("recipe", "many", [
-            { edge: "RecipeSection.recipeId", direction: "incoming" },
-            {
-              edge: "RecipeSectionIngredient.recipeSectionId",
-              direction: "incoming",
-            },
-            {
-              edge: "RecipeSectionIngredient.subRecipeId",
-              direction: "outgoing",
-            },
-          ])
-          .named("sub-recipes", "Sub-recipes"),
-        "recipe.recipe.sub-recipes",
-      ),
-      r.declare(
-        r
-          .path("meal", "many", [
-            { edge: "MealRecipe.recipeId", direction: "incoming" },
-            { edge: "MealRecipe.mealId", direction: "outgoing" },
-          ])
-          .named("meals", "Meals", {
-            view: {
-              columnGroup: "Source & use",
-              order: "newest",
-              inverseKey: "meal.recipes",
-            },
-            sources: [
-              r
-                .path("meal", "many", [
-                  { edge: "MealRecipe.recipeId", direction: "incoming" },
-                  {
-                    edge: "MealRecipePortion.mealRecipeId",
-                    direction: "incoming",
-                  },
-                  { edge: "MealRecipePortion.mealId", direction: "outgoing" },
-                ])
-                .source("served-portions", "Served portions"),
-            ],
-          }),
-        "meal.recipes",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("cookbookId").named("cookbook", "Cookbook"),
+    r.field("forkedFromRecipeId").named("forkedFrom", "Forked from", {
+      inverseOmit:
+        "The recipe page is custom; its detail read lists a recipe's forks as `variants`.",
+    }),
+    r
+      .field("defaultSubstituteIngredientId")
+      .named("defaultSubstituteIngredient", "Default substitute", {
+        inverseOmit:
+          "Recipes that default to a store-bought substitute are configured on each sub-recipe.",
+      }),
+    r.images(),
+    r
+      .path("ingredient", "many", [
+        { edge: "RecipeSection.recipeId", direction: "incoming" },
+        {
+          edge: "RecipeSectionIngredient.recipeSectionId",
+          direction: "incoming",
+        },
+        {
+          edge: "RecipeSectionIngredient.ingredientId",
+          direction: "outgoing",
+        },
+      ])
+      .named("ingredients", "Ingredients", {
+        view: { columnGroup: "Recipe" },
+      }),
+    r
+      .path("recipe", "many", [
+        { edge: "RecipeSection.recipeId", direction: "incoming" },
+        {
+          edge: "RecipeSectionIngredient.recipeSectionId",
+          direction: "incoming",
+        },
+        {
+          edge: "RecipeSectionIngredient.subRecipeId",
+          direction: "outgoing",
+        },
+      ])
+      .named("sub-recipes", "Sub-recipes"),
+    r
+      .path("meal", "many", [
+        { edge: "MealRecipe.recipeId", direction: "incoming" },
+        { edge: "MealRecipe.mealId", direction: "outgoing" },
+      ])
+      .named("meals", "Meals", {
+        view: {
+          columnGroup: "Source & use",
+          order: "newest",
+          inverseKey: "meal.recipes",
+        },
+        sources: [
+          r
+            .path("meal", "many", [
+              { edge: "MealRecipe.recipeId", direction: "incoming" },
+              {
+                edge: "MealRecipePortion.mealRecipeId",
+                direction: "incoming",
+              },
+              { edge: "MealRecipePortion.mealId", direction: "outgoing" },
+            ])
+            .source("served-portions", "Served portions"),
+        ],
+      }),
+  ],
   readSchemas,
 );

@@ -2012,124 +2012,95 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Product.brandId", direction: "incoming" },
-          ])
-          .named("branded-products", "Branded products", {
-            view: {
-              key: "brandedProducts",
-              columnGroup: "Brand / catalog",
-              filterPrefix: "brandedProduct",
-              defaultVisible: true,
-            },
-          }),
-        "product.brand",
-      ),
-      // Its Purchases' Emails plus its sender-proof mail (ADR 0011).
-      r.declare(
-        r
-          .derived("email", "many", "vendorId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-          ])
-          .named("emails", "Emails", {
-            sources: [
-              r
-                .query("vendorEmails", "many")
-                .source("accepted", "Accepted or sender-proof Emails"),
-            ],
-          }),
-        "email.vendor.emails",
-      ),
-      r.declare(
-        r
-          .field("defaultSpendingCategoryId")
-          .named("defaultSpendingCategory", "Default spending category"),
-        "spendingCategory.vendors",
-      ),
-      r.declare(
-        r
-          .path("image", "one", [
-            { edge: "EntityAttachment.entityId", direction: "incoming" },
-            { edge: "EntityAttachment.imageId", direction: "outgoing" },
-          ])
-          .named("logo", "Logo image"),
-        "image.vendor.logo",
-      ),
-      r.declare(
-        r
-          .path("expense", "many", [
-            { edge: "Purchase.vendorId", direction: "incoming" },
-            { edge: "Expense.purchaseId", direction: "incoming" },
-          ])
-          .named("expenses", "Recent expenses", {
-            view: {
-              columnGroup: "Purchasing",
-              order: "newest",
-              defaultVisible: true,
-            },
-          }),
-        "expense.vendor.expenses",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "Purchase.vendorId", direction: "incoming" },
-          ])
-          .named("purchases", "Purchases", {
-            view: { columnGroup: "Purchasing", order: "newest" },
-          }),
-        "purchase.vendor",
-      ),
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Purchase.vendorId", direction: "incoming" },
-            { edge: "Expense.purchaseId", direction: "incoming" },
-            { edge: "Expense.productId", direction: "outgoing" },
-          ])
-          .named("products", "Products", {
-            view: { columnGroup: "Purchasing", inverseKey: "product.vendors" },
-          }),
-        "product.vendors",
-      ),
-      r.declare(
-        r
-          .path("project", "many", [
-            { edge: "Purchase.vendorId", direction: "incoming" },
-            { edge: "Expense.purchaseId", direction: "incoming" },
-            { edge: "Expense.projectId", direction: "outgoing" },
-          ])
-          .named("projects", "Projects", {
-            view: { columnGroup: "Purchasing", inverseKey: "project.vendors" },
-          }),
-        "project.vendors",
-      ),
-      r.declare(
-        r
-          .path("financialTransaction", "many", [
-            { edge: "Purchase.vendorId", direction: "incoming" },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "outgoing",
-            },
-          ])
-          .named("transactions", "Financial transactions", {
-            view: { columnGroup: "Purchasing", order: "newest" },
-          }),
-        "financialTransaction.vendor",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("product", "many", [
+        { edge: "Product.brandId", direction: "incoming" },
+      ])
+      .named("branded-products", "Branded products", {
+        view: {
+          key: "brandedProducts",
+          columnGroup: "Brand / catalog",
+          filterPrefix: "brandedProduct",
+          defaultVisible: true,
+        },
+      }),
+    // Its Purchases' Emails plus its sender-proof mail (ADR 0011).
+    r
+      .derived("email", "many", "vendorId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+      ])
+      .named("emails", "Emails", {
+        sources: [
+          r
+            .query("vendorEmails", "many")
+            .source("accepted", "Accepted or sender-proof Emails"),
+        ],
+      }),
+    r
+      .field("defaultSpendingCategoryId")
+      .named("defaultSpendingCategory", "Default spending category"),
+    r
+      .path("image", "one", [
+        { edge: "EntityAttachment.entityId", direction: "incoming" },
+        { edge: "EntityAttachment.imageId", direction: "outgoing" },
+      ])
+      .named("logo", "Logo image"),
+    r
+      .path("expense", "many", [
+        { edge: "Purchase.vendorId", direction: "incoming" },
+        { edge: "Expense.purchaseId", direction: "incoming" },
+      ])
+      .named("expenses", "Recent expenses", {
+        view: {
+          columnGroup: "Purchasing",
+          order: "newest",
+          defaultVisible: true,
+        },
+      }),
+    r
+      .path("purchase", "many", [
+        { edge: "Purchase.vendorId", direction: "incoming" },
+      ])
+      .named("purchases", "Purchases", {
+        view: { columnGroup: "Purchasing", order: "newest" },
+      }),
+    r
+      .path("product", "many", [
+        { edge: "Purchase.vendorId", direction: "incoming" },
+        { edge: "Expense.purchaseId", direction: "incoming" },
+        { edge: "Expense.productId", direction: "outgoing" },
+      ])
+      .named("products", "Products", {
+        view: { columnGroup: "Purchasing", inverseKey: "product.vendors" },
+      }),
+    r
+      .path("project", "many", [
+        { edge: "Purchase.vendorId", direction: "incoming" },
+        { edge: "Expense.purchaseId", direction: "incoming" },
+        { edge: "Expense.projectId", direction: "outgoing" },
+      ])
+      .named("projects", "Projects", {
+        view: { columnGroup: "Purchasing", inverseKey: "project.vendors" },
+      }),
+    r
+      .path("financialTransaction", "many", [
+        { edge: "Purchase.vendorId", direction: "incoming" },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "outgoing",
+        },
+      ])
+      .named("transactions", "Financial transactions", {
+        view: { columnGroup: "Purchasing", order: "newest" },
+      }),
+  ],
   readSchemas,
 );
 

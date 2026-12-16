@@ -340,6 +340,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "ingredientId",
         column: true,
+        navigation: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "ingredient" },
@@ -408,7 +409,6 @@ const { definition, readSchemas } = defineEntityModel({
   storage: {
     indexes: [{ on: ["gardenGuideKey"] }],
     relations: {
-      ingredient: "ingredientId",
       plantings: { many: "planting" },
       products: { many: "product" },
       images: { many: "entityAttachment" },
@@ -606,31 +606,19 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("ingredientId").named("ingredient", "Ingredient"),
-        "ingredient.plants",
-      ),
-      r.declare(
-        r
-          .path("planting", "many", [
-            { edge: "Planting.plantId", direction: "incoming" },
-          ])
-          .named("plantings", "Plantings"),
-        "planting.plant",
-      ),
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Product.growsPlantId", direction: "incoming" },
-          ])
-          .named("products", "Seeds and plants"),
-        "product.grows-plant",
-      ),
-      r.declare(r.images(), "image.plant.images"),
-    ],
-  }),
+  (r) => [
+    r
+      .path("planting", "many", [
+        { edge: "Planting.plantId", direction: "incoming" },
+      ])
+      .named("plantings", "Plantings"),
+    r
+      .path("product", "many", [
+        { edge: "Product.growsPlantId", direction: "incoming" },
+      ])
+      .named("products", "Seeds and plants"),
+    r.images(),
+  ],
   readSchemas,
 );
 

@@ -4,7 +4,6 @@ import {
   type LedgerPartyUpdateData,
 } from "@cubby/schemas/entities/ledgerParty";
 import { ledgerPartyRawOut as rawLedgerPartyOut } from "@cubby/schemas/entity-contracts/ledgerParty";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type {
   LedgerPartyId,
   LedgerPartyShortcode,
@@ -43,8 +42,11 @@ import {
   type MutationReceipt,
   readMutationById,
 } from "~/server/entity-kernel/repo/mutation-writer";
-import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
-import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
+import {
+  defineMutationWriter,
+  createEntityCrud,
+  writerResult,
+} from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
@@ -194,7 +196,6 @@ const reader = createEntityCrud({
   output: rawLedgerPartyOut,
   prepare: assertKindTransition,
   toUpdate: (data: LedgerPartyUpdateData) => buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.ledgerParty.audit],
 });
 
 /** One live Ledger Party by public code, or null. */
@@ -244,7 +245,7 @@ export const createLedgerParty = defineMutationWriter({
 
 export const updateLedgerParty = reader.updateWriter(
   ENTITY_STORED_WRITES.ledgerParty.update,
-  (output, entityId) => ({ output, entityId }),
+  writerResult,
 );
 
 const refuseHouseholdParty = async (
