@@ -25,7 +25,7 @@ export function installScenarioBackgroundQueue(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               database: rows.rows[0]?.database,
-              messages: [...messages].map(({ body }) => body),
+              messages: [...messages],
             }),
             signal: AbortSignal.timeout(30_000),
           });

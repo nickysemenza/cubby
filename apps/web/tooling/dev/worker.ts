@@ -1,4 +1,4 @@
-import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
+import { backgroundJobMessageSchema } from "../../src/server/worker/background-jobs";
 import { Client } from "pg";
 import type { ExecutionContext, MessageBatch } from "@cloudflare/workers-types";
 import { z } from "zod";
@@ -244,16 +244,21 @@ export default {
       const input = z
         .object({
           database: z.string(),
-          messages: z.array(backgroundTaskMessageSchema).max(100),
+          messages: z
+            .array(
+              z.strictObject({
+                body: backgroundJobMessageSchema,
+                delaySeconds: z.int().nonnegative().optional(),
+              }),
+            )
+            .max(100),
         })
         .parse(await request.json());
       if (input.database !== env.CUBBY_DEV_DB_NAME)
         return new Response("Background queue database identity mismatch", {
           status: 409,
         });
-      await env.BACKGROUND_QUEUE.sendBatch(
-        input.messages.map((body) => ({ body })),
-      );
+      await env.BACKGROUND_QUEUE.sendBatch(input.messages);
       return Response.json({ published: input.messages.length });
     }
     if (url.pathname === "/__dev/seed") {

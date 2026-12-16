@@ -186,7 +186,7 @@ const messageIntakeProcessJobSchema = z.strictObject({
   receiptId: z.uuid(),
 });
 
-const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
+export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
   derivedSnapshotJobSchema,
