@@ -44,6 +44,7 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   entityLink,
   expense,
@@ -649,6 +650,7 @@ export async function attachPurchaseProducts(
 ): Promise<RelationMutationOut> {
   const uniqueProductIds = uniq(productIds);
   return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
     // On `tx`, not the pooled client: these checks and the insert below must
     // see one snapshot.
     const pre = await preflightAttachPurchaseProducts(

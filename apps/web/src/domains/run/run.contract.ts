@@ -429,6 +429,29 @@ export const runContract = defineContract(
       output: runDetail,
       cache: { tags: [["run"]] },
     }),
+    importUndoPreview: query({
+      exposure: "internal",
+      input: z.object({ purchaseId: purchaseShortcode }),
+      output: z
+        .object({
+          operationId: z.string(),
+          runId: runShortcode,
+          lineCount: z.number().int().positive(),
+          totalMinor: z.string(),
+        })
+        .nullable(),
+      cache: { tags: [] },
+    }),
+    undoPrepared: mutation({
+      exposure: "internal",
+      input: z.object({
+        purchaseId: purchaseShortcode,
+        runId: runShortcode,
+        operationId: z.string().min(1),
+      }),
+      output: z.object({ removed: z.number().int().positive() }),
+      invalidates: ["runOnly", "purchase", "product"],
+    }),
     commitPrepared: mutation({
       native: { method: "commitPreparedImport" },
       description:

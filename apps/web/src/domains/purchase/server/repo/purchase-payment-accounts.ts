@@ -21,6 +21,7 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { entityLink, financialAccount, purchase } from "~/server/db/schema";
 import { linkRelationAdapter } from "~/server/entity-kernel/repo/relation-mutation-adapter";
 import {
@@ -191,6 +192,7 @@ async function attachPaymentAccounts(
 ): Promise<RelationMutationOut> {
   const unique = uniq(accountIds);
   return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
     const pre = await preflightAttach(tx, purchaseId, unique);
     if (pre.parentMissing)
       throw createAppError(

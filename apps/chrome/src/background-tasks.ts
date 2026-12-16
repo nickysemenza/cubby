@@ -2443,9 +2443,6 @@ async function executeEvidenceClaim(
         const current = await currentDocument(guarded.tabId);
         return !!id && current?.documentId === id && current.url === href;
       };
-      const canHydrate = (attempt: number, reason: string | undefined) =>
-        attempt < 2 &&
-        (!reason || ["unavailable", "identity"].includes(reason));
       const authorizedDocument = async () => {
         const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
         if (
@@ -2483,6 +2480,47 @@ async function executeEvidenceClaim(
         return { ...live, url: live.url };
       };
       let expanded = false;
+      const reviewingParcel =
+        parcelReview && claim.target.kind === "carrier_tracking";
+      let disclosureIssue: string | undefined;
+      // Give a late summary its own opportunity to expand and verify the new view.
+      const reads = reviewingParcel ? 6 : 3;
+      type Refusal =
+        | Extract<
+            Awaited<ReturnType<typeof readEvidenceDocument>>,
+            { kind: "refused" }
+          >
+        | undefined;
+      const canHydrate = (attempt: number, observation: Refusal) => {
+        if (observation?.disclosureIssue)
+          disclosureIssue = observation.disclosureIssue;
+        if (
+          reviewingParcel &&
+          (!observation || observation.parcelIssue === "missing")
+        )
+          return attempt < reads - 1;
+        return (
+          attempt < 2 &&
+          (!observation ||
+            ["unavailable", "identity"].includes(observation.reason))
+        );
+      };
+      const explainStop = (observation: Refusal) => {
+        switch (observation?.parcelIssue) {
+          case "missing":
+            return expanded
+              ? "No tracking number found after opening details"
+              : disclosureIssue
+                ? "No tracking number found. " + disclosureIssue
+                : "No tracking number found";
+          case "multiple":
+            return "More than one tracking number";
+          case "different":
+            return "Different tracking number";
+          default:
+            return observation?.accessIssue;
+        }
+      };
       const readPage = async (
         url: string,
         active: boolean | undefined,
@@ -2497,7 +2535,7 @@ async function executeEvidenceClaim(
               claim.target,
               allowReceipt,
               parcelReview,
-              !expanded && active === false && attempt < 2,
+              !expanded && active === false && attempt < reads - 1,
             ],
           })
           .catch(() => []);
@@ -2510,7 +2548,7 @@ async function executeEvidenceClaim(
         return { observation, documentId: read?.documentId };
       };
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < reads; attempt += 1) {
         const live = await authorizedDocument();
         if (live === "miss") return "miss";
         if (!live) return;
@@ -2522,21 +2560,14 @@ async function executeEvidenceClaim(
             if (page) return "miss";
             return;
           }
-          if (canHydrate(attempt, observation?.reason)) {
+          if (canHydrate(attempt, observation)) {
             await new Promise((resolve) => setTimeout(resolve, 1_000));
             if (!(await check())) return;
             continue;
           }
-          const issue = observation?.parcelIssue;
           await refuse(
             observation?.reason ?? "unavailable",
-            issue
-              ? {
-                  missing: "No tracking number found",
-                  multiple: "More than one tracking number",
-                  different: "Different tracking number",
-                }[issue]
-              : observation?.accessIssue,
+            explainStop(observation),
           );
           return;
         }
