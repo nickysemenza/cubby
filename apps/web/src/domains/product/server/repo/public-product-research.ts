@@ -16,6 +16,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
+  unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -62,6 +63,80 @@ export function publicResearchScope(input: unknown) {
 
 export function publicResearchProductId(input: unknown) {
   return publicResearchScope(input)?.productId ?? null;
+}
+
+/** Research records tool outcomes as operations, not Run steps. Read only the
+ * displayed generation and never send page excerpts to the summary model. */
+export async function readResearchOutcomes(
+  db: Database | DrizzleTransaction,
+  rows: readonly Pick<
+    typeof run.$inferSelect,
+    "id" | "input" | "dispatchEventId" | "purpose" | "status"
+  >[],
+) {
+  const targets = new Map(
+    rows.flatMap((row) => {
+      if (
+        row.purpose !== "purchase_repair" ||
+        row.status !== "completed" ||
+        !row.dispatchEventId
+      )
+        return [];
+      const productId = publicResearchProductId(row.input);
+      return productId
+        ? [[row.id, { productId, generation: row.dispatchEventId }] as const]
+        : [];
+    }),
+  );
+  const lines = new Map<string, string[]>();
+  if (!targets.size) return lines;
+  const operations = await unwrapDb(db)
+    .select({
+      runId: runOperation.runId,
+      kind: runOperation.kind,
+      result: runOperation.result,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        inArray(runOperation.runId, [...targets.keys()]),
+        inArray(runOperation.kind, [operationKind, reuseKind]),
+        eq(runOperation.state, "completed"),
+      ),
+    );
+  for (const op of operations) {
+    const target = targets.get(op.runId);
+    const attempt = storedAttempt.safeParse(op.result).data;
+    if (
+      !target ||
+      !attempt?.result ||
+      target.generation !== attempt.generation ||
+      target.productId !== attempt.productId
+    )
+      continue;
+    const result = attempt.result;
+    const reason =
+      result.status === "verified"
+        ? "verified"
+        : (
+            {
+              no_exact_identifier: "missing exact barcode",
+              already_attempted: "already checked",
+              call_conflict: "conflicting request",
+              no_cited_source: "no source cited",
+              funding_unavailable: "funding unavailable",
+              source_unverified: "source could not be verified",
+              stale_target: "product changed",
+            } as const
+          )[result.reason];
+    const focus = attempt.focus === "listing" ? "Listing" : "Specifications";
+    const line =
+      focus + (op.kind === reuseKind ? " (reused)" : "") + " · " + reason;
+    const group = lines.get(op.runId) ?? [];
+    if (!group.includes(line)) group.push(line);
+    lines.set(op.runId, group);
+  }
+  return lines;
 }
 
 export async function hasPublicResearchResult(

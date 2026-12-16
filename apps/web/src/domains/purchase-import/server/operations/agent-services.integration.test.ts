@@ -3,7 +3,7 @@ import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterAll,
@@ -17,6 +17,8 @@ import {
 
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
 import { startPurchaseRepairRun } from "~/domains/retailer-capture/server/operations/browser-repair";
+import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
+import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
@@ -333,6 +335,44 @@ describe("non-agent host service authority", () => {
         receivedEventIds: new Set([replay.generation]),
       }),
     ).resolves.toMatchObject({ status: "completed" });
+    expect(
+      await getRunHeaderByShortcode(ctx.db, replay.runShortcode),
+    ).toMatchObject({
+      outcomeLine: "Listing (reused) · verified",
+      aiSummary: null,
+    });
+    const [completed] = await db
+      .select()
+      .from(run)
+      .where(eq(run.id, parseEntityId("run", replay.runId)));
+    if (!completed) throw new Error("Missing replay");
+    expect(summarizesRun(completed)).toBe(false);
+    // Reproduce a search whose source could not be corroborated. A later
+    // generation must not inherit that result or a previous verified result.
+    await db
+      .update(runOperation)
+      .set({
+        result: sql`jsonb_set(${runOperation.result}, '{result}', '{"status":"unverified","reason":"source_unverified"}'::jsonb)`,
+      })
+      .where(
+        and(
+          eq(runOperation.runId, completed.id),
+          eq(runOperation.kind, "public_product_research_reuse"),
+        ),
+      );
+    expect(
+      await getRunHeaderByShortcode(ctx.db, replay.runShortcode),
+    ).toMatchObject({
+      outcomeLine: "Listing (reused) · source could not be verified",
+      aiSummary: null,
+    });
+    await db
+      .update(run)
+      .set({ dispatchEventId: crypto.randomUUID() })
+      .where(eq(run.id, completed.id));
+    expect(
+      (await getRunHeaderByShortcode(ctx.db, replay.runShortcode))?.outcomeLine,
+    ).not.toContain("Listing");
     const [reservation, duplicate] = await Promise.all([
       owner.research.reserve({
         ...call,

@@ -18,6 +18,10 @@ import { and, desc, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readMailboxLabels } from "~/domains/email/server/repo/mailbox-labels";
+import {
+  readResearchOutcomes,
+  publicResearchProductId,
+} from "~/domains/product/server/repo/public-product-research";
 import { runWaitSql } from "~/domains/run/server/repo/run-health";
 import {
   readRunRollups,
@@ -332,10 +336,18 @@ const runRead = {
         lineage.load(page),
         links.load(page),
       ]);
-      return { actor, outcome, step, line, link, runs };
+      const research = await readResearchOutcomes(page.db, page.rows);
+      return { actor, outcome, step, line, link, runs, research };
     });
     const summaries = bind.batch(async ({ db, rows }) =>
-      readRunAiSummaries(db, rows),
+      readRunAiSummaries(
+        db,
+        rows.filter(
+          (row) =>
+            row.purpose !== "purchase_repair" ||
+            !publicResearchProductId(row.input),
+        ),
+      ),
     );
     const phraseContext = (
       row: RunRow,
@@ -410,7 +422,9 @@ const runRead = {
           return {
             displayName: runTitle(row, phrase),
             whyLine: runWhyLine(row, phrase),
-            outcomeLine: runOutcomeLine(row, phrase),
+            outcomeLine:
+              loaded.research.get(row.id)?.sort().join(" • ") ??
+              runOutcomeLine(row, phrase),
             stateReason: runStateReason(row, phrase),
             progressMeter: runProgressMeter(row, phrase),
           };
@@ -663,6 +677,7 @@ export const runScaffold = listScaffold("run", runTable, {
       // and can be large, so the shared presentation read omits their payloads.
       input: sql`CASE
         WHEN ${runTable.purpose} IN (${runPurpose.enum.mail_discovery}, ${runPurpose.enum.account_sync})
+          OR (${runTable.purpose} = ${runPurpose.enum.purchase_repair} AND ${runTable.input}->>'publicResearch' = 'true')
           OR ${runTable.input}->>'kind' = ANY(${textArrayParam(runPhraseInputKinds)})
         THEN ${runTable.input}
       END`,
