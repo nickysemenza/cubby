@@ -17,19 +17,8 @@ const mealShortcodes = bindShortcodeResolver("meal");
 export const mealRepository = defineRepository("meal", {
   schemas: mealSchemaBindings,
   scaffold: mealScaffold,
-  create: asActor(createMealWithEntityId),
-  update: async (ctx, id, data) => {
-    const entityId = await mealShortcodes.one(ctx.db, id);
-    const { meal, detachedImageKeys } = await updateMeal(
-      ctx.db,
-      entityId,
-      data,
-      ctx.actorContext,
-      ctx.caldavHooks?.meal,
-    );
-    return { output: meal, entityId, detachedImageKeys };
-  },
-  updateRead: async (ctx, id, data, fields) =>
+  create: asActor(createMealWithEntityId.read),
+  update: async (ctx, fields, id, data) =>
     updateMeal.read(
       fields,
       ctx.db,

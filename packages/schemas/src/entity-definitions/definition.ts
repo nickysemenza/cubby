@@ -495,11 +495,6 @@ export function defineEntity<const T extends EntityInput>(
   readSchemas?: RawReadSchemas,
 ) {
   const input = relationships(createRelationships(declaration));
-  const { relations, joins } = fieldNavigation(declaration);
-  for (const name of Object.keys(joins)) {
-    if (Object.hasOwn(declaration.storage?.relations ?? {}, name))
-      throw new Error(`${declaration.key} declares the ${name} join twice.`);
-  }
   const edges = [
     ...(declaration.edges ?? []),
     ...galleryAttachmentEdge(declaration),
@@ -507,15 +502,7 @@ export function defineEntity<const T extends EntityInput>(
   return {
     ...declaration,
     edges,
-    relations: [...relations, ...input],
-    ...(relations.length
-      ? {
-          storage: {
-            ...declaration.storage,
-            relations: { ...joins, ...declaration.storage?.relations },
-          },
-        }
-      : {}),
+    relations: [...fieldNavigation(declaration, input), ...input],
     readSchemas: readSchemas ?? defaultReadSchemas(declaration),
   };
 }

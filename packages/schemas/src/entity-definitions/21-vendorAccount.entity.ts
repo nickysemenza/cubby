@@ -420,13 +420,6 @@ const { definition, readSchemas } = defineEntityModel({
         schemaFromRead: true,
       },
       {
-        columnId: "vendorId",
-        kind: "idMulti",
-        placeholder: "Filter by vendor...",
-        brandRef: { entity: "vendor" },
-        deriveSchema: true,
-      },
-      {
         columnId: "ledgerPartyId",
         kind: "idMulti",
         placeholder: "Filter by member...",
@@ -489,7 +482,6 @@ export default defineEntity(
             .source("accepted", "Account Email evidence"),
         ],
       }),
-    r.field("vendorId").named("vendor", "Vendor"),
     r.field("ledgerPartyId").named("ledger-party", "Member"),
   ],
   readSchemas,

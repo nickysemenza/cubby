@@ -369,7 +369,7 @@ export const sourceTransactionRecordRepository = defineRepository(
     afterDelete: (ctx, ids) =>
       retireDeletedLegacyOwners(ctx.db, ids, ctx.actorContext),
     scaffold: sourceTransactionRecordScaffold,
-    update: asActor(updateSource),
+    update: asActor(updateSource.read),
   },
 );
 

@@ -406,8 +406,8 @@ async function mergeSpendingCategories(
 export const spendingCategoryRepository = defineRepository("spendingCategory", {
   schemas: spendingCategorySchemaBindings,
   scaffold: spendingCategoryScaffold,
-  create: asActor(create),
-  update: asActor(update),
+  create: asActor(create.read),
+  update: asActor(update.read),
   merge: {
     input: mergeInput,
     output: z.object({

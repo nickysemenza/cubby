@@ -1173,9 +1173,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       ],
       relations: {
-        account: "accountId",
         allocations: { many: "financialTransactionAllocation" },
-        ledgerTransfer: "ledgerTransferId",
       },
     },
     filters: financialTransactionFilters,
@@ -1667,9 +1665,6 @@ export default defineEntity(
             .source("accepted", "Accepted source observations"),
         ],
       }),
-    r
-      .field("spendingCategoryId")
-      .named("spendingCategory", "Spending category"),
     r.field("accountId").named("account", "Financial account"),
     r.field("ledgerTransferId").named("ledger-transfer", "Ledger transfer"),
     r

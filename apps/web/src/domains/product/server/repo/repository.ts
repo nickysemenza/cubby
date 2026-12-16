@@ -10,15 +10,10 @@ import {
 import { z } from "zod";
 
 import {
-  createProductWithSideEffects,
-  updateProductWithSideEffects,
   createProductWithReadSideEffects,
   updateProductWithReadSideEffects,
 } from "~/domains/product/server/repo/write/product-orchestration";
-import {
-  createProductWriteActions,
-  createProductReceiptActions,
-} from "~/domains/product/server/repo/write/product-writes";
+import { createProductReceiptActions } from "~/domains/product/server/repo/write/product-writes";
 import { productSchemaBindings } from "~/entity/generated/entity-schema-bindings.product.gen";
 import type { Database } from "~/server/db";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
@@ -56,23 +51,7 @@ export const productRepository = defineRepository("product", {
   schemas: productSchemaBindings,
   updatePolicy: { recordFields: ["price", "fdc_id", "labelNutrition", "kind"] },
   scaffold: productScaffold,
-  create: async (ctx, data) => {
-    const { output: result, entityId } = await createProductWithSideEffects(
-      {
-        db: ctx.db,
-        product: createProductWriteActions(ctx.db, ctx.usdaClient),
-        recipeCosting: ctx.services.recipeCosting,
-      },
-      data,
-      ctx.actorContext,
-    );
-    return {
-      output: result,
-      entityId,
-      warnings: result.sideEffects.warnings,
-    };
-  },
-  createRead: async (ctx, data, _fields) => {
+  create: async (ctx, _fields, data) => {
     const { output, entityId } = await createProductWithReadSideEffects(
       {
         db: ctx.db,
@@ -89,21 +68,7 @@ export const productRepository = defineRepository("product", {
       warnings: output.sideEffects.warnings,
     };
   },
-  update: async (ctx, shortcode, data) => {
-    const entityId = await productShortcodes.one(ctx.db, shortcode);
-    const output = await updateProductWithSideEffects(
-      {
-        db: ctx.db,
-        product: createProductWriteActions(ctx.db, ctx.usdaClient),
-        recipeCosting: ctx.services.recipeCosting,
-      },
-      entityId,
-      data,
-      ctx.actorContext,
-    );
-    return { output, entityId };
-  },
-  updateRead: async (ctx, shortcode, data, _fields) => {
+  update: async (ctx, _fields, shortcode, data) => {
     const entityId = await productShortcodes.one(ctx.db, shortcode);
     const output = await updateProductWithReadSideEffects(
       {

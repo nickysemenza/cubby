@@ -14,5 +14,5 @@ import { cookbookScaffold, updateCookbook } from "./cookbook";
 export const cookbookRepository = defineRepository("cookbook", {
   schemas: cookbookSchemaBindings,
   scaffold: cookbookScaffold,
-  update: asActor(updateCookbook),
+  update: asActor(updateCookbook.read),
 });

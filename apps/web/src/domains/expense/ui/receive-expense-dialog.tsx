@@ -292,7 +292,8 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
               </FieldRecordValue>
               . Receiving adds to that count.
             </Description>
-            <Row gap="sm" align="center">
+            <Row gap="sm" align="center" wrap>
+              <span className="text-sm">Quantity to add</span>
               <NumberInput
                 step="any"
                 min={0}
@@ -301,6 +302,11 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
                 value={addQuantity ?? null}
                 onValueChange={(next) => form.setValue("addQuantity", next)}
               />
+              {entryHereAmount && (
+                <span className="text-sm text-muted-foreground">
+                  {entryHereAmount.unit}
+                </span>
+              )}
               <Button
                 disabled={
                   receive.isPending ||
@@ -320,6 +326,9 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
                 Add to count
               </Button>
             </Row>
+            {addQuantity != null && addQuantity <= 0 && (
+              <Description>Enter a quantity greater than zero.</Description>
+            )}
           </Stack>
         ) : (
           <Stack gap="sm">

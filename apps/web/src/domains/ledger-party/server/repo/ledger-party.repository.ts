@@ -36,9 +36,9 @@ const ledgerPartyMergeSummary = z.object({
 export const ledgerPartyRepository = defineRepository("ledgerParty", {
   schemas: ledgerPartySchemaBindings,
   scaffold: ledgerPartyScaffold,
-  create: asActor(createLedgerParty),
-  update: asActor(updateLedgerParty),
-  delete: asActor(deleteLedgerParties),
+  create: asActor(createLedgerParty.read),
+  update: asActor(updateLedgerParty.read),
+  delete: (ctx, ids) => deleteLedgerParties(ctx.db, ids, ctx.actorContext),
   merge: {
     input: mergeInput,
     output: z.object({

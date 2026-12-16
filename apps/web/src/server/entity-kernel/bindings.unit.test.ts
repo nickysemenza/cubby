@@ -10,6 +10,7 @@ import {
   ENTITY_SCHEMA_BINDINGS,
   ENTITY_REPOSITORY_READ_SCHEMAS,
 } from "~/server/generated/entity-bindings.gen";
+import { generatedEntityKernelContractCases } from "~/server/generated/entity-kernel-entities.gen";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 
 import {
@@ -52,6 +53,21 @@ describe("entity kernel bindings", () => {
     expect(ENTITY_KERNEL_BINDINGS.plant.lifecycle.merge).toBe(
       DECLARED_EDGE_MERGE_POLICIES.plant,
     );
+  });
+
+  it("exposes repository writes only for declared kernel actions", () => {
+    for (const { entity, repository } of Object.values(
+      ENTITY_KERNEL_BINDINGS,
+    )) {
+      const actions: readonly string[] =
+        generatedEntityKernelContractCases[entity].actions;
+      for (const action of ["create", "update", "delete"] as const) {
+        expect(
+          typeof repository[action] === "function",
+          `${entity}.${action}`,
+        ).toBe(actions.includes(action));
+      }
+    }
   });
 
   it("keeps merge capability and incoming-edge policy inseparable", () => {

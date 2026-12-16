@@ -1166,9 +1166,6 @@ Rules:
       },
     ],
     relations: {
-      purchase: "purchaseId",
-      project: "projectId",
-      product: "productId",
       attributions: { many: "expenseAttribution" },
       sourceClaims: { many: "ledgerSourceClaim" },
     },
@@ -1635,7 +1632,6 @@ export default defineEntity(
     r
       .field("spendingCategoryId")
       .named("spendingCategory", "Category override"),
-    r.field("purchaseId").named("purchase", "Purchase"),
     // The Emails behind this line's Purchase (#2264).
     r
       .derived("email", "many", "expenseId", [
@@ -1644,8 +1640,6 @@ export default defineEntity(
         "OrderMailEvent",
       ])
       .named("emails", "Emails"),
-    r.field("projectId").named("project", "Project"),
-    r.field("productId").named("product", "Product"),
     r
       .path("financialTransaction", "many", [
         { edge: "Expense.purchaseId", direction: "outgoing" },

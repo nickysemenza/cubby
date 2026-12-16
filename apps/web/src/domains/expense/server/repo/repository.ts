@@ -12,32 +12,7 @@ import { expenseScaffold } from "./lookup";
 export const expenseRepository = defineRepository("expense", {
   schemas: expenseSchemaBindings,
   scaffold: expenseScaffold,
-  create: async (ctx, data) => {
-    const result = await createExpense(
-      ctx.db,
-      data,
-      ctx.actorContext,
-      ctx.services.expenseLineRole,
-    );
-    await recomputeRecipesForPriceAffectedProducts(
-      ctx.db,
-      ctx.services.recipeCosting,
-      result.priceAffectedProductIds,
-      "expense.create",
-    );
-    return result;
-  },
-  update: async (ctx, id, data) => {
-    const result = await updateExpense(ctx.db, id, data, ctx.actorContext);
-    await recomputeRecipesForPriceAffectedProducts(
-      ctx.db,
-      ctx.services.recipeCosting,
-      result.priceAffectedProductIds,
-      "expense.update",
-    );
-    return result;
-  },
-  createRead: async (ctx, data, fields) => {
+  create: async (ctx, fields, data) => {
     const result = await createExpense.read(
       fields,
       ctx.db,
@@ -53,7 +28,7 @@ export const expenseRepository = defineRepository("expense", {
     );
     return result;
   },
-  updateRead: async (ctx, id, data, fields) => {
+  update: async (ctx, fields, id, data) => {
     const result = await updateExpense.read(
       fields,
       ctx.db,

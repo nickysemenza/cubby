@@ -130,7 +130,6 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "locationId",
-        navigation: true,
         column: true,
         kind: "identifier",
         reference: { entity: "location" },
@@ -318,13 +317,6 @@ export const { definition, readSchemas } = defineEntityModel({
             upper: "Inclusive upper bound on observation date",
           },
         },
-      },
-      {
-        columnId: "locationId",
-        kind: "idMulti",
-        deriveSchema: true,
-        placeholder: "Filter by location...",
-        brandRef: { entity: "location" },
       },
       {
         columnId: "plantingId",

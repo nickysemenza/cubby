@@ -1340,16 +1340,8 @@ export const financialTransactionRepository = defineRepository(
   {
     schemas: financialTransactionSchemaBindings,
     scaffold: financialTransactionScaffold,
-    create: asActor(createFinancialTransaction),
-    update: asActor(
-      (
-        db: Database,
-        shortcode: FinancialTransactionShortcode,
-        data: FinancialTransactionUpdateData,
-        actor: ActorContext,
-      ) => updateFinancialTransaction(db, shortcode, data, actor),
-    ),
-    updateRead: (ctx, shortcode, data, fields) =>
+    create: asActor(createFinancialTransaction.read),
+    update: (ctx, fields, shortcode, data) =>
       updateFinancialTransaction.read(
         fields,
         ctx.db,

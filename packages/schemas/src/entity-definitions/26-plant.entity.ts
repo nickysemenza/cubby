@@ -340,7 +340,6 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "ingredientId",
         column: true,
-        navigation: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "ingredient" },
@@ -607,11 +606,6 @@ const { definition, readSchemas } = defineEntityModel({
 export default defineEntity(
   definition,
   (r) => [
-    r
-      .path("planting", "many", [
-        { edge: "Planting.plantId", direction: "incoming" },
-      ])
-      .named("plantings", "Plantings"),
     r
       .path("product", "many", [
         { edge: "Product.growsPlantId", direction: "incoming" },

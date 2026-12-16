@@ -325,8 +325,8 @@ const deviceMergeSummary = z.object({
 export const deviceRepository = defineRepository("device", {
   schemas: deviceSchemaBindings,
   scaffold: deviceScaffold,
-  create: asActor(createDevice),
-  update: asActor(updateDevice),
+  create: asActor(createDevice.read),
+  update: asActor(updateDevice.read),
   deleteHooks: {
     beforeDelete: revokeDeviceInstallsBeforeDelete,
   },

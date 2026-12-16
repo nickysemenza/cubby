@@ -1,0 +1,240 @@
+/* The record editor as an aligned ledger: one label column, one control edge,
+   and one place for a field's assists ("Suggest …", "Why this value"). Each
+   field draws its own label, control and messages; this file only places them.
+   The base rules stack a field; container queries change only the properties. */
+.entity-editor {
+  container: entity-editor / inline-size;
+  /* The form body insets 12px; the shell's title and actions sit at 16px. */
+  padding: 0.5rem 0.25rem 0;
+}
+
+/* ---- Fields: the editor field is the grid, its field's parts the cells. ---- */
+.entity-editor [data-slot="editor-field"] {
+  --tracks: minmax(0, 1fr) auto auto;
+  --body: 1 / -1;
+  --control: 1 / -1;
+  --control-row: auto;
+  --assist: auto;
+  --assist-row: 1;
+  display: grid;
+  grid-template-columns: var(--tracks);
+  grid-column: 1 / -1;
+  grid-auto-flow: row dense;
+  align-items: center;
+  row-gap: 0.25rem;
+
+  > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+    margin-block: 0;
+  }
+
+  &:is(fieldset) {
+    row-gap: var(--section-body-gap);
+  }
+
+  /* An amount's value and unit are two ordinary rows. */
+  > [data-slot="field"],
+  > [data-slot="side-by-side-fields"],
+  > [data-slot="side-by-side-fields"] > div {
+    display: contents;
+  }
+
+  > [data-slot="field"] {
+    > * {
+      grid-column: var(--body);
+      min-width: 0;
+    }
+
+    > :nth-child(2) {
+      grid-row: var(--control-row);
+      grid-column: var(--control);
+    }
+
+    > [data-slot="field-label"] {
+      grid-row: 1;
+      grid-column: 1;
+      align-self: start;
+      align-items: center;
+      width: auto;
+      min-height: var(--label-height, 1.25rem);
+      color: var(--muted-foreground);
+      font-size: var(--label-size, var(--text-base));
+      font-weight: 400;
+      line-height: 1.125rem;
+      overflow-wrap: anywhere;
+    }
+
+    &[data-invalid="true"] > [data-slot="field-label"] {
+      color: var(--destructive);
+      font-weight: 500;
+    }
+  }
+
+  /* Assists follow the control, so Tab reaches the value first. A date's
+     control is itself a button, hence the third child. */
+  > button,
+  > [data-slot="field"] > button:nth-child(n + 3) {
+    grid-row: var(--assist-row);
+    grid-column: var(--assist);
+    align-self: start;
+    justify-self: end;
+    width: auto;
+    height: var(--ledger-label-height);
+    padding: 0;
+    font-size: var(--text-xs);
+  }
+}
+
+/* ---- Groups: hairline-separated, titles on the labels' edge. ---- */
+.entity-editor [data-slot="editor-group"] {
+  border-top: 1px solid var(--border);
+  padding-block: 0.625rem 0.75rem;
+
+  [data-slot="section-heading"] {
+    border: 0;
+  }
+
+  h4 {
+    color: var(--foreground);
+    font-size: var(--text-base);
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  h4 > button {
+    flex-direction: row-reverse;
+  }
+
+  /* Folded, a group is one row that opens anywhere: its title, then what it
+     holds. */
+  &[data-open="false"] {
+    --section-body-gap: 0px;
+    padding-block: 0;
+
+    [data-slot="section-heading"] {
+      position: relative;
+      flex-wrap: nowrap;
+      column-gap: var(--ledger-column-gap);
+      min-height: var(--folded-height, 2.75rem);
+      padding: 0;
+
+      > div {
+        flex: 0 0 var(--folded-title, auto);
+      }
+
+      > p {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    h4 {
+      font-weight: 500;
+    }
+
+    h4 > button::after {
+      position: absolute;
+      inset: 0;
+      content: "";
+    }
+  }
+}
+
+.entity-editor-columns {
+  display: grid;
+  align-items: start;
+}
+
+.entity-editor-column {
+  min-width: 0;
+}
+
+.entity-editor-column:first-child > :first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* Labels above controls. */
+@container entity-editor (max-width: 25.99rem) {
+  .entity-editor-columns {
+    --section-body-gap: 0.75rem;
+  }
+
+  /* An assist ends the label line. It is taller than that line, so it reaches
+     into the gaps around it; its text stays level with the label. */
+  .entity-editor [data-slot="editor-field"] {
+    > button,
+    > [data-slot="field"] > button:nth-child(n + 3) {
+      height: 2rem;
+      margin-block: -0.5rem -0.25rem;
+      margin-inline-start: 0.5rem;
+      padding-top: 0.25rem;
+    }
+  }
+
+  /* A checkbox ends its own label line. */
+  .entity-editor [data-control="checkbox"] {
+    --control: 3;
+    --control-row: 1;
+    --assist: 2;
+    align-content: center;
+    min-height: 2.75rem;
+
+    > [data-slot="field"] > :nth-child(2) {
+      width: auto;
+      margin-inline-start: 0.75rem;
+    }
+  }
+}
+
+/* Room for the label column. */
+@container entity-editor (min-width: 26rem) {
+  .entity-editor-columns {
+    --label-size: var(--text-sm);
+    --label-height: var(--ledger-label-height);
+    --folded-height: 2.25rem;
+    --folded-title: var(--ledger-label-width);
+  }
+
+  .entity-editor [data-slot="editor-field"] {
+    --tracks: var(--ledger-label-width) minmax(0, 1fr) 6.5rem;
+    --body: 2 / -1;
+    --control: 2;
+    --control-row: 1;
+    --assist: 3;
+    /* Two assists on one field stack. */
+    --assist-row: auto;
+    column-gap: var(--ledger-column-gap);
+
+    > button,
+    > [data-slot="field"] > button:nth-child(n + 3) {
+      justify-self: start;
+    }
+  }
+
+  /* Prose uses the assist column too. */
+  .entity-editor [data-control="textarea"] {
+    --control: 2 / -1;
+  }
+
+  .entity-editor [data-slot="editor-group"] h4 {
+    font-size: var(--text-sm);
+  }
+}
+
+/* Wide: the declared order continues in a second column. */
+@container entity-editor (min-width: 56rem) {
+  .entity-editor-columns[data-spread="true"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1.75rem;
+
+    > .entity-editor-column > :first-child {
+      border-top: 0;
+      padding-top: 0;
+    }
+  }
+}

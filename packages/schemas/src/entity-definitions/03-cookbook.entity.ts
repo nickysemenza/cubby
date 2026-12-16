@@ -369,7 +369,6 @@ const { definition, readSchemas } = defineEntityModel(
       relations: {
         recipes: { many: "recipe" },
         attachments: { many: "entityAttachment" },
-        product: "productId",
       },
     },
     filters: {
@@ -519,11 +518,6 @@ const { definition, readSchemas } = defineEntityModel(
 export default defineEntity(
   definition,
   (r) => [
-    r
-      .path("recipe", "many", [
-        { edge: "Recipe.cookbookId", direction: "incoming" },
-      ])
-      .named("recipes", "Recipes"),
     r
       .path("image", "one", [
         { edge: "EntityAttachment.entityId", direction: "incoming" },

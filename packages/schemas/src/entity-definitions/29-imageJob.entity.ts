@@ -737,7 +737,6 @@ export default defineEntity(
     r
       .query("imageLeaseDevice", "one")
       .named("lease-device", "Current lease device"),
-    r.field("imageId").named("image", "Image"),
     r.field("runId").named("run", "Requesting Run"),
   ],
   readSchemas,

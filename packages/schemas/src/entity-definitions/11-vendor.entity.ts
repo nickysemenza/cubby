@@ -2040,9 +2040,6 @@ export default defineEntity(
         ],
       }),
     r
-      .field("defaultSpendingCategoryId")
-      .named("defaultSpendingCategory", "Default spending category"),
-    r
       .path("image", "one", [
         { edge: "EntityAttachment.entityId", direction: "incoming" },
         { edge: "EntityAttachment.imageId", direction: "outgoing" },

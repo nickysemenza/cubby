@@ -1,28 +1,16 @@
 import { taskSchemaBindings } from "~/entity/generated/entity-schema-bindings.task.gen";
-import {
-  asActor,
-  defineRepository,
-} from "~/server/entity-kernel/repo/repository";
+import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
-import {
-  createTask,
-  createTaskRead,
-  deleteTasks,
-  updateTask,
-  updateTaskRead,
-} from "./crud";
+import { createTaskRead, deleteTasks, updateTaskRead } from "./crud";
 import { taskScaffold } from "./lookup";
 
 export const taskRepository = defineRepository("task", {
   schemas: taskSchemaBindings,
   scaffold: taskScaffold,
-  create: asActor(createTask),
-  createRead: (ctx, data, fields) =>
+  create: (ctx, fields, data) =>
     createTaskRead(ctx.db, data, ctx.actorContext, fields),
-  update: (ctx, id, data) =>
-    updateTask(ctx.db, id, data, ctx.actorContext, ctx.caldavHooks?.task),
-  updateRead: (ctx, id, data, fields) =>
+  update: (ctx, fields, id, data) =>
     updateTaskRead(
       ctx.db,
       id,

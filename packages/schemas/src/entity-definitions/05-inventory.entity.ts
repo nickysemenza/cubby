@@ -123,12 +123,16 @@ export const { definition, readSchemas } = defineEntityModel(
             id: "product",
             title: "Product",
             viewKey: "relation:product",
+            // The web summary already links this field.
+            surfaces: ["native"],
           },
           {
             kind: "records",
             id: "location",
             title: "Location",
             viewKey: "relation:location",
+            // The web summary already links this field.
+            surfaces: ["native"],
           },
         ],
         hero: {
@@ -849,10 +853,6 @@ export const { definition, readSchemas } = defineEntityModel(
       ],
       relations: {
         owner: "ownerLedgerPartyId",
-        product: "productId",
-        location: "locationId",
-        sourceExpense: "sourceExpenseId",
-        sourcePurchase: "sourcePurchaseId",
       },
     },
     filters: {
@@ -1282,8 +1282,6 @@ export const { definition, readSchemas } = defineEntityModel(
 export default defineEntity(
   definition,
   (r) => [
-    r.field("productId").named("product", "Product"),
-    r.field("locationId").named("location", "Location"),
     r.field("ownerLedgerPartyId").named("owner", "Owner"),
     r.field("sourceExpenseId").named("sourceExpense", "Source expense"),
     r.field("sourcePurchaseId").named("sourcePurchase", "Source purchase"),

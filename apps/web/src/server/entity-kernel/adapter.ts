@@ -120,7 +120,6 @@ export interface EntityBindingSchemas {
   list: ZodSchema;
   repositoryDetail: ZodSchema;
   repositoryList: ZodSchema;
-  repositoryOutput: ZodSchema;
 }
 
 export type EntityCreateInput<E extends EntitySchemaBindingEntity> =
@@ -151,12 +150,8 @@ export interface EntityLifecycleContract {
   merge?: Record<string, OperationDisposition>;
 }
 
-export interface EntityRepositoryWriteResult<
-  E extends EntitySchemaBindingEntity,
-  S extends EntityBindingSchemas,
-  TOutput = ZodOutput<S["repositoryOutput"]>,
-> {
-  output: TOutput;
+interface EntityRepositoryWriteResult<E extends EntitySchemaBindingEntity> {
+  output: ListReadRow;
   /** Authored columns from RETURNING that later writer steps leave untouched. */
   savedColumns?: Readonly<Record<string, unknown>>;
   entityId: EntityInternalId<E>;
@@ -203,27 +198,18 @@ export type EntityRepository<
     ctx: EntityKernelContext,
     id: ZodOutput<S["id"]>,
   ): Promise<ZodOutput<S["repositoryDetail"]> | null>;
+  /** Writes return the requested response fields and the saved record's identity. */
   create?(
     ctx: EntityKernelContext,
-    data: PresentSchemaOutput<S["createInput"]>,
-  ): Promise<EntityRepositoryWriteResult<E, S>>;
-  /** Same write, with explicitly requested response fields; never a partial full output. */
-  createRead?(
-    ctx: EntityKernelContext,
-    data: PresentSchemaOutput<S["createInput"]>,
     fields: readonly string[],
-  ): Promise<EntityRepositoryWriteResult<E, S, ListReadRow>>;
+    data: PresentSchemaOutput<S["createInput"]>,
+  ): Promise<EntityRepositoryWriteResult<E>>;
   update?(
     ctx: EntityKernelContext,
-    id: ZodOutput<S["id"]>,
-    data: PresentSchemaOutput<S["updateInput"]>,
-  ): Promise<EntityRepositoryWriteResult<E, S>>;
-  updateRead?(
-    ctx: EntityKernelContext,
-    id: ZodOutput<S["id"]>,
-    data: PresentSchemaOutput<S["updateInput"]>,
     fields: readonly string[],
-  ): Promise<EntityRepositoryWriteResult<E, S, ListReadRow>>;
+    id: ZodOutput<S["id"]>,
+    data: PresentSchemaOutput<S["updateInput"]>,
+  ): Promise<EntityRepositoryWriteResult<E>>;
   delete?(
     ctx: EntityKernelContext,
     ids: ZodOutput<S["id"]>[],

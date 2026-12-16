@@ -74,7 +74,6 @@ const entitySchema = <
   id: shortcodeSchema(entity),
   ...schemas,
   ...publicReads,
-  repositoryOutput: schemas.output,
   repositoryDetail: schemas.detail,
   repositoryList: schemas.list,
 });

@@ -179,6 +179,7 @@ function MatchStatementReview({
     <Overlay
       open
       onOpenChange={onOpenChange}
+      size="xl"
       title="Match statement activity"
       description="Review unallocated charges and refunds near this order. Allocate the full statement amount across Purchases before saving."
       onCancel={() => onOpenChange(false)}
@@ -201,73 +202,86 @@ function MatchStatementReview({
         <Description>{String(candidatesQuery.error)}</Description>
       ) : null}
       {review?.message ? <Description>{review.message}</Description> : null}
-      {review ? (
-        <SettlementCandidateList
-          candidates={review.candidates}
-          suggestHint={review.suggestHint}
-          selectedId={selected?.id ?? null}
-          suggestion={suggestion}
-          suggesting={suggest.isPending}
-          onSuggest={() => suggest.mutate({ purchaseId })}
-          onSelect={choose}
-        />
-      ) : null}
-      {selected ? (
-        <div className="space-y-2 border-t border-border pt-3">
-          <div className="text-sm font-medium">
-            Allocate {formatCurrency(selected.amount)}
-          </div>
-          {rows.map((row, index) => (
-            <div key={row.key} className="grid grid-cols-[1fr_8rem] gap-2">
-              <label
-                htmlFor={`purchase-${row.key}`}
-                className="space-y-1 text-xs text-muted-foreground"
-              >
-                Purchase code
-                <Input
-                  id={`purchase-${row.key}`}
-                  aria-label={`Purchase code ${index + 1}`}
-                  value={row.purchaseId}
-                  onChange={(event) =>
-                    edit(index, { purchaseId: event.target.value })
-                  }
-                />
-              </label>
-              <label
-                htmlFor={`amount-${row.key}`}
-                className="space-y-1 text-xs text-muted-foreground"
-              >
-                Amount
-                <NumberInput
-                  id={`amount-${row.key}`}
-                  aria-label={`Amount ${index + 1}`}
-                  step={0.01}
-                  format={{
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  }}
-                  value={draftNumber(row.amount)}
-                  onValueChange={(value) =>
-                    edit(index, { amount: numberDraft(value) })
-                  }
-                />
-              </label>
+      <div className="@container">
+        <div
+          className={
+            selected ? "grid min-w-0 gap-5 @2xl:grid-cols-2" : "min-w-0"
+          }
+        >
+          {review ? (
+            <div className="min-w-0">
+              <SettlementCandidateList
+                candidates={review.candidates}
+                suggestHint={review.suggestHint}
+                selectedId={selected?.id ?? null}
+                suggestion={suggestion}
+                suggesting={suggest.isPending}
+                onSuggest={() => suggest.mutate({ purchaseId })}
+                onSelect={choose}
+              />
             </div>
-          ))}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              setRows((current) => [
-                ...current,
-                ...withKeys([{ purchaseId: "", amount: "" }]),
-              ])
-            }
-          >
-            Add Purchase
-          </Button>
+          ) : null}
+          {selected ? (
+            <div className="min-w-0 space-y-2 border-t border-border pt-3 @2xl:border-t-0 @2xl:pt-0">
+              <div className="text-sm font-medium">
+                Allocate {formatCurrency(selected.amount)}
+              </div>
+              {rows.map((row, index) => (
+                <div
+                  key={row.key}
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,8rem)] gap-2"
+                >
+                  <label
+                    htmlFor={`purchase-${row.key}`}
+                    className="space-y-1 text-xs text-muted-foreground"
+                  >
+                    Purchase code
+                    <Input
+                      id={`purchase-${row.key}`}
+                      aria-label={`Purchase code ${index + 1}`}
+                      value={row.purchaseId}
+                      onChange={(event) =>
+                        edit(index, { purchaseId: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label
+                    htmlFor={`amount-${row.key}`}
+                    className="space-y-1 text-xs text-muted-foreground"
+                  >
+                    Amount
+                    <NumberInput
+                      id={`amount-${row.key}`}
+                      aria-label={`Amount ${index + 1}`}
+                      step={0.01}
+                      format={{
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      }}
+                      value={draftNumber(row.amount)}
+                      onValueChange={(value) =>
+                        edit(index, { amount: numberDraft(value) })
+                      }
+                    />
+                  </label>
+                </div>
+              ))}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setRows((current) => [
+                    ...current,
+                    ...withKeys([{ purchaseId: "", amount: "" }]),
+                  ])
+                }
+              >
+                Add Purchase
+              </Button>
+            </div>
+          ) : null}
         </div>
-      ) : null}
+      </div>
     </Overlay>
   );
 }

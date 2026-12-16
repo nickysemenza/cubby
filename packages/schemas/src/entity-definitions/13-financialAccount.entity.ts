@@ -621,7 +621,6 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     relations: {
       ledgerParty: "ledgerPartyId",
-      providerVendor: "providerVendorId",
       transactions: { many: "financialTransaction" },
     },
   },

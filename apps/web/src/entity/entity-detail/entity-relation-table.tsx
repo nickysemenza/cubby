@@ -671,7 +671,9 @@ function LiveEntityRelationTable({
   const sharedRoute = routes.size === 1 ? [...routes][0] : undefined;
   useSectionPath(sharedRoute);
   const varyingRoutes = routes.size > 1;
-  const connectionColumn = list.workbench.table.getColumn("connection");
+  const connectionColumn = plan.derived
+    ? undefined
+    : list.workbench.table.getColumn("connection");
   useEffect(() => {
     connectionColumn?.toggleVisibility(varyingRoutes);
   }, [connectionColumn, varyingRoutes]);

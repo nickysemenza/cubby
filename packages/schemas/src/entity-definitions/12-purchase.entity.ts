@@ -1682,7 +1682,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     ],
     relations: {
-      vendor: "vendorId",
       expenses: { many: "expense" },
       images: { many: "entityAttachment" },
       settlementAllocations: { many: "financialTransactionAllocation" },
@@ -2215,7 +2214,6 @@ export default defineEntity(
     r
       .field("spendingCategoryId")
       .named("spendingCategory", "Spending category"),
-    r.field("vendorId").named("vendor", "Vendor"),
     r.field("vendorAccountId").named("vendor-account", "Vendor account"),
     r.images(),
     r
@@ -2299,7 +2297,6 @@ export default defineEntity(
           audiences: ["browser", "mcp"],
         },
       }),
-    r.field("defaultProjectId").named("defaultProject", "Default project"),
     r
       .path("project", "many", [
         { edge: "Expense.purchaseId", direction: "incoming" },

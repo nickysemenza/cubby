@@ -69,7 +69,11 @@ export function NumberInput({
   const iconClass = isXs ? "size-3" : "size-4";
   return (
     <NumberField.Root
-      className={cn(ROOT_HEIGHT_CLASS[size], className)}
+      className={cn(
+        ROOT_HEIGHT_CLASS[size],
+        "pointer-coarse:min-h-11",
+        className,
+      )}
       value={value}
       onValueChange={onValueChange}
       onValueCommitted={onValueCommitted}

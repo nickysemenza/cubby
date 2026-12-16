@@ -402,6 +402,6 @@ export const updateLedgerTransfer = defineMutationWriter({
 export const ledgerTransferRepository = defineRepository("ledgerTransfer", {
   schemas: ledgerTransferSchemaBindings,
   scaffold: ledgerTransferScaffold,
-  create: asActor(createLedgerTransfer),
-  update: asActor(updateLedgerTransfer),
+  create: asActor(createLedgerTransfer.read),
+  update: asActor(updateLedgerTransfer.read),
 });

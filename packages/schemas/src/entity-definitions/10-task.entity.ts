@@ -392,7 +392,6 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         key: "assigneeId",
         column: true,
-        navigation: true,
         kind: "identifier",
         nullable: true,
         reference: {
@@ -880,8 +879,6 @@ export const { definition, readSchemas } = defineEntityModel({
   storage: {
     indexes: [{ on: ["status"] }, { on: ["dueDate"] }],
     relations: {
-      project: "projectId",
-      subjectProduct: "subjectProductId",
       parentTask: { field: "parentTaskId", relationName: "TaskToTask" },
       subtasks: { many: "task", relationName: "TaskToTask" },
       images: { many: "entityAttachment" },
@@ -1802,7 +1799,6 @@ export default defineEntity(
   definition,
   (r) => [
     r.field("parentTaskId").inverse().named("subtasks", "Subtasks"),
-    r.field("projectId").named("project", "Project"),
     r.field("subjectProductId").named("subject", "Subject product"),
     r.field("parentTaskId").named("parent", "Parent task", {
       view: {

@@ -23,22 +23,8 @@ const ingredientShortcodes = bindShortcodeResolver("ingredient");
 export const ingredientRepository = defineRepository("ingredient", {
   schemas: ingredientSchemaBindings,
   scaffold: ingredientScaffold,
-  create: asActor(createIngredient),
-  update: async (ctx, shortcode, data) => {
-    const entityId = await ingredientShortcodes.one(ctx.db, shortcode);
-    const output = await updateIngredient(
-      ctx.db,
-      entityId,
-      data,
-      ctx.actorContext,
-    );
-    await ctx.services.recipeCosting.recomputeForIngredient(entityId, {
-      source: "ingredient.update",
-      entity: { entityKind: "ingredient", entityId },
-    });
-    return { output, entityId };
-  },
-  updateRead: async (ctx, shortcode, data, fields) => {
+  create: asActor(createIngredient.read),
+  update: async (ctx, fields, shortcode, data) => {
     const entityId = await ingredientShortcodes.one(ctx.db, shortcode);
     const result = await updateIngredient.read(
       fields,

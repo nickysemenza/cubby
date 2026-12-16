@@ -394,6 +394,6 @@ export const updateVendorAccount = defineMutationWriter({
 export const vendorAccountRepository = defineRepository("vendorAccount", {
   schemas: vendorAccountSchemaBindings,
   scaffold: vendorAccountScaffold,
-  create: asActor(createVendorAccount),
-  update: asActor(updateVendorAccount),
+  create: asActor(createVendorAccount.read),
+  update: asActor(updateVendorAccount.read),
 });

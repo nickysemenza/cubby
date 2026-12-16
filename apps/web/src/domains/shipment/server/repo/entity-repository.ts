@@ -318,7 +318,7 @@ export const shipmentRepository = defineRepository("shipment", {
       );
     return policyDelete("shipment")(ctx.db, ids, ctx.actorContext);
   },
-  update: asActor(updateShipment),
+  update: asActor(updateShipment.read),
   updatePolicy: {
     recordFields: ["carrierId", "extraTrackingNumbers", "purpose"],
   },

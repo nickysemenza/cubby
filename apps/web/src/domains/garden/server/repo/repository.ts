@@ -101,18 +101,8 @@ const auditEntryPlantingSets = async (
 export const plantingRepository = defineRepository("planting", {
   schemas: plantingSchemaBindings,
   scaffold: plantingScaffold,
-  create: asActor(createPlanting),
-  update: async (ctx, shortcode, data) => {
-    const id = await plantings.one(ctx.db, shortcode);
-    const { planting: output, detachedImageKeys } = await updatePlanting(
-      ctx.db,
-      id,
-      data,
-      ctx.actorContext,
-    );
-    return { output, entityId: id, detachedImageKeys };
-  },
-  updateRead: async (ctx, shortcode, data, fields) =>
+  create: asActor(createPlanting.read),
+  update: async (ctx, fields, shortcode, data) =>
     updatePlanting.read(
       fields,
       ctx.db,
@@ -138,15 +128,8 @@ export const plantingRepository = defineRepository("planting", {
 export const gardenEntryRepository = defineRepository("gardenEntry", {
   schemas: gardenEntrySchemaBindings,
   scaffold: gardenEntryScaffold,
-  create: asActor(createGardenEntry),
-  update: async (ctx, shortcode, data) => {
-    const id = await entries.one(ctx.db, shortcode);
-    return {
-      output: await updateGardenEntry(ctx.db, id, data, ctx.actorContext),
-      entityId: id,
-    };
-  },
-  updateRead: async (ctx, shortcode, data, fields) =>
+  create: asActor(createGardenEntry.read),
+  update: async (ctx, fields, shortcode, data) =>
     updateGardenEntry.read(
       fields,
       ctx.db,

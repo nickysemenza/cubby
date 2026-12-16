@@ -25,9 +25,9 @@ import {
 export const vendorRepository = defineRepository("vendor", {
   schemas: vendorSchemaBindings,
   scaffold: vendorScaffold,
-  create: asActor(createVendor),
-  update: asActor(updateVendor),
-  delete: asActor(deleteVendors),
+  create: asActor(createVendor.read),
+  update: asActor(updateVendor.read),
+  delete: (ctx, ids) => deleteVendors(ctx.db, ids, ctx.actorContext),
   merge: {
     input: mergeVendorsInput,
     output: z.object({

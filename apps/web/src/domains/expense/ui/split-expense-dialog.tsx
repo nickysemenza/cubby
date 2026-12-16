@@ -157,7 +157,7 @@ function SplitPartCard({
     [queryClient],
   );
   return (
-    <Stack gap="xs" className="border border-[var(--border)] p-2">
+    <Stack gap="xs" className="min-w-0 border-t border-border pt-3">
       <Row align="center" justify="between" gap="sm">
         <Eyebrow>Part {index + 1}</Eyebrow>
         <RemoveButton
@@ -213,7 +213,7 @@ function SplitPartCard({
           </Stack>
         )}
       </Row>
-      <Row align="center" gap="sm" wrap>
+      <div className="grid min-w-0 gap-2 @2xl:grid-cols-2">
         <Picker
           mode="choose"
           options={lineKindOptions}
@@ -223,7 +223,7 @@ function SplitPartCard({
             if (parsed.success)
               onChange({ lineKind: parsed.data ?? undefined });
           }}
-          className="w-40"
+          className="w-full"
           label={`Part ${index + 1} receipt role`}
           placeholder="Decide from receipt evidence"
           clearable
@@ -240,7 +240,7 @@ function SplitPartCard({
               onChange({ costType: parsed.data });
             }
           }}
-          className="w-36"
+          className="w-full"
           label={`Part ${index + 1} cost type`}
           compact
         />
@@ -254,18 +254,20 @@ function SplitPartCard({
               onChange({ trade: parsed.data });
             }
           }}
-          className="w-40"
+          className="w-full"
           label={`Part ${index + 1} trade`}
           placeholder="Inherited trade"
           clearable
           compact
         />
-        <div className="w-48">
+        <div className="min-w-0">
           <PartProjectPicker
             projectId={part.projectId}
             onChange={(projectId) => onChange({ projectId })}
           />
         </div>
+      </div>
+      <Row align="center" gap="sm" wrap>
         {offersProduct && (
           <Row align="center" gap="xs">
             <Row
@@ -446,7 +448,7 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
   };
 }
 
-/** The totals under the parts, as the server worded them. */
+/** The totals alongside the parts, as the server worded them. */
 function SplitTotals({
   result,
   originalCost,
@@ -487,9 +489,6 @@ function SplitTotals({
         ) : (
           <Description size="xs">{result.note}</Description>
         )
-      ) : null}
-      {result?.reason ? (
-        <Description size="xs">{result.reason}</Description>
       ) : null}
     </Stack>
   );
@@ -557,7 +556,7 @@ export function SplitExpenseDialog({
         if (!next) reset();
         onOpenChange(next);
       }}
-      size="lg"
+      size="xl"
       title={start.data?.title ?? `Split "${expense.name}"`}
       description={start.data?.description ?? "Loading…"}
       error={start.isError ? String(start.error) : saveError}
@@ -582,85 +581,100 @@ export function SplitExpenseDialog({
         },
       }}
     >
-      <Picker
-        mode="search"
-        options={COMMON_FOREIGN_CURRENCY_OPTIONS}
-        value={sourceCurrency}
-        onValueChange={(next) => draft.setSourceCurrency(next || null)}
-        label="Currency the parts are entered in"
-        placeholder="USD (default)"
-        clearable
-        compact
-      />
+      <div className="@container">
+        <div className="grid min-w-0 gap-5 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.65fr)]">
+          <div className="min-w-0 space-y-3 self-start @2xl:sticky @2xl:top-0">
+            <Picker
+              mode="search"
+              options={COMMON_FOREIGN_CURRENCY_OPTIONS}
+              value={sourceCurrency}
+              onValueChange={(next) => draft.setSourceCurrency(next || null)}
+              label="Currency the parts are entered in"
+              placeholder="USD (default)"
+              clearable
+              compact
+            />
 
-      <Stack gap="sm" className="max-h-80 overflow-y-auto">
-        {parts.map((part, index) => (
-          <SplitPartCard
-            key={part.key}
-            part={part}
-            index={index}
-            sourceCurrency={sourceCurrency}
-            usdPreview={
-              sourceCurrency !== null &&
-              result?.sourceCurrency === sourceCurrency
-                ? (result.split?.parts[index]?.cost ?? null)
-                : null
-            }
-            canRemove={parts.length > 2}
-            offersProduct={start.data?.productNote != null}
-            productLabel={productLabel}
-            vendor={effectiveExpenseVendor}
-            onChange={(patch) => draft.updatePart(part.key, patch)}
-            onKeepProduct={(keep) => draft.setProductPart(part.key, keep)}
-            onRemove={() => draft.removePart(part.key)}
-          />
-        ))}
-      </Stack>
+            <div aria-live="polite" aria-atomic="true">
+              <SplitTotals
+                result={result}
+                originalCost={start.data?.originalCost}
+                originalSourceCostMinor={start.data?.originalSourceCostMinor}
+              />
+            </div>
+          </div>
+          <div className="min-w-0 space-y-4">
+            <Stack gap="md">
+              {parts.map((part, index) => (
+                <SplitPartCard
+                  key={part.key}
+                  part={part}
+                  index={index}
+                  sourceCurrency={sourceCurrency}
+                  usdPreview={
+                    sourceCurrency !== null &&
+                    result?.sourceCurrency === sourceCurrency
+                      ? (result.split?.parts[index]?.cost ?? null)
+                      : null
+                  }
+                  canRemove={parts.length > 2}
+                  offersProduct={start.data?.productNote != null}
+                  productLabel={productLabel}
+                  vendor={effectiveExpenseVendor}
+                  onChange={(patch) => draft.updatePart(part.key, patch)}
+                  onKeepProduct={(keep) => draft.setProductPart(part.key, keep)}
+                  onRemove={() => draft.removePart(part.key)}
+                />
+              ))}
+            </Stack>
 
-      <Row align="center" justify="between" gap="sm">
-        <Stack gap="tight">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={draft.addPart}
-            disabled={parts.length >= draft.maxParts}
-          >
-            <AddIcon />
-            Add part
-          </Button>
-          {draft.maxParts > 0 && parts.length >= draft.maxParts ? (
-            <Description size="2xs">
-              A split can contain at most {draft.maxParts} parts.
-            </Description>
-          ) : null}
-        </Stack>
-        {start.data?.productNote ? (
-          <Description size="2xs">{start.data.productNote}</Description>
-        ) : null}
-      </Row>
+            <Row align="center" justify="between" gap="sm" wrap>
+              <Stack gap="tight">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={draft.addPart}
+                  disabled={parts.length >= draft.maxParts}
+                >
+                  <AddIcon />
+                  Add part
+                </Button>
+                {draft.maxParts > 0 && parts.length >= draft.maxParts ? (
+                  <Description size="2xs">
+                    A split can contain at most {draft.maxParts} parts.
+                  </Description>
+                ) : null}
+              </Stack>
+              {start.data?.productNote ? (
+                <Description size="2xs">{start.data.productNote}</Description>
+              ) : null}
+            </Row>
 
-      {result?.needsAttributionPolicy ? (
-        <Picker
-          mode="choose"
-          options={ATTRIBUTION_OPTIONS.map((option) => ({ ...option }))}
-          value={draft.attributionPolicy ?? null}
-          onValueChange={(next) => {
-            const parsed = splitAttributionPolicy.safeParse(next);
-            draft.setAttributionPolicy(
-              parsed.success ? parsed.data : undefined,
-            );
-          }}
-          label="Household attribution"
-          placeholder="Choose what happens to the household attribution"
-          compact
-        />
-      ) : null}
+            {result?.needsAttributionPolicy ? (
+              <Picker
+                mode="choose"
+                options={ATTRIBUTION_OPTIONS.map((option) => ({ ...option }))}
+                value={draft.attributionPolicy ?? null}
+                onValueChange={(next) => {
+                  const parsed = splitAttributionPolicy.safeParse(next);
+                  draft.setAttributionPolicy(
+                    parsed.success ? parsed.data : undefined,
+                  );
+                }}
+                label="Household attribution"
+                placeholder="Choose household attribution"
+                compact
+              />
+            ) : null}
 
-      <SplitTotals
-        result={result}
-        originalCost={start.data?.originalCost}
-        originalSourceCostMinor={start.data?.originalSourceCostMinor}
-      />
+            <div aria-live="polite">
+              {result?.reason ? (
+                <Description size="xs">{result.reason}</Description>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      </div>
     </Overlay>
   );
 }

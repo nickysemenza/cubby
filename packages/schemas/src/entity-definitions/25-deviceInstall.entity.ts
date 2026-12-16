@@ -279,7 +279,6 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       {
         key: "deviceId",
-        navigation: true,
         column: true,
         kind: "identifier",
         reference: { entity: "device" },
@@ -494,13 +493,6 @@ const { definition, readSchemas } = defineEntityModel({
   filters: {
     audit: true,
     descriptors: [
-      {
-        columnId: "deviceId",
-        kind: "idMulti",
-        placeholder: "Filter by device...",
-        brandRef: { entity: "device" },
-        deriveSchema: true,
-      },
       {
         columnId: "installationId",
         kind: "text",
