@@ -15,12 +15,20 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { Picker } from "~/ui/forms/picker";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
-import { amountRange } from "./meal-measurement";
+import { amountRange, MEAL_MEASURE_ICONS } from "./meal-measurement";
 
-const options = TIER1_NUTRIENT_KEYS.map((value) => ({
-  value,
-  label: TIER1_NUTRIENTS[value].displayName,
-}));
+/** Macro nutrients lead with the same glyph as the day's budget tiles. */
+const options = TIER1_NUTRIENT_KEYS.map((value) => {
+  const macro = diaryMacroKeys.find((k) => k === value);
+  const MacroIcon = macro ? MEAL_MEASURE_ICONS[macro] : null;
+  return {
+    value,
+    label: TIER1_NUTRIENTS[value].displayName,
+    ...(MacroIcon && {
+      icon: <MacroIcon className="text-muted-foreground" aria-hidden />,
+    }),
+  };
+});
 
 function dailyValue(day: DiaryWeekDay, key: NutrientKey, projected: boolean) {
   const macro = diaryMacroKeys.find((k) => k === key);

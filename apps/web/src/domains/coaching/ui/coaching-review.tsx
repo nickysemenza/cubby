@@ -18,8 +18,15 @@ import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { NumberInput, draftNumber, numberDraft } from "~/ui/forms/number-input";
+import type { Icon } from "~/ui/icon";
+import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { CarbsIcon } from "~/ui/icons/carbs.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
+import { CoachingIcon } from "~/ui/icons/coaching.gen";
+import { FatIcon } from "~/ui/icons/fat.gen";
 import { PausedIcon } from "~/ui/icons/paused.gen";
+import { ProteinIcon } from "~/ui/icons/protein.gen";
+import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -453,6 +460,26 @@ export function UncertainDaysReview({
   );
 }
 
+/** A glyph set in a macro text run, keeping the line's baseline. */
+const INLINE_GLYPH = "mr-0.5 inline size-3 align-[-0.125em]";
+const LABEL_GLYPH = "size-3.5 shrink-0 text-muted-foreground";
+
+/** A proposal figure's caption led by the glyph of what it measures. */
+function GlyphCaption({
+  icon: GlyphIcon,
+  children,
+}: {
+  icon: Icon;
+  children: string;
+}) {
+  return (
+    <Description size="xs" className="flex items-center gap-1">
+      <GlyphIcon className="size-3 shrink-0" aria-hidden />
+      {children}
+    </Description>
+  );
+}
+
 function ProposalBreakdown({
   proposal,
   unit,
@@ -490,13 +517,15 @@ function ProposalBreakdown({
 
       <div className="grid gap-3 border-y border-border py-3 sm:grid-cols-3">
         <div>
-          <Description size="xs">Prior daily target</Description>
+          <GlyphCaption icon={CaloriesIcon}>Prior daily target</GlyphCaption>
           <p className="font-mono text-base text-foreground-strong tabular-nums">
             {formatKcal(proposal.previousTargetKcal)}
           </p>
         </div>
         <div>
-          <Description size="xs">Proposed daily average</Description>
+          <GlyphCaption icon={CoachingIcon}>
+            Proposed daily average
+          </GlyphCaption>
           <p className="font-mono text-base text-foreground-strong tabular-nums">
             {formatKcal(proposal.proposedTargetKcal)}
             {proposal.deltaKcal != null && proposal.deltaKcal !== 0 && (
@@ -512,7 +541,9 @@ function ProposalBreakdown({
           </p>
         </div>
         <div>
-          <Description size="xs">Trend weight & expenditure</Description>
+          <GlyphCaption icon={WeightIcon}>
+            Trend weight & expenditure
+          </GlyphCaption>
           <p className="font-mono text-sm text-foreground-strong tabular-nums">
             {formatWeight(proposal.trendWeightKg, unit, 1)} (
             {formatWeightVelocity(proposal.weightVelocityKgPerWeek, unit)})
@@ -529,14 +560,15 @@ function ProposalBreakdown({
         <Row gap="md" wrap className="text-xs text-muted-foreground">
           <span>
             Proposed daily average macros:{" "}
+            <ProteinIcon className={INLINE_GLYPH} aria-hidden />
             <strong className="font-mono font-normal text-foreground tabular-nums">
               {formatGrams(proposal.proposedMacroTargets.average.proteinG)} P
             </strong>{" "}
-            ·{" "}
+            · <CarbsIcon className={INLINE_GLYPH} aria-hidden />
             <strong className="font-mono font-normal text-foreground tabular-nums">
               {formatGrams(proposal.proposedMacroTargets.average.carbsG)} C
             </strong>{" "}
-            ·{" "}
+            · <FatIcon className={INLINE_GLYPH} aria-hidden />
             <strong className="font-mono font-normal text-foreground tabular-nums">
               {formatGrams(proposal.proposedMacroTargets.average.fatG)} F
             </strong>
@@ -860,7 +892,8 @@ export function WeeklyCheckInSection({
                 {actionMode === "edit" && (
                   <div className="grid gap-3 sm:grid-cols-3">
                     <Field>
-                      <FieldLabel htmlFor={kcalInputId}>
+                      <FieldLabel htmlFor={kcalInputId} className="gap-1.5">
+                        <CaloriesIcon className={LABEL_GLYPH} aria-hidden />
                         Daily calories (kcal)
                       </FieldLabel>
                       <NumberInput
@@ -877,7 +910,8 @@ export function WeeklyCheckInSection({
                       />
                     </Field>
                     <Field>
-                      <FieldLabel htmlFor={proteinInputId}>
+                      <FieldLabel htmlFor={proteinInputId} className="gap-1.5">
+                        <ProteinIcon className={LABEL_GLYPH} aria-hidden />
                         Protein override (g, optional)
                       </FieldLabel>
                       <NumberInput
@@ -893,7 +927,8 @@ export function WeeklyCheckInSection({
                       />
                     </Field>
                     <Field>
-                      <FieldLabel htmlFor={fatInputId}>
+                      <FieldLabel htmlFor={fatInputId} className="gap-1.5">
+                        <FatIcon className={LABEL_GLYPH} aria-hidden />
                         Fat share (%, optional)
                       </FieldLabel>
                       <NumberInput

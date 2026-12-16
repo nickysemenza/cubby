@@ -114,7 +114,12 @@ import {
   productFoodDefault,
 } from "./food-amount-editor";
 import { BudgetImpactValue, SpokenMeasure } from "./meal-contributions";
-import { amountRange, mealEstimateText } from "./meal-measurement";
+import {
+  amountRange,
+  MEAL_MEASURE_ICONS,
+  mealEstimateText,
+  type MealMeasure,
+} from "./meal-measurement";
 import {
   RecipeLogEditor,
   recentPreparationText,
@@ -1692,6 +1697,28 @@ function RecentAndSearchPanel({
 
 // ── 2. Quick Calories & Macros ───────────────────────────────────────────────
 
+/** A macro field label led by its glyph, so a quick entry scans by shape. */
+function MacroLabel({
+  htmlFor,
+  measure,
+  children,
+}: {
+  htmlFor: string;
+  measure: MealMeasure;
+  children: React.ReactNode;
+}) {
+  const MacroIcon = MEAL_MEASURE_ICONS[measure];
+  return (
+    <Label htmlFor={htmlFor} className="gap-1.5">
+      <MacroIcon
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+      {children}
+    </Label>
+  );
+}
+
 function QuickMacrosPanel({
   defaultLabel,
   targetBudgets,
@@ -1757,7 +1784,9 @@ function QuickMacrosPanel({
       <Stack gap="md">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           <div className="col-span-2 grid gap-1.5 sm:col-span-3">
-            <Label htmlFor={`${idPrefix}-kcal`}>Calories (kcal)</Label>
+            <MacroLabel htmlFor={`${idPrefix}-kcal`} measure="kcal">
+              Calories (kcal)
+            </MacroLabel>
             <NumberInput
               id={`${idPrefix}-kcal`}
               min={0}
@@ -1769,7 +1798,9 @@ function QuickMacrosPanel({
             />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor={`${idPrefix}-protein`}>Protein (g)</Label>
+            <MacroLabel htmlFor={`${idPrefix}-protein`} measure="protein">
+              Protein (g)
+            </MacroLabel>
             <NumberInput
               id={`${idPrefix}-protein`}
               min={0}
@@ -1780,7 +1811,9 @@ function QuickMacrosPanel({
             />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor={`${idPrefix}-carbs`}>Carbs (g)</Label>
+            <MacroLabel htmlFor={`${idPrefix}-carbs`} measure="carbs">
+              Carbs (g)
+            </MacroLabel>
             <NumberInput
               id={`${idPrefix}-carbs`}
               min={0}
@@ -1791,7 +1824,9 @@ function QuickMacrosPanel({
             />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor={`${idPrefix}-fat`}>Fat (g)</Label>
+            <MacroLabel htmlFor={`${idPrefix}-fat`} measure="fat">
+              Fat (g)
+            </MacroLabel>
             <NumberInput
               id={`${idPrefix}-fat`}
               min={0}
@@ -1802,7 +1837,9 @@ function QuickMacrosPanel({
             />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor={`${idPrefix}-fiber`}>Fiber (g)</Label>
+            <MacroLabel htmlFor={`${idPrefix}-fiber`} measure="fiber">
+              Fiber (g)
+            </MacroLabel>
             <NumberInput
               id={`${idPrefix}-fiber`}
               min={0}

@@ -637,6 +637,26 @@ nonisolated enum HealthPresentation {
         identifier.hasPrefix("HKQuantityTypeIdentifier") || identifier == activitySummaryIdentifier
     }
 
+    static func measurementIcon(_ type: String) -> CubbyIcon {
+        switch type {
+        case "HKQuantityTypeIdentifierBodyMass": .weight
+        case "HKQuantityTypeIdentifierBodyFatPercentage": .bodyComposition
+        case "HKCategoryTypeIdentifierSleepAnalysis": .sleep
+        case "HKQuantityTypeIdentifierStepCount": .steps
+        case "HKQuantityTypeIdentifierActiveEnergyBurned": .activeEnergy
+        case "HKQuantityTypeIdentifierBasalEnergyBurned": .energyExpenditure
+        case "HKQuantityTypeIdentifierRestingHeartRate", "HKQuantityTypeIdentifierHeartRate": .heartRate
+        case "HKQuantityTypeIdentifierHeartRateVariabilitySDNN": .heartRateVariability
+        case "HKQuantityTypeIdentifierAppleExerciseTime": .exercise
+        case "HKQuantityTypeIdentifierDietaryEnergyConsumed": .calories
+        case "HKQuantityTypeIdentifierDietaryProtein": .protein
+        case "HKQuantityTypeIdentifierDietaryCarbohydrates": .carbs
+        case "HKQuantityTypeIdentifierDietaryFatTotal": .fat
+        case "HKQuantityTypeIdentifierDietaryFiber": .fiber
+        default: .activity
+        }
+    }
+
     static func measurementTitle(_ identifier: String) -> String {
         #if os(iOS)
             if let descriptor = HealthKitCatalog.descriptor(for: identifier) {

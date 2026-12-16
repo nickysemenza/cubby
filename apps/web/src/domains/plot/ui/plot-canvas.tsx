@@ -58,6 +58,7 @@ import {
   formatPlotDelta,
   formatPlotValue,
 } from "./plot-format";
+import { PLOT_METRIC_ICONS } from "./plot-icons";
 import {
   buildTrendlineSeries,
   rollingWindowForGranularity,
@@ -1547,6 +1548,9 @@ function PlotLanesView({
         <Stack gap="xs">
           {plottedSeries.map((s, idx) => {
             const hasValues = hasAnyFiniteValue([s]);
+            const MetricIcon = !s.breakdownKey
+              ? PLOT_METRIC_ICONS[s.metric]
+              : null;
             if (!hasValues) {
               return (
                 <SunroomSheet key={s.id} className="px-4 py-2">
@@ -1556,6 +1560,12 @@ function PlotLanesView({
                         color={s.colorToken}
                         pattern={s.pattern ?? undefined}
                       />
+                      {MetricIcon ? (
+                        <MetricIcon
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden
+                        />
+                      ) : null}
                       <span className="text-sm font-medium text-foreground-strong">
                         {s.label}
                       </span>
@@ -1580,6 +1590,12 @@ function PlotLanesView({
                       color={s.colorToken}
                       pattern={s.pattern ?? undefined}
                     />
+                    {MetricIcon ? (
+                      <MetricIcon
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                    ) : null}
                     <span className="text-sm font-medium text-foreground-strong">
                       {s.label}
                     </span>

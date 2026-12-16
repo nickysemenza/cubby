@@ -17,6 +17,10 @@ import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import { HeartRateVariabilityIcon } from "~/ui/icons/heart-rate-variability.gen";
+import { HeartRateIcon } from "~/ui/icons/heart-rate.gen";
+import { SleepIcon } from "~/ui/icons/sleep.gen";
+import { StepsIcon } from "~/ui/icons/steps.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
@@ -124,24 +128,28 @@ export function HealthSleepTrends({
       {
         id: "avg-sleep",
         label: "Avg sleep",
+        icon: SleepIcon,
         value: formatPlotValue(sleepDurationSeries?.total, "hours"),
         context: `${sleepDurationSeries?.count ?? 0} nights recorded`,
       },
       {
         id: "avg-steps",
         label: "Avg steps",
+        icon: StepsIcon,
         value: formatPlotValue(stepsSeries?.total, "steps", true),
         context: "Highest single source/day",
       },
       {
         id: "resting-hr",
         label: "Resting HR",
+        icon: HeartRateIcon,
         value: formatPlotValue(rhrSeries?.total, "bpm"),
         context: "Daily mean",
       },
       {
         id: "hrv",
         label: "HRV (SDNN)",
+        icon: HeartRateVariabilityIcon,
         value: formatPlotValue(hrvSeries?.total, "ms"),
         context: "Daily mean",
       },

@@ -218,10 +218,13 @@ private struct MealRecipeLine: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             Spacer(minLength: CubbyTokens.Space.sm)
             if recipe.calories.bounds != nil || recipe.calories.hasPending {
-                Text(MeasuredText.label(recipe.calories, style: .calories))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .accessibilityLabel(MeasuredText.spoken(recipe.calories, style: .calories))
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    NutritionMetricIcon(icon: .calories)
+                    Text(MeasuredText.label(recipe.calories, style: .calories))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .accessibilityLabel(MeasuredText.spoken(recipe.calories, style: .calories))
+                }
             }
             if recipe.cost.bounds != nil || recipe.cost.hasPending {
                 Text(MeasuredText.label(recipe.cost, style: .currency))

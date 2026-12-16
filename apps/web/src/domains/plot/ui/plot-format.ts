@@ -38,6 +38,35 @@ export function formatHumanDateRange(from: string, to: string): string {
   return `${start} – ${end}`;
 }
 
+/** Short display unit label for metric pickers and badges (never raw enum keys). */
+export function plotUnitLabel(unit: PlotUnit): string {
+  switch (unit) {
+    case "currency_cents":
+    case "usd":
+      return "$";
+    case "count":
+      return "count";
+    case "hours":
+      return "h";
+    case "minutes":
+      return "min";
+    case "kcal":
+      return "kcal";
+    case "kilograms":
+      return "kg";
+    case "grams":
+      return "g";
+    case "bpm":
+      return "bpm";
+    case "ms":
+      return "ms";
+    case "steps":
+      return "steps";
+    case "percent":
+      return "%";
+  }
+}
+
 /** Format a plot value in its canonical unit for tooltips, tables, and KPI headers. */
 export function formatPlotValue(
   value: number | null | undefined,

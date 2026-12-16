@@ -18,9 +18,18 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import type { Icon } from "~/ui/icon";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { CarbsIcon } from "~/ui/icons/carbs.gen";
+import { CoachingIcon } from "~/ui/icons/coaching.gen";
 import { EditIcon } from "~/ui/icons/edit.gen";
+import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
+import { FatIcon } from "~/ui/icons/fat.gen";
 import { PausedIcon } from "~/ui/icons/paused.gen";
+import { ProteinIcon } from "~/ui/icons/protein.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -89,6 +98,27 @@ const RANGE_OPTIONS = [
 ] as const;
 
 type RangeDays = (typeof RANGE_OPTIONS)[number]["days"];
+
+/** A right-aligned macro column header led by its muted glyph. */
+function MacroHead({
+  icon: MacroIcon,
+  children,
+}: {
+  icon: Icon;
+  children: string;
+}) {
+  return (
+    <TableHead className="text-right">
+      <span className="inline-flex items-center gap-1">
+        <MacroIcon
+          className="size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden
+        />
+        {children}
+      </span>
+    </TableHead>
+  );
+}
 
 function distributionSummary(program: CoachingProgramOut): string {
   const dist = program.dayDistribution;
@@ -167,6 +197,7 @@ function ProgramSummarySection({
             items={[
               {
                 label: "Goal & pace",
+                icon: CoachingIcon,
                 value: GOAL_KIND_LABELS[program.goalKind],
                 context:
                   program.goalKind === "maintain"
@@ -177,11 +208,13 @@ function ProgramSummarySection({
               },
               {
                 label: "Mode & floor",
+                icon: CaloriesIcon,
                 value: COACHING_MODE_LABELS[program.coachingMode],
                 context: `Safety floor ${formatKcal(program.calorieFloorKcal)}/day`,
               },
               {
                 label: "Protein & fat",
+                icon: ProteinIcon,
                 value:
                   program.proteinTargetMode === "g_per_kg"
                     ? `${formatCount(program.proteinTargetValue, 2)} g/kg`
@@ -193,6 +226,7 @@ function ProgramSummarySection({
               showMigrationDetails
                 ? {
                     label: "Cutover & sources",
+                    icon: CalendarIcon,
                     value: program.cutoverDate
                       ? formatCalendarDay(program.cutoverDate, "dateShort")
                       : "Not set",
@@ -200,6 +234,7 @@ function ProgramSummarySection({
                   }
                 : {
                     label: "Weekly schedule",
+                    icon: CalendarIcon,
                     value: distributionSummary(program),
                     context: `${weekdayLabelFromIndex(program.checkInWeekday)} check-ins`,
                   },
@@ -211,10 +246,10 @@ function ProgramSummarySection({
               <TableHeader>
                 <TableRow>
                   <TableHead>Day</TableHead>
-                  <TableHead className="text-right">Calories</TableHead>
-                  <TableHead className="text-right">Protein</TableHead>
-                  <TableHead className="text-right">Carbs</TableHead>
-                  <TableHead className="text-right">Fat</TableHead>
+                  <MacroHead icon={CaloriesIcon}>Calories</MacroHead>
+                  <MacroHead icon={ProteinIcon}>Protein</MacroHead>
+                  <MacroHead icon={CarbsIcon}>Carbs</MacroHead>
+                  <MacroHead icon={FatIcon}>Fat</MacroHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -382,22 +417,26 @@ function OverviewSummaryNumbers({
       items={[
         {
           label: "Trend weight",
+          icon: WeightIcon,
           value: formatWeight(latest?.trendWeightKg, unit, 1),
           context: weightContext,
         },
         {
           label: "Adaptive expenditure",
+          icon: EnergyExpenditureIcon,
           value: formatKcal(status === "none" ? null : latest?.expenditureKcal),
           tone: paused ? "warning" : undefined,
           context: expenditureContext,
         },
         {
           label: "Today’s target",
+          icon: CaloriesIcon,
           value: targetValue,
           context: targetContext,
         },
         {
           label: `${coverage.windowDays}-day coverage`,
+          icon: CalendarIcon,
           value: `${formatCount(coverage.validIntakeDays)}/${coverage.windowDays}d`,
           tone: coverageTone,
           context: coverageContext,

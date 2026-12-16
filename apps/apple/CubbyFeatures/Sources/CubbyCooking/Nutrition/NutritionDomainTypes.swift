@@ -170,6 +170,16 @@ enum DiaryNutrient: CaseIterable, Identifiable {
 
     var id: Self { self }
 
+    var icon: CubbyIcon {
+        switch self {
+        case .calories: .calories
+        case .protein: .protein
+        case .carbs: .carbs
+        case .fat: .fat
+        case .fiber: .fiber
+        }
+    }
+
     var label: String {
         switch self {
         case .calories: "Calories"

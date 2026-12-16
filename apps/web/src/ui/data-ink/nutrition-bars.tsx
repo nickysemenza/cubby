@@ -10,6 +10,10 @@ import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { CarbsIcon } from "~/ui/icons/carbs.gen";
+import { FatIcon } from "~/ui/icons/fat.gen";
+import { ProteinIcon } from "~/ui/icons/protein.gen";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 const SEGMENT_COLORS = [
@@ -21,10 +25,16 @@ const SEGMENT_COLORS = [
   "var(--chart-6)",
 ];
 
+/** Series hues match the diary budget bars: protein, carbs, fat take category 1–3. */
 const MACROS = [
-  { key: "fat", label: "Fat", color: "var(--chart-2)" },
-  { key: "carbs", label: "Carbs", color: "var(--chart-3)" },
-  { key: "protein", label: "Protein", color: "var(--chart-4)" },
+  { key: "fat", label: "Fat", icon: FatIcon, color: "var(--chart-3)" },
+  { key: "carbs", label: "Carbs", icon: CarbsIcon, color: "var(--chart-2)" },
+  {
+    key: "protein",
+    label: "Protein",
+    icon: ProteinIcon,
+    color: "var(--chart-1)",
+  },
 ] as const;
 
 const ingredientName = (ingredient: IngredientDataItem): string =>
@@ -161,6 +171,7 @@ export default function NutritionBars({
           items={[
             {
               label: `Calories by ingredient, ${basisLabel}`,
+              icon: CaloriesIcon,
               value: (
                 <span title={estimateStatusText(calorieTotal) ?? undefined}>
                   {formatKcal(calorieTotal)}
@@ -242,6 +253,7 @@ export default function NutritionBars({
         <div className="space-y-2">
           {macroTotals.map((macro) => {
             const estimate = macro.estimate;
+            const MacroIcon = macro.icon;
             const knownAmount =
               estimate != null && hasKnownEstimate(estimate)
                 ? estimate.lower
@@ -253,7 +265,10 @@ export default function NutritionBars({
             return (
               <section key={macro.key} aria-label={macro.label}>
                 <div className="mb-1 flex justify-between text-xs font-medium text-muted-foreground">
-                  <span>{macro.label}</span>
+                  <span className="inline-flex items-center gap-1">
+                    <MacroIcon className="size-3.5 shrink-0" aria-hidden />
+                    {macro.label}
+                  </span>
                   <span
                     className="tabular-nums"
                     title={

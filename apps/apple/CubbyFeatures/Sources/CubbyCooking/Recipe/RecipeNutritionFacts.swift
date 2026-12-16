@@ -59,7 +59,7 @@ struct RecipeNutritionFacts: View {
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                NutrientGrid(facts: keyFacts(by: multiplier))
+                MacroSummaryGrid(facts: keyFacts(by: multiplier))
                 if totals["nutrition"]?["fiber"] != nil {
                     DisclosureGroup("All nutrients", isExpanded: $showsAll) {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
