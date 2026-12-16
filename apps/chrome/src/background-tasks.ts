@@ -24,7 +24,10 @@ import {
   type BrowserEvidenceResult,
 } from "@cubby/schemas/browser-repair";
 
-import { readEvidenceDocument } from "./background-evidence.ts";
+import {
+  readEvidenceDocument,
+  supportsBrowserEvidence,
+} from "./background-evidence.ts";
 import {
   bareUrl,
   cubby,
@@ -2141,24 +2144,27 @@ export async function runAgentCommands(
           "commands/next",
           {
             method: "POST",
-            body: isQuietHoursNow(state.config?.config.quietHours)
-              ? {}
-              : {
-                  evidence: {
-                    version: BROWSER_EVIDENCE_VERSION,
-                    action: "claim",
-                    ...(discover && {
-                      carriers,
-                      amazonProfile: profile,
-                      ebayProfile,
-                    }),
+            body:
+              !supportsBrowserEvidence ||
+              isQuietHoursNow(state.config?.config.quietHours)
+                ? {}
+                : {
+                    evidence: {
+                      version: BROWSER_EVIDENCE_VERSION,
+                      action: "claim",
+                      ...(discover && {
+                        carriers,
+                        amazonProfile: profile,
+                        ebayProfile,
+                      }),
+                    },
                   },
-                },
             expectedGrantId: initiatingGrantId,
           },
         ).catch(() => null);
         const command = res?.ok ? res.body.command : null;
         if (!command) {
+          if (!supportsBrowserEvidence) break;
           if (discover && res?.ok && res.body.evidence)
             await chrome.storage.local.set({ [lastKey]: Date.now() });
           const evidence = browserEvidenceResponse.safeParse(

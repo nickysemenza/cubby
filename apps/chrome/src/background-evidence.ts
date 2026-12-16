@@ -4,6 +4,11 @@ import type {
   BrowserEvidenceTarget,
   BrowserTrackingStatus,
 } from "@cubby/schemas/browser-repair";
+import { BROWSER_TARGET } from "./capture-origins.ts";
+
+// Claims and reports require a Chrome extension Origin. Safari's native
+// bridge has no browser Origin and can still poll for regular Pi commands.
+export const supportsBrowserEvidence = BROWSER_TARGET === "chrome";
 
 type DomRead =
   | { kind: "profile"; identity: string }
