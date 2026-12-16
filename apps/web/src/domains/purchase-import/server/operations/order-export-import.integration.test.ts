@@ -280,6 +280,65 @@ describe("retailer file import preview and commit", () => {
       allocations,
     );
     expect(await db.select().from(financialTransaction)).toEqual(transactions);
+
+    const { output: card } = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic shipment card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.shortcode,
+      cardNumbers: [
+        {
+          last4: "1234",
+          kind: "primary",
+          note: null,
+          validFrom: null,
+          validTo: null,
+        },
+      ],
+    });
+    const shipmentInput = {
+      ...input,
+      csv: amazon
+        .split("\n")
+        .map((line, index) =>
+          index === 0
+            ? `${line},Carrier Name & Tracking Number,Ship Date,Shipment Status,Payment Method Type`
+            : `${line},UPS(TEST0001),2025-03-13T12:00:00Z,Shipped,Visa - 1234`,
+        )
+        .join("\n"),
+    };
+    const bookCharge = async (key: string, status: "observed" | "posted") => {
+      const { output: donor } = await createRepoEntity(ctx, "purchase", {
+        date: "2025-03-13",
+        vendorId: vendor.shortcode,
+      });
+      const { output: charge } = await createRepoEntity(
+        ctx,
+        "financialTransaction",
+        {
+          accountId: card.id,
+          kind: "purchase",
+          status,
+          postedDate: "2025-03-13",
+          merchant: "Amazon",
+          amount: 14.2,
+          sourceRefs: [{ source: "synthetic-statement", externalId: key }],
+          allocations: [{ purchaseId: donor.id, amount: 14.2 }],
+        },
+      );
+      return charge.id;
+    };
+    const chargeId = await bookCharge("synthetic-shipment-1", "posted");
+    const shipmentPreview = await previewOrderExport(
+      ctx.db,
+      member,
+      shipmentInput,
+    );
+    expect(shipmentPreview.rows[0]?.possibleShipmentCharges).toEqual([
+      chargeId,
+    ]);
+    await bookCharge("synthetic-shipment-2", "observed");
+    const ambiguous = await previewOrderExport(ctx.db, member, shipmentInput);
+    expect(ambiguous.rows[0]?.possibleShipmentCharges).toBeUndefined();
   });
 
   it("uses the retained original to prepare a deterministic payout and holds a split notice", async () => {

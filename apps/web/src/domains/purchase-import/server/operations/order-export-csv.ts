@@ -81,9 +81,17 @@ function printedAmount(
 }
 
 type CsvRow = { number: number; get: (...names: string[]) => string | null };
+type AmazonShipment = {
+  tracking: string;
+  shipDate: string;
+  cardLastFour: string;
+  amountMinor: bigint;
+};
 export type ParsedOrderExportRow = {
   row: OrderExportRow;
   candidate?: ExtractedOrderCandidate;
+  /** Shipment evidence for review. The export gives no card charge timestamp. */
+  amazonShipments?: AmazonShipment[];
   /** Canonical seller-side event identity, separate from a payout grouping ID. */
   settlementKey?: string;
   settlementDetails?: {
@@ -96,6 +104,48 @@ export type ParsedOrderExportRow = {
     exchangeRate: string | null;
   };
 };
+
+function amazonShipments(
+  rows: CsvRow[],
+  amounts: (OrderExportAmount | null)[],
+): AmazonShipment[] {
+  const packages = new Map<string, AmazonShipment>();
+  for (const [index, entry] of rows.entries()) {
+    const tracking = entry.get("carrier name & tracking number")?.toUpperCase();
+    const shippedAt = entry.get("ship date");
+    const cardLastFour =
+      /^(?:visa|mastercard|americanexpress|discover) - (\d{4})$/iu.exec(
+        entry.get("payment method type") ?? "",
+      )?.[1];
+    const amount = amounts[index];
+    // An item spread across multiple tracking IDs has no per-package amount.
+    if (
+      !tracking ||
+      !/^[A-Z0-9_ -]+\([A-Z0-9-]{5,}\)$/u.test(tracking) ||
+      !shippedAt ||
+      !z.iso.datetime({ offset: true }).safeParse(shippedAt).success ||
+      !cardLastFour ||
+      !amount ||
+      amount.currency !== "USD" ||
+      entry.get("shipment status")?.toLowerCase() !== "shipped"
+    )
+      return [];
+    const shipDate = shippedAt.slice(0, 10);
+    const prior = packages.get(tracking);
+    if (
+      prior &&
+      (prior.shipDate !== shipDate || prior.cardLastFour !== cardLastFour)
+    )
+      return [];
+    packages.set(tracking, {
+      tracking,
+      shipDate,
+      cardLastFour,
+      amountMinor: (prior?.amountMinor ?? 0n) + BigInt(amount.minor),
+    });
+  }
+  return [...packages.values()].filter(({ amountMinor }) => amountMinor > 0n);
+}
 
 function amazonRows(rows: CsvRow[]): ParsedOrderExportRow[] {
   const groups = new Map<string, CsvRow[]>();
@@ -303,7 +353,14 @@ function amazonRows(rows: CsvRow[]): ParsedOrderExportRow[] {
     });
     if (!orderedAt || !candidate.success)
       return hold("Order facts exceed the supported format.");
-    return { row: { ...row, status: "unmatched" }, candidate: candidate.data };
+    return {
+      row: { ...row, status: "unmatched" },
+      candidate: candidate.data,
+      amazonShipments: amazonShipments(
+        group,
+        facts.map(({ total }) => total),
+      ),
+    };
   });
 }
 

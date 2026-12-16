@@ -258,6 +258,20 @@ export function OrderExportImport() {
                     {row.purchaseId && (
                       <EntityRefLink entity="purchase" id={row.purchaseId} />
                     )}
+                    {!!row.possibleShipmentCharges?.length && (
+                      <Disclosure summary="Possible shipment charges">
+                        <ul className="grid gap-1">
+                          {row.possibleShipmentCharges.map((id) => (
+                            <li key={id}>
+                              <EntityRefLink
+                                entity="financialTransaction"
+                                id={id}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </Disclosure>
+                    )}
                   </div>
                 </li>
               ))}
