@@ -410,6 +410,7 @@ export function claimPublicManualPickup(
   db: Database,
   runner: PublicManualRunner,
   clock = () => new Date(),
+  identity?: PublicManualIdentity,
 ) {
   if (quietHoursEnd(clock())) return Promise.resolve(null);
   return withTransactionDatabase(db, async (tx) => {
@@ -428,6 +429,10 @@ export function claimPublicManualPickup(
           and(
             eq(grant.runner, runner.fingerprint),
             eq(pickup.status, "pending"),
+            identity &&
+              sql`lower(${pickup.brand}) = ${identity.brand.toLowerCase()}`,
+            identity &&
+              sql`lower(${pickup.model}) = ${identity.model.toLowerCase()}`,
             or(isNull(pickup.expiresAt), lte(pickup.expiresAt, now)),
           ),
         )
@@ -512,11 +517,15 @@ export function returnPublicManualPickup(
     }
     const now = clock();
     if (!row.expiresAt || row.expiresAt <= now) return false;
-    // The runner can supply a bounded catalog document ID. Cubby constructs
-    // the approved public reference and retains it as a candidate for review.
-    const url = report.evidence
-      ? new URL(`manuals/${report.evidence.documentId}.pdf`, runner.catalogBase)
-          .href
+    // A trusted runner supplies only a relative PDF path under the configured publisher.
+    const evidence = report.evidence;
+    const url = evidence
+      ? new URL(
+          "pdf" in evidence
+            ? evidence.pdf
+            : `manuals/${evidence.documentId}.pdf`,
+          runner.catalogBase,
+        ).href
       : null;
     await finishPickup(tx, eq(pickup.runId, row.runId), now, url);
     return true;

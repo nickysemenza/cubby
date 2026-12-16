@@ -101,8 +101,8 @@ export function ResearchPickupControls() {
         <div>
           <h2 className="font-medium">Public product manual pickup</h2>
           <p className="text-foreground-secondary">
-            Share a confirmed product brand and model with the approved public
-            catalog runner.
+            Share a confirmed product brand and model with the approved manual
+            research runner.
           </p>
         </div>
         {(data.available || data.hasSavedGrant) && (

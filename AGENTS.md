@@ -3,8 +3,8 @@
 - Work autonomously. Before household, financial, policy or Cloudflare/Neon writes, research read-only, get grouped dry-run approval, then finish.
 - Evidence: Cubby → official export/API → Capture inspection or Chrome MCP → `pnpm cubby cdp` → member. Log blockers, continue elsewhere; flag bookkeeping blockers as bugs.
 - Quiet hours (23:00–07:00 PT) pause unattended crons only; run requests now.
-- Read [Ethos and Tenets](README.md#ethos). Trace affected clients; justify machinery by concrete failures or removed duplication.
-- Developer is a household member: count maintenance as user effort; prefer one setup, in-context recovery, and member permissions.
+- Read [Ethos and Tenets](README.md#ethos). Trace clients. Justify machinery by failures or removed duplication.
+- The developer is a household member. Count upkeep as user effort. Prefer one setup, in-context recovery and member permissions. Never sign users out, clear sessions or revoke access during development or cleanup.
 - Apple: one build owner per checkout; exercise changes on target platforms, report untested steps.
 - Break contracts in place with generated clients and callers.
 - Synthetic tests only for high-risk logic or by request.

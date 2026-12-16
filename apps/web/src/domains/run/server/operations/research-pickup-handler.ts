@@ -22,13 +22,13 @@ export function configuredPublicManualRunner(env = getAuthBindings()) {
   if (!token || !publicManualToken.test(token) || !catalogBase) return null;
   const configuredKey = env?.PUBLIC_MANUAL_CATALOG_KEY;
   const key = parsePublicManualCatalogKey(configuredKey);
-  if (!key) return null;
+  if (!key && configuredKey !== "trusted-runner") return null;
   const fingerprint = createHash("sha256")
     .update(token)
     .update("\0")
     .update(catalogBase.href)
     .update("\0")
-    .update(key.export({ type: "spki", format: "der" }))
+    .update(key?.export({ type: "spki", format: "der" }) ?? "trusted-runner")
     .digest("hex");
   return { token, fingerprint, catalogBase, key };
 }
@@ -101,13 +101,25 @@ export async function handleResearchPickup(
   );
   if (!parsed.success) return pickupJson({ error: "invalid_request" }, 400);
   if (parsed.data.action === "next") {
-    const claim = await claimPublicManualPickup(database, runner, clock);
+    if (runner.key ? parsed.data.identity : !parsed.data.identity)
+      return pickupJson({ error: "wrong_runner_mode" }, 400);
+    const claim = await claimPublicManualPickup(
+      database,
+      runner,
+      clock,
+      parsed.data.identity,
+    );
     return pickupJson({ claim });
   }
   const { evidence } = parsed.data;
   if (
     evidence &&
-    !isApprovedPublicManualEntry(runner.catalogBase, runner.key, evidence)
+    (runner.key
+      ? !(
+          "signature" in evidence &&
+          isApprovedPublicManualEntry(runner.catalogBase, runner.key, evidence)
+        )
+      : !("pdf" in evidence))
   ) {
     return pickupJson({ error: "unapproved_reference" }, 400);
   }

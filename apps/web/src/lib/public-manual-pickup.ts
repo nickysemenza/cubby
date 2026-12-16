@@ -21,6 +21,12 @@ export const publicManualCatalogEntry = publicManualIdentity.extend({
   documentId: publicManualDocumentId,
   signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
 });
+export const directManualReference = publicManualIdentity.extend({
+  pdf: z
+    .string()
+    .max(320)
+    .regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.pdf$/),
+});
 const claimFence = {
   job: z.literal(publicManualJob),
   claim: z.uuid(),
@@ -34,11 +40,14 @@ export const publicManualClaim = publicManualIdentity.extend({
 const publicManualReport = z.strictObject({
   action: z.literal("report"),
   ...claimFence,
-  evidence: publicManualCatalogEntry.nullable(),
+  evidence: z
+    .union([publicManualCatalogEntry, directManualReference])
+    .nullable(),
 });
 export const publicManualRequest = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("next"),
+    identity: publicManualIdentity.optional(),
     job: z.literal(publicManualJob),
   }),
   publicManualReport,

@@ -133,25 +133,25 @@ describe("restricted public manual pickup", () => {
     });
   }
 
-  async function queue() {
+  async function queue(activeRunner = runner) {
     const target = await seed();
     expect(
       await queuePublicManualPickup(
         ctx.db,
         ctx.actor,
-        runner,
+        activeRunner,
         target.shortcode,
         { brand, model },
       ),
     ).toBe(false);
     expect(
-      await setPublicManualPickup(ctx.db, ctx.actor.userId, runner, true),
+      await setPublicManualPickup(ctx.db, ctx.actor.userId, activeRunner, true),
     ).toBe(true);
     expect(
       await queuePublicManualPickup(
         ctx.db,
         ctx.actor,
-        runner,
+        activeRunner,
         target.shortcode,
         { brand, model },
       ),
@@ -286,6 +286,58 @@ describe("restricted public manual pickup", () => {
     ).toEqual({ claim: null });
   });
 
+  it("matches only the requested product and retains a direct manufacturer PDF without hosting a catalog", async () => {
+    const env = { ...testEnv, PUBLIC_MANUAL_CATALOG_KEY: "trusted-runner" };
+    const direct = configuredPublicManualRunner(env)!;
+    await queue(direct);
+    const calls: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      expect(String(input)).toBe(
+        "https://cubby.example.com/api/research-pickup",
+      );
+      const body = JSON.parse(String(init?.body));
+      calls.push(body.action);
+      return withCfEnv(env, () =>
+        handleResearchPickup(ingress(body), ctx.db, day),
+      );
+    };
+    const ref = { brand, model, pdf: "guides/tool.pdf" };
+    const run = (entry: typeof ref) =>
+      runPublicManualPickup(
+        {
+          cubbyOrigin: "https://cubby.example.com",
+          catalogBase: catalog.href,
+          token: runner.token,
+          catalogKey: "trusted-runner",
+          reference: JSON.stringify(entry),
+        },
+        fetcher,
+      );
+    for (const pdf of [
+      "../tool.pdf",
+      "https://elsewhere.example.com/tool.pdf",
+      "%2e%2e/tool.pdf",
+      "//host/tool.pdf",
+    ])
+      await expect(run({ ...ref, pdf })).rejects.toThrow(/pdf/);
+    expect(calls).toEqual([]);
+    expect(await run({ ...ref, model: "SYN-100/06" })).toBe("idle");
+    expect(
+      await run({
+        ...ref,
+        brand: brand.toLowerCase(),
+        model: model.toLowerCase(),
+      }),
+    ).toBe("candidate");
+    expect(await run(ref)).toBe("idle");
+    expect(calls).toEqual(["next", "next", "report", "next"]);
+    expect(
+      (await readPublicManualPickup(ctx.db, ctx.actor.userId, direct)).cases,
+    ).toMatchObject([
+      { status: "candidate", evidenceUrl: new URL(ref.pdf, catalog).href },
+    ]);
+  });
+
   it("denies private reads, nested calls, resources, member ingress and unrelated evidence", async () => {
     await queue();
     const invalidOperations = [
@@ -333,6 +385,14 @@ describe("restricted public manual pickup", () => {
       claim: body.claim.claim,
       generation: 1,
     };
+    expect(
+      (
+        await request({
+          ...report,
+          evidence: { brand, model, pdf: "tool.pdf" },
+        })
+      ).status,
+    ).toBe(400);
     expect(
       (
         await request({
