@@ -2,6 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -10,6 +11,10 @@ import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import {
+  purchaseCoverageSql,
+  purchaseHasItemizationSql,
+} from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -439,60 +444,114 @@ describe("order source retraction and revision", () => {
     },
   );
 
-  it("reverses a priced vendor receipt with tax before a payment arrives", async () => {
-    const w = await world(null);
-    const candidate: ExtractedOrderCandidate = {
-      ...confirmation,
-      printedGrandTotal: 43,
-      payments: [],
-      lines: [
-        ...confirmation.lines,
-        { title: "Estimated tax", lineKind: "tax", amount: 3 },
-      ],
-    };
-    const source = {
-      kind: "vendor_export" as const,
-      externalKey: "synthetic:receipt",
-      checksum: await sha256Hex(JSON.stringify(candidate)),
-    };
-    const submit = () =>
-      memberImport(ctx.db, ctx.actor, {
-        key: "receipt",
-        orders: [
-          {
-            stableOrderId: "receipt",
-            vendorId: w.vendor.shortcode,
-            source,
-            extraction: { status: "ready", candidate },
-          },
+  it.each([
+    "complete",
+    "partial",
+    "mixed",
+    "allocation",
+    "extra tax",
+    "missing tax",
+    "edited price",
+  ] as const)(
+    "reads itemization from a %s priced vendor receipt with tax",
+    async (scenario) => {
+      const w = await world(null);
+      const candidate: ExtractedOrderCandidate = {
+        ...confirmation,
+        printedGrandTotal: 43,
+        payments: [],
+        lines: [
+          ...confirmation.lines,
+          { title: "Estimated tax", lineKind: "tax", amount: 3 },
         ],
+      };
+      const source = {
+        kind: "vendor_export" as const,
+        externalKey: "synthetic:receipt",
+        checksum: await sha256Hex(JSON.stringify(candidate)),
+      };
+      const submit = () =>
+        memberImport(ctx.db, ctx.actor, {
+          key: "receipt",
+          orders: [
+            {
+              stableOrderId: "receipt",
+              vendorId: w.vendor.shortcode,
+              source,
+              extraction: { status: "ready", candidate },
+            },
+          ],
+        });
+      const { committed } = await submit();
+      expect(committed.items[0]?.outcome).toBe("created");
+      const purchaseId = parseShortcodeFor(
+        "purchase",
+        committed.items[0]!.purchaseId,
+      );
+      const database = getDb(ctx.db);
+      const { expenses } = await w.state();
+      expect(expenses).toHaveLength(3);
+      expect(expenses.every((line) => !line.productId)).toBe(true);
+      if (
+        scenario === "partial" ||
+        scenario === "missing tax" ||
+        scenario === "edited price"
+      ) {
+        const item = expenses.find(
+          (line) =>
+            line.name ===
+            (scenario === "missing tax" ? "Estimated tax" : "Workshop kit"),
+        )!;
+        await database
+          .update(expense)
+          .set(scenario === "edited price" ? { cost: 1234n } : { future: true })
+          .where(eq(expense.id, item.id));
+      } else if (scenario !== "complete") {
+        await insertWithShortcode(ctx.db, "expense", {
+          name: "Synthetic extra expense",
+          costType: "materials",
+          purchaseId: expenses[0]!.purchaseId,
+          date: "2026-09-01",
+          cost: 100n,
+          lineKind: scenario === "extra tax" ? "tax" : "principal",
+          lineBasis: scenario === "allocation" ? "allocation" : "item_line",
+          economicRole: "vendor",
+        });
+      }
+      const [receipt] = await database
+        .select({
+          itemized: purchaseHasItemizationSql("Purchase"),
+          coverage: purchaseCoverageSql("Purchase"),
+        })
+        .from(purchase)
+        .where(eq(purchase.shortcode, purchaseId));
+      expect(receipt?.itemized).toBe(scenario === "complete");
+      if (scenario !== "complete") return;
+      expect(receipt?.coverage).toMatchObject({
+        itemization: "present",
+        products: "unknown",
       });
-    const { committed } = await submit();
-    expect(committed.items[0]?.outcome).toBe("created");
-    const purchaseId = parseShortcodeFor(
-      "purchase",
-      committed.items[0]!.purchaseId,
-    );
-    await submit();
-    const preview = await previewImportUndo(
-      ctx.db,
-      ctx.actor,
-      w.party.id,
-      purchaseId,
-    );
-    expect(preview).toMatchObject({ lineCount: 3, totalMinor: "4300" });
-    await undoImport(ctx.db, ctx.actor, w.party.id, {
-      ...preview!,
-      purchaseId,
-    });
-    await submit();
-    await w.converge();
-    expect(booked(await w.state())).toEqual({
-      purchases: [],
-      expenses: [],
-      allocations: [],
-    });
-  });
+      await submit();
+      const preview = await previewImportUndo(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        purchaseId,
+      );
+      expect(preview).toMatchObject({ lineCount: 3, totalMinor: "4300" });
+      await undoImport(ctx.db, ctx.actor, w.party.id, {
+        ...preview!,
+        purchaseId,
+      });
+      await submit();
+      await w.converge();
+      expect(booked(await w.state())).toEqual({
+        purchases: [],
+        expenses: [],
+        allocations: [],
+      });
+    },
+  );
 
   it("keeps a member-deleted Purchase deleted through replay and revision", async () => {
     const w = await world(35);

@@ -571,8 +571,6 @@ export async function readEvidenceDocument(
         ...document.querySelectorAll("progress,[role=progressbar]"),
       ].filter(show);
       const [bar] = bars;
-      // The smallest tracking panel containing identity and progress must
-      // itself contain the action. Never climb to find a nearby account action.
       if (
         !bar ||
         !copy ||
@@ -594,12 +592,39 @@ export async function readEvidenceDocument(
       let panel = bar.parentElement;
       while (panel && !panel.contains(copy) && !panel.matches(boundary))
         panel = panel.parentElement;
-      if (
-        panel &&
-        panel !== document.body &&
+      // The identity can be a separate summary immediately before progress.
+      // Keep the action in the progress region and never climb into an
+      // adjacent account panel to find it.
+      if (!panel || panel === document.body) return false;
+      const region = bar.closest(boundary);
+      const summary = region?.previousElementSibling;
+      const together =
         panel.contains(copy) &&
         panel.contains(button) &&
-        button.closest(boundary) === copy.closest(boundary) &&
+        button.closest(boundary) === copy.closest(boundary);
+      // A nested action group can start a different task even without a
+      // semantic region. Only accept an unlabeled wrapper around the action.
+      let group = button;
+      while (group.parentElement && !group.parentElement.contains(bar))
+        group = group.parentElement;
+      const prefix = document.createRange();
+      prefix.setStartBefore(group);
+      prefix.setEndBefore(button);
+      if (prefix.toString().trim()) return false;
+      const split =
+        region &&
+        summary?.contains(copy) &&
+        !summary.matches("aside,li") &&
+        !region.matches("aside,li") &&
+        !exact.test(summary.textContent ?? "") &&
+        [...region.querySelectorAll("button,a,input,[role=button]")].find(
+          (el) =>
+            show(el) &&
+            bar.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ) === button;
+      if (
+        (together || split) &&
+        button.closest(boundary) === region &&
         !exact.test(panel.innerText) &&
         !button.closest(
           "a,form,header,footer,nav,[contenteditable],[aria-disabled=true],[aria-expanded=true]",

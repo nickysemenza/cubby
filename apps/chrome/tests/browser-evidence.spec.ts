@@ -763,14 +763,22 @@ test("an automatic history challenge stops further checks on that profile", asyn
   }
 });
 
-for (const ambiguous of ["", "multiple", "account", "late"]) {
+for (const ambiguous of [
+  "",
+  "multiple",
+  "account",
+  "late",
+  "split",
+  "unrelated",
+]) {
   test(`parcel disclosure rechecks the visible identity (ambiguous controls: ${ambiguous})`, async () => {
+    const split = ambiguous === "split" || ambiguous === "unrelated";
     const trackingNumber = "999000000001";
     const fixture = await setup(
       { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
       `<header>Search for ${trackingNumber}</header><main id="summary" ${ambiguous === "late" ? "hidden" : ""}>
-    ${ambiguous === "late" ? '<script>setTimeout(()=>document.getElementById("summary").hidden=false,2400)</script>' : ""}<button aria-label="Copy tracking number">Copy</button><progress value="1" max="3"></progress><p>Label created On the way Delivered</p>
-    ${ambiguous === "account" ? "<aside>" : ""}<button onclick="document.querySelector('template').replaceWith(document.querySelector('template').content.cloneNode(true)); this.parentElement.hidden=true">View more details</button>
+    ${ambiguous === "late" ? '<script>setTimeout(()=>document.getElementById("summary").hidden=false,2400)</script>' : ""}${split ? "<section>" : ""}<button aria-label="Copy tracking number">Copy</button>${split ? "</section><section>" : ""}<progress value="1" max="3"></progress><p>Label created On the way Delivered</p>
+    ${ambiguous === "unrelated" ? "</section><section>Account" : ""}${ambiguous === "account" ? "<aside>" : ""}<button onclick="document.querySelector('template').replaceWith(document.querySelector('template').content.cloneNode(true)); this.parentElement.hidden=true">View more details</button>
     ${ambiguous === "account" ? "</aside>" : ambiguous === "multiple" ? "<button>Show details</button>" : ""}</main>
     <template><article><div>Tracking ID: <b>${trackingNumber}</b><button>Copy</button><button>Share</button></div>
     <section>Travel history <p>On the way</p></section><section>Shipment facts <p>${trackingNumber}</p></section></article></template>`,
@@ -781,7 +789,7 @@ for (const ambiguous of ["", "multiple", "account", "late"]) {
       await expect
         .poll(() => fixture.results)
         .toEqual(
-          ambiguous && ambiguous !== "late"
+          ambiguous && ambiguous !== "late" && ambiguous !== "split"
             ? [{ kind: "refused", reason: "unavailable" }]
             : [
                 expect.objectContaining({

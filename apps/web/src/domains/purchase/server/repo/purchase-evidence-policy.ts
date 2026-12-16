@@ -12,6 +12,7 @@ import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
+import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { primaryPurchaseDocumentKinds } from "@cubby/schemas/purchase";
 import { financialTransactionCoverage } from "@cubby/schemas/purchase-evidence-policy";
 import {
@@ -23,6 +24,7 @@ import type {
   FinancialTransactionCoverage,
   PurchaseEvidenceCoverage,
 } from "@cubby/schemas/purchase-evidence-policy";
+import type { ImportExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -251,13 +253,27 @@ const purchaseHasLinkedGoodsSql = (alias: string): SQL => sql`(
       AND ep_linked_goods.kind = 'purchaseProduct')
 )`;
 
-// A foreign receipt itemizes its Purchase when one complete foreign source
-// binds a live item for each principal line, and no principal item line
-// lacks a foreign source binding. Both checks read one projection of the
-// Purchase's foreign sources: each accepted row of an observation carries the
-// same bindings, so the lines expand from the row in hand instead of
-// projecting every accepted observation again per source and per item.
-const purchaseHasForeignItemsSql = (purchaseId: SQL): SQL<boolean> => {
+// A complete accepted receipt can prove itemization before Product matching.
+// Expand the bindings from the scoped observation rows once per purchase.
+const purchaseHasReceiptItemsSql = (
+  alias: string,
+  includeDomestic = false,
+): SQL<boolean> => {
+  const purchaseId = column(alias, "id");
+  const extraction = sql`accepted.extraction`;
+  const foreign = foreignReceiptSourceSql(extraction);
+  const domestic = sql`(
+    ${extraction} #>> '{candidate,currency}' = 'USD'
+    AND ${extraction}->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
+    AND ${extraction} #>> '{candidate,printedGrandTotal}' IS NOT NULL
+    AND NOT (${extraction} ? 'browserReviewHold')
+    AND COALESCE(${extraction} #>> '{candidate,sourceEvent}', '') NOT IN (${mailEvent.enum.refunded}, ${mailEvent.enum.cancelled})
+    AND (
+      SELECT count(*) = count(line->>'amount')
+        AND sum((line->>'amount')::numeric) = (${extraction} #>> '{candidate,printedGrandTotal}')::numeric
+      FROM jsonb_array_elements(${extraction} #> '{candidate,lines}') line
+    )
+  )`;
   const principal = sqlEnumConstant(
     expenseLineKindSchema,
     expenseLineKindSchema.enum.principal,
@@ -266,27 +282,46 @@ const purchaseHasForeignItemsSql = (purchaseId: SQL): SQL<boolean> => {
     expenseLineBasisSchema,
     expenseLineBasisSchema.enum.item_line,
   );
+  const sourceLine = sql`(ep_receipt_order.extraction#>'{candidate,lines}')->line."lineIndex"`;
+  const requiredCount = includeDomestic
+    ? sql`CASE WHEN ep_complete."foreignReceipt" THEN ep_complete."principalLines"
+        ELSE jsonb_array_length(ep_complete.extraction#>'{candidate,lines}') END`
+    : sql`ep_complete."principalLines"`;
   return sql<boolean>`(
-  WITH ep_foreign_order AS MATERIALIZED (
+  WITH ep_receipt_order AS MATERIALIZED (
     SELECT accepted.id, accepted."productBindings", accepted.extraction, jsonb_array_length(jsonb_path_query_array(accepted.extraction,'$.candidate.lines[*] ? (@.lineKind == "principal")')) AS "principalLines"
+      ${includeDomestic ? sql`, (${foreign}) AS "foreignReceipt"` : sql``}
     FROM ${acceptedOrdersBoundToSql((id) => sql`${id}=${purchaseId}`)} accepted
-    WHERE ${foreignReceiptSourceSql(sql`accepted.extraction`)}
-  ), ep_foreign_line AS MATERIALIZED (
-    SELECT ep_foreign_order.id AS "sourceOrderId", line."expenseId"
-    FROM ep_foreign_order CROSS JOIN LATERAL ${acceptedOrderLinesOfRowSql("ep_foreign_order")} line
-    WHERE (ep_foreign_order.extraction#>'{candidate,lines}')->line."lineIndex"->>${"lineKind"}=${principal}
+    WHERE ${includeDomestic ? sql`(${foreign} OR ${domestic})` : foreign}
+  ), ep_receipt_line AS MATERIALIZED (
+    SELECT ep_receipt_order.id AS "sourceOrderId", line."expenseId"
+      ${includeDomestic ? sql`, ep_receipt_order."foreignReceipt", ${sourceLine} AS original` : sql``}
+    FROM ep_receipt_order CROSS JOIN LATERAL ${acceptedOrderLinesOfRowSql("ep_receipt_order")} line
+    WHERE ${sourceLine}->>'lineKind'=${principal}
+      ${includeDomestic ? sql`OR NOT ep_receipt_order."foreignReceipt"` : sql``}
   )
-  SELECT EXISTS (SELECT 1 FROM ep_foreign_order ep_complete
+  SELECT EXISTS (SELECT 1 FROM ep_receipt_order ep_complete
       WHERE ep_complete."principalLines" > 0
-        AND (SELECT count(DISTINCT item.id) FROM ep_foreign_line ep_bound
+        ${includeDomestic ? sql`AND (ep_complete."foreignReceipt" OR NOT ${purchaseHasAllocationSql(alias)})` : sql``}
+        AND (SELECT count(DISTINCT item.id) FROM ep_receipt_line ep_bound
           JOIN "Expense" item ON item.id=ep_bound."expenseId" AND ${notDeleted("item")}
-            AND item."purchaseId"=${purchaseId} AND NOT item.future AND item."lineKind"=${principal} AND item."lineBasis"=${itemLine}
-          WHERE ep_bound."sourceOrderId"=ep_complete.id) = ep_complete."principalLines")
-    -- includes-deleted: the unmatched-item check has always read every item line.
+            AND item."purchaseId"=${purchaseId} AND NOT item.future AND item."lineBasis"=${itemLine}
+            ${
+              includeDomestic
+                ? sql`AND CASE WHEN ep_bound."foreignReceipt" THEN item."lineKind"=${principal}
+              ELSE item."lineKind"::text=ep_bound.original->>'lineKind'
+                AND item."costMinor"=(ep_bound.original->>'amount')::numeric*100 END`
+                : sql`AND item."lineKind"=${principal}`
+            }
+          WHERE ep_bound."sourceOrderId"=ep_complete.id) = ${requiredCount}
+    -- includes-deleted: foreign evidence also checks historical item lines.
     AND NOT EXISTS (SELECT 1 FROM "Expense" ep_unmatched
       WHERE ep_unmatched."purchaseId"=${purchaseId}
-        AND ep_unmatched.future = false AND ep_unmatched."lineKind"=${principal} AND ep_unmatched."lineBasis"=${itemLine}
-        AND NOT EXISTS (SELECT 1 FROM ep_foreign_line ep_covered WHERE ep_covered."expenseId"=ep_unmatched.id))
+        AND ep_unmatched.future = false AND ep_unmatched."lineBasis"=${itemLine}
+        ${includeDomestic ? sql`AND CASE WHEN ep_complete."foreignReceipt" THEN ep_unmatched."lineKind"=${principal} ELSE ${notDeleted("ep_unmatched")} END` : sql`AND ep_unmatched."lineKind"=${principal}`}
+        AND NOT EXISTS (SELECT 1 FROM ep_receipt_line ep_covered WHERE ep_covered."expenseId"=ep_unmatched.id
+          ${includeDomestic ? sql`AND CASE WHEN ep_complete."foreignReceipt" THEN ep_covered."foreignReceipt" ELSE ep_covered."sourceOrderId"=ep_complete.id END` : sql``}))
+    )
 )`;
 };
 
@@ -294,7 +329,7 @@ const purchaseHasForeignItemsSql = (purchaseId: SQL): SQL<boolean> => {
  * lines, or allocation slices with linked Products. Transaction surfaces read
  * this alone for the planner-memory reason on `purchaseHasItemLinesSql`. */
 export const purchaseListsItemsSql = (alias: string): SQL => sql`(
-  ${purchaseHasItemLinesSql(alias)} OR ${purchaseHasLinkedGoodsSql(alias)} OR ${purchaseHasForeignItemsSql(column(alias, "id"))}
+  ${purchaseHasItemLinesSql(alias)} OR ${purchaseHasLinkedGoodsSql(alias)} OR ${purchaseHasReceiptItemsSql(alias)}
 )`;
 
 /** Each itemization fact reads the same Purchase-scoped Expense rows. */
@@ -305,9 +340,9 @@ const itemizationLineFacts = {
 } as const;
 type ItemizationLineFact = keyof typeof itemizationLineFacts;
 
-/** Exact foreign receipt lines establish source itemization independently of
- * Product resolution and USD valuation. Other line shapes retain their existing
- * Product policy. Totals belong to reconciliation, not this axis. */
+/** Complete receipt bindings establish itemization independently of Product
+ * links and USD valuation. Bookings without that evidence use the existing
+ * line policy. Totals belong to reconciliation. */
 export const purchaseHasItemizationSql = (alias: string): SQL => {
   const fact = (name: ItemizationLineFact) =>
     sql`EXISTS (SELECT 1 FROM ep_itemization_lines ep_fact_line
@@ -325,7 +360,7 @@ export const purchaseHasItemizationSql = (alias: string): SQL => {
         AND ${notDeleted("ep_itemization_input")}
     )
     SELECT (
-      NOT ${fact("hasUnclassified")} AND (${purchaseHasForeignItemsSql(column(alias, "id"))}
+      NOT ${fact("hasUnclassified")} AND (${purchaseHasReceiptItemsSql(alias, true)}
         OR ((${purchaseHasItemLinesSql(alias)} OR ${purchaseHasLinkedGoodsSql(alias)})
           AND NOT ${fact("hasUnlinkedRequired")}))
     )
