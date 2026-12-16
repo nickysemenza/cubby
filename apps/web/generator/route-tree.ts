@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Generator, getConfig } from "@tanstack/router-generator";
 
@@ -31,27 +31,14 @@ declare module '@tanstack/react-start' {
     webRoot,
   );
   await new Generator({ config, root: webRoot }).run();
-  writeRouterPaths(webRoot);
-};
-
-/** Router path patterns for the trace-route allowlist (`lib/http-route-template.ts`). */
-const writeRouterPaths = (webRoot: string) => {
+  // Derive the trace-route allowlist from the exact tree we cache.
   const tree = readFileSync(resolve(webRoot, "src/routeTree.gen.ts"), "utf8");
   const paths = [
     ...new Set([...tree.matchAll(/fullPath: '([^']+)'/gu)].map((m) => m[1]!)),
   ].sort();
-  const targetPath = resolve(webRoot, "src/lib/generated/router-paths.gen.ts");
   const source = `// Generated from routeTree.gen.ts by generator/route-tree.ts.\nexport const ROUTER_PATHS = ${JSON.stringify(paths, null, 2)} as const;\n`;
-  try {
-    if (readFileSync(targetPath, "utf8") === source) return;
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !("code" in error) ||
-      error.code !== "ENOENT"
-    ) {
-      throw error;
-    }
-  }
-  writeFileSync(targetPath, source);
+  return [
+    { relativePath: "apps/web/src/routeTree.gen.ts", source: tree },
+    { relativePath: "apps/web/src/lib/generated/router-paths.gen.ts", source },
+  ];
 };

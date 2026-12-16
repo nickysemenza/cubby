@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "vite-plus/test";
-import { generatedHeader, removeExtraArtifacts } from "./artifacts.ts";
+import {
+  generatedHeader,
+  removeExtraArtifacts,
+  writeArtifacts,
+} from "./artifacts.ts";
 
 test.each([
   [
@@ -58,3 +69,19 @@ test.each([
     }
   },
 );
+
+test("a reader holding a generated route sees the complete previous version during replacement", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cubby-route-"));
+  const relativePath = "route.tsx";
+  try {
+    await writeFile(join(root, relativePath), "previous");
+    await using reader = await open(join(root, relativePath), "r");
+    const next = [{ relativePath, source: "next" }];
+    await writeArtifacts(root, next);
+    assert.equal(await reader.readFile("utf8"), "previous");
+    assert.equal(await readFile(join(root, relativePath), "utf8"), "next");
+    assert.deepEqual(await writeArtifacts(root, next), []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -1,11 +1,10 @@
-import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type {
   CompiledEntity,
   EntityArtifacts,
 } from "./entities/declarations.ts";
 import {
-  ARTIFACT_MANIFEST,
+  CONTRACT_SNAPSHOT,
   removeExtraArtifactsInScope,
   writeArtifacts,
 } from "./artifacts.ts";
@@ -208,11 +207,10 @@ const main = async () => {
     ),
     ["apps/web/src/routes/_authenticated/{,*/}*.tsx"],
   );
-  await writeFile(
-    resolve(ROOT, ARTIFACT_MANIFEST),
-    `${JSON.stringify(written.map(({ relativePath }) => relativePath).sort(), null, 2)}\n`,
-  );
-  await writeRouteTree(ROOT);
+  written.push(...(await writeRouteTree(ROOT)));
+  await writeArtifacts(ROOT, [
+    { relativePath: CONTRACT_SNAPSHOT, source: JSON.stringify(written) },
+  ]);
   console.log(
     changed.length === 0 && removed.length === 0
       ? "Generated artifacts are unchanged."

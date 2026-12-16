@@ -2,8 +2,8 @@
   "$schema": "./node_modules/nx/schemas/project-schema.json",
   "name": "cubby-checks",
   "targets": {
-    // Cache the expensive producers. The public generate target reconciles
-    // their restored outputs before downstream tools see them.
+    // Nx restores by unlinking outputs. Only cache the private snapshot so
+    // concurrent restores cannot remove files under running dev servers.
     "gen-contracts": {
       "command": "vpx --tsconfig apps/web/tsconfig.json apps/web/generator/main.ts",
       "cache": true,
@@ -12,15 +12,10 @@
         // declarations and contracts import, and the web app (contracts,
         // routes, list sources). Handwritten Swift is never read here.
         "{workspaceRoot}/apps/web/generator/**/*",
-        "!{workspaceRoot}/apps/web/generator/gen-content.ts",
+        "!{workspaceRoot}/apps/web/generator/publish.ts",
         "!{workspaceRoot}/apps/web/generator/playbooks.ts",
         "!{workspaceRoot}/apps/web/generator/playbook-skills.ts",
         "!{workspaceRoot}/apps/web/generator/agent-prompts.ts",
-        "!{workspaceRoot}/apps/web/generator/http-api/gen-apple.ts",
-        "!{workspaceRoot}/apps/web/generator/http-api/swift-models.ts",
-        "!{workspaceRoot}/apps/web/generator/http-api/swift-wire-match.ts",
-        "!{workspaceRoot}/apps/web/generator/http-api/native-operations.ts",
-        "!{workspaceRoot}/apps/web/generator/http-api/native-commands.ts",
         "{workspaceRoot}/packages/**/*",
         "!{workspaceRoot}/packages/**/*.test.ts",
         "{workspaceRoot}/apps/web/src/**/*",
@@ -37,62 +32,16 @@
         "{workspaceRoot}/pnpm-lock.yaml",
         { "runtime": "node --version" }
       ],
-      "outputs": [
-        "{workspaceRoot}/apps/web/src/**/*.gen.{ts,json}",
-        "!{workspaceRoot}/apps/web/src/lib/generated/apple-artifacts.gen.json",
-        "!{workspaceRoot}/apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
-        "!{workspaceRoot}/apps/web/src/server/generated/playbooks.gen.ts",
-        // Escape `(generated)` via wildcards: Nx parses literal `(...)` in
-        // output paths as a glob group and skips caching the directory.
-        "{workspaceRoot}/apps/web/src/routes/_authenticated/*generated*/*.tsx",
-        "{workspaceRoot}/packages/schemas/src/generated",
-        "{workspaceRoot}/packages/schemas/src/entity-definitions/child-edges.gen.ts",
-        "{workspaceRoot}/apps/apple/Generated",
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated",
-        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
-        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/operation-catalog.json",
-        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated",
-        "{workspaceRoot}/docs/guide/how-values-are-determined.md"
-      ]
+      "outputs": ["{workspaceRoot}/.nx/cubby/contracts.json"]
     },
-    // Playbooks validate links to arbitrary repo files. Run this inexpensive
-    // step every time, including when both producer manifests were restored.
+    // Always validate playbook links and repair missing or edited outputs.
     "generate": {
-      "command": "node apps/web/generator/gen-content.ts",
+      "command": "node apps/web/generator/publish.ts",
       "cache": false,
-      "dependsOn": ["gen-apple"],
+      "dependsOn": ["gen-contracts"],
       "outputs": [
         "{workspaceRoot}/apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
         "{workspaceRoot}/apps/web/src/server/generated/playbooks.gen.ts"
-      ]
-    },
-    // Pure JSON IR -> Swift codegen. Runs in native Node (no tsx/Zod/Drizzle)
-    // and only reruns when `native-contract.gen.json` or the Swift emitters change.
-    "gen-apple": {
-      "command": "node apps/web/generator/http-api/gen-apple.ts",
-      "cache": true,
-      "dependsOn": ["gen-contracts"],
-      "inputs": [
-        {
-          "dependentTasksOutputFiles": "apps/web/src/lib/generated/native-contract.gen.json"
-        },
-        "{workspaceRoot}/apps/web/generator/artifacts.ts",
-        "{workspaceRoot}/apps/web/generator/http-api/gen-apple.ts",
-        "{workspaceRoot}/apps/web/generator/http-api/native-ir.ts",
-        "{workspaceRoot}/apps/web/generator/http-api/native-operations.ts",
-        "{workspaceRoot}/apps/web/generator/http-api/native-commands.ts",
-        "{workspaceRoot}/apps/web/generator/http-api/swift-models.ts",
-        "{workspaceRoot}/apps/web/generator/http-api/swift-wire-match.ts",
-        { "runtime": "node --version" },
-        { "externalDependencies": [] }
-      ],
-      "outputs": [
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPI/Models",
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/operation-catalog.json",
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
-        "{workspaceRoot}/apps/web/src/lib/generated/apple-artifacts.gen.json"
       ]
     },
     "types": {

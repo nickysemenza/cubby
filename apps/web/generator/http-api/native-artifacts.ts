@@ -14,7 +14,7 @@ import type { KernelActions } from "../entities/render/index.ts";
 import { loadContracts } from "../operations/collect.ts";
 import { renderEntityKernelArtifacts } from "./entity-kernel.ts";
 import { collectNativeContract } from "./native-contract.ts";
-import { NATIVE_CONTRACT_PATH } from "./native-ir.ts";
+import { renderAppleSwiftArtifacts } from "./gen-apple.ts";
 import { checkHeroActionPlans } from "./native-plan-validation.ts";
 import { registerSchemaNames } from "./schema-names.ts";
 
@@ -78,10 +78,7 @@ export async function renderDirectNativeArtifacts(
   }
   checkHeroActionPlans({ bodies, generatedOperationIds: exposed, actions });
   return [
-    {
-      relativePath: NATIVE_CONTRACT_PATH,
-      source: `${JSON.stringify(contract, null, 2)}\n`,
-    },
+    ...renderAppleSwiftArtifacts(contract),
     ...renderEntityKernelArtifacts(actions, operationIds, entities),
   ];
 }

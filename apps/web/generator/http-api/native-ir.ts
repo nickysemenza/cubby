@@ -27,10 +27,7 @@ export interface NativeWorkflowCommand {
   resultFields: readonly { readonly label: string; readonly path: string }[];
 }
 
-/**
- * JSON Schema IR emitted by `cubby-checks:gen-contracts` and consumed by the pure
- * JSON -> Swift `cubby-checks:gen-apple` target.
- */
+/** Shared schema for native operations and the Swift emitter. */
 export interface NativeContract {
   /** Every HTTP query/mutation id/kind/input-shape (for `operation-catalog.json`). */
   catalog?: readonly NativeCatalogEntry[];
@@ -43,9 +40,3 @@ export interface NativeContract {
   /** Declared user workflow commands (for `WorkflowCommands.swift`), sorted by `id`. */
   commands?: readonly NativeWorkflowCommand[];
 }
-
-export const NATIVE_CONTRACT_PATH =
-  "apps/web/src/lib/generated/native-contract.gen.json";
-
-export const APPLE_ARTIFACT_MANIFEST =
-  "apps/web/src/lib/generated/apple-artifacts.gen.json";
