@@ -493,6 +493,7 @@ function pageIndependent(call: Call) {
     body: {
       evidence: { version: 1, action: "claim" },
       canonicalTracking: true,
+      parcelReview: true,
     },
   });
   return true;
