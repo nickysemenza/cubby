@@ -20,48 +20,34 @@ import {
   type WeightEvidenceSource,
 } from "@cubby/schemas/coaching";
 
+import { BODY_WEIGHT_UNIT, kgToLb } from "~/lib/body-weight";
 import { formatCount } from "~/lib/number-format";
-
-export type WeightUnit = "kg" | "lb";
-
-const LB_PER_KG = 2.2046226218;
-
-export function kgToUnit(kg: number, unit: WeightUnit): number {
-  return unit === "lb" ? kg * LB_PER_KG : kg;
-}
-
-export function unitToKg(value: number, unit: WeightUnit): number {
-  return unit === "lb" ? value / LB_PER_KG : value;
-}
 
 export function formatWeight(
   kg: number | null | undefined,
-  unit: WeightUnit,
   decimals = 1,
 ): string {
   if (kg == null || !Number.isFinite(kg)) return "—";
-  return `${formatCount(kgToUnit(kg, unit), decimals)} ${unit}`;
+  return `${formatCount(kgToLb(kg), decimals)} ${BODY_WEIGHT_UNIT}`;
 }
 
 export function formatSignedWeightDelta(
   deltaKg: number | null | undefined,
-  unit: WeightUnit,
   decimals = 2,
 ): string {
   if (deltaKg == null || !Number.isFinite(deltaKg)) return "—";
-  const converted = kgToUnit(deltaKg, unit);
+  const converted = kgToLb(deltaKg);
   const formatted = formatCount(Math.abs(converted), decimals);
-  if (formatted === "0") return `0 ${unit}`;
+  if (formatted === "0") return `0 ${BODY_WEIGHT_UNIT}`;
   const sign = converted > 0 ? "+" : "-";
-  return `${sign}${formatted} ${unit}`;
+  return `${sign}${formatted} ${BODY_WEIGHT_UNIT}`;
 }
 
 export function formatWeightVelocity(
   kgPerWeek: number | null | undefined,
-  unit: WeightUnit,
 ): string {
   if (kgPerWeek == null || !Number.isFinite(kgPerWeek)) return "—";
-  return `${formatSignedWeightDelta(kgPerWeek, unit, 2)}/wk`;
+  return `${formatSignedWeightDelta(kgPerWeek, 2)}/wk`;
 }
 
 export function formatKcal(
@@ -405,9 +391,8 @@ export interface SwitchReadinessAssessment {
 
 export function evaluateSwitchReadiness(
   overview: CoachingOverviewOut,
-  options: { healthConnected?: boolean | null; unit?: WeightUnit } = {},
+  options: { healthConnected?: boolean | null } = {},
 ): SwitchReadinessAssessment {
-  const unit = options.unit ?? "kg";
   const coverage = overview.coverageSummary;
   const unmet = overview.resumeCriteria.filter(
     (criterion) => !criterion.satisfied,
@@ -507,7 +492,7 @@ export function evaluateSwitchReadiness(
           : "optional",
       detail:
         replay.trendPairedCount > 0 || replay.expenditurePairedCount > 0
-          ? `${replay.trendPairedCount} trend days (MAE ${formatWeight(replay.trendMaeKg, unit, 2)}) and ${replay.expenditurePairedCount} expenditure days (MAE ${formatKcal(replay.expenditureMaeKcal)}).`
+          ? `${replay.trendPairedCount} trend days (MAE ${formatWeight(replay.trendMaeKg, 2)}) and ${replay.expenditurePairedCount} expenditure days (MAE ${formatKcal(replay.expenditureMaeKcal)}).`
           : "Not required to switch. Optional historical benchmarks can be replayed via authorized MCP batches to compare before cutting over.",
     },
     {

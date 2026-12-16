@@ -23,7 +23,6 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import {
   type ReadinessCheckStatus,
-  type WeightUnit,
   evaluateSwitchReadiness,
   formatKcal,
   formatSignedWeightDelta,
@@ -57,10 +56,8 @@ function dotStateForReadiness(status: ReadinessCheckStatus) {
 
 export function ReplayComparisonSection({
   overview,
-  unit,
 }: {
   overview: CoachingOverviewOut;
-  unit: WeightUnit;
 }) {
   const [showAll, setShowAll] = useState(false);
   const replay = useMemo(
@@ -103,11 +100,11 @@ export function ReplayComparisonSection({
                 label: "Trend weight MAE",
                 value:
                   replay.trendMaeKg != null
-                    ? formatWeight(replay.trendMaeKg, unit, 2)
+                    ? formatWeight(replay.trendMaeKg, 2)
                     : "—",
                 context:
                   replay.trendPairedCount > 0
-                    ? `Mean Δ ${formatSignedWeightDelta(replay.trendMeanDeltaKg, unit, 2)} · ${formatCount(replay.trendPairedCount)} paired days`
+                    ? `Mean Δ ${formatSignedWeightDelta(replay.trendMeanDeltaKg, 2)} · ${formatCount(replay.trendPairedCount)} paired days`
                     : "No paired trend benchmarks",
               },
               {
@@ -172,13 +169,13 @@ export function ReplayComparisonSection({
                       {formatCalendarDay(row.date, "dateShort")}
                     </TableCell>
                     <TableCell className="text-right font-mono">
-                      {formatWeight(row.computedTrendKg, unit, 2)}
+                      {formatWeight(row.computedTrendKg, 2)}
                     </TableCell>
                     <TableCell className="text-right font-mono text-muted-foreground">
-                      {formatWeight(row.importedTrendKg, unit, 2)}
+                      {formatWeight(row.importedTrendKg, 2)}
                     </TableCell>
                     <TableCell className="text-right font-mono">
-                      {formatSignedWeightDelta(row.trendDeltaKg, unit, 2)}
+                      {formatSignedWeightDelta(row.trendDeltaKg, 2)}
                     </TableCell>
                     <TableCell className="text-right font-mono">
                       {formatKcal(row.computedExpenditureKcal, {
@@ -233,21 +230,18 @@ export function ReplayComparisonSection({
 export function SwitchReadinessSection({
   overview,
   healthConnected,
-  unit,
   onEditProgram,
 }: {
   overview: CoachingOverviewOut;
   healthConnected: boolean | null;
-  unit: WeightUnit;
   onEditProgram?: () => void;
 }) {
   const assessment = useMemo(
     () =>
       evaluateSwitchReadiness(overview, {
         healthConnected,
-        unit,
       }),
-    [healthConnected, overview, unit],
+    [healthConnected, overview],
   );
   const badge = readinessBadge(assessment.overall);
 

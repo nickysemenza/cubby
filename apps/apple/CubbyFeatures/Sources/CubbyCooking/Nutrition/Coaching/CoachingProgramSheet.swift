@@ -11,7 +11,6 @@ package struct CoachingProgramEditorSheet: View {
     package let isOwner: Bool
     package let existingProgram: CoachingProgramOut?
     package let latestWeightKg: Double?
-    package let weightUnit: CoachingWeightUnit
     package let hasHistoricalData: Bool
     private let hasAdaptiveExpenditureHistory: Bool
     package let onSaved: @MainActor () async -> Void
@@ -32,7 +31,6 @@ package struct CoachingProgramEditorSheet: View {
         isOwner: Bool,
         existingProgram: CoachingProgramOut?,
         latestWeightKg: Double?,
-        weightUnit: CoachingWeightUnit,
         hasHistoricalData: Bool = false,
         hasAdaptiveExpenditureHistory: Bool = false,
         onSaved: @escaping @MainActor () async -> Void
@@ -42,7 +40,6 @@ package struct CoachingProgramEditorSheet: View {
         self.isOwner = isOwner
         self.existingProgram = existingProgram
         self.latestWeightKg = latestWeightKg
-        self.weightUnit = weightUnit
         self.hasHistoricalData = hasHistoricalData
         self.hasAdaptiveExpenditureHistory = hasAdaptiveExpenditureHistory
         self.onSaved = onSaved
@@ -122,7 +119,7 @@ package struct CoachingProgramEditorSheet: View {
             }
             .task {
                 if !didSeed {
-                    draft.seed(from: existingProgram, weightUnit: weightUnit)
+                    draft.seed(from: existingProgram)
                     didSeed = true
                 }
                 await loadHistory()
@@ -180,7 +177,7 @@ package struct CoachingProgramEditorSheet: View {
                     }
                 }
 
-                LabeledContent("Target weight (\(weightUnit.label))") {
+                LabeledContent("Target weight (\(BodyWeight.label))") {
                     TextField("Optional", text: $draft.targetWeightText)
                         .multilineTextAlignment(.trailing)
                         .monospacedDigit()
@@ -199,7 +196,7 @@ package struct CoachingProgramEditorSheet: View {
                     )
                 }
                 if let targetKg = existingProgram?.targetWeightKg {
-                    LabeledContent("Target weight", value: CoachingFormat.weight(targetKg, unit: weightUnit))
+                    LabeledContent("Target weight", value: CoachingFormat.weight(targetKg))
                 }
             }
         } header: {
@@ -529,12 +526,12 @@ package struct CoachingProgramEditorSheet: View {
     // MARK: - Validation & Save
 
     private var approximateWeeklyWeightChangeText: String? {
-        guard let weightKg = latestWeightKg ?? draft.parsedTargetWeightKg(unit: weightUnit) else {
+        guard let weightKg = latestWeightKg ?? draft.parsedTargetWeightKg() else {
             return nil
         }
         let rawDeltaKg = weightKg * (draft.weeklyRatePct / 100.0)
         let signed = draft.goalKind == .lose ? -rawDeltaKg : rawDeltaKg
-        return CoachingFormat.velocity(signed, unit: weightUnit)
+        return CoachingFormat.velocity(signed)
     }
 
     private var validationErrors: [String] {
@@ -550,9 +547,9 @@ package struct CoachingProgramEditorSheet: View {
             issues.append("Gain pace must be between 0.1% and 1.0% per week.")
         }
         if !draft.targetWeightText.trimmingCharacters(in: .whitespaces).isEmpty {
-            if let kg = draft.parsedTargetWeightKg(unit: weightUnit) {
+            if let kg = draft.parsedTargetWeightKg() {
                 if kg < 25 || kg > 300 {
-                    issues.append("Target weight must be between 25 kg (55 lb) and 300 kg (661 lb).")
+                    issues.append("Target weight must be between 55 and 661 lb.")
                 }
             } else {
                 issues.append("Enter a valid number for target weight.")
@@ -607,7 +604,7 @@ package struct CoachingProgramEditorSheet: View {
         saveError = nil
         defer { isSaving = false }
 
-        let targetKg = draft.parsedTargetWeightKg(unit: weightUnit)
+        let targetKg = draft.parsedTargetWeightKg()
         let initialExp = Double(draft.initialExpenditureText.trimmingCharacters(in: .whitespaces))
         let manualKcal = Int(draft.manualTargetKcalText.trimmingCharacters(in: .whitespaces))
         let trimmedNotes = draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -702,14 +699,14 @@ private struct ProgramDraft {
     var cutoverDate: Date = .now
     var notes = ""
 
-    mutating func seed(from program: CoachingProgramOut?, weightUnit: CoachingWeightUnit) {
+    mutating func seed(from program: CoachingProgramOut?) {
         guard let program else { return }
         coachingMode = program.coachingMode
         goalKind = program.goalKind
         weeklyRatePct = program.weeklyRatePct
         if let targetKg = program.targetWeightKg {
             targetWeightText = CoachingFormat.decimal(
-                weightUnit.displayValue(fromKg: targetKg), fractionDigits: 1)
+                BodyWeight.pounds(fromKg: targetKg), fractionDigits: 1)
         }
         proteinMode = program.proteinTargetMode
         if program.proteinTargetMode == .gPerKg {
@@ -799,10 +796,10 @@ private struct ProgramDraft {
         customWeights[day] = value
     }
 
-    func parsedTargetWeightKg(unit: CoachingWeightUnit) -> Double? {
+    func parsedTargetWeightKg() -> Double? {
         let trimmed = targetWeightText.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, let value = Double(trimmed), value > 0 else { return nil }
-        return (unit.kilograms(fromDisplay: value) * 100).rounded() / 100
+        return (BodyWeight.kilograms(fromPounds: value) * 100).rounded() / 100
     }
 }
 

@@ -11,9 +11,6 @@ package struct NutritionTrendView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @AppStorage("cubby.coaching.weightUnit") private var weightUnitRaw = CoachingWeightUnit.systemDefault
-        .rawValue
-
     private let initialMemberId: String?
 
     @State private var model: NutritionTrendModel?
@@ -33,17 +30,6 @@ package struct NutritionTrendView: View {
 
     package init(initialMemberId: String?) {
         self.initialMemberId = initialMemberId
-    }
-
-    private var weightUnit: CoachingWeightUnit {
-        CoachingWeightUnit(rawValue: weightUnitRaw) ?? .systemDefault
-    }
-
-    private var weightUnitBinding: Binding<CoachingWeightUnit> {
-        Binding(
-            get: { weightUnit },
-            set: { weightUnitRaw = $0.rawValue }
-        )
     }
 
     package var body: some View {
@@ -82,7 +68,6 @@ package struct NutritionTrendView: View {
                     existingProgram: overview.program,
                     latestWeightKg: overview.latestState?.trendWeightKg
                         ?? overview.latestState?.scaleWeightKg,
-                    weightUnit: weightUnit,
                     hasHistoricalData: CoachingFormat.hasImportedHistoryContext(for: overview),
                     hasAdaptiveExpenditureHistory: overview.lastExpenditureUpdateDate != nil
                 ) {
@@ -100,7 +85,6 @@ package struct NutritionTrendView: View {
                     recordedCheckIn: selection.recorded,
                     calorieFloorKcal: overview.program?.calorieFloorKcal
                         ?? CoachingFormat.minCalorieFloorKcal,
-                    weightUnit: weightUnit
                 ) {
                     await model.refresh()
                 }
@@ -202,18 +186,8 @@ package struct NutritionTrendView: View {
                 .sunroomRowOnPhone()
             }
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    rangeStrip(model: model)
-                    Spacer(minLength: CubbyTokens.Space.xs)
-                    unitStrip
-                }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    rangeStrip(model: model)
-                    unitStrip
-                }
-            }
-            .sunroomRowOnPhone()
+            rangeStrip(model: model)
+                .sunroomRowOnPhone()
 
             if !overview.member.isOwner {
                 Label(
@@ -240,16 +214,6 @@ package struct NutritionTrendView: View {
         )
         .fixedSize()
         .accessibilityIdentifier("nutrition.trend.range")
-    }
-
-    private var unitStrip: some View {
-        ChoiceStrip(
-            "Weight unit",
-            selection: weightUnitBinding,
-            options: CoachingWeightUnit.allCases.map { ($0, $0.label) }
-        )
-        .fixedSize()
-        .accessibilityIdentifier("nutrition.trend.unit")
     }
 
     // MARK: - Weekly Review Callout
@@ -408,12 +372,12 @@ package struct NutritionTrendView: View {
                     Text("Last actual update on \(CoachingFormat.fullDate(date))")
                         .fontWeight(.semibold)
                 }
-                Text(CoachingFormat.updateExplanation(update, unit: weightUnit))
+                Text(CoachingFormat.updateExplanation(update))
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
                 LabeledContent("Mean complete intake", value: CoachingFormat.kcal(update.meanValidIntakeKcal))
                 LabeledContent(
                     "Trend weight change",
-                    value: CoachingFormat.signedWeightDelta(update.trendWeightDeltaKg, unit: weightUnit)
+                    value: CoachingFormat.signedWeightDelta(update.trendWeightDeltaKg)
                 )
                 LabeledContent(
                     "Implied daily storage", value: CoachingFormat.signedKcal(update.impliedDailyStorageKcal))
@@ -441,12 +405,12 @@ package struct NutritionTrendView: View {
         let trendContext: String? = {
             var parts: [String] = []
             if let velocity = latest?.weightVelocityKgPerWeek {
-                parts.append(CoachingFormat.velocity(velocity, unit: weightUnit))
+                parts.append(CoachingFormat.velocity(velocity))
             }
             if let scale = overview.series.reversed().lazy.compactMap(\.scaleWeightKg).first
                 ?? latest?.scaleWeightKg
             {
-                parts.append("Latest scale \(CoachingFormat.weight(scale, unit: weightUnit))")
+                parts.append("Latest scale \(CoachingFormat.weight(scale))")
             }
             return parts.isEmpty ? "No recent weigh-ins" : parts.joined(separator: " · ")
         }()
@@ -475,7 +439,7 @@ package struct NutritionTrendView: View {
                 HeroFigureStripView(
                     hero: SummaryFigure(
                         "Trend weight",
-                        value: CoachingFormat.weight(latest?.trendWeightKg, unit: weightUnit),
+                        value: CoachingFormat.weight(latest?.trendWeightKg),
                         context: trendContext
                     ),
                     secondary: [expenditureFigure, targetFigure]
@@ -514,7 +478,6 @@ package struct NutritionTrendView: View {
                 series: overview.series,
                 projectedWeightPoints: overview.projectedWeightPoints,
                 targetWeightKg: overview.program?.targetWeightKg,
-                weightUnit: weightUnit,
                 hasHistoricalData: hasHistoricalData
             )
             .padding(.vertical, CubbyTokens.Space.xs)
@@ -670,7 +633,7 @@ package struct NutritionTrendView: View {
 
                 if let targetWeightKg = program.targetWeightKg {
                     LabeledContent(
-                        "Target weight", value: CoachingFormat.weight(targetWeightKg, unit: weightUnit)
+                        "Target weight", value: CoachingFormat.weight(targetWeightKg)
                     )
                     .sunroomRowOnPhone()
                 }
@@ -803,14 +766,12 @@ package struct NutritionTrendView: View {
             overview: overview,
             healthStatus: model.healthStatus,
             replay: replay,
-            weightUnit: weightUnit
         )
         return Section("Replay & readiness") {
             NavigationLink {
                 CoachingReplayComparisonView(
                     overview: overview,
                     healthStatus: model.healthStatus,
-                    weightUnit: weightUnit,
                     isRecomputing: model.isRecomputing,
                     recomputeNotice: model.recomputeNotice,
                     recomputeError: model.recomputeError

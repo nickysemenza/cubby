@@ -19,6 +19,7 @@ import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
+import { BODY_WEIGHT_UNIT, kgToLb, lbToKg } from "~/lib/body-weight";
 import { buildWeeklyMacroTargets } from "~/lib/coaching-algorithm";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
@@ -49,12 +50,9 @@ import {
   DAY_OF_WEEK_LABELS,
   GOAL_KIND_LABELS,
   PROTEIN_MODE_LABELS,
-  type WeightUnit,
   formatGrams,
   formatKcal,
   formatWeight,
-  kgToUnit,
-  unitToKg,
 } from "./coaching-model";
 
 const EPHEMERAL_QUERY = {
@@ -244,7 +242,6 @@ export function CoachingProgramEditor({
   referenceWeightKg,
   latestExpenditureKcal,
   lastExpenditureUpdateDate,
-  unit,
   hasHistoricalData = false,
   onSaved,
 }: {
@@ -257,7 +254,6 @@ export function CoachingProgramEditor({
   referenceWeightKg: number | null;
   latestExpenditureKcal: number | null;
   lastExpenditureUpdateDate: string | null;
-  unit: WeightUnit;
   hasHistoricalData?: boolean;
   onSaved: () => void;
 }) {
@@ -272,7 +268,7 @@ export function CoachingProgramEditor({
   );
   const [targetWeightInput, setTargetWeightInput] = useState(() =>
     program?.targetWeightKg != null
-      ? String(Math.round(kgToUnit(program.targetWeightKg, unit) * 10) / 10)
+      ? String(Math.round(kgToLb(program.targetWeightKg) * 10) / 10)
       : "",
   );
   const [coachingMode, setCoachingMode] = useState<CoachingMode>(
@@ -382,7 +378,7 @@ export function CoachingProgramEditor({
     const parsedTargetWeight = Number.parseFloat(targetWeightInput);
     const targetWeightKgVal =
       Number.isFinite(parsedTargetWeight) && parsedTargetWeight > 0
-        ? unitToKg(parsedTargetWeight, unit)
+        ? lbToKg(parsedTargetWeight)
         : null;
     const refWeight = referenceWeightKg ?? targetWeightKgVal ?? 75;
     const parsedManual = Number.parseInt(manualTargetKcal, 10);
@@ -473,7 +469,6 @@ export function CoachingProgramEditor({
     proteinValue,
     referenceWeightKg,
     targetWeightInput,
-    unit,
     weekendDays,
     weekendShiftPct,
     weeklyRatePct,
@@ -520,7 +515,7 @@ export function CoachingProgramEditor({
     const parsedTargetWeight =
       targetWeightInput.trim() === ""
         ? null
-        : unitToKg(Number.parseFloat(targetWeightInput), unit);
+        : lbToKg(Number.parseFloat(targetWeightInput));
     const parsedInitialExp =
       initialExpenditureKcal.trim() === ""
         ? null
@@ -649,14 +644,14 @@ export function CoachingProgramEditor({
 
             <Field>
               <FieldLabel htmlFor={`${baseId}-target-weight`}>
-                Target weight ({unit}, optional)
+                Target weight ({BODY_WEIGHT_UNIT}, optional)
               </FieldLabel>
               <NumberInput
                 id={`${baseId}-target-weight`}
                 inputMode="decimal"
                 step={0.1}
-                endAdornment={unit}
-                placeholder={unit === "lb" ? "e.g. 165.0" : "e.g. 75.0"}
+                endAdornment={BODY_WEIGHT_UNIT}
+                placeholder="e.g. 165.0"
                 value={draftNumber(targetWeightInput)}
                 onValueChange={(value) =>
                   setTargetWeightInput(numberDraft(value))
@@ -1024,7 +1019,7 @@ export function CoachingProgramEditor({
                           {formatCount(item.weeklyRatePct, 2)}%/wk) ·{" "}
                           {COACHING_MODE_LABELS[item.coachingMode]}
                           {item.targetWeightKg != null
-                            ? ` · Target ${formatWeight(item.targetWeightKg, unit, 1)}`
+                            ? ` · Target ${formatWeight(item.targetWeightKg, 1)}`
                             : ""}
                         </Description>
                       </div>

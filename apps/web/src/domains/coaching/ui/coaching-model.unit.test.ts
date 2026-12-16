@@ -142,13 +142,12 @@ function makeOverview(
 }
 
 describe("coaching-model", () => {
-  it("formats weights and signed deltas in kg and lb cleanly", () => {
-    expect(formatWeight(75, "kg", 1)).toBe("75 kg");
-    expect(formatWeight(75, "lb", 1)).toBe("165.3 lb");
-    expect(formatWeight(null, "kg", 1)).toBe("—");
-    expect(formatSignedWeightDelta(-0.5, "kg", 2)).toBe("-0.5 kg");
-    expect(formatSignedWeightDelta(0.5, "kg", 2)).toBe("+0.5 kg");
-    expect(formatSignedWeightDelta(0, "lb", 2)).toBe("0 lb");
+  it("formats kilogram weights and signed deltas in pounds", () => {
+    expect(formatWeight(75, 1)).toBe("165.3 lb");
+    expect(formatWeight(null, 1)).toBe("—");
+    expect(formatSignedWeightDelta(-0.5, 2)).toBe("-1.1 lb");
+    expect(formatSignedWeightDelta(0.5, 2)).toBe("+1.1 lb");
+    expect(formatSignedWeightDelta(0, 2)).toBe("0 lb");
   });
 
   it("uses closed-day coverage independently of chart rows and honors server resume criteria", () => {
@@ -248,7 +247,6 @@ describe("coaching-model", () => {
   it("evaluates independent switch readiness across ready, sparse/held, and unconfigured states", () => {
     const ready = evaluateSwitchReadiness(makeOverview(), {
       healthConnected: true,
-      unit: "kg",
     });
     expect(ready.overall).toBe("ready");
     expect(ready.readyRequiredCount).toBe(ready.totalRequiredCount);
@@ -282,7 +280,7 @@ describe("coaching-model", () => {
           },
         ],
       }),
-      { healthConnected: false, unit: "kg" },
+      { healthConnected: false },
     );
     expect(inProgress.overall).toBe("in_progress");
     expect(inProgress.readyRequiredCount).toBeLessThan(
@@ -291,7 +289,7 @@ describe("coaching-model", () => {
 
     const setupNeeded = evaluateSwitchReadiness(
       makeOverview({ program: null }),
-      { healthConnected: false, unit: "kg" },
+      { healthConnected: false },
     );
     expect(setupNeeded.overall).toBe("setup_needed");
   });

@@ -98,7 +98,6 @@ describe("NutritionTrend", () => {
           <ExpenditureIntakeChart
             overview={{ ...DIAGNOSTICS, series: [day], latestState: day }}
             activeTargetKcal={2100}
-            unit="kg"
           />
         );
       };
@@ -136,7 +135,6 @@ describe("NutritionTrend", () => {
           lastExpenditureUpdateDate: null,
         }}
         activeTargetKcal={2100}
-        unit="kg"
       />
     );
 
@@ -500,7 +498,7 @@ describe("NutritionTrend", () => {
     const summaryRegion = screen.getByRole("region", {
       name: "Member One nutrition trend summary",
     });
-    expect(within(summaryRegion).getByText("75.3 kg")).toBeTruthy();
+    expect(within(summaryRegion).getByText("166 lb")).toBeTruthy();
     expect(within(summaryRegion).getByText("2,450 kcal")).toBeTruthy();
     expect(
       within(summaryRegion).getByText(
@@ -527,7 +525,7 @@ describe("NutritionTrend", () => {
     )!;
     expect(
       within(explanation).getByText(
-        /2,100 kcal\/day and trend weight moved down by 0.7 kg over 14 days/,
+        /2,100 kcal\/day and trend weight moved down by 1.54 lb over 14 days/,
       ),
     ).toBeTruthy();
     expect(
@@ -556,9 +554,9 @@ describe("NutritionTrend", () => {
       .map((x, idx) => ({ x, y: goalPaceSeries?.data?.[idx] ?? null }))
       .filter((pt) => pt.y != null);
     expect(goalPacePoints).toEqual([
-      { x: "2026-04-14", y: 75.3 },
-      { x: "2026-04-15", y: 75.25 },
-      { x: "2026-04-16", y: 75.2 },
+      { x: "2026-04-14", y: 166.01 },
+      { x: "2026-04-15", y: 165.9 },
+      { x: "2026-04-16", y: 165.79 },
     ]);
     expect(goalPaceSeries?.lineStyle?.type).toBe("dotted");
     chartSpy.mockRestore();
@@ -606,11 +604,6 @@ describe("NutritionTrend", () => {
     expect(
       screen.queryByText(/Checking for historical recompute drift/),
     ).toBeNull();
-
-    // Unit toggle updates displayed weight to lb
-    fireEvent.click(screen.getByRole("button", { name: "lb" }));
-    expect(within(summaryRegion).getByText("166 lb")).toBeTruthy();
-    expect(localStorage.getItem("cubby.coaching.weight-unit")).toBe("lb");
 
     // Switch check-in mode to Edit target and verify validation/reason fields appear
     fireEvent.click(screen.getByRole("button", { name: "Edit target" }));
@@ -667,16 +660,6 @@ describe("NutritionTrend", () => {
     expect(screen.queryByText("Why did this change?")).toBeNull();
 
     view.unmount();
-    const remount = render(
-      <QueryClientProvider client={client}>
-        <NutritionTrend />
-      </QueryClientProvider>,
-    );
-    expect(
-      screen.getByRole("button", { name: "lb" }).getAttribute("aria-pressed"),
-    ).toBe("true");
-    remount.unmount();
-    localStorage.removeItem("cubby.coaching.weight-unit");
     client.clear();
   });
 

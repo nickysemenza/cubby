@@ -52,8 +52,8 @@ export function plotUnitLabel(unit: PlotUnit): string {
       return "min";
     case "kcal":
       return "kcal";
-    case "kilograms":
-      return "kg";
+    case "pounds":
+      return "lb";
     case "grams":
       return "g";
     case "bpm":
@@ -101,8 +101,8 @@ export function formatPlotValue(
         : `${formatCount(Math.round(value))}m`;
     case "kcal":
       return `${formatCount(Math.round(value))} kcal`;
-    case "kilograms":
-      return `${fmtNum(value, 1)} kg`;
+    case "pounds":
+      return `${fmtNum(value, 1)} lb`;
     case "grams":
       return `${fmtNum(value, 0)} g`;
     case "bpm":
@@ -130,7 +130,7 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
       return `${fmtNum(value, 0)}m`;
     case "kcal":
       return fmtNum(value, 0);
-    case "kilograms":
+    case "pounds":
       return fmtNum(value, 1);
     case "grams":
       return `${fmtNum(value, 0)}g`;
