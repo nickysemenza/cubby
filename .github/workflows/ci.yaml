@@ -77,6 +77,9 @@ jobs:
               - 'apps/chrome/scripts/build.ts'
               - 'apps/chrome/src/**'
               - 'apps/web/public/favicon.svg'
+              - 'packages/shared/src/browser-domains.ts'
+              - 'packages/shared/src/browser-capture.ts'
+              - 'packages/shared/src/sha256.ts'
             rust:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
@@ -100,6 +103,8 @@ jobs:
               - 'packages/schemas/src/receipt-validator.ts'
               - 'packages/schemas/src/__fixtures__/receipt-vectors.json'
               - 'packages/shared/src/browser-domains.ts'
+              - 'packages/shared/src/browser-capture.ts'
+              - 'packages/shared/src/sha256.ts'
               - 'packages/design-tokens/brand.css'
               - '.github/workflows/ci.yaml'
             purchase:
@@ -360,6 +365,8 @@ jobs:
           build-cache: "true"
       - name: Run CubbyKit and CubbyDesignSystem host tests
         run: bash apps/apple/tooling/build-timing.sh "Host tests" bash apps/apple/tooling/apple-check.sh host
+      - name: Build and verify Safari Web Extension targets (macOS and iOS)
+        run: bash apps/apple/tooling/build-timing.sh "Safari extension" bash apps/apple/tooling/apple-check.sh safari
       - name: Run iOS simulator build
         if: github.event_name == 'workflow_dispatch'
         run: bash apps/apple/tooling/build-timing.sh "Simulator" bash apps/apple/tooling/apple-check.sh app

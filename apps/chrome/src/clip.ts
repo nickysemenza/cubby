@@ -157,7 +157,7 @@ export async function readBundle(
       : modeOrLight;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
-  if (!tab?.url || isDenied(tab.url, state)) return null;
+  if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
   const jsonLdSchema = (cachedJsonLdSchema ??= (
     await captureWasm()
   ).json_ld_schema());
@@ -188,6 +188,7 @@ export async function readBundle(
   const latest = await readState();
   if (
     !after?.url ||
+    after.incognito ||
     isDenied(after.url, latest) ||
     (after.pendingUrl && isDenied(after.pendingUrl, latest)) ||
     isDenied(bundle.pageUrl, latest)

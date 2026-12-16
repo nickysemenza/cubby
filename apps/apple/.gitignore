@@ -4,6 +4,7 @@ Cubby.xcodeproj/
 xcuserdata/
 DerivedData/
 DerivedData-Host/
+DerivedData-Safari/
 CubbyKit/Frameworks/
 App/SafariExtension/dist/
 SourcePackages/

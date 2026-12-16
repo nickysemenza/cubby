@@ -20,7 +20,7 @@ import {
   type ClipDestination,
   type ClipIntent,
 } from "./api.ts";
-import { BROWSER_NAME } from "./capture-origins.ts";
+import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import {
   BUNDLE_TEXT_LIMIT,
   clipTab,
@@ -250,6 +250,7 @@ async function recoverRunner(
   const sameGrant =
     !runner.grantId || runner.grantId === options.currentGrantId;
   if (
+    BROWSER_TARGET !== "safari" &&
     options.reportNetwork !== false &&
     connection &&
     !connection.refusedAt &&
@@ -1384,7 +1385,7 @@ async function executeClaimedAgentCommand(
       claimToken,
       grantId: initiatingGrantId,
       quietMs: 350,
-      maxWaitMs: 8_500,
+      maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,
     });
     tabId = guarded.tabId;
     if (
@@ -1404,7 +1405,10 @@ async function executeClaimedAgentCommand(
       );
     }
 
-    const bundle = await readReadyBundle(guarded.tabId, 5_000);
+    const bundle = await readReadyBundle(
+      guarded.tabId,
+      BROWSER_TARGET === "safari" ? 3_500 : 5_000,
+    );
     if (!bundle) {
       return reportAgentCommandResult(connection, command.id, {
         outcome: "failed",
@@ -1736,9 +1740,17 @@ export async function buildSeedObservationForTab(
 
 /**
  * Claim and execute any pending Pi durable browser commands for this member.
+ * Safari unloads nonpersistent background workers after ~30 s, so Safari caps
+ * each alarm/burst pass to one command at a time; if unloaded mid-command,
+ * `recoverRunner` closes the orphaned tab without permanently failing the
+ * command so the server's claim lease expires and retries on the next wake.
  * Returns how many commands ran.
  */
-export async function runAgentCommands(maxCommands = 5): Promise<number> {
+export async function runAgentCommands(
+  maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
+): Promise<number> {
+  const limit =
+    BROWSER_TARGET === "safari" ? Math.min(maxCommands, 1) : maxCommands;
   let executed = 0;
   await navigator.locks.request(
     RUNNER_LOCK,
@@ -1750,7 +1762,7 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
       if (!connection) return;
       const initiatingGrantId = resolveActiveAgentGrantId(connection, state);
       if (!initiatingGrantId) return;
-      for (let i = 0; i < maxCommands; i += 1) {
+      for (let i = 0; i < limit; i += 1) {
         if (
           resolveActiveAgentGrantId(connection, await readState()) !==
           initiatingGrantId
@@ -1782,14 +1794,16 @@ let burstUntil = 0;
 
 /**
  * Short-poll for Pi browser commands every 2.5 s for up to 90 s while an
- * interactive Purchase repair Run is active (falling back to Chrome alarms
- * whenever the MV3 worker suspends).
+ * interactive Purchase repair Run is active (falling back to alarms whenever
+ * the MV3 worker suspends).
  */
 export function wakeAgentCommandsBurst(durationMs = 90_000) {
   burstUntil = Math.max(burstUntil, Date.now() + durationMs);
   const tick = async () => {
     burstTimer = null;
-    const ran = await runAgentCommands(3).catch(() => 0);
+    const ran = await runAgentCommands(
+      BROWSER_TARGET === "safari" ? 1 : 3,
+    ).catch(() => 0);
     if (ran > 0) {
       burstUntil = Math.max(burstUntil, Date.now() + 60_000);
     }

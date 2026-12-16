@@ -185,11 +185,9 @@ if (allowLocalOrigins) {
   ];
 }
 if (isSafari) {
-  const CHROME_ONLY_PERMISSIONS = new Set([
-    "sidePanel",
-    "tabGroups",
-    "nativeMessaging",
-  ]);
+  // Keep `nativeMessaging` on Safari so `api.ts` can proxy `/api/capture/*`
+  // through `SafariWebExtensionHandler` using Cubby.app's Keychain session.
+  const CHROME_ONLY_PERMISSIONS = new Set(["sidePanel", "tabGroups"]);
   delete manifestObj["key"];
   delete manifestObj["minimum_chrome_version"];
   delete manifestObj["side_panel"];

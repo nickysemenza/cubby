@@ -98,7 +98,7 @@ struct BrowserCompanionSettingsSection: View {
                 .accessibilityIdentifier("settings.browser.openSafariExtensions")
                 Text(
                     """
-                    Cubby Capture is bundled with this app. Enable it once in Safari → Settings → Extensions, allow websites, and sign in to Cubby in Safari.
+                    Cubby Capture is bundled with this app and uses your Cubby app sign-in. Enable it once in Safari → Settings → Extensions and allow websites.
                     """
                 )
                 .font(.cubbyLabel)
@@ -106,7 +106,7 @@ struct BrowserCompanionSettingsSection: View {
             #else
                 Text(
                     """
-                    Cubby Capture is bundled with this app. Enable it once in Settings → Apps → Safari → Extensions → Cubby Capture, allow websites, and sign in to Cubby in Safari.
+                    Cubby Capture is bundled with this app and uses your Cubby app sign-in. Enable it once in Settings → Apps → Safari → Extensions → Cubby Capture and allow websites.
                     """
                 )
                 .font(.cubbyLabel)

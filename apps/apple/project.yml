@@ -99,11 +99,24 @@ targetTemplates:
     sources:
       - path: App/SafariExtension
         excludes:
-          ["Info-iOS.plist", "Info-macOS.plist", "macOS.entitlements", "dist"]
+          [
+            "Info-iOS.plist",
+            "Info-macOS.plist",
+            "iOS.entitlements",
+            "macOS.entitlements",
+            "dist",
+          ]
     info:
       path: App/SafariExtension/Info-${plat}.plist
       properties:
         CFBundleDisplayName: Cubby Capture
+        # Shared team-prefixed Keychain group used to read Cubby.app's Better Auth
+        # bearer session token so Safari requests authenticate without browser cookies.
+        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            localhost:
+              NSExceptionAllowsInsecureHTTPLoads: true
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
@@ -114,6 +127,7 @@ targetTemplates:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CUBBY_APP_BUNDLE_IDENTIFIER).SafariExtension
+        CODE_SIGN_ENTITLEMENTS: App/SafariExtension/${plat}.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
       configs:
         Release:
@@ -183,6 +197,11 @@ targetTemplates:
         # Only HTTPS via URLSession (exempt); answers App Store Connect's export-compliance
         # question at upload so every TestFlight build skips the prompt.
         ITSAppUsesNonExemptEncryption: false
+        # The Keychain group the app shares with its extensions (HouseholdPulseSnapshotStore,
+        # KeychainSessionTokenStore / CubbySafariExtension). Use DEVELOPMENT_TEAM here (not
+        # AppIdentifierPrefix): Xcode expands AppIdentifierPrefix in .entitlements only,
+        # leaving it blank in Info.plist and breaking shared Keychain access.
+        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
     dependencies:
       - package: CubbyKit
         product: CubbyKit
@@ -283,11 +302,6 @@ targets:
     templates: [CubbySafariExtension]
     templateAttributes: { plat: macOS }
     platform: macOS
-    entitlements:
-      path: App/SafariExtension/macOS.entitlements
-      properties:
-        com.apple.security.app-sandbox: true
-        com.apple.security.network.client: true
     configFiles:
       Debug: Generated/MacDebugAppIdentity.xcconfig
   Cubby-iOS:
@@ -311,10 +325,6 @@ targets:
           - $(CUBBY_BACKGROUND_TASK_DEVICE_SYNC)
           - $(PRODUCT_BUNDLE_IDENTIFIER).continued-sync.*
         NSSupportsLiveActivities: true
-        # The Keychain group the app shares with the widget extension (HouseholdPulseSnapshotStore).
-        # Use DEVELOPMENT_TEAM here (not AppIdentifierPrefix): Xcode expands AppIdentifierPrefix in
-        # .entitlements only, leaving it blank in Info.plist and breaking shared Keychain access.
-        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
         UIBackgroundModes:
           - processing
         UIApplicationShortcutItems:
@@ -580,6 +590,14 @@ schemes:
         - package: CubbyFeatures/CubbyDesignSystemTests
     run:
       config: Debug
+  CubbySafariExtension-macOS:
+    build:
+      targets:
+        CubbySafariExtension-macOS: all
+  CubbySafariExtension-iOS:
+    build:
+      targets:
+        CubbySafariExtension-iOS: all
   # Launching under LLDB indexes the generated client and shows a 10-30s white
   # screen on device. These schemes launch without the debugger for fast UI iteration.
   Cubby-iOS-NoDebugger:

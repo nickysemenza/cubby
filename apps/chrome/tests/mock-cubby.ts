@@ -433,10 +433,7 @@ export async function startMockCubby(): Promise<MockCubby> {
         "content-type": "application/json",
         vary: "Origin",
       };
-      const isExtensionOrigin =
-        requestOrigin.startsWith("chrome-extension://") ||
-        requestOrigin.startsWith("safari-web-extension://");
-      if (isExtensionOrigin) {
+      if (requestOrigin.startsWith("chrome-extension://")) {
         headers["access-control-allow-origin"] = requestOrigin;
         headers["access-control-allow-credentials"] = "true";
         headers["access-control-allow-methods"] =
@@ -450,7 +447,7 @@ export async function startMockCubby(): Promise<MockCubby> {
         response.end(body === undefined ? undefined : JSON.stringify(body));
       };
       if (request.method === "OPTIONS") return send(204);
-      if (requestOrigin && !isExtensionOrigin)
+      if (requestOrigin && !requestOrigin.startsWith("chrome-extension://"))
         return send(403, {
           error: "origin_forbidden",
           message: "Not allowed.",

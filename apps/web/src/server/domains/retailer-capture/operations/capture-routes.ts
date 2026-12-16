@@ -142,7 +142,11 @@ import {
   startBrowserInvestigateFromGrant,
   undoBrowserRunProposalForGrant,
 } from "./browser-repair";
-import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
+import {
+  createCaptureHandlers,
+  isNativeBearerCaptureRequest,
+  type ActiveGrant,
+} from "./capture-endpoint";
 import {
   classifyBrowserClipPage,
   classifyOrderRefundSignal,
@@ -1039,11 +1043,17 @@ export function captureDepsForDatabase(
     authenticateSession:
       options.authenticateSession ??
       (async (request, { fresh }) => {
-        // Capture routes authenticate exclusively via Better Auth's session
-        // cookie — strip any foreign Authorization header so bearer tokens
-        // cannot bypass cookie-session semantics here.
         const headers = new Headers(request.headers);
-        headers.delete("authorization");
+        if (isNativeBearerCaptureRequest(request)) {
+          // Native Safari extension proxy authenticates solely via Cubby.app's
+          // Better Auth bearer token; never inherit ambient cookies alongside it.
+          headers.delete("cookie");
+        } else {
+          // Browser capture routes authenticate exclusively via Better Auth's
+          // session cookie — strip any foreign Authorization header so bearer
+          // tokens cannot bypass cookie-session semantics here.
+          headers.delete("authorization");
+        }
         const auth = getAuth();
         const result = await authenticateHttpSession({
           headers,

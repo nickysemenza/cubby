@@ -42,7 +42,7 @@ import type {
   browserStatementDiffInput,
 } from "@cubby/schemas/browser-companion";
 
-import { BROWSER_NAME } from "./capture-origins.ts";
+import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import {
   isAllowedCaptureOrigin,
   readState,
@@ -198,12 +198,120 @@ export class CubbyUnavailable extends Error {}
 
 function defaultBrowserLabel(): string {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  if (BROWSER_TARGET === "safari") {
+    // Desktop-mode iPadOS reports a `Macintosh` UA (WebKit bug 212937), so
+    // only label iPhone/iPad when explicitly present and fall back to generic
+    // `Safari` when Mac vs. iPad is ambiguous.
+    if (/iPad/iu.test(ua)) return `iPad ${BROWSER_NAME}`;
+    if (/iPhone|iPod/iu.test(ua)) return `iPhone ${BROWSER_NAME}`;
+    return BROWSER_NAME;
+  }
   if (/iPad/iu.test(ua)) return `iPad ${BROWSER_NAME}`;
   if (/iPhone|iPod/iu.test(ua)) return `iPhone ${BROWSER_NAME}`;
   if (/Macintosh|Mac OS X/iu.test(ua)) return `Mac ${BROWSER_NAME}`;
   if (/Windows/iu.test(ua)) return `Windows ${BROWSER_NAME}`;
   if (/Linux/iu.test(ua)) return `Linux ${BROWSER_NAME}`;
   return BROWSER_NAME;
+}
+
+type SafariNativeFetchResponse = {
+  status?: unknown;
+  body?: unknown;
+  etag?: unknown;
+  networkError?: unknown;
+};
+
+/**
+ * Proxies one `/api/capture/<path>` request through the containing Cubby app's
+ * `SafariWebExtensionHandler`, which attaches Cubby.app's Keychain bearer token
+ * and issues the HTTPS call via `URLSession`.
+ */
+function safariNativeFetch(payload: {
+  origin: string;
+  path: string;
+  method: "GET" | "POST" | "DELETE";
+  headers: Record<string, string>;
+  body?: string;
+  timeoutMs: number;
+}): Promise<{ status: number; text: string; etag: string | null }> {
+  const sendNative = chrome.runtime.sendNativeMessage;
+  if (typeof sendNative !== "function") {
+    return Promise.reject(
+      new CubbyUnavailable("Cubby native Safari bridge is unavailable."),
+    );
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new CubbyUnavailable("Cubby request timed out."));
+    }, payload.timeoutMs + 5_000);
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    try {
+      sendNative(
+        "com.nickysemenza.cubby",
+        { type: "capture_fetch", ...payload },
+        (raw) => {
+          const lastError = chrome.runtime.lastError?.message;
+          if (lastError) {
+            finish(() => reject(new CubbyUnavailable(lastError)));
+            return;
+          }
+          const reply =
+            raw && typeof raw === "object"
+              ? (raw as SafariNativeFetchResponse)
+              : null;
+          if (!reply) {
+            finish(() =>
+              reject(
+                new CubbyUnavailable(
+                  "Empty response from Cubby Safari bridge.",
+                ),
+              ),
+            );
+            return;
+          }
+          const networkError = reply.networkError;
+          if (typeof networkError === "string" && networkError) {
+            finish(() => reject(new CubbyUnavailable(networkError)));
+            return;
+          }
+          if (
+            typeof reply.status !== "number" ||
+            !Number.isInteger(reply.status)
+          ) {
+            finish(() =>
+              reject(
+                new CubbyUnavailable(
+                  "Malformed response from Cubby Safari bridge.",
+                ),
+              ),
+            );
+            return;
+          }
+          const status = reply.status;
+          const text = typeof reply.body === "string" ? reply.body : "";
+          const etag =
+            typeof reply.etag === "string" && reply.etag ? reply.etag : null;
+          finish(() => resolve({ status, text, etag }));
+        },
+      );
+    } catch (error) {
+      finish(() =>
+        reject(
+          new CubbyUnavailable(
+            error instanceof Error ? error.message : "Cubby unreachable",
+          ),
+        ),
+      );
+    }
+  });
 }
 
 async function connected(connection: Connection) {
@@ -238,7 +346,12 @@ async function markSignedOut(connection: Connection) {
   }
 }
 
-/** Calls `<origin>/api/capture/<path>` using Better Auth's ambient session cookie. */
+/**
+ * Calls `<origin>/api/capture/<path>`.
+ * - Chrome uses Better Auth's ambient session cookie (`credentials: "include"`).
+ * - Safari proxies through `SafariWebExtensionHandler` (`sendNativeMessage`),
+ *   which authenticates via Cubby.app's Keychain bearer token.
+ */
 export async function cubby<T>(
   connection: Connection,
   path: string,
@@ -252,34 +365,56 @@ export async function cubby<T>(
   if (!isAllowedCaptureOrigin(connection.origin))
     throw new CubbyUnavailable("Cubby origin is not allowed by this build.");
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
-  let response: Response;
-  try {
-    response = await fetch(connection.origin + "/api/capture/" + path, {
+  const timeoutMs = init.timeout ?? REQUEST_TIMEOUT;
+  const requestHeaders: Record<string, string> = {
+    "x-cubby-browser-instance": connection.installationId,
+    "x-cubby-browser-label":
+      connection.deviceLabel?.trim() || defaultBrowserLabel(),
+    ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+    ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
+  };
+  const serializedBody =
+    init.body === undefined ? undefined : JSON.stringify(init.body);
+
+  let status: number;
+  let text: string;
+  let etag: string | null;
+  if (BROWSER_TARGET === "safari") {
+    const nativeResponse = await safariNativeFetch({
+      origin: connection.origin,
+      path,
       method,
-      headers: {
-        "x-cubby-browser-instance": connection.installationId,
-        "x-cubby-browser-label":
-          connection.deviceLabel?.trim() || defaultBrowserLabel(),
-        ...(init.body === undefined
-          ? {}
-          : { "content-type": "application/json" }),
-        ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
-      },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      credentials: "include",
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(init.timeout ?? REQUEST_TIMEOUT),
+      headers: requestHeaders,
+      ...(serializedBody === undefined ? {} : { body: serializedBody }),
+      timeoutMs,
     });
-  } catch (error) {
-    throw new CubbyUnavailable(
-      error instanceof Error ? error.message : "Cubby unreachable",
-    );
+    status = nativeResponse.status;
+    text = nativeResponse.text;
+    etag = nativeResponse.etag;
+  } else {
+    let response: Response;
+    try {
+      response = await fetch(connection.origin + "/api/capture/" + path, {
+        method,
+        headers: requestHeaders,
+        body: serializedBody,
+        credentials: "include",
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      throw new CubbyUnavailable(
+        error instanceof Error ? error.message : "Cubby unreachable",
+      );
+    }
+    status = response.status;
+    text =
+      status === 204 || status === 304
+        ? ""
+        : await response.text().catch(() => "");
+    etag = response.headers.get("etag");
   }
-  const text =
-    response.status === 204 || response.status === 304
-      ? ""
-      : await response.text().catch(() => "");
   let body = {} as ApiResult<T>["body"];
   if (text)
     try {
@@ -290,7 +425,7 @@ export async function cubby<T>(
   const revoked =
     TERMINAL_REFUSALS.has(body.error ?? "") ||
     (body as { status?: string }).status === "revoked";
-  const signedOut = !revoked && response.status === 401;
+  const signedOut = !revoked && status === 401;
   if (revoked) {
     await stopRevoked(
       connection,
@@ -300,10 +435,10 @@ export async function cubby<T>(
     await markSignedOut(connection);
   }
   return {
-    ok: response.ok,
-    status: response.status,
+    ok: status >= 200 && status < 300,
+    status,
     body,
-    etag: response.headers.get("etag"),
+    etag,
     revoked,
     signedOut,
   };

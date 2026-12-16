@@ -32,6 +32,7 @@ import type { ClipResult, ClipTargets } from "./clip.ts";
 import {
   ALLOW_LOCAL_ORIGINS,
   BROWSER_NAME,
+  BROWSER_TARGET,
   CAPTURE_ORIGINS,
   UPDATER_ENABLED,
 } from "./capture-origins.ts";
@@ -294,10 +295,15 @@ const liveRunStatusByCode = new Map<string, RunStatusResponse>();
 const lastRunProposalStatusByCode = new Map<string, string | null>();
 let runPollTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** The tab the popup describes: the active tab, unless it is this page. */
+/** The tab the popup describes: the active tab, unless it is this page or private. */
 async function currentTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url || tab.url.startsWith(chrome.runtime.getURL(""))) return null;
+  if (
+    !tab?.url ||
+    tab.incognito ||
+    tab.url.startsWith(chrome.runtime.getURL(""))
+  )
+    return null;
   return tab;
 }
 
@@ -707,6 +713,23 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
 
 let configSyncFailed = false;
 
+function connectionStatusLabel(
+  connection: ExtensionState["connection"],
+  hasConfig: boolean,
+  paused: boolean,
+  needsSignIn: boolean,
+): string {
+  if (!connection)
+    return ALLOW_LOCAL_ORIGINS ? "Select a Cubby server" : "Not configured";
+  if (connection.refusedAt)
+    return "Disabled: " + (connection.refusal ?? "Disabled in Cubby");
+  const signInPrompt =
+    BROWSER_TARGET === "safari" ? "Sign in to Cubby app" : "Sign in to Cubby";
+  if (connection.signedOut) return signInPrompt;
+  if (!hasConfig) return needsSignIn ? signInPrompt : "Connection unavailable";
+  return paused ? "Connected · Paused" : "Connected";
+}
+
 let revision = 0;
 async function render() {
   const version = ++revision;
@@ -724,9 +747,14 @@ async function render() {
   );
   const isDisabled = Boolean(connection?.refusedAt);
   connectPanel.hidden = usable && !!config && !configSyncFailed;
-  signinLink.hidden = !primaryOrigin || isDisabled;
-  if (primaryOrigin) {
+  signinLink.hidden =
+    (BROWSER_TARGET !== "safari" && !primaryOrigin) || isDisabled;
+  if (BROWSER_TARGET === "safari") {
+    signinLink.href = "cubby://";
+    signinLink.textContent = "Open Cubby app to sign in →";
+  } else if (primaryOrigin) {
     signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
+    signinLink.textContent = "Sign in to Cubby →";
   }
   retrySyncBtn.hidden =
     !connection || isDisabled || (usable && !!config && !configSyncFailed);
@@ -759,21 +787,12 @@ async function render() {
     resetMemberCachesOnConnectionChange(currentConnKey);
   }
   searchSection.hidden = !usable || !config;
-  connectionStatus.textContent = !connection
-    ? ALLOW_LOCAL_ORIGINS
-      ? "Select a Cubby server"
-      : "Not configured"
-    : isDisabled
-      ? "Disabled: " + (connection.refusal ?? "Disabled in Cubby")
-      : connection.signedOut
-        ? "Sign in to Cubby"
-        : !config
-          ? needsSignIn
-            ? "Sign in to Cubby"
-            : "Connection unavailable"
-          : state.paused
-            ? "Connected · Paused"
-            : "Connected";
+  connectionStatus.textContent = connectionStatusLabel(
+    connection,
+    Boolean(config),
+    state.paused,
+    needsSignIn,
+  );
   account.hidden = !usable || !config;
   account.textContent = config
     ? [connection?.deviceLabel ?? config.grant.deviceLabel, config.member.name]

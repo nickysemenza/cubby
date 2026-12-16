@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Node builtins-only Apple build/test check runner so macOS CI can run
 // `apple:host-tests` and `apple:simulator-build` without `pnpm install`.
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,15 +43,107 @@ export const appleBuildArguments = (
   "COMPILER_INDEX_STORE_ENABLE=NO",
 ];
 
+const verifySafariBundle = (appexPath: string, macOS: boolean) => {
+  const infoPlist = macOS
+    ? join(appexPath, "Contents/Info.plist")
+    : join(appexPath, "Info.plist");
+  const resourcesRoot = macOS
+    ? join(appexPath, "Contents/Resources")
+    : appexPath;
+  if (!existsSync(infoPlist)) {
+    throw new Error(
+      `Missing built Safari extension Info.plist at ${infoPlist}`,
+    );
+  }
+  const readKey = (key: string) =>
+    execFileSync("plutil", ["-extract", key, "raw", "-o", "-", infoPlist], {
+      encoding: "utf8",
+    }).trim();
+  const displayName = readKey("CFBundleDisplayName");
+  const keychainGroup = readKey("CubbySharedKeychainGroup");
+  if (!displayName) {
+    throw new Error(`${infoPlist} is missing CFBundleDisplayName`);
+  }
+  if (!keychainGroup || keychainGroup.startsWith("$(")) {
+    throw new Error(
+      `${infoPlist} has unresolved CubbySharedKeychainGroup: ${keychainGroup}`,
+    );
+  }
+  for (const file of [
+    "manifest.json",
+    "background.js",
+    "icon.svg",
+    "wasm/cubby_capture_bg.wasm",
+  ]) {
+    const fullPath = join(resourcesRoot, file);
+    if (!existsSync(fullPath)) {
+      throw new Error(`Missing Safari extension resource ${fullPath}`);
+    }
+  }
+};
+
 export const runBuildCheck = (scope: string | undefined) => {
-  if (scope !== "host" && scope !== "app")
-    throw new Error("build-check requires host or app");
-  const host = scope === "host";
+  if (scope !== "host" && scope !== "app" && scope !== "safari")
+    throw new Error("build-check requires host, safari, or app");
   const ci = !!process.env.CI;
-  const derived = host ? join(APPLE, "DerivedData-Host") : DERIVED;
   const sourcePackages = join(APPLE, "SourcePackages");
   // `checkApple` and CI already ran codegen before invoking `build-check`.
   process.env.CUBBY_GENERATE_DONE = "1";
+
+  if (scope === "safari") {
+    const derived = join(APPLE, "DerivedData-Safari");
+    const common = [
+      "-project",
+      PROJECT,
+      "-configuration",
+      "Debug",
+      ...appleBuildArguments(APPLE, derived, ci, sourcePackages),
+      ...(ci ? ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"] : []),
+      "CODE_SIGNING_ALLOWED=NO",
+    ];
+    runSyncChecked(
+      "xcodebuild",
+      [
+        ...common,
+        "-scheme",
+        "CubbySafariExtension-macOS",
+        "-destination",
+        "platform=macOS,arch=arm64",
+        "build",
+      ],
+      ROOT,
+    );
+    runSyncChecked(
+      "xcodebuild",
+      [
+        ...common,
+        "-scheme",
+        "CubbySafariExtension-iOS",
+        "-destination",
+        "generic/platform=iOS Simulator",
+        "ARCHS=arm64",
+        "ONLY_ACTIVE_ARCH=YES",
+        "EXCLUDED_ARCHS=x86_64",
+        "build",
+      ],
+      ROOT,
+    );
+    verifySafariBundle(
+      join(derived, "Build/Products/Debug/CubbySafariExtension-macOS.appex"),
+      true,
+    );
+    verifySafariBundle(
+      join(
+        derived,
+        "Build/Products/Debug-iphonesimulator/CubbySafariExtension-iOS.appex",
+      ),
+      false,
+    );
+    return;
+  }
+
+  const host = scope === "host";
+  const derived = host ? join(APPLE, "DerivedData-Host") : DERIVED;
   runSyncChecked(
     "xcodebuild",
     [

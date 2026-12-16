@@ -204,7 +204,9 @@ verify_archive() {
   [[ -f "$privacy_manifest" && -f "$embedded_profile" ]]
   # v1.0.7 archived fine but App Store Connect rejected the upload (90360)
   # because the Live Activity extension had no CFBundleDisplayName.
-  local extension extension_info
+  local extension extension_info extension_bundle_id
+  local expected_keychain_group="$team_id.com.nickysemenza.cubby.shared"
+  local safari_extension_count=0
   while IFS= read -r -d '' extension; do
     extension_info="$extension/Info.plist"
     [[ -f "$extension_info" ]] || extension_info="$extension/Contents/Info.plist"
@@ -212,7 +214,9 @@ verify_archive() {
       echo "error: $extension_info is missing CFBundleDisplayName" >&2
       exit 1
     }
-    if [[ "$(basename "$extension")" == CubbySafariExtension*.appex ]]; then
+    extension_bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$extension_info" 2>/dev/null || true)"
+    if [[ "$extension_bundle_id" == "$safari_extension_bundle_id" ]]; then
+      safari_extension_count=$((safari_extension_count + 1))
       local safari_res="$extension"
       [[ -d "$extension/Contents/Resources" ]] && safari_res="$extension/Contents/Resources"
       for required_file in manifest.json background.js icon.svg wasm/cubby_capture_bg.wasm; do
@@ -222,8 +226,7 @@ verify_archive() {
         }
       done
     fi
-    if [[ "$(basename "$extension")" == "CubbyLiveActivity.appex" ]]; then
-      local expected_keychain_group="$team_id.com.nickysemenza.cubby.shared"
+    if [[ "$extension_bundle_id" == "$safari_extension_bundle_id" || "$extension_bundle_id" == "$live_activity_bundle_id" ]]; then
       local app_keychain_group ext_keychain_group
       app_keychain_group="$(plutil -extract CubbySharedKeychainGroup raw -o - "$info" 2>/dev/null || true)"
       ext_keychain_group="$(plutil -extract CubbySharedKeychainGroup raw -o - "$extension_info" 2>/dev/null || true)"
@@ -237,6 +240,10 @@ verify_archive() {
       }
     fi
   done < <(find "$app" -name '*.appex' -type d -print0)
+  [[ "$safari_extension_count" -eq 1 ]] || {
+    echo "error: expected 1 embedded Safari extension ($safari_extension_bundle_id) in $app, found $safari_extension_count" >&2
+    exit 1
+  }
   codesign --verify --deep --strict --verbose=2 "$app"
   find "$archive/dSYMs" -name '*.dSYM' -print -quit | grep -q .
   xcrun dwarfdump --uuid "$archive/dSYMs/Cubby.app.dSYM"
