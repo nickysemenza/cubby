@@ -47,17 +47,20 @@ wasm-bindgen = "0.2"
 # cubby-ffi's scaffolding and its bindgen package must agree on one version.
 uniffi = "0.33"
 
+# Every member inherits this policy, including WASM and Apple builds.
+[workspace.lints.rust]
+warnings = "deny"
+
 # Mirror upstream ingredient-parser's gate. A panic at the wasm boundary is a
 # hard browser crash (wasm builds abort on panic), and at the FFI boundary
 # UniFFI's catch_unwind is only a last resort, so forbid the macros that produce
 # one in production code. recipebridge's tests opt out with a crate-level
-# `#![cfg_attr(test, allow(...))]`; cubby-ffi's do not. `uninlined_format_args`
-# warns on `format!("{}", x)`. CI runs clippy with `-D warnings`, so these bite.
+# `#![cfg_attr(test, allow(...))]`; cubby-ffi's do not.
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
-uninlined_format_args = "warn"
+uninlined_format_args = "deny"
 
 # Line numbers are kept for backtraces; full DWARF only inflated the shared
 # target dir.
