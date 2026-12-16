@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ingredient.workspace = true
-recipe-types.workspace = true
+recipe.workspace = true
 serde.workspace = true
 serde_json = "1.0"
 regex = { version = "1.13.1", default-features = false, features = ["std"] }
@@ -41,7 +41,7 @@ wasm = [
   "dep:serde-wasm-bindgen",
   "dep:console_error_panic_hook",
   "ingredient/wasm",
-  "recipe-types/wasm",
+  "recipe/wasm",
 ]
 
 [dev-dependencies]

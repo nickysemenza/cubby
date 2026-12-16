@@ -13,7 +13,7 @@ import {
   visit,
   type Harness,
 } from "./harness.ts";
-import { shopAccount, type MockContext } from "./mock-cubby.ts";
+import { shopAccount, type Call, type MockContext } from "./mock-cubby.ts";
 
 /**
  * The 0.15.0 companion on any store: config sync, live Cubby memory (exact +
@@ -171,7 +171,7 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
       title: `Order #${FIRST_ORDER} - Shop Example - Account`,
     });
 
-    await memory.getByRole("button", { name: "Check order" }).click();
+    await memory.getByRole("button", { name: "Repair with Pi" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
@@ -236,8 +236,12 @@ test("the order card offers Itemize, Review, and Investigate; Save order when Cu
       orderStatus: "held",
     });
     await popupFor(options, order);
+    await expect(memory).toContainText("Receipt held for review");
     await expect(
-      memory.getByRole("link", { name: "Review in Cubby ↗" }),
+      memory.getByRole("link", { name: "Review receipt in Cubby ↗" }),
+    ).toHaveAttribute("href", `${harness.mock.origin}/work?tab=engineering`);
+    await expect(
+      memory.getByRole("link", { name: "Open in Cubby ↗" }),
     ).toHaveAttribute("href", href);
 
     // No Purchase yet: the clipper saves the order.
@@ -479,6 +483,18 @@ test("an unseen product attaches to a Project with a note and an order list laun
   }
 });
 
+// Config refresh also wakes the command pump. No page or profile data
+// may ride along on its capability announcement.
+function pageIndependent(call: Call) {
+  if (call.path !== "/api/capture/commands/next") return false;
+  expect(call).toEqual({
+    path: "/api/capture/commands/next",
+    method: "POST",
+    body: { evidence: { version: 1, action: "claim" } },
+  });
+  return true;
+}
+
 test("the deny list keeps auth and denied pages unread, and the checkout badge stays local", async () => {
   const harness = await launch("consented");
   try {
@@ -502,7 +518,9 @@ test("the deny list keeps auth and denied pages unread, and the checkout badge s
     expect(
       harness.mock.calls
         .slice(before)
-        .filter((call) => !call.path.endsWith("/config")),
+        .filter(
+          (call) => !pageIndependent(call) && !call.path.endsWith("/config"),
+        ),
     ).toEqual([]);
 
     for (const page of [auth, blocked]) {
@@ -528,7 +546,11 @@ test("the deny list keeps auth and denied pages unread, and the checkout badge s
       expect(
         harness.mock.calls
           .slice(sent)
-          .filter((call) => !/\/(?:config|heartbeat)$/u.test(call.path)),
+          .filter(
+            (call) =>
+              !pageIndependent(call) &&
+              !/\/(?:config|heartbeat)$/u.test(call.path),
+          ),
       ).toEqual([]);
     }
   } finally {

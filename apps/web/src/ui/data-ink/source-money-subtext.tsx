@@ -79,10 +79,7 @@ export function readSourceMoneyMeta(
     fxRate,
   } = parsed.data;
 
-  if (
-    entity === "purchase" &&
-    (fieldKey === "statedTotal" || fieldKey === "expenseTotal")
-  ) {
+  if (entity === "purchase" && fieldKey === "statedTotal") {
     if (sourceStatedTotalMinor == null) return null;
     return {
       sourceCurrency,

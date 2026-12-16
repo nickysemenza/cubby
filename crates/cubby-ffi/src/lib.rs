@@ -11,13 +11,19 @@
 uniffi::setup_scaffolding!();
 
 mod display;
+mod food;
 mod ingredient;
 mod isbn;
 mod photo_hash;
+mod recipe_portion;
 mod scaling;
+mod servings;
 
 pub use display::*;
+pub use food::*;
 pub use ingredient::*;
 pub use isbn::*;
 pub use photo_hash::*;
+pub use recipe_portion::*;
 pub use scaling::*;
+pub use servings::*;

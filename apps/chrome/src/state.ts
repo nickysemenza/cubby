@@ -278,7 +278,7 @@ export const sameConnection = (
 
 export async function writeConnection(
   connection: Connection | null,
-  options: { onlyForOrigin?: string } = {},
+  options: { onlyForOrigin?: string; onlyForGrantId?: string } = {},
 ): Promise<boolean> {
   if (connection && !isAllowedCaptureOrigin(connection.origin))
     throw new Error("Cubby origin is not allowed by this build.");
@@ -289,6 +289,11 @@ export async function writeConnection(
       current.connection &&
       !current.connection.refusedAt &&
       current.connection.origin !== options.onlyForOrigin
+    )
+      return false;
+    if (
+      options.onlyForGrantId &&
+      (current.config?.config.grant.id ?? null) !== options.onlyForGrantId
     )
       return false;
     if (
@@ -478,6 +483,10 @@ export type ActiveRun = {
   runShortcode: string;
   runUrl: string;
   targetLabel: string;
+  targetKind?: "purchase" | "vendor_account" | "product";
+  targetShortcode?: string;
+  /** Optional HTTPS thumbnail from the page the Run started on. */
+  imageUrl?: string | null;
   startedAt: number;
   /** True once Cubby reports completed, failed, or cancelled (no longer blocks updates). */
   terminal?: boolean;
@@ -676,4 +685,21 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
   } catch {
     return false;
   }
+}
+
+const carrierSites = ["ups", "usps", "fedex"] as const;
+export async function enabledCarriers(grantId: string) {
+  const key = "tracking:" + grantId;
+  const value: unknown = (await chrome.storage.local.get(key))[key];
+  return carrierSites.filter(
+    (site) => Array.isArray(value) && value.includes(site),
+  );
+}
+
+export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
+  const key = site + ":" + grantId;
+  const value: unknown = (await chrome.storage.local.get(key))[key];
+  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
+    ? value
+    : undefined;
 }

@@ -6,8 +6,8 @@ import SwiftUI
 
 /// The Meal Summary: the meal's photos, then Matrix | Menu, then each batch's yield and portions.
 /// Matrix is the workbench before cooking (each recipe at its
-/// meal scale, the ingredient × recipe cross-tab with a unit switch and a Have | Buy pantry
-/// override, the recipe cost beside the meal's energy, and each diner's macros). Menu is the
+/// meal scale, the ingredient × recipe checklist with a unit switch, the recipe cost
+/// beside the meal's energy, and each diner's macros). Menu is the
 /// table card after (courses in serif, what else was eaten and by whom, the diners' plates).
 /// Matrix leads for a meal still ahead; Menu for one already eaten.
 package struct MealSummaryView: View {
@@ -110,7 +110,7 @@ private struct MealMatrixLens: View {
     @State private var plans: [String: RecipeCookPlan] = [:]
     @State private var failure: String?
     @State private var units: MealUnitPreference = .match
-    @State private var have: Set<String> = []
+    @State private var checked: Set<String> = []
 
     private var groupsByRecipe: Bool { typeSize >= .xxLarge }
 
@@ -121,6 +121,14 @@ private struct MealMatrixLens: View {
             }
             recipeStrip
             matrix
+            if !facts.recipes.isEmpty {
+                OpenOnWebButton(
+                    target: .route(
+                        path: "/meals/shopping-list",
+                        query: facts.day.value.map { ["from": $0, "to": $0, "view": "matrix"] }
+                            ?? ["view": "matrix"]),
+                    label: "Open stock-aware shopping list on web")
+            }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 SummaryBlockHeader("Per diner")
                 MealNutritionSlot(mealID: mealID)
@@ -151,11 +159,10 @@ private struct MealMatrixLens: View {
         let rows = MealMatrixRow.rows(recipes: facts.recipes, plans: plans)
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Ingredient × recipe") {
-                    Text("Buy \(rows.filter { !have.contains($0.id) }.count)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
+                SummaryBlockHeader("Recipe checklist")
+                Text("Check off recipe ingredients here. Checks reset when you leave this view.")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                 if groupsByRecipe {
                     Picker("Units", selection: $units) {
                         ForEach(MealUnitPreference.allCases, id: \.self) { unit in
@@ -172,10 +179,7 @@ private struct MealMatrixLens: View {
                 }
                 MealMatrixGrid(
                     recipes: facts.recipes, rows: rows, units: units, groupsByRecipe: groupsByRecipe,
-                    have: $have)
-                Text("Have | Buy is a planning override here; recorded stock is unchanged.")
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    checked: $checked)
             }
         } else if let failure {
             InlineLoadFailure(message: failure) { await loadPlans() }
@@ -288,7 +292,7 @@ private struct MealMatrixGrid: View {
     let rows: [MealMatrixRow]
     let units: MealUnitPreference
     let groupsByRecipe: Bool
-    @Binding var have: Set<String>
+    @Binding var checked: Set<String>
     @Environment(\.layoutDirection) private var layoutDirection
     @ScaledMetric(relativeTo: .subheadline) private var ingredientWidth: CGFloat = 116
     @ScaledMetric(relativeTo: .subheadline) private var recipeWidth: CGFloat = 132
@@ -312,7 +316,7 @@ private struct MealMatrixGrid: View {
                     ForEach(recipes) { recipe in
                         recipeColumn { Text(recipe.name).accessibilityAddTraits(.isHeader) }
                     }
-                    Text("Pantry").padding(.leading, CubbyTokens.Space.md)
+                    Text("Checklist").padding(.leading, CubbyTokens.Space.md)
                 }
                 .font(.cubbyLabel)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -342,7 +346,7 @@ private struct MealMatrixGrid: View {
                                         "\(row.name), \(recipe.name), \(amount ?? "Not used")")
                             }
                         }
-                        pantryToggle(row)
+                        checklistToggle(row)
                             .padding(.leading, CubbyTokens.Space.md)
                     }
                 }
@@ -400,7 +404,7 @@ private struct MealMatrixGrid: View {
                                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                                 }
                                 .accessibilityElement(children: .combine)
-                                pantryToggle(row)
+                                checklistToggle(row)
                             }
                         }
                     }
@@ -420,23 +424,23 @@ private struct MealMatrixGrid: View {
         return amounts.isEmpty ? "Amount not specified" : amounts.joined(separator: " + ")
     }
 
-    private func pantryToggle(_ row: MealMatrixRow) -> some View {
-        let owned = have.contains(row.id)
+    private func checklistToggle(_ row: MealMatrixRow) -> some View {
+        let isChecked = checked.contains(row.id)
         return Button {
-            if owned { have.remove(row.id) } else { have.insert(row.id) }
+            if isChecked { checked.remove(row.id) } else { checked.insert(row.id) }
         } label: {
             HStack(spacing: 3) {
-                Image(.checkbox).symbolVariant(owned ? .fill : .none).font(.caption2)
-                Text(owned ? "Have" : "Buy")
+                Image(.checkbox).symbolVariant(isChecked ? .fill : .none).font(.caption2)
+                Text(isChecked ? "Checked" : "Unchecked")
             }
             .font(.cubbyLabel)
-            .foregroundStyle(owned ? CubbyTokens.positive : CubbyTokens.foreground)
+            .foregroundStyle(isChecked ? CubbyTokens.positive : CubbyTokens.foreground)
             .frame(minWidth: 56, minHeight: CubbyTokens.hitTarget, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(row.name): \(owned ? "have" : "buy")")
-        .accessibilityHint("Toggles have or buy")
+        .accessibilityLabel(row.name)
+        .accessibilityValue(isChecked ? "Checked" : "Unchecked")
     }
 }
 

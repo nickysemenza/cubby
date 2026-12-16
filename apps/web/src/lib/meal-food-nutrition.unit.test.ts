@@ -13,6 +13,33 @@ import { aggregateTotals } from "./nutrition-estimates";
 import { makeProduct } from "./recipe-costing.fixtures";
 
 describe("food logging amounts", () => {
+  it("follows a stored serving through slices to grams", () => {
+    const product = makeProduct("Example loaf", {
+      mappings: [
+        { a: { value: 1, unit: "serving" }, b: { value: 2, unit: "slice" } },
+        { a: { value: 3, unit: "slice" }, b: { value: 90, unit: "g" } },
+      ],
+    });
+    expect(productServingGrams(product)).toBe(60);
+  });
+
+  it("uses an NLEA reference for servings without changing household units", () => {
+    const product = makeProduct("Example fruit", {
+      nutrientsPer100: { "208": 50 },
+    });
+    product.food!.portionInfoRaw = [
+      { amount: 1, modifier: "medium", gram_weight: 90 },
+      { amount: 1, modifier: "NLEA serving", gram_weight: 120 },
+    ];
+    expect(productServingGrams(product)).toBe(120);
+    const result = calculateFoodAmount(
+      { value: 1.5, unit: "serving" },
+      { kind: "product", product },
+    );
+    expect(result.grams).toBe(180);
+    expect(result.totals.nutrition.kcal).toMatchObject({ lower: 90 });
+  });
+
   it("uses a USDA label serving without requiring household text", () => {
     const product = makeProduct("Example cereal", {
       nutrientsPer100: { "208": 400, "203": 10 },

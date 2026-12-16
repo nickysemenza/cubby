@@ -109,16 +109,16 @@
         "{workspaceRoot}/apps/chrome/scripts/build.ts",
         "{workspaceRoot}/apps/chrome/src/**/*",
         "{workspaceRoot}/apps/web/public/favicon.svg",
-        "{workspaceRoot}/packages/shared/src/browser-domains.ts",
-        "{workspaceRoot}/packages/shared/src/browser-capture.ts",
-        "{workspaceRoot}/packages/shared/src/sha256.ts",
+        "{workspaceRoot}/packages/schemas/src/browser-evidence.ts",
+        "{workspaceRoot}/packages/schemas/src/identifier-fields.ts",
+        "{workspaceRoot}/packages/shared/src/**/*.ts",
         "{workspaceRoot}/packages/design-tokens/brand.css",
         "{workspaceRoot}/packages/design-tokens/orchard.css",
         {
           "dependentTasksOutputFiles": "packages/wasm/capture-web/**/*"
         },
         { "runtime": "node --version" },
-        { "externalDependencies": [] }
+        { "externalDependencies": ["esbuild", "zod"] }
       ],
       "outputs": ["{workspaceRoot}/apps/apple/App/SafariExtension/dist"]
     },

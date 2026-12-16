@@ -259,7 +259,19 @@ struct MacroRollup: Hashable, Sendable {
     init() {}
 
     init(foods: some Sequence<MealNutritionFood>) {
-        for food in foods { add(food: food) }
+        self = Self.aggregate(foods.map(Self.init(food:)))
+    }
+
+    private init(food: MealNutritionFood) {
+        self.init(totals: food.totals)
+        entryCount = 1
+        hasEstimates = food.isEstimate
+    }
+
+    private init(totals: MealTotals?) {
+        for nutrient in DiaryNutrient.allCases {
+            self[nutrient] = totals.map(nutrient.amount) ?? .missing
+        }
     }
 
     /// A manual entry: each figure the person left blank is missing, not zero.
@@ -272,11 +284,7 @@ struct MacroRollup: Hashable, Sendable {
     }
 
     mutating func add(food: MealNutritionFood) {
-        entryCount += 1
-        if food.isEstimate { hasEstimates = true }
-        for nutrient in DiaryNutrient.allCases {
-            self[nutrient] += food.totals.map(nutrient.amount) ?? .missing
-        }
+        self = self + Self(food: food)
     }
 
     /// Undecoded `totals` from a record payload.
@@ -291,27 +299,50 @@ struct MacroRollup: Hashable, Sendable {
     }
 
     mutating func add(totals: MealTotals) {
-        for nutrient in DiaryNutrient.allCases { self[nutrient] += nutrient.amount(in: totals) }
+        self = self + Self(totals: totals)
     }
 
     static func + (lhs: Self, rhs: Self) -> Self {
-        var sum = lhs
-        for nutrient in DiaryNutrient.allCases { sum[nutrient] += rhs[nutrient] }
-        sum.hasEstimates = lhs.hasEstimates || rhs.hasEstimates
-        sum.entryCount += rhs.entryCount
+        aggregate([lhs, rhs])
+    }
+
+    private var estimates: [String: MeasureEstimate] {
+        var estimates: [String: MeasureEstimate] = [:]
+        for nutrient in DiaryNutrient.allCases {
+            estimates[nutrient.manualKey] = self[nutrient].estimate
+        }
+        return estimates
+    }
+
+    private static func aggregate(_ rollups: [Self]) -> Self {
+        guard rollups.count > 1 else { return rollups.first ?? Self() }
+        var sum = Self()
+        sum.hasEstimates = rollups.contains(where: \.hasEstimates)
+        sum.entryCount = rollups.reduce(0) { $0 + $1.entryCount }
+        let estimates = RecipeScaling.aggregateNutrition(rollups.map(\.estimates))
+        for nutrient in DiaryNutrient.allCases {
+            let sources = rollups.lazy.map { $0[nutrient] }.filter { !$0.isEmpty }
+            guard let first = sources.first else { continue }
+            sum[nutrient] =
+                sources.dropFirst().isEmpty
+                ? first : MeasuredAmount(aggregated: estimates[nutrient.manualKey], sources: sources)
+        }
         return sum
     }
 
-    func scaled(by factor: Double) -> Self {
+    func scaled(by factor: Double, upperFactor: Double? = nil) -> Self {
+        guard factor != 1 || (upperFactor ?? 1) != 1 else { return self }
+        let estimates = self.estimates
+        guard !estimates.isEmpty else { return self }
+        let result = RecipeScaling.scaleNutritionTotals(
+            nutrition: estimates, by: factor, upperFactor: upperFactor)
         var scaled = self
-        for nutrient in DiaryNutrient.allCases { scaled[nutrient] = self[nutrient].scaled(by: factor) }
+        for nutrient in DiaryNutrient.allCases {
+            if let estimate = result.nutrition[nutrient.manualKey] {
+                scaled[nutrient].replaceScaledEstimate(estimate)
+            }
+        }
         return scaled
-    }
-
-    func divided(by shares: MeasuredBounds) -> Self {
-        var share = self
-        for nutrient in DiaryNutrient.allCases { share[nutrient] = self[nutrient].divided(by: shares) }
-        return share
     }
 
     func label(_ nutrient: DiaryNutrient) -> String {
@@ -527,6 +558,7 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
     let scale: Double
     let recipeServings: MeasuredBounds?
     let recipeYieldGrams: MeasuredBounds?
+    let recipeYields: [IngredientParser.Amount]
     let actualYieldGrams: Int?
     let estimatedYieldGrams: Int?
     let sharedGrams: Int
@@ -545,7 +577,7 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
         BatchNutrition(
             totals: batch,
             yieldGrams: effectiveYieldGrams,
-            servings: recipeServings?.scaled(by: scale))
+            servings: recipeServings, yields: recipeYields, scale: scale)
     }
 }
 
@@ -554,23 +586,39 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
 struct BatchNutrition: Hashable, Sendable {
     var totals: MacroRollup
     var yieldGrams: MeasuredBounds?
-    var servings: MeasuredBounds?
+    private let recipeServings: MeasuredBounds?
+    private let yields: [IngredientParser.Amount]
+    private let scale: Double
 
-    /// One portion's share of the batch. Nil when nothing says how much of the batch it is.
-    func portion(_ value: Double, unit: String) -> MacroRollup? {
-        guard value > 0, value.isFinite else { return nil }
-        switch unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "g", "gram", "grams": return share(value, of: yieldGrams)
-        case "oz": return share(value * 28.349523125, of: yieldGrams)
-        case "serving", "servings", "portion", "portions": return share(value, of: servings)
-        case "batch": return totals.scaled(by: value)
-        default: return nil
-        }
+    /// Servings and yields are authored at 1×. The cooked weight and totals are at preparation scale.
+    init(
+        totals: MacroRollup, yieldGrams: MeasuredBounds?, servings: MeasuredBounds?,
+        yields: [IngredientParser.Amount] = [], scale: Double = 1
+    ) {
+        self.totals = totals
+        self.yieldGrams = yieldGrams
+        self.recipeServings = servings
+        self.yields = yields
+        self.scale = scale
     }
 
-    private func share(_ value: Double, of yield: MeasuredBounds?) -> MacroRollup? {
-        guard let yield, yield.lower > 0 else { return nil }
-        return totals.scaled(by: value).divided(by: yield)
+    var servings: MeasuredBounds? { recipeServings?.scaled(by: scale) }
+
+    /// One portion's share of the batch. Nil when nothing says how much of the batch it is.
+    func portion(_ value: Double, unit: String, upperValue: Double? = nil) -> MacroRollup? {
+        guard
+            let factor = RecipePortion.factor(
+                for: .init(unit: unit, value: value, upperValue: upperValue),
+                yieldGrams: yieldGrams?.portionBounds, yields: yields,
+                servings: recipeServings?.portionBounds, scale: scale)
+        else { return nil }
+        return totals.scaled(by: factor.lower, upperFactor: factor.upper)
+    }
+}
+
+extension MeasuredBounds {
+    var portionBounds: RecipePortion.Bounds {
+        .init(lower: lower, upper: isPoint ? nil : upper)
     }
 }
 
@@ -582,13 +630,20 @@ extension GetMealPreparationsOutPreparationsItem {
             } else {
                 nil
             }
+        let yields: [IngredientParser.Amount] =
+            recipeYield.map { amount in
+                [.init(unit: amount.unit, value: amount.value, upperValue: amount.upperValue)]
+                    + (amount.equivalents ?? []).map {
+                        .init(unit: $0.unit, value: $0.value, upperValue: $0.upperValue)
+                    }
+            } ?? []
         var batchTotals = MacroRollup()
         batchTotals.add(totals: totals)
         return BatchNutrition(
             totals: batchTotals, yieldGrams: yield,
             servings: recipeServings.map {
-                MeasuredBounds(lower: $0, upper: recipeServingsUpper).scaled(by: scale)
-            })
+                MeasuredBounds(lower: $0, upper: recipeServingsUpper)
+            }, yields: yields, scale: scale)
     }
 }
 
@@ -723,7 +778,9 @@ enum MealHistoryExtractor {
                         mealRecipeID: mealRecipeID, sourceMealID: row.id,
                         sourceMealDate: mealDate, sourceMealName: mealName,
                         recipeID: recipeID, recipeName: recipeName, scale: scale,
-                        recipeServings: servings, recipeYieldGrams: yield, actualYieldGrams: actualYield,
+                        recipeServings: servings, recipeYieldGrams: yield,
+                        recipeYields: RecipeSummaryModel.yieldAmounts(in: recipe),
+                        actualYieldGrams: actualYield,
                         estimatedYieldGrams: estimatedYield, sharedGrams: sharedGrams,
                         isClosed: isClosed, batch: MacroRollup(json: item["scaledTotals"])))
             }

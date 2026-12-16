@@ -32,7 +32,7 @@ const spentCalls = z.array(
 );
 
 /** A cited answer from the search model's text, else null. */
-function parseWebResearchAnswer(text: string): WebResearchAnswer | null {
+export function parseWebResearchAnswer(text: string): WebResearchAnswer | null {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) return null;

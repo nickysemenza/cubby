@@ -1,4 +1,4 @@
-//! Display formatting and estimate-scaling UniFFI exports backed by `recipebridge`.
+//! Display formatting and estimate arithmetic UniFFI exports backed by `recipebridge`.
 
 /// Which rounding convention a compact nutrition figure uses; mirrors
 /// `recipebridge::WCompactUnit`.
@@ -108,7 +108,7 @@ impl From<recipebridge::WMeasureEstimate> for EstimateFigure {
     }
 }
 
-/// Full-fidelity coverage record for `scale_estimate` / `scale_nutrition_totals`.
+/// Full-fidelity contributor and alternative coverage for estimate arithmetic.
 #[derive(uniffi::Record, Clone, Default, Debug, PartialEq)]
 pub struct EstimateCoverage {
     pub covered: u32,
@@ -205,7 +205,7 @@ impl From<recipebridge::WPendingReason> for PendingReason {
     }
 }
 
-/// Full-fidelity estimate record mirroring `recipebridge::WMeasureEstimate` for scaling.
+/// Full-fidelity estimate record mirroring `recipebridge::WMeasureEstimate`.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum MeasureEstimateRecord {
     Complete {
@@ -456,34 +456,118 @@ pub fn scale_nutrition_totals(
     lower_factor: f64,
     upper_factor: Option<f64>,
 ) -> NutritionTotalsRecord {
-    let w_totals = recipebridge::WNutritionTotals {
-        cost: totals.cost.into(),
-        nutrition: totals
-            .nutrition
-            .into_iter()
-            .map(|entry| recipebridge::WNamedEstimate {
-                code: entry.code,
-                estimate: entry.estimate.into(),
-            })
-            .collect(),
-    };
-    let scaled = recipebridge::scale_nutrition_totals(w_totals, lower_factor, upper_factor);
-    NutritionTotalsRecord {
-        cost: scaled.cost.into(),
-        nutrition: scaled
-            .nutrition
-            .into_iter()
-            .map(|entry| NamedEstimateRecord {
-                code: entry.code,
-                estimate: entry.estimate.into(),
-            })
-            .collect(),
+    recipebridge::scale_nutrition_totals(totals.into(), lower_factor, upper_factor).into()
+}
+
+/// Aggregate a set of estimates with the same range and coverage rules as web.
+#[uniffi::export]
+pub fn aggregate_estimates(entries: Vec<MeasureEstimateRecord>) -> MeasureEstimateRecord {
+    recipebridge::aggregate_estimates(recipebridge::WMeasureEstimates(
+        entries.into_iter().map(Into::into).collect(),
+    ))
+    .into()
+}
+
+/// Aggregate cost and each named nutrient across contributors in one call.
+#[uniffi::export]
+pub fn aggregate_nutrition_totals(entries: Vec<NutritionTotalsRecord>) -> NutritionTotalsRecord {
+    recipebridge::aggregate_nutrition_totals(recipebridge::WNutritionTotalsList(
+        entries.into_iter().map(Into::into).collect(),
+    ))
+    .into()
+}
+
+impl From<NutritionTotalsRecord> for recipebridge::WNutritionTotals {
+    fn from(totals: NutritionTotalsRecord) -> Self {
+        Self {
+            cost: totals.cost.into(),
+            nutrition: totals
+                .nutrition
+                .into_iter()
+                .map(|entry| recipebridge::WNamedEstimate {
+                    code: entry.code,
+                    estimate: entry.estimate.into(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<recipebridge::WNutritionTotals> for NutritionTotalsRecord {
+    fn from(totals: recipebridge::WNutritionTotals) -> Self {
+        Self {
+            cost: totals.cost.into(),
+            nutrition: totals
+                .nutrition
+                .into_iter()
+                .map(|entry| NamedEstimateRecord {
+                    code: entry.code,
+                    estimate: entry.estimate.into(),
+                })
+                .collect(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aggregated_totals_preserve_bounds_and_evidence() {
+        let alternatives = MeasureEstimateRecord::Complete {
+            lower: 100.0,
+            upper: Some(140.0),
+            coverage: EstimateCoverage {
+                covered: 1,
+                total: 1,
+                alternatives_covered: Some(2),
+                alternatives_total: Some(3),
+                mean: Some(120.0),
+                lower_product_id: Some("product-a".to_string()),
+                upper_product_id: Some("product-b".to_string()),
+                ..Default::default()
+            },
+        };
+        let missing = MeasureEstimateRecord::Unavailable {
+            reason: UnavailableReason::NoData,
+            coverage: None,
+        };
+        let entry = |estimate| NutritionTotalsRecord {
+            cost: MeasureEstimateRecord::Unavailable {
+                reason: UnavailableReason::NotApplicable,
+                coverage: None,
+            },
+            nutrition: vec![NamedEstimateRecord {
+                code: "kcal".to_string(),
+                estimate,
+            }],
+        };
+        let aggregated =
+            aggregate_nutrition_totals(vec![entry(alternatives.clone()), entry(missing.clone())]);
+        assert_eq!(
+            aggregated.nutrition[0].estimate,
+            aggregate_estimates(vec![alternatives, missing])
+        );
+        let scaled = scale_nutrition_totals(aggregated, 0.5, None);
+        assert_eq!(
+            scaled.nutrition[0].estimate,
+            MeasureEstimateRecord::Partial {
+                lower: 50.0,
+                upper: Some(70.0),
+                coverage: EstimateCoverage {
+                    covered: 1,
+                    total: 2,
+                    alternatives_covered: Some(2),
+                    alternatives_total: Some(3),
+                    mean: Some(60.0),
+                    lower_product_id: Some("product-a".to_string()),
+                    upper_product_id: Some("product-b".to_string()),
+                    ..Default::default()
+                },
+            },
+        );
+    }
 
     #[test]
     fn display_exports_are_wired_to_the_shared_formatters() {

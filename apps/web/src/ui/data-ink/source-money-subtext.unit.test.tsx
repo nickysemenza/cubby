@@ -71,4 +71,15 @@ describe("SourceMoneySubtext", () => {
       }),
     ).toBeNull();
   });
+
+  it("omits the purchase source total from the itemized expense total", () => {
+    expect(
+      readSourceMoneyMeta("purchase", "expenseTotal", {
+        sourceCurrency: "EUR",
+        sourceStatedTotalMinor: 4800,
+        fxStatus: "settled",
+        fxRate: 1.16275,
+      }),
+    ).toBeNull();
+  });
 });

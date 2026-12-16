@@ -1,9 +1,5 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { recipeTopLevel, type SectionIngredient } from "@cubby/schemas/recipe";
-import {
-  recipeServingBoundsForRead,
-  resolveRecipeServingBounds,
-} from "@cubby/schemas/recipe-shared";
 import { testCompleteDataQuality, testShortcode } from "@cubby/schemas/testing";
 import { expect, it } from "vite-plus/test";
 
@@ -12,6 +8,10 @@ import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { servingBasisFixture } from "~/features/recipe/recipe-read.fixtures";
 import { scaleEstimate } from "~/lib/nutrition-estimates";
+import {
+  recipeServingBoundsForRead,
+  resolveRecipeServingBounds,
+} from "~/lib/recipe-servings";
 
 import {
   buildRecipeKicker,

@@ -4,18 +4,27 @@ import CubbyKit
 import SwiftUI
 
 enum FoodIdentityPresentation {
-    static func usdaBasisUnit(_ raw: JSONValue) -> String {
-        if let basis = raw["inferredUnitMappings"]?.arrayValue?.first(where: {
-            $0["source"]?.stringValue == "USDA nutrition"
-        })?["a"]?["unit"]?.stringValue {
-            return basis
-        }
-        let servingUnit = raw["brandedFoodInfo"]?["serving"]?["serving_size_unit"]?.stringValue?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["ml", "mlt", "mc"].contains(servingUnit ?? "") ? "ml" : "g"
+    static func usdaBasis(_ raw: JSONValue) -> (unit: String, serving: Double?) {
+        let label = raw["brandedFoodInfo"]?["serving"]
+        return RecipeScaling.foodBasis(
+            size: label?["serving_size"]?.doubleValue, unit: label?["serving_size_unit"]?.stringValue,
+            portions: (raw["portionInfoRaw"]?.arrayValue ?? []).compactMap { row in
+                guard let amount = row["amount"]?.doubleValue, let grams = row["gram_weight"]?.doubleValue
+                else { return nil }
+                return (amount, row["modifier"]?.stringValue, grams)
+            })
     }
 
-    static func usdaFacts(_ raw: JSONValue, kcalPer100: Double?) -> [String] {
+    static func usdaNutrients(_ raw: JSONValue) -> [String: Double] {
+        let values = raw["nutritionInfo"]?["nutrientsPer100"]
+        return ["kcal": "208", "protein": "203", "carbs": "205", "fat": "204", "fiber": "291"]
+            .compactMapValues { values?[$0]?.doubleValue }
+    }
+
+    static func usdaFacts(
+        _ raw: JSONValue, kcalPer100: Double?, resolved: (unit: String, serving: Double?)? = nil
+    ) -> [String] {
+        let basis = resolved ?? usdaBasis(raw)
         let brand = raw["brandedFoodInfo"]
         let info = raw["foodInfo"]
         let serving = brand?["serving"]
@@ -33,7 +42,10 @@ enum FoodIdentityPresentation {
         let servingSize = serving?["serving_size"]?.doubleValue
         let servingUnit = serving?["serving_size_unit"]?.stringValue
         let servingLabel: String?
-        if let servingSize, let servingUnit, servingSize > 0, !servingUnit.isEmpty {
+        if let amount = basis.serving {
+            let label = brand?["serving"] == nil ? "USDA reference serving" : "Serving"
+            servingLabel = "\(label): \(ValueFormat.amount(unit: basis.unit, value: amount))"
+        } else if let servingSize, let servingUnit, servingSize > 0, !servingUnit.isEmpty {
             servingLabel = "Serving: \(ValueFormat.amount(unit: servingUnit, value: servingSize))"
         } else {
             servingLabel = serving?["household_serving_fulltext"]?.stringValue
@@ -41,7 +53,7 @@ enum FoodIdentityPresentation {
         return [
             brandName.flatMap { $0.isEmpty ? nil : $0 } ?? brandOwner,
             dataTypeLabel,
-            kcalPer100.map { "\(NutritionFormat.kcal($0)) kcal / 100 \(usdaBasisUnit(raw))" },
+            kcalPer100.map { "\(NutritionFormat.kcal($0)) kcal / 100 \(basis.unit)" },
             servingLabel,
         ].compactMap { $0 }.filter { !$0.isEmpty }
     }
@@ -67,6 +79,8 @@ enum FoodIdentityPresentation {
         }?["amount"]?.doubleValue
         let brand = raw.recordValue("brandName")?.stringValue ?? ingredientProduct?["brandName"]?.stringValue
         let usda = display?["usda"]
+        let food = raw.recordValue("food")
+        let resolved = food.map(usdaBasis)
         let servingWeight = packageServingWeight(raw)
         let labelNutrients = raw.recordValue("labelNutrition")?["nutrients"]
         let facts = [
@@ -80,29 +94,14 @@ enum FoodIdentityPresentation {
             source: source, basis: basis, facts: facts, hasCalories: kcal != nil,
             servingWeight: servingWeight,
             reference: reference,
-            labelServingNutrients: labelNutrients?.objectValue?.compactMapValues(\.doubleValue))
+            labelServingNutrients: labelNutrients?.objectValue?.compactMapValues(\.doubleValue),
+            usdaPer100: labelNutrients?.objectValue == nil ? food.map(usdaNutrients) ?? [:] : [:],
+            usdaUnit: resolved?.unit,
+            usdaServing: resolved?.serving)
     }
 
     static func packageServingWeight(_ raw: JSONValue) -> Double? {
-        if let grams = raw.recordValue("labelNutrition")?["servingGrams"]?.doubleValue,
-            grams.isFinite, grams > 0
-        {
-            return grams
-        }
-        for mapping in raw.recordValue("unitMappings")?.arrayValue ?? [] {
-            for (portion, mass) in [(mapping["a"], mapping["b"]), (mapping["b"], mapping["a"])] {
-                guard let portion, let mass,
-                    ["serving", "servings"].contains(portion["unit"]?.stringValue?.lowercased() ?? ""),
-                    mass["unit"]?.stringValue == "g",
-                    let count = portion["value"]?.doubleValue, count.isFinite, count > 0,
-                    let grams = mass["value"]?.doubleValue, grams.isFinite, grams > 0,
-                    portion["upperValue"] == nil || portion["upperValue"] == .null,
-                    mass["upperValue"] == nil || mass["upperValue"] == .null
-                else { continue }
-                return grams / count
-            }
-        }
-        return nil
+        ServingResolution.productGrams(raw)
     }
 
     static func day(_ value: String) -> String {
@@ -198,12 +197,30 @@ struct CatalogFoodNutrition {
     let reference: RecordSelection?
     var ingredientComparison: IngredientNutritionComparison?
     var labelServingNutrients: [String: Double]?
+    var usdaPer100: [String: Double] = [:]
+    var usdaUnit: String?
+    var usdaServing: Double?
 
     func preview(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
         if let ingredientComparison {
             return ingredientComparison.preview(quantity: quantity, unit: unit, estimated: estimated)
         }
-        guard quantity.isFinite, quantity > 0, let labelServingNutrients,
+        guard quantity.isFinite, quantity > 0 else { return nil }
+        if !usdaPer100.isEmpty, let usdaUnit {
+            let amount: Double
+            if unit == usdaUnit {
+                amount = quantity
+            } else if ["serving", "servings"].contains(unit),
+                let size = usdaUnit == "g" ? servingWeight : usdaServing
+            {
+                amount = RecipeScaling.servingAmount(size, unit: usdaUnit, count: quantity)
+            } else {
+                return nil
+            }
+            return MacroRollup(
+                manual: RecipeScaling.foodNutrients(usdaPer100, by: amount / 100), isEstimate: estimated)
+        }
+        guard let labelServingNutrients,
             !labelServingNutrients.isEmpty, let servingWeight, servingWeight > 0
         else { return nil }
         let factor: Double
@@ -212,7 +229,8 @@ struct CatalogFoodNutrition {
         case "g": factor = quantity / servingWeight
         default: return nil
         }
-        return MacroRollup(manual: labelServingNutrients, isEstimate: estimated).scaled(by: factor)
+        return MacroRollup(
+            manual: RecipeScaling.foodNutrients(labelServingNutrients, by: factor), isEstimate: estimated)
     }
 }
 

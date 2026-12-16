@@ -91,6 +91,7 @@ import {
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { effectiveDeniedDomains } from "../policy/browser-policy";
+import { handleBrowserEvidence } from "../repo/browser-evidence";
 import {
   fenceGrant,
   lockCapture,
@@ -1676,6 +1677,8 @@ export function captureDepsForDatabase(
         entityUrl: `/${mealShortcode}`,
       };
     },
+    browserEvidence: (grant, request) =>
+      handleBrowserEvidence(db, grant, request),
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),

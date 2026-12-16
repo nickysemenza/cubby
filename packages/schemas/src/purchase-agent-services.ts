@@ -495,3 +495,28 @@ export const searchRepairProductCandidatesResult = z.object({
 export type PurchaseRepairContextResult = z.infer<
   typeof purchaseRepairContextResult
 >;
+
+export const productResearchFocus = z.enum(["listing", "specifications"]);
+
+export const productResearchResult = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("verified"),
+    sourceUrl: z.string(),
+    observedAt: z.iso.datetime(),
+    excerpt: z.string(),
+    publisherHost: z.string(),
+    productName: z.string(),
+    gtin: z.string(),
+  }),
+  z.object({
+    status: z.literal("unverified"),
+    reason: z.enum([
+      "no_exact_identifier",
+      "already_attempted",
+      "call_conflict",
+      "no_cited_source",
+      "source_unverified",
+      "stale_target",
+    ]),
+  }),
+]);

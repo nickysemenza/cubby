@@ -18,6 +18,7 @@ import {
   type GrantRow,
 } from "../repo/grants";
 import {
+  BROWSER_GRANT_HEADER,
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
   isNativeBearerCaptureRequest,
@@ -682,5 +683,138 @@ describe("the extension's own key", () => {
     );
     expect(noOriginPost.status).toBe(403);
     expect(noOriginPost.body).toMatchObject({ error: "origin_forbidden" });
+    const sameOriginNoOriginPost = await read(
+      await handlers.heartbeat.POST({
+        request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
+          method: "POST",
+          headers: {
+            cookie: "cubby-session=valid",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            "sec-fetch-site": "same-origin",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            extensionVersion: "1.0.0",
+            grantedOrigins: [],
+          }),
+        }),
+        params: {},
+      }),
+    );
+    expect(sameOriginNoOriginPost.status).toBe(403);
+    expect(sameOriginNoOriginPost.body).toMatchObject({
+      error: "origin_forbidden",
+    });
+
+    const mismatchedGrantPost = await read(
+      await handlers.heartbeat.POST({
+        request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
+          method: "POST",
+          headers: {
+            ...keyed,
+            [BROWSER_GRANT_HEADER]: "00000000-0000-4000-8000-000000000099",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            extensionVersion: "1.0.0",
+            grantedOrigins: [],
+          }),
+        }),
+        params: {},
+      }),
+    );
+    expect(mismatchedGrantPost.status).toBe(409);
+    expect(mismatchedGrantPost.body).toMatchObject({ error: "conflict" });
+
+    const mismatchedGrantDelete = await read(
+      await handlers.grant.DELETE({
+        request: new Request(`${ORIGIN}/api/capture/grant`, {
+          method: "DELETE",
+          headers: {
+            ...keyed,
+            [BROWSER_GRANT_HEADER]: "00000000-0000-4000-8000-000000000099",
+          },
+        }),
+        params: {},
+      }),
+    );
+    expect(mismatchedGrantDelete.status).toBe(409);
+    expect(mismatchedGrantDelete.body).toMatchObject({ error: "conflict" });
+  });
+});
+
+describe("capture browser evidence protocol", () => {
+  it("advertises evidence only to an explicit capability with the current grant", async () => {
+    const { deps } = harness();
+    const browserEvidence = vi.fn<
+      NonNullable<CaptureEndpointDeps["browserEvidence"]>
+    >(async () => ({ action: "claim", version: 1, claim: null }));
+    const { commandsNext, evidence } = createCaptureHandlers({
+      ...deps,
+      browserEvidence,
+    });
+    const call = async (body: unknown, headers: Record<string, string> = {}) =>
+      read(
+        await commandsNext.POST({
+          request: new Request(`${ORIGIN}/api/capture/commands/next`, {
+            method: "POST",
+            headers: {
+              ...keyed,
+              "content-type": "application/json",
+              ...headers,
+            },
+            body: JSON.stringify(body),
+          }),
+          params: {},
+        }),
+      );
+
+    expect((await call({})).body).toEqual({ command: null, pendingCount: 0 });
+    expect(
+      (await call({ evidence: { action: "claim", version: 2 } })).status,
+    ).toBe(422);
+    expect(
+      (await call({ evidence: { action: "claim", version: 1 } })).status,
+    ).toBe(409);
+    expect(browserEvidence).not.toHaveBeenCalled();
+
+    expect(
+      (
+        await call(
+          { evidence: { action: "claim", version: 1 } },
+          { [BROWSER_GRANT_HEADER]: GRANT_ID },
+        )
+      ).body,
+    ).toEqual({
+      command: null,
+      pendingCount: 0,
+      evidence: { action: "claim", version: 1, claim: null },
+    });
+    expect(browserEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID, member }),
+      { action: "claim", version: 1 },
+    );
+
+    expect(
+      (
+        await evidence.POST({
+          request: new Request(`${ORIGIN}/api/capture/evidence`, {
+            method: "POST",
+            headers: {
+              ...keyed,
+              "content-type": "application/json",
+              [BROWSER_GRANT_HEADER]: GRANT_ID,
+            },
+            body: JSON.stringify({
+              action: "cancel",
+              version: 1,
+              run: "RUN-AAAA",
+            }),
+          }),
+          params: {},
+        })
+      ).status,
+    ).toBe(403);
+    expect(browserEvidence).toHaveBeenCalledTimes(1);
   });
 });

@@ -25,8 +25,6 @@ import { type NutritionTotals } from "@cubby/schemas/nutrition";
 import {
   type RecipeDecisions,
   type RecipeYield,
-  resolveRecipeServingValue,
-  resolveRecipeServingBounds,
   type StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { and, eq, inArray, or } from "drizzle-orm";
@@ -55,6 +53,10 @@ import {
   totalNetGramsForYieldDetails,
 } from "~/lib/preparation-yield";
 import { safeConvertAmount } from "~/lib/recipe-costing";
+import {
+  resolveRecipeServingValue,
+  resolveRecipeServingBounds,
+} from "~/lib/recipe-servings";
 import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";

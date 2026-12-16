@@ -4,9 +4,7 @@ import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import {
-  recipeServingBoundsForRead,
   recipeYieldSchema,
-  resolveRecipeServingBounds,
   type RecipeServingBounds,
 } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
@@ -26,6 +24,10 @@ import { PickerField } from "~/entity/forms/picker-field";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { FoodEditImpactBanner } from "~/features/nutrition/food-edit-impact-banner";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import {
+  recipeServingBoundsForRead,
+  resolveRecipeServingBounds,
+} from "~/lib/recipe-servings";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import {
   FormWrapper,

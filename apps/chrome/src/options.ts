@@ -1,16 +1,5 @@
-/**
- * The toolbar popup, also served as the options page.
- *
- * Streamlined 0.15.0 layout:
- * 1. Header + Connection + Pause switch + Settings ↗.
- * 2. Live Pi Run strip (polls `GET /api/capture/runs/:shortcode` while open).
- * 3. Current page card:
- *    - Exact match (Purchase / Product / Recipe) + Investigate in Cubby
- *    - Fuzzy Jev match ("Looks like [Name]") with explicit Link vs Save as new
- *    - New page 1-click Save + Investigate store (when VendorAccount matches)
- *    - Compact "Similar in Cubby" links
- * 4. Chrome access gap (broad all-sites grant if missing) & Recent activity.
- */
+/** The toolbar popup, persistent side panel, and options page. */
+import { readEvidenceDocument } from "./background-evidence.ts";
 import type {
   ClipDestination,
   ClipIntent,
@@ -57,6 +46,8 @@ import {
   type ActivityRecord,
   type ExtensionState,
   type SessionState,
+  orderProfile,
+  enabledCarriers,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
 
@@ -99,8 +90,14 @@ const KIND_LABELS: Record<PageKind, string> = {
   page: "Page",
 };
 
-// Always render in Cubby warm parchment Light Mode.
-document.documentElement.dataset["theme"] = "light";
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  document.documentElement.dataset["theme"] = systemTheme.matches
+    ? "dark"
+    : "light";
+}
+applyTheme();
+systemTheme.addEventListener("change", applyTheme);
 
 const hasSidePanelApi = Boolean(
   (
@@ -114,6 +111,15 @@ const isSidePanel =
 document.body.dataset["surface"] = isSidePanel ? "sidepanel" : "popup";
 byId("access-heading").textContent = `${BROWSER_NAME} access`;
 let sidePanelOpen = isSidePanel;
+const panelNav = byId("panel-nav");
+const panelPageLink = byId<HTMLAnchorElement>("panel-page-link");
+const panelWork = byId<HTMLAnchorElement>("panel-work");
+const openPanelButton = byId<HTMLButtonElement>("open-panel");
+const panelOpenMessage = byId("panel-open-message");
+openPanelButton.addEventListener("click", () =>
+  openSidePanel(page?.tab.windowId ?? localPage?.windowId),
+);
+if (isSidePanel) byId<HTMLDetailsElement>("history-drawer").open = true;
 
 async function refreshSidePanelOpen(windowId?: number) {
   if (isSidePanel) {
@@ -138,16 +144,22 @@ function openSidePanel(windowId?: number) {
       sidePanel?: { open?: (opts: { windowId?: number }) => Promise<void> };
     }
   ).sidePanel;
-  if (!api?.open) return;
-  const onOpened = () => {
-    sidePanelOpen = true;
-    void render();
+  const open = api?.open?.bind(api);
+  if (!open) return;
+  panelOpenMessage.textContent = "";
+  const show = (id: number) => {
+    void open({ windowId: id })
+      .then(() => {
+        sidePanelOpen = true;
+        void render();
+      })
+      .catch(() => {
+        panelOpenMessage.textContent =
+          "Use Chrome’s side panel menu to open Cubby.";
+      });
   };
   if (windowId !== undefined) {
-    void api
-      .open({ windowId })
-      .then(onOpened)
-      .catch(() => {});
+    show(windowId);
     return;
   }
   const winApi = (
@@ -158,11 +170,7 @@ function openSidePanel(windowId?: number) {
   void winApi
     ?.getCurrent?.()
     .then((win) => {
-      if (win?.id !== undefined)
-        void api
-          .open?.({ windowId: win.id })
-          .then(onOpened)
-          .catch(() => {});
+      if (win?.id !== undefined) show(win.id);
     })
     .catch(() => {});
 }
@@ -276,12 +284,14 @@ type ContextState =
   | "loading"
   | "matched"
   | "unmatched"
-  | "failed";
+  | "failed"
+  | "account_changed";
 
 type PageInfo = {
   tab: chrome.tabs.Tab;
   url: string;
   connKey: string | null;
+  grantId: string | null;
   denied: boolean;
   detected: Detected | null;
   context: PageContext | null;
@@ -290,9 +300,47 @@ type PageInfo = {
 
 let page: PageInfo | null = null;
 let pageRevision = 0;
+let localPage: {
+  url: string;
+  windowId?: number;
+  known: boolean;
+  denied: boolean;
+  connKey: string;
+} | null = null;
+
+async function readLocalPage(
+  state: ExtensionState,
+  tab: chrome.tabs.Tab | null,
+) {
+  const url = tab?.url;
+  const connKey = connectionKeyOf(
+    state.connection,
+    state.config?.config.grant.id,
+  );
+  if (
+    !connKey ||
+    !url ||
+    !isHttpsUrl(url) ||
+    new URL(url).origin === state.connection?.origin
+  )
+    return null;
+  const denied = isDenied(url, state);
+  return {
+    url,
+    windowId: tab.windowId,
+    known:
+      !denied &&
+      !state.paused &&
+      (await isKnownUrlOffline(state.config?.config, url)),
+    denied,
+    connKey,
+  };
+}
 let liveRunStatus: RunStatusResponse | null = null;
 const liveRunStatusByCode = new Map<string, RunStatusResponse>();
 const lastRunProposalStatusByCode = new Map<string, string | null>();
+const lastRunAppliedCountByCode = new Map<string, number>();
+let runPollConsecutiveFailures = 0;
 let runPollTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** The tab the popup describes: the active tab, unless it is this page or private. */
@@ -376,6 +424,16 @@ async function resolveLoadPageTab(pinnedTab?: {
   return tab;
 }
 
+function previousPageContext(
+  tabId: number,
+  url: string,
+  connKey: string | null,
+) {
+  return page?.tab.id === tabId && page.url === url && page.connKey === connKey
+    ? page.context
+    : null;
+}
+
 /** Reads the current page, with explicit revision-guarded context states. */
 async function loadPage(
   state: ExtensionState,
@@ -419,28 +477,28 @@ async function loadPage(
   }
   const denied = isDenied(url, state);
   const rev = ++pageRevision;
-  const connKey = connectionKeyOf(
-    connection,
-    state.config?.config.grant.id ?? null,
-  );
-  const knownOffline =
-    mode === "known_only"
-      ? await isKnownUrlOffline(state.config?.config, url)
-      : true;
+  const grantId = state.config?.config.grant.id ?? null;
+  const connKey = connectionKeyOf(connection, grantId);
+  const hint = await readLocalPage(state, tab);
   if (rev !== pageRevision) return;
-  const allowAutoContext = mode === "active" || knownOffline;
+  localPage = hint;
+  const allowAutoContext = mode === "active" || Boolean(hint?.known);
+  const lastContext = previousPageContext(tab.id, url, connKey);
   const info: PageInfo = {
     tab,
     url,
     connKey,
+    grantId,
     denied,
     detected: null,
-    context: null,
+    context: lastContext,
     contextState:
       !allowAutoContext && !denied && !state.paused ? "deferred" : "idle",
   };
   page = info;
-  if (denied || state.paused || !allowAutoContext) return;
+  await render();
+  if (rev !== pageRevision || denied || state.paused || !allowAutoContext)
+    return;
   const detected = await sendToWorker<Detected | null>({
     type: "detect",
     tabId: tab.id,
@@ -459,11 +517,13 @@ async function loadPage(
   }
   info.detected = detected;
   if (!detected) {
+    info.context = null;
     info.contextState = "unmatched";
     await render();
     return;
   }
   const skipAutoContext = Boolean(detected.challenge || detected.multiRecord);
+  if (skipAutoContext) info.context = null;
   info.contextState = skipAutoContext ? "unmatched" : "loading";
   await render();
   if (!skipAutoContext) {
@@ -477,10 +537,8 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   const state = await readState();
   const { connection } = state;
   const liveConnKey = connectionKeyOf(
-    connection && !connection.refusedAt && !connection.signedOut
-      ? connection
-      : null,
-    state.config?.config.grant.id ?? null,
+    connection,
+    state.config?.config.grant.id,
   );
   if (
     rev !== pageRevision ||
@@ -506,16 +564,13 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   }
   const response = await cubby<PageContext>(connection, "context", {
     body: contextRequest(info.detected),
+    expectedGrantId: state.config?.config.grant.id ?? null,
   }).catch(() => null);
   if (rev !== pageRevision) return;
   const postState = await readState();
   const postConnKey = connectionKeyOf(
-    postState.connection &&
-      !postState.connection.refusedAt &&
-      !postState.connection.signedOut
-      ? postState.connection
-      : null,
-    postState.config?.config.grant.id ?? null,
+    postState.connection,
+    postState.config?.config.grant.id,
   );
   if (
     rev !== pageRevision ||
@@ -547,6 +602,9 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
         }).catch(() => {});
       }
     }
+  } else if (response?.status === 409) {
+    info.context = null;
+    info.contextState = "account_changed";
   } else {
     info.contextState = "failed";
   }
@@ -607,6 +665,7 @@ async function pollActiveRunOnce() {
     if (!activeCodes.has(code)) {
       liveRunStatusByCode.delete(code);
       lastRunProposalStatusByCode.delete(code);
+      lastRunAppliedCountByCode.delete(code);
     }
   }
   const toPoll = session.activeRuns.filter(
@@ -621,9 +680,15 @@ async function pollActiveRunOnce() {
     ),
   );
   let anyRunning = false;
+  let anyTransientFailure = false;
   let shouldRefreshPage = false;
-  for (const status of results) {
-    if (!status) continue;
+  for (let idx = 0; idx < toPoll.length; idx++) {
+    const runItem = toPoll[idx]!;
+    const status = results[idx];
+    if (!status) {
+      if (!runItem.terminal) anyTransientFailure = true;
+      continue;
+    }
     liveRunStatusByCode.set(status.runShortcode, status);
     if (status.runShortcode === activeRun.runShortcode) {
       liveRunStatus = status;
@@ -635,14 +700,28 @@ async function pollActiveRunOnce() {
     const prevProposalStatus = lastRunProposalStatusByCode.get(
       status.runShortcode,
     );
+    const appliedCount = (status.pendingProposal?.actions ?? []).filter(
+      (a) => a.outcomeStatus === "applied",
+    ).length;
+    const prevAppliedCount =
+      lastRunAppliedCountByCode.get(status.runShortcode) ?? 0;
     if (
-      prevProposalStatus !== undefined &&
-      prevProposalStatus !== nextProposalStatus &&
-      isRefreshedProposalStatus(nextProposalStatus)
+      appliedCount > prevAppliedCount ||
+      (prevProposalStatus !== undefined &&
+        prevProposalStatus !== nextProposalStatus &&
+        isRefreshedProposalStatus(nextProposalStatus))
     ) {
       shouldRefreshPage = true;
     }
     lastRunProposalStatusByCode.set(status.runShortcode, nextProposalStatus);
+    lastRunAppliedCountByCode.set(status.runShortcode, appliedCount);
+  }
+  if (anyRunning) {
+    runPollConsecutiveFailures = 0;
+  } else if (anyTransientFailure) {
+    runPollConsecutiveFailures += 1;
+  } else {
+    runPollConsecutiveFailures = 0;
   }
   await render();
   if (shouldRefreshPage) {
@@ -650,6 +729,12 @@ async function pollActiveRunOnce() {
   }
   if (anyRunning) {
     runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
+  } else if (anyTransientFailure && runPollConsecutiveFailures <= 5) {
+    const delay = Math.min(
+      15_000,
+      2_500 * 2 ** (runPollConsecutiveFailures - 1),
+    );
+    runPollTimer = setTimeout(() => void pollActiveRunOnce(), delay);
   }
 }
 
@@ -702,6 +787,25 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   liveRunStatus = null;
   liveRunStatusByCode.clear();
   lastRunProposalStatusByCode.clear();
+  lastRunAppliedCountByCode.clear();
+  runPollConsecutiveFailures = 0;
+  busyActionKey = null;
+  statementManualOverrideKey = null;
+  recipeMealDrafts.clear();
+  clipKey = "";
+  ++clipSaveSeq;
+  headerKey = "";
+  const clipNoteEl = document.getElementById(
+    "clip-note",
+  ) as HTMLInputElement | null;
+  if (clipNoteEl) clipNoteEl.value = "";
+  const clipResultEl = document.getElementById("clip-result");
+  if (clipResultEl) {
+    clipResultEl.hidden = true;
+    clipResultEl.textContent = "";
+    clipResultEl.classList.remove("problem");
+  }
+  if (localPage && localPage.connKey !== currentConnKey) localPage = null;
   if (!currentConnKey || (page && page.connKey !== currentConnKey)) {
     ++pageRevision;
     page = null;
@@ -713,21 +817,133 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
 
 let configSyncFailed = false;
 
-function connectionStatusLabel(
-  connection: ExtensionState["connection"],
-  hasConfig: boolean,
-  paused: boolean,
-  needsSignIn: boolean,
-): string {
-  if (!connection)
+function connectionStatusText(options: {
+  connection: ExtensionState["connection"];
+  config: NonNullable<ExtensionState["config"]>["config"] | null;
+  paused: boolean;
+  offline: boolean;
+  isDisabled: boolean;
+  needsSignIn: boolean;
+}): string {
+  const { connection, config, paused, isDisabled, needsSignIn } = options;
+  if (!connection) {
     return ALLOW_LOCAL_ORIGINS ? "Select a Cubby server" : "Not configured";
-  if (connection.refusedAt)
+  }
+  if (isDisabled) {
     return "Disabled: " + (connection.refusal ?? "Disabled in Cubby");
-  const signInPrompt =
-    BROWSER_TARGET === "safari" ? "Sign in to Cubby app" : "Sign in to Cubby";
-  if (connection.signedOut) return signInPrompt;
-  if (!hasConfig) return needsSignIn ? signInPrompt : "Connection unavailable";
-  return paused ? "Connected · Paused" : "Connected";
+  }
+  const prompt =
+    BROWSER_TARGET === "safari"
+      ? "Sign in to the Cubby app"
+      : "Sign in to Cubby";
+  if (connection.signedOut) return prompt;
+  if (!config) {
+    return needsSignIn ? prompt : "Connection unavailable";
+  }
+  if (paused) return "Connected · Paused";
+  return options.offline ? "Cubby unavailable" : "Connected";
+}
+
+let evidenceControls = new AbortController();
+async function renderEvidenceControls(
+  state: ExtensionState,
+  currentGrantId: string | null,
+  liveReady: boolean,
+  version: number,
+  signal: AbortSignal,
+) {
+  for (const site of ["amazon", "ebay"] as const) {
+    const section = byId(site + "-profile");
+    section.hidden = !currentGrantId;
+    if (currentGrantId) {
+      const enrolled = await orderProfile(currentGrantId, site);
+      if (version !== revision) return;
+      const toggle = byId<HTMLButtonElement>(site + "-toggle");
+      toggle.disabled = !enrolled && !liveReady;
+      toggle.textContent = enrolled
+        ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
+        : "Use this account";
+      toggle.addEventListener(
+        "click",
+        () => {
+          void (async () => {
+            const message = byId(site + "-message");
+            message.textContent = "";
+            const key = site + ":" + currentGrantId;
+            if (enrolled) {
+              await chrome.storage.local.remove(key);
+              await render();
+              return;
+            }
+            const [tab] = await chrome.tabs.query({
+              active: true,
+              currentWindow: true,
+            });
+            if (
+              !tab?.id ||
+              !tab.url ||
+              URL.parse(tab.url)?.origin !== `https://www.${site}.com` ||
+              isDenied(tab.url, state)
+            ) {
+              message.textContent =
+                "Open the signed-in store account in this tab first.";
+              return;
+            }
+            const [read] = await chrome.scripting
+              .executeScript({
+                target: { tabId: tab.id },
+                func: readEvidenceDocument,
+                args: [tab.url, { kind: "enroll_order" }],
+              })
+              .catch(() => []);
+            if (read?.result?.kind !== "profile") {
+              message.textContent =
+                "Couldn’t verify the signed-in profile. No checks enabled.";
+              return;
+            }
+            await chrome.storage.local.set({ [key]: read.result.identity });
+            await render();
+          })().catch(() => {
+            byId(site + "-message").textContent =
+              "Couldn’t update this account. Try again.";
+          });
+        },
+        { signal },
+      );
+    }
+  }
+  const tracking = byId("tracking-sites");
+  tracking.hidden = !currentGrantId;
+  if (currentGrantId) {
+    const enabled = await enabledCarriers(currentGrantId);
+    if (version !== revision) return;
+    const boxes = Array.from(tracking.querySelectorAll("input"));
+    for (const box of boxes) {
+      box.checked = enabled.some((site) => site === box.value);
+      box.addEventListener(
+        "change",
+        () => {
+          void chrome.storage.local.set({
+            ["tracking:" + currentGrantId]: boxes
+              .filter((item) => item.checked)
+              .map((item) => item.value),
+          });
+        },
+        { signal },
+      );
+    }
+  }
+}
+function renderSignInLink(primaryOrigin: string | null, isDisabled: boolean) {
+  signinLink.hidden =
+    (BROWSER_TARGET !== "safari" && !primaryOrigin) || isDisabled;
+  if (BROWSER_TARGET === "safari") {
+    signinLink.href = "cubby://";
+    signinLink.textContent = "Open Cubby app to sign in →";
+  } else if (primaryOrigin) {
+    signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
+    signinLink.textContent = "Sign in to Cubby →";
+  }
 }
 
 let revision = 0;
@@ -747,15 +963,7 @@ async function render() {
   );
   const isDisabled = Boolean(connection?.refusedAt);
   connectPanel.hidden = usable && !!config && !configSyncFailed;
-  signinLink.hidden =
-    (BROWSER_TARGET !== "safari" && !primaryOrigin) || isDisabled;
-  if (BROWSER_TARGET === "safari") {
-    signinLink.href = "cubby://";
-    signinLink.textContent = "Open Cubby app to sign in →";
-  } else if (primaryOrigin) {
-    signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
-    signinLink.textContent = "Sign in to Cubby →";
-  }
+  renderSignInLink(primaryOrigin, isDisabled);
   retrySyncBtn.hidden =
     !connection || isDisabled || (usable && !!config && !configSyncFailed);
   reenableBrowserBtn.hidden = !isDisabled;
@@ -776,23 +984,37 @@ async function render() {
     ).href;
   pauseRow.hidden = !usable || !config;
   pause.checked = state.paused;
-  const liveReady = usable && !state.paused && !!config;
+  const liveReady = usable && !state.paused && !!config && !configSyncFailed;
   connectionStatus.classList.toggle("on", liveReady);
   connectionDot.classList.toggle("on", liveReady);
   connectionDot.classList.toggle("warn", usable && state.paused);
   const usableConn = usable && config ? connection : null;
-  const currentConnKey = connectionKeyOf(usableConn, config?.grant.id ?? null);
+  const currentGrantId = usableConn ? (config?.grant.id ?? null) : null;
+  evidenceControls.abort();
+  evidenceControls = new AbortController();
+  await renderEvidenceControls(
+    state,
+    currentGrantId,
+    liveReady,
+    version,
+    evidenceControls.signal,
+  );
+  if (version !== revision) return;
+  const currentConnKey = connectionKeyOf(usableConn, currentGrantId);
   activeSearchConnection = usableConn;
+  activeSearchGrantId = currentGrantId;
   if (currentConnKey !== lastSearchConnectionKey) {
     resetMemberCachesOnConnectionChange(currentConnKey);
   }
   searchSection.hidden = !usable || !config;
-  connectionStatus.textContent = connectionStatusLabel(
+  connectionStatus.textContent = connectionStatusText({
     connection,
-    Boolean(config),
-    state.paused,
+    config,
+    paused: state.paused,
+    offline: configSyncFailed,
+    isDisabled,
     needsSignIn,
-  );
+  });
   account.hidden = !usable || !config;
   account.textContent = config
     ? [connection?.deviceLabel ?? config.grant.deviceLabel, config.member.name]
@@ -800,12 +1022,20 @@ async function render() {
         .join(" · ")
     : "";
 
+  latestSessionActiveRuns = session.activeRuns;
+  renderCurrent(state);
+  renderActiveRun(state, session);
+  renderRecent(state, session);
   await renderAccess(state);
   if (version !== revision) return;
-  renderActiveRun(state, session);
-  renderCurrent(state);
+  byId("statement-toggle-row").hidden =
+    !usable ||
+    !config ||
+    state.paused ||
+    !page ||
+    page.denied ||
+    page.contextState === "deferred";
   renderDebugDrawer(state);
-  renderRecent(state);
   renderUpdater();
 }
 
@@ -982,6 +1212,7 @@ function triggerRunUndo(
   >({
     type: "run-undo",
     runShortcode,
+    ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
     undo: {
       proposalId,
       ...(actionIds?.length ? { actionIds } : {}),
@@ -1047,6 +1278,7 @@ function triggerRunDecision(
   >({
     type: "run-decision",
     runShortcode,
+    ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
     decision: {
       proposalId,
       decision,
@@ -1138,6 +1370,7 @@ function buildRunInterventionBox(
     >({
       type: "run-intervention",
       runShortcode,
+      ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
       intervention: {
         interventionId: iv.interventionId,
         taskId: iv.taskId,
@@ -1486,7 +1719,11 @@ function buildRunActionBar(options: {
     );
     actions.append(openPanelBtn);
   }
-  if (reversibleIds.length > 0 && proposal?.proposalId) {
+  const showGlobalUndo =
+    reversibleIds.length > 0 &&
+    Boolean(proposal?.proposalId) &&
+    (!isSidePanel || reversibleIds.length > 1);
+  if (showGlobalUndo && proposal?.proposalId) {
     const pid = proposal.proposalId;
     const undoAllBtn = element("button", {
       className: "secondary",
@@ -1526,6 +1763,9 @@ function buildRunActionBar(options: {
         type: "run-screenshot",
         runShortcode: run.runShortcode,
         tabId,
+        ...(activeSearchGrantId
+          ? { expectedGrantId: activeSearchGrantId }
+          : {}),
       })
         .catch(() => null)
         .then((res) => {
@@ -1579,8 +1819,16 @@ function buildRunSwitcher(
         : itemStatus?.status === "completed" || item.terminal
           ? "run-tab-dot done"
           : "run-tab-dot live";
+    tabBtn.append(element("span", { className: dotCls }));
+    if (item.imageUrl && isHttpsUrl(item.imageUrl)) {
+      const tabThumb = element("img", { className: "run-tab-thumb" });
+      tabThumb.alt = "";
+      tabThumb.referrerPolicy = "no-referrer";
+      tabThumb.src = item.imageUrl;
+      tabThumb.addEventListener("error", () => tabThumb.remove());
+      tabBtn.append(tabThumb);
+    }
     tabBtn.append(
-      element("span", { className: dotCls }),
       element("span", {
         className: "run-tab-label",
         text: item.targetLabel || item.runShortcode,
@@ -1603,76 +1851,41 @@ function buildRunSwitcher(
   return switcher;
 }
 
-function renderActiveRun(state: ExtensionState, session: SessionState) {
-  const section = byId("active-run-section");
-  const card = byId("active-run");
-  const run = session.activeRun;
-  const origin = state.connection?.origin;
-  if (!run || !origin || state.connection?.refusedAt) {
-    section.hidden = true;
-    card.replaceChildren();
-    lastRenderedRunSig = "";
-    lastRunProposalKey = null;
-    selectedRunActionIds.clear();
-    return;
+function buildRunSummaryElement(
+  run: SessionState["activeRuns"][number],
+  subtitle: string,
+): HTMLElement {
+  if (run.imageUrl && isHttpsUrl(run.imageUrl)) {
+    const summaryRow = element("div", { className: "run-summary-row" });
+    const runThumb = element("img", { className: "run-thumb" });
+    runThumb.alt = "";
+    runThumb.referrerPolicy = "no-referrer";
+    runThumb.src = run.imageUrl;
+    runThumb.addEventListener("error", () => runThumb.remove());
+    summaryRow.append(
+      runThumb,
+      element("p", { className: "run-summary", text: subtitle }),
+    );
+    return summaryRow;
   }
-  section.hidden = false;
+  return element("p", { className: "run-summary", text: subtitle });
+}
 
-  const status =
-    liveRunStatusByCode.get(run.runShortcode) ??
-    (liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null);
-  const proposal = status?.pendingProposal ?? null;
-  syncRunProposalSelection(run.runShortcode, proposal);
-
-  const canAttachScreenshot = Boolean(
-    (isSidePanel || !hasSidePanelApi) &&
-    !state.paused &&
-    page &&
-    !page.denied &&
-    page.tab.id !== undefined &&
-    !page.detected?.challenge &&
-    !page.detected?.multiRecord,
-  );
-  const msgForRun =
-    runActionMessage?.runShortcode === run.runShortcode
-      ? runActionMessage
-      : null;
-
-  const runsSummary = session.activeRuns.map((r) => ({
-    code: r.runShortcode,
-    label: r.targetLabel,
-    terminal: Boolean(r.terminal),
-    status: liveRunStatusByCode.get(r.runShortcode)?.status ?? null,
-    proposal:
-      liveRunStatusByCode.get(r.runShortcode)?.pendingProposal?.status ?? null,
-  }));
-
-  const sig = JSON.stringify({
-    code: run.runShortcode,
-    runsSummary,
-    status,
-    msgForRun,
-    runActionBusy,
-    sidePanelOpen,
-    canAttachScreenshot,
-    pageUrl: canAttachScreenshot ? page?.url : null,
-    isSidePanel,
-    selected: [...selectedRunActionIds].sort(),
-  });
-  if (sig === lastRenderedRunSig && card.childElementCount > 0) return;
-  lastRenderedRunSig = sig;
-  card.replaceChildren();
-
-  if (session.activeRuns.length > 1) {
-    card.append(buildRunSwitcher(session, run.runShortcode));
-  }
-
+function buildRunHeader(
+  run: NonNullable<SessionState["activeRun"]>,
+  origin: string,
+  status: RunStatusResponse | null,
+) {
   const badge = runStatusBadge(status);
   const header = element("div", { className: "run-header" });
   const titleWrap = element("div", { className: "run-title" });
   titleWrap.append(
     element("span", { className: badge.cls, text: badge.label }),
-    element("strong", { className: "memory-code", text: run.runShortcode }),
+    link(
+      new URL(status?.runUrl ?? run.runUrl, origin).href,
+      run.targetLabel,
+      "run-target",
+    ),
   );
   const dismiss = element("button", {
     className: "secondary run-dismiss",
@@ -1700,14 +1913,103 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
     });
   });
   header.append(titleWrap, dismiss);
-  card.append(header);
+  return header;
+}
+
+function canAttachScreenshotToRun(state: ExtensionState): boolean {
+  return Boolean(
+    (isSidePanel || !hasSidePanelApi) &&
+    !state.paused &&
+    page &&
+    !page.denied &&
+    page.tab.id !== undefined &&
+    !page.detected?.challenge &&
+    !page.detected?.multiRecord,
+  );
+}
+
+function renderActiveRun(state: ExtensionState, session: SessionState) {
+  const section = byId("active-run-section");
+  const card = byId("active-run");
+  const run = session.activeRun;
+  const origin = state.connection?.origin;
+  if (
+    !run ||
+    !origin ||
+    state.connection?.refusedAt ||
+    state.connection?.signedOut ||
+    !state.config
+  ) {
+    section.hidden = true;
+    card.replaceChildren();
+    lastRenderedRunSig = "";
+    lastRunProposalKey = null;
+    selectedRunActionIds.clear();
+    return;
+  }
+  section.hidden = false;
+
+  const status =
+    liveRunStatusByCode.get(run.runShortcode) ??
+    (liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null);
+  const proposal = status?.pendingProposal ?? null;
+  syncRunProposalSelection(run.runShortcode, proposal);
+
+  const canAttachScreenshot = canAttachScreenshotToRun(state);
+  const msgForRun =
+    runActionMessage?.runShortcode === run.runShortcode
+      ? runActionMessage
+      : null;
+
+  const runsSummary = session.activeRuns.map((r) => ({
+    code: r.runShortcode,
+    label: r.targetLabel,
+    terminal: Boolean(r.terminal),
+    status: liveRunStatusByCode.get(r.runShortcode)?.status ?? null,
+    proposal:
+      liveRunStatusByCode.get(r.runShortcode)?.pendingProposal?.status ?? null,
+  }));
+
+  const sig = JSON.stringify({
+    code: run.runShortcode,
+    runsSummary,
+    status,
+    msgForRun,
+    runActionBusy,
+    sidePanelOpen,
+    canAttachScreenshot,
+    stale: runPollConsecutiveFailures > 0 || configSyncFailed,
+    paused: state.paused,
+    pageUrl: canAttachScreenshot ? page?.url : null,
+    isSidePanel,
+    selected: [...selectedRunActionIds].sort(),
+  });
+  if (sig === lastRenderedRunSig && card.childElementCount > 0) return;
+  lastRenderedRunSig = sig;
+  card.replaceChildren();
+
+  if (session.activeRuns.length > 1) {
+    card.append(buildRunSwitcher(session, run.runShortcode));
+  }
+
+  card.append(buildRunHeader(run, origin, status));
 
   const subtitle = status?.pendingIntervention
     ? status.pendingIntervention.prompt
     : proposal
       ? proposal.summary
       : status?.summary || status?.stage || `Checking ${run.targetLabel}…`;
-  card.append(element("p", { className: "run-summary", text: subtitle }));
+  card.append(buildRunSummaryElement(run, subtitle));
+  if (state.paused || runPollConsecutiveFailures > 0 || configSyncFailed) {
+    card.append(
+      element("p", {
+        className: "case-freshness",
+        text: state.paused
+          ? "Browser reads paused."
+          : "Last reported status · Cubby is unavailable.",
+      }),
+    );
+  }
 
   const iv = status?.pendingIntervention ?? null;
   if (iv && status?.status === "running") {
@@ -2100,9 +2402,13 @@ function activityRow(
 ) {
   const row = element("li");
   const heading = element("div", { className: "order-heading" });
-  heading.append(
-    element("h3", { className: "order-title", text: record.title }),
-  );
+  const title = element("h3", { className: "order-title", text: record.title });
+  if (record.entityShortcode) {
+    title.replaceChildren(
+      link(new URL("/" + record.entityShortcode, origin).href, record.title),
+    );
+  }
+  heading.append(title);
   if (record.total != null && Number.isFinite(record.total))
     heading.append(
       element("span", {
@@ -2205,22 +2511,87 @@ let memoryOutcome: {
   shortcode: string | null;
 } | null = null;
 let quickActionPendingUrl: string | null = null;
+let busyActionKey: string | null = null;
+let statementManualOverrideKey: string | null = null;
+let latestSessionActiveRuns: SessionState["activeRuns"] = [];
+const recipeMealDrafts = new Map<
+  string,
+  { date: string; mealType: string; servings: string }
+>();
 
-function launchInvestigate(options: {
+function isTargetRunActive(
+  targetKind: "purchase" | "vendor_account" | "product",
+  shortcode: string,
+): boolean {
+  return latestSessionActiveRuns.some((run) => {
+    if (
+      run.terminal ||
+      run.targetKind !== targetKind ||
+      run.targetShortcode !== shortcode
+    ) {
+      return false;
+    }
+    const status = liveRunStatusByCode.get(run.runShortcode);
+    return !status || status.status === "running";
+  });
+}
+
+let attachmentChoice: { page: PageInfo; attach: boolean } | null = null;
+
+function piActions(button: HTMLButtonElement, info: PageInfo): HTMLElement {
+  const group = element("fieldset", { className: "pi-actions" });
+  group.append(element("legend", { text: "Ask Pi" }));
+  if (
+    info.detected &&
+    !info.detected.challenge &&
+    !info.detected.multiRecord &&
+    isHttpsUrl(info.detected.pageUrl) &&
+    info.tab.id !== undefined
+  ) {
+    const label = element("label", { className: "pi-attachment" });
+    const input = element("input");
+    input.className = "pi-attach-page";
+    input.type = "checkbox";
+    input.checked =
+      attachmentChoice?.page === info ? attachmentChoice.attach : true;
+    input.addEventListener("change", () => {
+      attachmentChoice = { page: info, attach: input.checked };
+    });
+    label.append(
+      input,
+      element("span", {
+        text: `Attach this page · ${displayDomain(info.detected.pageUrl)}`,
+      }),
+    );
+    group.append(label);
+  }
+  group.append(button);
+  return group;
+}
+
+async function launchInvestigate(options: {
   targetKind: "purchase" | "vendor_account" | "product";
   shortcode: string;
   url?: string;
+  imageUrl?: string;
   focusOrderIds?: string[];
   focusPurchaseShortcodes?: string[];
   targetLabel: string;
   button: HTMLButtonElement;
   info: PageInfo;
 }) {
+  const actionKey = `investigate:${options.targetKind}:${options.shortcode}`;
+  if (busyActionKey === actionKey || page !== options.info) return;
+  const attach =
+    options.button
+      .closest("fieldset")
+      ?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
   // Open Chrome's Side Panel synchronously inside the user gesture so the
   // member watches Pi's live steps and approvals without switching tabs.
   openSidePanel(options.info.tab.windowId);
   const reqSeq = ++actionOutcomeSeq;
   const reqConnKey = options.info.connKey;
+  busyActionKey = actionKey;
   options.button.disabled = true;
   memoryOutcome = {
     url: options.info.url,
@@ -2230,26 +2601,50 @@ function launchInvestigate(options: {
     shortcode: null,
   };
   void render();
+  if (attach) {
+    const tab = await currentTab();
+    if (
+      page !== options.info ||
+      tab?.id !== options.info.tab.id ||
+      tab?.url !== options.info.url ||
+      tab.pendingUrl
+    ) {
+      if (busyActionKey === actionKey) busyActionKey = null;
+      if (reqSeq !== actionOutcomeSeq) return;
+      memoryOutcome = {
+        url: options.info.url,
+        connKey: reqConnKey,
+        text: "The page changed. Check the current page before attaching it.",
+        problem: true,
+        shortcode: null,
+      };
+      await render();
+      return;
+    }
+  }
   void sendToWorker<
     { ok: true; run: InvestigateResponse } | { ok: false; message: string }
   >({
     type: "investigate",
     targetKind: options.targetKind,
     shortcode: options.shortcode,
-    ...(options.url ? { url: options.url } : {}),
-    ...(options.info.tab.id !== undefined
+    ...(attach && options.url ? { url: options.url } : {}),
+    ...(attach && options.imageUrl ? { imageUrl: options.imageUrl } : {}),
+    ...(attach && options.info.tab.id !== undefined
       ? { tabId: options.info.tab.id }
       : {}),
-    ...(options.focusOrderIds?.length
+    ...(attach && options.focusOrderIds?.length
       ? { focusOrderIds: options.focusOrderIds }
       : {}),
-    ...(options.focusPurchaseShortcodes?.length
+    ...(attach && options.focusPurchaseShortcodes?.length
       ? { focusPurchaseShortcodes: options.focusPurchaseShortcodes }
       : {}),
     targetLabel: options.targetLabel,
+    ...(options.info.grantId ? { expectedGrantId: options.info.grantId } : {}),
   })
     .catch(() => null)
     .then(async (res) => {
+      if (busyActionKey === actionKey) busyActionKey = null;
       options.button.disabled = false;
       if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
         return;
@@ -2285,8 +2680,11 @@ function runDirectClip(options: {
   button: HTMLButtonElement;
 }) {
   if (options.info.tab.id === undefined) return;
+  const actionKey = `clip:${options.destination}:${options.intent ?? ""}:${options.info.url}`;
+  if (busyActionKey === actionKey) return;
   const reqSeq = ++actionOutcomeSeq;
   const reqConnKey = options.info.connKey;
+  busyActionKey = actionKey;
   options.button.disabled = true;
   memoryOutcome = {
     url: options.info.url,
@@ -2306,9 +2704,11 @@ function runDirectClip(options: {
       ? { expectedPageUrl: options.info.detected.pageUrl }
       : {}),
     expectedTabUrl: options.info.url,
+    ...(options.info.grantId ? { expectedGrantId: options.info.grantId } : {}),
   })
     .catch(() => null)
     .then(async (outcome) => {
+      if (busyActionKey === actionKey) busyActionKey = null;
       if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
         return;
       memoryOutcome = outcome?.ok
@@ -2504,6 +2904,109 @@ function renderFuzzyMatch(options: {
   );
 }
 
+function purchaseEnrichLabel(
+  purchase: NonNullable<PageContext["purchase"]>,
+): string {
+  if (purchase.unlinkedItemCount > 0 && purchase.missingCoverCount > 0) {
+    return "Enrich order";
+  }
+  if (purchase.unlinkedItemCount > 0) return "Link products";
+  if (purchase.missingCoverCount > 0) return "Add missing photos";
+  return "Enrich order";
+}
+
+function buildPurchaseActions(
+  origin: string,
+  info: PageInfo,
+  purchase: NonNullable<PageContext["purchase"]>,
+): { actions: HTMLElement; linksPurchaseDirectly: boolean } {
+  const actions = element("div", { className: "actions memory-actions" });
+  const entityHref = new URL("/" + purchase.shortcode, origin).href;
+  let linksPurchaseDirectly = false;
+  let piLabel = "Repair with Pi";
+
+  if (purchase.recommendedAction === "review") {
+    const reviewHref = purchase.hasHeldEvidence
+      ? new URL("/work?tab=engineering", origin).href
+      : entityHref;
+    linksPurchaseDirectly = !purchase.hasHeldEvidence;
+    actions.append(
+      link(
+        reviewHref,
+        purchase.hasHeldEvidence
+          ? "Review receipt in Cubby ↗"
+          : "Review in Cubby ↗",
+        "button-link",
+      ),
+    );
+    piLabel = "Investigate with Pi";
+  } else if (purchase.recommendedAction === "itemize") {
+    const itemize = element("button", { text: "Itemize order" });
+    itemize.type = "button";
+    itemize.id = "memory-action";
+    itemize.disabled = busyActionKey === `clip:order:itemize:${info.url}`;
+    itemize.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "order",
+        intent: "itemize",
+        targets: { targetPurchaseId: purchase.shortcode },
+        busyText: "Itemizing…",
+        button: itemize,
+      }),
+    );
+    actions.append(itemize);
+  } else if (purchase.recommendedAction === "enrich") {
+    const enrich = element("button", { text: purchaseEnrichLabel(purchase) });
+    enrich.type = "button";
+    enrich.id = "memory-action";
+    enrich.disabled =
+      info.tab.id === undefined ||
+      busyActionKey === `clip:order:enrich:${info.url}`;
+    enrich.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "order",
+        intent: "enrich",
+        targets: { targetPurchaseId: purchase.shortcode },
+        busyText: "Enriching order…",
+        button: enrich,
+      }),
+    );
+    actions.append(enrich);
+  } else {
+    linksPurchaseDirectly = true;
+    actions.append(link(entityHref, "Open in Cubby ↗", "button-link"));
+    piLabel = "Check with Pi";
+  }
+
+  const investigateKey = `investigate:purchase:${purchase.shortcode}`;
+  const investigate = element("button", {
+    text: piLabel,
+    ...(actions.childElementCount > 0 ? { className: "secondary" } : {}),
+  });
+  investigate.type = "button";
+  investigate.id = "memory-investigate";
+  investigate.disabled =
+    busyActionKey === investigateKey ||
+    isTargetRunActive("purchase", purchase.shortcode);
+  investigate.addEventListener("click", () => {
+    const safePageUrl =
+      info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
+    void launchInvestigate({
+      targetKind: "purchase",
+      shortcode: purchase.shortcode,
+      ...(safePageUrl ? { url: safePageUrl } : {}),
+      ...(info.detected?.image ? { imageUrl: info.detected.image } : {}),
+      targetLabel: purchase.title || purchase.shortcode,
+      button: investigate,
+      info,
+    });
+  });
+  actions.append(piActions(investigate, info));
+  return { actions, linksPurchaseDirectly };
+}
+
 function renderPurchaseMemory(
   memory: HTMLElement,
   origin: string,
@@ -2520,6 +3023,14 @@ function renderPurchaseMemory(
       text: STAGE_LABELS[purchase.stage],
     }),
   );
+  if (purchase.hasHeldEvidence) {
+    badges.append(
+      element("span", {
+        className: "pill warn",
+        text: "Receipt held for review",
+      }),
+    );
+  }
   top.append(
     badges,
     element("strong", { className: "memory-code", text: purchase.shortcode }),
@@ -2555,46 +3066,25 @@ function renderPurchaseMemory(
   if (gaps)
     memory.append(element("p", { className: "memory-gaps", text: gaps }));
 
-  const actions = element("div", { className: "actions memory-actions" });
-  const href = new URL("/" + purchase.shortcode, origin).href;
-  if (purchase.recommendedAction === "itemize") {
-    const itemize = element("button", { text: "Itemize order" });
-    itemize.type = "button";
-    itemize.id = "memory-action";
-    itemize.addEventListener("click", () =>
-      runDirectClip({
-        info,
-        destination: "order",
-        intent: "itemize",
-        targets: { targetPurchaseId: purchase.shortcode },
-        busyText: "Itemizing…",
-        button: itemize,
-      }),
-    );
-    actions.append(itemize);
-  } else if (purchase.recommendedAction === "review") {
-    actions.append(link(href, "Review in Cubby ↗", "button-link"));
-  }
-  const investigate = element("button", {
-    text: "Check order",
-    ...(actions.childElementCount > 0 ? { className: "secondary" } : {}),
-  });
-  investigate.type = "button";
-  investigate.id = "memory-investigate";
-  investigate.addEventListener("click", () => {
-    const safePageUrl =
-      info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-    launchInvestigate({
-      targetKind: "purchase",
-      shortcode: purchase.shortcode,
-      ...(safePageUrl ? { url: safePageUrl } : {}),
-      targetLabel: purchase.title || purchase.shortcode,
-      button: investigate,
-      info,
-    });
-  });
-  actions.append(investigate);
-  memory.append(actions, entityLinks(origin, purchase.shortcode));
+  const { actions, linksPurchaseDirectly } = buildPurchaseActions(
+    origin,
+    info,
+    purchase,
+  );
+  const footerLinks = linksPurchaseDirectly
+    ? (() => {
+        const wrap = element("span", { className: "entity-links" });
+        wrap.append(
+          link(
+            "cubby://entity/" + purchase.shortcode,
+            "App",
+            "entity-link app-link",
+          ),
+        );
+        return wrap;
+      })()
+    : entityLinks(origin, purchase.shortcode);
+  memory.append(actions, footerLinks);
 }
 
 function renderOrderListMemory(
@@ -2697,7 +3187,7 @@ function renderOrderListMemory(
       for (const code of shown) {
         chips.append(
           link(
-            new URL(`/lookup/${encodeURIComponent(code)}`, origin).href,
+            new URL(`/${encodeURIComponent(code)}`, origin).href,
             code,
             "order-diff-chip link",
           ),
@@ -2721,15 +3211,19 @@ function renderOrderListMemory(
   if (vendorAcct) {
     const actions = element("div", { className: "actions memory-actions" });
     const hasWork = diff.missingCount > 0 || diff.gapCount > 0;
+    const investigateKey = `investigate:vendor_account:${vendorAcct.shortcode}`;
     const investigate = element("button", {
       text: hasWork ? "Fix visible orders" : "Review order history",
     });
     investigate.type = "button";
     investigate.id = "memory-investigate";
+    investigate.disabled =
+      busyActionKey === investigateKey ||
+      isTargetRunActive("vendor_account", vendorAcct.shortcode);
     investigate.addEventListener("click", () => {
       const safePageUrl =
         info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-      launchInvestigate({
+      void launchInvestigate({
         targetKind: "vendor_account",
         shortcode: vendorAcct.shortcode,
         ...(safePageUrl ? { url: safePageUrl } : {}),
@@ -2744,11 +3238,30 @@ function renderOrderListMemory(
         info,
       });
     });
-    actions.append(investigate);
+    actions.append(piActions(investigate, info));
+    if (diff.heldCount > 0) {
+      actions.append(
+        link(
+          new URL("/work?tab=engineering", origin).href,
+          "Review held orders ↗",
+          "button-link secondary",
+        ),
+      );
+    }
     memory.append(
       actions,
       entityLinks(origin, vendorAcct.shortcode, "Open account"),
     );
+  } else if (diff.heldCount > 0) {
+    const actions = element("div", { className: "actions memory-actions" });
+    actions.append(
+      link(
+        new URL("/work?tab=engineering", origin).href,
+        "Review held orders ↗",
+        "button-link",
+      ),
+    );
+    memory.append(actions);
   }
 }
 
@@ -2868,28 +3381,54 @@ function renderProductMemory(
   memory.append(facts);
 
   const actions = element("div", { className: "actions memory-actions" });
+  const investigateKey = `investigate:product:${product.shortcode}`;
   const investigate = element("button", { text: "Enrich Product" });
   investigate.type = "button";
   investigate.id = "memory-investigate";
+  investigate.disabled =
+    busyActionKey === investigateKey ||
+    isTargetRunActive("product", product.shortcode);
   investigate.addEventListener("click", () => {
     const safePageUrl =
       info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-    launchInvestigate({
+    void launchInvestigate({
       targetKind: "product",
       shortcode: product.shortcode,
       ...(safePageUrl ? { url: safePageUrl } : {}),
+      ...(info.detected?.image ? { imageUrl: info.detected.image } : {}),
       targetLabel: product.name,
       button: investigate,
       info,
     });
   });
-  actions.append(
-    investigate,
-    element("span", {
-      className: "action-hint",
-      text: "Checks specs, identifiers & cover",
-    }),
-  );
+  actions.append(piActions(investigate, info));
+  if (!product.hasCover && info.detected?.image && info.tab.id !== undefined) {
+    const addCover = element("button", {
+      className: "secondary",
+      text: "Add cover photo",
+    });
+    addCover.type = "button";
+    addCover.id = "memory-action";
+    addCover.disabled = busyActionKey === `clip:product:enrich:${info.url}`;
+    addCover.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "product",
+        intent: "enrich",
+        targets: { targetProductId: product.shortcode },
+        busyText: "Adding cover photo…",
+        button: addCover,
+      }),
+    );
+    actions.append(addCover);
+  } else {
+    actions.append(
+      element("span", {
+        className: "action-hint",
+        text: "Checks specs, identifiers & cover",
+      }),
+    );
+  }
   memory.append(actions, entityLinks(origin, product.shortcode, "Open"));
 }
 
@@ -2983,10 +3522,12 @@ function renderRecipeMemory(
     String(nowLocal.getMonth() + 1).padStart(2, "0"),
     String(nowLocal.getDate()).padStart(2, "0"),
   ].join("-");
+  const draftKey = `${info.url}|${recipe.shortcode}`;
+  const savedDraft = recipeMealDrafts.get(draftKey);
   const planRow = element("div", { className: "meal-plan-row" });
   const dateInput = element("input");
   dateInput.type = "date";
-  dateInput.value = todayIso;
+  dateInput.value = savedDraft?.date || todayIso;
   dateInput.ariaLabel = "Meal date";
   const mealSelect = element("select");
   mealSelect.ariaLabel = "Meal type";
@@ -3000,6 +3541,7 @@ function renderRecipeMemory(
     opt.value = val;
     mealSelect.append(opt);
   }
+  if (savedDraft?.mealType) mealSelect.value = savedDraft.mealType;
   const servingsInput = element("input");
   servingsInput.type = "number";
   servingsInput.min = "0.5";
@@ -3009,22 +3551,33 @@ function renderRecipeMemory(
   servingsInput.placeholder = recipe.servings
     ? `${recipe.servings} srv`
     : "Servings";
-  if (recipe.servings) servingsInput.value = String(recipe.servings);
+  if (savedDraft !== undefined) {
+    servingsInput.value = savedDraft.servings;
+  } else if (recipe.servings) {
+    servingsInput.value = String(recipe.servings);
+  }
   planRow.append(dateInput, mealSelect, servingsInput);
   memory.append(planRow);
 
   const actions = element("div", { className: "actions memory-actions" });
   const mealBtn = element("button", { text: "Add to tonight’s dinner" });
   mealBtn.type = "button";
-  const syncMealBtnLabel = () => {
+  const saveDraftAndSync = () => {
+    recipeMealDrafts.set(draftKey, {
+      date: dateInput.value,
+      mealType: mealSelect.value,
+      servings: servingsInput.value,
+    });
     const isTonightDinner =
       dateInput.value === todayIso && mealSelect.value === "dinner";
     mealBtn.textContent = isTonightDinner
       ? "Add to tonight’s dinner"
       : `Add to ${mealSelect.value}`;
   };
-  dateInput.addEventListener("change", syncMealBtnLabel);
-  mealSelect.addEventListener("change", syncMealBtnLabel);
+  dateInput.addEventListener("change", saveDraftAndSync);
+  mealSelect.addEventListener("change", saveDraftAndSync);
+  servingsInput.addEventListener("input", saveDraftAndSync);
+  saveDraftAndSync();
   mealBtn.disabled = quickActionPendingUrl === info.url;
   mealBtn.addEventListener("click", () => {
     if (quickActionPendingUrl === info.url) return;
@@ -3052,6 +3605,7 @@ function renderRecipeMemory(
       { ok: true; result: QuickActionResponse } | { ok: false; message: string }
     >({
       type: "quick-action",
+      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
       action: {
         action: "add_recipe_to_meal",
         recipeShortcode: recipe.shortcode,
@@ -3113,10 +3667,32 @@ function renderRecipeMemory(
   memory.append(actions, entityLinks(origin, recipe.shortcode, "Open"));
 }
 
-/** Live Cubby memory card: structured fact ledger for Purchase, Order List, Product, Recipe, or Fuzzy Match. */
+let renderedMemoryPage: PageInfo | null = null;
+let renderedMemorySignature = "";
+
+/** Live facts and actions for the record associated with this tab. */
 function renderMemory(origin: string, info: PageInfo) {
   const context = info.context;
   const memory = byId("memory");
+  const signature = JSON.stringify([
+    context,
+    busyActionKey,
+    memoryOutcome,
+    quickActionPendingUrl,
+    latestSessionActiveRuns.map((run) => [
+      run.runShortcode,
+      run.terminal,
+      liveRunStatusByCode.get(run.runShortcode)?.status,
+    ]),
+  ]);
+  if (
+    !memory.hidden &&
+    renderedMemoryPage === info &&
+    renderedMemorySignature === signature
+  )
+    return;
+  renderedMemoryPage = info;
+  renderedMemorySignature = signature;
   memory.replaceChildren();
   const appendOutcome = () => {
     if (
@@ -3236,6 +3812,68 @@ function renderSimilar(origin: string, info: PageInfo) {
   box.append(list);
 }
 
+function effectivePageKind(info: PageInfo): PageKind {
+  const detected = info.detected;
+  if (!detected) return "page";
+  if (detected.kind !== "page") return detected.kind;
+  if (info.context?.product || info.context?.fuzzyProduct) return "product";
+  if (info.context?.recipe || info.context?.fuzzyRecipe) return "recipe";
+  if (info.context?.orderListDiff) return "order_list";
+  if (info.context?.purchase || info.context?.orderStatus) return "order";
+  return detected.kind;
+}
+
+const STATEMENT_PAGE_CUES = [
+  "statement",
+  "transactions",
+  "activity",
+  "billing",
+  "cardmember",
+  "creditcard",
+  "credit-card",
+  "checking",
+  "bank",
+  "chase",
+  "amex",
+  "americanexpress",
+  "citi",
+  "capitalone",
+  "wellsfargo",
+  "bankofamerica",
+  "discover",
+  "schwab",
+  "fidelity",
+  "mercury",
+  "brex",
+  "monarch",
+  "applecard",
+] as const;
+
+function isStatementLikePage(info: PageInfo): boolean {
+  if (info.detected?.challenge) return false;
+  const kind = effectivePageKind(info);
+  if (
+    kind === "product" ||
+    kind === "recipe" ||
+    kind === "order" ||
+    kind === "order_list" ||
+    kind === "pdf"
+  ) {
+    return false;
+  }
+  let hostAndPath = "";
+  try {
+    const parsed = new URL(info.url);
+    hostAndPath = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
+  } catch {
+    hostAndPath = info.url.toLowerCase();
+  }
+  const title = (info.detected?.title ?? info.tab.title ?? "").toLowerCase();
+  return STATEMENT_PAGE_CUES.some(
+    (cue) => hostAndPath.includes(cue) || title.includes(cue),
+  );
+}
+
 let headerKey = "";
 /**
  * Persistent page identity header (48x48 photo + title + kind + store).
@@ -3249,22 +3887,21 @@ function renderPageHeader(info: PageInfo) {
     header.hidden = true;
     return;
   }
+  const kind = effectivePageKind(info);
   header.hidden = false;
-  byId("clip-kind").textContent = KIND_LABELS[detected.kind];
+  byId("clip-kind").textContent = KIND_LABELS[kind];
   byId("clip-title").textContent = detected.title || displayDomain(info.url);
   byId("page-store").textContent =
     info.context?.vendor?.vendorName || displayDomain(info.url);
 
-  const nextImageKey = `${info.url}|${detected.image ?? ""}`;
+  const nextImageKey = `${info.url}|${kind}|${detected.image ?? ""}`;
   if (headerKey !== nextImageKey) {
     headerKey = nextImageKey;
     const slot = byId("clip-image-slot");
     slot.replaceChildren();
     if (
       detected.image &&
-      (detected.kind === "product" ||
-        detected.kind === "recipe" ||
-        detected.kind === "order")
+      (kind === "product" || kind === "recipe" || kind === "order")
     ) {
       const image = element("img", { className: "clip-thumb" });
       image.alt = "";
@@ -3276,15 +3913,16 @@ function renderPageHeader(info: PageInfo) {
   }
 }
 
+let clipPage: PageInfo | null = null;
 let clipKey = "";
-/** The primary save action for an unseen page (shown only after context resolves unmatched/failed). */
+let clipSaveSeq = 0;
+/** The primary save action for an unseen page (shown only after context resolves unmatched). */
 function renderClipper(state: ExtensionState, info: PageInfo) {
   const clipper = byId("clipper");
   const detected = info.detected;
   const config = state.config?.config;
   const matched = hasContextMatch(info.context);
-  const readyForSave =
-    info.contextState === "unmatched" || info.contextState === "failed";
+  const readyForSave = info.contextState === "unmatched";
   if (
     !detected ||
     !config ||
@@ -3297,9 +3935,12 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   }
   clipper.hidden = false;
   const vendorAcct = info.context?.vendorAccount ?? null;
-  const key = `${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}`;
-  if (clipKey === key) return;
+  const key = `${info.connKey ?? ""}|${info.grantId ?? ""}|${info.tab.id ?? ""}|${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}`;
+  if (clipPage === info && clipKey === key) return;
+  clipPage = info;
   clipKey = key;
+  ++clipSaveSeq;
+  byId<HTMLInputElement>("clip-note").value = "";
 
   const modeField = byId<HTMLFieldSetElement>("clip-mode");
   const pickerBox = byId("clip-picker");
@@ -3313,6 +3954,8 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
 
   const save = byId<HTMLButtonElement>("clip-save");
   const investigateBtn = byId<HTMLButtonElement>("clip-investigate");
+  const clipPi = byId("clip-pi");
+  clipPi.hidden = !vendorAcct;
   const clipResult = byId("clip-result");
   clipResult.hidden = true;
   let chosen: string | null = null;
@@ -3360,13 +4003,14 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
 
   if (vendorAcct) {
     investigateBtn.hidden = false;
+    clipPi.replaceChildren(piActions(investigateBtn, info));
     investigateBtn.textContent =
       detected.kind === "order_list" ? "Review order history" : "Check with Pi";
     investigateBtn.disabled = false;
     handle(investigateBtn, "click", () => {
       const safePageUrl =
         info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-      launchInvestigate({
+      void launchInvestigate({
         targetKind: "vendor_account",
         shortcode: vendorAcct.shortcode,
         ...(safePageUrl ? { url: safePageUrl } : {}),
@@ -3381,6 +4025,8 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
 
   handle(save, "click", () => {
     if (!info.tab.id) return;
+    const reqSeq = ++clipSaveSeq;
+    const reqClipKey = key;
     save.disabled = true;
     const targets: ClipTargets = {
       ...targetsFor(chosen),
@@ -3398,7 +4044,9 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       destination,
       ...(destination === "order" ? { intent: "save" as const } : {}),
       targets,
+      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
     }).then((outcome) => {
+      if (reqSeq !== clipSaveSeq || clipKey !== reqClipKey) return;
       save.disabled = false;
       clipResult.replaceChildren();
       if (!outcome?.ok) {
@@ -3417,8 +4065,61 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
           " ",
           entityLinks(state.connection.origin, response.entity.shortcode),
         );
+      void loadContext(info).then(() => render());
     });
   });
+}
+
+function renderPageState(text: string, tone?: "warning" | "problem") {
+  const status = byId("page-state");
+  if (status.textContent !== text) status.textContent = text;
+  status.hidden = !text;
+  status.dataset["tone"] = tone ?? "";
+}
+
+function clearPageActions() {
+  projectSaveContext = null;
+  statementContext = null;
+  for (const id of [
+    "page-header",
+    "memory",
+    "clipper",
+    "project-save-drawer",
+    "statement-diff-drawer",
+    "similar",
+  ])
+    byId(id).hidden = true;
+}
+
+function renderLocalPageState(state: ExtensionState, hint: typeof localPage) {
+  if (hint?.denied) {
+    renderPageState("Cubby doesn’t read this page.");
+  } else if (state.paused) {
+    renderPageState(
+      "Paused. Nothing on this browser is read or sent.",
+      "warning",
+    );
+  } else if (hint) {
+    const domain = displayDomain(hint.url);
+    if (configSyncFailed) {
+      renderPageState(
+        hint.known
+          ? `${domain} · Known from the last sync. Cubby is unavailable.`
+          : `${domain} · Cubby is unavailable.`,
+        "warning",
+      );
+    } else {
+      renderPageState(
+        hint.known
+          ? isConfigFresh(state.config)
+            ? `${domain} · Known to Cubby · Checking record…`
+            : `${domain} · Known from the last sync · Checking record…`
+          : `${domain} · Checking page…`,
+      );
+    }
+  } else {
+    renderPageState("Open a website to see its Cubby context.");
+  }
 }
 
 function renderCurrent(state: ExtensionState) {
@@ -3427,33 +4128,33 @@ function renderCurrent(state: ExtensionState) {
   const config = state.config?.config;
   result.textContent = "";
   result.classList.remove("problem");
-  if (!connection || connection.refusedAt || !config || !page) {
-    section.hidden = true;
+  const usable =
+    connection && !connection.refusedAt && !connection.signedOut
+      ? connection
+      : null;
+  const hint =
+    localPage?.connKey === connectionKeyOf(connection, config?.grant.id)
+      ? localPage
+      : null;
+  section.hidden = !usable || (!page && !hint && !isSidePanel);
+  panelPageLink.hidden = section.hidden;
+  if (!usable || !page) {
+    clearPageActions();
+    renderLocalPageState(state, hint);
     return;
   }
-  section.hidden = false;
   const info = page;
   if (info.denied || state.paused) {
-    byId("page-header").hidden = true;
-    byId("context-loading").hidden = true;
-    byId("memory").hidden = true;
-    byId("clipper").hidden = true;
-    byId("project-save-drawer").hidden = true;
-    byId("statement-diff-drawer").hidden = true;
-    byId("similar").hidden = true;
+    clearPageActions();
+    renderPageState("");
     result.textContent = info.denied
       ? "Cubby doesn’t read this page."
       : "Paused. Nothing on this browser is read or sent.";
     return;
   }
   if (info.contextState === "deferred") {
-    byId("page-header").hidden = true;
-    byId("context-loading").hidden = true;
-    byId("memory").hidden = true;
-    byId("clipper").hidden = true;
-    byId("project-save-drawer").hidden = true;
-    byId("statement-diff-drawer").hidden = true;
-    byId("similar").hidden = true;
+    clearPageActions();
+    renderPageState("Page hasn’t been checked in Cubby.");
     result.replaceChildren();
     const row = element("div", { className: "row-actions" });
     row.append(
@@ -3471,9 +4172,17 @@ function renderCurrent(state: ExtensionState) {
       void (async () => {
         const latest = await readState();
         if (!latest.connection || latest.connection.refusedAt) return;
+        if (info.tab.id === undefined) return;
+        const pinnedTab = { id: info.tab.id, url: info.url, rev: pageRevision };
+        checkBtn.disabled = true;
         const synced = await ensureFreshConfig(latest.connection);
-        if (!synced) return;
-        await loadPage(await readState(), { mode: "active" }).catch(() => {});
+        if (synced) {
+          await loadPage(await readState(), {
+            mode: "active",
+            pinnedTab,
+          }).catch(() => {});
+        }
+        checkBtn.disabled = false;
         await render();
       })();
     });
@@ -3482,12 +4191,86 @@ function renderCurrent(state: ExtensionState) {
     return;
   }
   renderPageHeader(info);
-  byId("context-loading").hidden = info.contextState !== "loading";
-  renderMemory(connection.origin, info);
+  if (
+    info.contextState === "failed" ||
+    info.contextState === "account_changed"
+  ) {
+    byId("memory").hidden = true;
+    byId("clipper").hidden = true;
+    byId("similar").hidden = true;
+    byId("project-save-drawer").hidden = true;
+    byId("statement-diff-drawer").hidden = true;
+    projectSaveContext = null;
+    statementContext = null;
+    const accountChanged = info.contextState === "account_changed";
+    renderPageState(
+      accountChanged
+        ? "The signed-in Cubby account changed. Sync before using this page."
+        : "Cubby is unavailable. The page couldn’t be checked.",
+      "warning",
+    );
+    const row = element("span", { className: "row-actions" });
+    const lastMatch =
+      info.context?.purchase ?? info.context?.product ?? info.context?.recipe;
+    if (!accountChanged && lastMatch) {
+      row.append(
+        link(
+          new URL("/" + lastMatch.shortcode, usable.origin).href,
+          "Last known record ↗",
+        ),
+      );
+    }
+    const retryBtn = element("button", {
+      className: "secondary",
+      text: accountChanged ? "Sync account" : "Retry check",
+    });
+    retryBtn.type = "button";
+    retryBtn.addEventListener("click", () => {
+      retryBtn.disabled = true;
+      void (accountChanged ? start() : loadContext(info).then(() => render()));
+    });
+    row.append(retryBtn);
+    result.append(row);
+    return;
+  }
+  const status = info.detected?.challenge
+    ? "Sign-in or verification required on this site."
+    : info.detected?.multiRecord
+      ? "This page lists several records."
+      : info.contextState === "loading" || info.contextState === "idle"
+        ? hint?.known
+          ? "Known to Cubby · Checking record…"
+          : "Checking this page…"
+        : info.contextState === "unmatched" && !info.detected
+          ? `${BROWSER_NAME} couldn’t read this page.`
+          : info.contextState === "unmatched"
+            ? "No matching record in Cubby."
+            : "";
+  renderPageState(status);
+  if (info.contextState === "idle" || info.contextState === "loading") {
+    for (const id of [
+      "memory",
+      "clipper",
+      "project-save-drawer",
+      "statement-diff-drawer",
+      "similar",
+    ]) {
+      byId(id).hidden = true;
+    }
+    return;
+  }
+  const hadAttachmentFocus =
+    document.activeElement?.classList.contains("pi-attach-page");
+  renderMemory(usable.origin, info);
   renderClipper(state, info);
+  if (hadAttachmentFocus) {
+    section
+      .querySelector<HTMLInputElement>(".pi-attach-page")
+      ?.focus({ preventScroll: true });
+  }
   renderProjectSaveDrawer(state, info);
   renderStatementDiffDrawer(state, info);
-  renderSimilar(connection.origin, info);
+  renderSimilar(usable.origin, info);
 }
 
 let projectSaveKey = "";
@@ -3505,6 +4288,9 @@ let projectSaveContext: {
   origin: string;
   installationId: string;
   connKey: string | null;
+  grantId: string | null;
+  tabId: number | undefined;
+  url: string;
   safeUrl: string;
   title: string;
   productShortcode?: string;
@@ -3542,6 +4328,7 @@ function wireProjectSaveListenersOnce() {
         kinds: ["project", "task"],
         expectedOrigin: ctx.origin,
         expectedInstallationId: ctx.installationId,
+        ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
       })
         .catch(() => null)
         .then((res) => {
@@ -3597,6 +4384,7 @@ function wireProjectSaveListenersOnce() {
       { ok: true; result: QuickActionResponse } | { ok: false; message: string }
     >({
       type: "quick-action",
+      ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
       action: {
         action: "save_page_to_project",
         target:
@@ -3615,7 +4403,9 @@ function wireProjectSaveListenersOnce() {
       .then((res) => {
         if (
           reqSeq !== projectSaveSubmitSeq ||
-          projectSaveContext?.connKey !== reqConnKey
+          projectSaveContext?.connKey !== reqConnKey ||
+          ctx.tabId !== page?.tab.id ||
+          ctx.url !== page?.url
         ) {
           return;
         }
@@ -3645,13 +4435,19 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
   const connection = state.connection;
   const detected = info.detected;
   const safeUrl = detected?.pageUrl ?? bareUrl(info.url);
+  const kind = effectivePageKind(info);
   if (
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
     !detected ||
     !safeUrl ||
-    !isHttpsUrl(safeUrl)
+    !isHttpsUrl(safeUrl) ||
+    detected.challenge ||
+    kind === "order" ||
+    kind === "order_list" ||
+    kind === "pdf" ||
+    isStatementLikePage(info)
   ) {
     projectSaveContext = null;
     drawer.hidden = true;
@@ -3662,6 +4458,9 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
     origin: connection.origin,
     installationId: connection.installationId,
     connKey: info.connKey,
+    grantId: info.grantId,
+    tabId: info.tab.id,
+    url: info.url,
     safeUrl,
     title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
     ...(info.context?.product?.shortcode
@@ -3671,7 +4470,7 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
   wireProjectSaveListenersOnce();
 
   const recentProjects = info.context?.recentProjects ?? [];
-  const nextKey = `${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
+  const nextKey = `${info.connKey ?? ""}|${info.tab.id ?? ""}|${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
   const quickBox = byId("project-save-quick");
   const searchInput = byId<HTMLInputElement>("project-save-search");
   const resultsEl = byId("project-save-results");
@@ -3909,7 +4708,9 @@ function wireStatementListenersOnce() {
       .then((res) => {
         if (
           reqSeq !== statementCompareSeq ||
-          statementContext?.connKey !== reqConnKey
+          statementContext?.connKey !== reqConnKey ||
+          ctx.tabId !== page?.tab.id ||
+          ctx.url !== page?.url
         ) {
           return;
         }
@@ -4017,13 +4818,17 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
   const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
   const connection = state.connection;
   const safeUrl = info.detected?.pageUrl ?? bareUrl(info.url);
+  const overrideKey = `${info.tab.id ?? ""}|${info.url}`;
+  const showDrawer =
+    isStatementLikePage(info) || statementManualOverrideKey === overrideKey;
   if (
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
     info.tab.id === undefined ||
     !safeUrl ||
-    !isHttpsUrl(safeUrl)
+    !isHttpsUrl(safeUrl) ||
+    !showDrawer
   ) {
     statementContext = null;
     drawer.hidden = true;
@@ -4059,7 +4864,7 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
     populateStatementAccounts([]);
   }
 
-  const nextKey = `${connKey}|${info.url}`;
+  const nextKey = `${connKey}|${info.tab.id}|${info.url}`;
   if (statementDrawerKey !== nextKey) {
     statementDrawerKey = nextKey;
     statusEl.hidden = true;
@@ -4071,21 +4876,80 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
   }
 }
 
-function renderRecent(state: ExtensionState) {
+let lastActivitySignature = "";
+function renderRecent(state: ExtensionState, session: SessionState) {
   const { connection } = state;
   const section = byId("history");
-  section.hidden = !connection;
-  if (!connection) {
+  const available = Boolean(
+    connection &&
+    !connection.refusedAt &&
+    !connection.signedOut &&
+    state.config,
+  );
+  section.hidden = !available;
+  panelNav.hidden = !available || !isSidePanel;
+  byId("popup-activity").hidden = !available || isSidePanel;
+  openPanelButton.hidden = !hasSidePanelApi || isSidePanel || sidePanelOpen;
+  if (!available || !connection) {
     captureList.replaceChildren();
-    byId("history-count").textContent = "0";
+    byId("latest-activity").replaceChildren();
+    lastActivitySignature = "";
     return;
   }
-  const rows = state.activity.slice(0, 20);
+  panelWork.href = new URL("/work", connection.origin).href;
+  const origin = connection.origin;
+  const runs = session.activeRuns.map((run) => {
+    const status = liveRunStatusByCode.get(run.runShortcode);
+    return {
+      at: run.startedAt,
+      title: run.targetLabel,
+      outcome: status
+        ? runStatusBadge(status).label
+        : run.terminal
+          ? "Pi case"
+          : "Pi case started",
+      href: new URL(status?.runUrl ?? run.runUrl, origin).href,
+    };
+  });
+  const rows = [
+    ...state.activity.map((activity) => ({
+      at: Date.parse(activity.at),
+      title: activity.title,
+      outcome: outcomeLabel(activity),
+      href: activity.entityShortcode
+        ? new URL("/" + activity.entityShortcode, origin).href
+        : null,
+      activity,
+    })),
+    ...runs.map((run) => ({ ...run, activity: null })),
+  ]
+    .sort((a, b) => (b.at || 0) - (a.at || 0))
+    .slice(0, 20);
+  const signature = JSON.stringify([origin, rows]);
+  if (signature === lastActivitySignature) return;
+  lastActivitySignature = signature;
   byId("history-count").textContent = String(rows.length);
   captureList.replaceChildren(
-    ...rows.map((record) => activityRow(connection.origin, record, state)),
+    ...rows.map((row) => {
+      if (row.activity) return activityRow(origin, row.activity, state);
+      const item = element("li");
+      item.append(
+        row.href ? link(row.href, row.title, "order-title") : row.title,
+        element("span", { className: "order-meta", text: row.outcome }),
+      );
+      return item;
+    }),
   );
   capturesEmpty.hidden = rows.length > 0;
+  const latest = byId("latest-activity");
+  const first = rows[0];
+  if (!first) {
+    latest.textContent = "No browser activity yet";
+  } else {
+    const label = `${first.outcome} · ${first.title}`;
+    latest.replaceChildren(first.href ? link(first.href, label) : label);
+    latest.title = label;
+  }
 }
 
 // Instant ⌘⇧Y household search inside the popup.
@@ -4093,6 +4957,7 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
 let lastSearchConnectionKey: string | null = null;
 let activeSearchConnection: ExtensionState["connection"] = null;
+let activeSearchGrantId: string | null = null;
 
 function connectionKeyOf(
   connection: ExtensionState["connection"],
@@ -4120,8 +4985,9 @@ searchInput.addEventListener("input", () => {
   }
   const query = searchInput.value.trim();
   const initiatingConn = activeSearchConnection;
-  const initiatingKey = connectionKeyOf(initiatingConn);
-  if (!query || !initiatingConn || !initiatingKey) {
+  const initiatingGrantId = activeSearchGrantId;
+  const initiatingKey = connectionKeyOf(initiatingConn, initiatingGrantId);
+  if (!query || !initiatingConn || !initiatingKey || !initiatingGrantId) {
     searchSeq++;
     searchResults.hidden = true;
     searchResults.replaceChildren();
@@ -4135,7 +5001,10 @@ searchInput.addEventListener("input", () => {
       const state = await readState();
       if (
         seq !== searchSeq ||
-        connectionKeyOf(state.connection) !== initiatingKey
+        connectionKeyOf(
+          state.connection,
+          state.config?.config.grant.id ?? null,
+        ) !== initiatingKey
       ) {
         return;
       }
@@ -4146,12 +5015,16 @@ searchInput.addEventListener("input", () => {
         limit: 8,
         expectedOrigin: initiatingConn.origin,
         expectedInstallationId: initiatingConn.installationId,
+        expectedGrantId: initiatingGrantId,
       }).catch(() => null);
       if (seq !== searchSeq) return;
       const freshState = await readState();
       if (
         seq !== searchSeq ||
-        connectionKeyOf(freshState.connection) !== initiatingKey
+        connectionKeyOf(
+          freshState.connection,
+          freshState.config?.config.grant.id ?? null,
+        ) !== initiatingKey
       ) {
         return;
       }
@@ -4214,7 +5087,10 @@ searchInput.addEventListener("keydown", (event) => {
 });
 
 pause.addEventListener("change", () => {
-  void setPaused(pause.checked);
+  const paused = pause.checked;
+  void setPaused(paused).then(() => {
+    if (!paused) void start();
+  });
 });
 
 retrySyncBtn.addEventListener("click", () => {
@@ -4340,28 +5216,95 @@ byId("updater-reset").addEventListener("click", () => {
     });
 });
 
+byId("statement-manual-toggle").addEventListener("click", () => {
+  if (
+    !page ||
+    page.denied ||
+    page.contextState === "deferred" ||
+    page.tab.id === undefined
+  ) {
+    return;
+  }
+  const targetTabId = page.tab.id;
+  const targetUrl = page.url;
+  statementManualOverrideKey = `${targetTabId}|${targetUrl}`;
+  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
+  void render().then(() => {
+    if (
+      drawer.hidden ||
+      !statementContext ||
+      statementContext.tabId !== targetTabId ||
+      statementContext.url !== targetUrl ||
+      page?.tab.id !== targetTabId ||
+      page?.url !== targetUrl
+    ) {
+      return;
+    }
+    drawer.open = true;
+    drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+});
+
+let disconnectPending = false;
 byId("disconnect").addEventListener("click", () => {
-  activeSearchConnection = null;
-  clearSearch();
+  if (disconnectPending) return;
+  const disconnectBtn = byId<HTMLButtonElement>("disconnect");
+  const initiatingGrantId = activeSearchGrantId;
+  if (!initiatingGrantId) {
+    showError("Sync Cubby before disabling this browser.");
+    return;
+  }
+  disconnectPending = true;
+  disconnectBtn.disabled = true;
   void (async () => {
-    const { connection } = await readState();
-    page = null;
-    liveRunStatus = null;
-    liveRunStatusByCode.clear();
-    lastRunProposalStatusByCode.clear();
-    if (connection) {
-      await cubby(connection, "grant", {
+    try {
+      const { connection, config } = await readState();
+      const liveGrantId = config?.config.grant.id ?? null;
+      if (liveGrantId !== initiatingGrantId) {
+        showError("Signed-in Cubby account changed; sync before disabling.");
+        await render();
+        return;
+      }
+      if (!connection) {
+        await render();
+        return;
+      }
+      const res = await cubby(connection, "grant", {
         method: "DELETE",
         timeout: 8_000,
+        expectedGrantId: initiatingGrantId,
       }).catch(() => null);
-      await writeConnection({
-        ...connection,
-        signedOut: false,
-        refusedAt: new Date().toISOString(),
-        refusal: "Disabled on this browser.",
-      });
+      if (res && res.status === 409) {
+        showError("Signed-in Cubby account changed; sync before disabling.");
+        await render();
+        return;
+      }
+      const wrote = await writeConnection(
+        {
+          ...connection,
+          signedOut: false,
+          refusedAt: new Date().toISOString(),
+          refusal: "Disabled on this browser.",
+        },
+        { onlyForGrantId: initiatingGrantId },
+      );
+      if (!wrote) {
+        showError("Signed-in Cubby account changed; sync before disabling.");
+        await render();
+        return;
+      }
+      activeSearchConnection = null;
+      activeSearchGrantId = null;
+      clearSearch();
+      page = null;
+      liveRunStatus = null;
+      liveRunStatusByCode.clear();
+      lastRunProposalStatusByCode.clear();
+      await render();
+    } finally {
+      disconnectPending = false;
+      disconnectBtn.disabled = false;
     }
-    await render();
   })();
 });
 
@@ -4424,34 +5367,35 @@ if (isSidePanel) {
       void (async () => {
         const tab = await currentTab();
         if (tab?.id === page?.tab.id && tab?.url === page?.url) return;
+        const rev = ++pageRevision;
+        page = null;
+        localPage = null;
         debugSnapshot = null;
         debugUrl = null;
         memoryOutcome = null;
         const state = await readState();
-        const { connection } = state;
-        if (!connection || connection.refusedAt) {
-          page = null;
-          await render();
+        const hint = await readLocalPage(state, tab);
+        if (rev !== pageRevision) return;
+        localPage = hint;
+        await render();
+        if (
+          rev !== pageRevision ||
+          !tab?.url ||
+          tab.id === undefined ||
+          !state.connection ||
+          state.connection.refusedAt ||
+          state.paused
+        )
           return;
+        const synced = await ensureFreshConfig(state.connection);
+        if (synced && rev === pageRevision) {
+          // Passive panel navigation consults the local index. Unknown pages
+          // stay local until the member chooses Check in Cubby.
+          await loadPage(await readState(), {
+            mode: "known_only",
+            pinnedTab: { id: tab.id, url: tab.url, rev },
+          }).catch(() => {});
         }
-        if (state.paused) {
-          page = null;
-          await render();
-          return;
-        }
-        const synced = await ensureFreshConfig(connection);
-        if (!synced) {
-          // Fail closed: never read tab DOM or send context with a stale deny list.
-          page = null;
-          await render();
-          return;
-        }
-        const freshState = await readState();
-        // On passive Side Panel tab switches, only auto-query Cubby for URLs
-        // matched offline via the ETag-synced SHA-256 knownIndex against the
-        // live active tab inside loadPage (avoiding tab-switch races); all
-        // other tabs stay local until the member clicks "Check in Cubby".
-        await loadPage(freshState, { mode: "known_only" }).catch(() => {});
         await render();
       })();
     }, 180);
@@ -4464,22 +5408,31 @@ if (isSidePanel) {
   });
 }
 
-/** Syncs config first so newly denied sites are never read, then loads page & active Pi Run. */
+/** Render local identity first, then refresh policy before reading any DOM. */
 async function start() {
   await ensureDefaultConnection();
-  await refreshSidePanelOpen();
-  await render();
-  void refreshUpdaterStatus();
   const state = await readState();
+  const tab = await currentTab();
+  const beforeRender = pageRevision;
+  const hint = await readLocalPage(state, tab);
+  if (beforeRender !== pageRevision) return;
+  localPage = hint;
+  await render();
+  const rev = pageRevision;
+  void refreshSidePanelOpen(tab?.windowId);
+  void refreshUpdaterStatus();
   const { connection } = state;
   if (connection && !connection.refusedAt) {
     void pollActiveRunOnce();
     const synced = await ensureFreshConfig(connection);
-    if (synced) {
+    if (synced && rev === pageRevision) {
       await loadPage(await readState(), {
         mode: isSidePanel ? "known_only" : "active",
+        ...(tab?.url && tab.id !== undefined
+          ? { pinnedTab: { id: tab.id, url: tab.url, rev } }
+          : {}),
       }).catch(() => {});
-    } else {
+    } else if (!synced) {
       const latest = await readState();
       if (
         latest.connection &&

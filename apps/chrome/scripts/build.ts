@@ -1,7 +1,7 @@
 /**
  * Build the unpacked extension with Node 24+: each source file has its types
- * stripped. The extension imports only types from `@cubby/schemas`, which the
- * strip removes, so no shared runtime module is copied into the build.
+ * stripped. Bundle the evidence protocol separately so Chrome can resolve
+ * the shared runtime validators without loading unrelated app code.
  *
  * The worker's post-DOM logic is the `cubby-capture` Rust crate built for the
  * web (`packages/wasm/capture-web`, made by `node scripts/ensure.ts wasm
@@ -17,6 +17,8 @@ import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(root, "../..");
@@ -50,6 +52,10 @@ const toJs = async (file: string) =>
   stripTypeScriptTypes(await readFile(file, "utf8"), {
     mode: "strip",
   })
+    .replaceAll(
+      'from "@cubby/schemas/browser-repair"',
+      'from "./browser-evidence.js"',
+    )
     .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2")
     .replaceAll(/(from\s+["']\.\/sha256)(["'])/gu, "$1.js$2")
     .replaceAll(
@@ -122,6 +128,14 @@ if (missing.length)
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
+await build({
+  entryPoints: [join(repo, "packages/schemas/src/browser-evidence.ts")],
+  outfile: join(dist, "browser-evidence.js"),
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  minify: true,
+});
 for (const name of await readdir(src)) {
   const from = join(src, name);
   if (name.endsWith(".d.ts")) continue;

@@ -5,7 +5,7 @@ import Foundation
 public enum NativeWorkspaceSurface: Sendable {
     case runEvidence(String)
     case connections(entity: String?, id: String?)
-    case work(cluster: String?)
+    case work(cluster: String?, question: UUID? = nil)
 }
 
 /// Only the selected server may authenticate or command the native record navigator.
@@ -16,10 +16,15 @@ public struct NativeWorkspacePolicy: Sendable {
     public func workspaceURL(_ surface: NativeWorkspaceSurface) -> URL {
         switch surface {
         case .runEvidence(let id): return evidenceURL(id: id)
-        case .work(let cluster):
+        case .work(let cluster, let question):
             var parts = URLComponents(url: baseURL.appending(path: "work"), resolvingAgainstBaseURL: false)!
             parts.queryItems = [URLQueryItem(name: "nativeWorkspace", value: "work")]
+            if let question {
+                parts.queryItems?.append(
+                    URLQueryItem(name: "question", value: question.uuidString.lowercased()))
+            }
             if let cluster { parts.queryItems?.append(URLQueryItem(name: "cluster", value: cluster)) }
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
             return parts.url!
         case .connections(let entity, let id):
             var parts = URLComponents(

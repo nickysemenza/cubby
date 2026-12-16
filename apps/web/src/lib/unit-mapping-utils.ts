@@ -100,6 +100,22 @@ export const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => {
 export const unitMappingsFromFood = (food: FoodSummaryCompact): UnitMapping[] =>
   wasm.unit_mappings_from_food(toWFoodInput(food)).map(toUnitMapping);
 
+/** The engine emits one canonical serving alongside any named household portions. */
+export function usdaServing(mappings: UnitMapping[]) {
+  const mapping = mappings.find(
+    (m) =>
+      m.a.unit === "serving" &&
+      m.a.value === 1 &&
+      (m.b.unit === "g" || m.b.unit === "ml"),
+  );
+  if (!mapping) return null;
+  return {
+    value: mapping.b.value,
+    unit: mapping.b.unit === "ml" ? ("ml" as const) : ("g" as const),
+    source: mapping.source,
+  };
+}
+
 /**
  * The unit USDA's per-100 nutrient figures are stated in for this food ("g",
  * or "ml" for mL-serving branded foods). Derived from the synthesized

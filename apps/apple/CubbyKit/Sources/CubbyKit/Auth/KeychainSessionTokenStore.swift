@@ -17,6 +17,7 @@ import Security
 public final class KeychainSessionTokenStore: SessionTokenStore, Sendable {
     private let service: String
     private let accessGroup: String?
+    private let legacyGroup: String?
 
     public static var defaultAccessGroup: String? {
         guard
@@ -33,6 +34,12 @@ public final class KeychainSessionTokenStore: SessionTokenStore, Sendable {
     ) {
         service = appIdentity.sessionService
         self.accessGroup = accessGroup
+        // The first entitlement is the app ID. An omitted group matches every accessible group.
+        legacyGroup = accessGroup.flatMap { group in
+            guard let dot = group.firstIndex(of: ".") else { return nil }
+            let appGroup = String(group[...dot]) + appIdentity.bundleIdentifier
+            return appGroup == group ? nil : appGroup
+        }
     }
 
     public func loadState(for host: String) throws -> CubbyAuthState? {
@@ -73,7 +80,9 @@ public final class KeychainSessionTokenStore: SessionTokenStore, Sendable {
             do {
                 try writeRawData(data, for: host, accessGroup: accessGroup)
                 // Remove any legacy default-group copy now that the shared item is authoritative.
-                _ = SecItemDelete(baseQuery(for: host, accessGroup: nil) as CFDictionary)
+                if let legacyGroup {
+                    _ = SecItemDelete(baseQuery(for: host, accessGroup: legacyGroup) as CFDictionary)
+                }
                 return
             } catch let error as KeychainError where error.status == errSecMissingEntitlement {
                 // Fall back to the app's default group in unsigned builds.

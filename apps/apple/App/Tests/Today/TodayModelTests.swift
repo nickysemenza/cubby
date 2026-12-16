@@ -70,6 +70,21 @@ nonisolated private final class TodayModelStub: URLProtocol, @unchecked Sendable
         configuration.protocolClasses = [self]
         return URLSession(configuration: configuration)
     }
+
+    static func operationInput(_ request: URLRequest) -> JSONValue? {
+        var body = request.httpBody ?? Data()
+        if request.httpBody == nil, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var bytes = [UInt8](repeating: 0, count: 1024)
+            var length = stream.read(&bytes, maxLength: bytes.count)
+            while length > 0 {
+                body.append(contentsOf: bytes.prefix(length))
+                length = stream.read(&bytes, maxLength: bytes.count)
+            }
+        }
+        return (try? JSONDecoder().decode(JSONValue.self, from: body))?["input"]
+    }
 }
 
 @MainActor
@@ -263,6 +278,72 @@ struct TodayModelTests {
                 tasks: model.tasks, meals: model.meals,
                 nutrition: .loading, changesError: "TEST: Still offline"
             ) == nil)
+    }
+
+    @Test func workPagesPastFiftyAndRefillsThePrefixAfterAnAnswer() async throws {
+        let responses = [
+            Self.workPage(0..<50, total: 52, hasPriority: true),
+            Self.workPage(50..<52, total: 52, hasPriority: true),
+            Self.workPage(1..<51, total: 51, hasPriority: false),
+            Self.workPage(51..<52, total: 51, hasPriority: false),
+        ]
+        let requestIndex = Mutex(0)
+        defer { TodayModelStub.handler.withLock { $0 = nil } }
+        TodayModelStub.handler.withLock { handler in
+            handler = { request, stub in
+                let index = requestIndex.withLock { index in
+                    defer { index += 1 }
+                    return index
+                }
+                guard request.url?.path == "/api/operations/machinery.needsYou",
+                    responses.indices.contains(index),
+                    let input = TodayModelStub.operationInput(request),
+                    input["limit"] == .number(50),
+                    input["offset"] == .number(index.isMultiple(of: 2) ? 0 : 50)
+                else {
+                    stub.respond(status: 500, data: Self.failurePayload)
+                    return
+                }
+                stub.respond(status: 200, data: responses[index])
+            }
+        }
+        let model = TodayNeedsYouModel(client: try makeClient(), scope: .work)
+        await model.refresh()
+        #expect(model.groups.count == 50)
+        #expect(model.groups.first?.isAlert == true)
+        #expect(model.badgeCount == 1)
+        #expect(model.hasMore)
+        #expect(model.nextOffset == 50)
+
+        await model.loadMore()
+        #expect(model.groups.last?.clusterKey == "group-51")
+        #expect(!model.hasMore)
+
+        await model.refresh()
+        #expect(model.groups.map(\.clusterKey) == (1..<52).map { "group-\($0)" })
+        #expect(model.hasMissingFacts)
+        #expect(model.badgeCount == 0)
+        #expect(!model.hasMore)
+        #expect(requestIndex.withLock { $0 } == 4)
+    }
+
+    private static func workPage(_ indices: Range<Int>, total: Int, hasPriority: Bool) -> Data {
+        let groups = indices.map { index in
+            let urgency = hasPriority && index == 0 ? "alert" : "missing_fact"
+            return """
+                {"clusterKey":"group-\(index)","kind":"triage_decision","urgency":"\(urgency)","count":1,
+                 "sample":{"kind":"triage_decision","id":"question-\(index)","prompt":"Check note?",
+                   "clusterKey":"group-\(index)","clusterCount":1,"urgency":"\(urgency)",
+                   "createdAt":"2027-01-15T08:00:00.000Z","secondaryRef":null,
+                   "primaryRef":{"entity":"sourceTransactionRecord","id":"STR-0001"},"actions":[]}}
+                """
+        }.joined(separator: ",")
+        let alerts = hasPriority ? 1 : 0
+        return Data(
+            """
+            {"totalCount":\(total),"clusterCount":\(total),"alertCount":\(alerts),
+             "missingFactCount":\(total - alerts),"items":[],"groups":[\(groups)]}
+            """.utf8)
     }
 
     private func makeClient() throws -> CubbyClient {

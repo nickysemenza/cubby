@@ -1,7 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { recipeServingBoundsForRead } from "@cubby/schemas/recipe-shared";
 
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
+import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 type RecipeListItem = ListRowOf<"recipe">;
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMemo } from "react";

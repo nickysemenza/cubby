@@ -299,13 +299,22 @@ export function diffStatementTransactions(options: {
       const compatiblePending = available.filter(
         (c) => c.candidate.status === "pending" && !hasMerchantContradiction(c),
       );
-      if (compatiblePending.length > 0) {
+      const bestNonContradicting = available.find(
+        (c) => !hasMerchantContradiction(c),
+      );
+      const strongerPostedConflict = Boolean(
+        bestNonContradicting &&
+        bestNonContradicting.candidate.status !== "pending" &&
+        (!compatiblePending[0] ||
+          bestNonContradicting.score > compatiblePending[0].score),
+      );
+      if (compatiblePending.length > 0 && !strongerPostedConflict) {
         const bestPending = compatiblePending[0]!;
-        const secondPending = compatiblePending[1] ?? null;
+        const tiedPendingCount = compatiblePending.filter(
+          (c) => Math.abs(bestPending.score - c.score) < 0.25,
+        ).length;
         const isPendingTied =
-          secondPending !== null &&
-          Math.abs(bestPending.score - secondPending.score) < 0.25 &&
-          compatiblePending.length > visibleSameCount;
+          tiedPendingCount > 1 && tiedPendingCount > visibleSameCount;
         if (isPendingTied) {
           resolvedByIndex.set(entry.index, {
             bucket: "ambiguous",
@@ -432,17 +441,34 @@ export function diffStatementTransactions(options: {
       continue;
     }
 
-    const best = available[0]!;
-    const second = available[1] ?? null;
-    const isTied =
-      second !== null &&
-      Math.abs(best.score - second.score) < 0.25 &&
-      available.length > visibleSameCount;
+    const compatiblePosted = available.filter(
+      (c) => c.candidate.status !== "pending" && !hasMerchantContradiction(c),
+    );
+    const bestNonContradicting = available.find(
+      (c) => !hasMerchantContradiction(c),
+    );
+    const strongerPendingConflict = Boolean(
+      bestNonContradicting &&
+      bestNonContradicting.candidate.status === "pending" &&
+      (!compatiblePosted[0] ||
+        bestNonContradicting.score > compatiblePosted[0].score),
+    );
+    const best = strongerPendingConflict
+      ? bestNonContradicting!
+      : (compatiblePosted[0] ?? available[0]!);
+    const tiedPostedCount =
+      !strongerPendingConflict && compatiblePosted.length > 0
+        ? compatiblePosted.filter((c) => Math.abs(best.score - c.score) < 0.25)
+            .length
+        : 0;
+    const isTied = tiedPostedCount > 1 && tiedPostedCount > visibleSameCount;
 
     const merchantContradicts = hasMerchantContradiction(best);
-    const statusContradicts = best.candidate.status === "pending";
+    const statusContradicts =
+      strongerPendingConflict || best.candidate.status === "pending";
 
     if (isTied || merchantContradicts || statusContradicts) {
+      const displayCandidates = isTied ? compatiblePosted : available;
       resolvedByIndex.set(entry.index, {
         bucket: "ambiguous",
         item: {
@@ -454,11 +480,11 @@ export function diffStatementTransactions(options: {
           matchedDate: null,
           matchedMerchant: null,
           matchedStatus: null,
-          candidateShortcodes: available
+          candidateShortcodes: displayCandidates
             .slice(0, 5)
             .map((c) => c.candidate.shortcode),
           note: isTied
-            ? `Matches ${available.length} similar transactions in Cubby`
+            ? `Matches ${tiedPostedCount} similar transactions in Cubby`
             : statusContradicts
               ? "Cubby still shows this charge as pending"
               : "Same amount & date, different merchant description",

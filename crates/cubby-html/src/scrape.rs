@@ -1,15 +1,15 @@
 //! Structured recipe scraping (JSON-LD / microdata) and readable Markdown
 //! extraction from raw web page HTML.
 
+use recipe::{RecipeTimes, RecipeYield, ServingsRange, YieldAmount, YieldUnitKind};
 use recipe_scraper::{RecipeSection, ScrapedRecipe};
-use recipe_types::{RecipeTimes, RecipeYield, ServingsRange, YieldAmount, YieldUnitKind};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-/// One concrete amount in a scraped recipe's yield (mirrors `recipe_types::YieldAmount`).
+/// One concrete amount in a scraped recipe's yield (mirrors `recipe::YieldAmount`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WScrapedYieldAmount {
@@ -31,7 +31,7 @@ impl From<YieldAmount> for WScrapedYieldAmount {
     }
 }
 
-/// Structured v2 yield parsed by `recipe_scraper` (mirrors `recipe_types::RecipeYield`).
+/// Structured v2 yield parsed by `recipe_scraper` (mirrors `recipe::RecipeYield`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
 pub struct WScrapedYield {

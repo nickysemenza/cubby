@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyKit
 import Testing
 
@@ -5,6 +6,53 @@ import Testing
 
 @MainActor
 struct FoodIdentityTests {
+    @Test func explicitCountOverridesYieldButInheritedCountRetainsRange() {
+        let yield: JSONValue = [
+            "unit": "g", "value": 600, "equivalents": [["unit": "servings", "value": 4, "upperValue": 6]],
+        ]
+        let explicit: JSONValue = ["servings": 4, "yield": yield]
+        #expect(RecipeSummaryModel.servings(in: explicit) == MeasuredBounds(4))
+        #expect(RecipeSummaryModel.servings(in: ["yield": yield]) == MeasuredBounds(lower: 4, upper: 6))
+        func record(_ assignment: String) -> JSONValue {
+            [
+                "yield": yield,
+                "fields": [
+                    "servings": [
+                        "current": ["assignment": ["kind": .string(assignment)]],
+                        "result": ["kind": "live", "decision": ["outcome": ["kind": "value", "value": 4]]],
+                    ]
+                ],
+            ]
+        }
+        #expect(RecipeSummaryModel.servings(in: record("inherit")) == MeasuredBounds(lower: 4, upper: 6))
+        #expect(RecipeSummaryModel.servings(in: record("explicit")) == MeasuredBounds(4))
+        #expect(
+            RecipeSummaryModel.servings(in: [
+                "yield": yield, "fields": ["servings": ["result": ["kind": "missing"]]],
+            ]) == nil)
+    }
+
+    @Test func servingCanFollowAStoredPackageConversion() {
+        let raw: JSONValue = [
+            "unitMappings": [
+                ["a": ["value": 1, "unit": "serving"], "b": ["value": 2, "unit": "slice"]],
+                ["a": ["value": 3, "unit": "slice"], "b": ["value": 90, "unit": "g"]],
+            ]
+        ]
+        #expect(FoodIdentityPresentation.packageServingWeight(raw) == 60)
+    }
+
+    @Test func onlyCanonicalUsdaServingsDriveQuickLog() {
+        let raw: JSONValue = [
+            "portionInfoRaw": [
+                ["amount": 1, "modifier": "medium", "gram_weight": 90],
+                ["amount": 1, "modifier": "NLEA serving", "gram_weight": 120],
+            ]
+        ]
+        #expect(FoodIdentityPresentation.usdaBasis(raw).serving == 120)
+        #expect(FoodIdentityPresentation.usdaBasis([:]).serving == nil)
+    }
+
     @Test func usdaUsesBrandedFoodInfoAndFallsBackToTheOwner() {
         let nameAndOwner: JSONValue = [
             "foodInfo": ["data_type": "branded_food"],
@@ -103,6 +151,23 @@ struct FoodIdentityTests {
                     ["a": ["value": 1, "unit": "each"], "b": ["value": 312, "unit": "g"]]
                 ]
             ]) == nil)
+    }
+
+    @Test func usdaPortionsUseTheSameWeightAsTheServingPicker() throws {
+        let raw: JSONValue = [
+            "food": [
+                "portionInfoRaw": [["amount": 1, "modifier": "NLEA serving", "gram_weight": 120]],
+                "nutritionInfo": ["nutrientsPer100": ["208": 50.5]],
+            ],
+            "nutritionDisplay": ["source": "usda", "rows": [["key": "kcal", "amount": 51]]],
+        ]
+        let nutrition = FoodIdentityPresentation.catalogNutrition(
+            raw, reference: .init(key: .product, id: "example"))
+        let one = try #require(nutrition.preview(quantity: 1, unit: "serving", estimated: false))
+        let grams = try #require(nutrition.preview(quantity: 120, unit: "g", estimated: false))
+        #expect(one[.calories].bounds == MeasuredBounds(50.5 * 1.2))
+        #expect(one == grams)
+        #expect(nutrition.preview(quantity: 1, unit: "each", estimated: false) == nil)
     }
 
     @Test func labelPortionsScaleTheSameServingForWeightAndCount() throws {

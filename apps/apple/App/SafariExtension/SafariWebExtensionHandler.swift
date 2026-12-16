@@ -18,10 +18,12 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private static let allowedHeaders: Set<String> = [
         "x-cubby-browser-instance",
         "x-cubby-browser-label",
+        "x-cubby-browser-grant",
         "content-type",
         "if-none-match",
     ]
-    private static let maxBodyBytes = 1024 * 1024
+    // Match the largest capture endpoint (run screenshots).
+    private static let maxBodyBytes = 6 * 1024 * 1024
     private static let noRedirectDelegate = NoRedirectSessionDelegate()
 
     private static let proxySession: URLSession = {

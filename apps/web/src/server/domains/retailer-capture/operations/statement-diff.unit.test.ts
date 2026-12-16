@@ -359,4 +359,103 @@ describe("statement-diff", () => {
       "FTX-BK33",
     ]);
   });
+
+  it("matches mirrored duplicate charges cleanly even when an unrelated merchant shares the same date and amount", () => {
+    const out = diffStatementTransactions({
+      accountKind: "credit_card",
+      signMode: "auto",
+      rows: [
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC CAFE",
+          amount: 5.0,
+          pending: false,
+        },
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC CAFE",
+          amount: 5.0,
+          pending: false,
+        },
+        {
+          date: "2026-12-10",
+          description: "HARDWARE STORE",
+          amount: 5.0,
+          pending: false,
+        },
+      ],
+      cubbyRows: [
+        cubbyRow({
+          id: "tx-cafe-1",
+          shortcode: "FTX-CF22",
+          amountMinor: 500n,
+          merchant: "Synthetic Cafe",
+          rawDescription: "SYNTHETIC CAFE",
+          status: "posted",
+        }),
+        cubbyRow({
+          id: "tx-cafe-2",
+          shortcode: "FTX-CF33",
+          amountMinor: 500n,
+          merchant: "Synthetic Cafe",
+          rawDescription: "SYNTHETIC CAFE",
+          status: "posted",
+        }),
+        cubbyRow({
+          id: "tx-hw-1",
+          shortcode: "FTX-HW44",
+          amountMinor: 500n,
+          merchant: "Hardware Store",
+          rawDescription: "HARDWARE STORE",
+          status: "posted",
+        }),
+      ],
+    });
+    expect(out.matched).toHaveLength(3);
+    expect(out.ambiguous).toHaveLength(0);
+    expect(
+      new Set(out.matched.map((m) => m.matchedTransactionShortcode)),
+    ).toEqual(new Set(["FTX-CF22", "FTX-CF33", "FTX-HW44"]));
+  });
+
+  it("preserves a stronger opposite-status candidate conflict instead of silently matching a weaker compatible row", () => {
+    const out = diffStatementTransactions({
+      accountKind: "credit_card",
+      signMode: "auto",
+      rows: [
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC GROCER",
+          amount: 42.0,
+          pending: false,
+        },
+      ],
+      cubbyRows: [
+        cubbyRow({
+          id: "tx-exact-pending",
+          shortcode: "FTX-PD22",
+          amountMinor: 4200n,
+          transactionDate: "2026-12-10",
+          postedDate: null,
+          merchant: "Synthetic Grocer",
+          rawDescription: "SYNTHETIC GROCER",
+          status: "pending",
+        }),
+        cubbyRow({
+          id: "tx-weak-posted",
+          shortcode: "FTX-WK33",
+          amountMinor: 4200n,
+          transactionDate: "2026-12-05",
+          postedDate: "2026-12-05",
+          merchant: null,
+          rawDescription: null,
+          status: "posted",
+        }),
+      ],
+    });
+    expect(out.matched).toHaveLength(0);
+    expect(out.ambiguous).toHaveLength(1);
+    expect(out.ambiguous[0]?.note).toContain("pending");
+    expect(out.ambiguous[0]?.candidateShortcodes).toContain("FTX-PD22");
+  });
 });

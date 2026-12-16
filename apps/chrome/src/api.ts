@@ -1,8 +1,8 @@
 /**
  * Cubby's browser-companion wire contract, and the one function that calls it.
  *
- * Every request carries Better Auth's ambient session cookie
- * (`credentials: "include"`) plus a non-secret `X-Cubby-Browser-Instance` UUID,
+ * Chrome uses the browser session cookie. Safari uses the app session through native messaging.
+ * Every request carries a non-secret `X-Cubby-Browser-Instance` UUID,
  * refuses redirects, and times out. A `401` marks the browser signed out until
  * the member signs back in; a `403 grant_revoked` stops sync until re-enabled.
  *
@@ -234,7 +234,7 @@ function safariNativeFetch(payload: {
   body?: string;
   timeoutMs: number;
 }): Promise<{ status: number; text: string; etag: string | null }> {
-  const sendNative = chrome.runtime.sendNativeMessage;
+  const sendNative = chrome.runtime.sendNativeMessage?.bind(chrome.runtime);
   if (typeof sendNative !== "function") {
     return Promise.reject(
       new CubbyUnavailable("Cubby native Safari bridge is unavailable."),
@@ -359,6 +359,7 @@ export async function cubby<T>(
     method?: "GET" | "POST" | "DELETE";
     body?: unknown;
     ifNoneMatch?: string | null;
+    expectedGrantId?: string | null;
     timeout?: number;
   } = {},
 ): Promise<ApiResult<T>> {
@@ -370,6 +371,9 @@ export async function cubby<T>(
     "x-cubby-browser-instance": connection.installationId,
     "x-cubby-browser-label":
       connection.deviceLabel?.trim() || defaultBrowserLabel(),
+    ...(init.expectedGrantId
+      ? { "x-cubby-browser-grant": init.expectedGrantId }
+      : {}),
     ...(init.body === undefined ? {} : { "content-type": "application/json" }),
     ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
   };

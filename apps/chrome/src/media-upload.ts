@@ -169,12 +169,16 @@ async function fetchImage(
 async function connectionStillActive(
   connection: Connection,
   stillValid?: () => Promise<boolean>,
+  expectedGrantId?: string | null,
 ): Promise<boolean> {
   const latest = await readState();
   if (
     latest.paused ||
     !sameConnection(latest.connection, connection) ||
-    latest.connection?.refusedAt
+    latest.connection?.refusedAt ||
+    latest.connection?.signedOut ||
+    (expectedGrantId !== undefined &&
+      (latest.config?.config.grant.id ?? null) !== expectedGrantId)
   )
     return false;
   if (stillValid && !(await stillValid())) return false;
@@ -190,6 +194,7 @@ async function stageEach(
   connection: Connection,
   files: readonly (StagedFile | null)[],
   stillValid?: () => Promise<boolean>,
+  expectedGrantId?: string | null,
 ): Promise<(string | null)[]> {
   // Cubby stages only JPEG, PNG and WebP images; anything else stays a URL.
   const accepted = files
@@ -200,7 +205,8 @@ async function stageEach(
     .slice(0, MAX_FILES);
   const keys: (string | null)[] = files.map(() => null);
   if (!accepted.length) return keys;
-  if (!(await connectionStillActive(connection, stillValid))) return keys;
+  if (!(await connectionStillActive(connection, stillValid, expectedGrantId)))
+    return keys;
   let uploads: MediaUploadResponse["uploads"];
   try {
     const body: MediaUploadRequest = {
@@ -216,7 +222,7 @@ async function stageEach(
     const result = await cubby<MediaUploadResponse>(
       connection,
       "media-upload",
-      { body },
+      { body, ...(expectedGrantId ? { expectedGrantId } : {}) },
     );
     if (!result.ok || !Array.isArray(result.body.uploads)) return keys;
     uploads = result.body.uploads;
@@ -227,7 +233,10 @@ async function stageEach(
     accepted.map(async ({ file, index }, position) => {
       const upload = uploads[position];
       if (!upload || !URL.canParse(upload.uploadUrl)) return;
-      if (!(await connectionStillActive(connection, stillValid))) return;
+      if (
+        !(await connectionStillActive(connection, stillValid, expectedGrantId))
+      )
+        return;
       try {
         const response = await fetch(upload.uploadUrl, {
           method: "PUT",
@@ -249,18 +258,22 @@ async function stageEach(
 async function stageFiles(
   connection: Connection,
   files: StagedFile[],
+  expectedGrantId?: string | null,
 ): Promise<string[]> {
-  return (await stageEach(connection, files)).filter(
-    (key): key is string => key !== null,
-  );
+  return (
+    await stageEach(connection, files, undefined, expectedGrantId)
+  ).filter((key): key is string => key !== null);
 }
 
 /** Fetches and stages a single PDF URL (verified by `%PDF-` header), or null. */
 export async function stagePdf(
   connection: Connection,
   url: string,
+  expectedGrantId?: string | null,
 ): Promise<string | null> {
   try {
+    if (!(await connectionStillActive(connection, undefined, expectedGrantId)))
+      return null;
     const response = await readableFetch(url, {
       credentials: "omit",
       referrerPolicy: "no-referrer",
@@ -285,9 +298,11 @@ export async function stagePdf(
     } catch {
       // Fall back to default filename.
     }
-    const keys = await stageFiles(connection, [
-      { blob, contentType: "application/pdf", filename },
-    ]);
+    const keys = await stageFiles(
+      connection,
+      [{ blob, contentType: "application/pdf", filename }],
+      expectedGrantId,
+    );
     return keys[0] ?? null;
   } catch {
     return null;
@@ -302,16 +317,19 @@ export async function stageImages(
   connection: Connection,
   urls: readonly string[],
   max = 1,
+  expectedGrantId?: string | null,
 ): Promise<string[]> {
   const limit = Math.min(Math.max(0, max), MAX_FILES);
   if (limit === 0) return [];
+  if (!(await connectionStillActive(connection, undefined, expectedGrantId)))
+    return [];
   const fetched: StagedFile[] = [];
   for (const url of urls.slice(0, Math.min(urls.length, limit + 2))) {
     if (fetched.length >= limit) break;
     const file = await fetchImage(url);
     if (file) fetched.push(file);
   }
-  return stageFiles(connection, fetched);
+  return stageFiles(connection, fetched, expectedGrantId);
 }
 
 /**
@@ -357,9 +375,16 @@ export async function stageEachImage(
   pageUrl: string,
   max = MAX_FILES,
   stillValid?: () => Promise<boolean>,
+  expectedGrantId?: string | null,
 ): Promise<(string | null)[]> {
   const limit = Math.min(max, MAX_FILES);
   const state = await readState();
+  if (
+    expectedGrantId !== undefined &&
+    (state.config?.config.grant.id ?? null) !== expectedGrantId
+  ) {
+    return urls.map(() => null);
+  }
   const wanted: number[] = [];
   urls.forEach((url, index) => {
     if (
@@ -384,6 +409,7 @@ export async function stageEachImage(
     connection,
     wanted.map((index) => fetched.get(urls[index]!) ?? null),
     stillValid,
+    expectedGrantId,
   );
   const staged: (string | null)[] = urls.map(() => null);
   wanted.forEach((index, position) => {

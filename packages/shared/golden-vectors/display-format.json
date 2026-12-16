@@ -1088,6 +1088,12 @@
   ],
   "fxRate": [
     {
+      "rate": 1.16275,
+      "source": "EUR",
+      "quote": "USD",
+      "out": "1 EUR = 1.1628 USD"
+    },
+    {
       "rate": 1.1627,
       "source": "EUR",
       "quote": "USD",

@@ -54,7 +54,12 @@ import {
   type BrowserStatementDiffOut,
 } from "@cubby/schemas/browser-companion";
 import {
+  evidenceClaimRequest,
   browserAgentCommandClaimOut,
+  browserEvidenceRequest,
+  browserEvidenceResponse,
+  type BrowserEvidenceRequest,
+  type BrowserEvidenceResponse,
   browserAgentCommandResultInput,
   browserAgentCommandResultOut,
   type BrowserAgentCommandClaimOut,
@@ -83,6 +88,7 @@ import { ClipRefusal } from "./clip-handler";
 export const PINNED_CHROME_EXTENSION_ORIGIN =
   "chrome-extension://cpeohldannbiblflkbicnleahmbofmbk";
 export const BROWSER_INSTANCE_HEADER = "x-cubby-browser-instance";
+export const BROWSER_GRANT_HEADER = "x-cubby-browser-grant";
 const BROWSER_LABEL_HEADER = "x-cubby-browser-label";
 
 /** A JSON request other than a clip; anything larger is refused unread. */
@@ -178,6 +184,10 @@ export type CaptureEndpointDeps = {
     input: BrowserStatementDiffInput,
   ): Promise<BrowserStatementDiffOut>;
   claimAgentCommand?(grant: ActiveGrant): Promise<BrowserAgentCommandClaimOut>;
+  browserEvidence?(
+    grant: ActiveGrant,
+    request: BrowserEvidenceRequest,
+  ): Promise<BrowserEvidenceResponse>;
   reportAgentCommand?(
     grant: ActiveGrant,
     commandId: string,
@@ -264,7 +274,7 @@ function corsHeaders(request: Request): Headers {
     );
     headers.set(
       "Access-Control-Allow-Headers",
-      `content-type, if-none-match, ${BROWSER_INSTANCE_HEADER}, ${BROWSER_LABEL_HEADER}`,
+      `content-type, if-none-match, ${BROWSER_INSTANCE_HEADER}, ${BROWSER_GRANT_HEADER}, ${BROWSER_LABEL_HEADER}`,
     );
     headers.set("Access-Control-Expose-Headers", "ETag");
     headers.set("Access-Control-Max-Age", "600");
@@ -288,25 +298,33 @@ function originAllowed(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (origin !== null) return isAllowedCorsOrigin(request, origin);
   const isRead = request.method === "GET" || request.method === "HEAD";
+  if (!isRead) return false;
   const secFetchSite = request.headers.get("sec-fetch-site");
   if (secFetchSite !== null) {
     if (secFetchSite === "same-origin") return true;
-    if (
-      isRead &&
+    return (
       secFetchSite === "none" &&
       request.headers.get("sec-fetch-mode") === "cors" &&
       presentedInstanceId(request.headers) !== null
-    ) {
-      return true;
-    }
-    return false;
+    );
   }
-  return isRead;
+  return true;
 }
 
 function presentedInstanceId(headers: Headers): string | null {
   const raw = headers.get(BROWSER_INSTANCE_HEADER)?.trim() ?? "";
   return z.uuid().safeParse(raw).success ? raw : null;
+}
+
+function presentedExpectedGrantId(
+  headers: Headers,
+): { ok: true; grantId: string | null } | { ok: false } {
+  const raw = headers.get(BROWSER_GRANT_HEADER);
+  if (raw === null || !raw.trim()) return { ok: true, grantId: null };
+  const trimmed = raw.trim();
+  return z.uuid().safeParse(trimmed).success
+    ? { ok: true, grantId: trimmed }
+    : { ok: false };
 }
 
 function presentedBrowserLabel(headers: Headers): string | undefined {
@@ -535,7 +553,28 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
             headers,
           ),
         };
-      case "active":
+      case "active": {
+        const expected = presentedExpectedGrantId(request.headers);
+        if (!expected.ok) {
+          return {
+            ok: false,
+            refusal: refuse(
+              "invalid_payload",
+              "Invalid browser grant header.",
+              headers,
+            ),
+          };
+        }
+        if (expected.grantId && expected.grantId !== lookup.grant.id) {
+          return {
+            ok: false,
+            refusal: refuse(
+              "conflict",
+              "Signed-in Cubby account changed; retry after syncing.",
+              headers,
+            ),
+          };
+        }
         return {
           ok: true,
           grant: {
@@ -545,6 +584,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
             memberName: lookup.memberName,
           },
         };
+      }
     }
   }
 
@@ -613,13 +653,40 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
     DELETE: async ({ request }) => {
       const headers = corsHeaders(request);
+      const expected = presentedExpectedGrantId(request.headers);
+      if (!expected.ok) {
+        return refuse(
+          "invalid_payload",
+          "Invalid browser grant header.",
+          headers,
+        );
+      }
       const found = await sessionInstanceLookup(request, headers, {
         fresh: true,
         autoRegister: false,
       });
       if (!found.ok) return found.refusal;
-      if (found.lookup.kind === "missing")
+      if (found.lookup.kind === "missing") {
+        if (expected.grantId) {
+          return refuse(
+            "conflict",
+            "Signed-in Cubby account changed; retry after syncing.",
+            headers,
+          );
+        }
         return new Response(null, { status: 204, headers });
+      }
+      if (
+        expected.grantId &&
+        (found.lookup.kind === "binding_invalid" ||
+          found.lookup.grant.id !== expected.grantId)
+      ) {
+        return refuse(
+          "conflict",
+          "Signed-in Cubby account changed; retry after syncing.",
+          headers,
+        );
+      }
       await deps.revokeInstance(found.userId, found.installationId);
       return new Response(null, { status: 204, headers });
     },
@@ -728,12 +795,81 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
 
   const commandsNext = tokenPost(
-    z.object({}).optional(),
-    browserAgentCommandClaimOut,
-    async (grant) =>
-      deps.claimAgentCommand
-        ? deps.claimAgentCommand(grant)
-        : { command: null, pendingCount: 0 },
+    z.object({ evidence: evidenceClaimRequest.optional() }).optional(),
+    browserAgentCommandClaimOut.extend({
+      evidence: browserEvidenceResponse.optional(),
+    }),
+    async (grant, input, request, headers) => {
+      const evidence = input?.evidence;
+      if (
+        evidence &&
+        request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId
+      )
+        return refuse(
+          "conflict",
+          "Sync the approved Browser Companion grant first.",
+          headers,
+        );
+      const pending = (await deps.claimAgentCommand?.(grant)) ?? {
+        command: null,
+        pendingCount: 0,
+      };
+      if (pending.command || !evidence || !deps.browserEvidence) return pending;
+      if (!request.headers.get("origin")?.startsWith("chrome-extension://"))
+        return refuse(
+          "origin_forbidden",
+          "Only Chrome can claim browser evidence.",
+          headers,
+        );
+      return {
+        ...pending,
+        evidence: await deps.browserEvidence(grant, evidence),
+      };
+    },
+  );
+
+  // A distinct route makes check and report fail closed on Worker rollback:
+  // an old Worker cannot interpret either request as a legacy command poll.
+  const evidence = tokenPost(
+    browserEvidenceRequest,
+    browserEvidenceResponse,
+    (grant, input, request, headers) => {
+      if (!deps.browserEvidence)
+        return Promise.resolve(
+          refuse("not_found", "Browser evidence is unavailable.", headers),
+        );
+      if (request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId)
+        return Promise.resolve(
+          refuse(
+            "conflict",
+            "Sync the approved Browser Companion grant first.",
+            headers,
+          ),
+        );
+      if (input.action === "claim")
+        return Promise.resolve(
+          refuse(
+            "invalid_payload",
+            "Use the command poll to claim browser evidence.",
+            headers,
+          ),
+        );
+      const origin = request.headers.get("origin");
+      const isWorker = input.action === "check" || input.action === "report";
+      if (
+        isWorker
+          ? !origin?.startsWith("chrome-extension://")
+          : origin !== new URL(request.url).origin
+      )
+        return Promise.resolve(
+          refuse(
+            "origin_forbidden",
+            "This browser evidence action is unavailable from this origin.",
+            headers,
+          ),
+        );
+      return deps.browserEvidence(grant, input);
+    },
   );
 
   /** `POST /api/capture/commands/$commandId/result`. */
@@ -955,6 +1091,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     quickAction,
     statementDiff,
     commandsNext,
+    evidence,
     commandResult,
   };
 }

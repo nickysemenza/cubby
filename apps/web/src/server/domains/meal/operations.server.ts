@@ -12,6 +12,7 @@ import type {
   mealRecipeIdInput,
   mealUpdateRecipeInput,
   ShoppingListContribution,
+  ShoppingListItem,
 } from "@cubby/schemas/meal";
 import { upcomingMealSummaryOut } from "@cubby/schemas/meal";
 import {
@@ -25,7 +26,6 @@ import {
   type NutritionTotalsPartial,
 } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { sumBy } from "es-toolkit";
 import type { z } from "zod";
 
 import {
@@ -37,6 +37,11 @@ import {
 } from "~/contracts/meal.contract";
 import { householdLocalDate } from "~/lib/household-date";
 import { countsAsActualIntake } from "~/lib/meal-intake";
+import {
+  shoppingMembership,
+  shoppingPurchaseCostInputs,
+} from "~/lib/meal-shopping-rules";
+import { computeDualCost } from "~/lib/quantity-presentation-core";
 import type { Database } from "~/server/db";
 import {
   withTransaction,
@@ -309,66 +314,47 @@ const presentShoppingRequirements = ({
 }: ReturnType<typeof selectShoppingRequirements> &
   Awaited<ReturnType<AvailabilityService["getAggregatedNeeds"]>>) => {
   const items = needs
-    .map((n: AggregatedNeed) => ({
-      key: n.key,
-      product: n.product ?? null,
-      alternateName: n.alternateName ?? null,
-      ingredientId: n.ingredientId,
-      name: n.name,
-      categoryName: n.categoryName,
-      basisUnit: n.basisUnit,
-      needValue: n.needValue,
-      needUpperValue: n.needUpperValue ?? null,
-      haveValue: n.haveValue,
-      shortfall: n.shortfall,
-      shortfallUpper: n.shortfallUpper ?? null,
-      status: n.status,
-      usuallyOnHand: n.usuallyOnHand,
-      covered: n.covered,
-      availabilitySource: n.availabilitySource,
-      quantityIssues: n.quantityIssues,
-      satisfiedByOptionIndex: n.satisfiedByOptionIndex ?? null,
-      membership: n.usuallyOnHand
-        ? ("usuallyOnHand" as const)
-        : n.covered && n.quantityIssues.length === 0 && n.shortfallUpper == null
-          ? ("covered" as const)
-          : ("buy" as const),
-      estimatedCost: n.usuallyOnHand ? null : n.estimatedCost,
-      checkoutCost: n.usuallyOnHand ? null : n.checkoutCost,
-      presentation: n.presentation,
-      perMeal: n.sources.flatMap((s) => {
-        const meta = lineMeta[s.lineIndex];
-        if (!meta) return [];
-        const { currentDecisions: _decisions, ...contributionMeta } = meta;
-        return [
-          {
-            ...contributionMeta,
-            needValue: s.needValue,
-            needUpperValue: s.needUpperValue ?? null,
-            amount: s.amount,
-            lineIndex: s.lineIndex,
-            via: s.via,
-          },
-        ];
-      }),
-    }))
+    .map(({ sources, ...n }: AggregatedNeed): ShoppingListItem => {
+      const membership = shoppingMembership(n);
+      return {
+        ...n,
+        product: n.product ?? null,
+        alternateName: n.alternateName ?? null,
+        needUpperValue: n.needUpperValue ?? null,
+        shortfallUpper: n.shortfallUpper ?? null,
+        satisfiedByOptionIndex: n.satisfiedByOptionIndex ?? null,
+        membership,
+        estimatedCost: membership === "usuallyOnHand" ? null : n.estimatedCost,
+        checkoutCost: membership === "usuallyOnHand" ? null : n.checkoutCost,
+        perMeal: sources.flatMap((s) => {
+          const meta = lineMeta[s.lineIndex];
+          if (!meta) return [];
+          const { currentDecisions: _decisions, ...contributionMeta } = meta;
+          return [
+            {
+              ...contributionMeta,
+              needValue: s.needValue,
+              needUpperValue: s.needUpperValue ?? null,
+              amount: s.amount,
+              lineIndex: s.lineIndex,
+              via: s.via,
+            },
+          ];
+        }),
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
-  // A purchase the low end of a range doesn't call for stays out of the totals.
-  const required = items.filter(
-    (i) =>
-      i.membership === "buy" &&
-      !(i.status === "ok" && i.shortfallUpper != null),
-  );
+  const costs = computeDualCost(shoppingPurchaseCostInputs(items));
   return {
     from: input.from,
     to: input.to,
     meals: cookedMeals.map((m) => ({ id: m.id, name: m.name, date: m.date })),
     omittedMeals,
     items,
-    estimatedTotal: sumBy(required, (i) => i.estimatedCost ?? 0),
-    checkoutTotal: sumBy(required, (i) => i.checkoutCost ?? 0),
-    pricedItems: required.filter((i) => i.estimatedCost != null).length,
-    checkoutPricedItems: required.filter((i) => i.checkoutCost != null).length,
+    estimatedTotal: costs.usedTotal,
+    checkoutTotal: costs.checkoutTotal,
+    pricedItems: costs.pricedCount - costs.usedUnknownCount,
+    checkoutPricedItems: costs.pricedCount - costs.checkoutUnknownCount,
     unexpanded: unexpanded.flatMap((b: BlockedSubRecipe) => {
       const meta = lineMeta[b.lineIndex];
       return meta

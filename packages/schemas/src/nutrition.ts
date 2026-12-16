@@ -28,7 +28,10 @@ const coverage = withNativeMeta(
       "Coverage exceeds the contributor count",
     )
     // A type-driven mock cannot satisfy `covered <= total`; pin one example.
-    .meta({ mockValue: { covered: 1, total: 1 } }),
+    .meta({
+      id: "MeasureEstimateCoverage",
+      mockValue: { covered: 1, total: 1 },
+    }),
   { nativeConstructible: true },
 );
 export type MeasureEstimateCoverage = z.infer<typeof coverage>;
@@ -105,7 +108,7 @@ const nutritionTotalsValues = z.object({
   cost: measureEstimate,
   nutrition: nutritionEstimate,
 });
-export const NUTRITION_TOTALS_CALCULATION_VERSION = 3;
+export const NUTRITION_TOTALS_CALCULATION_VERSION = 4;
 export const storedNutritionTotals = nutritionTotalsValues.extend({
   calculationVersion: z.number().int().positive().optional(),
 });

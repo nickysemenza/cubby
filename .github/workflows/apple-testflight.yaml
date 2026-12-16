@@ -98,6 +98,7 @@ jobs:
               - "packages/design-tokens/**"
               - "scripts/design-tokens.ts"
               - "packages/shared/src/apple-*.ts"
+              - "packages/schemas/src/{browser-evidence,identifier-fields}.ts"
               - "packages/shared/src/browser-domains.ts"
               - "packages/shared/src/browser-capture.ts"
               - "packages/shared/src/sha256.ts"
@@ -132,7 +133,7 @@ jobs:
       - if: steps.preflight.outputs.needs_generate == 'true'
         uses: ./.github/actions/setup-node-with-deps
         with:
-          workspace-filter: "cubby @cubby/schemas..."
+          workspace-filter: "cubby @cubby/chrome..."
           wasm: restore
           install-mode: defer-generation
       - name: Generate Apple inputs

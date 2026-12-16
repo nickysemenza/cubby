@@ -685,8 +685,7 @@ Rules:
       derived: {
         parent: { via: "parent" },
         inventoryEntries: { type: "number" },
-        // The direct stock value the compact list cell renders: a live sum
-        // of the stored inventory valuations (ADR 0021).
+        // Filters and sorts use the published direct stock value shown in the list.
         valuation: { type: "number" },
         // The whole-tree rollup (direct, total, installed, container), stored
         // and propagated up the parent chain; sorts by its total.

@@ -406,8 +406,13 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
         if (j < tokens.length) {
           const nextStats = tokenStats(tokens[j]!);
           if (nextStats.isIdCode || nextStats.isNumericOrMasked) {
-            const run = advanceNumericRun(tokens, j);
-            i = run.endIndex > j ? run.endIndex : j + 1;
+            const firstEnd = j + 1;
+            const tailStart =
+              firstEnd < tokens.length && isGroupSeparator(tokens[firstEnd]!)
+                ? firstEnd + 1
+                : firstEnd;
+            const run = advanceNumericRun(tokens, tailStart);
+            i = run.numericTokens > 0 ? run.endIndex : firstEnd;
             continue;
           }
         }

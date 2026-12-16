@@ -94,6 +94,8 @@ export type ClipRequest = {
    * the live connection, and the clip goes out under it, never under a replacement.
    */
   connection?: Connection;
+  /** The grant ID that started this clip; enforced through staging and submit. */
+  expectedGrantId?: string | null;
   /** The order number the page must show, alone; anything else is refused. */
   expectedOrderId?: string | null;
   /** The host the page must still be on. */
@@ -250,12 +252,20 @@ async function orderFields(
   bundle: PageBundle,
   inspection: PageInspection,
   pageUrl: string,
+  expectedGrantId?: string | null,
 ) {
   const sources = inspection.lineEvidence.map((line) => line.imageSrc ?? null);
   const images = new Set(sources.filter((src): src is string => Boolean(src)));
   // Each line its own staged copy, even when lines share a thumbnail.
   const staged = images.size
-    ? await stageEachImage(connection, sources, pageUrl, MAX_LINE_IMAGES)
+    ? await stageEachImage(
+        connection,
+        sources,
+        pageUrl,
+        MAX_LINE_IMAGES,
+        undefined,
+        expectedGrantId,
+      )
     : sources.map(() => null);
   const stagedByFullSrc = new Map<string, string[]>();
   const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
@@ -311,6 +321,8 @@ async function orderFields(
           missingSources,
           pageUrl,
           MAX_LINE_IMAGES,
+          undefined,
+          expectedGrantId,
         )
       : missingSources.map(() => null);
     for (const src of missingSources) if (src) images.add(src);
@@ -368,12 +380,19 @@ async function clipPayload(
   bundle: PageBundle,
   inspection: PageInspection,
   request: Omit<ClipRequest, "tabId">,
+  expectedGrantId?: string | null,
 ): Promise<ClipPayload> {
   const { destination } = request;
   const targets = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
   const orderPart = order
-    ? await orderFields(connection, bundle, inspection, bundle.pageUrl)
+    ? await orderFields(
+        connection,
+        bundle,
+        inspection,
+        bundle.pageUrl,
+        expectedGrantId,
+      )
     : null;
   // A line's photo is staged once, on its line, never again for the page.
   // For product/recipe/auto clips, stage up to 4 top candidate images so
@@ -390,6 +409,7 @@ async function clipPayload(
             (url) => !orderPart?.lineImages.has(url),
           ),
           heroLimit,
+          expectedGrantId,
         );
   // The page reader already bounded and allowlisted the page; the worker
   // applies the same `cubby-capture` JSON-LD rules before sending.
@@ -582,7 +602,10 @@ async function sendClip(
     const { ok, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",
-      { body: payload },
+      {
+        body: payload,
+        ...(initiatingGrantId ? { expectedGrantId: initiatingGrantId } : {}),
+      },
     );
     if (revoked) return failure("refused", "Reconnect in Cubby.");
     if (!ok)
@@ -659,7 +682,9 @@ export async function clipBundle(
   const boundGrantId =
     initiatingGrantId !== undefined
       ? initiatingGrantId
-      : ((await readState()).config?.config.grant.id ?? null);
+      : request.expectedGrantId !== undefined
+        ? request.expectedGrantId
+        : ((await readState()).config?.config.grant.id ?? null);
   const inspection = await inspectBundle(bundle);
   // Passive clips must pass deterministic positive-receipt eligibility BEFORE
   // staging any media or transmitting any page content.
@@ -711,7 +736,13 @@ export async function clipBundle(
     request.stillValid ? request.stillValid(bundle.pageUrl) : null;
   const strayed = await guard();
   if (strayed) return failure("navigated", strayed);
-  const payload = await clipPayload(connection, bundle, inspection, request);
+  const payload = await clipPayload(
+    connection,
+    bundle,
+    inspection,
+    request,
+    boundGrantId,
+  );
   // Staging took a while: nothing is sent once the page has moved on or member changed.
   const late = await guard();
   if (late) return failure("navigated", late);
@@ -739,7 +770,14 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
     return request.connection
       ? failure("refused", "The Cubby connection changed.")
       : failure("unavailable", "Connect Cubby first.");
-  const initiatingGrantId = (await readState()).config?.config.grant.id ?? null;
+  const liveGrantId = (await readState()).config?.config.grant.id ?? null;
+  if (
+    request.expectedGrantId !== undefined &&
+    (!request.expectedGrantId || liveGrantId !== request.expectedGrantId)
+  ) {
+    return failure("refused", "The Cubby connection changed.");
+  }
+  const initiatingGrantId = request.expectedGrantId ?? liveGrantId;
   let bundle: PageBundle | null;
   try {
     bundle = await readBundle(request.tabId);
@@ -796,10 +834,10 @@ export async function clipDirectMedia(options: {
   }
   const staged =
     options.mediaKind === "pdf"
-      ? await stagePdf(connection, options.mediaUrl).then((key) =>
-          key ? [key] : [],
+      ? await stagePdf(connection, options.mediaUrl, initiatingGrantId).then(
+          (key) => (key ? [key] : []),
         )
-      : await stageImages(connection, [options.mediaUrl], 1);
+      : await stageImages(connection, [options.mediaUrl], 1, initiatingGrantId);
   if (!staged.length)
     return failure(
       "unreadable",
@@ -831,6 +869,7 @@ export async function clipDirectMedia(options: {
   };
   const contextRes = await cubby<PageContext>(connection, "context", {
     body: contextBody,
+    ...(initiatingGrantId ? { expectedGrantId: initiatingGrantId } : {}),
   }).catch(() => null);
   const ctx = contextRes?.ok ? contextRes.body : null;
   let destination: ClipDestination = "product";

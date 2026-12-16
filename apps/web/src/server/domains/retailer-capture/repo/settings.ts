@@ -39,7 +39,7 @@ export async function readMemberSettings(
  * Lock the member's settings row for the rest of the caller's transaction,
  * creating the defaults first so there is always a row to lock.
  */
-async function lockMemberSettings(
+export async function lockMemberSettings(
   db: Database,
   member: CaptureMember,
   mode: "update" | "share",

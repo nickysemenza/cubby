@@ -19,6 +19,13 @@ import {
   type BrowserRunStatusOut,
 } from "@cubby/schemas/browser-companion";
 
+import {
+  browserEvidenceRequest,
+  browserEvidenceResponse,
+  type BrowserEvidenceRequest,
+  type BrowserEvidenceResponse,
+} from "@cubby/schemas/browser-repair";
+
 /**
  * A local stand-in for Cubby's browser-companion endpoints. Every request body
  * is parsed with the server's own schema from
@@ -56,6 +63,9 @@ export type MockCubby = {
   clipAnswers: Partial<MockClipAnswer>[];
   calls: Call[];
   callsTo(path: string): Call[];
+  setEvidence(
+    handler: (request: BrowserEvidenceRequest) => BrowserEvidenceResponse,
+  ): void;
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
   setConfig(edit: (config: MockConfig) => void): void;
@@ -153,6 +163,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     runCount: 0,
   };
   let origin = "";
+  let handleEvidence:
+    | ((request: BrowserEvidenceRequest) => BrowserEvidenceResponse)
+    | undefined;
   const etag = () =>
     `"cfg-${state.configVersion}-${createHash("sha256")
       .update(JSON.stringify(state.config))
@@ -421,7 +434,28 @@ export async function startMockCubby(): Promise<MockCubby> {
       );
     }
     if (path === "/api/capture/commands/next") {
-      return send(200, { command: null, pendingCount: 0 });
+      const manual = { command: null, pendingCount: 0 };
+      const evidence =
+        body && typeof body === "object" && "evidence" in body
+          ? body.evidence
+          : null;
+      if (!handleEvidence || !evidence) return send(200, manual);
+      const request = accept(path, browserEvidenceRequest, evidence, send);
+      if (!request) return;
+      const answer = handleEvidence(request);
+      return reply(path, browserEvidenceResponse, answer, (_status, result) =>
+        send(200, { ...manual, evidence: result }),
+      );
+    }
+    if (path === "/api/capture/evidence" && handleEvidence) {
+      const request = accept(path, browserEvidenceRequest, body, send);
+      if (!request) return;
+      return reply(
+        path,
+        browserEvidenceResponse,
+        handleEvidence(request),
+        send,
+      );
     }
     return send(404, { error: "not_found", message: "Not found." });
   };
@@ -439,7 +473,7 @@ export async function startMockCubby(): Promise<MockCubby> {
         headers["access-control-allow-methods"] =
           "GET, POST, PUT, DELETE, OPTIONS";
         headers["access-control-allow-headers"] =
-          "content-type, if-none-match, x-cubby-browser-instance, x-cubby-browser-label";
+          "content-type, if-none-match, x-cubby-browser-instance, x-cubby-browser-grant, x-cubby-browser-label";
         headers["access-control-expose-headers"] = "etag";
       }
       const send = (status: number, body?: unknown, extra = {}) => {
@@ -483,17 +517,26 @@ export async function startMockCubby(): Promise<MockCubby> {
       const originOk = requestOrigin
         ? requestOrigin.startsWith("chrome-extension://") ||
           requestOrigin === origin
-        : secFetchSite === "same-origin" ||
-          (isRead &&
-            secFetchSite === "none" &&
-            secFetchMode === "cors" &&
-            hasValidInstance) ||
-          (secFetchSite === undefined && isRead);
+        : isRead &&
+          (secFetchSite === "same-origin" ||
+            (secFetchSite === "none" &&
+              secFetchMode === "cors" &&
+              hasValidInstance) ||
+            secFetchSite === undefined);
       if (!originOk)
         return send(403, {
           error: "origin_forbidden",
           message: "Requests must come from the Cubby extension or app.",
         });
+      const expectedGrant = String(
+        request.headers["x-cubby-browser-grant"] ?? "",
+      ).trim();
+      if (expectedGrant && expectedGrant !== state.config.grant.id) {
+        return send(409, {
+          error: "conflict",
+          message: "Signed-in Cubby account changed; retry after syncing.",
+        });
+      }
 
       const cookieHeader = request.headers.cookie ?? "";
       if (!cookieHeader.includes(`${sessionCookieName}=${sessionCookieValue}`))
@@ -555,6 +598,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     callsTo: (path: string) =>
       state.calls.filter((call) => call.path === "/api/capture/" + path),
+    setEvidence(handler) {
+      handleEvidence = handler;
+    },
     get uploads() {
       return state.uploads;
     },

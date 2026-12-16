@@ -406,7 +406,8 @@ struct RecipeQuickLogSheet: View {
                 servings: RecipeSummaryModel.servings(in: row.raw)
                     ?? suggestion?.servings.map {
                         MeasuredBounds(lower: $0, upper: suggestion?.servingsUpper)
-                    })
+                    },
+                yields: RecipeSummaryModel.yieldAmounts(in: row.raw))
         }
         recipeWarnings = RecipeSummaryModel.warningMessages(in: row?.raw)
     }

@@ -1222,27 +1222,22 @@ function resolveOrderAssets(
   const fallbackRows = safeFallback.filter((row) => hasLineLinks([row]));
   // Match each fallback row strictly against the fixed `originalBound` array
   // (never against other appended fallback rows), requiring a 1-to-1 match.
-  const matchesPerFallback = fallbackRows.map((fallback) =>
-    originalBound.flatMap((bound, index) =>
+  const { pairs, unmatchedIndices } = pairMutuallyUnique(
+    fallbackRows,
+    originalBound,
+    (fallback, bound) =>
       titlesMatch(bound.title, fallback.title) &&
       (bound.amount === undefined ||
         fallback.amount === undefined ||
         centsOf(bound.amount) === centsOf(fallback.amount)) &&
-      (!bound.sku || !fallback.sku || bound.sku === fallback.sku)
-        ? [index]
-        : [],
-    ),
+      (!bound.sku || !fallback.sku || bound.sku === fallback.sku),
   );
-  const claimsPerBound = new Map<number, number>();
-  for (const matches of matchesPerFallback)
-    for (const index of matches)
-      claimsPerBound.set(index, (claimsPerBound.get(index) ?? 0) + 1);
 
   const appended: BrowserLineEvidence[] = [];
   fallbackRows.forEach((fallback, fallbackIndex) => {
-    const matches = matchesPerFallback[fallbackIndex]!;
-    if (matches.length === 1 && claimsPerBound.get(matches[0]!) === 1) {
-      const target = originalBound[matches[0]!]!;
+    const boundIndex = pairs.get(fallbackIndex);
+    if (boundIndex !== undefined) {
+      const target = originalBound[boundIndex]!;
       if (!target.productUrl && fallback.productUrl)
         target.productUrl = fallback.productUrl;
       if (!target.imageUrl && fallback.imageUrl)
@@ -1257,7 +1252,7 @@ function resolveOrderAssets(
       }
       return;
     }
-    if (matches.length > 0) return;
+    if (!unmatchedIndices.has(fallbackIndex)) return;
     const { stagedMediaKey, ...rest } = fallback;
     const keepKey =
       stagedMediaKey && !usedStagedKeys.has(stagedMediaKey)

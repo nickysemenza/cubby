@@ -77,6 +77,7 @@ jobs:
               - 'apps/chrome/scripts/build.ts'
               - 'apps/chrome/src/**'
               - 'apps/web/public/favicon.svg'
+              - 'packages/schemas/src/{browser-evidence,identifier-fields}.ts'
               - 'packages/shared/src/browser-domains.ts'
               - 'packages/shared/src/browser-capture.ts'
               - 'packages/shared/src/sha256.ts'
@@ -122,7 +123,7 @@ jobs:
       - if: *run-apple
         uses: ./.github/actions/setup-node-with-deps
         with:
-          workspace-filter: "cubby @cubby/schemas..."
+          workspace-filter: "cubby @cubby/chrome..."
           wasm: toolchain
           install-mode: defer-generation
       - name: Generate Apple inputs

@@ -2,6 +2,8 @@
 
 Status: Accepted (supersedes ADR 0029 and ADR 0034; extends ADR 0028 and ADR 0032).
 
+The [triage follow-up](../plans/autonomous-triage-and-missing-facts.md) expanded item 4 to alerts and quiet missing facts. The [question definitions](../../apps/web/src/server/db/tables/needs-you.ts) list the current kinds. The [web component catalog](../../apps/web/DESIGN.md) returned for component coverage after item 6.
+
 ## Decision
 
 Cubby is a two-person household application on Cloudflare Workers and Neon. Its generic reactive reconciliation kernel (`apps/web/src/server/kernel/`, 27.3k prod LOC, 12 Postgres tables) and multi-Durable-Object actor/scheduler/gate runtime (`apps/web/src/server/machinery/`, 13.4k prod LOC, 14 DO SQLite tables) currently total ~148.5k prod LOC of orchestration, projection, and observability code to drive six reconcilers. Nearly a quarter of the kernel exists only to defend accepted household history against its own re-reconciliation, while still manufacturing destructive diffs, stale account holds, and 15-second coordinator polling storms.
