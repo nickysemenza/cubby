@@ -77,12 +77,12 @@ import {
   prepareStorage,
   readSession,
   readState,
+  recordPassiveFingerprint,
   rotateBrowserInstallation,
   sameConnection,
   selectActiveRun,
   upsertActiveRun,
   writeConnection,
-  writeSession,
   type CachedConfig,
   type Connection,
   type ExtensionState,
@@ -343,17 +343,13 @@ async function claimFingerprint(fingerprint: string) {
   return true;
 }
 
-async function recordFingerprint(fingerprint: string) {
-  const now = Date.now();
-  const sent = (await readSession()).passiveSent ?? {};
-  const kept = Object.entries(sent)
-    .filter(([, at]) => now - at < PASSIVE_DEDUPE_MS)
-    .sort(([, left], [, right]) => right - left)
-    .slice(0, MAX_PASSIVE_SENT - 1);
-  await writeSession("passiveSent", {
-    ...Object.fromEntries(kept),
-    [fingerprint]: now,
-  });
+async function recordFingerprint(fingerprint: string, grantId: string) {
+  await recordPassiveFingerprint(
+    fingerprint,
+    grantId,
+    PASSIVE_DEDUPE_MS,
+    MAX_PASSIVE_SENT,
+  );
 }
 
 /** Whether `url` is on the connected Cubby itself, which is never captured. */
@@ -526,7 +522,7 @@ async function onPageSettled(
       expectedOrderId: orderId,
       stillValid: () => passiveStillValid(binding, tabId, url, orderId),
     });
-    if (result.ok) await recordFingerprint(fingerprint);
+    if (result.ok) await recordFingerprint(fingerprint, binding.grantId);
     await setBadge(tabId, result.ok);
   } finally {
     passiveInFlight.delete(fingerprint);
@@ -1382,6 +1378,8 @@ async function runPopupQuickAction(
 
 async function runPopupStatementDiff(request: {
   tabId?: number;
+  expectedUrl?: string;
+  expectedGrantId?: string;
   accountShortcode?: string;
   signMode?: "auto" | "card" | "depository";
 }): Promise<
@@ -1390,17 +1388,35 @@ async function runPopupStatementDiff(request: {
   const connection = await usableConnection();
   if (!connection)
     return { ok: false, message: "Cubby is paused or disconnected." };
+  let state = await readState();
+  if (!isConfigFresh(state.config)) {
+    await refreshConfig();
+    state = await readState();
+  }
+  const initiatingGrantId = state.config?.config.grant.id ?? null;
+  if (
+    state.paused ||
+    !sameConnection(state.connection, connection) ||
+    state.connection?.refusedAt ||
+    state.connection?.signedOut ||
+    !initiatingGrantId
+  ) {
+    return { ok: false, message: "Cubby is paused or disconnected." };
+  }
+  if (
+    request.expectedGrantId &&
+    request.expectedGrantId !== initiatingGrantId
+  ) {
+    return { ok: false, message: "Cubby account changed." };
+  }
 
   let transactions: ExtractedStatementRow[] = [];
+  let sourceTabUrl: string | null = null;
   if (request.accountShortcode && request.tabId !== undefined) {
-    let state = await readState();
-    if (!isConfigFresh(state.config)) {
-      await refreshConfig();
-      state = await readState();
-    }
     const tab = await chrome.tabs.get(request.tabId).catch(() => null);
     if (
       !tab?.url ||
+      (request.expectedUrl && tab.url !== request.expectedUrl) ||
       !isHttpsUrl(tab.url) ||
       onCubby(tab.url, connection.origin) ||
       isDenied(tab.url, state)
@@ -1410,6 +1426,7 @@ async function runPopupStatementDiff(request: {
         message: "Cubby cannot read transactions from this tab.",
       };
     }
+    sourceTabUrl = tab.url;
     try {
       const injected = await chrome.scripting.executeScript({
         target: { tabId: request.tabId },
@@ -1425,6 +1442,25 @@ async function runPopupStatementDiff(request: {
         message: "Could not read visible transactions from this page.",
       };
     }
+    const postTab = await chrome.tabs.get(request.tabId).catch(() => null);
+    if (!postTab?.url || postTab.url !== sourceTabUrl) {
+      return {
+        ok: false,
+        message: "Page navigated during extraction; nothing was sent.",
+      };
+    }
+  }
+
+  const postState = await readState();
+  if (
+    postState.paused ||
+    !sameConnection(postState.connection, connection) ||
+    postState.connection?.refusedAt ||
+    postState.connection?.signedOut ||
+    postState.config?.config.grant.id !== initiatingGrantId ||
+    (sourceTabUrl && isDenied(sourceTabUrl, postState))
+  ) {
+    return { ok: false, message: "Cubby is paused or account changed." };
   }
 
   const body: StatementDiffRequest = {

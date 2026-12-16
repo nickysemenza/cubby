@@ -132,6 +132,8 @@ export type WorkerRequest =
   | {
       type: "statement-diff";
       tabId?: number;
+      expectedUrl?: string;
+      expectedGrantId?: string;
       accountShortcode?: string;
       signMode?: "auto" | "card" | "depository";
     }

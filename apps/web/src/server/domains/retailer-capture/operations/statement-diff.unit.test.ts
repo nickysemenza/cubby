@@ -304,4 +304,59 @@ describe("statement-diff", () => {
     expect(out.pendingHolds).toHaveLength(1);
     expect(out.pendingHolds[0]?.matchedTransactionShortcode).toBe("FTX-PM44");
   });
+
+  it("does not let an unrelated posted row suppress pending tie ambiguity for another merchant", () => {
+    const out = diffStatementTransactions({
+      accountKind: "credit_card",
+      signMode: "auto",
+      rows: [
+        {
+          date: "2026-12-10",
+          description: "PENDING BAKERY",
+          amount: 5.0,
+          pending: true,
+        },
+        {
+          date: "2026-12-10",
+          description: "HARDWARE STORE",
+          amount: 5.0,
+          pending: false,
+        },
+      ],
+      cubbyRows: [
+        cubbyRow({
+          id: "tx-bak-1",
+          shortcode: "FTX-BK22",
+          amountMinor: 500n,
+          merchant: "Pending Bakery",
+          rawDescription: "PENDING BAKERY",
+          status: "pending",
+        }),
+        cubbyRow({
+          id: "tx-bak-2",
+          shortcode: "FTX-BK33",
+          amountMinor: 500n,
+          merchant: "Pending Bakery",
+          rawDescription: "PENDING BAKERY",
+          status: "pending",
+        }),
+        cubbyRow({
+          id: "tx-hw-1",
+          shortcode: "FTX-HW44",
+          amountMinor: 500n,
+          merchant: "Hardware Store",
+          rawDescription: "HARDWARE STORE",
+          status: "posted",
+        }),
+      ],
+    });
+    expect(out.matched).toHaveLength(1);
+    expect(out.matched[0]?.matchedTransactionShortcode).toBe("FTX-HW44");
+    expect(out.pendingHolds).toHaveLength(0);
+    expect(out.ambiguous).toHaveLength(1);
+    expect(out.ambiguous[0]?.candidateShortcodes).toEqual([
+      "FTX-BK22",
+      "FTX-BK33",
+    ]);
+  });
 });

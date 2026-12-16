@@ -46,7 +46,7 @@ import {
   readSession,
   readState,
   sameConnection,
-  writeSession,
+  writeRunnerSession,
   type Connection,
 } from "./state.ts";
 
@@ -245,7 +245,7 @@ async function recoverRunner(
   const { runner } = await readSession();
   if (!runner) return;
   await closeTab(runner.tabId);
-  await writeSession("runner", null);
+  await writeRunnerSession(null);
   const sameGrant =
     !runner.grantId || runner.grantId === options.currentGrantId;
   if (
@@ -501,17 +501,26 @@ async function openGuardedBackgroundTab(options: {
   };
 
   let tabId: number | undefined;
+  let runnerRejected = false;
   const opened = await openTab(options.url, false, async (id) => {
     tabId = id;
-    await writeSession("runner", {
-      tabId: id,
-      taskId: options.taskId,
-      ...(options.claimToken ? { claimToken: options.claimToken } : {}),
-      ...(options.grantId !== undefined ? { grantId: options.grantId } : {}),
-      startedAt: Date.now(),
-    });
+    const saved = await writeRunnerSession(
+      {
+        tabId: id,
+        taskId: options.taskId,
+        ...(options.claimToken ? { claimToken: options.claimToken } : {}),
+        ...(options.grantId !== undefined ? { grantId: options.grantId } : {}),
+        startedAt: Date.now(),
+      },
+      options.grantId,
+    );
+    if (!saved) {
+      runnerRejected = true;
+      await closeTab(id);
+    }
   });
-  if (!opened) return { ok: false, tabId, kind: "open_failed" };
+  if (!opened || runnerRejected)
+    return { ok: false, tabId, kind: "open_failed" };
   tabId = opened.tabId;
 
   const loaded = await opened.loaded;
@@ -792,7 +801,7 @@ export async function inspectUrlInBackground<
         return { ok: false, message: "Couldn’t inspect that page." };
       } finally {
         if (tabId !== undefined) await closeTab(tabId);
-        await writeSession("runner", null);
+        await writeRunnerSession(null);
       }
     },
   );
@@ -942,7 +951,7 @@ export async function captureUrlInBackground(options: {
         return { ok: false, message: "Couldn’t capture that page." };
       } finally {
         if (tabId !== undefined) await closeTab(tabId);
-        await writeSession("runner", null);
+        await writeRunnerSession(null);
       }
     },
   );
@@ -1337,11 +1346,13 @@ function resolveActiveAgentGrantId(
 async function executeClaimedAgentCommand(
   connection: Connection,
   command: ClaimedAgentCommand,
+  initiatingGrantId: string,
 ): Promise<boolean> {
   const claimToken = command.claimToken;
   const initialState = await readState();
-  const initiatingGrantId = resolveActiveAgentGrantId(connection, initialState);
-  if (!initiatingGrantId) {
+  if (
+    resolveActiveAgentGrantId(connection, initialState) !== initiatingGrantId
+  ) {
     return false;
   }
   if (
@@ -1587,7 +1598,7 @@ async function executeClaimedAgentCommand(
     });
   } finally {
     if (tabId !== undefined) await closeTab(tabId);
-    await writeSession("runner", null);
+    await writeRunnerSession(null);
   }
 }
 
@@ -1736,8 +1747,16 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
       if (!lock) return;
       const state = await readState();
       const connection = state.connection;
-      if (!connection || connection.refusedAt || state.paused) return;
+      if (!connection) return;
+      const initiatingGrantId = resolveActiveAgentGrantId(connection, state);
+      if (!initiatingGrantId) return;
       for (let i = 0; i < maxCommands; i += 1) {
+        if (
+          resolveActiveAgentGrantId(connection, await readState()) !==
+          initiatingGrantId
+        ) {
+          break;
+        }
         const res = await cubby<AgentCommandClaimResponse>(
           connection,
           "commands/next",
@@ -1745,7 +1764,11 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
         ).catch(() => null);
         const command = res?.ok ? res.body.command : null;
         if (!command) break;
-        await executeClaimedAgentCommand(connection, command);
+        await executeClaimedAgentCommand(
+          connection,
+          command,
+          initiatingGrantId,
+        );
         executed += 1;
         if (!res?.body.pendingCount) break;
       }

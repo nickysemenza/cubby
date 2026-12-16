@@ -564,10 +564,19 @@ async function sendClip(
   connection: Connection,
   payload: ClipPayload,
   inspection: PageInspection | null = null,
+  initiatingGrantId: string | null = null,
 ): Promise<ClipResult> {
   try {
-    const initiatingGrantId =
-      (await readState()).config?.config.grant.id ?? null;
+    const preState = await readState();
+    if (
+      preState.paused ||
+      !sameConnection(preState.connection, connection) ||
+      preState.connection?.refusedAt ||
+      preState.connection?.signedOut ||
+      (preState.config?.config.grant.id ?? null) !== initiatingGrantId
+    ) {
+      return failure("refused", "The Cubby connection changed.");
+    }
     const { ok, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",
@@ -579,7 +588,7 @@ async function sendClip(
     await appendActivity(
       connection,
       activityFor(payload, body),
-      initiatingGrantId,
+      initiatingGrantId ?? undefined,
     );
     return { ok: true, response: body, inspection };
   } catch {
@@ -643,7 +652,12 @@ export async function clipBundle(
   tabId: number,
   bundle: PageBundle,
   request: Omit<ClipRequest, "tabId">,
+  initiatingGrantId?: string | null,
 ): Promise<ClipResult> {
+  const boundGrantId =
+    initiatingGrantId !== undefined
+      ? initiatingGrantId
+      : ((await readState()).config?.config.grant.id ?? null);
   const inspection = await inspectBundle(bundle);
   // Passive clips must pass deterministic positive-receipt eligibility BEFORE
   // staging any media or transmitting any page content.
@@ -696,12 +710,12 @@ export async function clipBundle(
   const strayed = await guard();
   if (strayed) return failure("navigated", strayed);
   const payload = await clipPayload(connection, bundle, inspection, request);
-  // Staging took a while: nothing is sent once the page has moved on.
+  // Staging took a while: nothing is sent once the page has moved on or member changed.
   const late = await guard();
   if (late) return failure("navigated", late);
   if (request.connection && !(await clipConnection(request.connection)))
     return failure("refused", "The Cubby connection changed.");
-  return sendClip(connection, payload, inspection);
+  return sendClip(connection, payload, inspection, boundGrantId);
 }
 
 /**
@@ -723,6 +737,7 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
     return request.connection
       ? failure("refused", "The Cubby connection changed.")
       : failure("unavailable", "Connect Cubby first.");
+  const initiatingGrantId = (await readState()).config?.config.grant.id ?? null;
   let bundle: PageBundle | null;
   try {
     bundle = await readBundle(request.tabId);
@@ -730,7 +745,13 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
     return failure("unreadable", "Chrome didn’t let Cubby read this page.");
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
-  return clipBundle(connection, request.tabId, bundle, request);
+  return clipBundle(
+    connection,
+    request.tabId,
+    bundle,
+    request,
+    initiatingGrantId,
+  );
 }
 
 /**
@@ -745,6 +766,7 @@ export async function clipDirectMedia(options: {
   const connection = await usableConnection();
   if (!connection) return failure("unavailable", "Connect Cubby first.");
   const state = await readState();
+  const initiatingGrantId = state.config?.config.grant.id ?? null;
   if (!isHttpsUrl(options.mediaUrl) || isDenied(options.mediaUrl, state))
     return failure("denied", "Cubby doesn’t read media from this address.");
   let bundle: PageBundle | null;
@@ -754,6 +776,16 @@ export async function clipDirectMedia(options: {
     return failure("unreadable", "Chrome didn’t let Cubby read this page.");
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
+  const midState = await readState();
+  if (
+    midState.paused ||
+    !sameConnection(midState.connection, connection) ||
+    midState.connection?.refusedAt ||
+    midState.connection?.signedOut ||
+    (midState.config?.config.grant.id ?? null) !== initiatingGrantId
+  ) {
+    return failure("refused", "The Cubby connection changed.");
+  }
   const staged =
     options.mediaKind === "pdf"
       ? await stagePdf(connection, options.mediaUrl).then((key) =>
@@ -767,6 +799,16 @@ export async function clipDirectMedia(options: {
         ? "Couldn’t fetch or verify that PDF."
         : "Couldn’t fetch or decode that image.",
     );
+  const postStageState = await readState();
+  if (
+    postStageState.paused ||
+    !sameConnection(postStageState.connection, connection) ||
+    postStageState.connection?.refusedAt ||
+    postStageState.connection?.signedOut ||
+    (postStageState.config?.config.grant.id ?? null) !== initiatingGrantId
+  ) {
+    return failure("refused", "The Cubby connection changed.");
+  }
   const inspection = await inspectBundle(bundle);
   const contextBody: ContextRequest = {
     url: bundle.pageUrl,
@@ -799,13 +841,19 @@ export async function clipDirectMedia(options: {
   } else if (inspection.kind === "recipe") {
     destination = "recipe";
   }
-  const outcome = await clipBundle(connection, options.tabId, bundle, {
-    destination,
-    trigger: "manual",
-    ...(intent ? { intent } : {}),
-    ...(targets ? { targets } : {}),
-    stagedMediaKeys: staged,
-  });
+  const outcome = await clipBundle(
+    connection,
+    options.tabId,
+    bundle,
+    {
+      destination,
+      trigger: "manual",
+      ...(intent ? { intent } : {}),
+      ...(targets ? { targets } : {}),
+      stagedMediaKeys: staged,
+    },
+    initiatingGrantId,
+  );
   if (outcome.ok && outcome.response.attachedMedia.length === 0)
     return failure("refused", "Cubby didn’t attach that media to the record.");
   return outcome;

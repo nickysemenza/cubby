@@ -472,6 +472,29 @@ export async function startMockCubby(): Promise<MockCubby> {
         return;
       }
 
+      const method = request.method ?? "GET";
+      const isRead = method === "GET" || method === "HEAD";
+      const secFetchSite = request.headers["sec-fetch-site"];
+      const secFetchMode = request.headers["sec-fetch-mode"];
+      const hasValidInstance =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+          String(request.headers["x-cubby-browser-instance"] ?? ""),
+        );
+      const originOk = requestOrigin
+        ? requestOrigin.startsWith("chrome-extension://") ||
+          requestOrigin === origin
+        : secFetchSite === "same-origin" ||
+          (isRead &&
+            secFetchSite === "none" &&
+            secFetchMode === "cors" &&
+            hasValidInstance) ||
+          (secFetchSite === undefined && isRead);
+      if (!originOk)
+        return send(403, {
+          error: "origin_forbidden",
+          message: "Requests must come from the Cubby extension or app.",
+        });
+
       const cookieHeader = request.headers.cookie ?? "";
       if (!cookieHeader.includes(`${sessionCookieName}=${sessionCookieValue}`))
         return send(401, {
