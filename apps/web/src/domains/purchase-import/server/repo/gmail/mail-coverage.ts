@@ -12,7 +12,7 @@ import {
   mailboxCoverage,
   mailboxClassification,
   emailStatus,
-  mergeMailboxQueries,
+  orderedMailSearches,
   currentScopedPosition,
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -809,22 +809,19 @@ function projectMailCoverage(
         entry.failureCode !== "controlled_mail_queued",
     );
 
-    const ordered = coverage
-      ? mergeMailboxQueries(coverage, target?.scopedQueries ?? []).scoped
-      : (target?.scopedQueries ?? []).map((query) => ({
-          ...query,
-          completed: false,
-          pageToken: null,
-        }));
+    const ordered = orderedMailSearches(
+      coverage,
+      target?.scopedQueries ?? [],
+      target?.recentChargeKeys,
+    );
     const queryKey = (query: { key: string; query: string }) =>
       JSON.stringify([query.key, query.query]);
-    const targetQueries = new Set((target?.scopedQueries ?? []).map(queryKey));
     // Positions count all pending targeted queries, including unmatched-charge queries.
     const pendingPositions = new Map<string, number>();
     let pendingCount = 0;
-    for (const entry of ordered) {
-      const id = queryKey(entry);
-      if (entry.completed || !targetQueries.has(id)) continue;
+    for (const { query, state } of ordered) {
+      if (state === "done") continue;
+      const id = queryKey(query);
       pendingCount += 1;
       if (!pendingPositions.has(id)) pendingPositions.set(id, pendingCount);
     }

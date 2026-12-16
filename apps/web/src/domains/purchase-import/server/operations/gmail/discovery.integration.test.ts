@@ -16,6 +16,7 @@ import {
   setHistoricalMailImport,
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
@@ -36,6 +37,7 @@ import { GmailAuthorizationError } from "../../repo/gmail/tokens";
 import type { GmailProvider } from "../../repo/gmail/types";
 import { startMailImport } from "../../repo/mail-import-run";
 import {
+  advanceMailBackfill,
   advanceMailDiscoveryPage,
   startMailDiscovery,
   listMailDiscovery as listMailDiscoveryImplementation,
@@ -120,7 +122,7 @@ describe("scheduled Gmail discovery", () => {
       ORDER BY "createdAt", id`)
     ).rows.map((row) => ({ ...row, runId: runEntityId.parse(row.runId) }));
   };
-  const seed = async ({ targeted = true } = {}) => {
+  const connectMailbox = async ({ targeted = true } = {}) => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic discovery member",
       kind: "member",
@@ -144,6 +146,10 @@ describe("scheduled Gmail discovery", () => {
         name: "Synthetic Seed Vendor",
         orderEmailSenders: ["orders@seed.example.test"],
       });
+    return party;
+  };
+  const seed = async (options?: { targeted?: boolean }) => {
+    const party = await connectMailbox(options);
     await startMailDiscovery(ctx.db);
     const params = (await created())[0];
     if (!params) throw new Error("Synthetic discovery not launched");
@@ -367,6 +373,97 @@ describe("scheduled Gmail discovery", () => {
       });
     },
   );
+  it.each([true, false])(
+    "searches the card lead before the vendor, continuous history %s",
+    async (history) => {
+      const party = await connectMailbox();
+      const card = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic card",
+        identity: { kind: "credit_card", network: "visa" },
+        ledgerPartyId: party.id,
+      });
+      await insertWithShortcode(ctx.db, "financialTransaction", {
+        accountId: card.id,
+        kind: "purchase",
+        merchant: "Recent Store",
+        amount: 1000n,
+        postedDate: householdLocalDate(),
+        status: "posted",
+      });
+      const listMessages = vi.fn(async () => ({ messages: [] }));
+      const provider = ports(gmail({ listMessages }));
+      let selected: string[] = [];
+      if (history) {
+        await startMailDiscovery(ctx.db);
+        const first = (await created())[0]!;
+        await listMailDiscovery(ctx.db, first, provider);
+        await saveMailDiscoveryBatch(ctx.db, first, 0, provider);
+        await finishMailDiscovery(ctx.db, first);
+        await continueMailDiscovery(ctx.db, first);
+      } else {
+        await setHistoricalMailImport(ctx.db, false);
+        const result = await advanceMailBackfill(ctx.db, {
+          target: {
+            ledgerPartyId: party.id,
+            userId: ctx.actor.userId,
+            mailboxId: "synthetic-google-subject",
+          },
+          requestedBy: ctx.actor,
+          maxQueries: 1,
+        });
+        selected = result.selectedQueries;
+      }
+      expect(selected).toEqual(history ? [] : ['"recent store"']);
+      const search = (await created()).at(-1)!;
+      await listMailDiscovery(ctx.db, search, provider);
+      expect(listMessages).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: expect.stringContaining('"recent store"'),
+        }),
+      );
+      await saveMailDiscoveryBatch(ctx.db, search, 0, provider);
+      await finishMailDiscovery(ctx.db, search);
+      await continueMailDiscovery(ctx.db, search);
+      const searches = await created();
+      expect(searches.length > 1).toBe(history);
+    },
+  );
+  it("queues the second selected search behind an intervening new-mail pass", async () => {
+    const party = await connectMailbox();
+    await setHistoricalMailImport(ctx.db, false);
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Second Seed",
+      orderEmailSenders: ["orders@second.example.test"],
+    });
+    const result = await advanceMailBackfill(ctx.db, {
+      target: {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: "synthetic-google-subject",
+      },
+      requestedBy: ctx.actor,
+      maxQueries: 2,
+    });
+    expect(result.selectedQueries).toHaveLength(2);
+    const first = (await created())[0]!;
+    const provider = ports(
+      gmail({ listMessages: async () => ({ messages: [] }) }),
+    );
+    await listMailDiscovery(ctx.db, first, provider);
+    await saveMailDiscoveryBatch(ctx.db, first, 0, provider);
+    await finishMailDiscovery(ctx.db, first);
+    await startMailDiscovery(ctx.db);
+    await continueMailDiscovery(ctx.db, first);
+    const runs = await created();
+    expect(runs).toHaveLength(3);
+    expect(await readRun(runs[2]!.runId)).toMatchObject({
+      status: "paused",
+      input: {
+        backfillStep: true,
+        scopedQueries: [{ query: result.selectedQueries[1] }],
+      },
+    });
+  });
   it("admits a targeted query while the mailbox history cursor waits on an Ask", async () => {
     const state = await seed();
     const baseline = ports(

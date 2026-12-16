@@ -1,4 +1,9 @@
-import { mergeMailboxQueries } from "@cubby/schemas/mailbox-research";
+import { ledgerPartyId } from "@cubby/schemas/identifiers";
+import {
+  mergeMailboxQueries,
+  orderedMailSearches,
+  summarizeMailSearchProgress,
+} from "@cubby/schemas/mailbox-research";
 /** Plausible failures: gather-all blocks progress; scoped completion skips archives;
  * history advances before the last page; expired history silently authorizes a scan;
  * scans starve newly arriving mail; unrelated or unreadable mail is archived. */
@@ -11,6 +16,7 @@ import {
   listGmailPage,
   rebaseMailboxPage,
 } from "./sync";
+import { recentChargeSearchKeys, type UnallocatedCharge } from "./targets";
 import { GmailApiError, type GmailProvider } from "./types";
 
 const gmail = (overrides: Partial<GmailProvider> = {}): GmailProvider => ({
@@ -296,6 +302,77 @@ describe("durable Gmail page acquisition", () => {
     expect(scan.nextCoverage.broad).toEqual(checkpoint.broad);
     expect(scan.nextCoverage.history).toEqual(checkpoint.history);
   });
+  it("promotes only current member charge leads without restarting or widening searches", async () => {
+    const owner = ledgerPartyId.parse("11111111-2222-4333-8444-555555555555");
+    const charge: UnallocatedCharge = {
+      ledgerPartyId: owner,
+      kind: "purchase",
+      status: "posted",
+      merchant: "Shop",
+      rawDescription: null,
+      transactionDate: "2026-06-02",
+      postedDate: null,
+      amount: 1200n,
+    };
+    const recent = recentChargeSearchKeys(
+      [
+        charge,
+        {
+          ...charge,
+          merchant: " Shop ",
+          transactionDate: "2026-06-29",
+          status: "pending",
+        },
+        {
+          ...charge,
+          merchant: "Other",
+          transactionDate: null,
+          postedDate: "2026-06-11",
+        },
+        { ...charge, merchant: "Void", status: "void" },
+        { ...charge, merchant: "Old", transactionDate: "2026-05-31" },
+        { ...charge, merchant: "Refund", kind: "refund" },
+        { ...charge, merchant: "Future", transactionDate: "2026-07-01" },
+        {
+          ...charge,
+          merchant: "Elsewhere",
+          ledgerPartyId: ledgerPartyId.parse(
+            "22222222-2222-4333-8444-555555555555",
+          ),
+        },
+      ],
+      owner,
+      "2026-06-30",
+    );
+    expect(recent).toEqual(["merchant:shop", "merchant:other"]);
+    const targets = [
+      "vendor:one",
+      "merchant:other",
+      "vendor:partial",
+      "merchant:shop",
+    ].map((key) => ({ key, query: key.slice(key.indexOf(":") + 1) }));
+    const cursor = await initializeMailboxCoverage(gmail(), targets);
+    cursor.scoped[1]!.completed = true;
+    cursor.scoped[2]!.pageToken = "resume";
+    const pending = orderedMailSearches(cursor, targets, recent)
+      .filter((x) => x.state !== "done")
+      .map((x) => x.query);
+    expect(pending).toEqual([targets[2], targets[3], targets[0]]);
+    expect(summarizeMailSearchProgress(cursor, targets, recent)).toMatchObject({
+      inProgress: targets[2],
+      nextPending: [targets[3], targets[0]],
+      charges: { completed: 1, total: 2 },
+    });
+    expect(mergeMailboxQueries(cursor, [targets[3]!], "selection")).toEqual(
+      cursor,
+    );
+    expect(
+      orderedMailSearches(cursor, targets.slice(0, 1), recent).map(
+        (x) => x.query,
+      ),
+    ).toEqual([targets[0]]);
+  });
+
   it("adds new scoped objectives while preserving broad and existing scoped checkpoints", async () => {
     const coverage = await initializeMailboxCoverage(gmail(), [
       { key: "vendor", query: "forge" },
