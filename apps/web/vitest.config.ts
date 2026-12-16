@@ -254,7 +254,7 @@ export default defineConfig({
     // Dependency prebundling regresses this import-heavy graph; remeasure before
     // enabling it. WASM initialization is not the material cost.
 
-    // The default reporter covers terminal output; JSON preserves failed
+    // The default reporter covers terminal output. Local JSON preserves failed
     // tests when output is truncated. CI also emits GitHub annotations and a
     // blob per shard; the CI report job merges the blobs into one HTML report
     // and writes the Vitest job summary.
@@ -263,7 +263,6 @@ export default defineConfig({
         ? [
             "default",
             ["github-actions", { jobSummary: { enabled: false } }],
-            ["json", { outputFile: ".vitest-results.json" }],
             "blob",
           ]
         : ["default", ["json", { outputFile: ".vitest-results.json" }]],

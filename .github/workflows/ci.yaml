@@ -73,6 +73,7 @@ jobs:
           filters: |
             apple:
               - 'apps/apple/**'
+              - '.github/actions/setup-apple/**'
               - 'apps/chrome/manifest.json'
               - 'apps/chrome/scripts/build.ts'
               - 'apps/chrome/src/**'
@@ -245,8 +246,9 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-      # Native Vitest sharding can assign Chromium tests to any runner.
+      # The fourth Vitest runner owns all projects outside integration.
       - name: Setup Chromium
+        if: matrix.suite == 'Playwright' || matrix.shard == 4
         uses: ./.github/actions/setup-playwright
       # e2e already depends on build-cf. Only fresh-tests needs to restore
       # the build before disabling remote cache for the test graph.
@@ -257,8 +259,8 @@ jobs:
         if: ${{ matrix.suite == 'Vitest' }}
         env:
           NX_SKIP_REMOTE_CACHE: ${{ (inputs.fresh || inputs.fresh-tests) && 'true' || 'false' }}
-          CUBBY_VITEST_SHARD: ${{ matrix.shard }}/4
-        run: pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
+          CUBBY_VITEST_SHARD: ${{ matrix.shard != 4 && format('{0}/3', matrix.shard) || '' }}
+        run: pnpm exec nx run @cubby/web:vitest-ci:${{ matrix.shard == 4 && 'browser' || 'integration' }} --outputStyle=stream
       - name: Upload Vitest blob and attachments
         if: ${{ !cancelled() && matrix.suite == 'Vitest' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
