@@ -156,7 +156,7 @@ const relatedSummaryRow = z
     netSpend: money,
     incomplete: z.boolean(),
     latestActivity: z.string().nullable(),
-    knownAcquiredUnits: z.number().int().nonnegative(),
+    knownAcquiredUnits: z.number().nonnegative(),
     unknownAcquisitionQuantityCount: z.number().int().nonnegative(),
   })
   .strict();
@@ -169,7 +169,7 @@ const relatedSummaryTotals = z
     sharedChargeSpend: money,
     netSpend: money,
     incomplete: z.boolean(),
-    knownAcquiredUnits: z.number().int().nonnegative(),
+    knownAcquiredUnits: z.number().nonnegative(),
     unknownAcquisitionQuantityCount: z.number().int().nonnegative(),
   })
   .strict();
