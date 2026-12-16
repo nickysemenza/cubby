@@ -26,6 +26,12 @@
     ]
   },
   "targets": {
+    "typecheck": {
+      "dependsOn": [
+        { "projects": ["cubby-checks"], "target": "generate" },
+        { "projects": ["cubby-checks"], "target": "wasm" }
+      ]
+    },
     // Package.json infers the command for the fast Vitest projects.
     "test": {
       "cache": true,

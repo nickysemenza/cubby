@@ -114,10 +114,13 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/schemas..."
-          postinstall-generate: "false"
+          install-mode: defer-generation
       - name: Generate Apple inputs
+        id: generated
         if: *run-apple
-        run: pnpm exec nx run cubby-checks:generate --outputStyle=stream
+        run: |
+          pnpm exec nx run cubby-checks:generate --outputStyle=stream
+          node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
       - name: Upload Apple generated inputs
         if: *run-apple
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -125,12 +128,7 @@ jobs:
           name: apple-generated
           if-no-files-found: error
           retention-days: 1
-          # Their common root, apps/apple, is where the Apple job restores them.
-          path: |
-            apps/apple/CubbyKit/Sources/CubbyKit/Generated
-            apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated
-            apps/apple/CubbyKit/Sources/CubbyAPI/Models
-            apps/apple/Generated
+          path: ${{ steps.generated.outputs.paths }}
 
   validation:
     name: Validation and docs
@@ -138,41 +136,23 @@ jobs:
     timeout-minutes: 20
     env:
       NODE_OPTIONS: "--max-old-space-size=4096"
-      NX_PARALLEL: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-          postinstall-generate: "false"
-      # Independent failures stay red but do not hide the remaining diagnostics.
-      - name: Generate contracts, Apple Swift and content
+          install-mode: defer-generation
+      # Nx runs independent checks after failures and shares prerequisites.
+      - name: Validate workspace
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:generate --outputStyle=stream
+        run: >-
+          pnpm exec nx run-many --projects=cubby-checks,apple
+          --targets=generate,design-tokens,types,lint,knip,bindings,format
+          --parallel=2 --outputStyle=stream
       - name: Check generated Apple directories
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: node apps/apple/tooling/apple-release.ts hash-generated
-      - name: Design tokens
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:design-tokens --outputStyle=stream
-      - name: TypeScript
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:types --outputStyle=stream
-      - name: Lint
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:lint --outputStyle=stream
-      - name: Unused code and dependencies
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:knip --outputStyle=stream
-      - name: Worker bindings
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:bindings --outputStyle=stream
-      - name: Swift formatting and state rules
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run apple:lint --outputStyle=stream
-      - name: Formatting
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:format --outputStyle=stream
       - name: Check relative Markdown links
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
@@ -251,10 +231,9 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-          postinstall-generate: "false"
-      # Browser shards and Vitest shard 1 (`capability`) use Chromium.
+          install-mode: defer-generation
+      # Native Vitest sharding can assign Chromium tests to any runner.
       - name: Setup Chromium
-        if: ${{ matrix.suite == 'Playwright' || matrix.shard == 1 }}
         uses: ./.github/actions/setup-playwright
       # e2e already depends on build-cf. Only fresh-tests needs to restore
       # the build before disabling remote cache for the test graph.
@@ -309,7 +288,7 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: restore
-          postinstall-generate: "false"
+          install-mode: defer-generation
       # The headless shell used in web shards cannot load extensions.
       - run: pnpm --dir apps/chrome test:ci
 
@@ -428,7 +407,7 @@ jobs:
       # generated contracts are never loaded.
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          generate: "false"
+          install-mode: ignore-scripts
           workspace-filter: "@cubby/web..."
       - name: Download Vitest blobs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -522,7 +501,7 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-          postinstall-generate: "false"
+          install-mode: defer-generation
       - uses: ./.github/actions/setup-playwright
       - name: Run Playwright purchase import tests
         run: pnpm exec nx run @cubby/web:e2e-purchase-import --outputStyle=stream

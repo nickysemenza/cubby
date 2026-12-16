@@ -11,11 +11,6 @@ import wasm from "vite-plugin-wasm";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { testShuffleSeed } from "./tooling/test/test-seed.ts";
-import {
-  BalancedShardSequencer,
-  parseVitestShard,
-  projectShardOwner,
-} from "./tooling/test/vitest-sequencer.ts";
 import { testWorker } from "./tooling/workerd/workers-test.cloudflare.config.ts";
 
 // Direct Vitest runs (including editor tests) and Knip load this config
@@ -26,18 +21,17 @@ if (
   process.env.CUBBY_VITEST_ENSURED === undefined &&
   process.env.NX_TASK_TARGET_PROJECT === undefined
 ) {
-  for (const target of ["wasm", "generate"])
-    try {
-      execFileSync(process.execPath, ["../../scripts/ensure.ts", target], {
-        cwd: import.meta.dirname,
-        stdio: "inherit",
-      });
-    } catch {
-      // The child printed the cause. Exit rather than throw: Knip loads this
-      // file, continues past a thrown error and reports every importer of the
-      // missing output as unused.
-      process.exit(1);
-    }
+  try {
+    execFileSync(process.execPath, ["../../scripts/ensure.ts", "web"], {
+      cwd: import.meta.dirname,
+      stdio: "inherit",
+    });
+  } catch {
+    // The child printed the cause. Exit rather than throw: Knip loads this
+    // file, continues past a thrown error and reports every importer of the
+    // missing output as unused.
+    process.exit(1);
+  }
   process.env.CUBBY_VITEST_ENSURED = "1";
 }
 
@@ -260,7 +254,6 @@ const webTestEnv = {
   R2_PUBLIC_URL: "http://localhost:9000",
   BETTER_AUTH_SECRET: "synthetic-test-signing-secret",
 };
-const sharedIsolationSeed = testShuffleSeed();
 const nodeMaxWorkers = Number.parseInt(
   process.env.VITEST_MAX_WORKERS ?? "4",
   10,
@@ -301,14 +294,9 @@ export default defineConfig({
     // CI runners are slower than local dev machines but should still fail
     // fast on a genuinely hung test; local runs keep Vitest's own default.
     testTimeout: process.env.CI ? 10_000 : 5000,
-    // Vitest 5 makes file ordering a root-only concern. BalancedShardSequencer
-    // bin-packs shards by file weight, isolates single-owner browser/workerd
-    // projects, starts heavy integration files first, and preserves seeded
-    // shuffling on every other project.
     sequence: {
       shuffle: { files: true, tests: false },
-      seed: sharedIsolationSeed,
-      sequencer: BalancedShardSequencer,
+      seed: testShuffleSeed(),
     },
     projects: (
       [
@@ -569,11 +557,6 @@ export default defineConfig({
         if (project.test.name === "preview") return wantsPreviewTier();
         if (project.test.name === "live-eval")
           return explicitlySelectsProject("live-eval");
-        const activeShard = parseVitestShard();
-        if (activeShard) {
-          const owner = projectShardOwner(project.test.name, activeShard.count);
-          if (owner !== null && owner !== activeShard.index) return false;
-        }
         return true;
       }),
   },

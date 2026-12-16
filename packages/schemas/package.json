@@ -323,7 +323,7 @@
     "./statement-decision": "./src/statement-decision.ts"
   },
   "scripts": {
-    "typecheck": "node ../../scripts/ensure.ts generate && node ../../scripts/tsc.ts --noEmit",
+    "typecheck": "([ -n \"$NX_TASK_TARGET_PROJECT\" ] || node ../../scripts/ensure.ts generate) && node ../../scripts/tsc.ts --noEmit",
     "test:watch": "vp test"
   },
   "dependencies": {
@@ -335,5 +335,19 @@
   },
   "devDependencies": {
     "vite-plus": "catalog:"
+  },
+  "nx": {
+    "targets": {
+      "typecheck": {
+        "dependsOn": [
+          {
+            "projects": [
+              "cubby-checks"
+            ],
+            "target": "generate"
+          }
+        ]
+      }
+    }
   }
 }

@@ -43,7 +43,7 @@ jobs:
         if: steps.current_main.outputs.current == 'true'
         with:
           wasm: "toolchain"
-          generate: "false"
+          install-mode: ignore-scripts
           workspace-filter: "@cubby/web..."
 
       - name: Build @cubby/web and apply production migrations
@@ -273,7 +273,7 @@ jobs:
         if: steps.plan.outputs.publish == 'true'
         with:
           wasm: "toolchain"
-          generate: "false"
+          install-mode: ignore-scripts
           workspace-filter: "@cubby/chrome..."
 
       - name: Build, package, and publish Chrome extension release
