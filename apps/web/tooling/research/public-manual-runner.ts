@@ -6,6 +6,7 @@ import {
 } from "../../src/lib/public-manual-catalog.server.ts";
 
 import {
+  directManualReference,
   publicManualCatalogBase,
   publicManualCatalogEntry,
   publicManualClaim,
@@ -62,13 +63,18 @@ export async function runPublicManualPickup(
     cubbyOrigin: string;
     catalogBase: string;
     catalogKey: string;
+    reference?: string;
     token: string;
   },
   fetcher = fetch,
 ) {
   const catalog = publicManualCatalogBase(input.catalogBase);
   const key = parsePublicManualCatalogKey(input.catalogKey);
-  if (!catalog || !key || !publicManualToken.test(input.token))
+  if (
+    !catalog ||
+    (!key && input.catalogKey !== "trusted-runner") ||
+    !publicManualToken.test(input.token)
+  )
     throw new Error(
       "Configure a public catalog base and restricted runner token",
     );
@@ -91,6 +97,36 @@ export async function runPublicManualPickup(
     return response.json() as Promise<unknown>;
   }
 
+  if (!key) {
+    const reference = directManualReference.parse(
+      JSON.parse(input.reference ?? "null"),
+    );
+    const { brand, model } = reference;
+    const { claim } = pickupResponse.parse(
+      await pickup({
+        action: "next",
+        job: publicManualJob,
+        identity: { brand, model },
+      }),
+    );
+    if (!claim) return "idle";
+    if (
+      claim.catalog !== catalog.href ||
+      !samePublicManualIdentity(claim, reference)
+    )
+      throw new Error("Unexpected pickup target");
+    const result = await pickup({
+      action: "report",
+      job: claim.job,
+      claim: claim.claim,
+      generation: claim.generation,
+      evidence: reference,
+    });
+    z.strictObject({ accepted: z.literal(true) }).parse(result);
+    return "candidate";
+  }
+  if (input.reference !== undefined)
+    throw new Error("Direct reference requires trusted runner mode");
   const { claim } = pickupResponse.parse(
     await pickup({ action: "next", job: publicManualJob }),
   );
@@ -137,6 +173,7 @@ if (import.meta.main) {
       cubbyOrigin: process.env.PUBLIC_MANUAL_CUBBY_ORIGIN ?? "",
       catalogBase: process.env.PUBLIC_MANUAL_CATALOG_BASE ?? "",
       catalogKey: process.env.PUBLIC_MANUAL_CATALOG_KEY ?? "",
+      reference: process.env.PUBLIC_MANUAL_REFERENCE,
       token: process.env.PUBLIC_MANUAL_RUNNER_TOKEN ?? "",
     });
     console.log(outcome);
