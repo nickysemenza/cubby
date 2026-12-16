@@ -34,6 +34,7 @@ import {
   isHttpsUrl,
   type ClipDestination,
   type ClipIntent,
+  type RunStatusResponse,
 } from "./api.ts";
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import {
@@ -106,6 +107,7 @@ function waitForLoad(
   url: string,
   timeout = LOAD_TIMEOUT,
   probe = true,
+  sourceDocument?: string,
 ) {
   return new Promise<chrome.tabs.Tab | null>((resolve) => {
     let settled = false;
@@ -139,6 +141,15 @@ function waitForLoad(
         !tab.url.startsWith("https://")
       )
         return;
+      if (sourceDocument) {
+        const current = await currentDocument(tabId);
+        if (
+          !current ||
+          current.documentId === sourceDocument ||
+          current.url !== tab.url
+        )
+          return;
+      }
       if (tab.status === "complete") {
         finish(tab);
         return;
@@ -173,7 +184,12 @@ function waitForLoad(
     void chrome.tabs
       .get(tabId)
       .then((tab) => {
-        if (tab.status === "complete" && !tab.pendingUrl && tab.url === url)
+        if (
+          !sourceDocument &&
+          tab.status === "complete" &&
+          !tab.pendingUrl &&
+          tab.url === url
+        )
           finish(tab);
       })
       .catch(() => finish(null));
@@ -211,6 +227,180 @@ async function tuckTabInCubbyGroup(tabId: number) {
   }
 }
 
+// Keep one accepted observation across the gap between Pi turns. Only the
+// existing runner marker survives worker suspension, never links or page text.
+type RunPage = {
+  tabId: number;
+  documentId: string;
+  url: string;
+  reportedUrl: string;
+  run: string;
+  grantId: string;
+  links: Set<string>;
+  lastConfirmed: number;
+};
+let runPage: RunPage | undefined;
+let agentTab: number | undefined;
+
+// Once a member visits the tab, returning to another tab never hands it back.
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  if (agentTab !== tabId) return;
+  agentTab = undefined;
+  void navigator.locks.request(RUNNER_LOCK, async () => {
+    if (runPage?.tabId === tabId) {
+      runPage = undefined;
+      await writeRunnerSession(null);
+    }
+  });
+});
+
+async function currentDocument(tabId: number) {
+  const [frame] = await chrome.scripting
+    .executeScript({
+      target: { tabId },
+      func: () => location.href,
+    })
+    .catch(() => []);
+  return frame?.documentId
+    ? { documentId: frame.documentId, url: frame.result }
+    : null;
+}
+
+async function stillOwnDocument(tabId: number, documentId?: string) {
+  if (agentTab !== tabId) return false;
+  if (!documentId) return true;
+  const current = await currentDocument(tabId);
+  return agentTab === tabId && current?.documentId === documentId;
+}
+
+async function takeRunPage(command?: ClaimedAgentCommand, grantId?: string) {
+  const page = runPage;
+  if (!page) return;
+  runPage = undefined;
+  const tab = await chrome.tabs.get(page.tabId).catch(() => null);
+  if (
+    agentTab === page.tabId &&
+    tab &&
+    !tab.active &&
+    !tab.pendingUrl &&
+    tab.url === page.url
+  ) {
+    const same =
+      command &&
+      command.runShortcode === page.run &&
+      grantId === page.grantId &&
+      ((command.kind === "reread" && command.url === page.reportedUrl) ||
+        (command.kind === "follow" &&
+          page.links.has(command.url) &&
+          new URL(command.url).origin === new URL(page.url).origin));
+    if (same && (await stillOwnDocument(page.tabId, page.documentId)))
+      return page;
+    if (agentTab === page.tabId) await closeTab(page.tabId);
+  }
+  agentTab = undefined;
+  await writeRunnerSession(null);
+}
+
+export function releaseFinishedRun(run: string, grantId: string) {
+  return navigator.locks.request(RUNNER_LOCK, async () => {
+    if (runPage?.run === run && runPage.grantId === grantId)
+      await takeRunPage();
+  });
+}
+
+// Most turns finish before this fires. Check only while idle and outside
+// the runner lock. A late response must never close a newer observation.
+function scheduleRunCheck(page: RunPage) {
+  setTimeout(() => void checkIdleRun(page), 20_000);
+}
+
+async function checkIdleRun(page: RunPage) {
+  if (runPage !== page) return;
+  const state = await readState();
+  const connection = state.connection;
+  if (
+    connection &&
+    resolveActiveAgentGrantId(connection, state) === page.grantId &&
+    !isDenied(page.url, state) &&
+    (await hasHostPermission(page.url))
+  ) {
+    const result = await cubby<RunStatusResponse>(
+      connection,
+      `runs/${encodeURIComponent(page.run)}`,
+      { expectedGrantId: page.grantId },
+    ).catch(() => null);
+    if (runPage !== page) return;
+    if (
+      result?.ok &&
+      result.body.runShortcode === page.run &&
+      result.body.status === "running"
+    ) {
+      page.lastConfirmed = Date.now();
+      scheduleRunCheck(page);
+      return;
+    }
+    if (
+      (!result || result.status === 0 || result.status >= 500) &&
+      Date.now() - page.lastConfirmed < 90_000
+    ) {
+      scheduleRunCheck(page);
+      return;
+    }
+  }
+  await navigator.locks.request(RUNNER_LOCK, async () => {
+    if (runPage === page) await takeRunPage();
+  });
+}
+
+async function keepAgentTab(
+  guarded: Extract<GuardedTabOutcome, { ok: true }>,
+  observed: Awaited<ReturnType<typeof currentDocument>>,
+  command: ClaimedAgentCommand,
+  grantId: string,
+  reportedUrl: string,
+  links: { href: string }[],
+) {
+  if (
+    !observed?.url ||
+    observed.url !== guarded.settledTab.url ||
+    agentTab !== guarded.tabId
+  )
+    return;
+  const saved = await writeRunnerSession(
+    {
+      tabId: guarded.tabId,
+      taskId: "between-turns",
+      grantId,
+      startedAt: Date.now(),
+    },
+    grantId,
+  );
+  if (!saved || agentTab !== guarded.tabId) return;
+  runPage = {
+    tabId: guarded.tabId,
+    url: observed.url,
+    reportedUrl,
+    documentId: observed.documentId,
+    run: command.runShortcode,
+    grantId,
+    links: new Set(links.map((link) => link.href)),
+    lastConfirmed: Date.now(),
+  };
+  scheduleRunCheck(runPage);
+}
+
+async function finishAgentTab(tabId?: number) {
+  if (tabId !== undefined && runPage?.tabId === tabId) return;
+  if (
+    tabId !== undefined &&
+    !(await chrome.tabs.get(tabId).catch(() => null))?.active &&
+    agentTab === tabId
+  )
+    await closeTab(tabId);
+  agentTab = undefined;
+  await writeRunnerSession(null);
+}
+
 /**
  * Opens `url` in a new tab by way of `about:blank`, so the tab exists (and
  * is recorded) before the site's first request. Resolves once it loads.
@@ -220,7 +410,38 @@ async function openTab(
   active: boolean,
   onCreated?: (tabId: number) => Promise<boolean | void>,
   probe = true,
+  previous?: RunPage,
 ): Promise<{ tabId: number; loaded: Promise<chrome.tabs.Tab | null> } | null> {
+  if (previous) {
+    const { tabId, documentId } = previous;
+    if ((await onCreated?.(tabId)) === false) return null;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (
+      !tab ||
+      agentTab !== tabId ||
+      tab.active ||
+      tab.pendingUrl ||
+      tab.url !== previous.url
+    )
+      return null;
+    if (url === previous.reportedUrl)
+      return { tabId, loaded: Promise.resolve(tab) };
+    const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe, documentId);
+    // Bind the navigation to the observed document, even across same-URL reloads.
+    const [sent] = await chrome.scripting
+      .executeScript({
+        target: { tabId, documentIds: [documentId] },
+        func: (from: string, to: string) => {
+          if (location.href !== from) return false;
+          location.assign(to);
+          return true;
+        },
+        args: [previous.url, url],
+      })
+      .catch(() => []);
+    if (!sent?.result) return null;
+    return { tabId, loaded };
+  }
   const tab = await chrome.tabs.create({ url: "about:blank", active });
   if (tab.id === undefined) return null;
   const tabId = tab.id;
@@ -266,7 +487,12 @@ async function recoverRunner(
 ) {
   const { runner } = await readSession();
   if (!runner) return;
-  await closeTab(runner.tabId);
+  if (
+    (runner.taskId !== "between-turns" &&
+      !runner.taskId.startsWith("agent:")) ||
+    (await chrome.tabs.get(runner.tabId).catch(() => null))?.active === false
+  )
+    await closeTab(runner.tabId);
   await writeRunnerSession(null);
   const sameGrant =
     !runner.grantId || runner.grantId === options.currentGrantId;
@@ -417,6 +643,7 @@ type GuardedTabOutcome =
       tabId: number;
       expectedHost: string;
       settledTab: chrome.tabs.Tab;
+      documentId?: string;
       settledParsed: URL;
       redirectedToRoot: boolean;
     }
@@ -464,6 +691,7 @@ async function openGuardedBackgroundTab(options: {
   maxWaitMs?: number;
   exactUrl?: (url: string) => boolean;
   beforeNavigate?: () => Promise<boolean>;
+  command?: ClaimedAgentCommand;
 }): Promise<GuardedTabOutcome> {
   const expectedHost = hostOf(options.url);
   if (!expectedHost || !URL.canParse(options.url))
@@ -533,11 +761,16 @@ async function openGuardedBackgroundTab(options: {
 
   let tabId: number | undefined;
   let runnerRejected = false;
+  const previous = await takeRunPage(
+    options.command,
+    options.grantId ?? undefined,
+  );
   const opened = await openTab(
     options.url,
     false,
     async (id) => {
       tabId = id;
+      if (options.command && !previous) agentTab = id;
       const saved = await writeRunnerSession(
         {
           tabId: id,
@@ -555,11 +788,12 @@ async function openGuardedBackgroundTab(options: {
         (options.beforeNavigate && !(await options.beforeNavigate()))
       ) {
         runnerRejected = true;
-        await closeTab(id);
+        if (!options.command || agentTab === id) await closeTab(id);
         return false;
       }
     },
     !options.exactUrl,
+    previous,
   );
   if (!opened || runnerRejected)
     return { ok: false, tabId, kind: "open_failed" };
@@ -570,10 +804,14 @@ async function openGuardedBackgroundTab(options: {
   const loadedCheck = await checkUrl(loaded.url, tabId);
   if (!loadedCheck.ok) return loadedCheck;
 
+  const documentId =
+    previous && options.command?.kind === "reread"
+      ? previous.documentId
+      : undefined;
   if (!options.exactUrl)
     await chrome.scripting
       .executeScript({
-        target: { tabId },
+        target: { tabId, ...(documentId && { documentIds: [documentId] }) },
         func: waitForStableDom,
         args: [
           {
@@ -606,6 +844,7 @@ async function openGuardedBackgroundTab(options: {
     tabId,
     expectedHost,
     settledTab: settled,
+    ...(documentId && { documentId }),
     settledParsed: settledCheck.parsed,
     redirectedToRoot: settledCheck.redirectedToRoot,
   };
@@ -620,11 +859,15 @@ async function readReadyBundle(
   tabId: number,
   maxExtraWaitMs = 6_000,
   sectionHint?: string | null,
+  documentId?: string,
 ): Promise<PageBundle | null> {
   const startedAt = Date.now();
-  let bundle = await readBundle(tabId, "evidence", sectionHint).catch(
-    () => null,
-  );
+  let bundle = await readBundle(
+    tabId,
+    "evidence",
+    sectionHint,
+    documentId,
+  ).catch(() => null);
   if (!bundle) return null;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!bundle.readiness || bundle.readiness.ready || bundle.challenge) break;
@@ -632,7 +875,7 @@ async function readReadyBundle(
     if (remaining < 500) break;
     const [waitRes] = await chrome.scripting
       .executeScript({
-        target: { tabId },
+        target: { tabId, ...(documentId && { documentIds: [documentId] }) },
         func: waitForStableDom,
         args: [
           {
@@ -648,9 +891,12 @@ async function readReadyBundle(
       .catch(() => []);
     const outcome = waitRes?.result;
     if (!outcome) break;
-    const next = await readBundle(tabId, "evidence", sectionHint).catch(
-      () => null,
-    );
+    const next = await readBundle(
+      tabId,
+      "evidence",
+      sectionHint,
+      documentId,
+    ).catch(() => null);
     if (!next) break;
     bundle = next;
     if (outcome.ready || bundle.readiness?.ready) break;
@@ -1475,10 +1721,20 @@ async function executeClaimedAgentCommand(
     );
   }
 
+  return observeAgentPage(connection, command, initiatingGrantId);
+}
+
+async function observeAgentPage(
+  connection: Connection,
+  command: ClaimedAgentCommand,
+  initiatingGrantId: string,
+) {
+  const { claimToken } = command;
   let tabId: number | undefined;
   try {
     const guarded = await openGuardedBackgroundTab({
       url: command.url,
+      command,
       taskId: `agent:${command.id}`,
       claimToken,
       grantId: initiatingGrantId,
@@ -1504,10 +1760,21 @@ async function executeClaimedAgentCommand(
       );
     }
 
+    if (agentTab !== guarded.tabId)
+      return reportGuardedAgentFailure(
+        connection,
+        command.id,
+        claimToken,
+        { ok: false, kind: "tab_closed" },
+        initiatingGrantId,
+      );
+    const observed =
+      BROWSER_TARGET === "safari" ? null : await currentDocument(guarded.tabId);
     const bundle = await readReadyBundle(
       guarded.tabId,
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
       command.kind === "reread" ? command.sectionHint : null,
+      guarded.documentId ?? observed?.documentId,
     );
     if (!bundle) {
       return reportAgentCommandResult(
@@ -1670,6 +1937,14 @@ async function executeClaimedAgentCommand(
           }
         : undefined;
 
+    if (!(await stillOwnDocument(guarded.tabId, observed?.documentId)))
+      return reportGuardedAgentFailure(
+        connection,
+        command.id,
+        claimToken,
+        { ok: false, kind: "tab_closed" },
+        initiatingGrantId,
+      );
     const ok = await reportAgentCommandResult(
       connection,
       command.id,
@@ -1714,6 +1989,15 @@ async function executeClaimedAgentCommand(
         initiatingGrantId,
       );
     }
+    if (ok)
+      await keepAgentTab(
+        guarded,
+        observed,
+        command,
+        initiatingGrantId,
+        bundle.pageUrl,
+        links,
+      );
     return ok;
   } catch (error) {
     if (
@@ -1739,8 +2023,7 @@ async function executeClaimedAgentCommand(
       initiatingGrantId,
     );
   } finally {
-    if (tabId !== undefined) await closeTab(tabId);
-    await writeRunnerSession(null);
+    await finishAgentTab(tabId);
   }
 }
 

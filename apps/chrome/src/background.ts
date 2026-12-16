@@ -40,6 +40,7 @@ import {
   captureUrlInBackground,
   inspectUrlInBackground,
   recoverInterruptedWork,
+  releaseFinishedRun,
   runAgentCommands,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
@@ -1212,6 +1213,7 @@ async function readPopupRunStatus(
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
+    await releaseFinishedRun(runShortcode, initiatingGrantId);
     await markActiveRunTerminal(runShortcode, initiatingGrantId);
   }
   return res.body;

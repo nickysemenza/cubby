@@ -166,6 +166,7 @@ declare namespace chrome {
 
   namespace scripting {
     interface InjectionResult<T> {
+      documentId?: string;
       result?: T;
     }
     function executeScript(injection: {
@@ -174,7 +175,7 @@ declare namespace chrome {
       world?: "ISOLATED";
     }): Promise<InjectionResult<unknown>[]>;
     function executeScript<Args extends unknown[], T>(injection: {
-      target: { tabId: number; allFrames?: false };
+      target: { tabId: number; allFrames?: false; documentIds?: string[] };
       func: (...args: Args) => T;
       args?: Args;
       world?: "ISOLATED";

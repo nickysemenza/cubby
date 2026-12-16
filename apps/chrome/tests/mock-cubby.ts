@@ -20,6 +20,11 @@ import {
 } from "@cubby/schemas/browser-companion";
 
 import {
+  browserAgentCommandClaimOut,
+  browserAgentCommandResultInput,
+  browserAgentCommandResultOut,
+  type BrowserAgentCommandClaimOut,
+  type BrowserAgentCommandResultInput,
   browserEvidenceRequest,
   browserEvidenceResponse,
   type BrowserEvidenceRequest,
@@ -63,6 +68,8 @@ export type MockCubby = {
   clipAnswers: Partial<MockClipAnswer>[];
   calls: Call[];
   callsTo(path: string): Call[];
+  commands: NonNullable<BrowserAgentCommandClaimOut["command"]>[];
+  results: BrowserAgentCommandResultInput[];
   setEvidence(
     handler: (request: BrowserEvidenceRequest) => BrowserEvidenceResponse,
     receiptPreview?: boolean,
@@ -165,6 +172,8 @@ export async function startMockCubby(): Promise<MockCubby> {
   };
   let origin = "";
   let receiptPreview = false;
+  const commands: MockCubby["commands"] = [];
+  const results: MockCubby["results"] = [];
   let handleEvidence:
     | ((request: BrowserEvidenceRequest) => BrowserEvidenceResponse)
     | undefined;
@@ -435,7 +444,26 @@ export async function startMockCubby(): Promise<MockCubby> {
         send,
       );
     }
+    if (/^\/api\/capture\/commands\/[a-f0-9-]+\/result$/u.test(path)) {
+      const result = accept(path, browserAgentCommandResultInput, body, send);
+      if (!result) return;
+      results.push(result);
+      return reply(
+        path,
+        browserAgentCommandResultOut,
+        { accepted: true, status: result.outcome },
+        send,
+      );
+    }
     if (path === "/api/capture/commands/next") {
+      const command = commands.shift();
+      if (command)
+        return reply(
+          path,
+          browserAgentCommandClaimOut,
+          { command, pendingCount: commands.length },
+          send,
+        );
       const manual = { command: null, pendingCount: 0 };
       const evidence =
         body && typeof body === "object" && "evidence" in body
@@ -604,6 +632,8 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     callsTo: (path: string) =>
       state.calls.filter((call) => call.path === "/api/capture/" + path),
+    commands,
+    results,
     setEvidence(handler, support = false) {
       receiptPreview = support;
       handleEvidence = handler;
