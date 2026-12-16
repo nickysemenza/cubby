@@ -3,6 +3,7 @@ import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecords
 import Foundation
 import Observation
 import SwiftUI

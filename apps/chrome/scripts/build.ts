@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
@@ -23,7 +23,29 @@ import { build } from "esbuild";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(root, "../..");
 const src = join(root, "src");
-const dist = join(root, "dist");
+const safariIconSource = join(repo, "apps/web/public/favicon.svg");
+
+const cliArgs = process.argv.slice(2);
+let target: "chrome" | "safari" = "chrome";
+let outOverride: string | null = null;
+for (let i = 0; i < cliArgs.length; i += 1) {
+  const arg = cliArgs[i];
+  if (arg === "--target") {
+    const value = cliArgs[++i];
+    if (value !== "chrome" && value !== "safari") {
+      throw new Error(`--target must be chrome or safari (got ${value ?? ""})`);
+    }
+    target = value;
+  } else if (arg === "--out") {
+    const value = cliArgs[++i];
+    if (!value) throw new Error("--out requires a directory path");
+    outOverride = resolve(value);
+  } else {
+    throw new Error(`Unknown build argument: ${arg}`);
+  }
+}
+const isSafari = target === "safari";
+const dist = outOverride ?? join(root, isSafari ? "dist-safari" : "dist");
 const captureWeb = join(repo, "packages/wasm/capture-web");
 const CAPTURE_FILES = ["cubby_capture.js", "cubby_capture_bg.wasm"] as const;
 const toJs = async (file: string) =>
@@ -143,13 +165,17 @@ await writeFile(
 );
 const allowLocalOrigins = process.env["CUBBY_CAPTURE_RELEASE"] !== "1";
 const updaterEnabled =
-  process.env["CUBBY_CAPTURE_UPDATER"] === "1" ||
-  process.env["CUBBY_CAPTURE_RELEASE"] === "1";
+  !isSafari &&
+  (process.env["CUBBY_CAPTURE_UPDATER"] === "1" ||
+    process.env["CUBBY_CAPTURE_RELEASE"] === "1");
+const browserName = isSafari ? "Safari" : "Chrome";
 await writeFile(
   join(dist, "capture-origins.js"),
   [
     `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};`,
     `export const ALLOW_LOCAL_ORIGINS = ${JSON.stringify(allowLocalOrigins)};`,
+    `export const BROWSER_TARGET = ${JSON.stringify(target)};`,
+    `export const BROWSER_NAME = ${JSON.stringify(browserName)};`,
     `export const UPDATER_ENABLED = ${JSON.stringify(updaterEnabled)};`,
   ].join("\n") + "\n",
 );
@@ -171,6 +197,34 @@ if (allowLocalOrigins) {
       "http://127.0.0.1/*",
     ]),
   ];
+}
+if (isSafari) {
+  // Keep nativeMessaging for app-authenticated capture requests.
+  for (const key of [
+    "key",
+    "minimum_chrome_version",
+    "side_panel",
+    "incognito",
+  ])
+    delete manifestObj[key];
+  const permissions = manifestObj["permissions"];
+  if (Array.isArray(permissions))
+    manifestObj["permissions"] = permissions.filter(
+      (p) => p !== "sidePanel" && p !== "tabGroups",
+    );
+  const options = manifestObj["options_ui"];
+  if (options && typeof options === "object" && "open_in_tab" in options)
+    delete options.open_in_tab;
+  const icons = (...sizes: number[]) =>
+    Object.fromEntries(sizes.map((size) => [size, "icon.svg"]));
+  manifestObj["icons"] = icons(48, 96, 128, 256, 512);
+  const action = manifestObj["action"];
+  if (action && typeof action === "object")
+    manifestObj["action"] = { ...action, default_icon: icons(16, 32) };
+  manifestObj["browser_specific_settings"] = {
+    safari: { strict_min_version: "26.0" },
+  };
+  await cp(safariIconSource, join(dist, "icon.svg"));
 }
 const cubbyMatches = [
   ...captureOrigins.map((origin) => `${origin}/*`),

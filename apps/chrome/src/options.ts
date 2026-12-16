@@ -20,6 +20,8 @@ import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
 import {
   ALLOW_LOCAL_ORIGINS,
+  BROWSER_NAME,
+  BROWSER_TARGET,
   CAPTURE_ORIGINS,
   UPDATER_ENABLED,
 } from "./capture-origins.ts";
@@ -97,9 +99,17 @@ function applyTheme() {
 applyTheme();
 systemTheme.addEventListener("change", applyTheme);
 
+const hasSidePanelApi = Boolean(
+  (
+    chrome as unknown as {
+      sidePanel?: { open?: (opts: { windowId?: number }) => Promise<void> };
+    }
+  ).sidePanel?.open,
+);
 const isSidePanel =
   new URLSearchParams(window.location.search).get("surface") === "sidepanel";
 document.body.dataset["surface"] = isSidePanel ? "sidepanel" : "popup";
+byId("access-heading").textContent = `${BROWSER_NAME} access`;
 let sidePanelOpen = isSidePanel;
 const panelNav = byId("panel-nav");
 const panelPageLink = byId<HTMLAnchorElement>("panel-page-link");
@@ -333,10 +343,15 @@ const lastRunAppliedCountByCode = new Map<string, number>();
 let runPollConsecutiveFailures = 0;
 let runPollTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** The tab the popup describes: the active tab, unless it is this page. */
+/** The tab the popup describes: the active tab, unless it is this page or private. */
 async function currentTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url || tab.url.startsWith(chrome.runtime.getURL(""))) return null;
+  if (
+    !tab?.url ||
+    tab.incognito ||
+    tab.url.startsWith(chrome.runtime.getURL(""))
+  )
+    return null;
   return tab;
 }
 
@@ -817,9 +832,13 @@ function connectionStatusText(options: {
   if (isDisabled) {
     return "Disabled: " + (connection.refusal ?? "Disabled in Cubby");
   }
-  if (connection.signedOut) return "Sign in to Cubby";
+  const prompt =
+    BROWSER_TARGET === "safari"
+      ? "Sign in to the Cubby app"
+      : "Sign in to Cubby";
+  if (connection.signedOut) return prompt;
   if (!config) {
-    return needsSignIn ? "Sign in to Cubby" : "Connection unavailable";
+    return needsSignIn ? prompt : "Connection unavailable";
   }
   if (paused) return "Connected · Paused";
   return options.offline ? "Cubby unavailable" : "Connected";
@@ -915,6 +934,18 @@ async function renderEvidenceControls(
     }
   }
 }
+function renderSignInLink(primaryOrigin: string | null, isDisabled: boolean) {
+  signinLink.hidden =
+    (BROWSER_TARGET !== "safari" && !primaryOrigin) || isDisabled;
+  if (BROWSER_TARGET === "safari") {
+    signinLink.href = "cubby://";
+    signinLink.textContent = "Open Cubby app to sign in →";
+  } else if (primaryOrigin) {
+    signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
+    signinLink.textContent = "Sign in to Cubby →";
+  }
+}
+
 let revision = 0;
 async function render() {
   const version = ++revision;
@@ -932,10 +963,7 @@ async function render() {
   );
   const isDisabled = Boolean(connection?.refusedAt);
   connectPanel.hidden = usable && !!config && !configSyncFailed;
-  signinLink.hidden = !primaryOrigin || isDisabled;
-  if (primaryOrigin) {
-    signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
-  }
+  renderSignInLink(primaryOrigin, isDisabled);
   retrySyncBtn.hidden =
     !connection || isDisabled || (usable && !!config && !configSyncFailed);
   reenableBrowserBtn.hidden = !isDisabled;
@@ -1683,7 +1711,7 @@ function buildRunActionBar(options: {
     .map((a) => a.id);
   const actions = element("div", { className: "actions" });
   const runHref = new URL(status?.runUrl ?? run.runUrl, origin).href;
-  if (!sidePanelOpen) {
+  if (hasSidePanelApi && !sidePanelOpen) {
     const openPanelBtn = element("button", { text: "Open Side Panel" });
     openPanelBtn.type = "button";
     openPanelBtn.addEventListener("click", () =>
@@ -1890,7 +1918,7 @@ function buildRunHeader(
 
 function canAttachScreenshotToRun(state: ExtensionState): boolean {
   return Boolean(
-    isSidePanel &&
+    (isSidePanel || !hasSidePanelApi) &&
     !state.paused &&
     page &&
     !page.denied &&
@@ -2294,7 +2322,7 @@ async function renderAccess(state: ExtensionState) {
   const item = element("li", { className: "card access-row" });
   item.append(
     element("span", {
-      text: "Chrome needs site access so Cubby can read pages and run investigations.",
+      text: `${BROWSER_NAME} needs site access so Cubby can read pages and run investigations.`,
     }),
   );
   const grant = element("button", { text: "Allow on all sites" });
@@ -2304,7 +2332,8 @@ async function renderAccess(state: ExtensionState) {
       .request({ origins: BROAD_ORIGINS })
       .catch(() => false)
       .then((allowed) => {
-        if (!allowed) showError("Chrome access to all sites is still off.");
+        if (!allowed)
+          showError(`${BROWSER_NAME} access to all sites is still off.`);
         void sendToWorker({ type: "sync-config" }).finally(() => {
           void render();
         });
@@ -4213,7 +4242,7 @@ function renderCurrent(state: ExtensionState) {
           ? "Known to Cubby · Checking record…"
           : "Checking this page…"
         : info.contextState === "unmatched" && !info.detected
-          ? "Chrome couldn’t read this page."
+          ? `${BROWSER_NAME} couldn’t read this page.`
           : info.contextState === "unmatched"
             ? "No matching record in Cubby."
             : "";
@@ -4860,7 +4889,7 @@ function renderRecent(state: ExtensionState, session: SessionState) {
   section.hidden = !available;
   panelNav.hidden = !available || !isSidePanel;
   byId("popup-activity").hidden = !available || isSidePanel;
-  openPanelButton.hidden = isSidePanel || sidePanelOpen;
+  openPanelButton.hidden = !hasSidePanelApi || isSidePanel || sidePanelOpen;
   if (!available || !connection) {
     captureList.replaceChildren();
     byId("latest-activity").replaceChildren();
