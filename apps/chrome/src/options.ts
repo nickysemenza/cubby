@@ -2555,7 +2555,7 @@ function activityRow(
     record.key === "evidence:" + resumeParcel &&
     (record.pausedCarrier ||
       record.detail.startsWith("Tracking paused.") ||
-      record.detail === "Check stopped: No tracking number found")
+      record.detail.startsWith("Check stopped: No tracking number found"))
   ) {
     const retry = element("button", {
       className: "secondary",

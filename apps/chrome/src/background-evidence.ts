@@ -25,6 +25,7 @@ type DomRead =
   | { kind: "tracking"; trackingNumber: string; status: BrowserTrackingStatus }
   | (Extract<BrowserEvidenceResult, { kind: "refused" }> & {
       accessIssue?: string;
+      disclosureIssue?: string;
       parcelIssue?: "missing" | "multiple" | "different";
     });
 
@@ -545,12 +546,15 @@ export async function readEvidenceDocument(
     }
     // Some summaries paint a number without exposing it as text. Open one
     // unambiguous tracking disclosure, then reauthorize the resulting page.
+    let disclosureIssue: string | undefined;
     const openTrackingDetails = () => {
       const controls = [
         ...document.querySelectorAll<HTMLElement>('button,[role="button"]'),
       ].filter(show);
       const label = (el: HTMLElement) =>
-        (el.getAttribute("aria-label") || el.innerText).trim();
+        (el.getAttribute("aria-label") || el.innerText || el.title)
+          .replace(/\s+/gu, " ")
+          .trim();
       const copies = controls.filter((el) =>
         /^copy tracking (?:number|id)$/iu.test(label(el)),
       );
@@ -576,8 +580,17 @@ export async function readEvidenceDocument(
         bars.length !== 1 ||
         copies.length !== 1 ||
         details.length !== 1
-      )
+      ) {
+        disclosureIssue = !copy
+          ? "No tracking control"
+          : !bar
+            ? "No visible progress"
+            : !button
+              ? "No details control"
+              : "Several tracking controls";
         return false;
+      }
+      disclosureIssue = "Details outside a single tracking panel";
       let panel = bar.parentElement;
       while (panel && !panel.contains(copy) && !panel.matches(boundary))
         panel = panel.parentElement;
@@ -603,7 +616,12 @@ export async function readEvidenceDocument(
     if (!block && allowDisclosure && openTrackingDetails())
       return { kind: "expanded" };
     if (!block || excerpt.length > 6000)
-      return { kind: "refused", reason: "unavailable", parcelIssue: "missing" };
+      return {
+        kind: "refused",
+        reason: "unavailable",
+        parcelIssue: "missing",
+        disclosureIssue,
+      };
     return { kind: "parcel_page", trackingNumber: id, excerpt };
   };
   const readLegacyTracking = (): DomRead => {
