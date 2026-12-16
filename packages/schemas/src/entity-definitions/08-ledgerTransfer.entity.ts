@@ -1,7 +1,5 @@
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -145,7 +143,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: ["fromPartyId", "toPartyId", "amount", "date", "notes"],
+          fields: "stored-updates",
         },
         {
           kind: "fields",
@@ -166,6 +164,7 @@ const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "fromPartyId",
+        column: true,
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
@@ -178,6 +177,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "toPartyId",
+        column: true,
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
@@ -193,6 +193,7 @@ const { definition, readSchemas } = defineEntityModel({
       hiddenField("toPartyName", "text", z.string()),
       {
         key: "amount",
+        column: { specialized: "minor-unit-money" },
         kind: "number",
         control: { kind: "number", renderer: "money" },
         display: {
@@ -210,6 +211,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "date",
+        column: true,
         kind: "date",
         control: { kind: "date" },
         display: {
@@ -221,6 +223,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -319,15 +322,6 @@ const { definition, readSchemas } = defineEntityModel({
       timestampField("updatedAt"),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-    ],
-    storage: [
-      ...identityColumns("LedgerTransferId"),
-      "fromPartyId",
-      "toPartyId",
-      { key: "amount", specialized: "minor-unit-money" },
-      "date",
-      "notes",
-      ...lifecycleColumns,
     ],
 
     sort: {

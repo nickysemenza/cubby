@@ -2,8 +2,6 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   idField,
   optionalVal,
   readField,
@@ -263,6 +261,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "date",
+          column: true,
           kind: "date",
           control: {
             kind: "date",
@@ -278,6 +277,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "name",
+          column: true,
           kind: "text",
           nullable: true,
           control: { kind: "text", placeholder: "Meal name (optional)" },
@@ -287,6 +287,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "sortOrder",
+          column: true,
           kind: "number",
           nullable: true,
           control: { kind: "number" },
@@ -296,6 +297,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "mealType",
+          column: { specialized: "enum:mealType" },
           kind: "enum",
           nullable: true,
           control: {
@@ -338,6 +340,10 @@ Rules:
         {
           audit: false,
           key: "mealKind",
+          column: {
+            defaultValue: "'cooked'",
+            specialized: "enum:mealKind",
+          },
           kind: "enum",
           control: {
             kind: "select",
@@ -548,19 +554,6 @@ Rules:
         timestampField("updatedAt"),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-      ],
-      storage: [
-        ...identityColumns("MealId"),
-        "date",
-        "name",
-        "sortOrder",
-        { key: "mealType", specialized: "enum:mealType" },
-        {
-          key: "mealKind",
-          defaultValue: "'cooked'",
-          specialized: "enum:mealKind",
-        },
-        ...lifecycleColumns,
       ],
 
       // Slot order (`mealTypeValues` is clock order), not slug order.

@@ -60,7 +60,7 @@ const effectiveValue = (
   // counterfactual has no override keys of its own to enumerate.
   declared: CompiledEntity = entity,
 ): ComparisonValue => {
-  const storagePath = /^model\.storage\[([^\]]+)\]\.(.*)$/u.exec(path);
+  const storagePath = /^model\.fields\[([^\]]+)\]\.column\.(.*)$/u.exec(path);
   if (storagePath !== null) {
     const field = entity.fieldModel.storage.find(
       ({ key }) => key === storagePath[1],
@@ -77,6 +77,10 @@ const effectiveValue = (
     }
   }
   switch (path) {
+    case "identifiers.storageBrandOverride":
+      return entity.fieldModel.storage
+        .find(({ key }) => key === "id")
+        ?.specialized?.replace(/^primary-key:/u, "");
     case "model.sort.defaultOverride":
       return entity.fieldModel.sort?.default ?? null;
     case "model.sort.directionOverride":

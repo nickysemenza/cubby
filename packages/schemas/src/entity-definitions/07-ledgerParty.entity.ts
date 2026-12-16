@@ -1,12 +1,6 @@
 import { relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import {
-  identityColumns,
-  lifecycleColumns,
-  defaultVal,
-  recordBaseFields,
-  requiredVal,
-} from "./field-policy";
+import { defaultVal, recordBaseFields, requiredVal } from "./field-policy";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import { ledgerPartyShortcode } from "../identifier-fields.js";
@@ -961,7 +955,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: ["name", "kind", "notes"],
+          fields: "stored-updates",
         },
         {
           kind: "fields",
@@ -977,6 +971,7 @@ const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text" },
         display: {},
@@ -992,6 +987,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "kind",
+        column: {
+          specialized: "enum:kind",
+          type: {
+            module: "@cubby/schemas/ledger-party-fields",
+            export: "LedgerPartyKind",
+          },
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -1005,6 +1007,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -1012,20 +1015,6 @@ const { definition, readSchemas } = defineEntityModel({
         validation: defaultVal(z.string().nullable(), null),
       },
       ...recordBaseFields(ledgerPartyShortcode),
-    ],
-    storage: [
-      ...identityColumns("LedgerPartyId"),
-      "name",
-      {
-        key: "kind",
-        specialized: "enum:kind",
-        type: {
-          module: "@cubby/schemas/ledger-party-fields",
-          export: "LedgerPartyKind",
-        },
-      },
-      "notes",
-      ...lifecycleColumns,
     ],
 
     sort: {

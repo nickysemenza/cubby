@@ -5,8 +5,6 @@ import {
 } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -199,6 +197,7 @@ const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text" },
         display: {},
@@ -206,6 +205,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "identity",
+        column: {
+          specialized: "json:identity",
+          type: {
+            module: "@cubby/schemas/financial-account",
+            export: "FinancialAccountIdentity",
+          },
+        },
         semanticRole: "externalIdentifier",
         kind: "json",
         control: { kind: "specialized", renderer: "structured-field" },
@@ -315,6 +321,15 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "sourceAliases",
+        column: {
+          defaultValue: "'[]'::jsonb",
+          specialized: "json:sourceAliases",
+          type: {
+            module: "@cubby/schemas/financial-account",
+            export: "FinancialAccountSourceAlias",
+            array: true,
+          },
+        },
         semanticRole: "externalIdentifier",
         kind: "json",
         control: { kind: "specialized", renderer: "source-aliases" },
@@ -330,6 +345,15 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "cardNumbers",
+        column: {
+          defaultValue: "'[]'::jsonb",
+          specialized: "json:cardNumbers",
+          type: {
+            module: "@cubby/schemas/financial-account",
+            export: "FinancialAccountCardNumber",
+            array: true,
+          },
+        },
         semanticRole: "externalIdentifier",
         kind: "json",
         description:
@@ -340,6 +364,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "providerVendorId",
+        column: true,
         kind: "identifier",
         nullable: true,
         description:
@@ -356,6 +381,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "primaryCardholderId",
+        column: true,
         kind: "identifier",
         nullable: true,
         description:
@@ -409,6 +435,10 @@ const { definition, readSchemas } = defineEntityModel({
       {
         output: false,
         key: "primaryCardholderMode",
+        column: {
+          defaultValue: "'inherit'",
+          specialized: "enum:inheritance-mode",
+        },
         kind: "enum",
         validation: {
           read: null,
@@ -418,6 +448,15 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "authorizedUsers",
+        column: {
+          defaultValue: "'[]'::jsonb",
+          specialized: "json:authorizedUsers",
+          type: {
+            module: "@cubby/schemas/financial-account",
+            export: "FinancialAccountPartyPeriod",
+            array: true,
+          },
+        },
         collection: { key: ["ledgerPartyId", "validFrom"] },
         kind: "json",
         description:
@@ -428,6 +467,15 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "fundingPeriods",
+        column: {
+          defaultValue: "'[]'::jsonb",
+          specialized: "json:fundingPeriods",
+          type: {
+            module: "@cubby/schemas/financial-account",
+            export: "FinancialAccountPartyPeriod",
+            array: true,
+          },
+        },
         collection: { key: ["ledgerPartyId", "validFrom"] },
         kind: "json",
         description:
@@ -438,6 +486,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "ledgerPartyId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "ledgerParty" },
@@ -447,6 +496,9 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "inventoryOwnerDefaultEnabled",
+        column: {
+          defaultValue: false,
+        },
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { list: false },
@@ -454,6 +506,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -494,72 +547,6 @@ const { definition, readSchemas } = defineEntityModel({
       labelField("cardNumbersLabel", "Card numbers"),
       displayItemsField("authorizedUserItems", "Authorized users"),
       displayItemsField("fundingPeriodItems", "Funding periods"),
-    ],
-    storage: [
-      ...identityColumns("FinancialAccountId"),
-      "name",
-      {
-        key: "identity",
-        specialized: "json:identity",
-        type: {
-          module: "@cubby/schemas/financial-account",
-          export: "FinancialAccountIdentity",
-        },
-      },
-      {
-        key: "sourceAliases",
-        defaultValue: "'[]'::jsonb",
-        specialized: "json:sourceAliases",
-        type: {
-          module: "@cubby/schemas/financial-account",
-          export: "FinancialAccountSourceAlias",
-          array: true,
-        },
-      },
-      {
-        key: "cardNumbers",
-        defaultValue: "'[]'::jsonb",
-        specialized: "json:cardNumbers",
-        type: {
-          module: "@cubby/schemas/financial-account",
-          export: "FinancialAccountCardNumber",
-          array: true,
-        },
-      },
-      "providerVendorId",
-      "ledgerPartyId",
-      "primaryCardholderId",
-      {
-        key: "primaryCardholderMode",
-        defaultValue: "'inherit'",
-        specialized: "enum:inheritance-mode",
-      },
-      {
-        key: "authorizedUsers",
-        defaultValue: "'[]'::jsonb",
-        specialized: "json:authorizedUsers",
-        type: {
-          module: "@cubby/schemas/financial-account",
-          export: "FinancialAccountPartyPeriod",
-          array: true,
-        },
-      },
-      {
-        key: "fundingPeriods",
-        defaultValue: "'[]'::jsonb",
-        specialized: "json:fundingPeriods",
-        type: {
-          module: "@cubby/schemas/financial-account",
-          export: "FinancialAccountPartyPeriod",
-          array: true,
-        },
-      },
-      {
-        key: "inventoryOwnerDefaultEnabled",
-        defaultValue: false,
-      },
-      "notes",
-      ...lifecycleColumns,
     ],
 
     rows: {

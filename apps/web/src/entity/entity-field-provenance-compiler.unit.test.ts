@@ -83,10 +83,10 @@ describe("entity field provenance", () => {
       ...vendorAccountDeclaration,
       model: {
         ...vendorAccountDeclaration.model,
-        storage: vendorAccountDeclaration.model.storage.filter(
-          (field) =>
-            typeof field === "string" ||
-            field.key !== "inventoryOwnerDefaultEnabled",
+        fields: vendorAccountDeclaration.model.fields.map((field) =>
+          field.key === "inventoryOwnerDefaultEnabled"
+            ? { ...field, column: undefined }
+            : field,
         ),
       },
     };

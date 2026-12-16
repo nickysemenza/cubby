@@ -1,12 +1,6 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import {
-  identityColumns,
-  lifecycleColumns,
-  readField,
-  readOnly,
-  timestampField,
-} from "./field-policy";
+import { readField, readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -170,20 +164,30 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { list: false },
       }),
       readField("source", "text", z.string(), {
+        column: {
+          reference: "externalSource",
+          referenceOptions: { column: "slug", onUpdate: "cascade" },
+        },
         audit: true,
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Source",
         },
       }),
-      readField("label", "text", z.string(), { audit: true, display: {} }),
+      readField("label", "text", z.string(), {
+        column: {},
+        audit: true,
+        display: {},
+      }),
       readField("fingerprint", "text", z.string(), {
+        column: {},
         audit: true,
         display: { list: false },
       }),
       {
         audit: true,
         key: "dateKind",
+        column: { defaultValue: "unknown" },
         kind: "enum",
         display: {
           mobile: { slot: "meta", priority: 30 },
@@ -206,18 +210,21 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "rowCountDeclared",
+        column: {},
         kind: "number",
         nullable: true,
         display: { columnGroup: "Rows", columnBar: true },
         validation: readOnly(z.number().int().nullable()),
       },
       readField("observedAt", "timestamp", dateTime, {
+        column: { defaultOverride: "now" },
         audit: true,
         display: { columnGroup: "Source", format: "timestamp" },
       }),
       {
         audit: true,
         key: "coverage",
+        column: {},
         kind: "json",
         nullable: true,
         display: {},
@@ -226,6 +233,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "completedAt",
+        column: {},
         kind: "timestamp",
         nullable: true,
         display: { columnGroup: "Execution", format: "timestamp" },
@@ -234,6 +242,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "notes",
+        column: {},
         kind: "text",
         nullable: true,
         display: { list: false },
@@ -256,23 +265,6 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Rows", columnBar: true },
         validation: readOnly(z.number().int().nonnegative()),
       },
-    ],
-    storage: [
-      ...identityColumns("TransactionImportId"),
-      {
-        key: "source",
-        reference: "externalSource",
-        referenceOptions: { column: "slug", onUpdate: "cascade" },
-      },
-      { key: "label" },
-      { key: "fingerprint" },
-      { key: "dateKind", defaultValue: "unknown" },
-      { key: "rowCountDeclared" },
-      { key: "observedAt", defaultOverride: "now" },
-      { key: "coverage" },
-      { key: "completedAt" },
-      { key: "notes" },
-      ...lifecycleColumns,
     ],
 
     derived: {

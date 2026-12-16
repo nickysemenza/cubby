@@ -2,8 +2,6 @@ import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import {
-  identityColumns,
-  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -266,6 +264,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ),
 
       {
+        column: true,
         audit: false,
         ...recordEmojiField,
         control: {
@@ -279,6 +278,10 @@ export const { definition, readSchemas } = defineEntityModel({
 
       {
         key: "spendingCategoryMode",
+        column: {
+          specialized: "enum:spendingCategoryMode",
+          defaultValue: "inherit",
+        },
         description:
           'Preview with spendingClassification.preview (action "productCategory"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
         kind: "enum",
@@ -318,6 +321,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "spendingCategoryId",
+        column: true,
         description:
           'Preview with spendingClassification.preview (action "productCategory"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
         kind: "identifier",
@@ -347,6 +351,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text", placeholder: "Category name" },
         display: {},
@@ -358,6 +363,9 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "aliases",
+        column: {
+          defaultValue: "'{}'::text[]",
+        },
         kind: "text-array",
         collection: { key: "value" },
         control: { kind: "specialized", renderer: "tag-list" },
@@ -370,6 +378,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "description",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -382,6 +391,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "parentId",
+        column: true,
         description:
           'Preview with spendingClassification.preview (action "productCategory"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
         kind: "identifier",
@@ -400,6 +410,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "sortOrder",
+        column: { defaultValue: 0 },
         kind: "number",
         control: { kind: "number" },
         display: { list: false },
@@ -407,6 +418,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "feature",
+        column: { specialized: "enum:feature" },
         kind: "enum",
         nullable: true,
         // No mode field: a category without its own feature inherits.
@@ -565,6 +577,7 @@ Rules:
         // ADR 0013: a default for the whole subtree; a Product's own decision
         // still wins over it.
         key: "stockTracked",
+        column: true,
         kind: "boolean",
         nullable: true,
         label: "Stock tracking",
@@ -607,6 +620,7 @@ Rules:
         // a commodity category waives brand, identifier and listing research
         // for every Product filed under it (`checks/product.ts`).
         key: "commodity",
+        column: true,
         kind: "boolean",
         nullable: true,
         description:
@@ -718,28 +732,6 @@ Rules:
       ...recordBaseFields(productCategoryShortcode),
       // Server-composed text for the structured detail field above (`display.detailLabelPath`).
       labelField("pathLabel", "Category ancestry"),
-    ],
-    storage: [
-      "emoji",
-      {
-        key: "spendingCategoryMode",
-        specialized: "enum:spendingCategoryMode",
-        defaultValue: "inherit",
-      },
-      "spendingCategoryId",
-      ...identityColumns("ProductCategoryId"),
-      "name",
-      {
-        key: "aliases",
-        defaultValue: "'{}'::text[]",
-      },
-      "description",
-      "parentId",
-      { key: "sortOrder", defaultValue: 0 },
-      { key: "feature", specialized: "enum:feature" },
-      "stockTracked",
-      "commodity",
-      ...lifecycleColumns,
     ],
 
     derived: {

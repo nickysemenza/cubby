@@ -146,9 +146,13 @@ const projectedReference = createRelationships({
   table: "Plant",
   model: {
     fields: [
-      { key: "productCount", kind: "number", reference: { entity: "product" } },
+      {
+        key: "productCount",
+        column: true,
+        kind: "number",
+        reference: { entity: "product" },
+      },
     ],
-    storage: ["productCount"],
   },
 });
 // @ts-expect-error A numeric related-record count is not a physical foreign key.
@@ -159,12 +163,12 @@ const unconstrainedReference = createRelationships({
   model: {
     fields: [
       {
+        column: { reference: null },
         key: "productId",
         kind: "identifier",
         reference: { entity: "product" },
       },
     ],
-    storage: [{ key: "productId", reference: null }],
   },
 });
 // @ts-expect-error An explicit storage opt-out cannot become a constrained field path.

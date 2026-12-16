@@ -1,8 +1,6 @@
 import { fkEdge } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import {
-  identityColumns,
-  lifecycleColumns,
   hiddenField,
   readField,
   readOnly,
@@ -722,6 +720,10 @@ const { definition, readSchemas } = defineEntityModel({
       hiddenField("iconEntity", "text", z.string()),
       hiddenField("displayName", "text", z.string().min(1)),
       readField("status", "enum", runStatus, {
+        column: {
+          defaultValue: "running",
+          specialized: "enum:status",
+        },
         control: {
           kind: "select",
           options: withQuiet(RUN_STATUS_OPTIONS, "completed"),
@@ -881,6 +883,10 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(mailRunOutcomeCounts.nullable().default(null)),
       },
       readField("purpose", "enum", runPurpose, {
+        column: {
+          defaultValue: "account_sync",
+          specialized: "enum:purpose",
+        },
         control: {
           kind: "select",
           options: runPurpose.options.map((value) => ({
@@ -901,6 +907,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("trigger", "enum", runTrigger, {
+        column: { specialized: "enum:trigger" },
         control: {
           kind: "select",
           options: [
@@ -950,12 +957,14 @@ const { definition, readSchemas } = defineEntityModel({
         // and no history event recorded). Stored, not computed, so list
         // filtering, pagination and counts run on the column everywhere.
         key: "routine",
+        column: { defaultValue: false },
         kind: "boolean",
         display: { list: false },
         validation: readOnly(z.boolean()),
       },
       {
         key: "vendorAccountId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "vendorAccount" },
@@ -969,6 +978,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "vendorId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "vendor" },
@@ -982,6 +992,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "ledgerPartyId",
+        column: true,
         kind: "identifier",
         // Null only on runs that group AI work (see `ensureRun`); import
         // purposes always carry the member scope (`Run_import_party_check`).
@@ -994,8 +1005,12 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(ledgerPartyShortcode.nullable()),
       },
-      readField("actorName", "text", z.string(), { display: { list: false } }),
+      readField("actorName", "text", z.string(), {
+        column: true,
+        display: { list: false },
+      }),
       readField("startedAt", "timestamp", dateTime, {
+        column: { defaultOverride: "now" },
         display: {
           columnGroup: "Execution",
           listHidden: true,
@@ -1003,6 +1018,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("endedAt", "timestamp", dateTime.nullable(), {
+        column: true,
         nullable: true,
         display: {
           columnGroup: "Execution",
@@ -1011,11 +1027,13 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("retiredAt", "timestamp", dateTime.nullable(), {
+        column: true,
         nullable: true,
         display: { list: false, format: "timestamp" },
       }),
       {
         key: "retirementReason",
+        column: true,
         kind: "enum",
         nullable: true,
         control: {
@@ -1060,6 +1078,7 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string()),
       },
       readField("ordersSeen", "number", z.number().int().nonnegative(), {
+        column: { defaultValue: 0 },
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1069,6 +1088,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("imported", "number", z.number().int().nonnegative(), {
+        column: { defaultValue: 0 },
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1078,6 +1098,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("updated", "number", z.number().int().nonnegative(), {
+        column: { defaultValue: 0 },
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1087,6 +1108,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("skipped", "number", z.number().int().nonnegative(), {
+        column: { defaultValue: 0 },
         display: {
           columnGroup: "Results",
           detail: false,
@@ -1096,28 +1118,41 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("failureCode", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         // A stored machine code (`job_failed`); the renderer reads it as words.
         display: { list: false, renderer: { detail: "run-failure-code" } },
       }),
       readField("notes", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         display: { list: false },
       }),
       readField("coordinatorModel", "text", z.string(), {
+        column: {
+          defaultValue: "gpt-6-sol",
+        },
         display: { list: false },
       }),
       readField("skillRevision", "text", z.string(), {
+        column: {
+          defaultValue: "purchase-import@1",
+        },
         display: { list: false },
       }),
       readField("runtimeRevision", "text", z.string(), {
+        column: {
+          defaultValue: "pi-durable@1",
+        },
         display: { list: false },
       }),
       readField("decisionRevision", "number", z.number().int(), {
+        column: { defaultValue: 1 },
         display: { list: false },
       }),
       {
         key: "dispatchError",
+        column: true,
         label: "Failure details",
         kind: "text",
         nullable: true,
@@ -1125,10 +1160,12 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string().nullable()),
       },
       readField("coordinatorStartedAt", "timestamp", dateTime.nullable(), {
+        column: true,
         nullable: true,
         display: { list: false, format: "timestamp" },
       }),
       readField("auditedAt", "timestamp", dateTime.nullable(), {
+        column: true,
         nullable: true,
         display: { list: false, format: "timestamp" },
       }),
@@ -1168,6 +1205,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "parentRunId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "run" },
@@ -1176,6 +1214,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "cause",
+        column: { specialized: "enum:cause" },
         kind: "enum",
         nullable: true,
         display: {
@@ -1194,6 +1233,7 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(runCause.nullable()),
       },
       readField("attempt", "number", z.number().int().positive().nullable(), {
+        column: true,
         nullable: true,
         display: { list: false },
       }),
@@ -1220,55 +1260,6 @@ const { definition, readSchemas } = defineEntityModel({
     // The actor snapshot, dispatch fencing and history walk columns stay
     // hand-written on the table: they reference the auth user table, the run
     // itself, or are operational state no surface presents.
-    storage: [
-      ...identityColumns("RunId"),
-      "ledgerPartyId",
-      "actorName",
-      "vendorAccountId",
-      "vendorId",
-      {
-        key: "purpose",
-        defaultValue: "account_sync",
-        specialized: "enum:purpose",
-      },
-      { key: "trigger", specialized: "enum:trigger" },
-      { key: "cause", specialized: "enum:cause" },
-      "attempt",
-      "parentRunId",
-      {
-        key: "status",
-        defaultValue: "running",
-        specialized: "enum:status",
-      },
-      {
-        key: "coordinatorModel",
-        defaultValue: "gpt-6-sol",
-      },
-      {
-        key: "skillRevision",
-        defaultValue: "purchase-import@1",
-      },
-      {
-        key: "runtimeRevision",
-        defaultValue: "pi-durable@1",
-      },
-      { key: "decisionRevision", defaultValue: 1 },
-      { key: "startedAt", defaultOverride: "now" },
-      "endedAt",
-      "retiredAt",
-      "retirementReason",
-      { key: "ordersSeen", defaultValue: 0 },
-      { key: "imported", defaultValue: 0 },
-      { key: "updated", defaultValue: 0 },
-      { key: "skipped", defaultValue: 0 },
-      { key: "routine", defaultValue: false },
-      "auditedAt",
-      "failureCode",
-      "notes",
-      "dispatchError",
-      "coordinatorStartedAt",
-      ...lifecycleColumns,
-    ],
 
     derived: {
       stalled: { type: "boolean" },

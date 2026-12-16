@@ -1,8 +1,6 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -267,6 +265,7 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       {
         key: "deviceId",
+        column: true,
         kind: "identifier",
         reference: { entity: "device" },
         control: entitySelect(),
@@ -294,6 +293,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "installationId",
+        column: true,
         semanticRole: "externalIdentifier",
         kind: "text",
         control: { kind: "text", placeholder: "Installation identifier" },
@@ -306,6 +306,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "bundle",
+        column: { specialized: "enum:bundle" },
         kind: "enum",
         nullable: true,
         control: {
@@ -326,6 +327,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "appVersion",
+        column: true,
         control: { kind: "text" },
         kind: "text",
         nullable: true,
@@ -341,6 +343,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "osVersion",
+        column: true,
         control: { kind: "text" },
         kind: "text",
         nullable: true,
@@ -353,6 +356,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "lastSeenAt",
+        column: true,
         control: { kind: "text", placeholder: "ISO date and time" },
         kind: "timestamp",
         nullable: true,
@@ -365,6 +369,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "automaticWork",
+        column: { defaultValue: true },
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { columnGroup: "Background work", columnLabel: "Automatic" },
@@ -372,6 +377,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "remotePaused",
+        column: { defaultValue: false },
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { columnGroup: "Background work", columnLabel: "Paused" },
@@ -380,6 +386,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         // Written by the companion hello; null until a hello reports it.
         key: "appleIntelligenceAvailable",
+        column: true,
         kind: "boolean",
         nullable: true,
         label: "Apple Intelligence",
@@ -418,14 +425,17 @@ const { definition, readSchemas } = defineEntityModel({
       },
       hiddenField("pushRegistered", "boolean", z.boolean().default(false)),
       readField("backgroundAlerts", "boolean", z.boolean().default(false), {
+        column: { defaultValue: false },
         display: { list: false },
       }),
       hiddenField("pushLastError", "text", z.string().nullable(), {
+        column: true,
         audit: false,
         nullable: true,
       }),
       {
         key: "pushRegistration",
+        column: true,
         audit: false,
         kind: "json",
         nullable: true,
@@ -438,22 +448,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       ...recordBaseFields(shortcodeSchema("deviceInstall")),
     ],
-    storage: [
-      ...identityColumns("DeviceInstallId"),
-      "deviceId",
-      "installationId",
-      { key: "bundle", specialized: "enum:bundle" },
-      "appVersion",
-      "osVersion",
-      "lastSeenAt",
-      { key: "automaticWork", defaultValue: true },
-      { key: "remotePaused", defaultValue: false },
-      "appleIntelligenceAvailable",
-      { key: "backgroundAlerts", defaultValue: false },
-      "pushRegistration",
-      "pushLastError",
-      ...lifecycleColumns,
-    ],
+
     sort: {
       fields: ["lastSeenAt", "createdAt", "updatedAt"],
     },

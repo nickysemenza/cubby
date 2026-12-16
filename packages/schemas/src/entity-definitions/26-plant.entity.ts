@@ -1,7 +1,5 @@
 import { fkEdge, unsupported } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   readField,
@@ -29,6 +27,7 @@ const optionalDays = z.number().int().positive().nullable();
 const daysField = <const K extends string>(key: K, _label: string) =>
   ({
     key,
+    column: true,
     kind: "number",
     nullable: true,
 
@@ -67,6 +66,7 @@ type Fields = NonNullable<
 const breeding = {
   audit: false,
   key: "breeding",
+  column: true,
   kind: "enum",
   nullable: true,
   control: {
@@ -94,6 +94,7 @@ const searchFields = [
   {
     audit: false,
     key: "latinName",
+    column: true,
     kind: "text",
     nullable: true,
     control: { kind: "text" },
@@ -102,109 +103,6 @@ const searchFields = [
   },
   breeding,
 ] as const;
-const editableFields = [
-  {
-    key: "name",
-    kind: "text",
-    control: { kind: "text" },
-    display: {},
-    validation: {
-      read: z.string(),
-      create: z.string().trim().min(1, "Plant name is required"),
-      update: z.string().trim().min(1, "Plant name is required").optional(),
-    },
-  },
-  {
-    key: "gardenGuideKey",
-    kind: "text",
-    nullable: true,
-    control: {
-      kind: "select",
-      options: gardenCropKeys.map((key) => ({
-        value: key,
-        label: gardenCropLabel(key),
-      })),
-    },
-    display: {
-      columnGroup: "Garden plan",
-      columnLabel: "Guide",
-      optionRole: "category",
-      optionColor: "domain-garden",
-      optionGlyph: "planting",
-    },
-    validation: defaultVal(gardenCropKey.nullable(), null),
-  },
-  {
-    key: "verdict",
-    kind: "enum",
-    nullable: true,
-    control: {
-      kind: "select",
-      options: [
-        {
-          value: "yes",
-          quiet: true,
-          label: "Yes",
-          color: "positive",
-        },
-        {
-          value: "maybe",
-          label: "Maybe",
-          color: "warning",
-        },
-        {
-          value: "no",
-          label: "No",
-          color: "destructive",
-        },
-      ],
-    },
-    display: {
-      columnGroup: "Garden plan",
-      mobile: { slot: "trailing", priority: 10 },
-      optionRole: "status",
-      optionColor: "neutral-status",
-    },
-    validation: defaultVal(plantVerdict.nullable(), null),
-  },
-  {
-    key: "ingredientId",
-    kind: "identifier",
-    nullable: true,
-    reference: { entity: "ingredient" },
-    control: entitySelect(),
-    display: { list: false, labelPath: "ingredientName" },
-    validation: defaultVal(ingredientShortcode.nullable(), null),
-  },
-  ...searchFields,
-  // Cultivar days to first harvest, from the packet or vendor listing only;
-  // crop-level estimates live in `garden-practice.ts`.
-  {
-    ...daysField("daysFromSowMin", "Days from sowing (min)"),
-    audit: false,
-  },
-  {
-    ...daysField("daysFromSowMax", "Days from sowing (max)"),
-    audit: false,
-  },
-  {
-    ...daysField("daysFromTransplantMin", "Days from transplant (min)"),
-    audit: false,
-  },
-  {
-    ...daysField("daysFromTransplantMax", "Days from transplant (max)"),
-    audit: false,
-  },
-  {
-    key: "notes",
-    kind: "text",
-    nullable: true,
-    control: { kind: "textarea" },
-    display: { list: false },
-    validation: defaultVal(optionalText, null),
-  },
-] as const satisfies Fields;
-const editableKeys = editableFields.map(({ key }) => key);
 
 const { definition, readSchemas } = defineEntityModel({
   key: "plant",
@@ -334,7 +232,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: editableKeys,
+          fields: "stored-updates",
         },
         {
           kind: "fields",
@@ -347,7 +245,112 @@ const { definition, readSchemas } = defineEntityModel({
   },
   model: {
     fields: [
-      ...editableFields,
+      {
+        key: "name",
+        column: true,
+        kind: "text",
+        control: { kind: "text" },
+        display: {},
+        validation: {
+          read: z.string(),
+          create: z.string().trim().min(1, "Plant name is required"),
+          update: z.string().trim().min(1, "Plant name is required").optional(),
+        },
+      },
+      {
+        key: "gardenGuideKey",
+        column: true,
+        kind: "text",
+        nullable: true,
+        control: {
+          kind: "select",
+          options: gardenCropKeys.map((key) => ({
+            value: key,
+            label: gardenCropLabel(key),
+          })),
+        },
+        display: {
+          columnGroup: "Garden plan",
+          columnLabel: "Guide",
+          optionRole: "category",
+          optionColor: "domain-garden",
+          optionGlyph: "planting",
+        },
+        validation: defaultVal(gardenCropKey.nullable(), null),
+      },
+      {
+        key: "verdict",
+        column: true,
+        kind: "enum",
+        nullable: true,
+        control: {
+          kind: "select",
+          options: [
+            {
+              value: "yes",
+              quiet: true,
+              label: "Yes",
+              color: "positive",
+            },
+            {
+              value: "maybe",
+              label: "Maybe",
+              color: "warning",
+            },
+            {
+              value: "no",
+              label: "No",
+              color: "destructive",
+            },
+          ],
+        },
+        display: {
+          columnGroup: "Garden plan",
+          mobile: { slot: "trailing", priority: 10 },
+          optionRole: "status",
+          optionColor: "neutral-status",
+        },
+        validation: defaultVal(plantVerdict.nullable(), null),
+      },
+      {
+        key: "ingredientId",
+        column: true,
+        kind: "identifier",
+        nullable: true,
+        reference: { entity: "ingredient" },
+        control: entitySelect(),
+        display: { list: false, labelPath: "ingredientName" },
+        validation: defaultVal(ingredientShortcode.nullable(), null),
+      },
+      ...searchFields,
+      // Cultivar days to first harvest, from the packet or vendor listing only;
+      // crop-level estimates live in `garden-practice.ts`.
+      {
+        ...daysField("daysFromSowMin", "Days from sowing (min)"),
+        audit: false,
+      },
+      {
+        ...daysField("daysFromSowMax", "Days from sowing (max)"),
+        audit: false,
+      },
+      {
+        ...daysField("daysFromTransplantMin", "Days from transplant (min)"),
+        audit: false,
+      },
+      {
+        ...daysField("daysFromTransplantMax", "Days from transplant (max)"),
+        audit: false,
+      },
+      {
+        key: "notes",
+        column: true,
+        kind: "text",
+        nullable: true,
+        control: { kind: "textarea" },
+        display: { list: false },
+        validation: defaultVal(optionalText, null),
+      },
+
       readField("ingredientName", "text", z.string().nullable(), {
         nullable: true,
       }),
@@ -377,11 +380,6 @@ const { definition, readSchemas } = defineEntityModel({
       ...galleryWriteFields(),
       galleryImagesField("plant", "Plant", z.array(imageOut)),
       ...recordBaseFields(plantShortcode, { detail: false, list: false }),
-    ],
-    storage: [
-      ...identityColumns("PlantId"),
-      ...editableKeys,
-      ...lifecycleColumns,
     ],
 
     sort: {

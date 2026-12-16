@@ -2,8 +2,6 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -353,6 +351,7 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text", placeholder: "What needs doing?" },
         display: {
@@ -363,6 +362,10 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "status",
+        column: {
+          defaultValue: "'not_started'",
+          specialized: "enum:status",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -377,6 +380,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "assigneeId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: {
@@ -428,6 +432,10 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         output: false,
         key: "assigneeMode",
+        column: {
+          defaultValue: "'inherit'",
+          specialized: "enum:inheritance-mode",
+        },
         kind: "enum",
         validation: {
           read: null,
@@ -447,6 +455,7 @@ export const { definition, readSchemas } = defineEntityModel({
       hiddenField("assigneeName", "text", z.string().nullable()),
       {
         key: "projectId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "project" },
@@ -498,6 +507,10 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         output: false,
         key: "projectMode",
+        column: {
+          defaultValue: "'inherit'",
+          specialized: "enum:inheritance-mode",
+        },
         kind: "enum",
         validation: {
           read: null,
@@ -516,6 +529,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "subjectProductId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "product" },
@@ -572,6 +586,10 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         output: false,
         key: "subjectProductMode",
+        column: {
+          defaultValue: "'inherit'",
+          specialized: "enum:inheritance-mode",
+        },
         kind: "enum",
         validation: {
           read: null,
@@ -590,6 +608,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "parentTaskId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "task" },
@@ -621,16 +640,30 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "completedOn",
+        column: true,
         kind: "date",
         nullable: true,
         control: { kind: "date", required: false },
         display: { columnGroup: "Work", format: "plainDate" },
         validation: optionalVal(plainDate.nullable()),
       },
-      { output: false, key: "dueDate", kind: "date", nullable: true },
-      { output: false, key: "dueEndDate", kind: "date", nullable: true },
+      {
+        output: false,
+        key: "dueDate",
+        column: true,
+        kind: "date",
+        nullable: true,
+      },
+      {
+        output: false,
+        key: "dueEndDate",
+        column: true,
+        kind: "date",
+        nullable: true,
+      },
       {
         key: "trade",
+        column: { specialized: "enum:trade" },
         kind: "enum",
         // Storage is an override; the read projection stays null when no
         // override, same-project ancestor or Project default supplies one.
@@ -688,6 +721,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "sortOrder",
+        column: { specialized: "double-precision" },
         kind: "number",
         nullable: true,
         control: { kind: "number" },
@@ -731,40 +765,6 @@ export const { definition, readSchemas } = defineEntityModel({
       timestampField("updatedAt", { detail: false, list: false }),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-    ],
-    storage: [
-      ...identityColumns("TaskId"),
-      "name",
-      {
-        key: "status",
-        defaultValue: "'not_started'",
-        specialized: "enum:status",
-      },
-      "projectId",
-      {
-        key: "projectMode",
-        defaultValue: "'inherit'",
-        specialized: "enum:inheritance-mode",
-      },
-      "assigneeId",
-      {
-        key: "assigneeMode",
-        defaultValue: "'inherit'",
-        specialized: "enum:inheritance-mode",
-      },
-      "subjectProductId",
-      {
-        key: "subjectProductMode",
-        defaultValue: "'inherit'",
-        specialized: "enum:inheritance-mode",
-      },
-      "parentTaskId",
-      "dueDate",
-      "dueEndDate",
-      "completedOn",
-      { key: "trade", specialized: "enum:trade" },
-      { key: "sortOrder", specialized: "double-precision" },
-      ...lifecycleColumns,
     ],
 
     derived: {

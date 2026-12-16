@@ -400,10 +400,54 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
     sources: z.array(entityFieldProvenanceSourceMetadataSchema).min(1),
   });
 
+  const columnOptions = z.strictObject({
+    nullableOverride: bool().optional(),
+    defaultOverride: z.enum(entityStorageDefaultKinds).optional(),
+    defaultValue: z
+      .union([z.string(), z.number(), z.boolean(), z.null()])
+      .optional(),
+    reference: optText(),
+    referenceOptions: z
+      .strictObject({
+        column: nonEmptyString(),
+        onDelete: z
+          .enum(["cascade", "restrict", "no action", "set null", "set default"])
+          .optional(),
+        onUpdate: z
+          .enum(["cascade", "restrict", "no action", "set null", "set default"])
+          .optional(),
+      })
+      .optional(),
+    defaultSql: nonEmptyString().optional(),
+    /** The stored value type; array wraps the referenced item type once. */
+    type: sourceRefMetadataSchema
+      .extend({ array: z.literal(true).optional() })
+      .optional(),
+    enum: z
+      .strictObject({ values: z.array(nonEmptyString()).min(1) })
+      .optional(),
+    specialized: optText(),
+  });
+
+  const storageColumn = (
+    key: string,
+    options: z.output<typeof columnOptions> = {},
+  ) => {
+    const { nullableOverride, defaultOverride, ...column } = options;
+    return {
+      key,
+      ...column,
+      nullable: nullableOverride,
+      default: defaultOverride,
+    };
+  };
+
   const entityFieldMetadataSchema = z
     .strictObject({
       key: nonEmptyString(),
       kind: z.enum(entityFieldKinds),
+      /** Store this field on the entity row. Write permissions come only from validation. */
+      column: z.union([z.literal(true), columnOptions]).optional(),
       /** Raw record membership; storage-only and write-only fields explicitly opt out. */
       output: flag(true),
       /** Writable fields audit by default; retained source facts can opt in explicitly. */
@@ -652,84 +696,6 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         ...field,
       }),
     );
-
-  const entityStorageMetadataSchema = z.union([
-    nonEmptyString().transform((key) => ({
-      key,
-      nullable: undefined,
-      default: undefined,
-      defaultValue: undefined,
-      reference: undefined,
-      specialized: undefined,
-    })),
-    z
-      .strictObject({
-        key: nonEmptyString(),
-        nullableOverride: bool().optional(),
-        defaultOverride: z.enum(entityStorageDefaultKinds).optional(),
-        defaultValue: z
-          .union([z.string(), z.number(), z.boolean(), z.null()])
-          .optional(),
-        reference: optText(),
-        referenceOptions: z
-          .strictObject({
-            column: nonEmptyString(),
-            onDelete: z
-              .enum([
-                "cascade",
-                "restrict",
-                "no action",
-                "set null",
-                "set default",
-              ])
-              .optional(),
-            onUpdate: z
-              .enum([
-                "cascade",
-                "restrict",
-                "no action",
-                "set null",
-                "set default",
-              ])
-              .optional(),
-          })
-          .optional(),
-        defaultSql: nonEmptyString().optional(),
-        /** The stored value type; array wraps the referenced item type once. */
-        type: sourceRefMetadataSchema
-          .extend({ array: z.literal(true).optional() })
-          .optional(),
-        enum: z
-          .strictObject({ values: z.array(nonEmptyString()).min(1) })
-          .optional(),
-        specialized: optText(),
-      })
-      .transform(
-        ({
-          key,
-          nullableOverride,
-          defaultOverride,
-          defaultValue,
-          reference,
-          referenceOptions,
-          defaultSql,
-          type,
-          enum: storageEnum,
-          specialized,
-        }) => ({
-          key,
-          nullable: nullableOverride,
-          default: defaultOverride,
-          defaultValue,
-          reference,
-          referenceOptions,
-          defaultSql,
-          type,
-          enum: storageEnum,
-          specialized,
-        }),
-      ),
-  ]);
 
   /**
    * `fields` names model fields, `model.derived` keys, or `related:<view>`
@@ -1065,7 +1031,6 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
   const entityFieldModelMetadataSchema = z
     .strictObject({
       fields: z.array(entityFieldMetadataSchema),
-      storage: z.array(entityStorageMetadataSchema),
       /** Evidence-backed research may fill these ordinary editable fields. */
       research: z
         .strictObject({ fillFields: z.array(nonEmptyString()).min(1) })
@@ -1116,6 +1081,9 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         .map((field) => field.key);
       return {
         ...model,
+        storage: model.fields.flatMap(({ key, column }) =>
+          column ? [storageColumn(key, column === true ? {} : column)] : [],
+        ),
         create: model.fields
           .filter((field) => field.validation.create !== null)
           .map((field) => field.key),
@@ -1161,7 +1129,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
     entityFieldMetadataSchema,
     entityFieldDisplayMetadataSchema,
     entityFieldModelMetadataSchema,
-    entityStorageMetadataSchema,
+    storageColumn,
     derivedInputSchema,
   };
 };

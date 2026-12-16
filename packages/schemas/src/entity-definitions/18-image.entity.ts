@@ -2,8 +2,6 @@ import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
 import {
-  identityColumns,
-  lifecycleColumns,
   entitySelect,
   hiddenField,
   idField,
@@ -447,16 +445,7 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "fields",
             id: "overview",
             title: "Record",
-            fields: [
-              "filename",
-              "source",
-              "sourcePageUrl",
-              "sourceAssetUrl",
-              "sourceName",
-              "useOriginal",
-              "capturedAt",
-              "capturedByPartyId",
-            ],
+            fields: "stored-updates",
           },
           {
             kind: "fields",
@@ -501,6 +490,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "filename",
+          column: true,
           kind: "text",
           control: { kind: "text" },
           display: {},
@@ -553,9 +543,11 @@ export const { definition, readSchemas } = defineEntityModel(
           validation: readOnly(z.url()),
         },
         readField("key", "text", z.string(), {
+          column: true,
           display: { columnGroup: "File", listHidden: true },
         }),
         readField("size", "number", z.number().int().positive(), {
+          column: true,
           display: {
             columnGroup: "File",
             columnBar: true,
@@ -565,6 +557,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         }),
         readField("contentType", "text", z.string(), {
+          column: true,
           display: {
             columnGroup: "File",
             width: "sm",
@@ -572,6 +565,10 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         }),
         readField("status", "enum", z.enum(generatedImageStatusValues), {
+          column: {
+            defaultValue: "'PENDING'",
+            specialized: "enum:ImageStatus",
+          },
           display: {
             columnGroup: "Processing",
             mobile: { slot: "meta", priority: 20 },
@@ -598,22 +595,37 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         }),
         readField("width", "number", z.number().int().positive().nullable(), {
+          column: true,
           nullable: true,
           display: { columnGroup: "File", listHidden: true },
         }),
         readField("height", "number", z.number().int().positive().nullable(), {
+          column: true,
           nullable: true,
           display: { columnGroup: "File", listHidden: true },
         }),
-        { output: false, key: "perceptualHash", kind: "text", nullable: true },
+        {
+          output: false,
+          key: "perceptualHash",
+          column: true,
+          kind: "text",
+          nullable: true,
+        },
         {
           output: false,
           key: "sourceFingerprint",
+          column: {
+            type: {
+              module: "@cubby/schemas/image",
+              export: "ImageSourceFingerprint",
+            },
+          },
           kind: "json",
           nullable: true,
         },
         {
           key: "detectedContentType",
+          column: true,
           kind: "text",
           nullable: true,
           // Hidden by default: it repeats Type except when sniffing disagrees
@@ -622,6 +634,7 @@ export const { definition, readSchemas } = defineEntityModel(
           validation: readOnly(z.string().nullable()),
         },
         readField("sha256", "text", z.string().nullable(), {
+          column: true,
           nullable: true,
           display: { columnGroup: "File", listHidden: true },
         }),
@@ -630,6 +643,7 @@ export const { definition, readSchemas } = defineEntityModel(
           "enum",
           z.enum(generatedImageRenderStatusValues).nullable(),
           {
+            column: { specialized: "enum:ImageRenderStatus" },
             nullable: true,
             display: {
               columnGroup: "Processing",
@@ -653,6 +667,7 @@ export const { definition, readSchemas } = defineEntityModel(
           "enum",
           z.enum(generatedImageStorageStatusValues).nullable(),
           {
+            column: { specialized: "enum:ImageStorageStatus" },
             nullable: true,
             display: {
               columnGroup: "Processing",
@@ -679,6 +694,10 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "source",
+          column: {
+            specialized: "enum:source",
+            defaultValue: "unknown",
+          },
           kind: "enum",
           control: {
             kind: "select",
@@ -718,6 +737,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "sourcePageUrl",
+          column: true,
           control: { kind: "text" },
           kind: "text",
           nullable: true,
@@ -731,6 +751,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "sourceAssetUrl",
+          column: true,
           control: { kind: "text" },
           kind: "text",
           nullable: true,
@@ -744,6 +765,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "sourceName",
+          column: true,
           control: { kind: "text" },
           kind: "text",
           nullable: true,
@@ -757,6 +779,7 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "useOriginal",
+          column: { defaultValue: false },
           control: { kind: "checkbox" },
           kind: "boolean",
           display: { columnGroup: "Processing" },
@@ -767,12 +790,14 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         },
         readField("verifiedAt", "timestamp", dateTime.nullable(), {
+          column: true,
           nullable: true,
           display: { columnGroup: "Processing" },
         }),
         {
           audit: false,
           key: "capturedAt",
+          column: true,
           control: { kind: "text", placeholder: "ISO date and time" },
           kind: "timestamp",
           nullable: true,
@@ -787,10 +812,21 @@ export const { definition, readSchemas } = defineEntityModel(
           "capturedAtOffsetMinutes",
           "number",
           z.number().int().nullable(),
-          { nullable: true, display: { list: false } },
+          {
+            column: true,
+            nullable: true,
+            display: { list: false },
+          },
         ),
         {
           key: "captureLocation",
+          column: {
+            specialized: "json:captureLocation",
+            type: {
+              module: "@cubby/schemas/image-capture-fields",
+              export: "ImageCaptureLocation",
+            },
+          },
           kind: "json",
           nullable: true,
           // Detail-only by design (no `list: true`) — GPS coordinates never
@@ -802,16 +838,19 @@ export const { definition, readSchemas } = defineEntityModel(
           validation: readOnly(imageCaptureLocation.nullable()),
         },
         readField("capturePlaceName", "text", z.string().nullable(), {
+          column: true,
           nullable: true,
           display: { list: false },
         }),
         readField("captureDeviceLabel", "text", z.string().nullable(), {
+          column: true,
           nullable: true,
           display: { list: false },
         }),
         {
           audit: false,
           key: "capturedByPartyId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "ledgerParty" },
@@ -847,6 +886,10 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         }),
         readField("captureAttribution", "enum", imageCaptureAttribution, {
+          column: {
+            specialized: "enum:captureAttribution",
+            defaultValue: "none",
+          },
           display: {
             columnGroup: "Provenance",
             columnLabel: "Attribution",
@@ -875,6 +918,13 @@ export const { definition, readSchemas } = defineEntityModel(
           "json",
           imageProvenanceEvidence.nullable(),
           {
+            column: {
+              specialized: "json:provenanceEvidence",
+              type: {
+                module: "@cubby/schemas/image-capture-fields",
+                export: "ImageProvenanceEvidence",
+              },
+            },
             nullable: true,
             display: {
               list: false,
@@ -883,6 +933,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         ),
         readField("sourceEvidence", "json", imageSourceEvidence.nullable(), {
+          column: { specialized: "json:sourceEvidence" },
           nullable: true,
           display: { list: false, detailLabelPath: "sourceEvidence.model" },
         }),
@@ -901,12 +952,20 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "metadataRevision",
+          column: true,
           kind: "number",
           nullable: true,
         },
         {
           output: false,
           key: "embeddedMetadata",
+          column: {
+            specialized: "json:embeddedMetadata",
+            type: {
+              module: "@cubby/schemas/image",
+              export: "StoredImageEmbeddedMetadata",
+            },
+          },
           kind: "json",
           nullable: true,
         },
@@ -915,10 +974,20 @@ export const { definition, readSchemas } = defineEntityModel(
           // Terminal EXIF/GPS outcome: a row that can never extract leaves the
           // `metadataRevision` backlog with its raw error instead of pinning it.
           key: "metadataOutcome",
+          column: {
+            specialized: "enum:ImageMetadataOutcome",
+            enum: { values: ["original_missing", "extraction_failed"] },
+          },
           kind: "enum",
           nullable: true,
         },
-        { output: false, key: "metadataError", kind: "text", nullable: true },
+        {
+          output: false,
+          key: "metadataError",
+          column: true,
+          kind: "text",
+          nullable: true,
+        },
         timestampField("createdAt"),
         timestampField("updatedAt"),
         {
@@ -944,145 +1013,65 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           key: "confirmedDescription",
+          column: true,
           kind: "text",
           nullable: true,
         },
         {
           output: false,
           key: "descriptionContentHash",
+          column: true,
           kind: "text",
           nullable: true,
         },
         {
           output: false,
           key: "descriptionConfirmedAt",
+          column: true,
           kind: "timestamp",
           nullable: true,
         },
         {
           output: false,
           key: "descriptionConfirmationOwner",
+          column: {
+            type: {
+              module: "@cubby/schemas/image-processing",
+              export: "ImageDescriptionConfirmationOwner",
+            },
+          },
           kind: "json",
           nullable: true,
         },
         {
           output: false,
           key: "photoVectorHash",
+          column: true,
           kind: "text",
           nullable: true,
         },
         {
           output: false,
           key: "photoEmbeddedAt",
+          column: true,
           kind: "timestamp",
           nullable: true,
         },
         {
           output: false,
           key: "photoEmbedFailedAt",
+          column: true,
           kind: "timestamp",
           nullable: true,
         },
         {
           output: false,
           key: "photoEmbedAttempts",
+          column: { defaultValue: 0 },
           kind: "number",
         },
         // Server-composed text for the evidence above (`display.detailLabelPath`).
         labelField("provenanceEvidenceLabel", "Image provenance evidence"),
-      ],
-      storage: [
-        ...identityColumns("ImageId"),
-        "key",
-        "filename",
-        "size",
-        "contentType",
-        {
-          key: "status",
-          defaultValue: "'PENDING'",
-          specialized: "enum:ImageStatus",
-        },
-        "width",
-        "height",
-        "perceptualHash",
-        {
-          key: "sourceFingerprint",
-          type: {
-            module: "@cubby/schemas/image",
-            export: "ImageSourceFingerprint",
-          },
-        },
-        "detectedContentType",
-        "sha256",
-        "confirmedDescription",
-        "descriptionContentHash",
-        "descriptionConfirmedAt",
-        {
-          key: "descriptionConfirmationOwner",
-          type: {
-            module: "@cubby/schemas/image-processing",
-            export: "ImageDescriptionConfirmationOwner",
-          },
-        },
-        { key: "renderStatus", specialized: "enum:ImageRenderStatus" },
-        { key: "storageStatus", specialized: "enum:ImageStorageStatus" },
-        {
-          key: "source",
-          specialized: "enum:source",
-          defaultValue: "unknown",
-        },
-        "sourcePageUrl",
-        "sourceAssetUrl",
-        "sourceName",
-        { key: "useOriginal", defaultValue: false },
-        "verifiedAt",
-        "capturedAt",
-        "capturedAtOffsetMinutes",
-        {
-          key: "captureLocation",
-          specialized: "json:captureLocation",
-          type: {
-            module: "@cubby/schemas/image-capture-fields",
-            export: "ImageCaptureLocation",
-          },
-        },
-        "capturePlaceName",
-        "captureDeviceLabel",
-        "capturedByPartyId",
-        {
-          key: "captureAttribution",
-          specialized: "enum:captureAttribution",
-          defaultValue: "none",
-        },
-        {
-          key: "provenanceEvidence",
-          specialized: "json:provenanceEvidence",
-          type: {
-            module: "@cubby/schemas/image-capture-fields",
-            export: "ImageProvenanceEvidence",
-          },
-        },
-        { key: "sourceEvidence", specialized: "json:sourceEvidence" },
-        "metadataRevision",
-        {
-          key: "embeddedMetadata",
-          specialized: "json:embeddedMetadata",
-          type: {
-            module: "@cubby/schemas/image",
-            export: "StoredImageEmbeddedMetadata",
-          },
-        },
-        {
-          key: "metadataOutcome",
-          specialized: "enum:ImageMetadataOutcome",
-          enum: { values: ["original_missing", "extraction_failed"] },
-        },
-        "metadataError",
-        "photoVectorHash",
-        "photoEmbeddedAt",
-        "photoEmbedFailedAt",
-        { key: "photoEmbedAttempts", defaultValue: 0 },
-        ...lifecycleColumns,
       ],
 
       rows: {

@@ -1,8 +1,6 @@
 import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   hiddenField,
   readField,
   readOnly,
@@ -479,6 +477,7 @@ const { definition, readSchemas } = defineEntityModel({
       hiddenField("id", "identifier", shortcodeSchema("email")),
       hiddenField("displayName", "text", z.string().min(1)),
       readField("sender", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         display: {
           mobile: { slot: "subtitle", priority: 10 },
@@ -486,11 +485,13 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("subject", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         display: { listHidden: true },
       }),
       {
         key: "receivedAt",
+        column: true,
         kind: "timestamp",
         nullable: true,
         label: "Received",
@@ -499,6 +500,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "classification",
+        column: { specialized: "enum:classification" },
         kind: "enum",
         nullable: true,
         label: "Relevance",
@@ -516,6 +518,7 @@ const { definition, readSchemas } = defineEntityModel({
       labelField("relevanceLabel", "Relevance and its deciding stage"),
       {
         key: "classificationStage",
+        column: { specialized: "enum:classificationStage" },
         kind: "enum",
         nullable: true,
         label: "Relevance stage",
@@ -531,6 +534,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "classificationReason",
+        column: true,
         kind: "text",
         nullable: true,
         label: "Relevance reason",
@@ -585,6 +589,7 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string().nullable()),
       },
       readField("status", "enum", emailStatus, {
+        column: { specialized: "enum:status" },
         control: {
           kind: "select",
           options: withQuiet(statusOptions, "completed"),
@@ -597,11 +602,13 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("mailboxId", "text", z.string(), {
+        column: true,
         label: "Mailbox",
         display: { columnGroup: "Message", listHidden: true },
       }),
       {
         key: "ledgerPartyId",
+        column: true,
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         label: "Owner",
@@ -615,26 +622,37 @@ const { definition, readSchemas } = defineEntityModel({
         provenance: { kind: "derived", sources: [{ label: "Email owner" }] },
         validation: readOnly(z.string().nullable()),
       },
-      readField("provider", "text", z.string(), { display: { list: false } }),
+      readField("provider", "text", z.string(), {
+        column: { defaultValue: "gmail" },
+        display: { list: false },
+      }),
       readField("messageId", "text", z.string(), {
+        column: true,
         label: "Provider message ID",
         display: { list: false },
       }),
       readField("threadId", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         display: { list: false },
       }),
       readField("historyId", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         display: { list: false },
       }),
-      readField("checksum", "text", z.string(), { display: { list: false } }),
+      readField("checksum", "text", z.string(), {
+        column: true,
+        display: { list: false },
+      }),
       readField("classificationVersion", "text", z.string().nullable(), {
+        column: true,
         nullable: true,
         display: { list: false },
       }),
       {
         key: "runId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "run" },
@@ -852,26 +870,6 @@ const { definition, readSchemas } = defineEntityModel({
       timestampField("updatedAt"),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-    ],
-    storage: [
-      ...identityColumns("EmailId"),
-      "ledgerPartyId",
-      { key: "provider", defaultValue: "gmail" },
-      "mailboxId",
-      "messageId",
-      "sender",
-      "subject",
-      "receivedAt",
-      "threadId",
-      "historyId",
-      "checksum",
-      { key: "classification", specialized: "enum:classification" },
-      "classificationVersion",
-      { key: "classificationStage", specialized: "enum:classificationStage" },
-      "classificationReason",
-      { key: "status", specialized: "enum:status" },
-      "runId",
-      ...lifecycleColumns,
     ],
 
     stored: {

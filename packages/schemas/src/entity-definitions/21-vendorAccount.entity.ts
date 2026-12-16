@@ -1,8 +1,6 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   readField,
@@ -201,12 +199,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: [
-            "vendorId",
-            "ledgerPartyId",
-            "inventoryOwnerDefaultEnabled",
-            "standingMailPurchaser",
-          ],
+          fields: "stored-updates",
         },
         {
           kind: "fields",
@@ -253,6 +246,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "vendorId",
+        column: true,
         kind: "identifier",
         reference: { entity: "vendor" },
         control: entitySelect(),
@@ -265,6 +259,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "ledgerPartyId",
+        column: true,
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
@@ -273,6 +268,9 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "inventoryOwnerDefaultEnabled",
+        column: {
+          defaultValue: false,
+        },
         kind: "boolean",
         control: { kind: "checkbox" },
         display: { list: false },
@@ -280,6 +278,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "standingMailPurchaser",
+        column: { defaultValue: false },
         kind: "boolean",
         label: "Standing purchaser for own mail",
         control: { kind: "checkbox" },
@@ -331,17 +330,6 @@ const { definition, readSchemas } = defineEntityModel({
       readField("vendorName", "text", z.string()),
       readField("ledgerPartyName", "text", z.string()),
       ...recordBaseFields(vendorAccountShortcode),
-    ],
-    storage: [
-      ...identityColumns("VendorAccountId"),
-      "vendorId",
-      "ledgerPartyId",
-      {
-        key: "inventoryOwnerDefaultEnabled",
-        defaultValue: false,
-      },
-      { key: "standingMailPurchaser", defaultValue: false },
-      ...lifecycleColumns,
     ],
 
     derived: {

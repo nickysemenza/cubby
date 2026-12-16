@@ -91,24 +91,17 @@ const declarationView = z.object({
           z.object({
             key: z.string(),
             kind: z.string().optional(),
+            column: z
+              .union([
+                z.literal(true),
+                z.object({ reference: z.string().nullable().optional() }),
+              ])
+              .optional(),
             reference: z
               .object({ entity: z.string(), multiple: z.boolean().optional() })
               .nullable()
               .optional(),
           }),
-        )
-        .optional()
-        .default([]),
-      storage: z
-        .array(
-          z.union([
-            // A bare key is a storage column with no declared options.
-            z.string().transform((key) => ({ key, reference: undefined })),
-            z.object({
-              key: z.string(),
-              reference: z.string().nullable().optional(),
-            }),
-          ]),
         )
         .optional()
         .default([]),
@@ -228,12 +221,13 @@ const addBackFilters = ({ current, views, gaps }: DeriveState) => {
       }
       // Without a stored FK there is nothing to derive; the section pass
       // reports the gap if a table would need this filter.
-      const storedFk = (target.model?.storage ?? []).some(
+      const storedFk = target.model?.fields.some(
         (field) =>
           field.key === column &&
+          field.column &&
           storedReference(
-            field.reference,
-            target.model?.fields.find((candidate) => candidate.key === column),
+            field.column === true ? undefined : field.column.reference,
+            field,
           ) === owner.key,
       );
       if (!storedFk) continue;

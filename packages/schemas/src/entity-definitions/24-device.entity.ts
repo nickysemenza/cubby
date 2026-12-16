@@ -2,8 +2,6 @@ import { presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import {
-  identityColumns,
-  lifecycleColumns,
   entitySelect,
   optionalVal,
   readOnly,
@@ -269,6 +267,7 @@ const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text", placeholder: "Device name" },
         display: {},
@@ -281,6 +280,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "platform",
+        column: { specialized: "enum:platform" },
         kind: "enum",
         control: {
           kind: "select",
@@ -387,6 +387,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "ledgerPartyId",
+        column: true,
         kind: "identifier",
         label: "Person",
         nullable: true,
@@ -401,6 +402,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "productId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "product" },
@@ -443,14 +445,6 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string().nullable()),
       },
       ...recordBaseFields(deviceShortcode),
-    ],
-    storage: [
-      ...identityColumns("DeviceId"),
-      "name",
-      { key: "platform", specialized: "enum:platform" },
-      "ledgerPartyId",
-      "productId",
-      ...lifecycleColumns,
     ],
 
     derived: {

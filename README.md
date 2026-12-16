@@ -229,12 +229,37 @@ both processes. `pnpm dev reset` discards this instance's database and
 Worker state. Set the same `CUBBY_DEV_INSTANCE` for each command if you use
 a named instance. Database tests use separate, disposable databases.
 
-For a stored, editable field, see the local `editableFields` pattern in the
-[Plant declaration](packages/schemas/src/entity-definitions/26-plant.entity.ts).
-That list supplies the columns and detail order. The `"all-updates"` form
-follows field order and includes every field with an update schema. Use an
-explicit list for a custom order or a narrower form, as in
-[Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
+Declare a stored field once in `model.fields`, as in
+[Plant](packages/schemas/src/entity-definitions/26-plant.entity.ts) and
+[Garden Entry](packages/schemas/src/entity-definitions/20-gardenEntry.entity.ts).
+
+```ts
+{
+  key: "notes",
+  column: true,
+  kind: "text",
+  nullable: true,
+  control: { kind: "text" },
+  display: { list: false },
+  validation: defaultVal(z.string().trim().min(1).nullable(), null),
+}
+```
+
+- Use `column: true` for ordinary storage. Put SQL options on the field, e.g.
+  `column: { specialized: "minor-unit-money" }`. Tables always get identity and lifecycle
+  columns. Include their fields with `...recordBaseFields(idSchema)` or declare
+  `id`, `shortcode`, `createdAt`, `updatedAt` and `deletedAt` explicitly. Inventory keeps its distinct primary key brand through
+  `identifiers.storageBrandOverride`. Address columns by name.
+- Validation controls writes independently of storage. Shipment stores read-only
+  tracking data. Gallery accepts pending image IDs without a column. Omit
+  `column` for computed fields and external reads such as USDA Food.
+- A form with `fields.full: "all-updates"` includes every update field. A detail
+  section with `fields: "stored-updates"` includes stored, detail-visible output
+  fields with update schemas. Both follow field order. List keys explicitly for
+  other orders, subsets or mixed sections, as in
+  [Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
+  Declare search, filters and specialized writes where the feature needs them.
+
 Run `pnpm generate` and check the database migration for storage changes.
 
 Set `extensions.ports.repository` to the module exporting `<key>Repository`.

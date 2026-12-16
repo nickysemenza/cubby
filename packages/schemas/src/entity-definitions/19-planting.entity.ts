@@ -1,7 +1,5 @@
 import { presenceOptions } from "./filter-helpers";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -162,6 +160,7 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "plantId",
+        column: true,
         kind: "identifier",
         reference: { entity: "plant" },
         control: entitySelect(),
@@ -170,6 +169,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "outcome",
+        column: true,
         kind: "enum",
         nullable: true,
         control: {
@@ -197,6 +197,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "sourceProductId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "product" },
@@ -206,6 +207,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "locationId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "location" },
@@ -218,6 +220,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "taskId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "task" },
@@ -227,6 +230,10 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "status",
+        column: {
+          specialized: "enum:status",
+          defaultValue: "planned",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -271,6 +278,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "quantity",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "text", width: "half" },
@@ -280,6 +288,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -289,6 +298,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "plannedWindow",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "text" },
@@ -313,10 +323,17 @@ export const { definition, readSchemas } = defineEntityModel({
           update: dateRangeSchema.nullable().optional(),
         },
       },
-      { output: false, key: "sowedOn", kind: "date", nullable: true },
+      {
+        output: false,
+        key: "sowedOn",
+        column: true,
+        kind: "date",
+        nullable: true,
+      },
       {
         audit: false,
         key: "plannedTransplantOn",
+        column: true,
         kind: "date",
         nullable: true,
         control: { kind: "date", width: "half" },
@@ -331,6 +348,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "transplantedOn",
+        column: true,
         kind: "date",
         nullable: true,
         control: { kind: "date", width: "half" },
@@ -341,7 +359,13 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: defaultVal(plainDate.nullable(), null),
       },
-      { output: false, key: "finishedOn", kind: "date", nullable: true },
+      {
+        output: false,
+        key: "finishedOn",
+        column: true,
+        kind: "date",
+        nullable: true,
+      },
       hiddenField("plantName", "text", z.string().nullable(), {
         nullable: true,
       }),
@@ -453,27 +477,6 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.string()),
       },
       ...recordBaseFields(plantingShortcode, { detail: false, list: false }),
-    ],
-    storage: [
-      ...identityColumns("PlantingId"),
-      "plantId",
-      "outcome",
-      "sourceProductId",
-      "locationId",
-      "taskId",
-      {
-        key: "status",
-        specialized: "enum:status",
-        defaultValue: "planned",
-      },
-      "quantity",
-      "notes",
-      "plannedWindow",
-      "sowedOn",
-      "plannedTransplantOn",
-      "transplantedOn",
-      "finishedOn",
-      ...lifecycleColumns,
     ],
 
     derived: {

@@ -267,7 +267,6 @@ export const { definition, readSchemas } = defineEntityModel(
           validation: readOnly(z.array(productTopLevelOut)),
         },
       ],
-      storage: [],
 
       // Declared exception: a USDA list reads the external USDA release, not a
       // table, so the list field compiler builds no ORDER BY for it;

@@ -1,12 +1,6 @@
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
-import {
-  identityColumns,
-  lifecycleColumns,
-  idField,
-  readOnly,
-  timestampField,
-} from "./field-policy";
+import { idField, readOnly, timestampField } from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -129,7 +123,7 @@ const { definition, readSchemas } = defineEntityModel(
             kind: "fields",
             id: "overview",
             title: "Record",
-            fields: ["name", "author", "subjects"],
+            fields: "stored-updates",
           },
           {
             kind: "fields",
@@ -163,6 +157,7 @@ const { definition, readSchemas } = defineEntityModel(
         { output: false, key: "shortcode", kind: "text" },
         {
           key: "name",
+          column: true,
           kind: "text",
           control: { kind: "text", placeholder: "Cookbook title" },
           display: {},
@@ -174,6 +169,10 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "author",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           control: { kind: "specialized", renderer: "tag-list" },
@@ -189,6 +188,10 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "subjects",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
           kind: "text-array",
           collection: { key: "value" },
           control: { kind: "specialized", renderer: "tag-list" },
@@ -199,13 +202,37 @@ const { definition, readSchemas } = defineEntityModel(
             update: z.array(z.string().trim().min(1)).optional(),
           },
         },
-        { output: false, key: "sourceLabel", kind: "text" },
-        { output: false, key: "rawJson", kind: "json" },
-        { output: false, key: "report", kind: "json", nullable: true },
+        { output: false, key: "sourceLabel", column: true, kind: "text" },
+        {
+          output: false,
+          key: "rawJson",
+          column: {
+            specialized: "json:rawJson",
+            type: {
+              module: "@cubby/schemas/cookbook",
+              export: "CookbookExtraction",
+            },
+          },
+          kind: "json",
+        },
+        {
+          output: false,
+          key: "report",
+          column: {
+            specialized: "json:report",
+            type: {
+              module: "@cubby/schemas/cookbook",
+              export: "CookbookRunReport",
+            },
+          },
+          kind: "json",
+          nullable: true,
+        },
         {
           output: false,
           display: { detail: false, list: false, readPath: "product.id" },
           key: "productId",
+          column: true,
           kind: "identifier",
           nullable: true,
           reference: { entity: "product" },
@@ -216,7 +243,12 @@ const { definition, readSchemas } = defineEntityModel(
             suggest: { basis: ["name", "author"], apply: "review" },
           },
         },
-        { output: false, key: "importedAt", kind: "timestamp" },
+        {
+          output: false,
+          key: "importedAt",
+          column: { defaultOverride: "now" },
+          kind: "timestamp",
+        },
         timestampField("createdAt", { detail: false, list: false }),
         timestampField("updatedAt", { detail: false, list: false }),
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
@@ -307,40 +339,6 @@ const { definition, readSchemas } = defineEntityModel(
           display: { columnGroup: "Publication" },
           validation: readOnly(cookbookProductSummary.nullable()),
         },
-      ],
-      storage: [
-        ...identityColumns("CookbookId"),
-        "name",
-        {
-          key: "author",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        {
-          key: "subjects",
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        "sourceLabel",
-        {
-          key: "rawJson",
-          specialized: "json:rawJson",
-          type: {
-            module: "@cubby/schemas/cookbook",
-            export: "CookbookExtraction",
-          },
-        },
-        {
-          key: "report",
-          specialized: "json:report",
-          type: {
-            module: "@cubby/schemas/cookbook",
-            export: "CookbookRunReport",
-          },
-        },
-        "productId",
-        { key: "importedAt", defaultOverride: "now" },
-        ...lifecycleColumns,
       ],
 
       derived: { recipeCount: { type: "number" } },

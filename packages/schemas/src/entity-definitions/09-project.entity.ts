@@ -1,8 +1,6 @@
 import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
-  identityColumns,
-  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -614,6 +612,7 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     fields: [
       {
+        column: true,
         audit: false,
         ...recordEmojiField,
         control: {
@@ -626,6 +625,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "name",
+        column: true,
         kind: "text",
         control: { kind: "text", placeholder: "What are you working on?" },
         display: { standard: "name" },
@@ -633,6 +633,10 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "status",
+        column: {
+          defaultValue: "'planning'",
+          specialized: "enum:status",
+        },
         kind: "enum",
         control: {
           kind: "select",
@@ -647,6 +651,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "kind",
+        column: { specialized: "enum:kind" },
         kind: "enum",
         nullable: true,
         control: {
@@ -671,6 +676,10 @@ Rules:
       },
       {
         key: "locations",
+        column: {
+          defaultValue: "'{}'::text[]",
+          specialized: "text-array",
+        },
         kind: "text-array",
         collection: { key: "value" },
         control: { kind: "specialized", renderer: "tag-list" },
@@ -717,6 +726,10 @@ Rules:
       {
         output: false,
         key: "locationsMode",
+        column: {
+          defaultValue: "'inherit'",
+          specialized: "enum:inheritance-mode",
+        },
         kind: "enum",
         validation: {
           read: null,
@@ -735,6 +748,7 @@ Rules:
       },
       {
         key: "assigneeId",
+        column: true,
         label: "Default assignee",
         kind: "identifier",
         nullable: true,
@@ -787,6 +801,10 @@ Rules:
       {
         output: false,
         key: "assigneeMode",
+        column: {
+          defaultValue: "'inherit'",
+          specialized: "enum:inheritance-mode",
+        },
         kind: "enum",
         validation: {
           read: null,
@@ -806,6 +824,7 @@ Rules:
       hiddenField("assigneeName", "text", z.string().nullable()),
       {
         key: "defaultTrade",
+        column: { specialized: "enum:defaultTrade" },
         kind: "enum",
         nullable: true,
         control: {
@@ -855,6 +874,7 @@ Rules:
       },
       {
         key: "costEstimate",
+        column: { specialized: "double-precision" },
         kind: "number",
         nullable: true,
         control: {
@@ -880,6 +900,7 @@ Rules:
       },
       {
         key: "costEstimateUpper",
+        column: { specialized: "double-precision" },
         label: "Upper estimate",
         kind: "number",
         nullable: true,
@@ -906,6 +927,10 @@ Rules:
       },
       {
         key: "estimateMode",
+        column: {
+          defaultValue: "'included'",
+          specialized: "enum:estimateMode",
+        },
         label: "Parent estimate",
         kind: "enum",
         description:
@@ -930,6 +955,7 @@ Rules:
       },
       {
         key: "parentProjectId",
+        column: true,
         kind: "identifier",
         nullable: true,
         reference: { entity: "project" },
@@ -954,11 +980,24 @@ Rules:
           update: dateRangeSchema.nullable().optional(),
         },
       },
-      { output: false, key: "startDate", kind: "date", nullable: true },
-      { output: false, key: "endDate", kind: "date", nullable: true },
+      {
+        output: false,
+        key: "startDate",
+        column: true,
+        kind: "date",
+        nullable: true,
+      },
+      {
+        output: false,
+        key: "endDate",
+        column: true,
+        kind: "date",
+        nullable: true,
+      },
 
       {
         key: "notes",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
@@ -984,6 +1023,7 @@ Rules:
       },
       {
         key: "portfolioUrl",
+        column: true,
         kind: "text",
         nullable: true,
         control: { kind: "text", renderer: "url" },
@@ -1103,47 +1143,6 @@ Rules:
       }),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-    ],
-    storage: [
-      "emoji",
-      ...identityColumns("ProjectId"),
-      "name",
-      {
-        key: "status",
-        defaultValue: "'planning'",
-        specialized: "enum:status",
-      },
-      { key: "kind", specialized: "enum:kind" },
-      {
-        key: "locations",
-        defaultValue: "'{}'::text[]",
-        specialized: "text-array",
-      },
-      {
-        key: "locationsMode",
-        defaultValue: "'inherit'",
-        specialized: "enum:inheritance-mode",
-      },
-      "assigneeId",
-      {
-        key: "assigneeMode",
-        defaultValue: "'inherit'",
-        specialized: "enum:inheritance-mode",
-      },
-      { key: "defaultTrade", specialized: "enum:defaultTrade" },
-      { key: "costEstimate", specialized: "double-precision" },
-      { key: "costEstimateUpper", specialized: "double-precision" },
-      {
-        key: "estimateMode",
-        defaultValue: "'included'",
-        specialized: "enum:estimateMode",
-      },
-      "parentProjectId",
-      "startDate",
-      "endDate",
-      "notes",
-      "portfolioUrl",
-      ...lifecycleColumns,
     ],
 
     rows: {
