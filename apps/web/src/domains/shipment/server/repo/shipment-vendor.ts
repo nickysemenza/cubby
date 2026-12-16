@@ -1,9 +1,10 @@
+import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
   GENERIC_SENDER_ADDRESSES,
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import { acceptedOrderPurchasesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -44,6 +45,40 @@ const orderSenders = sql`(
   ) owners
 )`;
 
+// A shipper can be a warehouse or a drop shipper. Learn an exact label only
+// from independent purchases that agree, and only for the seller's own name
+// or storefront domain. Never learn from a projected seller.
+const smsKinds = [
+  "sms_export",
+  "sms_message",
+] satisfies ShipmentEvidenceSource["kind"][];
+const fedexLabel = sql`substring(c."searchText" from 'FEDEX:(?:A|YOUR)PACKAGEFROM([A-Z0-9.]+?)(?:WASDELIVERED|ISOUTFORDELIVERY)')`;
+const fedexNotice = (tracking: SQL) => sql`
+  c.source->>'kind' = ANY(${textArrayParam(smsKinds)}) AND c.source->>'sender' = '46339'
+  AND ${tracking} ~ '^[0-9]{12,22}$'
+  AND position('FEDEX.COM/T/' || ${tracking} || '/' in c."searchText") > 0
+  AND c."searchText" NOT LIKE '%FEDEX.COM/T/%FEDEX.COM/T/%'
+  AND c."searchText" NOT LIKE '%PACKAGEFROM%PACKAGEFROM%'`;
+const fedexSellers = sql`(
+  SELECT jsonb_object_agg(label, seller)
+  FROM (
+    SELECT ${fedexLabel} AS label, (array_agg(DISTINCT p."vendorId"))[1] AS seller
+    FROM "Shipment" sh
+    JOIN "Purchase" p ON p.id = sh."purchaseId" AND ${notDeleted("p")}
+    JOIN "ShipmentObservation" o ON o."shipmentId" = sh.id AND o."supersededById" IS NULL
+    JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
+    JOIN "ShipmentSourceCapture" c ON c.id = oc."captureId"
+    WHERE ${notDeleted("sh")} AND sh.purpose = ${shipmentPurpose.enum.incoming}
+      AND ${fedexNotice(sql`sh."trackingNumber"`)}
+    GROUP BY 1
+    HAVING count(DISTINCT p.id) >= 2 AND count(DISTINCT p."vendorId") = 1
+      AND bool_and(p."vendorId" IS NOT NULL AND p."vendorId" IS DISTINCT FROM sh."carrierId")
+  ) proof
+  JOIN "Vendor" v ON v.id = proof.seller AND ${notDeleted("v")}
+  WHERE label IN (upper(replace(v.name, ' ', '')), 'THE' || upper(replace(v.name, ' ', '')),
+    regexp_replace(upper(rtrim(v.website, '/')), '^HTTPS://(WWW[.])?', ''))
+)`;
+
 // A package notice may cover multiple orders. Resolve the seller for display
 // without choosing a purchase or using the merchant as carrier evidence.
 export const shipmentSellerIdSql = sql`CASE
@@ -70,6 +105,9 @@ export const shipmentSellerIdSql = sql`CASE
         AND position(${outer(shipment.trackingNumber)} in c."searchText") > 0
         AND coalesce(e.subject, '') !~* '(shipping label|return label|you sold)'
       UNION ALL
+      SELECT nullif((${fedexSellers} ->> ${fedexLabel})::uuid, ${outer(shipment.carrierId)})
+      WHERE ${fedexNotice(outer(shipment.trackingNumber))}
+      UNION ALL
       -- Resolve the storefront once per query, preserving competing identities.
       SELECT unnest(ARRAY(
         SELECT v.id FROM "Vendor" v
@@ -78,6 +116,10 @@ export const shipmentSellerIdSql = sql`CASE
       WHERE (
           (mail.sender IN ('shipment-tracking@amazon.com','order-update@amazon.com','ship-confirm@amazon.com')
             AND c."searchText" ~ '[0-9]{3}-[0-9]{7}-[0-9]{7}')
+          OR (mail.sender = 'auto-confirm@amazon.com' AND e.checksum = c.checksum
+            AND e.subject ~* '^(Your stuff arrived: Get your pickup code|Amazon@.+: [0-9]+ packages? (has|have) arrived)$'
+            AND length(${outer(shipment.trackingNumber)}) >= 8
+            AND position(${outer(shipment.trackingNumber)} in c."searchText") > 0)
           OR (mail.sender IN ('track@packagetrackr.com','team@packagetrackr.com')
             AND e.subject ~* '^(Packagetrackr: Update [[][^]]+[]] of |RE: Your )Amazon[.]com order ')
         )

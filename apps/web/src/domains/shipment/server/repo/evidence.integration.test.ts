@@ -507,6 +507,13 @@ describe("Shipment retained evidence", () => {
   it.each([
     ["Orders <orders@store.example>", "Your order shipped", true],
     ["member@store.example", "Your order shipped", true],
+    [
+      "auto-confirm@amazon.com",
+      "Your stuff arrived: Get your pickup code",
+      true,
+    ],
+    ["auto-confirm@amazon.com", "Amazon@Example: 1 package has arrived", true],
+    ["auto-confirm@amazon.com", "Your order is confirmed", false],
     ["orders@store.example", "Carrier update", false],
     ["orders@store.example", "Your shipping label is ready", false],
     ["learned@store.example", "No accepted receipt", false],
@@ -727,6 +734,79 @@ describe("Shipment retained evidence", () => {
       purchaseId: order.id,
     });
     expect(other.id).not.toBe(order.id);
+  });
+
+  it("learns tracking-specific retail SMS labels from independent purchases and drops disputed labels", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Example",
+      website: "https://www.example.test/",
+    });
+    const record = async (
+      number: string,
+      vendorId?: typeof seller.id,
+      tracking = number,
+      sender = "46339",
+    ) => {
+      const purchase = vendorId
+        ? await insertWithShortcode(ctx.db, "purchase", { vendorId })
+        : null;
+      const result = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "sms_export",
+            sender,
+            externalKey: number,
+            fileName: "example.txt",
+            sentAt: { kind: "instant", value: "2026-06-03T09:05:00Z" },
+            capturedAt: "2026-06-06T09:00:00Z",
+            content: `FedEx: A package from Example.test was delivered. fedex.com/t/${tracking}/en_US`,
+          },
+          purchaseId: purchase
+            ? parseShortcodeFor("purchase", purchase.shortcode)
+            : null,
+          shipments: [packet(number)],
+        },
+        ctx.actor,
+      );
+      return result.shipmentIds;
+    };
+    const ids = await record("100000000001");
+    const read = async (codes = ids) =>
+      (
+        await shipmentScaffold.get(ctx.db, codes, [
+          "id",
+          "vendorId",
+          "purchaseId",
+        ])
+      ).data[0];
+    await record("100000000002", seller.id);
+    expect(await read()).toMatchObject({ vendorId: null });
+    await record("100000000003", seller.id);
+    expect(await read()).toMatchObject({
+      vendorId: seller.shortcode,
+      purchaseId: null,
+    });
+    expect(
+      await read(await record("100000000004", undefined, "100000000005")),
+    ).toMatchObject({ vendorId: null });
+    expect(
+      await read(await record("100000000006", undefined, undefined, "unknown")),
+    ).toMatchObject({ vendorId: null });
+    expect(
+      await read(
+        await record(
+          "100000000007",
+          undefined,
+          "100000000007/en_US fedex.com/t/100000000008",
+        ),
+      ),
+    ).toMatchObject({ vendorId: null });
+    await record(
+      "100000000009",
+      (await insertWithShortcode(ctx.db, "vendor", { name: "Other" })).id,
+    );
+    expect(await read()).toMatchObject({ vendorId: null });
   });
 
   it("retains an exported SMS, replays without duplicates and refuses changed message evidence", async () => {
