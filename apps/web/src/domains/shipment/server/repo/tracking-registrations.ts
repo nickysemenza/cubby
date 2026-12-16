@@ -15,7 +15,7 @@ import {
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
-import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { isPlaceholderShipmentName } from "~/domains/shipment/labels";
@@ -72,6 +72,48 @@ const activeStatus = () =>
 
 const retryable = () =>
   sql`${shipmentTrackingRegistration.status} IN (${sqlEnumList(shipmentTrackingRegistrationStatus, RETRYABLE_STATUSES)})`;
+
+export const parcelDescriptionPrefix = "Cubby ";
+
+// A remote registration can outlive a deleted shipment. A tracking number
+// alone is reusable, so require our exact label and original account binding.
+export async function isDeletedParcelRegistration(
+  db: Database,
+  input: {
+    description: string | null;
+    ledgerPartyId: string;
+    generation: number;
+    carrierCode: string;
+    trackingNumber: string;
+  },
+) {
+  if (!input.description?.startsWith(parcelDescriptionPrefix)) return false;
+  const registration = shipmentTrackingRegistration;
+  const [row] = await getDb(db)
+    .select({ id: shipment.id })
+    .from(shipment)
+    .innerJoin(registration, eq(registration.shipmentId, shipment.id))
+    .where(
+      and(
+        eq(
+          shipment.shortcode,
+          input.description.slice(parcelDescriptionPrefix.length),
+        ),
+        isNotNull(shipment.deletedAt),
+        eq(registration.provider, "parcel"),
+        eq(registration.status, "registered"),
+        eq(
+          registration.ledgerPartyId,
+          parseEntityId("ledgerParty", input.ledgerPartyId),
+        ),
+        eq(registration.connectionGeneration, input.generation),
+        eq(registration.carrierCode, input.carrierCode),
+        eq(registration.trackingNumber, input.trackingNumber),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
 
 export async function trackingRegistration(
   db: Database,
