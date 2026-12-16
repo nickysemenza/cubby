@@ -1,10 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { PipelinesPage } from "~/domains/system/ui/pipelines-page";
+import { scheduledJobsQueryOptions } from "~/domains/system/ui/scheduled-jobs";
+import { prefetchStuckWork } from "~/domains/system/ui/stuck-work";
+import { workQueueSearch } from "~/domains/work-queue/ui/work-queue-search";
 import { RoutePending } from "~/entity/navigation/route-pending";
-import { PipelinesPage } from "~/features/system/pipelines-page";
-import { scheduledJobsQueryOptions } from "~/features/system/scheduled-jobs";
-import { prefetchStuckWork } from "~/features/system/stuck-work";
-import { workQueueSearch } from "~/features/work-queue/work-queue-search";
 import { pageTitle } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 

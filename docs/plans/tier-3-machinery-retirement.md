@@ -36,7 +36,7 @@ Each commit leaves the branch green on its own checks so any regression is trivi
 ### Commit 2: Define the direct `NeedsYouQuestion` contract + fix 2-record comparison UI
 
 - Introduce the small, explicit `NeedsYouQuestion` schema/table (strict 3-item contract: `unmapped_account`, `duplicate_or_conflict` carrying both `primaryRef` and `secondaryRef`, `ambiguous_purchaser`) and direct answer handler writing `AuditLog`.
-- Update `NeedsYouRow` (`apps/web/src/features/home/needs-you.tsx`), `DecisionSheet` (`apps/web/src/features/activity/work-page.tsx`), `ClusterRecords`, and Apple `TodayNeedsYouModel` to:
+- Update `NeedsYouRow` (`apps/web/src/domains/home/ui/needs-you.tsx`), `DecisionSheet` (`apps/web/src/domains/activity/ui/work-page.tsx`), `ClusterRecords`, and Apple `TodayNeedsYouModel` to:
   - render **both** records side by side as `<EntityRefLink />` pills on duplicate/conflict questions (showing the actual `Purchase` or `FinancialTransaction` pills, never a single bank `Expense`),
   - deduplicate repeated `name === vendor` pill labels (`Souvla Souvla`), and
   - use unique keys per candidate action.

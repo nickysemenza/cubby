@@ -1,0 +1,235 @@
+import { scoredEntities } from "@cubby/schemas/data-quality";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmail/targets";
+import { upsertRecipe } from "~/domains/recipe/server/repo/crud";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { qualitySnapshot } from "~/server/db/schema";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { loadPublishedQuality } from "~/server/generic/data-quality/repo/stored";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
+import {
+  createIngredients,
+  ingredientRef,
+  makeRecipeInput,
+} from "~/server/testing/repo.fixtures";
+
+import { readQualityOverview } from "./quality";
+import { readQualityComparison } from "./quality-comparison";
+import { readSourcesOverview } from "./sources";
+
+describe("observability overview", () => {
+  const ctx = withTestDb();
+
+  it("weights checks equally and excludes old rule versions from lists and comparison", async () => {
+    const rulesVersion = storedEntryFor("product").rulesVersion;
+    const records = [];
+    for (const name of ["Single", "Multiple", "Obsolete", "Another single"]) {
+      const product = await insertFieldsFixture(ctx.db, "product", { name });
+      records.push(product);
+      await getDb(ctx.db)
+        .insert(qualitySnapshot)
+        .values({
+          entityId: product.id,
+          kind: "product",
+          rulesVersion: name === "Obsolete" ? rulesVersion - 1 : rulesVersion,
+          checks:
+            name === "Multiple"
+              ? {
+                  product_name: "pass",
+                  product_brand: "gap",
+                  product_external_id: "gap",
+                }
+              : { product_name: "pass" },
+        });
+    }
+    const overview = await readQualityOverview(ctx.db);
+    expect(
+      overview.entityScorecard.find((row) => row.entityType === "product"),
+    ).toMatchObject({
+      satisfied: 3,
+      open: 2,
+      completenessPct: 60,
+      unavailableRecords: 1,
+      completeRecords: 2,
+    });
+    const obsolete = records[2]!;
+    const page = await readQualityComparison(ctx.db, {
+      entity: "product",
+      openOnly: false,
+      offset: 0,
+    });
+    expect(
+      page.rows.find((row) => row.shortcode === obsolete.shortcode),
+    ).toMatchObject({ computedAt: null, score: null });
+    const [stored] = await loadPublishedQuality(ctx.db, "product", [
+      obsolete.id,
+    ]);
+    expect(stored?.checks.product_name).toBe("not_applicable");
+  });
+
+  it("compares each scored type and reconciles published counts against the scorecard", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    await publishQualityFixtures(ctx.db, "ledgerParty");
+    const overview = await readQualityOverview(ctx.db);
+    for (const entity of scoredEntities) {
+      const page = await readQualityComparison(ctx.db, {
+        entity,
+        openOnly: false,
+        offset: 0,
+      });
+      if (entity !== "ledgerParty") continue;
+      expect(page.rows.some((row) => row.shortcode === party.shortcode)).toBe(
+        true,
+      );
+      expect(page.hasMore).toBe(false);
+      const aggregate = overview.entityScorecard.find(
+        (row) => row.entityType === entity,
+      );
+      expect(aggregate?.satisfied).toBe(
+        page.rows.reduce((n, row) => n + row.passed, 0),
+      );
+      expect(aggregate?.open).toBe(
+        page.rows.reduce((n, row) => n + row.missing, 0),
+      );
+    }
+  });
+
+  it("counts retained mail at source grain without scheduling Gmail and reports safe Shop counters", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-message",
+      checksum: "a".repeat(64),
+      classification: "related",
+      status: "pending",
+      receivedAt: new Date(),
+    });
+    expect(await listGmailSyncTargets(ctx.db)).toEqual([]);
+    // Two synthetic Mail imports finished within the hour: 3 and 1 Emails, 60s and 120s.
+    const ended = Date.now() - 5 * 60_000;
+    for (const [sources, seconds] of [
+      [3, 60],
+      [1, 120],
+    ] as const)
+      await insertFieldsFixture(ctx.db, "run", {
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic actor",
+        actorEmail: "synthetic@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        actorLedgerPartyName: party.name,
+        actorLedgerPartyKind: party.kind,
+        trigger: "discovery",
+        purpose: "mail_import",
+        status: "completed",
+        input: {
+          kind: "mail_research",
+          sources: Array.from({ length: sources }, (_, index) => ({
+            orderMailId: crypto.randomUUID(),
+            checksum: String(index).repeat(64),
+          })),
+        },
+        startedAt: new Date(ended - seconds * 1000),
+        endedAt: new Date(ended),
+      });
+    const data = await readSourcesOverview(ctx.db, {
+      shopGate: async () => ({
+        provider: "shop",
+        connected: true,
+        status: "open",
+        retryAt: null,
+        streak: 0,
+        upstream429Count: 2,
+        localDeferralCount: 3,
+        lastErrorDetail: null,
+        updatedAt: null,
+      }),
+      // An unreadable account object counts as unavailable, never as disconnected.
+      parcelAccount: async () => {
+        throw new Error("synthetic account object unavailable");
+      },
+    });
+    expect(data.parcelTimeline).toMatchObject({
+      connectedMembers: 0,
+      unavailableAccounts: 1,
+    });
+    expect(data.globalEmailFunnel).toMatchObject({
+      known: 1,
+      related: 1,
+      pending: 1,
+    });
+    // The pending Email has no retained original, so nothing is ready yet.
+    expect(data.mailImportQueue).toEqual({
+      readyToImport: 0,
+      waitingClassification: 0,
+      researching: 0,
+      activeRuns: 0,
+      maxActiveRuns: 4,
+      oldestReadyReceivedAt: null,
+      newestReadyReceivedAt: null,
+      lastHourCompletedRuns: 2,
+      lastHourCompletedEmails: 4,
+      lastHourAvgEmailsPerRun: 2,
+      lastHourMedianDurationSec: 90,
+    });
+    expect(data.coverageCalendar.at(-1)).toMatchObject({
+      mailState: "observed_only",
+      emailCount: 1,
+      shopState: "unknown",
+    });
+    expect(data.shopTimeline).toMatchObject({
+      connectedMembers: 1,
+      totalUpstream429s: 2,
+      totalLocalDeferrals: 3,
+    });
+  });
+
+  it("keeps all 27 entity kinds visible before assessment and upserts one daily cohort", async () => {
+    await memberImportWorld(ctx.db, ctx.actor);
+    const [ingredient] = await createIngredients(
+      ctx.db,
+      ["Synthetic millet"],
+      ctx.actor,
+    );
+    await upsertRecipe(
+      makeRecipeInput({
+        name: "Synthetic grain bowl",
+        sections: [
+          {
+            ingredients: [
+              ingredientRef(ingredient!.id, {
+                amounts: [{ value: 1, unit: "cup" }],
+              }),
+            ],
+            instructions: [{ instruction: "Stir." }],
+          },
+        ],
+      }),
+      ctx.db,
+      ctx.actor,
+    );
+    const first = await readQualityOverview(ctx.db);
+    expect(first.recipeWaterfall).toMatchObject({
+      totalLines: 1,
+      linkedIngredient: 1,
+      linkedProduct: 0,
+      hasUsablePrice: 0,
+    });
+    expect(first.entityScorecard).toHaveLength(27);
+    expect(
+      first.entityScorecard.find((r) => r.entityType === "ledgerParty")
+        ?.unassessed,
+    ).toBeGreaterThan(0);
+    expect(first.typedEvidence).toHaveLength(5);
+    expect(first.cohortTrend).toHaveLength(1);
+    expect((await readQualityOverview(ctx.db)).cohortTrend).toEqual(
+      first.cohortTrend,
+    );
+  });
+});

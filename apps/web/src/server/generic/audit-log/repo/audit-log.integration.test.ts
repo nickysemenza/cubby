@@ -5,11 +5,11 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { auditLog } from "~/server/db/schema";
-import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
 import {
   createProductFixture as createProduct,
@@ -293,7 +293,7 @@ describe("background result alerts", () => {
     expect((await pending())[0]!.acceptedAt).not.toBeNull();
 
     const { registerDevicePush, endDevicePush } =
-      await import("~/server/domains/device/repo/device-push");
+      await import("~/domains/device/server/repo/device-push");
     const { sendDeviceAlert } =
       await import("~/server/generic/push/repo/delivery");
     const installActor = {
@@ -345,7 +345,7 @@ describe("background result alerts", () => {
     ).toBe("c".repeat(64));
     expect(rotated!.backgroundAlerts).toBe(true);
     const { readDeviceInstallById } =
-      await import("~/server/domains/device/repo/device-install");
+      await import("~/domains/device/server/repo/device-install");
     expect(
       JSON.stringify(await readDeviceInstallById(ctx.db, install.id)),
     ).not.toContain("c".repeat(64));

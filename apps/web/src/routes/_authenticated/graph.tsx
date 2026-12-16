@@ -2,8 +2,8 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { GraphPage } from "~/domains/graph/ui/pages/graph-page";
 import { ensureEntityMetadata } from "~/entity/metadata";
-import { GraphPage } from "~/features/graph/pages/graph-page";
 import { pageTitle } from "~/lib/page-title";
 
 // A partial or stale link still offers a starting-record picker.

@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { ingredientNetworkRead } from "~/domains/recipe/ui/ingredient-network";
+import { RecipeInsights } from "~/domains/recipe/ui/recipe-insights";
 import { Page } from "~/entity/page/page";
-import { ingredientNetworkRead } from "~/features/recipe/ingredient-network";
-import { RecipeInsights } from "~/features/recipe/recipe-insights";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { pageTitle } from "~/lib/page-title";
 

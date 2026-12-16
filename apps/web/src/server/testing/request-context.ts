@@ -1,8 +1,8 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import type { UserId } from "@cubby/schemas/identifiers";
 
+import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import type { Database } from "~/server/db";
-import type { UsdaReleaseRpc } from "~/server/domains/usda-release/operations/rpc";
 import { buildCrudServices, currentParty } from "~/server/http/request-context";
 import type { RequestOrigin } from "~/server/http/workload";
 

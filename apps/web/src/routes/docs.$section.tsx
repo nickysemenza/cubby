@@ -1,10 +1,10 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 
-import { getDocSection } from "~/features/docs/docs-registry";
+import { getDocSection } from "~/domains/docs/ui/docs-registry";
 import {
   DocsSectionNotFound,
   DocsSectionPage,
-} from "~/features/docs/pages/docs-section-page";
+} from "~/domains/docs/ui/pages/docs-section-page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/docs/$section")({

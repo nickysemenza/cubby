@@ -46,6 +46,13 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
 import { z } from "zod";
 
+import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import { classificationAllowsField } from "~/domains/spending-category/server/repo/classification-field-policy";
+import {
+  prepareSuggestionClassification,
+  type SuggestionClassification,
+} from "~/domains/spending-category/server/repo/classification-field-policy";
+import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { UnparsedError } from "~/lib/error-utils";
 import { classifyWithDecisionModel } from "~/server/ai/classify";
 import {
@@ -74,13 +81,6 @@ import {
 import { insideProduce } from "~/server/ai/produce-ledger";
 import { type AiSelectionUsage, runAiSelection } from "~/server/ai/selection";
 import type { Database } from "~/server/db";
-import { loadFinanceSuggestionContext } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
-import { classificationAllowsField } from "~/server/domains/spending-category/repo/classification-field-policy";
-import {
-  prepareSuggestionClassification,
-  type SuggestionClassification,
-} from "~/server/domains/spending-category/repo/classification-field-policy";
-import { loadVendorSuggestionContext } from "~/server/domains/vendor/repo/vendor-suggestion-context";
 import { createAppError } from "~/server/errors/app-error";
 import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";
 import { currentReadFacts } from "~/server/generic/derived/repo/read-context";

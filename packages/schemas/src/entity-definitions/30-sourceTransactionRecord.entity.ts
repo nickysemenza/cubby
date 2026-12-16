@@ -85,12 +85,12 @@ export const { definition, readSchemas } = defineEntityModel({
           "Event head evidence remains reserved through an observation tombstone.",
         before: {
           module:
-            "~/server/domains/transaction-import/repo/source-transaction-record-lifecycle",
+            "~/domains/transaction-import/server/repo/source-transaction-record-lifecycle",
           export: "assertSourceTransactionRecordDeletionAllowed",
         },
         beforeLock: {
           module:
-            "~/server/domains/transaction-import/repo/source-transaction-record-lifecycle",
+            "~/domains/transaction-import/server/repo/source-transaction-record-lifecycle",
           export: "lockSourceObservationRemoval",
         },
       },
@@ -1445,12 +1445,12 @@ export const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/transaction-import/repo/report-bindings",
+        module: "~/domains/transaction-import/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
         module:
-          "~/server/domains/transaction-import/repo/source-transaction-record",
+          "~/domains/transaction-import/server/repo/source-transaction-record",
         export: "sourceTransactionRecordRepository",
       },
     },

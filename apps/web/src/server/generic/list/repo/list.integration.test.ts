@@ -7,6 +7,9 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { emailScaffold } from "~/domains/email/server/repo/email";
+import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.task.gen";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -21,9 +24,6 @@ import {
   task,
   vendor,
 } from "~/server/db/schema";
-import { emailScaffold } from "~/server/domains/email/repo/email";
-import { projectScaffold } from "~/server/domains/project/repo/lookup";
-import { taskScaffold } from "~/server/domains/task/repo/lookup";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";

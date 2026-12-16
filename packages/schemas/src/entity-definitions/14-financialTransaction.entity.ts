@@ -126,17 +126,17 @@ export const { definition, readSchemas } = defineEntityModel(
             "Deleting a settlement transaction soft-deletes the purchase allocations that decompose it. Those Purchases keep their expenses and their identity; they simply lose this piece of settlement evidence.",
           before: {
             module:
-              "~/server/domains/financial-transaction/repo/financial-transaction",
+              "~/domains/financial-transaction/server/repo/financial-transaction",
             export: "refuseTransferEvidence",
           },
           after: {
             module:
-              "~/server/domains/financial-transaction/repo/financial-transaction",
+              "~/domains/financial-transaction/server/repo/financial-transaction",
             export: "touchAllocatedPurchases",
           },
           beforeLock: {
             module:
-              "~/server/domains/financial-transaction/repo/financial-transaction",
+              "~/domains/financial-transaction/server/repo/financial-transaction",
             export: "lockFinancialTransactionDeletion",
           },
         },
@@ -152,7 +152,7 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Financial Transaction", plural: "Transactions" },
     route: {
       listColumns: {
-        module: "~/features/finance/list-columns",
+        module: "~/domains/finance/ui/list-columns",
         export: "financialTransactionListOverride",
       },
       basePath: "financial-transactions",
@@ -1667,12 +1667,12 @@ export const { definition, readSchemas } = defineEntityModel(
     extensions: {
       ports: {
         reports: {
-          module: "~/server/domains/financial-transaction/repo/report-bindings",
+          module: "~/domains/financial-transaction/server/repo/report-bindings",
           export: "reportBindings",
         },
         repository: {
           module:
-            "~/server/domains/financial-transaction/repo/financial-transaction",
+            "~/domains/financial-transaction/server/repo/financial-transaction",
           export: "financialTransactionRepository",
         },
         search: "document",

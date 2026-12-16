@@ -1,0 +1,996 @@
+import type { AgentConversation } from "@cubby/schemas/agent-conversation";
+import { aiGatewayId } from "@cubby/shared/ai/gateway-metadata";
+import { createLogger } from "@cubby/worker-tracing";
+/**
+ * The purchase agent's host: the exported Durable Object and the narrowed
+ * environment that is the agent's only view of this Worker.
+ *
+ * The agent (`domains/purchase-agent/server/`) reads untrusted vendor pages, mail, and
+ * photos. It receives no `env`, database, binding, or secret — only
+ * `purchaseAgentEnvironment` below, whose services are bound to one Run — and
+ * the `cubby/purchase-agent-boundary` lint rule keeps its directory from
+ * importing anything that could reach them.
+ *
+ * Its runtime (Agents SDK, pi, MCP client, ~1.5 MB) stays off every page
+ * request: this module is on the Worker entry's static graph, so it holds only
+ * a shell that loads the agent on its first event.
+ */
+import * as Sentry from "@sentry/cloudflare";
+
+import type {
+  DispatchInput,
+  PurchaseAgentEnvironment,
+  CoordinatorPage,
+  PurchaseCoordinatorClaim,
+  PurchaseImportRunAgentRpc,
+} from "~/domains/purchase-agent/server/service/environment";
+import { quietHoursEnd } from "~/lib/household-date";
+import { SqlDurableObject } from "~/server/durable-sql-object";
+import type {
+  DurableSqlOperation,
+  DurableSqlResult,
+} from "~/server/durable-sql-rpc";
+import {
+  assertNotInMaintenance,
+  isMaintenanceMode,
+  maintenanceResponse,
+} from "~/server/http/maintenance";
+import { withInvocationTrace } from "~/server/observability/tracing";
+import { workerSentryOptions } from "~/server/observability/worker-sentry";
+import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
+
+import {
+  CoordinatorTurnBoundary,
+  TurnBoundaryReached,
+} from "./coordinator-turn-boundary";
+
+type AgentServicesModule = typeof import("./agent-services");
+type HostRuntimeDeps = {
+  agentServices: AgentServicesModule;
+  importRunAgentManifest: typeof import("@cubby/schemas/import-run-agent").importRunAgentManifest;
+  coordinatorModelsSchema: typeof import("@cubby/schemas/coordinator-models").coordinatorModelsSchema;
+  connectedChatGptInference: typeof import("~/server/ai/chatgpt/client").connectedChatGptInference;
+  resolveChatGptPlan: typeof import("~/server/ai/chatgpt/client").resolveChatGptPlan;
+  coordinatedGatewayRequest: typeof import("~/server/ai/gateway-egress-client").coordinatedGatewayRequest;
+  failedGatewaySend: typeof import("~/server/ai/gateway-egress-client").failedGatewaySend;
+  receivedGatewayResponse: typeof import("~/server/ai/gateway-egress-client").receivedGatewayResponse;
+  recordedPlanInference: typeof import("~/server/ai/gateway-egress-client").recordedPlanInference;
+  gatewayEnvironment: typeof import("~/server/ai/gateway-env").gatewayEnvironment;
+  externalOAuthMember: typeof import("~/server/lib/external-oauth-member").externalOAuthMember;
+  refusedBeforeSending: typeof import("~/server/ai/produce-ledger").refusedBeforeSending;
+  HostedAnswerPublicationWait: typeof import("~/server/errors/work-errors").HostedAnswerPublicationWait;
+  WorkDeferredError: typeof import("~/server/errors/work-errors").WorkDeferredError;
+  unreportedReason: typeof import("~/server/errors/unreported-error").unreportedReason;
+};
+type HostContext = { waitUntil(promise: Promise<unknown>): void };
+const retirementLog = createLogger("purchase-agent.retirement");
+
+const AGENT_IDENTITY_PREFIXES = new Set([
+  "import-run",
+  "photo-inventory",
+  "purchase-repair",
+]);
+const RUN_UUID_PATTERN =
+  /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/u;
+
+/** Match `importRunIdFromAgentIdentity` without pulling run/activity schemas into entry. */
+function parseImportRunAgentIdentity(
+  instanceId: string | undefined,
+): string | undefined {
+  if (!instanceId) return undefined;
+  const colon = instanceId.indexOf(":");
+  if (colon < 0) return undefined;
+  if (!AGENT_IDENTITY_PREFIXES.has(instanceId.slice(0, colon)))
+    return undefined;
+  const candidate = instanceId.slice(colon + 1);
+  return RUN_UUID_PATTERN.test(candidate) ? candidate : undefined;
+}
+
+const ABSENT_CONVERSATION: AgentConversation = {
+  status: "absent",
+  messages: [],
+  settlements: [],
+};
+
+/**
+ * One coordinator's whole environment, built from this Worker's bindings. Its
+ * services are bound to `runId`, which the host reads from the object's name.
+ */
+function purchaseAgentEnvironment(
+  env: Env,
+  ctx: HostContext,
+  runId: string,
+  deps: HostRuntimeDeps,
+  fence: (db: import("~/server/db").Database) => Promise<void>,
+  claimToken: () => string | undefined,
+  beforeTurn: (signal: AbortSignal, until?: Date) => Promise<void>,
+  shouldYield: () => boolean,
+): PurchaseAgentEnvironment {
+  const {
+    agentServices,
+    importRunAgentManifest,
+    coordinatorModelsSchema,
+    connectedChatGptInference,
+    resolveChatGptPlan,
+    coordinatedGatewayRequest,
+    failedGatewaySend,
+    receivedGatewayResponse,
+    recordedPlanInference,
+    gatewayEnvironment,
+    externalOAuthMember,
+    refusedBeforeSending,
+    HostedAnswerPublicationWait,
+    WorkDeferredError,
+    unreportedReason,
+  } = deps;
+  // SAFETY: the workerd harness adds this service binding to the Worker; it
+  // is deliberately absent from cloudflare.config.ts, so production never has it.
+  const {
+    CUBBY_PURCHASE_AGENT_TEST_MODEL: testModel,
+    CUBBY_PURCHASE_AGENT_FIXED_MODEL: fixedModel,
+    CUBBY_PURCHASE_AGENT_COORDINATOR_MODELS: coordinatorModels,
+    CUBBY_PURCHASE_AGENT_READ_CODE: readCode,
+  } = env as Env & {
+    CUBBY_PURCHASE_AGENT_TEST_MODEL?: PurchaseAgentEnvironment["testModel"];
+    CUBBY_PURCHASE_AGENT_FIXED_MODEL?: string;
+    CUBBY_PURCHASE_AGENT_COORDINATOR_MODELS?: string;
+    CUBBY_PURCHASE_AGENT_READ_CODE?: string;
+  };
+  return {
+    modelTurn: async (request, send, signal) => {
+      for (;;) {
+        await beforeTurn(signal);
+        signal.throwIfAborted();
+        try {
+          return await agentServices.agentModelTurn(
+            env,
+            ctx,
+            runId,
+            request,
+            async () => {
+              if (shouldYield())
+                throw refusedBeforeSending(new TurnBoundaryReached());
+              return send();
+            },
+            fence,
+          );
+        } catch (error) {
+          if (error instanceof TurnBoundaryReached) continue;
+          if (error instanceof HostedAnswerPublicationWait) {
+            await beforeTurn(signal, error.until);
+            continue;
+          }
+          if (
+            error instanceof WorkDeferredError &&
+            error.reason === "provider_capacity"
+          ) {
+            await beforeTurn(signal, error.until);
+          } else {
+            throw error;
+          }
+        }
+      }
+    },
+    // Every transport the coordinator sends through records itself in the
+    // model turn's produce ledger, so a refusal proves the turn unsent.
+    chatGptInference: (body, options) =>
+      recordedPlanInference(
+        async (planOptions) =>
+          connectedChatGptInference(
+            await resolveChatGptPlan(
+              env.CHATGPT_PLAN,
+              await externalOAuthMember(),
+            ),
+            body,
+            planOptions,
+          ),
+        options,
+      ),
+    gateway: () => {
+      const gateway = env.AI.gateway(aiGatewayId(gatewayEnvironment()));
+      return {
+        id: aiGatewayId(gatewayEnvironment()),
+        coordinatedFetch: (provider, request, controls) =>
+          coordinatedGatewayRequest(
+            env.AI_GATEWAY_EGRESS.getByName(aiGatewayId(gatewayEnvironment())),
+            provider,
+            request,
+            controls,
+          ).then(receivedGatewayResponse, failedGatewaySend),
+        environment: gatewayEnvironment(),
+        run: (data, options) => gateway.run(data, options),
+      };
+    },
+    // pi's database work runs only under a live coordinator turn.
+    services: agentServices.runServicesFor(env, ctx, runId, {
+      fence,
+      claimToken,
+    }),
+    mcpTools: agentServices.purchaseAgentMcpTools,
+    ...((testModel
+      ? readCode === "1"
+      : Object.values(importRunAgentManifest).some(
+          (entry) => entry.readCode,
+        )) && {
+      readCodeSandbox: async () => {
+        const { createDynamicWorkerCodemodeSandbox } =
+          await import("./dynamic-worker-sandbox");
+        return createDynamicWorkerCodemodeSandbox({
+          loader: env.LOADER,
+          timeoutMs: 30_000,
+          cpuMs: 2_000,
+          subRequests: 128,
+          fence: () => {
+            if (!claimToken()) throw new Error("Coordinator has no Pass claim");
+          },
+        });
+      },
+    }),
+    ...(testModel && {
+      testModel: {
+        fetch: (request: Request) =>
+          testModel
+            .fetch(request)
+            .then(receivedGatewayResponse, failedGatewaySend),
+      },
+    }),
+    ...(testModel &&
+      fixedModel === "openai-responses" && {
+        fixedModel,
+      }),
+    // Like the fixed model, only a harness with a model peer can override
+    // the manifest's coordinator models.
+    ...(testModel &&
+      coordinatorModels && {
+        coordinatorModels: coordinatorModelsSchema.parse(
+          JSON.parse(coordinatorModels),
+        ),
+      }),
+    unreportedReason,
+    settlementPollMs: testDurationOverrideMs(env.CUBBY_TEST_SETTLEMENT_POLL_MS),
+  };
+}
+
+const RETIREMENT_FENCE = "cubby_retirement_fence";
+/** Prompts wait in the coordinator's durable storage until its Pass holds a slot. */
+const PROMPT_PREFIX = "cubby_pending_prompt:";
+/** Typed Pi task signals wait durably until the coordinator holds a live Pass claim. */
+const SIGNAL_PREFIX = "cubby_pending_signal:";
+const DELIVERED_SIGNAL_PREFIX = "cubby_delivered_signal:";
+const ABORT_PENDING = "cubby_abort_pending";
+
+type RunAgent =
+  import("~/domains/purchase-agent/server/service/run-agent").PurchaseImportRunAgent;
+
+/** How long one live fence read answers this instance's fetches and alarms. */
+const NOT_RETIRED_TTL_MS = 5 * 60_000;
+
+/**
+ * One import Run's coordinator Durable Object. Execution entry points refuse a
+ * retired Run before loading the agent; its Lifecycle jobs wake it through
+ * `alarm`. The SDK initializes the agent inside its own `fetch` and `alarm`
+ * (the alarm's memory-limit circuit breaker covers boot hydration), so only
+ * the `dispatch` RPC initializes it here. Retirement of a settled Run
+ * destroys the transcript, and with it any Email text the agent read.
+ *
+ * `Run.retiredAt` is stamped only after `retire` acknowledges empty storage,
+ * so the database fence alone leaves a gap. Once `retire` is authorized it
+ * writes a durable fence table (which survives a restart and is the only
+ * storage an empty inventory keeps), admits no execution, drains the ones
+ * already admitted, and inventories and deletes storage with no event
+ * interleaved.
+ */
+class PurchaseImportRunAgentHost
+  extends SqlDurableObject
+  implements PurchaseImportRunAgentRpc
+{
+  private agent: Promise<RunAgent> | undefined;
+  private agentServices: Promise<AgentServicesModule> | undefined;
+  private disposalAttempted = false;
+  private retiring = false;
+  /** Until when the last database fence read said this Run is live. */
+  private liveUntil = 0;
+  private readonly admitted = new Set<Promise<unknown>>();
+  private claimToken: string | undefined;
+  private claimGeneration: string | undefined;
+  private readonly turns = new CoordinatorTurnBoundary();
+  /**
+   * The one `work` page running on this instance. A duplicate `work` RPC
+   * (redelivered or doubled `run_step`) answers `busy` instead of replacing
+   * the page's claim, turn boundary, and admission, or running the agent's
+   * alarm a second time beside it.
+   */
+  private activeWork: Promise<CoordinatorPage> | undefined;
+
+  private loadAgentServices(): Promise<AgentServicesModule> {
+    this.agentServices ??= import("./agent-services").catch((error) => {
+      this.agentServices = undefined;
+      throw error;
+    });
+    return this.agentServices;
+  }
+
+  private async executionFence(): Promise<void> {
+    if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
+    const { fenceDispatch } = await this.loadAgentServices();
+    await fenceDispatch(
+      this.env,
+      this.ctx,
+      this.runId(),
+      this.claimToken,
+      this.claimGeneration,
+    );
+  }
+
+  private async executionFenceOnDb(
+    db: import("~/server/db").Database,
+  ): Promise<void> {
+    if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
+    const { fenceDispatchOnDb } = await this.loadAgentServices();
+    await fenceDispatchOnDb(
+      db,
+      this.runId(),
+      this.claimToken,
+      this.claimGeneration,
+    );
+  }
+
+  private retirementStarted(): boolean {
+    this.retiring ||=
+      this.ctx.storage.sql
+        .exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+          RETIREMENT_FENCE,
+        )
+        .toArray().length > 0;
+    return this.retiring;
+  }
+
+  override operatorSql(operation: DurableSqlOperation): DurableSqlResult {
+    if (this.retirementStarted())
+      return { ok: false, error: "Import Run coordinator retired." };
+    return super.operatorSql(operation);
+  }
+
+  /** Run `work` unless retirement began, tracked so `retire` can drain it. */
+  private admit<T>(work: () => Promise<T>, refused: T): Promise<T> {
+    if (this.retirementStarted()) return Promise.resolve(refused);
+    const running = work();
+    const settled = () => this.admitted.delete(running);
+    this.admitted.add(running);
+    running.then(settled, settled);
+    return running;
+  }
+
+  /** Persist the retirement fence; storage deletion removes it, so rewrite it after. */
+  private fence() {
+    this.ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS ${RETIREMENT_FENCE} (fenced INTEGER)`,
+    );
+  }
+
+  /**
+   * The database fence, plus retirement begun on this instance meanwhile.
+   * `Run.retiredAt` is stamped only after this object's own `retire()` has
+   * set `retiring`, so a live "not retired" answer stays true for this
+   * instance; it is re-read after `NOT_RETIRED_TTL_MS` only to notice a Run
+   * deleted underneath it. A retired answer is never cached away.
+   */
+  private async fenced(): Promise<boolean> {
+    if (this.retiring) return true;
+    if (this.liveUntil > Date.now()) return false;
+    const retired = await (await this.services()).coordinatorRetired();
+    if (!retired) this.liveUntil = Date.now() + NOT_RETIRED_TTL_MS;
+    return retired || this.retiring;
+  }
+
+  private runId(): string {
+    const runId = parseImportRunAgentIdentity(this.ctx.id.name);
+    if (!runId)
+      throw new Error("Purchase agent object is not named for an import Run");
+    return runId;
+  }
+
+  private async services() {
+    const { runServicesFor } = await this.loadAgentServices();
+    return runServicesFor(this.env, this.ctx, this.runId());
+  }
+
+  private loaded(): Promise<RunAgent> {
+    this.agent ??= Promise.all([
+      import("~/domains/purchase-agent/server/service/run-agent"),
+      this.loadAgentServices(),
+      import("@cubby/schemas/import-run-agent"),
+      import("@cubby/schemas/coordinator-models"),
+      import("~/server/ai/chatgpt/client"),
+      import("~/server/ai/gateway-egress-client"),
+      import("~/server/ai/gateway-env"),
+      import("~/server/lib/external-oauth-member"),
+      import("~/server/ai/produce-ledger"),
+      import("~/server/errors/work-errors"),
+      import("~/server/errors/unreported-error"),
+    ])
+      .then(
+        ([
+          { PurchaseImportRunAgent },
+          agentServices,
+          { importRunAgentManifest },
+          { coordinatorModelsSchema },
+          { connectedChatGptInference, resolveChatGptPlan },
+          {
+            coordinatedGatewayRequest,
+            failedGatewaySend,
+            receivedGatewayResponse,
+            recordedPlanInference,
+          },
+          { gatewayEnvironment },
+          { externalOAuthMember },
+          { refusedBeforeSending },
+          { HostedAnswerPublicationWait, WorkDeferredError },
+          { unreportedReason },
+        ]) => {
+          return new PurchaseImportRunAgent(
+            this.ctx,
+            purchaseAgentEnvironment(
+              this.env,
+              this.ctx,
+              this.runId(),
+              {
+                agentServices,
+                importRunAgentManifest,
+                coordinatorModelsSchema,
+                connectedChatGptInference,
+                resolveChatGptPlan,
+                coordinatedGatewayRequest,
+                failedGatewaySend,
+                receivedGatewayResponse,
+                recordedPlanInference,
+                gatewayEnvironment,
+                externalOAuthMember,
+                refusedBeforeSending,
+                HostedAnswerPublicationWait,
+                WorkDeferredError,
+                unreportedReason,
+              },
+              (db) => this.executionFenceOnDb(db),
+              () => this.claimToken,
+              (signal, until) => this.turns.beforeTurn(signal, false, until),
+              () => this.turns.checkpointRequested,
+            ),
+          );
+        },
+      )
+      .catch((error) => {
+        this.agent = undefined;
+        throw error;
+      });
+    return this.agent;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (isMaintenanceMode(this.env)) return maintenanceResponse(request);
+    const retired = () =>
+      new Response("Import Run coordinator retired.", { status: 410 });
+    const { pathname } = new URL(request.url);
+    // Only an agent this isolate already constructed for Run work streams
+    // live; opening a cold harness resumes its pending tasks, so every other
+    // observation stays a snapshot of retained storage.
+    const historical = this.ctx.id.name?.startsWith("agent-work:");
+    if (historical && request.method !== "GET") return retired();
+    if (
+      !historical &&
+      request.method === "GET" &&
+      pathname === "/stream" &&
+      this.agent
+    ) {
+      const agent = this.agent;
+      return this.admit(async () => {
+        if (await this.fenced()) return retired();
+        return (await agent).fetch(request);
+      }, retired());
+    }
+    if (request.method === "GET" && pathname === "/pending-intervention") {
+      return this.admit(
+        async () => {
+          if (await this.fenced()) return retired();
+          const { readStoredBrowserInvestigationDoc } =
+            await import("../service/agent-transcript");
+          const doc = readStoredBrowserInvestigationDoc(this.ctx.storage.sql);
+          return Response.json({
+            pendingIntervention: doc?.pendingIntervention ?? null,
+          });
+        },
+        Response.json({ pendingIntervention: null }),
+      );
+    }
+    if (
+      request.method === "GET" &&
+      (pathname === "/" || pathname === "/transcript" || pathname === "/stream")
+    ) {
+      return this.admit(async () => {
+        const { readStoredAgentConversation } =
+          await import("../service/agent-transcript");
+        return Response.json(readStoredAgentConversation(this.ctx.storage.sql));
+      }, Response.json(ABSENT_CONVERSATION));
+    }
+    return this.admit(async () => {
+      if (await this.fenced()) return retired();
+      if (request.method === "POST" && pathname === "/abort") {
+        if (this.agent) return (await this.agent).fetch(request);
+        await this.ctx.storage.put(ABORT_PENDING, true);
+        const { wakeWaitingDispatch } = await this.loadAgentServices();
+        await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+          memberRequested: true,
+        });
+        return Response.json({ aborted: true });
+      }
+      if (request.method === "POST" && pathname === "/signal") {
+        const hasState =
+          this.ctx.storage.sql
+            .exec("SELECT 1 FROM sqlite_master WHERE name = 'cubby_state'")
+            .toArray().length > 0;
+        if (
+          !hasState ||
+          !this.ctx.storage.sql
+            .exec("SELECT 1 FROM cubby_state WHERE key = 'identity'")
+            .toArray().length
+        )
+          return Response.json(
+            { error: "The agent has not started for this run" },
+            { status: 409 },
+          );
+        const body = (await request.json().catch(() => null)) as {
+          signalKind?: string;
+          taskId?: string;
+          key?: string;
+          value?: unknown;
+        } | null;
+        const numericTaskId = Number(body?.taskId);
+        if (
+          !body ||
+          (body.signalKind !== "browser_command" &&
+            body.signalKind !== "member_intervention" &&
+            body.signalKind !== "member_approval") ||
+          typeof body.taskId !== "string" ||
+          !Number.isSafeInteger(numericTaskId) ||
+          numericTaskId <= 0 ||
+          typeof body.key !== "string" ||
+          !body.key ||
+          !body.value ||
+          typeof body.value !== "object"
+        )
+          return Response.json(
+            { error: "Invalid signal payload" },
+            { status: 400 },
+          );
+        if (body.signalKind === "member_intervention") {
+          const { readStoredBrowserInvestigationDoc } =
+            await import("../service/agent-transcript");
+          const doc = readStoredBrowserInvestigationDoc(this.ctx.storage.sql);
+          if (
+            !doc?.pendingIntervention ||
+            doc.pendingIntervention.interventionId !== body.key ||
+            doc.pendingIntervention.taskId !== body.taskId
+          ) {
+            return Response.json(
+              {
+                error:
+                  "No matching pending intervention is waiting on this Run.",
+              },
+              { status: 409 },
+            );
+          }
+          const valueObj = body.value as Record<string, unknown>;
+          if (
+            valueObj.url !== undefined &&
+            (doc.pendingIntervention.kind !== "missing_url" ||
+              valueObj.action !== "continue")
+          ) {
+            return Response.json(
+              {
+                error:
+                  "A replacement URL may only be supplied when continuing a missing_url intervention.",
+              },
+              { status: 400 },
+            );
+          }
+        }
+        await this.ctx.storage.put(
+          `${SIGNAL_PREFIX}${body.signalKind}:${body.key}`,
+          JSON.stringify(body),
+        );
+        const { wakeWaitingDispatch } = await this.loadAgentServices();
+        await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+          memberRequested: true,
+        });
+        return Response.json({ queued: true }, { status: 202 });
+      }
+      if (request.method !== "POST" || pathname !== "/")
+        return new Response("Not found", { status: 404 });
+      const hasState =
+        this.ctx.storage.sql
+          .exec("SELECT 1 FROM sqlite_master WHERE name = 'cubby_state'")
+          .toArray().length > 0;
+      if (
+        !hasState ||
+        !this.ctx.storage.sql
+          .exec("SELECT 1 FROM cubby_state WHERE key = 'identity'")
+          .toArray().length
+      )
+        return Response.json(
+          { error: "The agent has not started for this run" },
+          { status: 409 },
+        );
+      const { agentPromptSchema } =
+        await import("@cubby/schemas/agent-conversation");
+      const parsed = agentPromptSchema.safeParse(
+        await request.json().catch(() => null),
+      );
+      if (!parsed.success)
+        return Response.json({ error: parsed.error.message }, { status: 400 });
+      const operationId = `prompt:${crypto.randomUUID()}`;
+      await this.ctx.storage.put(
+        `${PROMPT_PREFIX}${operationId}`,
+        parsed.data.body,
+      );
+      const { wakeWaitingDispatch } = await this.loadAgentServices();
+      await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
+        memberRequested: true,
+      });
+      return Response.json({ operationId }, { status: 202 });
+    }, retired());
+  }
+
+  async retire(): Promise<{ disposed: boolean }> {
+    assertNotInMaintenance(this.env);
+    const { current } = await this.authorizeRetirement();
+    this.retiring = true;
+    this.fence();
+    await Promise.allSettled(this.admitted);
+    return this.ctx.blockConcurrencyWhile(() => this.dispose(current));
+  }
+
+  /**
+   * A legacy name (a bare session id stored before import Run identities) is
+   * resolved only here, to the one settled Run storing it, and erased without
+   * loading the agent; every execution entry point still refuses it.
+   */
+  private async authorizeRetirement(): Promise<{ current: boolean }> {
+    const { name } = this.ctx.id;
+    if (!name || parseImportRunAgentIdentity(name))
+      return (await this.services()).authorizeRetirement();
+    const { authorizeLegacyRetirement } = await this.loadAgentServices();
+    await authorizeLegacyRetirement(this.env, this.ctx, name);
+    return { current: false };
+  }
+
+  private async dispose(current: boolean): Promise<{ disposed: boolean }> {
+    const keys = await this.ctx.storage.list();
+    const alarm = await this.ctx.storage.getAlarm();
+    const tables = this.ctx.storage.sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      )
+      .toArray()
+      .filter(
+        // KV and protected alarm metadata use public storage APIs. Miniflare
+        // recreates only ctx.id.name in its identity table before every RPC.
+        ({ name }) =>
+          !name.startsWith("sqlite_") &&
+          name !== "__cf_kv" &&
+          name !== "_cf_KV" &&
+          name !== "_cf_METADATA" &&
+          name !== "__miniflare_do_name",
+      );
+    const rows = tables.reduce((count, { name }) => {
+      const identifier = `"${name.replaceAll('"', '""')}"`;
+      const [table] = this.ctx.storage.sql
+        .exec<{ count: number }>(`SELECT count(*) AS count FROM ${identifier}`)
+        .toArray();
+      if (!table) throw new Error("Retirement storage inventory unavailable.");
+      return count + table.count;
+    }, 0);
+    retirementLog.info("storage-inventory", {
+      kvKeys: keys.size,
+      alarmPending: alarm !== null,
+      userTables: tables.length,
+      tableNames: tables.map(({ name }) => name),
+      userRows: rows,
+      disposalAttempted: this.disposalAttempted,
+    });
+    if (!keys.size && !rows && alarm === null)
+      return { disposed: !this.disposalAttempted };
+    if (!current) {
+      // A retired purpose's stored identity cannot open the current agent, and
+      // its settled Run has no turn to abort: erase storage without loading it.
+      // The next call's empty inventory acknowledges the disposal.
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.fence();
+      return { disposed: false };
+    }
+    this.disposalAttempted = true;
+    const agent = await this.loaded();
+    await agent.abortForRetirement();
+    await agent.destroy();
+    // Before destroy's deferred isolate abort runs.
+    this.fence();
+    // Public destroy aborts this isolate. Only a later cold empty inventory acknowledges it.
+    return { disposed: false };
+  }
+
+  async alarm(): Promise<void> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return;
+    if (isMaintenanceMode(this.env)) {
+      await this.ctx.storage.setAlarm(Date.now() + 300_000);
+      return;
+    }
+    const deferred = quietHoursEnd();
+    if (
+      deferred &&
+      !(await this.ctx.storage.get("cubby_admitted")) &&
+      !(await this.ctx.storage.get(ABORT_PENDING)) &&
+      !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 }))
+        .size &&
+      !(await this.ctx.storage.list({ prefix: SIGNAL_PREFIX, limit: 1 })).size
+    ) {
+      await this.ctx.storage.setAlarm(deferred);
+      return;
+    }
+    if (await this.fenced()) return;
+    // Lifecycle alarms remain durable; loading or resuming Pi requires a Run Pass claim.
+    const { wakeWaitingDispatch } = await this.loadAgentServices();
+    await wakeWaitingDispatch(this.env, this.ctx, this.runId());
+  }
+
+  private runUnderClaim<T>(
+    claim: PurchaseCoordinatorClaim,
+    work: () => Promise<T>,
+    refused: T,
+  ): Promise<T> {
+    return this.admit(async () => {
+      if (this.retiring) return refused;
+      const { checkCoordinatorAndFenceDispatch } =
+        await this.loadAgentServices();
+      const { retired } = await checkCoordinatorAndFenceDispatch(
+        this.env,
+        this.ctx,
+        this.runId(),
+        claim.token,
+        claim.generation,
+      );
+      if (!retired) this.liveUntil = Date.now() + NOT_RETIRED_TTL_MS;
+      if (retired || this.retiring) return refused;
+      await this.ctx.storage.put("cubby_admitted", claim.token);
+      this.claimToken = claim.token;
+      this.claimGeneration = claim.generation;
+      this.turns.stopSendingAt(claim.sendBefore);
+      return work();
+    }, refused);
+  }
+
+  async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return { state: "idle" };
+    assertNotInMaintenance(this.env);
+    // Checked and set with no await between, so concurrent RPCs cannot both pass.
+    if (this.activeWork) return { state: "busy" };
+    const page = withInvocationTrace(
+      "purchase-agent.work",
+      () => this.workPage(claim),
+      { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
+    );
+    this.activeWork = page;
+    try {
+      return await page;
+    } finally {
+      if (this.activeWork === page) this.activeWork = undefined;
+    }
+  }
+
+  private workPage(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
+    return this.runUnderClaim<CoordinatorPage>(
+      claim,
+      async () => {
+        const parked = this.turns.parked;
+        if (parked?.state === "waiting" && parked.at > Date.now()) {
+          await this.clearAdmission(claim.token, parked.at);
+          return parked;
+        }
+        const page = this.turns.startPage();
+        try {
+          this.turns.resume();
+          const agent = await this.loaded();
+          await agent.__unsafe_ensureInitialized();
+          if (await this.ctx.storage.get(ABORT_PENDING)) {
+            await agent.fetch(
+              new Request("https://cubby.internal/abort", { method: "POST" }),
+            );
+            await this.ctx.storage.delete(ABORT_PENDING);
+          }
+          const prompts = await this.ctx.storage.list<string>({
+            prefix: PROMPT_PREFIX,
+          });
+          for (const [key, body] of prompts) {
+            await this.executionFence();
+            const response = await agent.fetch(
+              new Request("https://cubby.internal/", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
+                },
+                body: JSON.stringify({ kind: "user", body }),
+              }),
+            );
+            if (!response.ok)
+              throw new Error(
+                `Coordinator refused durable prompt (${response.status}): ${await response.text()}`,
+              );
+            await this.ctx.storage.delete(key);
+          }
+          const reconcileSettledRepairSignals = async () => {
+            if (!this.ctx.id.name?.startsWith("purchase-repair:")) return;
+            const { listPendingPurchaseRepairSignalsForRun } =
+              await this.loadAgentServices();
+            const settled = await listPendingPurchaseRepairSignalsForRun(
+              this.env,
+              this.ctx,
+              this.runId(),
+            );
+            for (const sig of settled) {
+              const suffix = `${sig.signalKind}:${sig.key}`;
+              const alreadyDelivered = await this.ctx.storage.get<boolean>(
+                `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
+              );
+              if (alreadyDelivered) continue;
+              const pendingKey = `${SIGNAL_PREFIX}${suffix}`;
+              const alreadyQueued =
+                await this.ctx.storage.get<string>(pendingKey);
+              if (!alreadyQueued) {
+                await this.ctx.storage.put(pendingKey, JSON.stringify(sig));
+              }
+            }
+          };
+          const drainPendingSignals = async (): Promise<boolean> => {
+            await reconcileSettledRepairSignals();
+            const signals = await this.ctx.storage.list<string>({
+              prefix: SIGNAL_PREFIX,
+            });
+            if (!signals.size) return false;
+            let deliveredAny = false;
+            for (const [key, rawBody] of signals) {
+              await this.executionFence();
+              const suffix = key.slice(SIGNAL_PREFIX.length);
+              const response = await agent.fetch(
+                new Request("https://cubby.internal/signal", {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: rawBody,
+                }),
+              );
+              if (response.status >= 400 && response.status < 500) {
+                // Permanent invalid/stale callback: discard so it cannot poison the queue.
+                await this.ctx.storage.delete(key);
+                continue;
+              }
+              if (!response.ok)
+                throw new Error(
+                  `Coordinator transient signal failure (${response.status}): ${await response.text()}`,
+                );
+              const payload = (await response.json().catch(() => null)) as {
+                result?: string;
+              } | null;
+              const outcome = payload?.result;
+              if (outcome === "delivered") {
+                deliveredAny = true;
+                await this.ctx.storage.put(
+                  `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
+                  true,
+                );
+                await this.ctx.storage.delete(key);
+                continue;
+              }
+              if (
+                outcome === "duplicate" ||
+                outcome === "invalid" ||
+                outcome === "closed" ||
+                outcome === "not_found"
+              ) {
+                // Terminal Pi delivery outcome: do not retry forever.
+                await this.ctx.storage.put(
+                  `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
+                  true,
+                );
+                await this.ctx.storage.delete(key);
+                continue;
+              }
+              throw new Error(
+                `Unexpected durable signal delivery response: ${JSON.stringify(payload)}`,
+              );
+            }
+            return deliveredAny;
+          };
+          await drainPendingSignals();
+          await agent.alarm();
+          // Expiry asks the next unsent model turn to park. A send already in
+          // progress keeps its claim and AbortSignal until the provider settles.
+          let wake = this.turns.parked
+            ? null
+            : await agent.waitUntilParked(page.signal);
+          // Handle callback-before-park: if a signal landed while this page
+          // was settling, deliver it immediately under the same live claim.
+          for (let round = 0; round < 8 && !this.turns.parked; round += 1) {
+            if (!(await drainPendingSignals())) break;
+            await agent.alarm();
+            wake = this.turns.parked
+              ? null
+              : await agent.waitUntilParked(page.signal);
+          }
+          const paused = this.turns.parked;
+          if (paused) {
+            await this.clearAdmission(
+              claim.token,
+              paused.state === "waiting" ? paused.at : undefined,
+            );
+            return paused;
+          }
+          await this.clearAdmission(claim.token, wake?.at);
+          if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
+          return { state: "idle" };
+        } finally {
+          this.turns.finishPage(page);
+        }
+      },
+      { state: "idle" },
+    );
+  }
+
+  private async clearAdmission(token: string, resumeAt?: number) {
+    await this.ctx.storage.transaction(async (tx) => {
+      if ((await tx.get("cubby_admitted")) !== token) return;
+      await tx.delete("cubby_admitted");
+      // The Pass publishes the named wake. Its outstanding claim also keeps
+      // recovery due if the Worker dies before settlement.
+      if (resumeAt !== undefined) await tx.deleteAlarm();
+    });
+    if (this.claimToken === token) {
+      this.claimToken = undefined;
+      this.claimGeneration = undefined;
+    }
+  }
+
+  async dispatch(
+    input: DispatchInput,
+    claim: PurchaseCoordinatorClaim,
+  ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return { accepted: false };
+    assertNotInMaintenance(this.env);
+    return withInvocationTrace(
+      "purchase-agent.dispatch",
+      () =>
+        this.runUnderClaim(
+          claim,
+          async () => {
+            const agent = await this.loaded();
+            await agent.__unsafe_ensureInitialized();
+            const result = await agent.dispatch(input);
+            if (!result.accepted && !(await agent.working()))
+              await this.clearAdmission(claim.token);
+            return result;
+          },
+          { accepted: false },
+        ),
+      { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
+    );
+  }
+}
+
+// The Worker's own Sentry configuration (`withSentry` in cf-server.ts covers
+// the queue consumer); the tag separates the agent's issues.
+export const PurchaseImportRunAgent = Sentry.instrumentDurableObjectWithSentry(
+  (env: Env) => ({
+    ...workerSentryOptions(env),
+    initialScope: { tags: { service: "purchase-agent" } },
+  }),
+  PurchaseImportRunAgentHost,
+);

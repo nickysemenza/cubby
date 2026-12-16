@@ -6,10 +6,10 @@ import { expectStatementBudget } from "tooling/test/statement-budget";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
+import { setInventoryOwnership } from "~/domains/inventory/server/repo/ownership-mutations";
+import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
-import { setInventoryOwnership } from "~/server/domains/inventory/repo/ownership-mutations";
-import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";

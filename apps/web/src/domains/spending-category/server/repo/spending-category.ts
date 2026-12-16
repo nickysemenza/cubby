@@ -1,0 +1,458 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import {
+  type SpendingCategoryCreateInput,
+  type SpendingCategoryUpdateData,
+} from "@cubby/schemas/entities/spendingCategory";
+import { spendingCategoryRawOut as rawSpendingCategoryOut } from "@cubby/schemas/entity-contracts/spendingCategory";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import type { EntityId, ShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  ENTITY_NOT_FOUND_REASON,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
+import { and, inArray, sql } from "drizzle-orm";
+import { uniq } from "es-toolkit";
+import { z } from "zod";
+
+import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
+import { resolveCategoryDecisionField } from "~/domains/inventory/server/repo/stock-tracking";
+import { loadCategoryConnections } from "~/domains/product-category/server/repo/category-connections";
+import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
+import {
+  spendingCategoryRepositoryReadSchema,
+  spendingCategorySchemaBindings,
+} from "~/entity/generated/entity-schema-bindings.spendingCategory.gen";
+import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  inheritedFieldSql,
+  inheritedSourceSql,
+} from "~/server/db/computed/effective-field";
+import type { CategoryDecision } from "~/server/db/computed/product-category-sql";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { productCategory } from "~/server/db/schema";
+import { spendingCategory } from "~/server/db/schema";
+import {
+  type MutationReceipt,
+  defineMutationWriter,
+} from "~/server/entity-kernel/repo/repository";
+import {
+  createEntityCrud,
+  defineRepository,
+  asActor,
+} from "~/server/entity-kernel/repo/repository";
+import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { listScaffold } from "~/server/generic/list/repo/list";
+import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
+import {
+  finalizeMerge,
+  resolveMergeTargets,
+} from "~/server/generic/merge/repo/core";
+import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
+import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
+import {
+  lookupEntityReferences,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+type Row = typeof spendingCategory.$inferSelect;
+
+const inheritedStockTracking = z.object({
+  id: z.string(),
+  fallback: z.boolean().nullable(),
+  source: z.object({ id: z.string() }).nullable(),
+});
+
+/** Each row's declared stock-tracking fallback and the ancestor that decided it. */
+async function stockTrackingFor(
+  db: Database | DrizzleTransaction,
+  rows: readonly Row[],
+) {
+  if (rows.length === 0) return new Map<string, CategoryDecision>();
+  const inherited = z.array(inheritedStockTracking).parse(
+    await unwrapDb(db)
+      .select({
+        id: spendingCategory.id,
+        fallback: inheritedFieldSql("spendingCategory", "stockTracked"),
+        source: inheritedSourceSql("spendingCategory", "stockTracked"),
+      })
+      .from(spendingCategory)
+      .where(
+        inArray(
+          spendingCategory.id,
+          rows.map((row) => row.id),
+        ),
+      ),
+  );
+  const sources = await lookupEntityReferences(
+    db,
+    "spendingCategory",
+    inherited.map((row) => row.source?.id),
+  );
+  return new Map(
+    inherited.map((row) => {
+      const source = row.source ? sources.get(row.source.id) : undefined;
+      return [
+        row.id,
+        {
+          value: row.fallback,
+          id: source?.id ?? null,
+          name: source?.name ?? null,
+        },
+      ];
+    }),
+  );
+}
+
+const categoryRead = {
+  bindings: (bind) => {
+    const tracking = bind.batch(({ db, rows }) => stockTrackingFor(db, rows));
+    const connections = bind.batch(async ({ db }) => {
+      const [mappings, categories] = await Promise.all([
+        loadCategoryConnections(db),
+        unwrapDb(db)
+          .select({
+            id: productCategory.id,
+            code: productCategory.shortcode,
+            emoji: productCategory.emoji,
+          })
+          .from(productCategory)
+          .where(notDeleted(productCategory)),
+      ]);
+      return { mappings, categories };
+    });
+    return [
+      tracking.fields(
+        rawSpendingCategoryOut.pick({
+          stockTracked: true,
+          fieldResolutions: true,
+        }),
+        (row, loaded) => {
+          const stockTracked = resolveCategoryDecisionField(
+            row.stockTracked,
+            loaded.get(row.id) ?? null,
+            "category decision",
+            "spendingCategory",
+          );
+          return {
+            stockTracked: z.boolean().nullable().parse(stockTracked.value),
+            fieldResolutions: { stockTracked },
+          };
+        },
+      ),
+      connections.fields(
+        rawSpendingCategoryOut.pick({ productCategories: true }),
+        (row, { mappings, categories }) => ({
+          productCategories: categories.flatMap((category) => {
+            const mapping = mappings.get(category.id);
+            return mapping?.category?.id === row.shortcode
+              ? [
+                  {
+                    id: parseShortcodeFor("productCategory", category.code),
+                    name: `${mapping.path}${mapping.state === "inherited" ? " (inherited)" : ""}`,
+                    emoji: category.emoji,
+                    inherited: mapping.state === "inherited",
+                  },
+                ]
+              : [];
+          }),
+        }),
+      ),
+    ];
+  },
+} satisfies ListReadOptions<Row>;
+export const spendingCategoryScaffold = listScaffold(
+  "spendingCategory",
+  spendingCategory,
+  {
+    readSchema: spendingCategoryRepositoryReadSchema,
+    read: {
+      ...categoryRead,
+      monthlySpendScope: (shortcode) => ({
+        spendingCategoryId: parseShortcodeFor("spendingCategory", shortcode),
+        includeSubSpendingCategories: true,
+      }),
+    },
+  },
+);
+const crud = createEntityCrud({
+  table: spendingCategory,
+  entity: "spendingCategory",
+  scaffold: spendingCategoryScaffold,
+  output: rawSpendingCategoryOut,
+  toUpdate: (
+    data: Omit<SpendingCategoryUpdateData, "parentId"> & {
+      parentId?: EntityId<"spendingCategory"> | null;
+    },
+  ) => buildPartialUpdateValues(data),
+  auditUpdateFields: [...entityFieldModels.spendingCategory.audit],
+});
+export const getSpendingCategoryByShortcode = crud.getByShortcode;
+/** The category and every live ancestor above it. */
+async function selfAndAncestors(
+  db: Database | DrizzleTransaction,
+  id: EntityId<"spendingCategory">,
+): Promise<Set<string>> {
+  const rows = await unwrapDb(db).execute(
+    sql`WITH RECURSIVE parents AS (
+      SELECT id, "parentId", ARRAY[id] AS path FROM "SpendingCategory" WHERE id = ${id} AND ${notDeleted("SpendingCategory")}
+      UNION ALL SELECT c.id, c."parentId", p.path || c.id FROM "SpendingCategory" c JOIN parents p ON c.id = p."parentId" WHERE ${notDeleted("c")} AND NOT c.id = ANY(p.path)
+    ) SELECT id FROM parents`,
+    "objects",
+  );
+  return new Set(
+    z
+      .array(z.object({ id: z.string() }))
+      .parse(rows)
+      .map((row) => row.id),
+  );
+}
+const ownAncestor = () =>
+  createAppError(
+    "CONSTRAINT_VIOLATION",
+    "A spending category cannot be its own ancestor.",
+  );
+async function resolveParent(
+  db: Database | DrizzleTransaction,
+  code: ShortcodeFor<"spendingCategory"> | null | undefined,
+  child?: EntityId<"spendingCategory">,
+) {
+  if (code === undefined || code === null) return code;
+  const id = await resolveOrThrow(db, "spendingCategory", code);
+  if (child && (await selfAndAncestors(db, id)).has(child)) throw ownAncestor();
+  return id;
+}
+const create = defineMutationWriter({
+  entity: "spendingCategory",
+  read: async (
+    receipt: MutationReceipt<"spendingCategory">,
+    db: Database,
+    _data: SpendingCategoryCreateInput,
+    _actor: ActorContext,
+  ) => ({
+    output: await crud.getByID(db, receipt.entityId),
+    entityId: receipt.entityId,
+  }),
+  write: async (
+    readOutput,
+    db: Database,
+    data: SpendingCategoryCreateInput,
+    actor: ActorContext,
+  ) =>
+    withTransaction(db, async (tx) => {
+      const fields = holdFieldsValues(
+        "spendingCategory",
+        {
+          ...data,
+          parentId: (await resolveParent(tx, data.parentId)) ?? null,
+        },
+        "create",
+      );
+      const row = await insertWithShortcode(
+        tx,
+        "spendingCategory",
+        fields.values,
+      );
+      await fields.settle(tx, actor, row);
+      await logAuditEntry(tx, actor, {
+        entityKind: "spendingCategory",
+        entityId: row.id,
+        action: "create",
+      });
+      return readOutput(
+        { entityId: row.id, shortcode: row.shortcode },
+        async () => ({
+          output: await crud.getByID(tx, row.id),
+          entityId: row.id,
+        }),
+      );
+    }),
+});
+const update = defineMutationWriter({
+  entity: "spendingCategory",
+  read: async (
+    receipt: MutationReceipt<"spendingCategory">,
+    db: Database,
+    _code: ShortcodeFor<"spendingCategory">,
+    _data: SpendingCategoryUpdateData,
+    _actor: ActorContext,
+  ) => ({
+    output: await crud.getByID(db, receipt.entityId),
+    entityId: receipt.entityId,
+  }),
+  write: async (
+    readOutput,
+    db: Database,
+    code: ShortcodeFor<"spendingCategory">,
+    data: SpendingCategoryUpdateData,
+    actor: ActorContext,
+  ) =>
+    withTransaction(db, async (tx) => {
+      const id = await resolveOrThrow(tx, "spendingCategory", code);
+      const receipt = await crud.update(
+        tx,
+        id,
+        { ...data, parentId: await resolveParent(tx, data.parentId, id) },
+        actor,
+        async (_db, receipt) => receipt,
+      );
+      // Moving a category to `not_allowed` is refused while any Expense in it
+      // still links a Product; the error lists them.
+      if (data.productExpectation === "not_allowed")
+        await validateProductPolicy(tx, {
+          inherited: { kind: "spendingCategory", ids: [id] },
+        });
+      return readOutput(receipt, async () => ({
+        output: await crud.getByID(tx, id),
+        entityId: id,
+      }));
+    }),
+});
+/**
+ * Merge is keeper-wins: every reference moves to the keeper and children
+ * reparent under it. The keeper's own name and expectations stay unchanged.
+ */
+
+const spendingCategoryCode = spendingCategorySchemaBindings.id;
+const mergeInput = z.object({
+  keepId: spendingCategoryCode,
+  mergeIds: z.array(spendingCategoryCode).min(1),
+});
+const mergeSummary = z.object({
+  deletedIds: z.array(spendingCategoryCode),
+  merged: z.number().int().nonnegative(),
+  repointed: z.record(z.string(), z.number().int().nonnegative()),
+});
+
+/** Whether any live Expense's effective category is one of the losers. */
+async function reclassifiesExpenses(
+  tx: DrizzleTransaction,
+  loserIds: readonly EntityId<"spendingCategory">[],
+): Promise<boolean> {
+  const rows = await unwrapDb(tx).execute(
+    sql`
+    SELECT 1 FROM "Expense" e
+    WHERE ${notDeleted("e")}
+      AND ${effectiveExpenseSpendingCategorySql("e")} = ANY(${uuidArrayParam(loserIds)})
+    LIMIT 1`,
+    "objects",
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Locks the merge's categories and refuses one that is no longer live. Run it
+ * as a merge transaction's first statement: FK writes that reference a locked
+ * category wait for the merge. A writer that resolved a loser earlier can still
+ * commit a reference after the merge; that accepted race is reported by the
+ * referential-liveness problem and fixed by hand.
+ */
+export async function lockLiveSpendingCategories(
+  db: Database | DrizzleTransaction,
+  ids: readonly EntityId<"spendingCategory">[],
+): Promise<void> {
+  const unique = uniq(ids);
+  const live = await unwrapDb(db)
+    .select({ id: spendingCategory.id })
+    .from(spendingCategory)
+    .where(
+      and(inArray(spendingCategory.id, unique), notDeleted(spendingCategory)),
+    )
+    .orderBy(spendingCategory.id)
+    .for("update");
+  if (live.length !== unique.length)
+    throw createAppError(
+      ENTITY_NOT_FOUND_REASON.spendingCategory,
+      "A spending category in this merge was deleted; reload and choose live categories.",
+    );
+}
+
+async function mergeSpendingCategories(
+  db: Database,
+  input: z.infer<typeof mergeInput>,
+  actor: ActorContext,
+) {
+  const { keepId, loserIds } = await resolveMergeTargets(db, {
+    entity: "spendingCategory",
+    ...input,
+  });
+  return withTransaction(db, async (tx) => {
+    await enterRemovalGate(tx);
+    await lockLiveSpendingCategories(tx, [keepId, ...loserIds]);
+    // A loser above the keeper would reparent the keeper's own chain under it.
+    const lineage = await selfAndAncestors(tx, keepId);
+    if (loserIds.some((id) => lineage.has(id))) throw ownAncestor();
+    // Moving Expense history needs the reviewed preview/apply path
+    // (`spendingCategoryMerge`), which runs this same merge.
+    if (await reclassifiesExpenses(tx, loserIds))
+      assertReviewedSpendingClassification(tx, "spendingCategoryMerge");
+    const repointed = await applyMergePolicy(tx, {
+      entity: "spendingCategory",
+      policy: DECLARED_EDGE_MERGE_POLICIES.spendingCategory,
+      keepId,
+      loserIds,
+      liveOnly: false,
+    });
+    const { removed } = await finalizeMerge(tx, {
+      entity: "spendingCategory",
+      table: spendingCategory,
+      keepId,
+      loserIds,
+      removal: "soft",
+      actor,
+      survivorChanges: { mergedFrom: { from: null, to: loserIds } },
+    });
+    // Lines that moved into a `not_allowed` keeper cannot keep a Product.
+    await validateProductPolicy(tx, {
+      inherited: { kind: "spendingCategory", ids: [keepId] },
+    });
+    return mergeSummary.parse({
+      deletedIds: uniq(input.mergeIds),
+      merged: removed,
+      repointed,
+    });
+  });
+}
+
+export const spendingCategoryRepository = defineRepository("spendingCategory", {
+  schemas: spendingCategorySchemaBindings,
+  lifecycle: {
+    merge: DECLARED_EDGE_MERGE_POLICIES.spendingCategory,
+    delete: DECLARED_EDGE_DELETE_POLICIES.spendingCategory,
+  },
+  scaffold: spendingCategoryScaffold,
+  create: asActor(create),
+  update: asActor(update),
+  merge: {
+    input: mergeInput,
+    output: z.object({
+      spendingCategory: rawSpendingCategoryOut,
+      mergeSummary,
+    }),
+    item: (output) => output.spendingCategory,
+    summary: (output) => output.mergeSummary,
+    execute: async (ctx, input) => {
+      const summary = await mergeSpendingCategories(
+        ctx.db,
+        input,
+        ctx.actorContext,
+      );
+      const keeper = await crud.getByShortcode(ctx.db, input.keepId);
+      if (!keeper)
+        throw new Error("Merged Spending Category keeper disappeared");
+      return {
+        output: { spendingCategory: keeper, mergeSummary: summary },
+        entityId: null,
+        detachedImageKeys: [],
+      };
+    },
+  },
+});

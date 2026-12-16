@@ -16,7 +16,7 @@ flowchart LR
   end
 
   subgraph Worker["Worker cubby (aws:us-west-2)"]
-    HTTP["HTTP / SSR / API / MCP<br/>src/cf-server.ts"]
+    HTTP["HTTP / SSR / API / MCP<br/>src/server/worker/cf-server.ts"]
     QueueH["queue() + scheduled()<br/>cubby-background, cubby-telemetry"]
     Ops["Contracts + operations<br/>+ Entity kernel"]
     Pi["Hosted Pi<br/>PurchaseImportRunAgent DO"]

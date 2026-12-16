@@ -463,7 +463,7 @@ test("documentation and skills stay within word budgets and avoid dated or dupli
 test("Pi workflow prompts stay within character budgets", async () => {
   const rootUrl = pathToFileURL(`${repoRoot}/`);
   const workflowUrl = new URL(
-    "apps/web/src/server/domains/purchase-agent/service/import-run-workflows.ts",
+    "apps/web/src/domains/purchase-agent/server/service/import-run-workflows.ts",
     rootUrl,
   );
   const hooks = registerHooks({

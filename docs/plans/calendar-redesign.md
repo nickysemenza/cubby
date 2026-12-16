@@ -67,10 +67,10 @@ grids **A** with phone agenda **B**, long periods **A + Schedule lanes**, Apple 
   replaces only the docked presentation. Calendar Space peek uses `PeekPopover`, handled on the cell.
 - **All docked hosts migrate:** `SidePanelLayout`; `entity/table/table.tsx` (padding and absolute column);
   `generic-entity-list.tsx` (incl. shelf/contact-sheet asides); `usdafoodlist.tsx`; product- and
-  spending-category lists (custom `renderInspector`); RTable `inspector` hosts: `features/email/mail-coverage.tsx`,
-  `features/run/run-targets.tsx`, `features/run/decision-ledger.tsx`, `features/ai/db-metrics.tsx`,
-  `features/system/pages/fetches-page.tsx`, `features/system/sources/sources-observability.tsx`,
-  `entity/platform/entity-records-tab.tsx`, `entity/platform/entity-manifest-grid.tsx`, `features/ai/decisions-catalog.tsx`.
+  spending-category lists (custom `renderInspector`); RTable `inspector` hosts: `domains/email/ui/mail-coverage.tsx`,
+  `domains/run/ui/run-targets.tsx`, `domains/run/ui/decision-ledger.tsx`, `domains/ai/ui/db-metrics.tsx`,
+  `domains/system/ui/pages/fetches-page.tsx`, `domains/system/ui/sources/sources-observability.tsx`,
+  `entity/platform/entity-records-tab.tsx`, `entity/platform/entity-manifest-grid.tsx`, `domains/ai/ui/decisions-catalog.tsx`.
   One breakpoint. Trailing scroll room so the card never hides the last columns, columns menu or pager. Undo
   toasts clear the card. Hidden in print.
 - **Phone sheet:** new non-modal `Sheet` mode with detents (the primitive has neither today).

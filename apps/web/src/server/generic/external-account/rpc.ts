@@ -4,7 +4,7 @@ import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import type { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import type { z } from "zod";
 
-import type { ShopStatus } from "~/contracts/shop.contract";
+import type { ShopStatus } from "~/domains/shop/shop.contract";
 
 /** A provider account Cubby holds per member: `${provider}:${ledgerPartyId}`. */
 export type ExternalAccountProvider = "shop" | "parcel";

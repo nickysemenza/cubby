@@ -1,11 +1,11 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 
+import { IMAGE_CLOUD_ASK_FEATURE } from "~/domains/image-processing/server/repo/processor-policy";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { answer } from "~/server/db/tables/field-provenance";
-import { IMAGE_CLOUD_ASK_FEATURE } from "~/server/domains/image-processing/repo/processor-policy";
 
 /** Retain synthetic metering in `Answer` for AI usage cost tests (ADR 0036). */
 export async function seedImageAnswerCost(

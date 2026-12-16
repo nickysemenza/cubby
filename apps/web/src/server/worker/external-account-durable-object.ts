@@ -1,10 +1,10 @@
 import type { WebFetchAttemptInput } from "@cubby/schemas/web-fetch";
 
-import { ShopAccountActor } from "~/server/domains/shop/operations/account-actor";
+import { ShopAccountActor } from "~/domains/shop/server/operations/account-actor";
 import type {
   ShopOrderSearch,
   ShopPendingFetchInput,
-} from "~/server/domains/shop/policy/read";
+} from "~/domains/shop/server/policy/read";
 import { ExternalAccountDurableObjectCore } from "~/server/generic/external-account/durable-object";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 import { WEB_FETCH_EGRESS_NAME } from "~/server/generic/web-fetch/rpc";

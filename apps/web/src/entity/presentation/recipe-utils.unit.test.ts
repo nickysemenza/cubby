@@ -3,10 +3,10 @@ import { recipeTopLevel, type SectionIngredient } from "@cubby/schemas/recipe";
 import { testCompleteDataQuality, testShortcode } from "@cubby/schemas/testing";
 import { expect, it } from "vite-plus/test";
 
+import { servingBasisFixture } from "~/domains/recipe/ui/recipe-read.fixtures";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import { servingBasisFixture } from "~/features/recipe/recipe-read.fixtures";
 import { scaleEstimate } from "~/lib/nutrition-estimates";
 import {
   recipeServingBoundsForRead,

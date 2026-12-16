@@ -96,7 +96,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "PRODUCT_HAS_COOKBOOKS",
           label: "cookbooks",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "Cookbook.productId",
           },
@@ -127,7 +127,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "PRODUCT_HAS_LOCATIONS",
           label: "locations",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "Location.productId",
           },
@@ -158,7 +158,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "PRODUCT_HAS_INVENTORY",
           label: "inventory entries",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "InventoryEntry.productId",
           },
@@ -169,7 +169,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A merged product's stock moves onto the survivor; entries in a location the survivor already stocks are summed into the survivor's entry and the absorbed one is soft-deleted.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "foldInventory",
           },
@@ -194,7 +194,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "PRODUCT_HAS_TASKS",
           label: "tasks referencing them",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "Task.subjectProductId",
           },
@@ -225,7 +225,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "PRODUCT_HAS_EXPENSES",
           label: "expenses",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "Expense.productId",
           },
@@ -236,7 +236,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A merged product's ledger lines are re-pointed onto the survivor, logged to the audit trail — net cost and the owned/sold window derive from them.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "moveExpenses",
           },
@@ -266,7 +266,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "CONSTRAINT_VIOLATION",
           label: "garden plantings",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "Planting.sourceProductId",
           },
@@ -392,7 +392,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "CONSTRAINT_VIOLATION",
           label: "original order lines",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "ImportSourceProduct.productId",
           },
@@ -424,7 +424,7 @@ export const { definition, readSchemas } = defineEntityModel(
           reason: "CONSTRAINT_VIOLATION",
           label: "meal food entries",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "MealFoodEntry.productId",
           },
@@ -460,7 +460,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A merged product's hand-entered unit conversions move onto the survivor; one stating a unit pair the survivor already states is dropped — silently when the ratio agrees, and named in the audit trail when it disagrees.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "foldUnitMappings",
           },
@@ -490,7 +490,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A merged product's image associations move onto the survivor, skipping any image already attached to it.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "moveImages",
           },
@@ -523,7 +523,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Absorbed products' conversion projections are discarded; the survivor is marked stale and rebuilt from the merged graph.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "discardConversionCoverage",
           },
@@ -578,7 +578,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Identifiers move onto the survivor. A conflicting source/kind primary survives as a secondary and is named in the response and audit trail.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "moveExternalIds",
           },
@@ -613,11 +613,11 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Product", plural: "Products" },
     route: {
       listColumns: {
-        module: "~/features/product/list-columns",
+        module: "~/domains/product/ui/list-columns",
         export: "productListOverride",
       },
       listReadProjection: {
-        module: "~/features/product/list-read",
+        module: "~/domains/product/ui/list-read",
         export: "productListReadProjection",
       },
       basePath: "products",
@@ -3018,11 +3018,11 @@ Rules:
       ],
       ports: {
         reports: {
-          module: "~/server/domains/product/repo/report-bindings",
+          module: "~/domains/product/server/repo/report-bindings",
           export: "reportBindings",
         },
         fieldEnvelope: {
-          module: "~/server/domains/product/repo/field-envelope",
+          module: "~/domains/product/server/repo/field-envelope",
           export: "projectProductFieldEnvelopes",
           dependencies: {
             cost: ["price"],
@@ -3032,11 +3032,11 @@ Rules:
           },
         },
         repository: {
-          module: "~/server/domains/product/repo/repository",
+          module: "~/domains/product/server/repo/repository",
           export: "productRepository",
         },
         timeline: {
-          module: "~/server/domains/product/repo/movement-timeline",
+          module: "~/domains/product/server/repo/movement-timeline",
           export: "productTimeline",
         },
         search: "document",
@@ -3144,7 +3144,7 @@ export default defineEntity(
                 export: "productPurchaseOut",
               },
               adapter: {
-                module: "~/server/domains/purchase/repo/purchase-products",
+                module: "~/domains/purchase/server/repo/purchase-products",
                 export: "productPurchasesRelationAdapter",
               },
             },
@@ -3242,7 +3242,7 @@ export default defineEntity(
                 export: "productComponentOut",
               },
               adapter: {
-                module: "~/server/domains/product/repo/product-components",
+                module: "~/domains/product/server/repo/product-components",
                 export: "productComponentsRelationAdapter",
               },
               audiences: ["browser", "mcp"],

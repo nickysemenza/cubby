@@ -28,7 +28,7 @@ the generic engine into every domain.
   entity roster.
 - The Work queue is a Relation list over a union of **Work sources**. Each
   domain exports `WorkSource` declarations (reasons, Work family, Executor,
-  link, actions, candidate query); `server/domains/work` composes them
+  link, actions, candidate query); `domains/work/server` composes them
   explicitly (ADR 0019); the generic engine imports no domain module and owns
   admission pruning, the union, search, filters, sorts, Group by, saved views
   with single-pass counts, paging and hydration.

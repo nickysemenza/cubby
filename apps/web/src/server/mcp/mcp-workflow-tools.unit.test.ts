@@ -12,9 +12,9 @@ import type { McpToolCallEvent } from "@cubby/schemas/telemetry";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { dailyIntake } from "~/domains/meal/server/operations.server";
+import { buildRecipeNutrition } from "~/domains/recipe/server/operations/recipe.server";
 import { mock } from "~/lib/test/mock-schema";
-import { dailyIntake } from "~/server/domains/meal/operations.server";
-import { buildRecipeNutrition } from "~/server/domains/recipe/operations/recipe.server";
 
 import { callMcpTool } from "../testing/mcp-test-utils";
 import { createMcpServer } from "./server";

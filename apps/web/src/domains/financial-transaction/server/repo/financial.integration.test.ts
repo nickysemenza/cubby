@@ -1,0 +1,829 @@
+import { type FinancialAccountSourceAlias } from "@cubby/schemas/financial-account";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { testShortcode } from "@cubby/schemas/testing";
+import { sql } from "drizzle-orm";
+import { buildEntity } from "tooling/factories/build";
+import { createRepoEntity } from "tooling/factories/repo";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  createFinancialAccount,
+  financialAccountScaffold,
+  updateFinancialAccount,
+} from "~/domains/financial-account/server/repo/financial-account";
+import { allocationIntegrityDefectSql } from "~/domains/financial-transaction/server/repo/financial-allocation-integrity";
+import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
+import {
+  deletePurchases,
+  readPurchaseById,
+  linkExpensesToPurchase,
+  mergePurchases,
+} from "~/domains/purchase/server/repo/purchase";
+import {
+  recordSourceTransactionRecords,
+  updateSourceTransactionRecords,
+} from "~/domains/transaction-import/server/repo/source-transaction-record";
+import {
+  listSourceTransactionRecords,
+  resolveOccurrenceAccountForManualAcceptance,
+} from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
+import {
+  findOrCreateVendor,
+  readVendorById,
+} from "~/domains/vendor/server/repo/vendor";
+import { getDb } from "~/server/db/helpers/core";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { deleteThroughKernel } from "~/server/testing/entity-kernel";
+
+import {
+  createFinancialTransaction,
+  financialTransactionScaffold,
+  updateFinancialTransaction,
+} from "./financial-transaction";
+
+function requireTestValue<T>(value: T | null | undefined, message: string): T {
+  if (value === null || value === undefined) throw new Error(message);
+  return value;
+}
+
+const account = (name: string, aliases: FinancialAccountSourceAlias[] = []) =>
+  buildEntity("financialAccount", {
+    name,
+    identity: { kind: "credit_card", network: "visa" },
+    cardNumbers: [
+      {
+        last4: "1234",
+        kind: "primary",
+        validFrom: null,
+        validTo: null,
+        note: null,
+      },
+    ],
+    sourceAliases: aliases,
+  });
+
+describe("financial repositories — critical invariants", () => {
+  const ctx = withTestDb();
+
+  it("serializes concurrent account alias claims", async () => {
+    const results = await Promise.allSettled([
+      createFinancialAccount(
+        ctx.db,
+        account("Concurrent Visa A", [
+          {
+            source: "concurrency-test",
+            alias: "Visa A",
+            externalAccountId: "shared-account",
+          },
+        ]),
+        ctx.actor,
+      ),
+      createFinancialAccount(
+        ctx.db,
+        account("Concurrent Visa B", [
+          {
+            source: "concurrency-test",
+            alias: "Visa B",
+            externalAccountId: "shared-account",
+          },
+        ]),
+        ctx.actor,
+      ),
+    ]);
+
+    expect(
+      results.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected).toMatchObject({
+      reason: {
+        reason: "FINANCIAL_ACCOUNT_SOURCE_ALIAS_CONFLICT",
+      },
+    });
+  });
+
+  it("serializes concurrent transaction source-reference claims", async () => {
+    const createdAccount = (
+      await createFinancialAccount(
+        ctx.db,
+        account("Concurrent transaction Visa"),
+        ctx.actor,
+      )
+    ).output;
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "concurrency-test",
+          label: "Synthetic source",
+          fingerprint: "synthetic-race",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Synthetic account",
+            statementDate: "2026-01-01",
+            providerAmount: -10,
+            rawDescription: "Synthetic occurrence",
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const [source] = (await listSourceTransactionRecords(ctx.db, {})).data;
+    if (!source) throw new Error("Synthetic source missing");
+    await resolveOccurrenceAccountForManualAcceptance(
+      ctx.db,
+      source.id,
+      createdAccount.id,
+    );
+    const input = (amount: number) =>
+      buildEntity("financialTransaction", {
+        accountId: createdAccount.id,
+        kind: "purchase",
+        status: "pending",
+        amount,
+        sourceRefs: [{ source: source.source, externalId: source.chargeKey }],
+      });
+
+    const results = await Promise.allSettled([
+      createFinancialTransaction(ctx.db, input(10), ctx.actor),
+      createFinancialTransaction(ctx.db, input(10), ctx.actor),
+    ]);
+
+    expect(
+      results.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected).toMatchObject({
+      reason: {
+        reason: "FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT",
+      },
+    });
+  });
+
+  // Regression: these enum filters were built as sql`col = ANY(${array})`.
+  // Drizzle expands a JS array in a template into a row constructor, so the
+  // query went out as `= ANY(($1))` and postgres rejected it — every filtered
+  // list 500'd, in both the single-value and the multi-value form.
+
+  // Regression: `accountId`/`purchaseId` are `oneOrMany`, so a mixed batch of
+  // real and bogus codes is reachable from the list API and MCP. This must
+  // narrow to what resolves (matching every other list filter's
+  // `resolveAllPresent` convention — locationList, productScaffold) rather than
+  // silently drop the bogus code AND rather than widen to an unfiltered
+  // query. An all-bogus batch still yields nothing, same as before.
+
+  // `oneOrMany`'s array branch has no `.min(1)`, so `[]` is valid filter input
+  // and reaches the repo. It must mean "no constraint on that field" — never
+  // "no constraint at all", which is what an empty cross-product silently
+  // produced when it collapsed `or()` to undefined.
+
+  /**
+   * `SourceTransactionRecord.accountId` is declared `block` in
+   * DECLARED_EDGE_DELETE_POLICIES.financialAccount, and it is the one edge in the
+   * lifecycle registry that fails OPEN. The FK is nullable, so a missing guard
+   * does not throw — the account simply vanishes while live triaged rows keep
+   * pointing at it, silently discarding the triage judgment that put them
+   * there. The comment on the guard records that this check was declared with
+   * nothing enforcing it once already ("neither this guard nor the preview
+   * queried the table") and was fixed with no regression test. Zero accounts
+   * have ever been deleted in production, so the path has never run for real.
+   *
+   * Deliberately a separate account from the transactions test below: reusing
+   * that one would trip the `FinancialTransaction.financialAccountId` block
+   * (`ENTITY_DELETE_BLOCKED`) first and leave this policy unexercised.
+   */
+  it("blocks account deletion while a live statement row still points at it", async () => {
+    const acct = (
+      await createFinancialAccount(
+        ctx.db,
+        account("Statement-blocked"),
+        ctx.actor,
+      )
+    ).output;
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "block-guard.csv",
+          fingerprint: "fp-block-guard",
+          dateKind: "transaction",
+          rowCountDeclared: 1,
+          notes: null,
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Blocked Card",
+            statementDate: "2026-05-04",
+            providerAmount: -10,
+            merchant: "Acme",
+            rawDescription: "ACME",
+            sourceCategory: null,
+            providerStatus: "posted",
+            providerNotes: null,
+          },
+        ],
+        dryRun: false,
+      }),
+      ctx.actor,
+    );
+    const row = (await listSourceTransactionRecords(ctx.db, {})).data[0];
+    expect(row).toBeDefined();
+    await resolveOccurrenceAccountForManualAcceptance(ctx.db, row!.id, acct.id);
+
+    await expect(
+      deleteThroughKernel(ctx.db, ctx.actor, "financialAccount", [acct.id]),
+    ).rejects.toMatchObject({
+      reason: "ENTITY_DELETE_BLOCKED",
+    });
+    // The child survives with its triage intact — the half a fail-open guard
+    // would destroy.
+    const stillThere = (await listSourceTransactionRecords(ctx.db, {})).data[0];
+    expect(stillThere?.accountId).toBe(acct.id);
+
+    // Clearing the blocker lets the same delete through, so the guard is
+    // narrow rather than a blanket refusal.
+    await updateSourceTransactionRecords(
+      ctx.db,
+      {
+        selector: { source: "monarch", externalIds: [row!.externalId] },
+        data: { accountId: null },
+      },
+      ctx.actor,
+    );
+    await expect(
+      deleteThroughKernel(ctx.db, ctx.actor, "financialAccount", [acct.id]),
+    ).resolves.toBeDefined();
+  });
+
+  it("blocks account deletion, retains ambiguous aliases, and preserves purchase-only updates", async () => {
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic claim owner",
+    });
+    const a = (
+      await createFinancialAccount(
+        ctx.db,
+        {
+          ...account("Visa", [
+            { source: "statement", alias: "Visa", externalAccountId: "acct-1" },
+          ]),
+          ledgerPartyId: member.output.id,
+        },
+        ctx.actor,
+      )
+    ).output;
+    await expect(
+      createFinancialAccount(
+        ctx.db,
+        account("Duplicate", [
+          { source: "statement", alias: "Other", externalAccountId: "acct-1" },
+        ]),
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({
+      reason: "FINANCIAL_ACCOUNT_SOURCE_ALIAS_CONFLICT",
+    });
+    const vendorId = await findOrCreateVendor(ctx.db, "Finance test vendor");
+    const purchase = (
+      await createRepoEntity(ctx, "purchase", {
+        date: "2024-01-15",
+        vendorId: (await readVendorById(ctx.db, vendorId)).id,
+        orderId: "finance-1",
+      })
+    ).output;
+    const tx = (
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        purchaseId: purchase.id,
+        kind: "purchase",
+        status: "pending",
+        amount: 10,
+        sourceRefs: [{ source: "statement", externalId: "tx-1" }],
+      })
+    ).output;
+    await expect(
+      deleteThroughKernel(ctx.db, ctx.actor, "financialAccount", [a.id]),
+    ).rejects.toMatchObject({
+      reason: "ENTITY_DELETE_BLOCKED",
+    });
+    await expect(
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        kind: "purchase",
+        status: "pending",
+        amount: 10,
+        sourceRefs: [{ source: "statement", externalId: "tx-1" }],
+      }),
+    ).rejects.toMatchObject({
+      reason: "FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT",
+    });
+    await expect(
+      updateFinancialTransaction(
+        ctx.db,
+        tx.id,
+        { status: "posted" },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({
+      reason: "FINANCIAL_TRANSACTION_POSTED_DATE_REQUIRED",
+    });
+    const updated = await updateFinancialTransaction(
+      ctx.db,
+      tx.id,
+      { purchaseId: null },
+      ctx.actor,
+    );
+    expect(updated.output.purchaseId).toBeNull();
+
+    for (const filters of [
+      { accountId: testShortcode("financialAccount", "FAC-2222") },
+      { purchaseId: testShortcode("purchase", "PUR-2222") },
+    ]) {
+      const filtered = await financialTransactionScaffold.read(ctx.db, {
+        filters,
+        sorts: [],
+        pagination: {
+          pageIndex: 0,
+          pageSize: 100,
+        },
+      });
+      expect(filtered).toMatchObject({ data: [], count: 0 });
+    }
+  });
+
+  it("reconciles settlement separately from Expense spend and re-points/detaches transactions", async () => {
+    const a = (
+      await createFinancialAccount(ctx.db, account("Reconcile Visa"), ctx.actor)
+    ).output;
+    const vendorId = await findOrCreateVendor(ctx.db, "Reconcile Vendor");
+    const { readVendorById } =
+      await import("~/domains/vendor/server/repo/vendor");
+    const vendor = await readVendorById(ctx.db, vendorId);
+    const p1 = (
+      await createRepoEntity(ctx, "purchase", {
+        date: "2024-01-15",
+        vendorId: vendor.id,
+        orderId: null,
+      })
+    ).output;
+    const p2 = (
+      await createRepoEntity(ctx, "purchase", {
+        date: "2024-01-15",
+        vendorId: vendor.id,
+        orderId: "settle-2",
+      })
+    ).output;
+    const expense = await createRepoEntity(ctx, "expense", {
+      date: "2024-01-15",
+      name: "settlement line",
+      trade: "other",
+      costType: "materials",
+      cost: 10,
+      vendor: "Reconcile Vendor",
+      orderId: null,
+      future: false,
+    });
+    await linkExpensesToPurchase(
+      ctx.db,
+      { purchaseId: p1.id, expenseIds: [expense.output.id] },
+      ctx.actor,
+    );
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: p1.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-01-01",
+      amount: 10,
+    });
+    const p1Uuid = parseEntityId(
+      "purchase",
+      requireTestValue(
+        await resolveLiveShortcode(ctx.db, p1.id, "purchase"),
+        "Expected the first purchase shortcode to resolve.",
+      ),
+    );
+    expect(
+      (await readPurchaseById(ctx.db, p1Uuid)).financialReconciliation.status,
+    ).toBe("match");
+    await mergePurchases(
+      ctx.db,
+      { keepId: p1.id, mergeIds: [p2.id] },
+      ctx.actor,
+    );
+    await deleteThroughKernel(ctx.db, ctx.actor, "expense", [
+      expense.output.id,
+    ]);
+    await deletePurchases(ctx.db, [p1.id], ctx.actor);
+    const txs = await (
+      await import("./financial-transaction")
+    ).financialTransactionScaffold.read(ctx.db, {
+      filters: { purchasePresenceFilter: "none" },
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 100 },
+    });
+    expect(txs.data.some((row) => row.purchaseId === null)).toBe(true);
+  });
+
+  it("reports unknown, pending, and mismatch in cents while excluding void and deleted evidence", async () => {
+    const a = (
+      await createFinancialAccount(ctx.db, account("Status Visa"), ctx.actor)
+    ).output;
+    const vendorId = await findOrCreateVendor(ctx.db, "Status Vendor");
+    const vendor = await readVendorById(ctx.db, vendorId);
+
+    const makePurchaseWithExpense = async (
+      orderId: string,
+      cost: number | null,
+    ) => {
+      const purchase = (
+        await createRepoEntity(ctx, "purchase", {
+          date: "2024-01-15",
+          vendorId: vendor.id,
+          orderId,
+        })
+      ).output;
+      const line = await createRepoEntity(ctx, "expense", {
+        date: "2024-01-15",
+        name: `line ${orderId}`,
+        trade: "other",
+        costType: "materials",
+        cost,
+        vendor: vendor.name,
+        orderId,
+        future: false,
+      });
+      await linkExpensesToPurchase(
+        ctx.db,
+        { purchaseId: purchase.id, expenseIds: [line.output.id] },
+        ctx.actor,
+      );
+      const uuid = parseEntityId(
+        "purchase",
+        requireTestValue(
+          await resolveLiveShortcode(ctx.db, purchase.id, "purchase"),
+          "Expected the purchase shortcode to resolve.",
+        ),
+      );
+      return { purchase, uuid };
+    };
+
+    const unknown = await makePurchaseWithExpense("status-unknown", 10);
+    expect(
+      (await readPurchaseById(ctx.db, unknown.uuid)).financialReconciliation,
+    ).toMatchObject({
+      status: "pending",
+      expectedRemainder: 10,
+      delta: null,
+      transactionCount: 0,
+    });
+
+    const unpriced = await makePurchaseWithExpense("status-unpriced", null);
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: unpriced.purchase.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-01-01",
+      amount: 5,
+    });
+    expect(
+      (await readPurchaseById(ctx.db, unpriced.uuid)).financialReconciliation,
+    ).toMatchObject({ status: "unknown", delta: null, transactionCount: 1 });
+
+    // A payment schedule part-way through: one payment posted, one still
+    // planned. Settlement must compare against the INCURRED expense only —
+    // a `future: true` row cannot have settled, so counting it would report a
+    // mismatch for a purchase behaving exactly as intended.
+    const schedule = await makePurchaseWithExpense("status-schedule", 100);
+    const plannedLine = await createRepoEntity(ctx, "expense", {
+      date: "2027-01-15",
+      name: "status-schedule planned payment",
+      trade: "other",
+      costType: "materials",
+      cost: 400,
+      future: true,
+    });
+    await linkExpensesToPurchase(
+      ctx.db,
+      { purchaseId: schedule.purchase.id, expenseIds: [plannedLine.output.id] },
+      ctx.actor,
+    );
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: schedule.purchase.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-01-01",
+      amount: 100,
+    });
+    const scheduled = await readPurchaseById(ctx.db, schedule.uuid);
+    // The displayed total still carries the whole commitment...
+    expect(scheduled.expenseTotal).toBe(500);
+    // ...but settlement only answers for the $100 actually incurred.
+    expect(scheduled.financialReconciliation).toMatchObject({
+      status: "match",
+      delta: 0,
+      postedTotal: 100,
+    });
+
+    const pending = await makePurchaseWithExpense("status-pending", 51.49);
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: pending.purchase.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-01-01",
+      amount: 60.56,
+    });
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: pending.purchase.id,
+      kind: "refund",
+      status: "expected",
+      transactionDate: "2026-01-02",
+      amount: -9.07,
+    });
+    expect(
+      (await readPurchaseById(ctx.db, pending.uuid)).financialReconciliation,
+    ).toMatchObject({
+      status: "pending",
+      postedTotal: 60.56,
+      projectedTotal: 51.49,
+      postedRefundTotal: 0,
+      outstandingTransactionCount: 1,
+    });
+
+    const adjusted = await makePurchaseWithExpense(
+      "status-refund-adjusted",
+      199.26,
+    );
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: adjusted.purchase.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-01-03",
+      amount: 326.36,
+    });
+    const refunds = [
+      { postedDate: "2026-01-04", amount: -100 },
+      { postedDate: "2026-01-05", amount: -27.1 },
+    ];
+    for (const { postedDate, amount } of refunds) {
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        purchaseId: adjusted.purchase.id,
+        kind: "refund",
+        status: "posted",
+        postedDate,
+        amount,
+      });
+    }
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: adjusted.purchase.id,
+      kind: "refund",
+      status: "void",
+      amount: -999,
+    });
+    const deletedRefund = (
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        purchaseId: adjusted.purchase.id,
+        kind: "refund",
+        status: "posted",
+        postedDate: "2026-01-06",
+        amount: -999,
+      })
+    ).output;
+    await deleteThroughKernel(ctx.db, ctx.actor, "financialTransaction", [
+      deletedRefund.id,
+    ]);
+    const adjustedReconciliation = (
+      await readPurchaseById(ctx.db, adjusted.uuid)
+    ).financialReconciliation;
+    expect(adjustedReconciliation).toMatchObject({
+      status: "match",
+      postedRefundTotal: -127.1,
+      transactionCount: 3,
+    });
+    expect(adjustedReconciliation.postedTotal).toBeCloseTo(199.26);
+    expect(adjustedReconciliation.projectedTotal).toBeCloseTo(199.26);
+
+    const mismatch = await makePurchaseWithExpense("status-mismatch", 10);
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: a.id,
+      purchaseId: mismatch.purchase.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-01-03",
+      amount: 12,
+    });
+    const voided = (
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        purchaseId: mismatch.purchase.id,
+        kind: "adjustment",
+        status: "void",
+        amount: 999,
+      })
+    ).output;
+    const deleted = (
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        purchaseId: mismatch.purchase.id,
+        kind: "adjustment",
+        status: "posted",
+        postedDate: "2026-01-04",
+        amount: -2,
+      })
+    ).output;
+    await deleteThroughKernel(ctx.db, ctx.actor, "financialTransaction", [
+      deleted.id,
+    ]);
+    const result = await readPurchaseById(ctx.db, mismatch.uuid);
+    expect(result.expenseTotal).toBe(10);
+    expect(result.financialReconciliation).toMatchObject({
+      status: "mismatch",
+      transactionCount: 1,
+      postedTotal: 12,
+      projectedTotal: 12,
+      delta: 2,
+    });
+    expect(voided.status).toBe("void");
+  });
+
+  it("settles a disposal with an income payout and holds the sign rule on every path", async () => {
+    const a = (
+      await createFinancialAccount(
+        ctx.db,
+        account("Payout Checking"),
+        ctx.actor,
+      )
+    ).output;
+    const vendorId = await findOrCreateVendor(ctx.db, "Payout Marketplace");
+    const vendor = await readVendorById(ctx.db, vendorId);
+
+    // A disposal: a Purchase whose Expense is negative, settled net of fees.
+    const sale = (
+      await createRepoEntity(ctx, "purchase", {
+        date: "2026-07-13",
+        vendorId: vendor.id,
+        orderId: "payout-sale-1",
+        statedTotal: -140.22,
+      })
+    ).output;
+    const proceeds = await createRepoEntity(ctx, "expense", {
+      date: "2026-07-13",
+      name: "nailer selling",
+      trade: "other",
+      costType: "tools",
+      cost: -140.22,
+      vendor: vendor.name,
+      orderId: "payout-sale-1",
+      future: false,
+    });
+    await linkExpensesToPurchase(
+      ctx.db,
+      { purchaseId: sale.id, expenseIds: [proceeds.output.id] },
+      ctx.actor,
+    );
+    const saleUuid = parseEntityId(
+      "purchase",
+      requireTestValue(
+        await resolveLiveShortcode(ctx.db, sale.id, "purchase"),
+        "Expected the sale purchase shortcode to resolve.",
+      ),
+    );
+
+    // The payout is an inflow recorded as income, and it may link.
+    const payout = (
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        purchaseId: sale.id,
+        kind: "income",
+        status: "posted",
+        postedDate: "2026-07-16",
+        amount: -140.22,
+        sourceRefs: [{ source: "statement", externalId: "payout-1" }],
+      })
+    ).output;
+    expect(payout.purchaseId).toBe(sale.id);
+
+    const settled = await readPurchaseById(ctx.db, saleUuid);
+    expect(settled.financialReconciliation).toMatchObject({
+      status: "match",
+      delta: 0,
+      postedTotal: -140.22,
+      transactionCount: 1,
+      // income is settlement evidence but never a refund — keeping these apart
+      // is why the payout is not filed as kind "refund".
+      postedRefundTotal: 0,
+    });
+    expect(settled.reconciliation).toBe("match");
+
+    // Update path: a linked payout may not flip to an outflow. This path is
+    // guarded only by the repo check — the update schema carries no refinement.
+    await expect(
+      updateFinancialTransaction(
+        ctx.db,
+        payout.id,
+        { amount: 140.22 },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Update path: a kind outside the allowlist may not stay linked.
+    await expect(
+      updateFinancialTransaction(ctx.db, payout.id, { kind: "fee" }, ctx.actor),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    const defects = await getDb(ctx.db).execute(
+      sql`SELECT ft.id FROM "FinancialTransaction" ft
+      WHERE ft.shortcode = ${payout.id} AND ${allocationIntegrityDefectSql("ft")}`,
+      "objects",
+    );
+    expect(defects).toEqual([]);
+  });
+
+  // Provider and owner filter accounts without collapsing distinct balances.
+  it("allows independent balances and cards at the same provider", async () => {
+    const vendor = await readVendorById(
+      ctx.db,
+      await findOrCreateVendor(ctx.db, "Stored Value Vendor"),
+    );
+    const member = async (name: string) =>
+      requireTestValue(
+        (
+          await createLedgerParty(
+            ctx.db,
+            { name, kind: "member", notes: null },
+            ctx.actor,
+          )
+        ).output,
+        "expected member",
+      ).id;
+    const [memberA, memberB] = [
+      await member("Stored Value Member A"),
+      await member("Stored Value Member B"),
+    ];
+    const storedValue = (name: string, owner: string | null) =>
+      createRepoEntity(ctx, "financialAccount", {
+        name,
+        identity: { kind: "stored_value" },
+        providerVendorId: vendor.id,
+        ledgerPartyId: owner,
+      });
+
+    const a = (await storedValue("Credit A", memberA)).output;
+    const b = (await storedValue("Credit B", memberB)).output;
+    const shared = (await storedValue("Shared card", null)).output;
+    expect(a.providerVendorId).toBe(vendor.id);
+    expect(a.providerVendorName).toBe("Stored Value Vendor");
+
+    const rewards = (await storedValue("Separate rewards A", memberA)).output;
+    // Multiple household balances are also independent.
+    await expect(storedValue("Shared card 2", null)).resolves.toBeDefined();
+
+    await expect(
+      createRepoEntity(ctx, "financialAccount", {
+        ...account("Provider on a credit card"),
+        providerVendorId: vendor.id,
+      }),
+    ).resolves.toBeDefined();
+    await expect(
+      updateFinancialAccount(
+        ctx.db,
+        b.id,
+        { identity: { kind: "cash" } },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/fixed at creation/);
+
+    for (const [owner, expected] of [
+      [memberA, [a.id, rewards.id]],
+      [memberB, [b.id]],
+    ] as const) {
+      const resolved = await financialAccountScaffold.read(ctx.db, {
+        filters: { providerVendorId: [vendor.id], ledgerPartyId: [owner] },
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+      });
+      expect(resolved.data.map((row) => row.id).sort()).toEqual(
+        [...expected].sort(),
+      );
+    }
+
+    // Deleting one balance leaves its siblings available.
+    await deleteThroughKernel(ctx.db, ctx.actor, "financialAccount", [a.id]);
+    await expect(storedValue("Credit A new", memberA)).resolves.toBeDefined();
+    expect(shared.ledgerPartyId).toBeNull();
+  });
+});

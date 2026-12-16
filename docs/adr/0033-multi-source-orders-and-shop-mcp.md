@@ -8,7 +8,7 @@ Cubby's purchase pipeline assumes Gmail is the primary source of order details. 
 
 Live probing against `https://mcp.shop.com` and `https://accounts.shop.app` established six constraints:
 
-- The server speaks the same stateless MCP protocol version that Cubby already pins in `apps/web/src/server/domains/purchase-agent/service/cubby-mcp.ts`.
+- The server speaks the same stateless MCP protocol version that Cubby already pins in `apps/web/src/domains/purchase-agent/server/service/cubby-mcp.ts`.
 - `accounts.shop.app` has no dynamic client registration endpoint. It advertises Client ID Metadata Documents (`client_id_metadata_document_supported: true`), and Shopify's `@shopify/shop` CLI ships a pre-registered public `client_id` (`5c733ab2-1903-400a-891e-7ba20c09e2a3`) that works with OAuth device flow.
 - `search_orders` returns `orders[]` with `source: "shopify"` or `source: "email"`, plus standalone `shipments[]`, capped at 10 items per page with no server-side source filter. `get_order` returns the same payload as `search_orders`.
 - `source: "shopify"` orders include line unit prices, `gid://shopify/ProductVariant/...` IDs, `cdn.shopify.com` images, `seller.domain`, `seller.myshopify_domain`, `shopify_order_id`, a signed `permalink_url`, and one grand total. They omit printed merchant order numbers, tax, shipping, discount breakdown rows, and payment instruments.
@@ -26,13 +26,13 @@ Declare one static `ORDER_SOURCE_DESCRIPTORS` table keyed by `importSourceKind` 
 - `shipmentTrust`: whether carrier claims need an embedded link proof and whether Run-bound background capture is allowed.
 - `paymentProcessorHint`: optional bank processor tag such as `shopify` for matching tagged bank charges like `SP `.
 
-Change `extractedOrderInput` in `packages/schemas/src/extracted-order.ts` from a required `mail` field to a discriminated `source` union so Pi and deterministic adapters share one source-agnostic writer contract. Delete retired `VendorAccount.cursor` fields and leftover `browser_order` writer shims before adding `shop_order`. Keep Shopify-specific parsing inside `apps/web/src/server/domains/shop/`.
+Change `extractedOrderInput` in `packages/schemas/src/extracted-order.ts` from a required `mail` field to a discriminated `source` union so Pi and deterministic adapters share one source-agnostic writer contract. Delete retired `VendorAccount.cursor` fields and leftover `browser_order` writer shims before adding `shop_order`. Keep Shopify-specific parsing inside `apps/web/src/domains/shop/server/`.
 
 ### 2. Multi-source convergence and money booking
 
-Update accepted-observation selection in `apps/web/src/server/domains/purchase-money/repo/order-purchase-event.ts` to rank complete observations by `authorityTier` before `createdAt`. A complete itemized breakdown with no lump `other_adjustment` outranks a lump-adjustment source regardless of arrival order, while `createdAt` breaks ties within the same tier.
+Update accepted-observation selection in `apps/web/src/domains/purchase-money/server/repo/order-purchase-event.ts` to rank complete observations by `authorityTier` before `createdAt`. A complete itemized breakdown with no lump `other_adjustment` outranks a lump-adjustment source regardless of arrival order, while `createdAt` breaks ties within the same tier.
 
-Emit the difference between a Shop order total and its line sum as a signed `other_adjustment` line, never `unclassified`, so booking completes without a paid classification call. Update `apps/web/src/server/domains/purchase-money/policy/retained-payments.ts` so one aggregate `{ total, tender: "unknown" }` payment row is compatible with any multi-leg payment set summing to the same total.
+Emit the difference between a Shop order total and its line sum as a signed `other_adjustment` line, never `unclassified`, so booking completes without a paid classification call. Update `apps/web/src/domains/purchase-money/server/policy/retained-payments.ts` so one aggregate `{ total, tender: "unknown" }` payment row is compatible with any multi-leg payment set summing to the same total.
 
 Compute the `SourceOrderObservation` checksum strictly from canonical financial order facts: seller, placement timestamp, currency, grand total, line items, unit prices, and quantities. Exclude `status`, `delivery_status`, and `fulfillment.events` so delivery polling never appends duplicate order observations.
 
@@ -47,7 +47,7 @@ Carry a generic `orderAliases` array of `{ source, kind, value }` entries on `So
 
 ### 4. Aggregator purchaser proof and email-source linking
 
-Add an `authenticated_aggregator_account` basis in `apps/web/src/server/domains/purchase-import/policy/purchaser-evidence.ts`. A `source: "shopify"` order synced from a member's own connected Shop account attributes automatically to that member's `ledgerPartyId`.
+Add an `authenticated_aggregator_account` basis in `apps/web/src/domains/purchase-import/server/policy/purchaser-evidence.ts`. A `source: "shopify"` order synced from a member's own connected Shop account attributes automatically to that member's `ledgerPartyId`.
 
 Keep Shop `source: "email"` records out of purchase booking, since they carry no totals or payment status. Still materialize them in `shopOrder`, link them to any matching existing `Purchase` and `Shipment` as a booking no-op, and emit unlinked ones as `OrderCoverageLead` targets for scoped Gmail import. When a real Gmail order email arrives for a `Purchase` already booked by a Shop `source: "shopify"` order, link it to the same `Purchase`: under `authorityTier`, a complete Gmail breakdown upgrades Shop's lump `other_adjustment` into exact tax, shipping, discount, printed `orderId`, and payment tender facts without changing total spend or creating a second `Purchase`, and becomes a booking no-op when Shop already had an exact line match with no adjustment.
 
@@ -70,7 +70,7 @@ Add two narrow live Shop operations on Cubby MCP:
 
 Do not proxy unauthenticated Shop catalog search tools, `ask_business`, or any cart, checkout, or spend tool through Cubby MCP.
 
-Add `shop_order` to `shipmentEvidenceSource` with Run-bound background authority so `filters.status: "in_progress"` polls ingest tracking snapshots from `source: "shopify"`, `source: "email"`, and standalone `shipments[]` into `ShipmentObservation`. Generalize `Mail coverage` in `apps/web/src/server/domains/purchase-import/repo/gmail/mail-coverage.ts` into cross-source `Order coverage`, using Shop's `source: "email"` orders as targeted Vendor plus date-window Gmail backfill leads.
+Add `shop_order` to `shipmentEvidenceSource` with Run-bound background authority so `filters.status: "in_progress"` polls ingest tracking snapshots from `source: "shopify"`, `source: "email"`, and standalone `shipments[]` into `ShipmentObservation`. Generalize `Mail coverage` in `apps/web/src/domains/purchase-import/server/repo/gmail/mail-coverage.ts` into cross-source `Order coverage`, using Shop's `source: "email"` orders as targeted Vendor plus date-window Gmail backfill leads.
 
 ### Out of initial scope
 

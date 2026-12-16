@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { Page } from "~/entity/page/page";
 import {
   type UiCatalogSearch,
   uiCatalogSearchSchema,
-} from "~/features/system/ui-catalog/search";
-import { UiCatalogPage } from "~/features/system/ui-catalog/ui-catalog-page";
+} from "~/domains/system/ui/ui-catalog/search";
+import { UiCatalogPage } from "~/domains/system/ui/ui-catalog/ui-catalog-page";
+import { Page } from "~/entity/page/page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/system/ui")({

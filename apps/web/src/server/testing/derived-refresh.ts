@@ -3,14 +3,14 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { releaseId, usdaReleaseObjectName } from "@cubby/usda/release";
 import { fromPartial } from "@total-typescript/shoehorn";
 
+import { productFoodCompute } from "~/domains/product/server/repo/read-facts";
+import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
+import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
+import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 import { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
-import { productFoodCompute } from "~/server/domains/product/repo/read-facts";
-import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import { commitRecipeTotals } from "~/server/domains/recipe/repo/totals";
-import type { UsdaReleaseRpc } from "~/server/domains/usda-release/operations/rpc";
 import {
   type DerivedAdapter,
   type DerivedComputes,
@@ -190,7 +190,7 @@ export async function drainDerivedPage(
 /** Settle derived marks with an optional recipe costing seam (a USDA fixture). */
 export async function drainRecipeRefreshJobs(
   db: Database,
-  costing?: import("~/server/domains/recipe/repo/recipe-costing").RecipeCostingService,
+  costing?: import("~/domains/recipe/server/repo/recipe-costing").RecipeCostingService,
   maxPages = 1_000,
 ): Promise<void> {
   if (!costing) return drainStoredDerived(db, maxPages);

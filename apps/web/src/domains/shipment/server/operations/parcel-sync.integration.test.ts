@@ -16,6 +16,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  memberImportWorld,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import {
   mergeShipment,
   recordShipmentEvidence,
 } from "~/domains/shipment/server/repo/evidence";
@@ -45,10 +49,6 @@ import {
   shipmentTrackingLink,
   shipmentTrackingRegistration,
 } from "~/server/db/schema";
-import {
-  memberImportWorld,
-  retainedMailFixture,
-} from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import type {
   ExternalAccountJsonObject,
   ExternalAccountState,

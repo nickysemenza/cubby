@@ -52,6 +52,8 @@ import {
 } from "@earendil-works/pi-ai";
 import { z } from "zod";
 
+import { getVerifiedImageRendition } from "~/domains/image/server/repo/image-identification";
+import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
@@ -105,8 +107,6 @@ import {
   getR2PublicUrl,
 } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
-import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
-import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 import { call, traced, Wave } from "~/server/lib/effect-runtime";
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { UpcProductSource } from "~/contracts/upc.contract";
+import type { UpcProductSource } from "~/domains/product/upc.contract";
 
 interface ExternalProductData {
   name: string;

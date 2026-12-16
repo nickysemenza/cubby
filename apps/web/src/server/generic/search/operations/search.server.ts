@@ -4,7 +4,7 @@ import type { z } from "zod";
 import {
   searchContract,
   searchStreamsContract,
-} from "~/contracts/search.contract";
+} from "~/domains/search/search.contract";
 import type { Database } from "~/server/db";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";

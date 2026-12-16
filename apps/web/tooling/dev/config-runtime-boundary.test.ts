@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { typeChecker } from "cubby/tooling/type-checker";
+import { isServerModule } from "../web-paths.ts";
 import { productionWorker } from "../../cloudflare.config.ts";
 import { durableSqlBinding } from "../../src/server/durable-sql-rpc.ts";
 import { test } from "vite-plus/test";
@@ -40,7 +41,7 @@ test("repository list tracing stays independent of Worker Env consumers", () => 
       [typeChecker, "--listFilesOnly", "-p", config],
       { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
     ).split("\n");
-    const server = path.join(root, "src/server/");
+    const src = path.join(root, "src/");
     const contracts = new Set([
       "observability/list-read-tracing.ts",
       "observability/tracing.ts",
@@ -48,8 +49,10 @@ test("repository list tracing stays independent of Worker Env consumers", () => 
       "generic/derived/repo/read-context.ts",
     ]);
     const leaks = files
-      .filter((file) => file.startsWith(server))
-      .map((file) => file.slice(server.length))
+      .filter((file) => file.startsWith(src))
+      .map((file) => file.slice(src.length))
+      .filter(isServerModule)
+      .map((file) => file.replace(/^server\//u, ""))
       .filter((file) => !contracts.has(file));
     assert.deepEqual(
       leaks.slice(0, 10),
@@ -127,7 +130,10 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
 // graph in Node or pulling implementations into the ambient Env compiler graph.
 test("configured live exports match the actual Worker re-exports", () => {
   const root = path.resolve(import.meta.dirname, "../..");
-  const source = readFileSync(path.join(root, "src/cf-server.ts"), "utf8");
+  const source = readFileSync(
+    path.join(root, "src/server/worker/cf-server.ts"),
+    "utf8",
+  );
   const actual = [
     ...source.matchAll(/export\s*\{([^}]+)\}\s*from\s*["'][^"']+["']/gu),
   ]

@@ -18,8 +18,8 @@ import {
   product,
   run as runTable,
 } from "~/server/db/schema";
-import { listPhotoRunImages } from "~/server/domains/photo-import/repo/run/proposals";
-import { listImageSightings } from "~/server/domains/image/repo/image";
+import { listPhotoRunImages } from "~/domains/photo-import/server/repo/run/proposals";
+import { listImageSightings } from "~/domains/image/server/repo/image";
 import { listDescribeImageJobs } from "../test/convergence-harness";
 import { buildScenarioDatabase } from "./context";
 

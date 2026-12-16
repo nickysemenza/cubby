@@ -476,11 +476,11 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/vendor-account/repo/report-bindings",
+        module: "~/domains/vendor-account/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/vendor-account/repo/vendor-account",
+        module: "~/domains/vendor-account/server/repo/vendor-account",
         export: "vendorAccountRepository",
       },
     },

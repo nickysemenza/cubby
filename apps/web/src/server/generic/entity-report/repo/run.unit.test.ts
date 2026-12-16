@@ -6,8 +6,8 @@ import {
 } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { RunDetail } from "~/contracts/run.contract";
-import { importReportBlocks } from "~/server/domains/run/repo/report-run";
+import type { RunDetail } from "~/domains/run/run.contract";
+import { importReportBlocks } from "~/domains/run/server/repo/report-run";
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 const RUN_ID = shortcode("RUN-4K7M");

@@ -5,9 +5,9 @@ import { eq, sql } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { emailClassificationObservation } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
-import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
-import { emailReviewsRead } from "~/server/domains/email/repo/email-decision-sql";
-import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";
+import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import { emailReviewsRead } from "~/domains/email/server/repo/email-decision-sql";
+import { appendEmailReview } from "~/domains/email/server/repo/email-review-write";
 
 type EmailLinkDecision = Omit<
   Parameters<typeof publishEmailLinkDecision>[1],

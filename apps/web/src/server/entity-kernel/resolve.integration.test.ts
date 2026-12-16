@@ -2,9 +2,9 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { resolveOrCreatePlants } from "~/domains/plant/server/repo/plant";
 import { getDb } from "~/server/db/helpers/core";
 import { ingredient } from "~/server/db/schema";
-import { resolveOrCreatePlants } from "~/server/domains/plant/repo/plant";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity, resolveEntity } from "~/server/entity-kernel/execute";
 import {

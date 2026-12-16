@@ -105,7 +105,7 @@ export type ProjectKind = z.infer<typeof projectKindSchema>;
  * It lives here, in the dependency-light schema package, because the same
  * number has to hold on both sides of the wire — server folds
  * (repo/project/subtree.ts) and the client walks over the rows they produce
- * (features/project/project-forest.ts) — and three copies of a magic 100 is how
+ * (domains/project/ui/project-forest.ts) — and three copies of a magic 100 is how
  * they drift.
  */
 export const MAX_PROJECT_TREE_DEPTH = 100;

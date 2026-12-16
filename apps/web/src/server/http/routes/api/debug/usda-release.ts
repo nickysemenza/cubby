@@ -1,10 +1,10 @@
 import { getErrorMessage } from "@cubby/shared";
 
+import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
+import { activeUsdaRelease } from "~/domains/usda-release/server/service/client";
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 import { db } from "~/server/db";
-import type { UsdaReleaseRpc } from "~/server/domains/usda-release/operations/rpc";
-import { activeUsdaRelease } from "~/server/domains/usda-release/service/client";
 import {
   API_AUTH,
   authenticate,
@@ -98,7 +98,7 @@ export const handlers: HttpRouteHandlers<
       // Lazy: product orchestration stays off the first-request bundle.
       const [{ USDAClient }, { advanceProductUsdaLinks }] = await Promise.all([
         import("~/server/clients/usda"),
-        import("~/server/domains/usda-food/service/usda-link-advance.service"),
+        import("~/domains/usda-food/server/service/usda-link-advance.service"),
       ]);
       return {
         ...status,

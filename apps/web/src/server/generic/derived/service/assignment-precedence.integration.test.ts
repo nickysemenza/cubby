@@ -8,8 +8,8 @@ import { z } from "zod";
 import {
   createExpense,
   updateExpense,
-} from "~/server/domains/expense/repo/crud";
-import { updateProduct } from "~/server/domains/product/repo/crud";
+} from "~/domains/expense/server/repo/crud";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";

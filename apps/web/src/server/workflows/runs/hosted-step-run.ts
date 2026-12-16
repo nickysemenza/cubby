@@ -1,8 +1,8 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 
+import type { RunRow } from "~/domains/run/server/repo/ai-work-state";
+import { advanceStepRun } from "~/domains/run/server/service/step-run";
 import type { Database } from "~/server/db";
-import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
-import { advanceStepRun } from "~/server/domains/run/service/step-run";
 
 export function advanceHostedStepRun(
   db: Database,

@@ -16,8 +16,8 @@ import {
 } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { installFeatures } from "~/domains/registry";
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
-import { installFeatures } from "~/features/registry";
 import { reportAdaptiveLayout } from "~/ui/data-ink/table/adaptive-layout";
 import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
 import {

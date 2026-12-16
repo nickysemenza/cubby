@@ -1,7 +1,7 @@
 import {
   sourceObservationColumns,
   sourceObservationFrom,
-} from "~/server/domains/transaction-import/repo/source-observation-state";
+} from "~/domains/transaction-import/server/repo/source-observation-state";
 import { createPostgresPool } from "../db/postgres-pool";
 import { makeMcpCaller } from "./mcp-caller";
 import { attachRecorder } from "playwright-recorder-plus";
@@ -23,11 +23,11 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 
-import { mergeProducts } from "~/server/domains/product/repo/merge";
+import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { financialAccount, sourceTransactionRecord } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
+import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 

@@ -1,7 +1,7 @@
+import { ReceiveArrival } from "~/domains/home/ui/arriving";
+import { useHouseholdPulse } from "~/domains/home/ui/household-pulse";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
-import { ReceiveArrival } from "~/features/home/arriving";
-import { useHouseholdPulse } from "~/features/home/household-pulse";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 

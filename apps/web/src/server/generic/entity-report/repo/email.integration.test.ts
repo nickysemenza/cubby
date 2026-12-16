@@ -7,6 +7,18 @@ import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { emailScaffold } from "~/domains/email/server/repo/email";
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { emailReviewReport } from "~/domains/email/server/repo/report-email";
+import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { productScaffold } from "~/domains/product/server/repo/crud";
+import { queueSearchClassification } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
+import {
+  retainAcceptedSourceFixture,
+  startAgentRunFixture,
+} from "~/domains/purchase-import/server/service/import-run.fixtures";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -21,18 +33,6 @@ import {
   purchase as purchaseTable,
   run,
 } from "~/server/db/schema";
-import { emailScaffold } from "~/server/domains/email/repo/email";
-import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
-import { emailReviewReport } from "~/server/domains/email/repo/report-email";
-import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { productScaffold } from "~/server/domains/product/repo/crud";
-import { queueSearchClassification } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
-import {
-  retainAcceptedSourceFixture,
-  startAgentRunFixture,
-} from "~/server/domains/purchase-import/service/import-run.fixtures";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   createProductFixture,
   makeProductInput,

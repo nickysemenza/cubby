@@ -20,21 +20,21 @@ import type {
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
 import { describe, expect, it } from "vite-plus/test";
 
-import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
-import { financialAccountScaffold } from "~/server/domains/financial-account/repo/financial-account";
-import { financialTransactionScaffold } from "~/server/domains/financial-transaction/repo/financial-transaction";
-import { imageScaffold } from "~/server/domains/image/repo/image";
-import { ingredientScaffold } from "~/server/domains/ingredient/repo/search";
-import { ledgerPartyScaffold } from "~/server/domains/ledger-party/repo/ledger-party";
-import { locationScaffold } from "~/server/domains/location/repo/crud";
-import type { LocationFilters } from "~/server/domains/location/repo/internal-types";
-import { mealScaffold } from "~/server/domains/meal/repo/crud";
-import { productScaffold } from "~/server/domains/product/repo/crud";
-import { projectScaffold } from "~/server/domains/project/repo/lookup";
-import { purchaseScaffold } from "~/server/domains/purchase/repo/purchase";
-import { recipeScaffold } from "~/server/domains/recipe/repo/crud";
-import type { RecipeFilters } from "~/server/domains/recipe/repo/internal-types";
-import { taskScaffold } from "~/server/domains/task/repo/lookup";
+import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
+import { financialAccountScaffold } from "~/domains/financial-account/server/repo/financial-account";
+import { financialTransactionScaffold } from "~/domains/financial-transaction/server/repo/financial-transaction";
+import { imageScaffold } from "~/domains/image/server/repo/image";
+import { ingredientScaffold } from "~/domains/ingredient/server/repo/search";
+import { ledgerPartyScaffold } from "~/domains/ledger-party/server/repo/ledger-party";
+import { locationScaffold } from "~/domains/location/server/repo/crud";
+import type { LocationFilters } from "~/domains/location/server/repo/internal-types";
+import { mealScaffold } from "~/domains/meal/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/crud";
+import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
+import { recipeScaffold } from "~/domains/recipe/server/repo/crud";
+import type { RecipeFilters } from "~/domains/recipe/server/repo/internal-types";
+import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { mockWhereDatabase, renderWhereSql } from "~/server/testing/mock-db";
 
 /**

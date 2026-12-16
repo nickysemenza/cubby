@@ -43,7 +43,7 @@ export const declaredLinkEdges = [
           reason: "PRODUCT_HAS_PURCHASE_LINKS",
           label: "purchase links",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "EntityLink[purchaseProduct].to",
           },
@@ -54,7 +54,7 @@ export const declaredLinkEdges = [
           description:
             "A merged product's purchase links move onto the survivor, skipping orders the survivor is already recorded against.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "movePurchaseLinks",
           },
@@ -141,7 +141,7 @@ export const declaredLinkEdges = [
           reason: "PRODUCT_HAS_PROJECT_USES",
           label: "project uses",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "EntityLink[projectTool].to",
           },
@@ -152,7 +152,7 @@ export const declaredLinkEdges = [
           description:
             "A merged product's project-use history moves onto the survivor, skipping projects the survivor is already recorded on.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "foldProjectUses",
           },
@@ -194,7 +194,7 @@ export const declaredLinkEdges = [
           description:
             "A garden entry outlives the planting it described; only that association is detached.",
           before: {
-            module: "~/server/domains/garden/repo/repository",
+            module: "~/domains/garden/server/repo/repository",
             export: "plantingDeleteEdgeHandlers",
             member: "auditMemberships",
           },
@@ -240,7 +240,7 @@ export const declaredLinkEdges = [
           description:
             "A merged kit's own component list moves onto the survivor; a part both kits list at the SAME quantity is deduped, and one they list at different quantities refuses the merge rather than inventing or destroying units.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "moveKitComponents",
           },
@@ -256,7 +256,7 @@ export const declaredLinkEdges = [
           reason: "PRODUCT_HAS_KIT_LINKS",
           label: "kits it's listed inside",
           handler: {
-            module: "~/server/domains/product/repo/crud",
+            module: "~/domains/product/server/repo/crud",
             export: "refuseProductDeletion",
             argument: "EntityLink[productComponent].to",
           },
@@ -267,7 +267,7 @@ export const declaredLinkEdges = [
           description:
             "Kits that listed a merged product as a part now list the survivor; where one kit listed both, the two quantities are summed into the survivor's row and the absorbed one is soft-deleted.",
           handler: {
-            module: "~/server/domains/product/repo/merge",
+            module: "~/domains/product/server/repo/merge",
             export: "productMergeEdgeHandlers",
             member: "moveComponentMemberships",
           },

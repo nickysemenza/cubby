@@ -1,8 +1,8 @@
 import { vi } from "vite-plus/test";
 
+import { createPendingImageRecord } from "~/domains/image/server/repo/image";
+import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
 import type { Database } from "~/server/db";
-import { createPendingImageRecord } from "~/server/domains/image/repo/image";
-import { productionImageStoragePorts } from "~/server/domains/image/repo/image-storage";
 
 /** A 1×1 opaque PNG: renders, so staged-upload binding accepts it. */
 export const ONE_PIXEL_PNG = Uint8Array.from(

@@ -1,0 +1,501 @@
+/** Failure: the cap measurement skips an original attachment's descriptor
+ * while the adapter re-emits it as text, so a long filename pushes the
+ * agent's text past the cap and Pi cuts the read. */
+import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
+import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  fitMailRead,
+  mailReadContent,
+} from "~/domains/purchase-import/server/repo/gmail/read-content";
+import { wrapAiGatewayError } from "~/server/ai/gateway-error";
+import { createAppError } from "~/server/errors/app-error";
+import { describeToolError } from "~/server/mcp/tools/tool-error";
+
+import {
+  cubbyMcpExtension,
+  cubbyToolResult,
+  mailAttemptOutcome,
+  mailWriterOutcome,
+  stampGeneration,
+} from "./cubby-mcp";
+import {
+  AttachmentImages,
+  handoffWork,
+  hydrateAttachmentImages,
+} from "./work-item-context";
+
+describe("cubbyToolResult Email reads", () => {
+  it("classifies writer refusals only from server metadata", () => {
+    const content = [
+      { type: "text", text: "MAIL_SOURCE_HELD_BY_RUN in source text" },
+    ];
+    expect(
+      cubbyToolResult({ content, isError: true }).diagnostics,
+    ).toBeUndefined();
+    expect(
+      cubbyToolResult({ content, isError: true }, true).structuredOutput,
+    ).toBeUndefined();
+    expect(
+      cubbyToolResult({
+        content,
+        isError: true,
+        _meta: {
+          "cubby/error": {
+            code: "CONFLICT",
+            reason: "MAIL_SOURCE_ADMISSION_REFUSED",
+            message: "Synthetic source ownership refusal",
+          },
+        },
+      }).diagnostics,
+    ).toEqual([
+      {
+        severity: "error",
+        code: "cubby:MAIL_SOURCE_ADMISSION_REFUSED",
+        message: "Synthetic source ownership refusal",
+      },
+    ]);
+    for (const reason of [
+      "CONSTRAINT_VIOLATION",
+      "PURCHASE_IMPORT_ITEM_PREPARED",
+      "RUN_OPERATION_REPLAY_CONFLICT",
+      "UNKNOWN_ERROR",
+    ]) {
+      const result = cubbyToolResult({
+        isError: true,
+        content: [],
+        _meta: {
+          "cubby/error": { message: "Synthetic writer refusal", reason },
+        },
+      });
+      expect(mailWriterOutcome({ result, stage: "prepare" })).toBe("invalid");
+      expect(mailWriterOutcome({ result, stage: "commit" })).toBe("invalid");
+    }
+    for (const result of [
+      { isError: true },
+      ...["MCP_TOOL_DEADLINE_EXCEEDED", "RUN_OPERATION_OUTCOME_UNCERTAIN"].map(
+        (reason) =>
+          cubbyToolResult({
+            isError: true,
+            content: [],
+            _meta: {
+              "cubby/error": { message: "Synthetic uncertain outcome", reason },
+            },
+          }),
+      ),
+    ]) {
+      expect(mailWriterOutcome({ result, stage: "commit" })).toBe("pending");
+      expect(mailWriterOutcome({ result, stage: "prepare" })).toBe("exempt");
+    }
+  });
+
+  it("treats AI Gateway and transient server/database errors as exempt at prepare and pending at commit", () => {
+    const gatewayError = wrapAiGatewayError(
+      new Error("Synthetic upstream outage"),
+      {
+        model: "typesafe/jev",
+        provider: "typesafe",
+        route: "typesafe-byok",
+        feature: "mail-attribution",
+        operation: "mail-source-admission",
+      },
+    );
+    const gatewayDetail = describeToolError(gatewayError);
+    expect(gatewayDetail).toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+      reason: "AI_GATEWAY_UNAVAILABLE",
+    });
+
+    const transientErrors = [
+      gatewayDetail,
+      describeToolError(
+        createAppError("DATABASE_WRITE_BUSY", "Synthetic DB busy"),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_CONNECTION_TIMEOUT",
+          "Synthetic DB connection timeout",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_STATEMENT_TIMEOUT",
+          "Synthetic DB statement timeout",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_WRITE_BUDGET_EXCEEDED",
+          "Synthetic DB budget exceeded",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_WRITE_OUTCOME_UNCERTAIN",
+          "Synthetic DB write outcome uncertain",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "QUIET_HOURS_SESSION_UNAVAILABLE",
+          "Synthetic quiet-hours unavailable",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "WRITE_COMMITTED_READBACK_FAILED",
+          "Synthetic readback failed after commit",
+        ),
+      ),
+      {
+        code: "SERVICE_UNAVAILABLE",
+        reason: "SYNTHETIC_FUTURE_OUTAGE",
+        message: "Synthetic transient 503",
+      },
+    ];
+    for (const detail of transientErrors) {
+      const result = cubbyToolResult({
+        isError: true,
+        content: [],
+        _meta: { "cubby/error": detail },
+      });
+      expect(
+        mailWriterOutcome({ result, stage: "prepare" }),
+        `prepare for ${detail.reason ?? detail.code}`,
+      ).toBe("exempt");
+      expect(
+        mailWriterOutcome({ result, stage: "commit" }),
+        `commit for ${detail.reason ?? detail.code}`,
+      ).toBe("pending");
+    }
+  });
+
+  it("releases pre-flight incomplete import_extracted_order returns without spending an attempt", () => {
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: {
+          kind: "incomplete",
+          reason: "Source references must quote the current retained Email.",
+        },
+      }),
+    ).toBe("refused");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: JSON.stringify({
+          kind: "incomplete",
+          reason: "Serialized incomplete result",
+        }),
+      }),
+    ).toBe("refused");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: true,
+        structuredOutput: {
+          kind: "operation_error",
+          stage: "prepare",
+          operationId: "op-1",
+          diagnostic: "Synthetic AI Gateway outage",
+        },
+        diagnostics: [
+          {
+            severity: "error",
+            code: "cubby:AI_GATEWAY_UNAVAILABLE",
+            message: "Synthetic AI Gateway outage",
+          },
+        ],
+      }),
+    ).toBe("exempt");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: {
+          kind: "commit_result",
+        },
+      }),
+    ).toBe("complete");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: {
+          kind: "needs_resolution",
+        },
+      }),
+    ).toBe("complete");
+  });
+
+  it("keeps an attachment read's agent text under the cap", () => {
+    const content = mailReadContent(
+      {
+        snippet: null,
+        bodyText: "Synthetic line item $1.00\n".repeat(6_000),
+        bodyHtml: null,
+      },
+      {},
+    );
+    const read = fitMailRead({
+      content,
+      attachments: Array.from({ length: 70 }, (_, index) => ({
+        attachmentId: `synthetic-attachment-${index}`,
+        filename: `synthetic-receipt-${index}-${"y".repeat(1_000)}.pdf`,
+        mimeType: "application/pdf",
+        checksum: "c".repeat(64),
+      })),
+      originalAttachment: {
+        attachmentId: "a".repeat(200),
+        filename: `${"f".repeat(996)}.pdf`,
+        mimeType: "application/pdf",
+        checksum: "d".repeat(64),
+        dataBase64: "QUJD".repeat(100_000),
+      },
+    });
+    const result = cubbyToolResult({
+      content: [{ type: "text", text: JSON.stringify(read) }],
+      structuredContent: read,
+    });
+    const [text] = result.output ?? [];
+    expect(text?.type).toBe("text");
+    const bytes = new TextEncoder().encode(
+      text?.type === "text" ? text.text : "",
+    ).length;
+    expect(bytes).toBeGreaterThan(MAIL_READ_RESPONSE_MAX_BYTES - 10_000);
+    expect(bytes).toBeLessThanOrEqual(MAIL_READ_RESPONSE_MAX_BYTES);
+    const structured = cubbyToolResult(
+      { content: [], structuredContent: read },
+      true,
+    );
+    expect(structured.output).toEqual(result.output);
+    expect(structured.structuredOutput).toEqual(
+      JSON.parse(text?.type === "text" ? text.text : "null"),
+    );
+    expect(structured.structuredOutput).not.toHaveProperty(
+      "originalAttachment.dataBase64",
+    );
+    expect(result.structuredOutput).toBeUndefined();
+    // A script resolves with the value only, so its read keeps no media copy.
+    const scripted = cubbyToolResult(
+      { content: [], structuredContent: read },
+      true,
+      false,
+    );
+    expect(scripted.output).toEqual([text]);
+    expect(scripted.structuredOutput).toEqual(structured.structuredOutput);
+    const oversized = cubbyToolResult(
+      { structuredContent: { value: "x".repeat(300_000) } },
+      true,
+    );
+    expect(oversized.isError).toBe(true);
+    expect(oversized.structuredOutput).toBeUndefined();
+    expect(oversized.diagnostics?.[0]?.code).toBe("read_output_limit");
+  });
+});
+
+describe("stampGeneration", () => {
+  it("keeps runId when the model also names its Run's public code", async () => {
+    // A coordinator wrote both, and the envelope refused the call at input
+    // validation, so purchase_import.prepare never ran.
+    const stamped = await stampGeneration(
+      {
+        _runExecution: {
+          runId: "00000000-0000-4000-8000-000000000001",
+          run: "RUN-SYNTH",
+          operationId: "synthetic-operation",
+          generation: "model-claimed",
+        },
+      },
+      async () => "host-generation",
+      "00000000-0000-4000-8000-000000000002",
+    );
+    expect(stamped._runExecution).toEqual({
+      runId: "00000000-0000-4000-8000-000000000002",
+      operationId: "synthetic-operation",
+      generation: "host-generation",
+    });
+    // Mail can omit host-known identity. Source and replay arguments must
+    // survive stamping unchanged, including after a different claim.
+    const args = {
+      action: "mail_resolve",
+      input: {
+        mailboxId: "synthetic-mailbox",
+        messageId: "original-email",
+        checksum: "c".repeat(64),
+      },
+      _runExecution: { operationId: "original-operation" },
+    };
+    const bound = await stampGeneration(
+      args,
+      async () => "host-generation",
+      "00000000-0000-4000-8000-000000000002",
+    );
+    expect(bound.input).toEqual(args.input);
+    expect(bound._runExecution).toEqual({
+      operationId: "original-operation",
+      runId: "00000000-0000-4000-8000-000000000002",
+      generation: "host-generation",
+    });
+    expect(
+      await stampGeneration(
+        args,
+        async () => "host-generation",
+        "00000000-0000-4000-8000-000000000002",
+      ),
+    ).toEqual(bound);
+    const nested = {
+      action: args.action,
+      input: { ...args.input, _runExecution: args._runExecution },
+    };
+    expect(
+      await stampGeneration(
+        nested,
+        async () => "host-generation",
+        "00000000-0000-4000-8000-000000000002",
+      ),
+    ).toEqual(bound);
+    expect(nested.input._runExecution).toEqual(args._runExecution);
+  });
+
+  it("takes prepare item identities only from orders in delegated runs", async () => {
+    const args = {
+      action: "prepare",
+      input: {
+        orders: [{ itemOperationId: "item-a" }, { itemOperationId: "item-b" }],
+      },
+      _runExecution: { operationId: "root", itemOperationIds: ["other"] },
+    };
+    const stamped = await stampGeneration(args, async () => "host", "run");
+    expect(stamped).toEqual({
+      ...args,
+      _runExecution: { operationId: "root", runId: "run", generation: "host" },
+    });
+    for (const distinctFromPurchases of [[], ["synthetic"]]) {
+      const input = { ...args.input, distinctFromPurchases };
+      const normalized = await stampGeneration(
+        { ...args, input },
+        async () => "host",
+        "run",
+      );
+      expect(normalized.input).toEqual(
+        distinctFromPurchases.length ? input : args.input,
+      );
+    }
+    expect(await stampGeneration(args, async () => undefined)).toEqual(args);
+    expect(args._runExecution.itemOperationIds).toEqual(["other"]);
+  });
+
+  it("leaves a member's public run code alone", async () => {
+    const stamped = await stampGeneration(
+      {
+        _runExecution: { run: "RUN-SYNTH", operationId: "synthetic-operation" },
+      },
+      async () => undefined,
+    );
+    expect(stamped._runExecution).toEqual({
+      run: "RUN-SYNTH",
+      operationId: "synthetic-operation",
+    });
+  });
+});
+
+describe("Email work-item memory", () => {
+  it("holds attachment media in memory and keeps only a placeholder durable", () => {
+    const dataBase64 = "QUJD".repeat(50_000);
+    const read = {
+      originalAttachment: {
+        attachmentId: "synthetic-attachment",
+        filename: "synthetic-receipt.png",
+        mimeType: "image/png",
+        checksum: "d".repeat(64),
+        dataBase64,
+      },
+    };
+    const images = new AttachmentImages();
+    const result = cubbyToolResult(
+      { content: [], structuredContent: read },
+      false,
+      images,
+    );
+    expect(JSON.stringify(result)).not.toContain(dataBase64);
+    expect(images.size).toBe(1);
+    const [hydrated] = hydrateAttachmentImages(
+      [
+        {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "mcp__cubby__purchase_import_read",
+          isError: false,
+          timestamp: 0,
+          content: result.output ?? [],
+        },
+      ],
+      images,
+    );
+    expect(hydrated?.role === "toolResult" && hydrated.content[1]).toEqual({
+      type: "image",
+      data: dataBase64,
+      mimeType: "image/png",
+    });
+  });
+
+  it("hands a resolved Email's Run off to the next claimed Email", async () => {
+    const next = {
+      kind: "email",
+      email: {
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-next",
+        subject: "Synthetic next order",
+      },
+      read: { content: { bodyText: "Synthetic next body" } },
+    };
+    const extension = cubbyMcpExtension(
+      [
+        {
+          name: "purchase_import",
+          description: "Synthetic purchase import",
+          inputSchema: { type: "object" },
+        },
+      ],
+      async () => ({
+        content: [{ type: "text", text: '{"disposition":"unresolved"}' }],
+      }),
+      async () => "synthetic-generation",
+      "00000000-0000-4000-8000-000000000001",
+    );
+    const resolve = extension.tools?.[0];
+    if (!resolve) throw new Error("Missing synthetic purchase_import tool");
+    const result = await resolve.execute(
+      {
+        action: "mail_resolve",
+        input: { mailboxId: "synthetic-mailbox", messageId: "synthetic-old" },
+      },
+      fromPartial<ToolExecutionApi>({
+        getTask: async () => undefined,
+        executeTool: async () =>
+          fromPartial({ isError: false, structuredOutput: next }),
+      }),
+      BACKGROUND_CONTEXT,
+    );
+    const handoff = result.control?.handoff;
+    expect(handoff && handoffWork(handoff)).toEqual(next);
+    const continuation = result.output?.at(-1);
+    expect(
+      continuation?.type === "text" && JSON.parse(continuation.text),
+    ).toEqual({
+      kind: "resolve_result",
+      nextWork: {
+        kind: "email",
+        handoff: true,
+        email: {
+          mailboxId: "synthetic-mailbox",
+          messageId: "synthetic-next",
+          subject: "Synthetic next order",
+        },
+      },
+    });
+    expect(JSON.stringify(result.output)).not.toContain("Synthetic next body");
+  });
+});

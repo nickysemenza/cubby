@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   FinanceTriagePage,
   prefetchFinanceTriage,
-} from "~/features/finance/finance-triage";
+} from "~/domains/finance/ui/finance-triage";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/finance/triage")({

@@ -3,14 +3,14 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { deleteImages } from "~/domains/image/server/repo/image";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
   inventoryEntry,
   location as locationTable,
 } from "~/server/db/schema";
-import { deleteImages } from "~/server/domains/image/repo/image";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
 import { withTestRunExecution } from "~/server/testing/background-queue";
 import {

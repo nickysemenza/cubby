@@ -16,6 +16,7 @@ import type {
   LazyExoticComponent,
 } from "react";
 
+import type { createUnitMappingsColumn } from "~/domains/units/ui/unit-mappings-column";
 import type { EntityActionDefinition } from "~/entity/actions/entity-action-definition";
 import type { DetailFieldRenderer } from "~/entity/display/entity-display";
 import type { ListRenderer } from "~/entity/display/list-renderer-types";
@@ -39,7 +40,6 @@ import type { LazyEntitySummaryComponent } from "~/entity/entity-detail/summary-
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import type { ListEntity } from "~/entity/model/list-contracts";
 import type { PresentationCoverage } from "~/entity/presentation-coverage";
-import type { createUnitMappingsColumn } from "~/features/units/unit-mappings-column";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
 type SharedDetailRendererId = "state" | "progress";
@@ -137,7 +137,7 @@ type CreateFromTermHandler = (
 /**
  * Typed per-entity web plugin contract. Enforces at compile time that every
  * manifest-declared detail slot, list slot, detail field renderer, and list
- * renderer for entity `E` is supplied by `features/<entity>/plugin.tsx`.
+ * renderer for entity `E` is supplied by `domains/<entity>/ui/plugin.tsx`.
  */
 type EntityWebPluginBody<E extends Entity> = {
   readonly controlRenderers?: Readonly<

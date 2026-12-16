@@ -23,15 +23,15 @@ beforeEach(() => {
 });
 afterEach(() => backgroundQueue.restore());
 
-import { mock } from "~/lib/test/mock-schema";
-import type { Database } from "~/server/db";
-import { createExpense } from "~/server/domains/expense/repo/crud";
-import { deleteProducts } from "~/server/domains/product/repo/crud";
+import { createExpense } from "~/domains/expense/server/repo/crud";
+import { deleteProducts } from "~/domains/product/server/repo/crud";
 import {
   createProject,
   updateProject,
-} from "~/server/domains/project/repo/crud";
-import { createTask } from "~/server/domains/task/repo/crud";
+} from "~/domains/project/server/repo/crud";
+import { createTask } from "~/domains/task/server/repo/crud";
+import { mock } from "~/lib/test/mock-schema";
+import type { Database } from "~/server/db";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   getSearchDocumentDeletedAtForRef,

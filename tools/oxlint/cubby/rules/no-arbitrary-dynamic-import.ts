@@ -16,16 +16,16 @@ const SANCTIONED_FILES = new Set<string>([
   "apps/web/src/server/worker/scheduled.ts",
 
   // Durable Object shells exported from cf-server.ts
-  "apps/web/src/server/domains/calendar/operations/durable-object.ts",
-  "apps/web/src/server/domains/purchase-import/operations/agent-host.ts",
-  "apps/web/src/server/domains/shop/operations/account-actor.ts",
+  "apps/web/src/domains/calendar/server/operations/durable-object.ts",
+  "apps/web/src/domains/purchase-import/server/operations/agent-host.ts",
+  "apps/web/src/domains/shop/server/operations/account-actor.ts",
 
   // Composition dispatch, optional runtime tracing, and dynamic per-entity loaders
   "apps/web/src/server/workflows/runs/run-purposes.ts",
   "apps/web/src/server/observability/tracing.ts",
   "apps/web/src/server/entity-kernel/plugins.ts",
   "apps/web/src/server/entity-kernel/metadata/canonical-edit-validator.server.ts",
-  "apps/web/src/features/plugin-loader.ts",
+  "apps/web/src/domains/plugin-loader.ts",
   // Background job dispatch loads each job's module on its first dispatch so
   // an isolate initializes only the jobs it runs (#5075).
   "apps/web/src/server/workflows/background-tasks/dispatch-v4.ts",
@@ -37,13 +37,13 @@ const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
   ]),
   "apps/web/src/server/http/authenticate.ts": new Set([
     "~/server/mcp/auth",
-    "~/server/domains/run/repo/agent-auth",
-    "~/server/domains/run/repo/run-control",
+    "~/domains/run/server/repo/agent-auth",
+    "~/domains/run/server/repo/run-control",
   ]),
   "apps/web/src/server/http/request-context.ts": new Set([
     "./request-services",
     "~/server/clients/usda",
-    "~/server/domains/usda-release/service/client",
+    "~/domains/usda-release/server/service/client",
   ]),
   "apps/web/src/server/mcp/http-handler.ts": new Set([
     "~/server/mcp/tool-bindings",
@@ -62,34 +62,34 @@ const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
   "apps/web/src/server/mcp/server.ts": new Set([
     "~/server/entity-kernel/contracts",
   ]),
-  "apps/web/src/server/domains/purchase-import/operations/agent-services.ts":
+  "apps/web/src/domains/purchase-import/server/operations/agent-services.ts":
     new Set(["~/server/mcp/auth", "~/server/mcp/http-handler"]),
   "apps/web/src/server/workflows/runs/hosted-coordinator.ts": new Set([
-    "~/server/domains/purchase-agent/service/dispatch",
-    "~/server/domains/purchase-import/operations/agent-services",
+    "~/domains/purchase-agent/server/service/dispatch",
+    "~/domains/purchase-import/server/operations/agent-services",
   ]),
   "apps/web/src/server/mcp/mcp.server.ts": new Set(["~/server/mcp/server"]),
   "apps/web/src/server/mcp/purchase-agent-protocol.ts": new Set([
-    "~/server/domains/purchase-import/operations/mail-tool",
+    "~/domains/purchase-import/server/operations/mail-tool",
   ]),
   "apps/web/src/server/entity-kernel/scaffold-loader.ts": new Set([
     "./scaffolds",
   ]),
   "apps/web/src/server/entity-kernel/repo/repository.ts": new Set([
     "~/server/generic/removal/repo/dispositions",
-    "~/server/domains/image/repo/entity-image-sync",
+    "~/domains/image/server/repo/entity-image-sync",
   ]),
   "apps/web/src/server/operation-runtime/operation.server.ts": new Set([
-    "~/server/domains/run/repo/session-operation",
+    "~/domains/run/server/repo/session-operation",
   ]),
-  "apps/web/src/server/domains/product/service/upc-lookup.ts": new Set([
+  "apps/web/src/domains/product/server/service/upc-lookup.ts": new Set([
     "~/server/ai/semantic-decisions",
     "~/server/ai/decision-model",
   ]),
-  "apps/web/src/server/domains/financial-transaction/repo/purchase-event-records.ts":
+  "apps/web/src/domains/financial-transaction/server/repo/purchase-event-records.ts":
     new Set([
-      "~/server/domains/purchase/repo/purchase",
-      "~/server/domains/expense/repo/crud",
+      "~/domains/purchase/server/repo/purchase",
+      "~/domains/expense/server/repo/crud",
     ]),
 };
 

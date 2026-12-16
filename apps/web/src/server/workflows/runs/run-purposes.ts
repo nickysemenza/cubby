@@ -5,8 +5,8 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import type { CommitPurchaseImportInput } from "@cubby/schemas/purchase-import";
 
+import type { RunPurposeLifecycle } from "~/domains/run/server/repo/purpose-lifecycle";
 import type { Database } from "~/server/db";
-import type { RunPurposeLifecycle } from "~/server/domains/run/repo/purpose-lifecycle";
 import type {
   AuthenticatedRequestContext,
   CurrentParty,
@@ -21,14 +21,14 @@ import type {
  */
 const lifecycles = {
   mail_import: async () =>
-    (await import("~/server/domains/purchase-import/repo/mail-run-lifecycle"))
+    (await import("~/domains/purchase-import/server/repo/mail-run-lifecycle"))
       .mailRunLifecycle,
   photo_inventory: async () =>
-    (await import("~/server/domains/photo-import/repo/run/photo-run"))
+    (await import("~/domains/photo-import/server/repo/run/photo-run"))
       .photoRunLifecycle,
   purchase_repair: async () =>
     (
-      await import("~/server/domains/retailer-capture/operations/browser-repair")
+      await import("~/domains/retailer-capture/server/operations/browser-repair")
     ).purchaseRepairLifecycle,
 } satisfies Record<AgentImportRunPurpose, () => Promise<RunPurposeLifecycle>>;
 
@@ -50,7 +50,7 @@ export async function runPurposePaused(
 ): Promise<void> {
   if (run.purpose !== "mail_discovery") return;
   await (
-    await import("~/server/domains/purchase-import/repo/gmail/mail-admission-release")
+    await import("~/domains/purchase-import/server/repo/gmail/mail-admission-release")
   ).queueMailAdmissionRelease(tx, run.id);
 }
 
@@ -69,8 +69,8 @@ export async function readRunPurposeSnapshot(
 ) {
   const [{ loadMailDiscoveryRead }, { loadMailReclassificationRead }] =
     await Promise.all([
-      import("~/server/domains/purchase-import/repo/gmail/discovery-run-read"),
-      import("~/server/domains/purchase-import/repo/gmail/reclassification-read"),
+      import("~/domains/purchase-import/server/repo/gmail/discovery-run-read"),
+      import("~/domains/purchase-import/server/repo/gmail/reclassification-read"),
     ]);
   return {
     mailDiscovery: await loadMailDiscoveryRead(db, publicId, owner, emails),
@@ -93,8 +93,8 @@ export async function readRunConversation(
 ) {
   const [{ findOwnedMailDiscovery }, { readPurchaseAgentConversation }] =
     await Promise.all([
-      import("~/server/domains/purchase-import/repo/gmail/discovery-run-read"),
-      import("~/server/domains/purchase-import/service/agent-proxy"),
+      import("~/domains/purchase-import/server/repo/gmail/discovery-run-read"),
+      import("~/domains/purchase-import/server/service/agent-proxy"),
     ]);
   if (
     await findOwnedMailDiscovery(context.db, publicId, {
@@ -116,8 +116,8 @@ export async function commitPreparedRunImport(
 ) {
   const [{ commitPurchaseImport }, { sweepImportedProductCategories }] =
     await Promise.all([
-      import("~/server/domains/purchase-import/operations/import-orders"),
-      import("~/server/domains/purchase-import/service/import-category-sweep"),
+      import("~/domains/purchase-import/server/operations/import-orders"),
+      import("~/domains/purchase-import/server/service/import-category-sweep"),
     ]);
   return commitPurchaseImport(
     context.db,

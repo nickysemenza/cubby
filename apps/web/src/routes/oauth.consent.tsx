@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { OAuthConsentPage } from "~/features/auth/pages/oauth-consent-page";
+import { OAuthConsentPage } from "~/domains/auth/ui/pages/oauth-consent-page";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
 

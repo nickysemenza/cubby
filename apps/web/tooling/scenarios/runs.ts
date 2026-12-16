@@ -7,8 +7,8 @@ import { asc, eq, isNotNull, isNull } from "drizzle-orm";
 import { getDb } from "~/server/db/helpers/core";
 import { email as emailTable } from "~/server/db/retained-tables";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { sampleRunWork } from "~/server/domains/run/repo/work-progress";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { sampleRunWork } from "~/domains/run/server/repo/work-progress";
 
 import type { KernelContext } from "./context";
 

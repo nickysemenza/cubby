@@ -19,12 +19,12 @@ import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import {
   researchDuplicateReason,
   researchDistinctReason,

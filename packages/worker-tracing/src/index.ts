@@ -126,7 +126,7 @@ export interface ErrorCapturingApp {
  * Hono catches route throws internally and returns a response *without*
  * rethrowing — so wrapping `fetch` in `Sentry.withSentry(...)` alone is not
  * enough: its auto-capture only fires on a throw that escapes `fetch`, which
- * never happens once Hono has swallowed it. `apps/web/src/cf-server.ts` works
+ * never happens once Hono has swallowed it. `apps/web/src/server/worker/cf-server.ts` works
  * around the equivalent gap (Nitro's handler) by inspecting the response
  * status after the fact; this is the same fix for a Hono app.
  *

@@ -7,6 +7,7 @@ import {
   type ParcelSyncSummaryOut,
 } from "@cubby/schemas/parcel";
 
+import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { releaseTrackingRegistrationsForAccount } from "~/domains/shipment/server/repo/tracking-registrations";
 import {
   PARCEL_ADD_QUOTA,
@@ -17,7 +18,6 @@ import {
   readParcelMeta,
 } from "~/domains/shipment/server/service/parcel/client";
 import type { Database } from "~/server/db";
-import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type {

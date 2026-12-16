@@ -1,0 +1,868 @@
+import { type EmailId, runEntityId } from "@cubby/schemas/identifiers";
+/**
+ * The import agent's only authority over Cubby: one Run's services. Each call
+ * opens its own database scope. Domain writes travel through the Run's
+ * delegated Cubby MCP actions; these services own lifecycle, progress and
+ * accounting. Flow: `domains/purchase-import/server/service/README.md`.
+ */
+import {
+  type AgentImportRunPurpose,
+  agentImportRunPurpose,
+} from "@cubby/schemas/import-run-agent";
+import {
+  AdmissionDatabaseFault,
+  applyBrowserRepairProposalInput,
+  enqueueBrowserCommandInput,
+  mailAttemptInput,
+  agentProgressReport,
+  agentUsageEvent,
+  markRunFailedInput,
+  purchaseAgentEventRef,
+  purchaseAgentOperationRef,
+  readBrowserCommandInput,
+  readBrowserRepairProposalInput,
+  reconcileSettledRunInput,
+  saveBrowserRepairProposalInput,
+  searchRepairProductCandidatesInput,
+  stopForReviewInput,
+  verifyStagedImageInput,
+} from "@cubby/schemas/purchase-agent-services";
+import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
+import { runStatus } from "@cubby/schemas/run-fields";
+import { supportedChatModelSchema } from "@cubby/shared/ai/models";
+import { retryWithBackoff } from "@cubby/shared/retry";
+import { sha256Uuid } from "@cubby/shared/sha256";
+import { DrizzleQueryError, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { claimPhotoInventoryWork } from "~/domains/photo-import/server/repo/run/photo-run";
+import {
+  publicProductResearchHost,
+  publicResearchProductId,
+} from "~/domains/product/server/repo/public-product-research";
+import { publicProductResearchService } from "~/domains/product/server/service/public-product-research";
+import type {
+  PurchaseCoordinatorClaim,
+  PurchaseDispatchEnvironment,
+  RunServices,
+} from "~/domains/purchase-agent/server/service/environment";
+import { readRunEmailId } from "~/domains/purchase-import/server/repo/gmail/persistence";
+import { assertCoordinatorPaidSend } from "~/domains/purchase-import/server/service/execution-transport";
+import {
+  applyBrowserRepairProposal,
+  enqueueBrowserCommand,
+  listSettledPurchaseRepairSignals,
+  loadPurchaseRepairContext,
+  readBrowserCommand,
+  readBrowserRepairProposal,
+  saveBrowserRepairProposal,
+  searchRepairProductCandidates,
+  verifyStagedImageForRun,
+} from "~/domains/retailer-capture/server/operations/browser-repair";
+import {
+  findActivePurchaseAgentGrant,
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
+} from "~/domains/run/server/repo/agent-auth";
+import { readRun } from "~/domains/run/server/repo/ai-work-state";
+import * as runOperationModule from "~/domains/run/server/repo/operation";
+import * as runControlModule from "~/domains/run/server/repo/run-control";
+import { recordAiUsage } from "~/server/ai/usage";
+import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
+import type { Database } from "~/server/db";
+import { db, withInvocationDb } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  findPgError,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
+import { WorkSupersededError } from "~/server/errors/work-errors";
+import {
+  delegatedMcpPrincipal,
+  delegatedRunHolds,
+} from "~/server/http/authenticate";
+import { assertNotInMaintenance } from "~/server/http/maintenance";
+import {
+  createRequestContext,
+  requireActor,
+} from "~/server/http/request-context";
+import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
+import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
+import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
+import {
+  buildRunActorInput,
+  startOrResumeRunActor,
+  toRunActorTrigger,
+} from "~/server/workflows/runs/lifecycle";
+
+import { recordMailAttempt } from "../repo/mail-attempts";
+import {
+  assertRetirableLegacySession,
+  coordinatorRetired,
+  assertRetirableRun,
+} from "../repo/run-retirement";
+import { runAgentTurn } from "./agent-turn-ask";
+import { claimMailImportWork } from "./mail-import-claim";
+import { stopRunForReview, reconcileSettledRun } from "./run-review";
+
+/** The MCP endpoint the delegation bearer's audience names. */
+const MCP_URL = "https://cubby.internal/api/mcp";
+
+/**
+ * The MCP ingress (its auth, transport and, behind it, the tool registry)
+ * loads on the first delegated tool call, not with the coordinator's
+ * lifecycle services: a dispatch, admission check or `tool_search` turn never
+ * reaches it (#5075).
+ */
+async function loadMcpIngress() {
+  const [
+    { unauthorizedResponse },
+    { handleMcpHttpRequest, serveMcpWithPrincipal },
+  ] = await Promise.all([
+    import("~/server/mcp/auth"),
+    import("~/server/mcp/http-handler"),
+  ]);
+  return { unauthorizedResponse, handleMcpHttpRequest, serveMcpWithPrincipal };
+}
+
+/** Thrown when a coordinator dispatch fence observes a superseded or retired Run. */
+export class ClaimLapsedError extends WorkSupersededError {
+  override name = "ClaimLapsedError";
+}
+
+type HostContext = { waitUntil(promise: Promise<unknown>): void };
+
+/** One database scope with this Worker's bindings, routed to the background Hyperdrive pool. */
+function withHostDatabase<T>(
+  env: Env,
+  ctx: HostContext,
+  fn: (
+    database: typeof db,
+    service: typeof runControlModule,
+    operation: typeof runOperationModule,
+  ) => Promise<T>,
+): Promise<T> {
+  assertNotInMaintenance(env);
+  const connectionString =
+    env.HYPERDRIVE_BACKGROUND?.connectionString ??
+    env.HYPERDRIVE.connectionString;
+  return withCfEnv(env, () =>
+    runWithExecutionCtx(ctx, async () =>
+      withInvocationDb(connectionString, async () =>
+        fn(db, runControlModule, runOperationModule),
+      ),
+    ),
+  );
+}
+
+const ADMISSION_ATTEMPTS = 3;
+
+/** Retry a read-only host DB check on transient Hyperdrive/connection faults. */
+export function retryTransientHostRead<T>(
+  read: () => Promise<T>,
+  wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  return retryWithBackoff(read, {
+    delayFor: (outcome, attempt) =>
+      !outcome.ok &&
+      attempt + 1 < ADMISSION_ATTEMPTS &&
+      isTransientConnectionError(outcome.error)
+        ? 250 * (attempt + 1) ** 2
+        : null,
+    sleep: async (ms) => {
+      await wait(ms);
+    },
+  });
+}
+
+/**
+ * Frontier admission runs before every coordinator model call, so a transient
+ * pool-slot timeout there failed whole Runs. Retry those. A final database
+ * failure throws {@link AdmissionDatabaseFault} naming its cause: unmarked, a
+ * pool timeout without a SQLSTATE read as a final refusal and stranded the
+ * Run's Emails unsettled.
+ */
+export async function admissionRead<T>(
+  read: () => Promise<T>,
+  wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  try {
+    return await retryTransientHostRead(read, wait);
+  } catch (error: unknown) {
+    // A lost coordinator turn is a transport fault pi retries, never a
+    // final admission refusal.
+    if (error instanceof WorkSupersededError)
+      throw new AdmissionDatabaseFault(error.message, { cause: error });
+    const pg = findPgError(error);
+    if (!(error instanceof Error)) throw error;
+    // A grant, quiet-hours or executability refusal is a plain Error and stays final.
+    if (
+      !pg &&
+      !(error instanceof DrizzleQueryError) &&
+      !isTransientConnectionError(error)
+    )
+      throw error;
+    const root = pg
+      ? `${pg.code} ${pg.message ?? ""}`.trim()
+      : error.cause instanceof Error
+        ? error.cause.message
+        : "";
+    // A bare Postgres error already carries its own message.
+    const cause =
+      root && !error.message.includes(pg?.message ?? root)
+        ? `\ncause: ${root}`
+        : "";
+    throw new AdmissionDatabaseFault(`${error.message}${cause}`, {
+      cause: error,
+    });
+  }
+}
+
+/**
+ * Wake the Run actor for a durable coordinator alarm or member prompt. A
+ * member's prompt or abort promotes it: a routine Run's dispatch runs now.
+ */
+export function wakeWaitingDispatch(
+  env: Env,
+  ctx: HostContext,
+  rawRunId: string,
+  options: { memberRequested?: boolean } = {},
+): Promise<void> {
+  return withHostDatabase(env, ctx, async (db) => {
+    const current = await readRun(db, runEntityId.parse(rawRunId));
+    if (
+      !current ||
+      current.status !== "running" ||
+      current.deletedAt ||
+      current.retiredAt
+    ) {
+      return;
+    }
+    const parsedPurpose = agentImportRunPurpose.safeParse(current.purpose);
+    if (!parsedPurpose.success) return;
+    const reason = options.memberRequested ? "member_prompt" : "agent_alarm";
+    const initialEvent =
+      current.coordinatorStartedAt === null && current.dispatchEventId !== null
+        ? purchaseAgentEvent.parse({
+            version: 1,
+            runId: current.id,
+            purpose: parsedPurpose.data,
+            eventId: current.dispatchEventId,
+            generation: current.dispatchEventId,
+            type: "start_or_resume",
+          })
+        : undefined;
+    await startOrResumeRunActor({
+      runId: current.id,
+      purpose: parsedPurpose.data,
+      generation: current.attempt ?? 1,
+      trigger: toRunActorTrigger(current.trigger),
+      memberRequested: Boolean(options.memberRequested),
+      actorInput: buildRunActorInput(current),
+      commitSeqBase: 0,
+      ...(initialEvent ? { event: initialEvent } : {}),
+      preferStart: true,
+      reason,
+    });
+  });
+}
+
+/**
+ * Check retirement and fence a coordinator dispatch in one SQL query on `"Run"`.
+ * Returns `{ retired: true }` when the Run is missing or retired, throws
+ * {@link ClaimLapsedError} when live but no longer fenced to `generation`, and
+ * returns `{ retired: false }` when live and fenced.
+ */
+async function checkCoordinatorAndFenceOnDb(
+  db: Database,
+  runId: string,
+  _token: string,
+  generation?: string | null,
+): Promise<{ retired: boolean }> {
+  const parsedRunId = runEntityId.parse(runId);
+  const result = await repositoryQueries(db).execute<{
+    retired: boolean;
+    hostedLive: boolean;
+  }>(sql`
+    SELECT
+      (r."retiredAt" IS NOT NULL) AS retired,
+      (
+        r.status = ${runStatus.enum.running}
+        AND ${notDeleted("r")}
+        AND r."retiredAt" IS NULL
+        AND ${
+          generation
+            ? sql`r."dispatchEventId"::text = ${generation}`
+            : sql`false`
+        }
+      ) AS "hostedLive"
+    FROM "Run" r
+    WHERE r.id = ${parsedRunId}::uuid
+    FOR SHARE OF r`);
+  const row = result.rows[0];
+  if (!row || row.retired) return { retired: true };
+  if (!row.hostedLive) {
+    throw new ClaimLapsedError();
+  }
+  return { retired: false };
+}
+
+/** Fence on an already-open database handle or transaction without opening a second pool. */
+export async function fenceDispatchOnDb(
+  db: Database,
+  runId: string,
+  token: string,
+  generation?: string | null,
+): Promise<void> {
+  const { retired } = await checkCoordinatorAndFenceOnDb(
+    db,
+    runId,
+    token,
+    generation,
+  );
+  if (retired) {
+    throw new ClaimLapsedError();
+  }
+}
+
+/**
+ * Coalesce retirement check and dispatch fence into one background database
+ * scope and one SQL query, retrying transient Hyperdrive/connection failures.
+ */
+export function checkCoordinatorAndFenceDispatch(
+  env: Env,
+  ctx: HostContext,
+  runId: string,
+  token: string,
+  generation?: string | null,
+): Promise<{ retired: boolean }> {
+  return retryTransientHostRead(() =>
+    withHostDatabase(env, ctx, (db) =>
+      checkCoordinatorAndFenceOnDb(db, runId, token, generation),
+    ),
+  );
+}
+
+/** Host RPCs and every scoped effect require the Run's live coordinator claim. */
+export function fenceDispatch(
+  env: Env,
+  ctx: HostContext,
+  runId: string,
+  token: string,
+  generation?: string | null,
+): Promise<void> {
+  return retryTransientHostRead(() =>
+    withHostDatabase(env, ctx, (db) =>
+      fenceDispatchOnDb(db, runId, token, generation),
+    ),
+  );
+}
+
+/** The committed Answer precedes replaying a complete model response to Pi. */
+export function agentModelTurn(
+  env: Env,
+  ctx: HostContext,
+  rawRunId: string,
+  input: { generation: string; request: z.JSONType; recovery?: "unknown" },
+  send: () => Promise<Response>,
+  fence: (db: Database) => Promise<void>,
+): Promise<Response> {
+  return withHostDatabase(env, ctx, async (db, service) => {
+    const scope = await service.loadRunScope(db, runEntityId.parse(rawRunId));
+    if (scope.public.dispatchEventId !== input.generation)
+      throw new WorkSupersededError();
+    return withExternalOAuthMember(
+      async () => scope.ledgerPartyId,
+      () =>
+        runAgentTurn(db, { runId: rawRunId, ...input }, send, () => fence(db)),
+    );
+  });
+}
+
+/** Retirement of a legacy coordinator, named by its stored session id. */
+export function authorizeLegacyRetirement(
+  env: Env,
+  ctx: HostContext,
+  agentSessionId: string,
+) {
+  return withHostDatabase(env, ctx, async (db) => {
+    await assertRetirableLegacySession(db, agentSessionId);
+  });
+}
+
+/**
+ * The dispatch handler's environment: any Run's services and coordinator.
+ * It lives here, not beside the Durable Object, so the Job handler graph
+ * (which the Start transport reaches) never imports `cloudflare:workers`.
+ */
+export function coordinatorEnvironment(
+  env: Env,
+  ctx: HostContext,
+  claim: PurchaseCoordinatorClaim,
+): PurchaseDispatchEnvironment {
+  return {
+    claim,
+    run: (runId) => runServicesFor(env, ctx, runId),
+    coordinator: (agentId) => env.PURCHASE_IMPORT_RUN.getByName(agentId),
+  };
+}
+
+const MAX_CACHED_EMAIL_IDS = 256;
+
+/** The services of `runId`, executing with this Worker's bindings. */
+export function runServicesFor(
+  env: Env,
+  ctx: HostContext,
+  rawRunId: string,
+  {
+    fence,
+    claimToken,
+  }: {
+    /** pi's services: refuse database work once the coordinator lost its turn, on the RPC's own pool/tx. */
+    fence?: (db: Database) => Promise<void>;
+    claimToken?: () => string | undefined;
+  } = {},
+): RunServices {
+  const runId = runEntityId.parse(rawRunId);
+  const emailIdCache = new Map<string, EmailId>();
+  const withDatabase = <T>(
+    fn: Parameters<typeof withHostDatabase<T>>[2],
+  ): Promise<T> =>
+    withHostDatabase(env, ctx, async (db, service, operation) => {
+      await fence?.(db);
+      return fn(db, service, operation);
+    });
+
+  const requireAgentScope = async (
+    db: typeof import("~/server/db").db,
+    service: typeof import("~/domains/run/server/repo/run-control"),
+  ) => {
+    const scope = await service.loadRunScope(db, runId);
+    if (!agentImportRunPurpose.safeParse(scope.public.purpose).success)
+      throw new Error(
+        "This host service is available only to Mail import and photo inventory Runs",
+      );
+    return scope;
+  };
+  const withAgentDatabase = <T>(
+    fn: (
+      database: typeof import("~/server/db").db,
+      service: typeof import("~/domains/run/server/repo/run-control"),
+      operation: typeof import("~/domains/run/server/repo/operation"),
+      scope: Awaited<ReturnType<typeof requireAgentScope>>,
+    ) => Promise<T>,
+  ): Promise<T> =>
+    withDatabase(async (db, service, operation) => {
+      const scope = await requireAgentScope(db, service);
+      return fn(db, service, operation, scope);
+    });
+  const withBrowserDatabase = <T>(fn: (db: Database) => Promise<T>) =>
+    withAgentDatabase((db, _service, _operation, scope) => {
+      if (publicResearchProductId(scope.repairInput))
+        throw new Error("This Run is scoped to public product research.");
+      return fn(db);
+    });
+  const productResearch = publicProductResearchService({
+    async withTarget(generation, operation) {
+      try {
+        return await withHostDatabase(env, ctx, (db) =>
+          publicProductResearchHost(db, runId, (tx, current) =>
+            fence
+              ? fence(tx)
+              : fenceDispatchOnDb(
+                  tx,
+                  runId,
+                  claimToken?.() ?? current,
+                  current,
+                ),
+          ).withTarget(generation, operation),
+        );
+      } catch (error) {
+        if (error instanceof WorkSupersededError) return null;
+        throw error;
+      }
+    },
+  });
+  return {
+    productResearch: {
+      reserve: productResearch.reserve,
+      verify: (input) =>
+        withCfEnv(env, () =>
+          runWithExecutionCtx(ctx, () => productResearch.verify(input)),
+        ),
+    },
+    admitPaidInference: () =>
+      admissionRead(() =>
+        withDatabase(async (db) => {
+          await assertCoordinatorPaidSend(db, runId);
+        }),
+      ),
+    coordinatorRetired: () =>
+      retryTransientHostRead(() =>
+        withDatabase(async (db) => {
+          return coordinatorRetired(db, runId);
+        }),
+      ),
+    authorizeRetirement: () =>
+      withDatabase(async (db) => {
+        return assertRetirableRun(db, runId);
+      }),
+    loadScope: () =>
+      withDatabase(async (db, service) => {
+        const scope = await service.loadRunScope(db, runId);
+        return {
+          purpose: agentImportRunPurpose.parse(scope.public.purpose),
+          // A retired historical model name keeps the purpose's manifest model.
+          coordinatorModel: supportedChatModelSchema.safeParse(
+            scope.public.coordinatorModel,
+          ).data,
+          agentId: scope.public.agentId,
+          generation: scope.public.dispatchEventId,
+          ...(publicResearchProductId(scope.repairInput) && {
+            publicProductResearch: true,
+          }),
+        };
+      }),
+
+    canDispatchCoordinator: (eventId) =>
+      withDatabase((db, service) =>
+        service.canDispatchRunCoordinator(db, {
+          runId,
+          ...purchaseAgentEventRef.parse({ eventId }),
+        }),
+      ),
+
+    acknowledgeCoordinator: (eventId) =>
+      withDatabase((db, service) =>
+        service.acknowledgeRunCoordinator(db, {
+          runId,
+          ...purchaseAgentEventRef.parse({ eventId }),
+        }),
+      ),
+
+    authorize: () =>
+      withDatabase(async (db, service) => {
+        const scope = await service.loadRunScope(db, runId);
+        if (await findActivePurchaseAgentGrant(db, scope.actorUserId)) return;
+        await service.pauseRunForAuthorization(db, runId);
+        throw new Error("Purchase Agent authorization is required");
+      }),
+
+    mcpFetch: async (request, model) => {
+      // Read the agent's request before entering the database scope, so no
+      // agent-supplied code runs inside it.
+      const target = new URL(MCP_URL);
+      target.search = new URL(request.url).search;
+      const headers = new Headers(request.headers);
+      const contextHeaders = new Headers(request.headers);
+      contextHeaders.set("origin", target.origin);
+      const body =
+        request.method === "GET" || request.method === "HEAD"
+          ? undefined
+          : await request.arrayBuffer();
+      return withHostDatabase(env, ctx, async (db, service) => {
+        if (fence) await fence(db);
+        const auth = await service.loadAgentMcpAuth(
+          db,
+          runId,
+          PURCHASE_AGENT_OAUTH_CLIENT_ID,
+        );
+        if (!agentImportRunPurpose.safeParse(auth.purpose).success)
+          throw new Error(
+            "This host service is available only to Mail import and photo inventory Runs",
+          );
+        if (!auth.grantId) {
+          await service.pauseRunForAuthorization(db, runId);
+          throw new Error("Purchase Agent authorization is required");
+        }
+        const passToken = claimToken?.();
+        const generation = stampedGeneration(body, auth.dispatchEventId);
+        if (
+          auth.status !== "running" ||
+          auth.deletedAt !== null ||
+          auth.retiredAt !== null ||
+          !generation ||
+          !delegatedRunHolds(
+            {
+              actorUserId: auth.actorUserId,
+              ledgerPartyId: auth.ledgerPartyId,
+              public: { purpose: auth.purpose },
+            },
+            auth.actorUserId,
+            auth.party,
+          )
+        )
+          return (await loadMcpIngress()).unauthorizedResponse();
+        if (!fence) {
+          try {
+            await fenceDispatchOnDb(
+              db,
+              runId,
+              passToken ?? generation,
+              generation,
+            );
+          } catch (error) {
+            if (error instanceof ClaimLapsedError)
+              return (await loadMcpIngress()).unauthorizedResponse();
+            throw error;
+          }
+        }
+        const grantId = auth.grantId;
+        const { handleMcpHttpRequest, serveMcpWithPrincipal } =
+          await loadMcpIngress();
+        return withRequestMemo(async () => {
+          await memoizeInRequest(
+            `currentParty:strong:${auth.actorUserId}`,
+            () => Promise.resolve(auth.party),
+          );
+          const context = requireActor(
+            await createRequestContext({
+              headers: contextHeaders,
+              actor: {
+                userId: auth.actorUserId,
+                sessionId: null,
+                channel: "mcp",
+                oauthClientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+                runId,
+                agentId: `pi:${runId}:${model}`,
+                generation,
+              },
+            }),
+          );
+          const principal = delegatedMcpPrincipal(context, contextHeaders, {
+            runId,
+            grantId,
+            passToken,
+            generation,
+          });
+          return handleMcpHttpRequest(
+            new Request(target, { method: request.method, headers, body }),
+            (req, progress) => {
+              progress.authenticated();
+              return serveMcpWithPrincipal(req, progress, principal);
+            },
+          );
+        });
+      });
+    },
+
+    mailAttempt: (input) => {
+      const parsed = mailAttemptInput.parse(input);
+      return withAgentDatabase(async (db) =>
+        recordMailAttempt(db, runId, parsed),
+      );
+    },
+    claimNextWork: (input) => {
+      const ref = purchaseAgentOperationRef.parse(input);
+      return withAgentDatabase(async (db, _service, operation, scope) =>
+        operation.executeLeasedOperation(
+          db,
+          {
+            runId,
+            ...ref,
+            kind: "claim_next_work",
+            payload: { runId, ...ref },
+          },
+          async () => {
+            const purpose = agentImportRunPurpose.parse(scope.public.purpose);
+            switch (purpose) {
+              case "mail_import":
+                return claimMailImportWork(db, runId);
+              case "photo_inventory":
+                return claimPhotoInventoryWork(db, runId);
+              case "purchase_repair":
+                return null;
+            }
+          },
+        ),
+      );
+    },
+
+    recordAgentUsage: (input) => {
+      const { source, ...event } = agentUsageEvent.parse(input);
+      if (claimToken && !claimToken())
+        return Promise.reject(new Error("Coordinator has no active claim"));
+      return withHostDatabase(env, ctx, async (db, service) => {
+        let emailId: EmailId | null = null;
+        if (source) {
+          const cacheKey = `${source.mailboxId}\0${source.messageId}`;
+          const cached = emailIdCache.get(cacheKey);
+          if (cached !== undefined) {
+            emailId = cached;
+          } else {
+            emailId = await readRunEmailId(db, { runId, ...source });
+            if (emailId) {
+              if (emailIdCache.size >= MAX_CACHED_EMAIL_IDS)
+                emailIdCache.clear();
+              emailIdCache.set(cacheKey, emailId);
+            }
+          }
+        }
+        const eventId = await sha256Uuid(
+          `purchase-agent:${runId}:${event.eventId}`,
+        );
+        await withExternalOAuthMember(
+          async () => (await service.loadRunScope(db, runId)).ledgerPartyId,
+          () =>
+            recordAiUsage(db, {
+              ...event,
+              entity: emailId
+                ? { entityKind: "email", entityId: emailId }
+                : null,
+              eventId,
+              runId,
+              // Prompt-cache traffic is token evidence, not a caller cache.
+              cacheStatus: "none",
+            }),
+        );
+      });
+    },
+
+    updateAgentProgress: (input) => {
+      const report = agentProgressReport.parse(input);
+      return withHostDatabase(env, ctx, (db, service) =>
+        service.updateAgentProgress(db, { runId, ...report }, { fence }),
+      );
+    },
+
+    stopForReview: (input) => {
+      const payload = { runId, ...stopForReviewInput.parse(input) };
+      return withAgentDatabase((db, _service, operation) =>
+        operation.executeLeasedOperation(
+          db,
+          { ...payload, kind: "stop_for_review", payload },
+          () =>
+            stopRunForReview(db, {
+              runId,
+              operationId: payload.operationId,
+              kind:
+                payload.reason === "navigation_ambiguity"
+                  ? "expected_order_not_found"
+                  : "other",
+              summary: payload.detail ?? payload.reason.replaceAll("_", " "),
+            }),
+        ),
+      );
+    },
+
+    markRunFailed: (input) => {
+      const payload = { runId, ...markRunFailedInput.parse(input) };
+      return withDatabase((db, service, operation) =>
+        operation.executeLeasedOperation(
+          db,
+          { ...payload, kind: "mark_run_failed", payload },
+          () => service.markRunFailed(db, payload),
+        ),
+      );
+    },
+
+    reconcileSettledRun: (input) => {
+      const parsed = reconcileSettledRunInput.parse(input);
+      const payload = {
+        ...parsed,
+        runId,
+        receivedEventIds: new Set(parsed.receivedEventIds),
+      };
+      return withDatabase(async (db) => reconcileSettledRun(db, payload));
+    },
+
+    loadPurchaseRepairContext: () =>
+      withBrowserDatabase((db) => loadPurchaseRepairContext(db, runId)),
+
+    enqueueBrowserCommand: (input) => {
+      const parsed = enqueueBrowserCommandInput.parse(input);
+      return withBrowserDatabase((db) =>
+        enqueueBrowserCommand(db, runId, parsed),
+      );
+    },
+
+    readBrowserCommand: (input) => {
+      const parsed = readBrowserCommandInput.parse(input);
+      return withBrowserDatabase((db) => readBrowserCommand(db, runId, parsed));
+    },
+
+    saveBrowserRepairProposal: (input) => {
+      const parsed = saveBrowserRepairProposalInput.parse(input);
+      return withBrowserDatabase((db) =>
+        saveBrowserRepairProposal(db, runId, parsed),
+      );
+    },
+
+    readBrowserRepairProposal: (input) => {
+      const parsed = readBrowserRepairProposalInput.parse(input);
+      return withBrowserDatabase((db) =>
+        readBrowserRepairProposal(db, runId, parsed),
+      );
+    },
+
+    applyBrowserRepairProposal: (input) => {
+      const parsed = applyBrowserRepairProposalInput.parse(input);
+      return withBrowserDatabase((db) =>
+        applyBrowserRepairProposal(db, runId, parsed),
+      );
+    },
+
+    verifyStagedImage: (input) => {
+      const parsed = verifyStagedImageInput.parse(input);
+      return withBrowserDatabase((db) =>
+        verifyStagedImageForRun(db, runId, parsed),
+      );
+    },
+
+    searchRepairProductCandidates: (input) => {
+      const parsed = searchRepairProductCandidatesInput.parse(input);
+      return withBrowserDatabase((db) =>
+        searchRepairProductCandidates(db, runId, parsed),
+      );
+    },
+  };
+}
+
+export function listPendingPurchaseRepairSignalsForRun(
+  env: Env,
+  ctx: HostContext,
+  runId: string,
+) {
+  return retryTransientHostRead(() =>
+    withHostDatabase(env, ctx, (db) =>
+      listSettledPurchaseRepairSignals(db, runEntityId.parse(runId)),
+    ),
+  );
+}
+
+export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {
+  return purchaseAgentToolCatalog(purpose);
+}
+
+/**
+ * The coordinator generation the agent host stamped on a `tools/call`
+ * envelope (`cubby-mcp`), signed into that request's delegation so the MCP
+ * handler can fence writes from a superseded generation.
+ */
+function stampedGeneration(
+  body: ArrayBuffer | undefined,
+  liveGeneration: string | null,
+): string | undefined {
+  if (!body) return liveGeneration ?? undefined;
+  const decoded: unknown = JSON.parse(new TextDecoder().decode(body));
+  if (z.object({ method: z.string() }).parse(decoded).method !== "tools/call")
+    return liveGeneration ?? undefined;
+  const call = z
+    .object({
+      params: z.object({
+        arguments: z.looseObject({
+          action: z.string(),
+          _runExecution: z
+            .looseObject({ generation: z.string().min(1) })
+            .optional(),
+        }),
+      }),
+    })
+    .parse(decoded);
+  if (call.params.arguments.action === "describe")
+    return liveGeneration ?? undefined;
+  const generation = call.params.arguments._runExecution?.generation;
+  if (!generation || generation !== liveGeneration)
+    throw new Error("Tool call has no live originating request generation.");
+  return generation;
+}

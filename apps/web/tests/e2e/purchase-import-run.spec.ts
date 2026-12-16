@@ -1,5 +1,5 @@
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
-import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
+import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import { emailImportOut } from "@cubby/schemas/email-actions";
 import { importRunAgentManifest } from "@cubby/schemas/import-run-agent";
 import { CHAT_TIER_MODELS } from "@cubby/shared/ai/models";
@@ -8,12 +8,12 @@ import { eq, inArray } from "drizzle-orm";
 
 import * as schema from "~/server/db/schema";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
   enableSyntheticMailImport,
   authorizePurchaseAgent,
   workerdDiagnostic,
-} from "~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures";
+} from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { operationCall } from "./support/operation";
 import { getDb } from "~/server/db/helpers/core";
 
@@ -38,7 +38,7 @@ import {
 import {
   orderMailContentKey,
   putOrderMailContent,
-} from "~/server/domains/mail/repo/order-mail-content-storage";
+} from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   gotoAuthenticatedPage,
   showDetailSection,

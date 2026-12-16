@@ -6,11 +6,11 @@ import type { RawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { Database } from "~/server/db";
 import {
   type CookbookImportContext,
   cookbookRecipeToRecipeInput,
-} from "~/server/domains/recipe/repo/import-recipe-convert";
+} from "~/domains/recipe/server/repo/import-recipe-convert";
+import type { Database } from "~/server/db";
 
 import {
   cookbookRecipeSignature,

@@ -5,7 +5,7 @@ import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 /**
  * Layer direction for the domain-first layout (docs/adr/0019-domain-first-server-layout.md).
  *
- * Server: a role is the path segment after `domains/<x>/` or `generic/<x>/`
+ * Server: a role is the path segment after `domains/<x>/server/` or `generic/<x>/`
  * (`repo`, `service`, `operations`, as a folder or a `<role>.ts` file). The
  * entry points `http/`, `mcp/`, `worker/`, `workflows/` and the kernel's module
  * list (`kernel/modules.ts`) import like `operations` but are imported as
@@ -20,8 +20,8 @@ import { defineRule, type ESTree } from "vite-plus/lint/plugins";
  * schema or `db/helpers`; other platform code and `generic/*` never import a
  * domain's `service` or `operations`.
  *
- * Client: `ui/` imports none of `features/`, `entity/` or `integrations/`; `entity/` does not
- * import `features/`.
+ * Client: `ui/` imports none of `domains/<x>/ui/`, `entity/` or `integrations/`; `entity/` does not
+ * import `domains/<x>/ui/`.
  *
  * Tests, fixtures, and live evals are exempt.
  */
@@ -35,9 +35,10 @@ const SERVER = `${SRC}server/`;
 const RANK = { repo: 1, service: 2, operations: 3 } as const;
 type Role = keyof typeof RANK;
 const DOMAIN_SERVER = /^apps\/web\/src\/domains\/[^/]+\/server\//u;
-const FEATURE = /^apps\/web\/src\/(?:features|domains\/[^/]+\/ui)\//u;
+const FEATURE =
+  /^apps\/web\/src\/domains\/(?:[^/]+\/ui\/|(?:registry|plugin-helpers|plugin-loader)(?:[.]|$))/u;
 const ROLE_PATH =
-  /^apps\/web\/src\/(?:server\/(domains|generic)\/[^/]+|domains\/[^/]+\/server)\/(repo|service|operations)(?:[./]|$)/u;
+  /^apps\/web\/src\/(?:server\/(generic)\/[^/]+|domains\/[^/]+\/server)\/(repo|service|operations)(?:[./]|$)/u;
 const EXEMPT = /\.(?:test|spec)\.tsx?$|\.fixtures\.tsx?$|\.live-eval\.ts$/u;
 
 const ENTRY_PATH =
@@ -240,6 +241,14 @@ export const domainLayersRule = defineRule({
         check(node, node.source, node.exportKind === "type");
       },
       ImportExpression(node) {
+        // TanStack strips server handlers from API routes in the browser build.
+        if (
+          filename.startsWith(`${SRC}routes/api/`) &&
+          node.source.type === "Literal" &&
+          typeof node.source.value === "string" &&
+          /^~\/domains\/[^/]+\/server\/operations\//u.test(node.source.value)
+        )
+          return;
         check(node, node.source, false);
       },
     };

@@ -2,7 +2,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { purchaseMergeEntityActionDefinition } from "~/features/purchase/plugin";
+import { purchaseMergeEntityActionDefinition } from "~/domains/purchase/ui/plugin";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import type { EntityActionRow } from "./entity-actions";

@@ -17,9 +17,9 @@ import {
 } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { installFeatures } from "~/domains/registry";
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { createTextColumn } from "~/entity/table/column-helpers";
-import { installFeatures } from "~/features/registry";
 import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import {
   barFieldFromConfig,

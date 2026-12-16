@@ -7,11 +7,11 @@ export const Route = createFileRoute(
     handlers: {
       POST: async (ctx) =>
         (
-          await import("~/server/domains/retailer-capture/operations/capture-routes")
+          await import("~/domains/retailer-capture/server/operations/capture-routes")
         ).captureHandlers.runIntervention.POST(ctx),
       OPTIONS: async (ctx) =>
         (
-          await import("~/server/domains/retailer-capture/operations/capture-routes")
+          await import("~/domains/retailer-capture/server/operations/capture-routes")
         ).captureHandlers.runIntervention.OPTIONS(ctx),
     },
   },

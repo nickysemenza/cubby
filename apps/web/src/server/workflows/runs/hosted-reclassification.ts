@@ -1,7 +1,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 
+import { advanceReclassificationRun } from "~/domains/purchase-import/server/service/gmail/reclassification-run";
 import type { Database } from "~/server/db";
-import { advanceReclassificationRun } from "~/server/domains/purchase-import/service/gmail/reclassification-run";
 
 export function advanceHostedReclassificationRun(
   db: Database,

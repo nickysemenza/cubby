@@ -43,7 +43,7 @@
       "entry": [
         // cloudflare.config.ts names the Worker entry as a string.
         "cloudflare.config.ts!",
-        "src/cf-server.ts!",
+        "src/server/worker/cf-server.ts!",
         "src/lib/sentry-cf-shim.ts!",
         // Type-only port existence checks; nothing imports them by design.
         "src/entity/generated/entity-port-checks.gen.ts!",
@@ -91,8 +91,8 @@
         "!**/.*/**",
         "!src/**/*.fixtures.{ts,tsx}!",
         "!src/server/testing/**!",
-        "!src/server/domains/purchase-import/service/agent-model-eval.score.ts!",
-        "!src/server/domains/purchase-import/service/mail-replay-report.ts!",
+        "!src/domains/purchase-import/server/service/agent-model-eval.score.ts!",
+        "!src/domains/purchase-import/server/service/mail-replay-report.ts!",
         "!src/server/entity-reads/{list,detail}-contracts.ts!"
       ],
       "ignoreDependencies": [

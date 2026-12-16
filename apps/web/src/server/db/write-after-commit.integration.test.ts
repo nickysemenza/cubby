@@ -4,6 +4,11 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import {
+  createLocation,
+  readLocationById,
+  updateLocationAiDescription,
+} from "~/domains/location/server/repo/crud";
 import type { DatabaseChanges } from "~/lib/doorbell";
 import { afterResponse, runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
 import { withMemberFreshness } from "~/server/db/freshness/member-marker";
@@ -13,11 +18,6 @@ import {
   withAfterCommitScope,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import {
-  createLocation,
-  readLocationById,
-  updateLocationAiDescription,
-} from "~/server/domains/location/repo/crud";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { recordChange } from "~/server/generic/changes/repo/change";

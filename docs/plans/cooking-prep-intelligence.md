@@ -41,16 +41,16 @@ Status: **Proposal / Design** (branch `t3/cooking-prep-intelligence`; no schema 
 
 ### B. Four Exact UI Enhancements (Inside Existing Screens Only)
 
-1. **Product detail (durable kitchenware)** (`apps/web/src/features/product/`):
+1. **Product detail (durable kitchenware)** (`apps/web/src/domains/product/ui/`):
    - Optional `tareGrams` (empty weight) and `usableCapacityMl` (usable capacity) fields on durable `Product`s.
-2. **Recipe Summary — "Last time" & quiet pot-fit tip** (`apps/web/src/features/recipe/recipe-summary.tsx`, `RecipeSummaryView.swift`):
+2. **Recipe Summary — "Last time" & quiet pot-fit tip** (`apps/web/src/domains/recipe/ui/recipe-summary.tsx`, `RecipeSummaryView.swift`):
    - Right under the scale control: shows the most recent genuine cook (`Date · Scale · Made X g · "cookNote"`) with `Use this scale` and a `Previous cooks` disclosure.
    - Quiet tip **only** when the selected scale's known volume exceeds an owned vessel's `usableCapacityMl`. Hidden whenever everything fits.
-3. **Kitchen Mode — inline scaled quantities, pinned timers & cook note** (`apps/web/src/features/recipe/recipe-cook-spread.tsx`, `RecipeCookModeView.swift`):
+3. **Kitchen Mode — inline scaled quantities, pinned timers & cook note** (`apps/web/src/domains/recipe/ui/recipe-cook-spread.tsx`, `RecipeCookModeView.swift`):
    - Verified inline scaled ingredient quantities anchored to `RecipeFlowPlan` (scales ingredients only — never times, temperatures, or pan sizes; preserves original prose + trailing chip when divided amounts are ambiguous).
    - Running timers stay visible across steps.
    - Inline **`Add note`** (`MealRecipe.cookNote`) and tap-an-ingredient **`Change for this cook`** (`MealRecipe.decisions`).
-4. **Preparation / Portion sheet & smarter `Add leftovers`** (`apps/web/src/features/meal/meal-preparation/portion-sheet.tsx`, `use-meal-preparation-controller.ts`, Apple `report-meal.ts`):
+4. **Preparation / Portion sheet & smarter `Add leftovers`** (`apps/web/src/domains/meal/ui/meal-preparation/portion-sheet.tsx`, `use-meal-preparation-controller.ts`, Apple `report-meal.ts`):
    - **Default:** Single `Food weight (g)` input — identical speed to today.
    - **Opt-in `Use containers`:** Pick durable `Product`(s) with saved `tareGrams` (e.g. container + matching lid, or a one-off custom tare), enter `Scale reads (g)`, `+ Add container` for multi-container batches, and optional `Approximate volume`.
    - **Party / leftover closure right inside the existing sheet:**

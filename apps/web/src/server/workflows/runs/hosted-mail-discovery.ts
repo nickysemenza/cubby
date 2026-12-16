@@ -1,7 +1,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 
+import { advanceMailDiscoveryPage } from "~/domains/purchase-import/server/operations/gmail/discovery";
 import type { Database } from "~/server/db";
-import { advanceMailDiscoveryPage } from "~/server/domains/purchase-import/operations/gmail/discovery";
 
 export function advanceHostedMailDiscoveryPage(
   db: Database,

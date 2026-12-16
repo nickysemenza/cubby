@@ -14,6 +14,15 @@ import {
 import type { SpanAttr } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 
+import type { ExpenseLineRoleClassifier } from "~/domains/expense/server/repo/line-role-classifier";
+import { callCompanionDoorbell } from "~/domains/image-processing/server/repo/companion-doorbell";
+import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import type { UpcLookupService } from "~/domains/product/server/service/upc-lookup";
+import type { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
+import type { AvailabilityService } from "~/domains/recipe/server/service/availability.service";
+import type { parseIngredientLinesHybrid } from "~/domains/recipe/server/service/hybrid-ingredient-parser";
+import type { USDAService } from "~/domains/usda-food/server/service/usda.service";
+import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
@@ -25,15 +34,6 @@ import {
   decideReadConsistency,
   type ReadConsistencyDecision,
 } from "~/server/db/read-consistency";
-import type { ExpenseLineRoleClassifier } from "~/server/domains/expense/repo/line-role-classifier";
-import { callCompanionDoorbell } from "~/server/domains/image-processing/repo/companion-doorbell";
-import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
-import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import type { AvailabilityService } from "~/server/domains/recipe/service/availability.service";
-import type { parseIngredientLinesHybrid } from "~/server/domains/recipe/service/hybrid-ingredient-parser";
-import type { USDAService } from "~/server/domains/usda-food/service/usda.service";
-import type { UsdaReleaseRpc } from "~/server/domains/usda-release/operations/rpc";
 import { createAppError } from "~/server/errors/app-error";
 // Static on purpose: importing auth lazily inside a Worker request left the
 // purchase agent's MCP tool calls unanswered (#2536).
@@ -131,7 +131,7 @@ export const buildCrudServices = (
       new (await import("~/server/clients/usda")).USDAClient(
         opts?.usdaRelease ??
           (
-            await import("~/server/domains/usda-release/service/client")
+            await import("~/domains/usda-release/server/service/client")
           ).requestUsdaRelease(),
       ),
     () => ({}),
@@ -234,7 +234,7 @@ async function resolveRequestDevice(
     : { deviceId: null, deviceInstallId: null };
 }
 
-export type { CurrentParty } from "~/server/domains/ledger-party/repo/current-member-party";
+export type { CurrentParty } from "~/domains/ledger-party/server/repo/current-member-party";
 
 /** Resolve the authenticated member's claimed ledger party at use time. */
 export const currentParty = (

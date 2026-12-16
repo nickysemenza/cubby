@@ -1,0 +1,478 @@
+/**
+ * `project.dashboardSummary` — everything `/projects?view=overview` renders
+ * in one bounded round trip (replaces the old fetch-all `project.dashboard`):
+ * summary counts, the active-project list (with rollups), per-project task
+ * status breakdown, upcoming tasks, Needs Attention items, filter option
+ * sets (including the year chips), the completed-project count, and the
+ * "hidden purely for having no date" counts behind the date chips. See
+ * packages/schemas/src/project.ts's `projectDashboardSummaryOut` doc comment.
+ */
+import { type ProjectId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  ProjectDashboardSummaryInput,
+  ProjectTaskStatusBreakdown,
+  TaskStatus,
+} from "@cubby/schemas/project";
+import {
+  type RawProjectDashboardSummaryOut,
+  rawProjectOut,
+  rawTaskOut,
+} from "@cubby/schemas/work-raw-read";
+import { cents, dollars } from "@cubby/shared";
+import type { SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
+import { sumBy, uniq } from "es-toolkit";
+
+import { expenseDerivedCostRead } from "~/domains/expense/server/repo/expense-derived-read";
+import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
+import { taskScaffold } from "~/domains/task/server/repo/lookup";
+import { householdDaysFromNow, householdLocalDate } from "~/lib/household-date";
+import type { Database } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
+import { plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { countWhere } from "~/server/db/helpers/query";
+import { expense, project, task } from "~/server/db/schema";
+
+import { computeAttentionItems } from "./attention";
+import { projectEstimateCoverage } from "./budget";
+import {
+  buildDashboardProjectWhere,
+  buildUndatedProjectWhere,
+  completionScopeIds,
+  completionYearScoped,
+  dashboardKindLocationConditions,
+} from "./dashboard-shared";
+import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
+import {
+  collectDescendantIds,
+  countUnpricedExpenses,
+  loadProjectSubtreeRollups,
+  projectCompletionYear,
+} from "./subtree";
+
+/**
+ * Forward-looking committed-spend windows, in days from today. Mirrors the
+ * "30/60/90-day AP aging" convention: each window is cumulative (spend due
+ * *by* that many days out, including anything already overdue-but-unspent),
+ * not a disjoint bucket — so `in90Days` is always >= `in60Days` >= `in30Days`.
+ */
+const FORWARD_COMMITTED_WINDOWS_DAYS = [30, 60, 90] as const;
+
+/** Cap on `nextTasks` — a preview strip, not a full list (see `task.board`/`task.listActionable` for those). */
+const NEXT_TASKS_CAP = 10;
+
+/**
+ * Which breakdown counter each task status increments. A finite-key `Record`
+ * rather than a `switch`, so adding a `TaskStatus` is a compile error here
+ * instead of that status silently vanishing from every project's breakdown
+ * (see AGENTS.md's finite-enum-Record convention).
+ */
+const TASK_STATUS_FIELD = {
+  not_started: "notStarted",
+  later: "later",
+  in_progress: "inProgress",
+  blocked: "blocked",
+  done: "done",
+} as const satisfies Record<
+  TaskStatus,
+  Exclude<keyof ProjectTaskStatusBreakdown, "projectId">
+>;
+
+export async function projectDashboardSummary(
+  db: Database,
+  filters: ProjectDashboardSummaryInput,
+): Promise<RawProjectDashboardSummaryOut> {
+  // Portfolio money and matched subtree scope remain authoritative live reads.
+  // Attention loads its published expensive inputs independently.
+  const subtreeLoad = await loadProjectSubtreeRollups(db);
+  const { subtreeRollups, dateWindows, allRows } = subtreeLoad;
+  const completionIds = completionYearScoped(filters)
+    ? completionScopeIds(filters, allRows, dateWindows)
+    : undefined;
+
+  // Carries status + kind/location + the date window (see dashboard-shared.ts).
+  const scopedWhere = buildDashboardProjectWhere(filters, completionIds);
+  const kindLocationConditions = dashboardKindLocationConditions(filters);
+  const today = householdLocalDate();
+  const dateFilterActive = Boolean(filters.dateFrom || filters.dateTo);
+
+  const [
+    projectRows,
+    activeProjectCount,
+    completedCount,
+    undatedProjectCount,
+    kindRows,
+    locationRows,
+    expenseYearRows,
+    taskYearRows,
+    projectYearRows,
+  ] = await Promise.all([
+    getDb(db)
+      .select()
+      .from(project)
+      .where(scopedWhere)
+      .orderBy(asc(project.name)),
+    // Portfolio headline stats keep a fixed status. `completedCount` is fully
+    // unscoped because its link applies only the Completed saved filter; the
+    // number and destination therefore use the exact same predicate.
+    countWhere(
+      db,
+      project,
+      and(
+        notDeleted(project),
+        ne(project.status, "done"),
+        ...kindLocationConditions,
+      ),
+    ),
+    countWhere(
+      db,
+      project,
+      and(notDeleted(project), eq(project.status, "done")),
+    ),
+    dateFilterActive
+      ? countWhere(
+          db,
+          project,
+          buildUndatedProjectWhere(filters, completionIds),
+        )
+      : Promise.resolve(0),
+    getDb(db)
+      .selectDistinct({ kind: project.kind })
+      .from(project)
+      .where(notDeleted(project)),
+    getDb(db)
+      .selectDistinct({
+        location: sql<string>`unnest(${effectiveFieldSql("project", "locations", { id: sql`${project.id}` })})`,
+      })
+      .from(project)
+      .where(notDeleted(project)),
+    // Year chips come from the DATA, deliberately unscoped by the current
+    // filters — the Date row must offer the same years on every tab. They
+    // used to be reduced client-side from the Data view's fetch-alls, which
+    // are `enabled: view === "data"`, so a fresh Overview/Analytics load
+    // showed only the relative presets.
+    getDb(db)
+      .selectDistinct({ year: sql<string>`to_char(${expense.date}, 'YYYY')` })
+      .from(expense)
+      .where(and(notDeleted(expense), isNotNull(expense.date))),
+    // Tasks contribute their EFFECTIVE due date (`dueEndDate ?? dueDate`) —
+    // the same expression task/lookup.ts filters due windows on.
+    getDb(db)
+      .selectDistinct({
+        year: sql<string>`to_char(${effectiveTaskDueDateSql()}, 'YYYY')`,
+      })
+      .from(task)
+      .where(
+        and(
+          notDeleted(task),
+          or(isNotNull(task.dueDate), isNotNull(task.dueEndDate)),
+        ),
+      ),
+    // A project contributes BOTH bounds (a 2023→2025 renovation lights up
+    // both ends); `array_remove(…, null)` drops whichever side is missing.
+    getDb(db)
+      .selectDistinct({
+        year: sql<string>`unnest(array_remove(array[to_char(${project.startDate}, 'YYYY'), to_char(${project.endDate}, 'YYYY')], null))`,
+      })
+      .from(project)
+      .where(
+        and(
+          notDeleted(project),
+          or(isNotNull(project.startDate), isNotNull(project.endDate)),
+        ),
+      ),
+  ]);
+
+  const ids = projectRows.map((r) => r.id);
+
+  /**
+   * Mirrors the Data view's client-side join (projects-dashboard.tsx): a row
+   * belongs to the scoped set when its project matched OR it has no project
+   * at all — that view keeps inbox rows visible regardless of project scope.
+   */
+  const scopedOrInbox = (column: SQL) =>
+    ids.length > 0 ? or(inArray(column, ids), isNull(column)) : isNull(column);
+
+  // Same population `committedSpend` reads (each scoped project's own subtree),
+  // flattened to a deduped id set so ONE grouped query can add the date filter
+  // `subtreeRollups` doesn't carry. Unlike `actualSpend`/`committedSpend`'s
+  // per-top-level-id sum, this can't double-count a matched parent+child pair —
+  // the id set is deduped before the query runs.
+  const expandedProjectIds = uniq([
+    ...ids,
+    ...ids.flatMap((id) =>
+      collectDescendantIds(subtreeLoad.childrenByParent, id),
+    ),
+  ]);
+
+  const committedRead = expenseDerivedCostRead(db, {
+    projectIds: expandedProjectIds,
+  });
+  const [
+    projects,
+    taskStatusRows,
+    nextTaskRows,
+    undatedTaskCount,
+    undatedExpenseCount,
+    attention,
+    forwardCommittedRows,
+  ] = await Promise.all([
+    projectScaffold
+      .getByIds(db, ids)
+      .then((read) => read.data.map((row) => rawProjectOut.parse(row))),
+    ids.length > 0
+      ? getDb(db)
+          .select({
+            projectId: effectiveFieldSql<ProjectId | null>("task", "projectId"),
+            status: task.status,
+            count: count(),
+          })
+          .from(task)
+          .where(
+            and(
+              inArray(
+                effectiveFieldSql<ProjectId | null>("task", "projectId"),
+                ids,
+              ),
+              notDeleted(task),
+              isNull(task.parentTaskId),
+            ),
+          )
+          .groupBy(
+            effectiveFieldSql<ProjectId | null>("task", "projectId"),
+            task.status,
+          )
+      : Promise.resolve([]),
+    ids.length > 0
+      ? getDb(db)
+          .select({ id: task.id })
+          .from(task)
+          .where(
+            and(
+              inArray(
+                effectiveFieldSql<ProjectId | null>(
+                  "task",
+                  "projectId",
+                  "Task",
+                ),
+                ids,
+              ),
+              notDeleted(task),
+              isNull(task.parentTaskId),
+              inArray(task.status, ["not_started", "in_progress"]),
+            ),
+          )
+          // Overdue-first, then effective due date ascending (nulls last),
+          // then name — a cheap approximation of listActionableTasks'
+          // `next` ordering (it also excludes dependency-blocked tasks,
+          // which this skips to stay a single query for a 10-row preview).
+          .orderBy(
+            sql`(${effectiveTaskDueDateSql()} < ${today}) desc`,
+            sql`${effectiveTaskDueDateSql()} asc nulls last`,
+            asc(task.name),
+          )
+          .limit(NEXT_TASKS_CAP)
+      : Promise.resolve([]),
+    // Rows the date window drops purely for having NO date — never rows that
+    // simply fall outside it (those are excluded on their own merits, which
+    // the chip already states). A task on a project that itself dropped out
+    // of the window is deliberately NOT counted here either: it's hidden for
+    // a different reason, and `hiddenByDate.projects` is where that surfaces.
+    dateFilterActive
+      ? countWhere(
+          db,
+          task,
+          and(
+            notDeleted(task),
+            scopedOrInbox(
+              effectiveFieldSql<ProjectId | null>("task", "projectId"),
+            ),
+            isNull(task.dueDate),
+            isNull(task.dueEndDate),
+          ),
+        )
+      : Promise.resolve(0),
+    // Expense.date is required; only Projects and Tasks can be hidden solely
+    // because their date is missing.
+    Promise.resolve(0),
+    computeAttentionItems(db, { projectIds: ids }),
+    expandedProjectIds.length > 0
+      ? committedRead
+          .select({
+            in30Days: sql<number>`coalesce(sum(${committedRead.cost}) filter (where ${expense.date} <= ${householdDaysFromNow(FORWARD_COMMITTED_WINDOWS_DAYS[0])}), 0)::float`,
+            in60Days: sql<number>`coalesce(sum(${committedRead.cost}) filter (where ${expense.date} <= ${householdDaysFromNow(FORWARD_COMMITTED_WINDOWS_DAYS[1])}), 0)::float`,
+            in90Days: sql<number>`coalesce(sum(${committedRead.cost}) filter (where ${expense.date} <= ${householdDaysFromNow(FORWARD_COMMITTED_WINDOWS_DAYS[2])}), 0)::float`,
+          })
+          .where(
+            and(notDeleted(expense), plannedExpense(), gt(expense.cost, 0n)),
+          )
+      : Promise.resolve([{ in30Days: 0, in60Days: 0, in90Days: 0 }]),
+  ]);
+
+  // Every non-done top-level task on a scoped project — exactly
+  // `taskStatusRows`' own predicates plus `status != 'done'`, so it's summed
+  // from the rows already in hand rather than costing another round trip.
+  const openTaskCount = sumBy(
+    taskStatusRows.filter((row) => row.status !== "done"),
+    (row) => row.count,
+  );
+
+  const subtreeOf = (id: ProjectId) =>
+    subtreeRollups.get(id) ?? EMPTY_PROJECT_SUBTREE_ROLLUP;
+
+  // Sum over SCOPE ROOTS — in-scope projects whose parent is not itself in
+  // scope — not over every matched row. A subtree rollup already contains its
+  // descendants, so summing it across a flat set counts a matched child twice:
+  // once inside its parent's rollup and again as its own row. That was measured
+  // at +$120,000 on estimate and +$107,600 on committed for one parent/child
+  // pair. An earlier comment here called this a "per-top-level-id sum" and
+  // accepted the double count as a judgment call; `ids` was never top-level, so
+  // there was no trade-off to accept.
+  //
+  // Deliberate consequence: a root's subtree pulls in descendants OUTSIDE the
+  // current filter — filter to `in_progress` with an in-progress parent and a
+  // `done` child and the child's spend still counts. That is the price of each
+  // headline equalling the sum of the cards on screen, which is the property
+  // worth keeping.
+  // `allRows` already carries every live project's parentProjectId — the single
+  // query the subtree load makes — so this costs no extra round trip.
+  const parentById = new Map(
+    allRows.map((row) => [row.id, row.parentProjectId]),
+  );
+  const inScope = new Set(ids);
+  const scopeRoots = ids.filter((id) => {
+    let parent = parentById.get(id);
+    while (parent != null) {
+      if (inScope.has(parent)) return false;
+      parent = parentById.get(parent);
+    }
+    return true;
+  });
+  const totalMoney = (value: (id: ProjectId) => number) =>
+    dollars(sumBy(scopeRoots, (id) => cents(value(id))));
+  const actualSpend = totalMoney((id) => subtreeOf(id).actualSpent);
+  const committedSpend = totalMoney((id) => subtreeOf(id).committedSpent);
+  const budgets = scopeRoots.map((id) =>
+    projectEstimateCoverage(subtreeLoad, id),
+  );
+  const estimatedBudgets = budgets.filter((budget) => budget.estimate !== null);
+  const estimateTotal =
+    estimatedBudgets.length > 0
+      ? dollars(
+          sumBy(estimatedBudgets, (budget) => cents(budget.estimate ?? 0)),
+        )
+      : null;
+  const estimateUpperTotal = estimatedBudgets.some(
+    (budget) => budget.estimateUpper !== null,
+  )
+    ? dollars(
+        sumBy(estimatedBudgets, (budget) =>
+          cents(budget.estimateUpper ?? budget.estimate ?? 0),
+        ),
+      )
+    : null;
+  const estimateCoverage = {
+    projectsWithEstimate: sumBy(budgets, (budget) => budget.projectsCovered),
+    projectsInScope: sumBy(budgets, (budget) => budget.projectsInScope),
+  };
+  const forwardCommittedSpend = forwardCommittedRows[0] ?? {
+    in30Days: 0,
+    in60Days: 0,
+    in90Days: 0,
+  };
+
+  const statusByProject = new Map<ProjectId, ProjectTaskStatusBreakdown>();
+  for (const id of ids) {
+    statusByProject.set(id, {
+      projectId: parseShortcodeFor(
+        "project",
+        subtreeLoad.shortcodeById.get(id) ?? "",
+      ),
+      notStarted: 0,
+      later: 0,
+      inProgress: 0,
+      blocked: 0,
+      done: 0,
+    });
+  }
+  for (const row of taskStatusRows) {
+    if (!row.projectId) continue;
+    const entry = statusByProject.get(row.projectId);
+    if (!entry) continue;
+    entry[TASK_STATUS_FIELD[row.status]] = row.count;
+  }
+
+  const nextTasks = (
+    await taskScaffold.getByIds(
+      db,
+      nextTaskRows.map((row) => row.id),
+    )
+  ).data.map((row) => rawTaskOut.parse(row));
+
+  const kinds = uniq(
+    kindRows
+      .map((r) => r.kind)
+      .filter((k): k is NonNullable<typeof k> => k != null),
+  );
+  const locations = uniq(locationRows.map((r) => r.location)).sort();
+  // Newest year first — the chip row reads most-recent-first.
+  const years = uniq([
+    ...expenseYearRows.map((r) => r.year),
+    ...taskYearRows.map((r) => r.year),
+    ...projectYearRows.map((r) => r.year),
+  ])
+    .sort()
+    .reverse();
+  const completionYears = uniq(
+    allRows.flatMap((row) => {
+      const window = dateWindows.get(row.id);
+      return window ? [projectCompletionYear(row, window)] : [];
+    }),
+  )
+    .sort()
+    .reverse();
+
+  return {
+    summary: {
+      activeProjectCount,
+      openTaskCount,
+      actualSpend,
+      committedSpend,
+      estimateTotal,
+      estimateUpperTotal,
+      unpricedExpenseCount: countUnpricedExpenses(
+        subtreeLoad,
+        expandedProjectIds,
+      ),
+      estimateCoverage,
+      forwardCommittedSpend,
+    },
+    projects,
+    taskStatusByProject: [...statusByProject.values()],
+    nextTasks,
+    attention: attention.items,
+    attentionIncompleteProjectIds: attention.incompleteProjectIds,
+    filterOptions: { kinds, locations, years, completionYears },
+    hiddenByDate: {
+      projects: undatedProjectCount,
+      tasks: undatedTaskCount,
+      expenses: undatedExpenseCount,
+    },
+    completedCount,
+  };
+}

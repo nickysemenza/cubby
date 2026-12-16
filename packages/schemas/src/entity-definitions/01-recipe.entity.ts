@@ -158,7 +158,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A recipe's sections, and their ingredient lines, are soft-deleted along with it.",
           before: {
-            module: "~/server/domains/recipe/repo/crud",
+            module: "~/domains/recipe/server/repo/crud",
             export: "removeRecipeGrandchildren",
           },
         },
@@ -205,7 +205,7 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Recipe", plural: "Recipes" },
     route: {
       listColumns: {
-        module: "~/features/recipe/list-columns",
+        module: "~/domains/recipe/ui/list-columns",
         export: "recipeListOverride",
       },
       basePath: "recipes",
@@ -1932,11 +1932,11 @@ export const { definition, readSchemas } = defineEntityModel(
       ],
       ports: {
         reports: {
-          module: "~/server/domains/recipe/repo/report-bindings",
+          module: "~/domains/recipe/server/repo/report-bindings",
           export: "reportBindings",
         },
         repository: {
-          module: "~/server/domains/recipe/repo/repository",
+          module: "~/domains/recipe/server/repo/repository",
           export: "recipeRepository",
         },
         search: "document",

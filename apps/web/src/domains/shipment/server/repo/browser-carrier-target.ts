@@ -4,12 +4,12 @@ import {
 } from "@cubby/schemas/browser-repair";
 import { eq, and, desc, isNotNull, sql } from "drizzle-orm";
 
+import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
+import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, shipment, vendor, run } from "~/server/db/schema";
-import type { CaptureMember } from "~/server/domains/retailer-capture/repo/grants";
-import { memberOwnsPurchase } from "~/server/domains/retailer-capture/repo/purchase-scope";
 
 import {
   carrierFamilyName,

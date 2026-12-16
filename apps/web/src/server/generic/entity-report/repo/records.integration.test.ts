@@ -6,14 +6,14 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
-import { runOperation } from "~/server/db/schema";
 import {
   updateProduct,
   deleteProducts,
-} from "~/server/domains/product/repo/crud";
-import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/run-outcome.fixtures";
+} from "~/domains/product/server/repo/crud";
+import { writeOutcomeReceipts } from "~/domains/purchase-import/server/service/run-outcome.fixtures";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { runOperation } from "~/server/db/schema";
 import {
   createImageFixture,
   createProductFixture as createProduct,

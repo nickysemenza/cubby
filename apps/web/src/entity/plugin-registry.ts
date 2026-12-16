@@ -14,7 +14,7 @@ const inFlightPlugins = new Map<Entity, Promise<AnyEntityWebPlugin>>();
 
 /**
  * Registers the feature-side dynamic plugin loader without `entity/` importing
- * `features/`. Must run before `router.options.hydrate` so SSR hydration
+ * `domains/`. Must run before `router.options.hydrate` so SSR hydration
  * preloads entity plugins alongside entity metadata.
  */
 export function registerEntityPluginLoader(

@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { CookbookImport } from "~/domains/recipe/ui/cookbook-import";
 import { Page } from "~/entity/page/page";
-import { CookbookImport } from "~/features/recipe/cookbook-import";
 import { pageTitle } from "~/lib/page-title";
 
 const searchSchema = z.object({

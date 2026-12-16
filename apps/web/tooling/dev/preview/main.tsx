@@ -20,7 +20,7 @@ import {
   getContext,
   Provider,
 } from "~/integrations/tanstack-query/root-provider";
-import { installFeatures } from "~/features/registry";
+import { installFeatures } from "~/domains/registry";
 import { Picker } from "~/ui/forms/picker";
 import { ErrorDetailsDialogHost } from "~/ui/primitives/error-details-dialog";
 import { Label } from "~/ui/primitives/label";

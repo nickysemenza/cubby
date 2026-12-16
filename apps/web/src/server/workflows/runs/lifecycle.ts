@@ -18,6 +18,27 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, not, or, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  historyDisabledForRun,
+  lockMailDiscoveryRunAdmission,
+  mailDiscoveryActiveConflict,
+  mailDiscoveryAdmission,
+  retainedMailDiscoveryScope,
+} from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
+import {
+  releaseMailDiscoveryAdmission,
+  queueMailAdmissionRelease,
+} from "~/domains/purchase-import/server/repo/gmail/mail-admission-release";
+import {
+  runPassMemberRequested,
+  type PassRunPurpose,
+} from "~/domains/run/server/repo/run-execution";
+import { recordRunProgress as recordProgress } from "~/domains/run/server/repo/run-progress";
+import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
+import {
+  backoffMs,
+  PASS_MEMBER_KEY,
+} from "~/domains/run/server/repo/run-timing";
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
@@ -26,27 +47,6 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { related, outer } from "~/server/db/helpers/related";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
-import {
-  historyDisabledForRun,
-  lockMailDiscoveryRunAdmission,
-  mailDiscoveryActiveConflict,
-  mailDiscoveryAdmission,
-  retainedMailDiscoveryScope,
-} from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
-import {
-  releaseMailDiscoveryAdmission,
-  queueMailAdmissionRelease,
-} from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
-import {
-  runPassMemberRequested,
-  type PassRunPurpose,
-} from "~/server/domains/run/repo/run-execution";
-import { recordRunProgress as recordProgress } from "~/server/domains/run/repo/run-progress";
-import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
-import {
-  backoffMs,
-  PASS_MEMBER_KEY,
-} from "~/server/domains/run/repo/run-timing";
 import { createAppError } from "~/server/errors/app-error";
 import {
   findPgError,

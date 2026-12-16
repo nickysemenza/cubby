@@ -4,9 +4,9 @@ import {
   stripSearchParams,
 } from "@tanstack/react-router";
 
+import { RecipeExportPage } from "~/domains/recipe/ui/pages/recipe-export-page";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
-import { RecipeExportPage } from "~/features/recipe/pages/recipe-export-page";
 import { pageTitle } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 

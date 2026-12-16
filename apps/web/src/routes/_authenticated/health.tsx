@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { NutritionTrend } from "~/domains/coaching/ui/nutrition-trend";
+import { HealthArchive } from "~/domains/health/ui/health-archive";
 import { Page } from "~/entity/page/page";
-import { NutritionTrend } from "~/features/coaching/nutrition-trend";
-import { HealthArchive } from "~/features/health/health-archive";
 import { pageTitle } from "~/lib/page-title";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
 

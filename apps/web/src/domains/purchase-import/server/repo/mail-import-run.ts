@@ -1,0 +1,3024 @@
+import { systemActor } from "@cubby/schemas/context";
+import { emailEvidenceKind } from "@cubby/schemas/email-decision-review";
+import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
+import { MAIL_IMPORT_GAP_EXECUTOR } from "@cubby/schemas/email-fields";
+/**
+ * Mail import admission: classified Emails become one Pi Run's targets. The
+ * Run freezes each Email's checksum and owns it through `Email.runId`,
+ * so discovery replay and a member's import of the same Email converge on one
+ * owner. Interpretation (Vendor, orders, Products) happens later, through the
+ * public tools (ADR 0010).
+ */
+import {
+  type LedgerPartyId,
+  emailId,
+  userId,
+  parseEntityId,
+  runEntityId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
+import {
+  coordinatorModelFor,
+  importRunAgentIdentity,
+} from "@cubby/schemas/import-run-agent";
+import {
+  mailboxDiscoveryInput,
+  MAILBOX_RESEARCH_VERSION,
+} from "@cubby/schemas/mailbox-research";
+import { agentFailureCode } from "@cubby/schemas/purchase-agent-services";
+import {
+  runTargetOutcomeReceipt,
+  runPurpose,
+  runStatus,
+  mailResearchRunInput,
+  MAIL_IMPORT_SKILL_REVISION,
+} from "@cubby/schemas/run-fields";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
+import { feedbackAuthority } from "@cubby/schemas/suggestion";
+import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
+import { sha256Hex, sha256Uuid } from "@cubby/shared/sha256";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  lt,
+  lte,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import { z } from "zod";
+
+import { emailReviewsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
+import { emailLinkedPurchaseEvidenceSql } from "~/domains/email/server/repo/email-purchase-links";
+import {
+  readRetainedMail,
+  type RetainedMail,
+} from "~/domains/mail/server/repo/retained-mail";
+import {
+  findControlledMailImport,
+  CONTROLLED_MAIL_SOURCE_STATUSES,
+} from "~/domains/purchase-import/server/repo/controlled-mail-import";
+import { retainedEmailImportContentCondition } from "~/domains/purchase-import/server/repo/email-content";
+import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
+import {
+  emailHasProtectingIntentSql,
+  readEmailProtectingIntent,
+} from "~/domains/purchase-import/server/repo/email-review-intent";
+import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail/targets";
+import { mailImportEnabled } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
+import {
+  CLASSIFICATION_RUN_PURPOSES,
+  countImportAttempt,
+  importAttemptsExhausted,
+  importAttemptsExhaustedSql,
+  transferMailRunSources,
+  mailSourceTransferReceipt,
+  mailHolderColumns,
+  MAIL_SOURCE_TRANSFER_OPERATION,
+  orderKeyAdmissionGroups,
+} from "~/domains/purchase-import/server/repo/mail-run-membership";
+import {
+  assertMailSourceIdentityReady,
+  HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+} from "~/domains/purchase-import/server/repo/mail-source-identity";
+import { learnAcceptedSenders } from "~/domains/purchase-import/server/repo/sender-attribution";
+import {
+  acceptedOrdersBoundTo,
+  acceptedOrdersBoundToSql,
+} from "~/domains/purchase-money/server/repo/accepted-order-read";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  matchingOrderIdSql,
+  normalizedOrderIdSql,
+} from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import {
+  actorSnapshot,
+  assertRunParent,
+} from "~/domains/run/server/repo/ensure-run";
+import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import {
+  admissionClockOffset,
+  householdDateTime,
+  householdDaysAgo,
+  householdLocalDate,
+} from "~/lib/household-date";
+import { senderAddress } from "~/lib/vendor/domains";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  getDb,
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import { requestedRows } from "~/server/db/helpers/requested";
+import {
+  ledgerParty,
+  purchase,
+  vendor,
+  vendorAccount,
+  email as emailTable,
+  orderMail,
+  run,
+  runOperation,
+} from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { createAppError } from "~/server/errors/app-error";
+import { findPgError } from "~/server/errors/db-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
+import { recordChange } from "~/server/generic/changes/repo/change";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+type PassDeadline = { deadline: number | Date };
+type PassPageTransaction = <T>(
+  work: (tx: Database) => Promise<T>,
+) => Promise<T>;
+
+class PassPageBudgetError extends Error {
+  constructor() {
+    super("Pass page time budget exhausted");
+    this.name = "PassPageBudgetError";
+  }
+}
+
+function checkPassPageTime(claim?: PassDeadline): void {
+  if (!claim) return;
+  const deadlineMs =
+    claim.deadline instanceof Date ? claim.deadline.getTime() : claim.deadline;
+  if (Date.now() >= deadlineMs) {
+    throw new PassPageBudgetError();
+  }
+}
+
+async function limitPassPageTransaction(
+  tx: Database,
+  statementTimeoutMs: number,
+  transactionTimeoutMs?: number,
+): Promise<void> {
+  await getDb(tx).execute(
+    sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true)`,
+  );
+  if (transactionTimeoutMs !== undefined) {
+    await getDb(tx).execute(
+      sql`SELECT set_config('idle_in_transaction_session_timeout', ${String(transactionTimeoutMs)}, true)`,
+    );
+  }
+}
+
+function withPassPageTransaction<T>(
+  db: Database,
+  work: (tx: Database) => Promise<T>,
+  claim: PassDeadline | undefined,
+  statementTimeoutMs: number,
+  transactionTimeoutMs?: number,
+): Promise<T> {
+  checkPassPageTime(claim);
+  return withTransaction(db, async (tx) => {
+    const txDb = databaseForTransaction(tx);
+    await limitPassPageTransaction(
+      txDb,
+      statementTimeoutMs,
+      transactionTimeoutMs,
+    );
+    return work(txDb);
+  });
+}
+
+function rethrowPassPageControl(error: unknown): void {
+  if (error instanceof PassPageBudgetError) throw error;
+}
+
+const passPageLimit = (size: number) => size;
+
+import { mailReadContent } from "./gmail/read-content";
+import {
+  readEmailMailKeys,
+  readEmailMailKeysForMails,
+} from "./mail-rule-evidence";
+import { readStandingPurchaserRecheck } from "./purchaser-evidence";
+
+/** A member's own stop (`controlRun` cancel or abort), not a Run failure. */
+const MEMBER_STOP_FAILURE_CODES = ["user_cancelled", "dispatch_aborted"];
+
+/** A holder no coordinator is working: evidence recovery may readmit its Emails. */
+const ENDED_MAIL_IMPORT_STATUSES: readonly (typeof run.$inferSelect.status)[] =
+  ENDED_RUN_STATUSES;
+
+/** Statuses an ended holder can leave an Email in without settling it. */
+const HELD_UNSETTLED_STATUSES: (typeof emailTable.$inferSelect.status)[] = [
+  "unsettled",
+  "pending",
+];
+
+/**
+ * An Email its ended holder left unsettled. A held Email reading `pending`
+ * counts only when that holder's newest outcome for its current checksum is
+ * unresolved; a paused or outcome-free holder keeps its pending Emails.
+ */
+const heldUnsettledSql = () =>
+  sql<boolean>`(${emailTable.status} = ${"unsettled"} OR (${emailTable.status} = ${"pending"} AND EXISTS (${newestUnresolvedOutcome})))`;
+
+/** The Email fields admission decides from; the row lock covers the whole row. */
+const lockedMailSourceFields = {
+  id: emailTable.id,
+  mailboxId: emailTable.mailboxId,
+  messageId: emailTable.messageId,
+  orderMailId: emailTable.orderMailId,
+  checksum: emailTable.checksum,
+  status: emailTable.status,
+  runId: emailTable.runId,
+  importAttempts: emailTable.importAttempts,
+  shortcode: emailTable.shortcode,
+};
+type LockedMailSource = {
+  [
+    K in keyof typeof lockedMailSourceFields
+  ]: (typeof emailTable.$inferSelect)[K];
+};
+
+/**
+ * A controlled child skips Emails outside its parent's statuses; an excluded,
+ * deleted or changed Email is refused.
+ */
+function skipsSource(
+  message: LockedMailSource | undefined,
+  source: RetainedMail,
+  controlledParentRunId: RunId | undefined,
+) {
+  if (!message) return false;
+  if (
+    controlledParentRunId &&
+    !CONTROLLED_MAIL_SOURCE_STATUSES.some((status) => status === message.status)
+  )
+    return true;
+  if (["excluded", "deleted"].includes(message.status))
+    throw new Error(
+      "Mail source was excluded or deleted from the connected mailbox.",
+    );
+  if (
+    message.orderMailId !== source.id ||
+    message.checksum !== source.rawChecksum
+  )
+    throw new Error("Mail import ledger differs from its retained original.");
+  return false;
+}
+
+/**
+ * An ended Mail import holder that left this Email unsettled works on it no
+ * more; a member selecting the Email admits it afresh instead of being handed
+ * the ended Run back.
+ */
+async function endedHolderLeftUnsettled(
+  tx: DrizzleTransaction,
+  owner: Awaited<ReturnType<typeof readMailSourceHolderRun>>,
+  message: LockedMailSource | undefined,
+) {
+  if (
+    !message ||
+    owner?.purpose !== "mail_import" ||
+    owner.retiredAt ||
+    owner.live ||
+    !ENDED_MAIL_IMPORT_STATUSES.includes(owner.status) ||
+    !readmissibleHeldStatus(message.status, false)
+  )
+    return false;
+  // Only a holder whose newest outcome left it unresolved is done with it.
+  const [held] = await tx
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .innerJoin(run, eq(run.id, emailTable.runId))
+    .where(
+      and(
+        eq(emailTable.id, message.id),
+        eq(run.id, owner.id),
+        sql`EXISTS (${newestUnresolvedOutcome})`,
+      ),
+    )
+    .limit(1);
+  return Boolean(held);
+}
+
+/** Changed bytes reopen a pending Email; unchanged ones need it still held unsettled. */
+const readmissibleHeldStatus = (
+  status: typeof emailTable.$inferSelect.status | undefined,
+  sourceChanged: boolean,
+) =>
+  sourceChanged
+    ? status === "pending"
+    : status !== undefined && HELD_UNSETTLED_STATUSES.includes(status);
+
+type MailImportAdmission = {
+  ledgerPartyId: string;
+  userId: string;
+  /** Acquisition may constrain a mailbox; each Email keeps its own. */
+  mailboxId?: string;
+  /** Retained OrderMail UUIDs, not Gmail message ids. */
+  messageIds: readonly string[];
+  expectedChecksums?: readonly { orderMailId: string; checksum: string }[];
+  parentRunId?: RunId;
+  automatic?: boolean;
+  /** The parent runs on a member's request, which a Run this starts inherits. */
+  memberRequested?: boolean;
+  /** A newly verified identity can revisit an untouched automatic unresolved outcome once. */
+  senderRecheck?: {
+    sender: string;
+    vendorId: string;
+    purchase?: PurchaseRecheck;
+  };
+  /** A retained original changed after an automatic unresolved outcome. */
+  sourceRecheck?: true;
+  /** The evidence that can settle an unresolved outcome's wait. */
+  waitRecheck?: {
+    outcomeId: string;
+    settledAt: Date;
+    evidence: string;
+    orderKey?: string;
+    preexistingOrder?: true;
+  };
+  /** An agent-routed gap was recorded under an older importer revision. */
+  capabilityRecheck?: true;
+};
+
+type PurchaseRecheck = {
+  purchaseId: string;
+  orderId: string;
+  evidenceFingerprint: string;
+};
+
+/** Accepted source revisions, rather than Purchase edits or clock time, reopen a gap. */
+async function importedPurchaseRechecks(
+  db: Database,
+  partyId: LedgerPartyId,
+  requested:
+    | { purchaseId: string }
+    | { orderIds: readonly string[]; vendorIds: readonly string[] },
+) {
+  if (
+    "orderIds" in requested &&
+    (!requested.orderIds.length || !requested.vendorIds.length)
+  )
+    return [];
+  const client = getDb(db);
+  const requestedPurchases = client
+    .select({ id: purchase.id })
+    .from(purchase)
+    .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
+    .where(
+      and(
+        notDeleted(purchase),
+        notDeleted(vendor),
+        "purchaseId" in requested
+          ? eq(purchase.shortcode, requested.purchaseId)
+          : and(
+              vendorOrderIdsSql(purchase.orderId, requested.orderIds),
+              inArray(vendor.shortcode, [...requested.vendorIds]),
+            ),
+      ),
+    );
+  const sources = acceptedOrdersBoundTo(
+    (id) => sql`${id} IN (${requestedPurchases})`,
+  );
+  const rows = await client
+    .select({
+      purchaseId: purchase.shortcode,
+      orderId: purchase.orderId,
+      vendorId: vendor.shortcode,
+      vendorUuid: vendor.id,
+      sourceId: sources.id,
+      checksum: sources.checksum,
+      outputFingerprint: sources.contentFingerprint,
+      evidenceAt: sources.createdAt,
+    })
+    .from(sources)
+    .innerJoin(purchase, eq(purchase.id, sources.purchaseId))
+    .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
+    .innerJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        eq(vendorAccount.vendorId, purchase.vendorId),
+      ),
+    )
+    .where(
+      and(
+        eq(vendorAccount.ledgerPartyId, partyId),
+        isNotNull(purchase.orderId),
+        notDeleted(purchase),
+        notDeleted(vendor),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .orderBy(asc(sources.id));
+  const groups = new Map<string, typeof rows>();
+  for (const row of rows)
+    groups.set(row.purchaseId, [...(groups.get(row.purchaseId) ?? []), row]);
+  return Promise.all(
+    [...groups.values()].map(async (sources) => {
+      const first = sources[0];
+      if (!first?.orderId) return null;
+      return {
+        purchaseId: first.purchaseId,
+        orderId: first.orderId,
+        vendorId: first.vendorId,
+        vendorUuid: first.vendorUuid,
+        evidenceAt: new Date(
+          Math.max(...sources.map((source) => source.evidenceAt.getTime())),
+        ).toISOString(),
+        evidenceFingerprint: await sha256Hex(
+          JSON.stringify(
+            sources.map(({ sourceId, checksum, outputFingerprint }) => ({
+              sourceId,
+              checksum,
+              outputFingerprint,
+            })),
+          ),
+        ),
+      };
+    }),
+  ).then((values) => values.filter((value) => value !== null));
+}
+
+async function lockMailSources(
+  tx: DrizzleTransaction,
+  input: MailImportAdmission,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+) {
+  const sources = await readRetainedMail(
+    tx,
+    {
+      ledgerPartyIds: [partyId],
+      mailboxId: input.mailboxId,
+      orderMailIds: input.messageIds,
+    },
+    "update",
+  );
+  if (sources.length !== input.messageIds.length)
+    throw new Error("Mail source was not found for this member and mailbox.");
+  for (const expected of input.expectedChecksums ?? [])
+    if (
+      sources.find((source) => source.id === expected.orderMailId)
+        ?.rawChecksum !== expected.checksum
+    )
+      throw new Error(
+        "Mail source evidence changed; refresh before importing.",
+      );
+  for (const source of sources) await assertMailSourceIdentityReady(tx, source);
+  return sources;
+}
+
+const senderRecheckRevision = (identity: {
+  sender: string;
+  vendorId: string;
+  purchase?: PurchaseRecheck;
+}) =>
+  sha256Hex(
+    JSON.stringify(
+      identity.purchase
+        ? [identity.sender, identity.vendorId, identity.purchase]
+        : [identity.sender, identity.vendorId],
+    ),
+  );
+
+/**
+ * A member cancelled the holder. Only the member's retry or restart, or
+ * evidence that appeared after the cancel (changed bytes, accepted order
+ * evidence newer than its end), readmits its Emails; a sender mapping that
+ * already existed is not new.
+ */
+const memberStoppedHolder = sql`coalesce(${run.failureCode}, '') IN (${sql.join(
+  MEMBER_STOP_FAILURE_CODES.map((code) => sql`${code}`),
+  sql`, `,
+)})`;
+
+/** A page passes its per-row instant as SQL; admission passes a Date. */
+const evidenceInstant = (at: Date | SQL) =>
+  at instanceof Date ? sql`${at.toISOString()}::timestamp` : at;
+
+const outcomeFreeAttempt = (
+  sourceChanged: boolean,
+  newEvidenceAt?: Date | SQL,
+) =>
+  sql`(${run.endedAt} IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM "RunOperation" outcome
+    WHERE outcome."runId" = ${run.id} AND outcome.kind = ${"target_outcome"}
+      AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text)
+  AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(${run.input}->'sources', '[]'::jsonb)) frozen
+    WHERE frozen->>'orderMailId' = ${emailTable.orderMailId}::text
+      AND frozen->>'checksum' ${sourceChanged ? sql`<>` : sql`=`} ${emailTable.checksum})
+  AND ${newEvidenceAt ? sql`${run.endedAt} < ${evidenceInstant(newEvidenceAt)}` : sql`true`})`;
+
+const unresolvedOutcome = (
+  sourceChanged: boolean,
+  newEvidenceAt?: Date | SQL,
+) =>
+  sql`EXISTS (
+  SELECT 1 FROM "RunOperation" outcome
+  WHERE outcome."runId" = ${run.id}
+    AND outcome.kind = 'target_outcome' AND outcome.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+    AND left(outcome.result #>> '{target,entityId}', 64) = left(${emailTable.id}::text, 64)
+    AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityKind' = ${"email"}
+    AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
+    AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'state' = ${"unresolved"}
+    AND ${
+      sourceChanged
+        ? sql`outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'targetFingerprint' <> ${emailTable.checksum}
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(${run.input}->'sources', '[]'::jsonb)) frozen
+        WHERE frozen->>'orderMailId' = ${emailTable.orderMailId}::text
+        AND frozen->>'checksum' = outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'targetFingerprint')`
+        : sql`outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'targetFingerprint' = ${emailTable.checksum}
+        AND outcome."completedAt" >= ${emailTable.updatedAt}`
+    }
+    AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
+      WHERE newer."runId" = outcome."runId" AND newer.kind = 'target_outcome'
+        AND newer.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
+        AND newer."completedAt" > outcome."completedAt")
+    AND ${newEvidenceAt ? sql`outcome."completedAt" < ${evidenceInstant(newEvidenceAt)}` : sql`true`}
+)`;
+
+/**
+ * The holder Run left this Email unsettled: an automatic unresolved outcome,
+ * or (a Run that failed or stopped after claiming it) no outcome at all, with
+ * the holder's frozen roster binding the attempted checksum and its end as the
+ * attempt instant. A later member edit/review, changed bytes, or newer outcome
+ * prevents reopening.
+ * Raw SQL instants use UTC ISO text, never pg's host-local Date encoding.
+ */
+const untouchedAutomaticUnresolved = (
+  sourceChanged = false,
+  newEvidenceAt?: Date | SQL,
+  /** Evidence recovery's page defers the member-stop check to admission. */
+  memberStop = true,
+) => sql`(${unresolvedOutcome(sourceChanged, newEvidenceAt)} OR ${outcomeFreeAttempt(sourceChanged, newEvidenceAt)}) AND ${
+  memberStop
+    ? sql`(NOT ${memberStoppedHolder} OR ${
+        sourceChanged
+          ? sql`true`
+          : newEvidenceAt
+            ? sql`${run.endedAt} < ${evidenceInstant(newEvidenceAt)}`
+            : sql`false`
+      })`
+    : sql`true`
+} AND NOT EXISTS (
+  SELECT 1 FROM ${emailReviewsForEmailSql(sql`${emailTable.id}`)} reviewed
+  WHERE reviewed.family = ${emailEvidenceKind.enum.mail_import_outcome}
+    AND reviewed."emailId" = ${emailTable.id} AND reviewed.authority = ${feedbackAuthority.enum.member}
+) AND NOT ${emailHasProtectingIntentSql(sql`${emailTable.id}`, sql`${emailTable.orderMailId}`)}`;
+
+/**
+ * Frozen inputs retain attempted source/revision pairs even after ownership
+ * moves or a release clears the Run's replay key.
+ */
+// includes-deleted: disposed Run inputs still prove that this source/mapping was attempted.
+const unattemptedSenderMapping = (revision: SQL) => sql`NOT EXISTS (
+ SELECT 1 FROM "Run" attempted, jsonb_array_elements(coalesce(attempted.input->'sources', '[]'::jsonb)) source
+ WHERE attempted."ledgerPartyId" = ${emailTable.ledgerPartyId}
+ AND attempted.input->>'evidenceRevision' = ${revision}
+ AND source->>'orderMailId' = ${emailTable.orderMailId}::text
+ AND source->>'checksum' = ${emailTable.checksum}
+)`;
+
+/**
+ * A prior Run assignment and whether it still holds the Email. A deleted
+ * Run or one of another member cannot hold it.
+ */
+async function readMailSourceHolderRun(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  message: LockedMailSource | undefined,
+) {
+  if (!message?.runId) return undefined;
+  const [owner] = await tx
+    .select({ ...getTableColumns(run), live: mailHolderColumns.live })
+    .from(run)
+    .where(
+      and(
+        eq(run.id, runEntityId.parse(message.runId)),
+        eq(run.ledgerPartyId, partyId),
+        notDeleted(run),
+      ),
+    )
+    .limit(1);
+  return owner;
+}
+
+/**
+ * Automatic admission respects a previous assignment to bound repeated work
+ * at the same evidence revision, even after the Run stops holding the Email.
+ */
+type MailSourceHolder =
+  | { class: "unowned" }
+  | { class: "ended_unsettled" | "held"; owner: typeof run.$inferSelect };
+
+async function classifyMailSourceHolder(
+  tx: DrizzleTransaction,
+  owner: Awaited<ReturnType<typeof readMailSourceHolderRun>>,
+  message: LockedMailSource | undefined,
+): Promise<MailSourceHolder> {
+  if (
+    !owner ||
+    owner.retiredAt ||
+    CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose) ||
+    (!owner.live && owner.purpose !== "mail_import")
+  )
+    return { class: "unowned" };
+  return {
+    class: (await endedHolderLeftUnsettled(tx, owner, message))
+      ? "ended_unsettled"
+      : "held",
+    owner,
+  };
+}
+
+/** What a member's own import found holding one retained Email. */
+export type StandaloneMailSourceFence = {
+  emailId: string;
+  orderMailId: string;
+  checksum: string;
+  /** Null for the whole `unowned` class, whatever the Email's Run stamp. */
+  holder: {
+    runId: RunId;
+    ownerStatus: typeof run.$inferSelect.status;
+    sourceStatus: typeof emailTable.$inferSelect.status;
+  } | null;
+};
+
+/**
+ * A member's own import of retained Email locks each Email's holder Run, then
+ * the Email, and refuses one a Run still holds. An unchanged Email a finished
+ * Mail import settled passes without a holder. An Email an ended Mail import
+ * of the same member left unresolved is reported for takeover, unless a
+ * member decision protects it. The caller holds the household write gate and
+ * its own Run's lock; the locks taken here last for its transaction.
+ */
+export async function fenceStandaloneMailSources(
+  db: Database,
+  input: {
+    /** The importing Run, which holds nothing against itself. */
+    importRunId: RunId;
+    ledgerPartyId: LedgerPartyId;
+    actorUserId: string;
+    mails: readonly Pick<RetainedMail, "id" | "emailId" | "rawChecksum">[];
+  },
+): Promise<StandaloneMailSourceFence[]> {
+  const mails = [
+    ...new Map(input.mails.map((mail) => [mail.id, mail])).values(),
+  ];
+  if (!mails.length) return [];
+  const stale = () =>
+    createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Email ownership changed while importing; read it again and retry.",
+    );
+  return withTransaction(db, async (tx) => {
+    const ids = mails.map((mail) => emailId.parse(mail.emailId));
+    const seen = await tx
+      .select({ id: emailTable.id, runId: emailTable.runId })
+      .from(emailTable)
+      .where(inArray(emailTable.id, ids));
+    const holderIds = [
+      ...new Set(seen.flatMap((row) => (row.runId ? [row.runId] : []))),
+    ];
+    // Settlement and Gmail publication lock a holder Run before its Email.
+    if (holderIds.length)
+      await tx
+        .select({ id: run.id })
+        .from(run)
+        .where(inArray(run.id, holderIds))
+        .orderBy(asc(run.id))
+        .for("no key update");
+    const locked: LockedMailSource[] = await tx
+      .select(lockedMailSourceFields)
+      .from(emailTable)
+      .where(
+        and(
+          inArray(emailTable.id, ids),
+          eq(emailTable.ledgerPartyId, input.ledgerPartyId),
+        ),
+      )
+      .orderBy(asc(emailTable.id))
+      .for("update");
+    const fences: StandaloneMailSourceFence[] = [];
+    for (const mail of mails) {
+      const message = locked.find((row) => row.id === mail.emailId);
+      if (
+        !message ||
+        message.orderMailId !== mail.id ||
+        message.runId !==
+          (seen.find((row) => row.id === message.id)?.runId ?? null)
+      )
+        throw stale();
+      const owner = await readMailSourceHolderRun(
+        tx,
+        input.ledgerPartyId,
+        message,
+      );
+      if (
+        !owner ||
+        owner.retiredAt ||
+        CLASSIFICATION_RUN_PURPOSES.includes(owner.purpose) ||
+        owner.id === input.importRunId ||
+        (!owner.live &&
+          (owner.purpose === "mail_import" ||
+            owner.actorUserId === input.actorUserId) &&
+          message.status === "completed" &&
+          message.checksum === mail.rawChecksum)
+      ) {
+        fences.push({
+          emailId: message.id,
+          orderMailId: mail.id,
+          checksum: message.checksum,
+          holder: null,
+        });
+        continue;
+      }
+      if (owner.live)
+        throw createAppError(
+          "MAIL_SOURCE_HELD_BY_RUN",
+          `Run ${owner.shortcode} (${owner.status}) holds ${message.shortcode}; it stays with that Run until that Run settles it or a member resumes, retries or stops it. Retrying this import does not change that.`,
+        );
+      if (
+        owner.actorUserId !== input.actorUserId ||
+        message.checksum !== mail.rawChecksum ||
+        !readmissibleHeldStatus(message.status, false)
+      )
+        throw createAppError(
+          "MAIL_SOURCE_ADMISSION_REFUSED",
+          `Email ${message.shortcode} cannot transfer from Run ${owner.shortcode} (${owner.status}); its owner, evidence or status requires review.`,
+        );
+      const intent = await readEmailProtectingIntent(
+        databaseForTransaction(tx),
+        emailId.parse(message.id),
+      );
+      if (intent.status !== "captured" || intent.feedbackIds.length)
+        throw createAppError(
+          "MAIL_SOURCE_ADMISSION_REFUSED",
+          `A member decision protects Email ${message.shortcode}, which Run ${owner.shortcode} (${owner.status}) left unresolved; settle it from that Run's review instead of importing it here.`,
+        );
+      fences.push({
+        emailId: message.id,
+        orderMailId: mail.id,
+        checksum: message.checksum,
+        holder: {
+          runId: owner.id,
+          ownerStatus: owner.status,
+          sourceStatus: message.status,
+        },
+      });
+    }
+    return fences;
+  });
+}
+
+/**
+ * Emails another live Mail import Run already owns stay with it; the rest
+ * are fresh. An excluded, deleted or changed Email is refused.
+ */
+async function partitionOwnership(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  sources: RetainedMail[],
+  controlledParentRunId?: RunId,
+  senderRevision?: string,
+  sourceChanged = false,
+  newEvidenceAt?: Date,
+  /** Unattended admission of unchanged evidence honours the attempt bound. */
+  bounded = false,
+  /** A member's own selection, which may reopen what an ended holder left. */
+  memberSelection = false,
+  /** Wait evidence: eligibility reads the Run that recorded the newest wait. */
+  waitOutcome = false,
+) {
+  const pairs = requestedRows(
+    [
+      ...new Map(
+        sources.map((source) => [
+          JSON.stringify([source.provider, source.mailboxId, source.messageId]),
+          {
+            provider: source.provider,
+            mailbox: source.mailboxId,
+            message: source.messageId,
+          },
+        ]),
+      ).values(),
+    ],
+    { provider: "text", mailbox: "text", message: "text" },
+    "requested_mail",
+  );
+  // The provider completes the (party, provider, mailbox, message) unique key so
+  // each tuple is a point probe.
+  const messages: LockedMailSource[] = await tx
+    .select(lockedMailSourceFields)
+    .from(emailTable)
+    .innerJoin(
+      pairs.from,
+      and(
+        eq(emailTable.provider, pairs.col("provider")),
+        eq(emailTable.mailboxId, pairs.col("mailbox")),
+        eq(emailTable.messageId, pairs.col("message")),
+      ),
+    )
+    .where(eq(emailTable.ledgerPartyId, partyId))
+    .for("update", { of: emailTable });
+  const owners = new Map<string, typeof run.$inferSelect>();
+  const fresh: RetainedMail[] = [];
+  const transfers = new Map<RunId, RetainedMail[]>();
+  const reopened = new Set<RunId>();
+  for (const source of sources) {
+    const message = messages.find(
+      (candidate) =>
+        candidate.mailboxId === source.mailboxId &&
+        candidate.messageId === source.messageId,
+    );
+    if (skipsSource(message, source, controlledParentRunId)) continue;
+    // The locked row and retained source agree on the bytes. Automatic
+    // rediscovery cannot reopen a completed import of those bytes.
+    if (message?.status === "completed" && !memberSelection) continue;
+    const owner = await readMailSourceHolderRun(tx, partyId, message);
+    // A new evidence revision readmits an unsettled Email from any ended holder,
+    // failed and retired ones included; the per-revision guard below is what
+    // keeps one revision from paying for more than one attempt.
+    if (
+      senderRevision &&
+      owner?.purpose === "mail_import" &&
+      (owner.retiredAt || ENDED_MAIL_IMPORT_STATUSES.includes(owner.status)) &&
+      message &&
+      readmissibleHeldStatus(message.status, sourceChanged) &&
+      mailResearchRunInput.safeParse(owner.input).data?.evidenceRevision !==
+        senderRevision
+    ) {
+      const [eligible] = await tx
+        .select({ id: emailTable.id })
+        .from(emailTable)
+        .innerJoin(
+          run,
+          waitOutcome
+            ? sql`${run.id} = coalesce((SELECT wait."runId" FROM (${newestUnresolvedAnyRun}) wait), ${emailTable.runId})`
+            : eq(run.id, emailTable.runId),
+        )
+        .where(
+          and(
+            eq(emailTable.id, message.id),
+            untouchedAutomaticUnresolved(sourceChanged, newEvidenceAt),
+            sourceChanged ? undefined : heldUnsettledSql(),
+            unattemptedSenderMapping(sql`${senderRevision}`),
+          ),
+        );
+      const intent = await readEmailProtectingIntent(
+        databaseForTransaction(tx),
+        emailId.parse(message.id),
+      );
+      if (
+        eligible &&
+        intent.status === "captured" &&
+        intent.feedbackIds.length === 0 &&
+        !owner.live
+      ) {
+        // A retired coordinator holds nothing to transfer; admit it afresh.
+        if (owner.retiredAt) fresh.push(source);
+        else
+          transfers.set(owner.id, [...(transfers.get(owner.id) ?? []), source]);
+        continue;
+      }
+      if (owner.retiredAt) continue;
+    }
+    const holder = await classifyMailSourceHolder(tx, owner, message);
+    if (holder.class === "ended_unsettled" && memberSelection) {
+      fresh.push(source);
+      reopened.add(holder.owner.id);
+      continue;
+    }
+    if (sourceChanged && (!owner || owner.retiredAt)) continue;
+    if (holder.class !== "unowned") {
+      const held = holder.owner;
+      const transferable =
+        controlledParentRunId &&
+        held.purpose === "mail_import" &&
+        held.trigger === "discovery" &&
+        held.status === "running" &&
+        held.parentRunId !== controlledParentRunId &&
+        !held.coordinatorStartedAt &&
+        message?.status === "researching";
+      if (transferable) {
+        // A dispatch accepted before the mailbox pause may not have written
+        // coordinatorStartedAt yet. Its live execution must finish before transfer.
+        const working = await tx.execute<{ held: boolean }>(
+          sql`SELECT ("heartbeatAt" IS NOT NULL AND "heartbeatAt" > now() - interval '3 minutes') AS held FROM "Run" WHERE id = ${held.id}::uuid`,
+        );
+        if (working.rows[0]?.held)
+          throw new WorkDeferredError(
+            "Waiting for the queued Mail import's dispatch to finish before transferring its selected sources",
+            new Date(Date.now() + 15_000),
+            "provider_capacity",
+          );
+        transfers.set(held.id, [...(transfers.get(held.id) ?? []), source]);
+      } else owners.set(held.id, held);
+    } else if (!(bounded && message && importAttemptsExhausted(message)))
+      fresh.push(source);
+  }
+  return { owners, fresh, transfers, reopened };
+}
+
+// After the gate wait, an isolated admission has an eight-second database
+// transaction timeout. A single slow statement can spend three seconds.
+const RETAINED_STATEMENT_MS = 3_000;
+const RETAINED_PAGE_TRANSACTION_MS = 8_000;
+const PREEXISTING_ORDER_WAIT_LIMIT = 5;
+
+/** Each slot is the immutable primary key of the Run it admits. The gate
+ * serializes slot selection and Run creation, including after a Pass restart. */
+async function freeOrderWaitRunIds(
+  tx: Pick<DrizzleTransaction, "select">,
+  startedAt: Date,
+) {
+  const local = new Date(startedAt.getTime() + admissionClockOffset());
+  const day = householdLocalDate(local);
+  const window =
+    local < householdDateTime(day, QUIET_HOURS_END * 60)
+      ? householdDaysAgo(1, local)
+      : day;
+  const slots = await Promise.all(
+    Array.from({ length: PREEXISTING_ORDER_WAIT_LIMIT }, async (_, index) =>
+      runEntityId.parse(await sha256Uuid(`mail-order-wait:${window}:${index}`)),
+    ),
+  );
+  // includes-deleted: every acknowledged admission consumes its slot for the window.
+  const occupied = await tx
+    .select({ id: run.id })
+    .from(run)
+    .where(inArray(run.id, slots));
+  return slots.filter((id) => !occupied.some((row) => row.id === id));
+}
+
+async function limitRetainedAdmission(tx: Database, claim?: PassDeadline) {
+  if (!claim) return;
+  checkPassPageTime(claim);
+  await limitPassPageTransaction(tx, RETAINED_STATEMENT_MS);
+}
+
+async function admitStandingPurchaserWait(
+  db: Database,
+  sources: readonly RetainedMail[],
+  wait: MailImportAdmission["waitRecheck"],
+) {
+  if (!wait?.evidence.startsWith("standing-purchaser:")) return true;
+  const [source, other] = sources;
+  if (!source || other) return false;
+  const standing = await readStandingPurchaserRecheck(
+    db,
+    source.emailId,
+    source.rawChecksum,
+    wait.outcomeId,
+  );
+  return standing?.evidence === wait.evidence;
+}
+
+async function admissionRevision(
+  input: MailImportAdmission,
+  sources: readonly RetainedMail[],
+) {
+  if (input.senderRecheck) return senderRecheckRevision(input.senderRecheck);
+  if (input.sourceRecheck)
+    return sha256Hex(
+      JSON.stringify([
+        "retained-source",
+        sources
+          .map((source) => [source.id, source.rawChecksum] as const)
+          .sort(
+            (a, b) =>
+              a[0].localeCompare(b[0]) ||
+              String(a[1]).localeCompare(String(b[1])),
+          ),
+      ]),
+    );
+  if (input.waitRecheck)
+    return sha256Hex(
+      JSON.stringify(
+        input.waitRecheck.orderKey
+          ? [
+              "order-wait",
+              input.waitRecheck.orderKey,
+              input.waitRecheck.evidence,
+            ]
+          : [
+              "waiting-on",
+              input.waitRecheck.outcomeId,
+              input.waitRecheck.evidence,
+            ],
+      ),
+    );
+  if (input.capabilityRecheck)
+    return sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
+}
+
+/**
+ * A member's explicit selection never adopts an automatic Run through source
+ * ownership or replay identity: that Run keeps its own execution authority,
+ * frozen roster and discovery batch, so the selection is refused by its name.
+ */
+function refuseAutomaticHolders(
+  memberSelected: boolean,
+  holders: Iterable<typeof run.$inferSelect>,
+) {
+  if (!memberSelected) return;
+  for (const held of holders) {
+    if (
+      held.cause === "member_request" ||
+      held.trigger === "foreground" ||
+      held.trigger === "manual"
+    )
+      continue;
+    throw createAppError(
+      "MAIL_SOURCE_HELD_BY_RUN",
+      `Automatic Run ${held.shortcode} (${held.status.replaceAll("_", " ")}) already holds a selected Email. Open that Run to review, resume or retry it; selecting the Email again does not move it to a new Run.`,
+    );
+  }
+}
+
+/** Match MAX_COORDINATOR_SLOTS (4) so Cubby never queues dozens of runs ahead of the 4-slot cap. */
+const MAX_ACTIVE_MAIL_IMPORT_RUNS = 4;
+
+class MailImportCapacityReachedError extends Error {
+  constructor() {
+    super("Active mail_import run capacity reached");
+  }
+}
+
+async function activeMailImportRunCount(db: Database): Promise<number> {
+  const [row] = await getDb(db)
+    .select({ count: sql<number>`count(*)::int` })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, "mail_import"),
+        eq(run.status, "running"),
+        notDeleted(run),
+        isNull(run.retiredAt),
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+export async function hasMailImportRunCapacity(db: Database): Promise<boolean> {
+  return (await activeMailImportRunCount(db)) < MAX_ACTIVE_MAIL_IMPORT_RUNS;
+}
+
+async function canAdmitAutomaticMailImport(
+  tx: DrizzleTransaction,
+  input: MailImportAdmission,
+  controlled: unknown,
+): Promise<boolean> {
+  if (!input.automatic || controlled) return true;
+  if (!input.mailboxId) return false;
+  if (!(await mailImportEnabled(tx, input.mailboxId, true))) return false;
+  const txDb = databaseForTransaction(tx);
+  if (await findControlledMailImport(txDb, input.mailboxId)) return false;
+  if (!input.memberRequested && !(await hasMailImportRunCapacity(txDb)))
+    return false;
+  return true;
+}
+
+export async function admitMailImport(
+  db: Database,
+  input: MailImportAdmission,
+  discoveryClaim?: PassDeadline,
+) {
+  if (input.messageIds.length === 0) return [];
+  if (
+    input.messageIds.length > 50 ||
+    new Set(input.messageIds).size !== input.messageIds.length
+  )
+    throw new Error("Choose at most fifty distinct retained mail sources.");
+  const partyId = parseEntityId("ledgerParty", input.ledgerPartyId);
+  const actorId = userId.parse(input.userId);
+  const selectedSources = new Set(
+    input.expectedChecksums?.map((source) => source.orderMailId),
+  );
+  // A first automatic admission keeps one order's Emails in one Run. A
+  // recheck revisits an Email whose own wait or proof decides its Run.
+  const firstAutomatic = Boolean(
+    input.automatic &&
+    !input.waitRecheck &&
+    !input.senderRecheck &&
+    !input.sourceRecheck &&
+    !input.capabilityRecheck,
+  );
+  const memberSelected =
+    !input.automatic &&
+    !input.parentRunId &&
+    input.messageIds.every((id) => selectedSources.has(id));
+  // After the member lock. A plain read would keep the snapshot from before
+  // that wait. Sharing the Vendor row makes an exclusion that committed
+  // during the wait abort this attempt; the retry reads the new proof.
+  const senderIdentityFor = async (tx: DrizzleTransaction) => {
+    if (!input.senderRecheck) return undefined;
+    const sender = input.senderRecheck.sender;
+    await tx
+      .select({ id: vendor.id })
+      .from(vendor)
+      .where(
+        and(
+          notDeleted(vendor),
+          or(
+            sql`EXISTS (SELECT 1 FROM unnest(${vendor.orderEmailSenders}) AS known(address) WHERE lower(trim(known.address)) = ${sender})`,
+            sql`${vendor.orderEmailSenderPolicies} ? ${sender}`,
+          ),
+        ),
+      )
+      .for("share");
+    return (await readSenderAttributions(tx, [sender]))[0];
+  };
+  const admit = (writeDb: Database) =>
+    withTransaction(writeDb, async (tx) => {
+      await tx.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
+      await limitRetainedAdmission(databaseForTransaction(tx), discoveryClaim);
+      const [parent] = input.parentRunId
+        ? await tx
+            .select({
+              purpose: run.purpose,
+              // Admission reads the parent's policy, never its query roster.
+              input: sql<unknown>`${run.input} - 'scopedQueries'`,
+              vendorId: run.vendorId,
+              vendorAccountId: run.vendorAccountId,
+            })
+            .from(run)
+            .where(eq(run.id, input.parentRunId))
+        : [];
+      const parentPolicy = mailboxDiscoveryInput
+        .omit({ scopedQueries: true })
+        .safeParse(parent?.input);
+      const discoveryParent =
+        parent?.purpose === "mail_discovery" && parentPolicy.success
+          ? parentPolicy.data
+          : null;
+      const controlled = discoveryParent?.controlled;
+      const [party] = await tx
+        .select()
+        .from(ledgerParty)
+        .where(
+          and(
+            eq(ledgerParty.id, partyId),
+            eq(ledgerParty.userId, actorId),
+            eq(ledgerParty.kind, "member"),
+            notDeleted(ledgerParty),
+          ),
+        )
+        // Serialize admission while allowing source claims to reference this member.
+        .for("no key update");
+      if (!party) throw new Error("Mail import requires the owning member.");
+      // Serialize the switch with automatic admission; already admitted Runs keep their controls.
+      if (!(await canAdmitAutomaticMailImport(tx, input, controlled)))
+        return [];
+      if (input.parentRunId)
+        await assertRunParent(tx, input.parentRunId, {
+          actorUserId: actorId,
+          ledgerPartyId: partyId,
+        });
+      if (input.parentRunId) {
+        if (
+          parent?.purpose === "mail_discovery" &&
+          (!parentPolicy.success ||
+            parentPolicy.data.executionPolicy === "classification_only")
+        )
+          throw new Error(
+            "Classification-only discovery cannot admit Emails to Pi.",
+          );
+      }
+      const selected = await lockMailSources(tx, input, partyId);
+      if (
+        controlled &&
+        (!parent?.vendorId ||
+          selected.some(
+            (source) => source.mailboxId !== discoveryParent.mailboxId,
+          ))
+      )
+        throw new Error(
+          "A controlled import admits only its selected Vendor's mailbox sources.",
+        );
+      const sources = await admissionSources(tx, partyId, selected, {
+        controlled: Boolean(controlled),
+        firstAutomatic,
+        vendorId: parent?.vendorId,
+      });
+      if (
+        !sources.length ||
+        !(await admitStandingPurchaserWait(
+          databaseForTransaction(tx),
+          sources,
+          input.waitRecheck,
+        ))
+      )
+        return [];
+      const senderRevision = await admissionRevision(input, sources);
+      const oldOrder = input.waitRecheck?.preexistingOrder === true;
+      if (
+        !(await currentExactOrderWait(
+          tx,
+          sources,
+          input.waitRecheck,
+          senderRevision,
+        ))
+      )
+        return [];
+      let newEvidenceAt: Date | undefined = oldOrder
+        ? undefined
+        : input.waitRecheck?.settledAt;
+      // After the member lock, so an exclusion that committed while this
+      // attempt waited is the proof this attempt uses.
+      const senderIdentity = await senderIdentityFor(tx);
+      if (input.senderRecheck) {
+        if (
+          senderIdentity?.state !== "verified" ||
+          senderIdentity.vendorId !== input.senderRecheck.vendorId ||
+          sources.some(
+            (source) =>
+              senderAddress(source.sender) !== input.senderRecheck?.sender,
+          )
+        )
+          return [];
+        if (input.senderRecheck.purchase) {
+          const expected = input.senderRecheck.purchase;
+          const current = (
+            await importedPurchaseRechecks(
+              databaseForTransaction(tx),
+              partyId,
+              { purchaseId: expected.purchaseId },
+            )
+          ).find((candidate) => candidate.purchaseId === expected.purchaseId);
+          if (
+            !current ||
+            current.evidenceFingerprint !== expected.evidenceFingerprint ||
+            current.orderId !== expected.orderId ||
+            current.vendorId !== input.senderRecheck.vendorId
+          )
+            return [];
+          newEvidenceAt = new Date(current.evidenceAt);
+          for (const source of sources) {
+            const content = mailReadContent(source.content, {});
+            if (content.truncated || content.nextByteOffset !== null) return [];
+            const candidates = await readKeyedOrderTargets(
+              databaseForTransaction(tx),
+              {
+                ledgerPartyId: partyId,
+                vendorId: current.vendorUuid,
+                orderKeys: (
+                  await readEmailMailKeys(databaseForTransaction(tx), source)
+                ).orderKeys,
+              },
+            );
+            if (
+              !candidates.some(
+                (candidate) =>
+                  candidate.purchaseId === expected.purchaseId &&
+                  candidate.ownAccount &&
+                  candidate.importedSource,
+              )
+            )
+              return [];
+          }
+        }
+      }
+      const { owners, fresh, transfers, reopened } = await partitionOwnership(
+        tx,
+        partyId,
+        sources,
+        controlled ? input.parentRunId : undefined,
+        senderRevision,
+        input.sourceRecheck,
+        newEvidenceAt,
+        Boolean(input.automatic && !controlled && !senderRevision),
+        !input.automatic && !controlled,
+        Boolean(input.waitRecheck),
+      );
+      refuseAutomaticHolders(memberSelected, owners.values());
+      const existing = [...owners.values()].map((row) => ({
+        created: false,
+        row,
+      }));
+      const start = async (
+        admittedSources: RetainedMail[],
+        transferFrom?: RunId,
+      ) => {
+        const sourceSet = mailResearchRunInput.parse({
+          kind: "mail_research",
+          sources: admittedSources.map((source) => ({
+            orderMailId: source.id,
+            checksum: source.rawChecksum,
+          })),
+        });
+        // A reopened source is keyed by the holder it left, so it never
+        // replays that ended Run for the same source set.
+        const reopenedKey = reopened.size
+          ? `reopened:${[...reopened].sort().join(",")}:`
+          : "";
+        const clientKey = `mail-research:${party.id}:${senderRevision ? `sender-proof:${senderRevision}:` : ""}${controlled ? `controlled:${input.parentRunId}:` : ""}${reopenedKey}${await sha256Hex(
+          JSON.stringify([MAILBOX_RESEARCH_VERSION, sourceSet]),
+        )}`;
+        const [replayed] = await tx
+          .select()
+          .from(run)
+          .where(eq(run.clientKey, clientKey))
+          .limit(1);
+        if (replayed) {
+          refuseAutomaticHolders(memberSelected, [replayed]);
+          return [{ created: false, row: replayed }];
+        }
+        const startedAt = new Date();
+        const id = oldOrder
+          ? (await freeOrderWaitRunIds(tx, startedAt))[0]
+          : runEntityId.parse(crypto.randomUUID());
+        if (!id) return [];
+        const snapshot = await actorSnapshot(tx, actorId);
+        const row = await insertWithShortcode(tx, "run", {
+          id,
+          ledgerPartyId: party.id,
+          purpose: "mail_import",
+          trigger: memberSelected ? "foreground" : "discovery",
+          status: "running",
+          channel: "system",
+          actorUserId: actorId,
+          actorName: snapshot.actorName,
+          actorEmail: snapshot.actorEmail,
+          actorLedgerPartyShortcode: snapshot.ledgerPartyShortcode,
+          actorLedgerPartyName: snapshot.ledgerPartyName,
+          actorLedgerPartyKind: snapshot.ledgerPartyKind,
+          parentRunId: input.parentRunId ?? null,
+          vendorId: controlled ? (parent?.vendorId ?? null) : null,
+          vendorAccountId: controlled
+            ? (parent?.vendorAccountId ?? null)
+            : null,
+          cause: memberSelected ? "member_request" : "source_discovered",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          skillRevision: MAIL_IMPORT_SKILL_REVISION,
+          input: senderRevision
+            ? { ...sourceSet, evidenceRevision: senderRevision }
+            : sourceSet,
+          clientKey,
+          startedAt,
+          dispatchEventId: crypto.randomUUID(),
+          agentSessionId: importRunAgentIdentity(id, "mail_import"),
+        });
+        if (transferFrom) {
+          // transferMailRunSources preserves the old frozen roster and outcomes;
+          // each successor names just this owner's selected, still-held sources.
+          await emitEmailRunAssignment(
+            tx,
+            await transferMailRunSources(
+              tx,
+              transferFrom,
+              id,
+              admittedSources.map((source) => source.id),
+              input.sourceRecheck
+                ? new Map(
+                    admittedSources.map((source) => [
+                      source.id,
+                      source.rawChecksum,
+                    ]),
+                  )
+                : undefined,
+            ),
+          );
+          const receipt = mailSourceTransferReceipt.parse({
+            toRunId: id,
+            sources: sourceSet.sources,
+          });
+          await insertOperation(tx, {
+            runId: transferFrom,
+            operationId: `${senderRevision ? "sender-transfer" : "controlled-transfer"}:${id}`,
+            kind: MAIL_SOURCE_TRANSFER_OPERATION,
+            inputFingerprint: await sha256Hex(JSON.stringify(receipt)),
+            state: "completed",
+            result: receipt,
+          });
+        } else {
+          const selected = requestedRows(
+            admittedSources.map((source) => ({
+              party: source.ledgerPartyId,
+              provider: source.provider,
+              mailbox: source.mailboxId,
+              message: source.messageId,
+              mail: source.id,
+              checksum: source.rawChecksum,
+            })),
+            {
+              party: "uuid",
+              provider: "text",
+              mailbox: "text",
+              message: "text",
+              mail: "uuid",
+              checksum: "text",
+            },
+            "requested_mail",
+          );
+          // The provider completes the (party, provider, mailbox, message) unique key.
+          const assigned = await tx
+            .update(emailTable)
+            .set({
+              status: "researching",
+              runId: id,
+              importAttempts: countImportAttempt(senderRevision),
+            })
+            .from(selected.from)
+            .where(
+              and(
+                eq(emailTable.ledgerPartyId, selected.col("party")),
+                eq(emailTable.provider, selected.col("provider")),
+                eq(emailTable.mailboxId, selected.col("mailbox")),
+                eq(emailTable.messageId, selected.col("message")),
+                eq(emailTable.orderMailId, selected.col("mail")),
+                eq(emailTable.checksum, selected.col("checksum")),
+              ),
+            )
+            .returning({
+              id: emailTable.id,
+              orderMailId: emailTable.orderMailId,
+            });
+          if (assigned.length !== admittedSources.length)
+            throw new Error("Mail source ownership assignment is incomplete.");
+          await emitEmailRunAssignment(
+            tx,
+            assigned.map((row) => row.id),
+          );
+        }
+        await recordChange(tx, { kind: "source", categories: ["email"] });
+        await scheduleCoordinatorExecution(databaseForTransaction(tx), {
+          runId: row.id,
+          purpose: row.purpose,
+          eventId: row.dispatchEventId!,
+          trigger: row.trigger,
+          memberRequested: input.memberRequested,
+          isNewRun: true,
+        });
+        return [{ created: true, row }];
+      };
+      const admitted = [...existing];
+      if (fresh.length) admitted.push(...(await start(fresh)));
+      for (const [fromRunId, transferred] of transfers)
+        admitted.push(...(await start(transferred, fromRunId)));
+      return admitted;
+    });
+  return input.senderRecheck ||
+    input.sourceRecheck ||
+    input.waitRecheck ||
+    input.capabilityRecheck
+    ? withEmailEvidenceWrite(db, (writeDb) => admit(writeDb))
+    : admit(db);
+}
+
+/** Admission and its dispatch intent commit together. */
+export async function startMailImport(
+  db: Database,
+  input: MailImportAdmission,
+) {
+  return (await admitMailImport(db, input)).map(({ row }) => ({
+    runId: row.id,
+    status: row.status,
+  }));
+}
+
+/** How long automatic admission waits after a Run fails transiently. */
+const TRANSIENT_FAILURE_BACKOFF_MS = 60 * 60 * 1000;
+
+/**
+ * Automatic admission waits while a Run waits for AI funding, or after the
+ * latest settled Run failed transiently (provider, gateway or database
+ * outage, or a dispatch that never started): admitting again at once would
+ * spin, as 540 fifty-Email Runs failed in two hours when no funding could
+ * answer. A deterministic failure says nothing about the next Run's Emails,
+ * so it holds nothing back; its own claimed Emails stay held as `unsettled`.
+ */
+async function mailImportHeldBack(db: Database, ledgerPartyId: LedgerPartyId) {
+  const party = parseEntityId("ledgerParty", ledgerPartyId);
+  const ownMailImports = and(
+    eq(run.ledgerPartyId, party),
+    eq(run.purpose, "mail_import"),
+    notDeleted(run),
+  );
+  const [paused] = await getDb(db)
+    .select({ id: run.id })
+    .from(run)
+    .where(
+      and(
+        ownMailImports,
+        eq(run.status, runStatus.enum.paused_auth),
+        eq(run.failureCode, "execution_limit"),
+      ),
+    )
+    .limit(1);
+  if (paused) return true;
+  const [latest] = await getDb(db)
+    .select({ failureCode: run.failureCode, endedAt: run.endedAt })
+    .from(run)
+    .where(and(ownMailImports, isNotNull(run.endedAt)))
+    .orderBy(sql`${run.endedAt} DESC NULLS LAST`)
+    .limit(1);
+  return (
+    (latest?.failureCode === agentFailureCode.enum.agent_transient ||
+      latest?.failureCode === runStatus.enum.dispatch_failed) &&
+    latest.endedAt !== null &&
+    Date.now() - latest.endedAt.getTime() < TRANSIENT_FAILURE_BACKOFF_MS
+  );
+}
+
+/**
+ * A Mail import coordinator already read this Email at its checksum with the
+ * sender attributed to this Vendor: the mapping is not new evidence for it.
+ * Literal kind and state let a generic plan use the partial claim index.
+ */
+const claimedWithSenderVendor = (vendorShortcode: SQL) => sql`EXISTS (
+  SELECT 1 FROM "RunOperation" claim
+  JOIN "Run" claimer ON claimer.id = claim."runId"
+  WHERE claimer."ledgerPartyId" = ${emailTable.ledgerPartyId}
+    AND claimer.purpose = ${runPurpose.enum.mail_import} AND ${notDeleted("claimer")}
+    AND claim.kind = 'claim_next_work' AND claim.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+    AND claim.result #>> '{email,mailboxId}' = ${emailTable.mailboxId}
+    AND claim.result #>> '{email,messageId}' = ${emailTable.messageId}
+    AND claim.result #>> '{email,checksum}' = ${emailTable.checksum}
+    AND claim.result #>> '{known,senderVendor,id}' = ${vendorShortcode}
+)`;
+
+/**
+ * Gaps an agent settles, and Evidence waits that name nothing to wait on: an
+ * importer that learns more may settle them itself.
+ */
+const AGENT_GAP_CATEGORIES = Object.entries(MAIL_IMPORT_GAP_EXECUTOR).flatMap(
+  ([category, executor]) => (executor === "agent" ? [category] : []),
+);
+const recheckedGapSql = sql`(coalesce(newest.result #>> '{mailOutcome,judgment,category}', ${"unknown"}) IN (${sql.join(
+  AGENT_GAP_CATEGORIES.map((category) => sql`${category}`),
+  sql`, `,
+)}) OR (newest.result #>> '{mailOutcome,judgment,category}' = ${"missing_evidence"}
+  AND jsonb_typeof(newest.result #> '{mailOutcome,judgment,waitingOn}') IS DISTINCT FROM 'object'))`;
+const capabilityRevision = () =>
+  sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
+
+/** The holder Run's newest outcome for the Email, when it is an unresolved one at the current checksum. */
+export const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperation" o
+  WHERE o."runId" = ${run.id} AND o.kind = 'target_outcome' AND o.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+    AND (o.result->'mailOutcome') IS NOT NULL
+    AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
+    AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
+    AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
+    AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
+      WHERE newer."runId" = o."runId" AND newer.kind = 'target_outcome'
+        AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
+        AND newer."completedAt" > o."completedAt")
+  ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
+
+/**
+ * The Email's newest outcome from any Run, when it is an Evidence wait at the
+ * current checksum: a Mail import's, or a Member session's recorded on its
+ * receipt Run, which never takes the Email's Run stamp.
+ * Literal kind/state and the `left(..., 64)` target prefix let the anti-join
+ * use `RunOperation_completed_target_idx` instead of scanning every completed
+ * target outcome per Email.
+ */
+const newestUnresolvedOf = (
+  narrow: SQL,
+) => sql`SELECT o."runId", o.result, o."completedAt" FROM "RunOperation" o
+  WHERE o.kind = 'target_outcome' AND o.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+    AND (o.result->'mailOutcome') IS NOT NULL
+    AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
+    AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
+    AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
+    AND ${narrow}
+    AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
+      WHERE newer.kind = 'target_outcome' AND newer.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+        AND left(newer.result #>> '{target,entityId}', 64) = left(${emailTable.id}::text, 64)
+        AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
+        AND newer."completedAt" > o."completedAt")
+  ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
+const newestWaitOutcome = newestUnresolvedOf(
+  sql`jsonb_typeof(o.result #> '{mailOutcome,judgment,waitingOn}') = 'object'`,
+);
+/** The Email's newest outcome from any Run, when it asks who bought it. */
+const newestPurchaserQuestion = newestUnresolvedOf(
+  sql`o.result #>> '{mailOutcome,judgment,question}' = ${"purchaser"}`,
+);
+/** The newest unresolved outcome from any Run: the one a recheck reopens. */
+const newestUnresolvedAnyRun = newestUnresolvedOf(sql`true`);
+
+/**
+ * A member's purchaser answer for the Email at its current checksum, as
+ * wait evidence: `purchaser:<decision id>`, at the answer's time.
+ */
+const purchaserAnsweredSql = sql`SELECT * FROM (
+  SELECT d.at, 'purchaser:' || d.id::text AS evidence
+  FROM "Decision" d
+  WHERE d.subject = 'email:' || ${emailTable.id}::text AND d.channel = ${"assignment"}
+    AND d.slot = ${"purchaser"} AND d.kind = ${"set"} AND d."actorKind" = ${"member"}
+    AND d.value->>'checksum' = ${emailTable.checksum}
+  UNION ALL
+  SELECT account."updatedAt" AS at, 'standing-purchaser:' || account.id::text || ':' || account."updatedAt"::text AS evidence
+  FROM "VendorAccount" account
+  WHERE account."ledgerPartyId" = ${emailTable.ledgerPartyId}
+    AND account."ledgerPartyId"::text = newest.result #>> '{mailOutcome,purchaserGroup,partyId}'
+    AND account."vendorId"::text = newest.result #>> '{mailOutcome,purchaserGroup,vendorId}'
+    AND account."standingMailPurchaser" AND ${notDeleted("account")}
+  ) matched ORDER BY at DESC, evidence DESC LIMIT 1`;
+
+const canRecoverPurchaserGroup = sql`
+  newest.result #> '{mailOutcome,purchaserGroup}' IS NULL
+  AND EXISTS (SELECT FROM "VendorAccount" account
+    WHERE account."ledgerPartyId" = ${emailTable.ledgerPartyId}
+      AND account."standingMailPurchaser" AND ${notDeleted("account")})`;
+
+/** No live Mail import holds the Email: its stamp names none, or an ended one. */
+const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
+  WHERE holder.id = ${emailTable.runId} AND holder.purpose = ${"mail_import"}
+    AND ${notDeleted("holder")}
+    AND holder.status NOT IN (${sql.join(
+      ENDED_MAIL_IMPORT_STATUSES.map((status) => sql`${status}`),
+      sql`, `,
+    )}))`;
+
+/**
+ * `sha256Hex(JSON.stringify(["waiting-on", outcomeId, evidence]))`,
+ * admission's waitRecheck revision: each piece of evidence at each revision
+ * re-admits a wait once.
+ */
+const waitRecheckRevisionSql = sql`encode(sha256(convert_to('["waiting-on",' || to_json(newest.result #>> '{mailOutcome,id}')::text || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
+
+const waitingOn = (field: string) =>
+  sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
+
+const exactOrderWait = sql<boolean>`(${waitingOn("kind")} = ${"order"}
+  AND ${waitingOn("vendorId")} IS NOT NULL)`;
+const preexistingOrderWait = sql<boolean>`(${exactOrderWait} AND settled.at <= newest."completedAt")`;
+const exactOrderKey = sql`${waitingOn("vendorId")} || ':' || ${normalizedOrderIdSql(waitingOn("orderId"))}`;
+// An exact wait can move from newer to preexisting after its successor
+// repeats the wait. Both paths spend the same Purchase evidence revision.
+const exactOrderRevision = sql`encode(sha256(convert_to('["order-wait",' || to_json(${exactOrderKey})::text || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
+
+/**
+ * The newest evidence that settles what an unresolved outcome waits on, with
+ * when it settled and its identity at that revision: a live, owner-eligible
+ * Purchase holding the awaited order (at the awaited Vendor when known) was
+ * created or gained an accepted source; the awaited Email was imported or
+ * linked; a live accepted bank transaction of the awaited signed amount (on
+ * the awaited account when named) posted within 14 days of the awaited date;
+ * the awaited Purchase gained an accepted source or a bank allocation; or a
+ * live Purchase at the awaited Vendor and date with the awaited total was
+ * created or gained an accepted source. No row while none has.
+ */
+const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
+  SELECT greatest(p."createdAt", newest_accepted."createdAt") AS at,
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '') AS evidence
+  FROM ${purchase} p
+  LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
+    ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
+  LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+  WHERE ${waitingOn("kind")} = ${"order"}
+    AND ${notDeleted("p")}
+    AND ${matchingOrderIdSql(sql`p."orderId"`, waitingOn("orderId"))}
+    AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
+    AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+      OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
+  UNION ALL
+  -- Late arrivals: an order, platform or order-status id recorded on a
+  -- Purchase whose own order id differs, a ShopOrder printing the order, or a
+  -- Shipment joining the Purchase that holds it. Each evidence string
+  -- re-admits a wait once.
+  SELECT x."createdAt", 'external-id:' || x.id::text
+  FROM "EntityExternalId" x
+  JOIN ${purchase} p ON p.id = x."entityId" AND x."entityKind" = ${"purchase"} AND ${notDeleted("p")}
+  LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+  WHERE ${waitingOn("kind")} = ${"order"}
+    AND ${notDeleted("x")}
+    AND x.kind IN (${"order_id"}, ${"platform_order_id"}, ${"order_status_token"})
+    AND ${matchingOrderIdSql(sql`x."externalId"`, waitingOn("orderId"))}
+    AND NOT ${matchingOrderIdSql(sql`coalesce(p."orderId", '')`, waitingOn("orderId"))}
+    AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
+    AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+      OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
+  UNION ALL
+  SELECT so."updatedAt", 'shop-order:' || so.id::text || ':' || coalesce(so."linkedPurchaseId"::text, '')
+  FROM "ShopOrder" so
+  WHERE ${waitingOn("kind")} = ${"order"}
+    AND ${notDeleted("so")}
+    AND so."ledgerPartyId" = ${emailTable.ledgerPartyId}
+    AND (${matchingOrderIdSql(sql`so."displayName"`, waitingOn("orderId"))}
+      OR ${matchingOrderIdSql(sql`so."shopOrderId"`, waitingOn("orderId"))})
+    AND (${waitingOn("vendorId")} IS NULL OR so."vendorId"::text = ${waitingOn("vendorId")})
+  UNION ALL
+  SELECT s."createdAt", 'shipment:' || s.id::text || ':' || p.id::text
+  FROM "Shipment" s
+  JOIN ${purchase} p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+  LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+  WHERE ${waitingOn("kind")} = ${"order"}
+    AND ${notDeleted("s")}
+    AND ${matchingOrderIdSql(sql`p."orderId"`, waitingOn("orderId"))}
+    AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
+    AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+      OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
+  UNION ALL
+  SELECT awaited."completedAt", 'email-outcome:' || awaited.id::text FROM "RunOperation" awaited
+  WHERE ${waitingOn("kind")} = ${"email"}
+    AND awaited.kind = ${"target_outcome"} AND awaited.state = ${runStatus.enum.completed}
+    AND (awaited.result->'mailOutcome') IS NOT NULL
+    AND awaited.result #>> '{target,entityId}' = ${waitingOn("emailId")}
+    AND awaited.result #>> '{mailOutcome,judgment,kind}' IN (${"imported"}, ${"linked"})
+  UNION ALL
+  SELECT greatest(t."createdAt", observation."createdAt"), 'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '')
+  FROM "FinancialTransaction" t
+  JOIN "SourceTransactionRecord" o ON o.id = o."eventId" AND o."retiredAt" IS NULL AND o."acceptedTransactionId" = t.id AND o."withdrawnAt" IS NULL
+  LEFT JOIN "SourceTransactionRecord" observation ON observation.id = o."currentObservationId"
+  WHERE ${waitingOn("kind")} = ${"payment"}
+    AND ${notDeleted("t")}
+    AND t."amountMinor" = (${waitingOn("amountMinor")})::bigint
+    AND coalesce(t."postedDate", t."transactionDate") BETWEEN (${waitingOn("on")})::date - 14 AND (${waitingOn("on")})::date + 14
+    AND (${waitingOn("accountId")} IS NULL OR t."accountId"::text = ${waitingOn("accountId")})
+  UNION ALL
+  SELECT greatest(newest_accepted."createdAt", newest_allocation."createdAt"),
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '') || ':' || coalesce(newest_allocation.id::text, '')
+  FROM ${purchase} p
+  LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
+    ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
+  LEFT JOIN LATERAL (SELECT allocation.id, allocation."createdAt" FROM "FinancialTransactionAllocation" allocation
+    WHERE allocation."purchaseId" = p.id AND ${notDeleted("allocation")}
+    ORDER BY allocation."createdAt" DESC, allocation.id DESC LIMIT 1) newest_allocation ON true
+  WHERE ${waitingOn("kind")} = ${"purchase"}
+    AND ${notDeleted("p")} AND p.id::text = ${waitingOn("purchaseId")}
+  UNION ALL
+  SELECT greatest(p."createdAt", newest_accepted."createdAt"),
+    'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, '')
+  FROM ${purchase} p
+  LEFT JOIN LATERAL (SELECT accepted.id, accepted."createdAt" FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = p.id`)} accepted
+    ORDER BY accepted."createdAt" DESC, accepted.id DESC LIMIT 1) newest_accepted ON true
+  WHERE ${waitingOn("kind")} = ${"receipt"}
+    AND ${notDeleted("p")}
+    AND p."vendorId"::text = ${waitingOn("vendorId")}
+    AND p.date = (${waitingOn("on")})::date
+    AND coalesce(p."statedTotalMinor", (SELECT sum(line."costMinor") FROM "Expense" line
+      WHERE line."purchaseId" = p.id AND ${notDeleted("line")})) = (${waitingOn("totalMinor")})::bigint
+) source WHERE at IS NOT NULL ORDER BY at DESC, evidence LIMIT 1`;
+
+/** Admission rechecks this original's current wait after taking the write gate. */
+async function currentExactOrderWait(
+  tx: DrizzleTransaction,
+  sources: readonly RetainedMail[],
+  wait: MailImportAdmission["waitRecheck"],
+  revision: string | undefined,
+) {
+  if (!wait?.orderKey) return !wait?.preexistingOrder;
+  const [source, other] = sources;
+  if (!source || other || !revision) return false;
+  const [current] = await tx
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+    .innerJoin(run, sql`${run.id} = newest."runId"`)
+    .innerJoin(sql`LATERAL (${waitedSourceSettledSql}) settled`, sql`true`)
+    .where(
+      and(
+        eq(emailTable.id, source.emailId),
+        eq(emailTable.checksum, source.rawChecksum),
+        heldUnsettledSql(),
+        noLiveMailImportHolder,
+        notDeleted(emailTable),
+        sql`newest.result #>> '{mailOutcome,id}' = ${wait.outcomeId}`,
+        exactOrderWait,
+        wait.preexistingOrder
+          ? preexistingOrderWait
+          : sql`settled.at > newest."completedAt"`,
+        sql`${exactOrderKey} = ${wait.orderKey}`,
+        sql`settled.evidence = ${wait.evidence}`,
+        unattemptedSenderMapping(sql`${revision}`),
+      ),
+    );
+  return Boolean(current);
+}
+
+/**
+ * Derives each pending Email's order keys before admission (storing keys a
+ * claim would otherwise derive later) and splits the Emails into admission
+ * groups: one group per order, without Emails whose order a live Mail import
+ * already researches. Those wait for it, so a shipping notice never searches
+ * for a confirmation another Run holds.
+ */
+async function orderKeyAdmission<
+  Row extends {
+    id: string;
+    checksum: string;
+    orderKeys: readonly string[] | null;
+    keysChecksum: string | null;
+  },
+>(
+  transaction: PassPageTransaction,
+  ledgerPartyId: string,
+  pending: readonly Row[],
+) {
+  const partyId = parseEntityId("ledgerParty", ledgerPartyId);
+  const stale = pending.filter(
+    (row) => !row.orderKeys || row.keysChecksum !== row.checksum,
+  );
+  const derived = new Map<string, readonly string[]>();
+  if (stale.length) {
+    const originals = await transaction((tx) =>
+      readRetainedMail(tx, {
+        ledgerPartyIds: [partyId],
+        orderMailIds: stale.map((row) => row.id),
+      }),
+    );
+    for (const [id, keys] of await transaction((tx) =>
+      readEmailMailKeysForMails(tx, originals),
+    ))
+      derived.set(id, keys.orderKeys);
+  }
+  const keysOf = (row: Row) =>
+    derived.get(row.id) ??
+    (row.keysChecksum === row.checksum ? (row.orderKeys ?? []) : []);
+  const printed = [...new Set(pending.flatMap(keysOf))];
+  const held = await transaction((tx) =>
+    liveHeldOrderKeys(tx, partyId, printed),
+  );
+  return orderKeyAdmissionGroups(
+    pending,
+    keysOf,
+    new Set(held.flatMap((row) => row.orderKeys)),
+  );
+}
+
+/**
+ * Emails a live Mail import holds that print any of these order keys. Only
+ * keys derived from the Email's current checksum count; stale keys may name
+ * an order the Email no longer prints.
+ */
+async function liveHeldOrderKeys(
+  db: Database,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  printed: readonly string[],
+) {
+  if (!printed.length) return [];
+  const rows = await getDb(db)
+    .select({
+      orderMailId: emailTable.orderMailId,
+      orderKeys: emailTable.orderKeys,
+    })
+    .from(emailTable)
+    .innerJoin(run, eq(run.id, emailTable.runId))
+    .where(
+      and(
+        eq(emailTable.ledgerPartyId, partyId),
+        eq(run.purpose, "mail_import"),
+        notInArray(run.status, [...ENDED_MAIL_IMPORT_STATUSES]),
+        notDeleted(run),
+        notDeleted(emailTable),
+        eq(emailTable.mailKeysChecksum, emailTable.checksum),
+        sql`${emailTable.orderKeys} ?| ${textArrayParam(printed)}`,
+      ),
+    );
+  return rows.map((row) => ({
+    orderMailId: row.orderMailId,
+    orderKeys: row.orderKeys ?? [],
+  }));
+}
+
+/**
+ * A controlled import admits only its Vendor's sources; a first automatic
+ * admission leaves out sources whose order a live Mail import holds.
+ */
+function admissionSources(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  selected: RetainedMail[],
+  scope: {
+    controlled: boolean;
+    firstAutomatic: boolean;
+    vendorId?: string | null;
+  },
+) {
+  if (scope.controlled)
+    return selected.filter(
+      (source) => !source.vendorId || source.vendorId === scope.vendorId,
+    );
+  return scope.firstAutomatic
+    ? withoutHeldOrders(tx, partyId, selected)
+    : selected;
+}
+
+/**
+ * Automatic admission rechecks order holders under the member lock: a Run
+ * created after the pass read its order keys may now research a source's
+ * order. Sources joined to a held order, transitively, wait for that Run; a
+ * source the live Run already holds stays for ownership to settle.
+ */
+async function withoutHeldOrders(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  sources: RetainedMail[],
+) {
+  if (!sources.length) return sources;
+  const db = databaseForTransaction(tx);
+  const keys = await readEmailMailKeysForMails(db, sources);
+  const keysOf = (source: RetainedMail) => keys.get(source.id)?.orderKeys ?? [];
+  const held = await liveHeldOrderKeys(db, partyId, [
+    ...new Set(sources.flatMap(keysOf)),
+  ]);
+  if (!held.length) return sources;
+  const holding = new Set(held.map((row) => row.orderMailId));
+  const waiting = new Set(
+    orderKeyAdmissionGroups(
+      sources,
+      keysOf,
+      new Set(held.flatMap((row) => row.orderKeys)),
+    ).deferred.map((source) => source.id),
+  );
+  return sources.filter(
+    (source) => holding.has(source.id) || !waiting.has(source.id),
+  );
+}
+
+export const retainedAdmissionCursor = z.object({
+  through: z.uuid(),
+  mailbox: z.string().nullable(),
+  stage: z.number().int().min(0).max(5),
+  finished: z.array(z.string()),
+  timedOut: z.array(z.string()).default([]),
+});
+
+/** The retained original at the Email's current checksum. */
+const readyOrderMailJoin = and(
+  eq(orderMail.id, emailTable.orderMailId),
+  eq(orderMail.rawChecksum, emailTable.checksum),
+);
+
+/**
+ * A live, never-imported related Email whose retained content first admission
+ * can take now (mailbox switches aside). Needs `orderMail` joined by
+ * `readyOrderMailJoin` and `run` left-joined on `Email.runId`; a
+ * classification stamp holds nothing.
+ */
+const readyForMailImport = () =>
+  and(
+    notDeleted(emailTable),
+    eq(emailTable.status, "pending"),
+    eq(emailTable.classification, "related"),
+    or(
+      isNull(emailTable.classificationVersion),
+      ne(
+        emailTable.classificationVersion,
+        HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+      ),
+    ),
+    retainedEmailImportContentCondition(),
+    or(
+      isNull(emailTable.runId),
+      and(
+        inArray(run.purpose, CLASSIFICATION_RUN_PURPOSES),
+        eq(run.ledgerPartyId, emailTable.ledgerPartyId),
+      ),
+    ),
+    sql`NOT ${importAttemptsExhaustedSql}`,
+  );
+
+/** Whether any Email waits for first Mail import admission. */
+export async function hasEmailReadyForMailImport(db: Database) {
+  const [row] = await getDb(db)
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .innerJoin(orderMail, readyOrderMailJoin)
+    .leftJoin(run, eq(run.id, emailTable.runId))
+    .where(readyForMailImport())
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * The Mail import queue as the newest-first pass sees it: Emails ready for
+ * first admission with their received-time span, and live Run slots.
+ */
+export async function readMailImportQueue(db: Database) {
+  const [ready] = await getDb(db)
+    .select({
+      count: sql<number>`count(*)::int`,
+      oldest: sql<Date | null>`min(${emailTable.receivedAt})`.mapWith(
+        emailTable.receivedAt,
+      ),
+      newest: sql<Date | null>`max(${emailTable.receivedAt})`.mapWith(
+        emailTable.receivedAt,
+      ),
+    })
+    .from(emailTable)
+    .innerJoin(orderMail, readyOrderMailJoin)
+    .leftJoin(run, eq(run.id, emailTable.runId))
+    .where(readyForMailImport());
+  return {
+    readyToImport: ready?.count ?? 0,
+    oldestReadyReceivedAt: ready?.oldest ?? null,
+    newestReadyReceivedAt: ready?.newest ?? null,
+    activeRuns: await activeMailImportRunCount(db),
+    maxActiveRuns: MAX_ACTIVE_MAIL_IMPORT_RUNS,
+  };
+}
+
+/**
+ * Position of the newest-first pending pass: the last fully walked page's
+ * final `(receivedAt, id)`, Emails of the current page that already failed
+ * admission, and whether the pass drained. `receivedAt` keeps Postgres's own
+ * text so microsecond timestamps compare exactly.
+ */
+export const pendingAdmissionCursor = z.object({
+  receivedAt: z.string().nullable().default(null),
+  afterId: z.uuid().nullable().default(null),
+  skipped: z.array(z.uuid()).default([]),
+  done: z.boolean().default(false),
+});
+
+type PendingAdmissionCursor = z.infer<typeof pendingAdmissionCursor>;
+
+/** Fresh Emails read per newest-first page. */
+const PENDING_PAGE_SIZE = 50;
+
+/**
+ * Fresh Emails pack into Runs of this size, so a wave of pending mail fills
+ * every coordinator slot (4 × 8) while keeping each Run well under the
+ * ten-minute capacity wait window and Cloudflare DO memory budget. One order's
+ * group still stays whole, up to the fifty-source cap.
+ */
+const PENDING_ADMISSION_BATCH_SIZE = 8;
+
+/** Packs order groups into batches of `size`; a larger group keeps its own batch. */
+function packAdmissionBatches<Row>(
+  groups: readonly (readonly Row[])[],
+  size: number,
+): Row[][] {
+  const groupLimit = passPageLimit(50);
+  const batches: Row[][] = [];
+  let batch: Row[] = [];
+  for (const group of groups)
+    for (let start = 0; start < group.length; start += groupLimit) {
+      const part = group.slice(start, start + groupLimit);
+      if (batch.length && batch.length + part.length > size) {
+        batches.push(batch);
+        batch = [];
+      }
+      batch.push(...part);
+    }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+const afterPendingPosition = (cursor: PendingAdmissionCursor) => {
+  if (!cursor.afterId) return undefined;
+  const id = emailId.parse(cursor.afterId);
+  if (cursor.receivedAt === null)
+    return and(isNull(emailTable.receivedAt), lt(emailTable.id, id));
+  const at = sql`${cursor.receivedAt}::timestamp`;
+  return or(
+    sql`${emailTable.receivedAt} < ${at}`,
+    and(sql`${emailTable.receivedAt} = ${at}`, lt(emailTable.id, id)),
+    isNull(emailTable.receivedAt),
+  );
+};
+
+/**
+ * Admits never-imported `pending` Emails newest first, ahead of the UUID
+ * recheck sweep, so fresh mail never waits behind old unsettled backlog. It
+ * keeps the first-admission rules: one order's Emails share a Run and orders
+ * a live Mail import researches wait for it. `progress` holds the resumable
+ * position when capacity or the page budget interrupts the pass.
+ */
+async function admitNewestPendingEmails(
+  db: Database,
+  transaction: PassPageTransaction,
+  progress: { cursor: PendingAdmissionCursor },
+  claim: PassDeadline | undefined,
+  errors: unknown[],
+): Promise<void> {
+  const targets: {
+    ledgerPartyId: LedgerPartyId;
+    mailboxId: string;
+    userId: string;
+  }[] = [];
+  for (const target of await transaction(listMemberMailboxes)) {
+    const actorId = target.userId;
+    if (!actorId) continue;
+    if (!(await transaction((tx) => mailImportEnabled(tx, target.mailboxId))))
+      continue;
+    if (await transaction((tx) => mailImportHeldBack(tx, target.ledgerPartyId)))
+      continue;
+    targets.push({
+      ledgerPartyId: target.ledgerPartyId,
+      mailboxId: target.mailboxId,
+      userId: actorId,
+    });
+  }
+  const drained = { receivedAt: null, afterId: null, skipped: [], done: true };
+  if (!targets.length) {
+    progress.cursor = drained;
+    return;
+  }
+  const targetKey = (row: { ledgerPartyId: string; mailboxId: string }) =>
+    `${row.ledgerPartyId}:${row.mailboxId}`;
+  const targetOf = new Map(
+    targets.map((target) => [targetKey(target), target]),
+  );
+  const skipped = new Set(progress.cursor.skipped);
+  for (;;) {
+    const position = progress.cursor;
+    const page = await transaction((tx) =>
+      getDb(tx)
+        .select({
+          id: orderMail.id,
+          emailId: emailTable.id,
+          checksum: orderMail.rawChecksum,
+          orderKeys: emailTable.orderKeys,
+          keysChecksum: emailTable.mailKeysChecksum,
+          ledgerPartyId: emailTable.ledgerPartyId,
+          mailboxId: emailTable.mailboxId,
+          receivedAt: sql<string | null>`${emailTable.receivedAt}::text`,
+        })
+        .from(emailTable)
+        .innerJoin(orderMail, readyOrderMailJoin)
+        .leftJoin(run, eq(run.id, emailTable.runId))
+        .where(
+          and(
+            sql`(${emailTable.ledgerPartyId}::text || ':' || ${emailTable.mailboxId}) = ANY(${textArrayParam(targets.map(targetKey))})`,
+            readyForMailImport(),
+            afterPendingPosition(position),
+            skipped.size
+              ? sql`NOT (${emailTable.id} = ANY(${uuidArrayParam([...skipped])}))`
+              : undefined,
+          ),
+        )
+        .orderBy(
+          sql`${emailTable.receivedAt} DESC NULLS LAST`,
+          desc(emailTable.id),
+        )
+        .limit(PENDING_PAGE_SIZE),
+    );
+    // Newest first within each mailbox; mailboxes in order of their newest Email.
+    const byTarget = new Map<string, typeof page>();
+    for (const row of page) {
+      const key = targetKey({
+        ledgerPartyId: row.ledgerPartyId,
+        mailboxId: row.mailboxId ?? "",
+      });
+      byTarget.set(key, [...(byTarget.get(key) ?? []), row]);
+    }
+    for (const [key, rows] of byTarget) {
+      const target = targetOf.get(key);
+      if (!target) continue;
+      const { groups } = await orderKeyAdmission(
+        transaction,
+        target.ledgerPartyId,
+        rows,
+      );
+      const groupOf = new Map(
+        groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
+      );
+      const admitOrSplit = async (items: readonly (typeof rows)[number][]) => {
+        checkPassPageTime(claim);
+        if (!(await hasMailImportRunCapacity(db)))
+          throw new MailImportCapacityReachedError();
+        try {
+          await admitMailImport(
+            db,
+            {
+              ledgerPartyId: target.ledgerPartyId,
+              userId: target.userId,
+              mailboxId: target.mailboxId,
+              automatic: true,
+              messageIds: items.map(({ id }) => id),
+            },
+            claim,
+          );
+        } catch (error) {
+          rethrowPassPageControl(error);
+          if (items.length === 1) {
+            errors.push(error);
+            skipped.add(items[0]!.emailId);
+            progress.cursor = { ...position, skipped: [...skipped] };
+            return;
+          }
+          const split = new Map<string, (typeof rows)[number][]>();
+          for (const row of items) {
+            const group = groupOf.get(row.id) ?? row.id;
+            split.set(group, [...(split.get(group) ?? []), row]);
+          }
+          for (const part of split.size > 1
+            ? [...split.values()]
+            : items.map((row) => [row]))
+            await admitOrSplit(part);
+        }
+      };
+      for (const batch of packAdmissionBatches(
+        groups,
+        PENDING_ADMISSION_BATCH_SIZE,
+      ))
+        await admitOrSplit(batch);
+    }
+    const last = page.at(-1);
+    if (!last || page.length < PENDING_PAGE_SIZE) {
+      progress.cursor = drained;
+      return;
+    }
+    skipped.clear();
+    progress.cursor = {
+      receivedAt: last.receivedAt,
+      afterId: last.emailId,
+      skipped: [],
+      done: false,
+    };
+  }
+}
+
+/**
+ * One discovery page of Mail import admission: first the newest-first pass
+ * over never-imported `pending` Emails, then (once it drains) one page of
+ * the UUID-ordered sweep that also rechecks unsettled Emails.
+ */
+export async function importPendingEmails(
+  db: Database,
+  options: {
+    after?: string | null;
+    learnSenders?: boolean;
+    resume?: z.infer<typeof retainedAdmissionCursor> | null;
+    pending?: PendingAdmissionCursor | null;
+    claim?: PassDeadline;
+  } = {},
+) {
+  const pendingStart = options.pending ?? pendingAdmissionCursor.parse({});
+  if (!(await hasMailImportRunCapacity(db))) {
+    return {
+      errors: [],
+      after: options.after ?? null,
+      resume: options.resume ?? null,
+      pending: pendingStart,
+      capacityReached: true,
+    };
+  }
+  const transaction: PassPageTransaction = (work) =>
+    withPassPageTransaction(
+      db,
+      work,
+      options.claim,
+      RETAINED_STATEMENT_MS,
+      RETAINED_PAGE_TRANSACTION_MS,
+    );
+  const errors: unknown[] = [];
+  const progress = { cursor: pendingStart };
+  if (!pendingStart.done) {
+    try {
+      await admitNewestPendingEmails(
+        db,
+        transaction,
+        progress,
+        options.claim,
+        errors,
+      );
+    } catch (error) {
+      if (
+        !(error instanceof PassPageBudgetError) &&
+        !(error instanceof MailImportCapacityReachedError)
+      )
+        throw error;
+      return {
+        errors,
+        after: options.after ?? null,
+        resume: options.resume ?? null,
+        pending: progress.cursor,
+        capacityReached: error instanceof MailImportCapacityReachedError,
+      };
+    }
+  }
+  const pending = progress.cursor;
+  const size = options.resume ? 50 : passPageLimit(50);
+  // Walk only live related emails with retained content that can still be
+  // admitted or rechecked (backed by `Email_discovery_candidate_idx`).
+  const page = await transaction((tx) =>
+    getDb(tx)
+      .select({
+        id: emailTable.id,
+        sender: emailTable.sender,
+        mailboxId: emailTable.mailboxId,
+        ledgerPartyId: emailTable.ledgerPartyId,
+        orderMailId: emailTable.orderMailId,
+      })
+      .from(emailTable)
+      .where(
+        and(
+          notDeleted(emailTable),
+          isNotNull(emailTable.orderMailId),
+          eq(emailTable.classification, "related"),
+          or(
+            notInArray(emailTable.status, ["completed", "excluded", "deleted"]),
+            isNull(emailTable.runId),
+          ),
+          options.after
+            ? gt(emailTable.id, emailId.parse(options.after))
+            : undefined,
+          options.resume
+            ? lte(emailTable.id, emailId.parse(options.resume.through))
+            : undefined,
+        ),
+      )
+      .orderBy(emailTable.id)
+      .limit(size),
+  );
+  const after =
+    options.resume?.through ?? (page.length === size ? page.at(-1)!.id : null);
+  const last = page.at(-1);
+  if (!last)
+    return { errors, after, resume: null, pending, capacityReached: false };
+  const checkpoint = options.resume
+    ? { ...options.resume }
+    : { through: last.id, mailbox: null, stage: 0, finished: [], timedOut: [] };
+  const finished = new Set(checkpoint.finished);
+  const timedOut = new Set(checkpoint.timedOut);
+  const pageIds = sql`${emailTable.id} = ANY(${uuidArrayParam(page.map(({ id }) => id))})`;
+  const admit = async (input: MailImportAdmission) => {
+    checkPassPageTime(options.claim);
+    if (!(await hasMailImportRunCapacity(db)))
+      throw new MailImportCapacityReachedError();
+    return admitMailImport(db, input, options.claim);
+  };
+  const recordItemError = (id: string, error: unknown) => {
+    rethrowPassPageControl(error);
+    errors.push(error);
+    const code = findPgError(error)?.code;
+    if (code === "57014" || code === "57P05" || code === "25P04")
+      timedOut.add(id);
+  };
+  /**
+   * Admits rows in batches. Rows of one group share a batch whenever the
+   * group fits, and a failed batch retries group by group, then row by row.
+   */
+  const admitBatch = async <Row extends { id: string }>(
+    rows: readonly Row[],
+    admitItems: (items: readonly Row[]) => Promise<object>,
+    revision = "",
+    groupOf: (row: Row) => string = (row) => row.id,
+  ) => {
+    const key = (row: Row) => `${revision}:${row.id}`;
+    const remaining = rows.filter(
+      (row) => !timedOut.has(row.id) && !finished.has(key(row)),
+    );
+    const groupsOf = (items: readonly Row[]) => {
+      const groups = new Map<string, Row[]>();
+      for (const row of items)
+        groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
+      return [...groups.values()];
+    };
+    // A resumed page keeps its frozen boundary. Its individual publications
+    // can still shrink without losing the unprocessed suffix.
+    const batchSize = passPageLimit(50);
+    const batches: Row[][] = [];
+    let batch: Row[] = [];
+    for (const group of groupsOf(remaining))
+      for (let start = 0; start < group.length; start += batchSize) {
+        const part = group.slice(start, start + batchSize);
+        if (batch.length && batch.length + part.length > batchSize) {
+          batches.push(batch);
+          batch = [];
+        }
+        batch.push(...part);
+      }
+    if (batch.length) batches.push(batch);
+    const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
+      try {
+        await admitItems(items);
+        for (const row of items) finished.add(key(row));
+      } catch (error) {
+        if (error instanceof MailImportCapacityReachedError) throw error;
+        rethrowPassPageControl(error);
+        if (items.length === 1) {
+          recordItemError(items[0]!.id, error);
+          finished.add(key(items[0]!));
+          return;
+        }
+        const groups = groupsOf(items);
+        for (const part of groups.length > 1
+          ? groups
+          : items.map((row) => [row]))
+          await admitOrSplit(part);
+      }
+    };
+    for (const items of batches) await admitOrSplit(items);
+  };
+  const runStage = async (stage: number, work: () => Promise<void>) => {
+    if (checkpoint.stage > stage) return;
+    await work();
+    checkpoint.stage = stage + 1;
+    finished.clear();
+  };
+
+  try {
+    const pageSenders = [
+      ...new Set(
+        page.flatMap(({ sender }) => {
+          const address = senderAddress(sender);
+          return address ? [address] : [];
+        }),
+      ),
+    ];
+    const knownAttributions = pageSenders.length
+      ? await transaction((tx) => readSenderAttributions(tx, pageSenders))
+      : [];
+    if (
+      options.learnSenders &&
+      checkpoint.mailbox === null &&
+      knownAttributions.length > 0
+    )
+      await transaction((tx) =>
+        learnAcceptedSenders(tx, systemActor(), knownAttributions),
+      );
+    const identities = knownAttributions.filter(
+      (row) => row.state === "verified" && row.vendorId !== null,
+    );
+    const recheckIdentities = await Promise.all(
+      identities.map(async (row) => ({
+        sender: row.sender,
+        vendorId: row.vendorId,
+        revision: await senderRecheckRevision({
+          sender: row.sender,
+          vendorId: row.vendorId ?? "",
+        }),
+      })),
+    );
+    const importerRevision = await capabilityRevision();
+    const mailboxes = await transaction(listMemberMailboxes);
+    const mailboxKey = (target: (typeof mailboxes)[number]) =>
+      `${target.ledgerPartyId}:${target.mailboxId}`;
+    for (const target of mailboxes.sort((a, b) =>
+      mailboxKey(a).localeCompare(mailboxKey(b)),
+    )) {
+      const key = mailboxKey(target);
+      if (
+        checkpoint.mailbox !== null &&
+        key.localeCompare(checkpoint.mailbox) < 0
+      )
+        continue;
+      if (key !== checkpoint.mailbox) {
+        checkpoint.mailbox = key;
+        checkpoint.stage = 0;
+        finished.clear();
+      }
+      if (checkpoint.stage === 5) continue;
+      if (
+        !page.some(
+          (row) =>
+            row.orderMailId &&
+            row.ledgerPartyId === target.ledgerPartyId &&
+            row.mailboxId === target.mailboxId,
+        )
+      )
+        continue;
+      const actorId = target.userId;
+      if (!actorId) continue;
+      if (!(await transaction((tx) => mailImportEnabled(tx, target.mailboxId))))
+        continue;
+      if (
+        await transaction((tx) => mailImportHeldBack(tx, target.ledgerPartyId))
+      )
+        continue;
+      await runStage(0, async () => {
+        const pending = await transaction((tx) =>
+          getDb(tx)
+            .select({
+              id: orderMail.id,
+              checksum: orderMail.rawChecksum,
+              orderKeys: emailTable.orderKeys,
+              keysChecksum: emailTable.mailKeysChecksum,
+            })
+            .from(emailTable)
+            .innerJoin(
+              orderMail,
+              and(
+                eq(orderMail.id, emailTable.orderMailId),
+                eq(orderMail.rawChecksum, emailTable.checksum),
+              ),
+            )
+            .leftJoin(run, eq(run.id, emailTable.runId))
+            .where(
+              and(
+                pageIds,
+                eq(
+                  emailTable.ledgerPartyId,
+                  parseEntityId("ledgerParty", target.ledgerPartyId),
+                ),
+                eq(emailTable.mailboxId, target.mailboxId),
+                eq(emailTable.classification, "related"),
+                or(
+                  isNull(emailTable.classificationVersion),
+                  ne(
+                    emailTable.classificationVersion,
+                    HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+                  ),
+                ),
+                retainedEmailImportContentCondition(),
+                or(
+                  isNull(emailTable.runId),
+                  and(
+                    inArray(run.purpose, CLASSIFICATION_RUN_PURPOSES),
+                    eq(run.ledgerPartyId, emailTable.ledgerPartyId),
+                  ),
+                ),
+                notInArray(emailTable.status, ["excluded", "deleted"]),
+                sql`NOT ${importAttemptsExhaustedSql}`,
+                notDeleted(emailTable),
+              ),
+            )
+            .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
+        );
+        const { groups } = await orderKeyAdmission(
+          transaction,
+          target.ledgerPartyId,
+          pending,
+        );
+        const groupOf = new Map(
+          groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
+        );
+        await admitBatch(
+          groups.flat(),
+          (items) =>
+            admit({
+              ledgerPartyId: target.ledgerPartyId,
+              userId: actorId,
+              mailboxId: target.mailboxId,
+              automatic: true,
+              messageIds: items.map(({ id }) => id),
+            }),
+          "",
+          (row) => groupOf.get(row.id) ?? row.id,
+        );
+      });
+      await runStage(1, async () => {
+        const changed = await transaction((tx) =>
+          getDb(tx)
+            .select({ id: orderMail.id, checksum: orderMail.rawChecksum })
+            .from(emailTable)
+            .innerJoin(
+              orderMail,
+              and(
+                eq(orderMail.id, emailTable.orderMailId),
+                eq(orderMail.rawChecksum, emailTable.checksum),
+              ),
+            )
+            .innerJoin(run, eq(run.id, emailTable.runId))
+            .where(
+              and(
+                pageIds,
+                eq(
+                  emailTable.ledgerPartyId,
+                  parseEntityId("ledgerParty", target.ledgerPartyId),
+                ),
+                eq(emailTable.mailboxId, target.mailboxId),
+                eq(emailTable.status, "pending"),
+                eq(emailTable.classification, "related"),
+                eq(run.purpose, "mail_import"),
+                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                notDeleted(run),
+                notDeleted(emailTable),
+                retainedEmailImportContentCondition(),
+                untouchedAutomaticUnresolved(true),
+              ),
+            )
+            .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
+        );
+        await admitBatch(changed, (items) =>
+          admit({
+            ledgerPartyId: target.ledgerPartyId,
+            userId: actorId,
+            mailboxId: target.mailboxId,
+            automatic: true,
+            sourceRecheck: true,
+            messageIds: items.map((row) => row.id),
+            expectedChecksums: items.map((row) => ({
+              orderMailId: row.id,
+              checksum: row.checksum,
+            })),
+          }),
+        );
+      });
+      await runStage(2, async () => {
+        const waiting = await transaction((tx) =>
+          getDb(tx)
+            .select({
+              id: orderMail.id,
+              rawChecksum: orderMail.rawChecksum,
+              outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`.as(
+                "outcomeId",
+              ),
+              settledAt: sql<string>`settled.at::text`.as("settledAt"),
+              evidence: sql<string>`settled.evidence`.as("evidence"),
+              orderKey: sql<string | null>`CASE WHEN ${exactOrderWait}
+                THEN ${exactOrderKey} END`.as("orderKey"),
+              preexistingOrder: preexistingOrderWait.as("preexistingOrder"),
+            })
+            .from(emailTable)
+            .innerJoin(
+              orderMail,
+              and(
+                eq(orderMail.id, emailTable.orderMailId),
+                eq(orderMail.rawChecksum, emailTable.checksum),
+              ),
+            )
+            .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+            // The Run that recorded the wait: an ended Mail import, or a
+            // Member session's receipt Run.
+            .innerJoin(run, sql`${run.id} = newest."runId"`)
+            .innerJoin(
+              sql`LATERAL (${waitedSourceSettledSql}) settled`,
+              sql`true`,
+            )
+            .where(
+              and(
+                pageIds,
+                eq(
+                  emailTable.ledgerPartyId,
+                  parseEntityId("ledgerParty", target.ledgerPartyId),
+                ),
+                eq(emailTable.mailboxId, target.mailboxId),
+                heldUnsettledSql(),
+                eq(emailTable.classification, "related"),
+                inArray(run.purpose, ["mail_import", "file_import"]),
+                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                notDeleted(run),
+                noLiveMailImportHolder,
+                notDeleted(emailTable),
+                retainedEmailImportContentCondition(),
+                sql`(settled.at > newest."completedAt" OR (${preexistingOrderWait}))`,
+                // Admission's own eligibility: without it, a row admission refuses
+                // is re-admitted on every discovery pass.
+                sql`CASE WHEN ${preexistingOrderWait}
+                  THEN ${untouchedAutomaticUnresolved()}
+                  ELSE ${untouchedAutomaticUnresolved(false, sql`settled.at`)}
+                  END`,
+                unattemptedSenderMapping(
+                  sql`CASE WHEN ${exactOrderWait} THEN ${exactOrderRevision}
+                    ELSE ${waitRecheckRevisionSql} END`,
+                ),
+              ),
+            )
+            .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
+        );
+        // Fresh evidence has priority. Probe the old-wait slots only when this
+        // bounded Email page contains a candidate. Admission checks again.
+        const oldWaiting = waiting.filter((row) => row.preexistingOrder);
+        const oldCapacity = oldWaiting.length
+          ? await transaction(
+              async (tx) =>
+                (await freeOrderWaitRunIds(getDb(tx), new Date())).length,
+            )
+          : 0;
+        for (const row of [
+          ...waiting.filter((row) => !row.preexistingOrder),
+          ...oldWaiting.slice(0, oldCapacity),
+        ])
+          await admitBatch([row], () =>
+            admit({
+              ledgerPartyId: target.ledgerPartyId,
+              userId: actorId,
+              mailboxId: target.mailboxId,
+              automatic: true,
+              messageIds: [row.id],
+              expectedChecksums: [
+                { orderMailId: row.id, checksum: row.rawChecksum },
+              ],
+              waitRecheck: {
+                outcomeId: row.outcomeId,
+                settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
+                evidence: row.evidence,
+                ...(row.orderKey ? { orderKey: row.orderKey } : {}),
+                ...(row.preexistingOrder ? { preexistingOrder: true } : {}),
+              },
+            }),
+          );
+        // A member's purchaser answer reopens the identity hold it settles,
+        // once per answer.
+        const answered = await transaction((tx) =>
+          getDb(tx)
+            .select({
+              id: orderMail.id,
+              emailId: emailTable.id,
+              rawChecksum: orderMail.rawChecksum,
+              outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`.as(
+                "outcomeId",
+              ),
+              settledAt: sql<string | null>`settled.at::text`.as("settledAt"),
+              evidence: sql<string | null>`settled.evidence`.as("evidence"),
+            })
+            .from(emailTable)
+            .innerJoin(
+              orderMail,
+              and(
+                eq(orderMail.id, emailTable.orderMailId),
+                eq(orderMail.rawChecksum, emailTable.checksum),
+              ),
+            )
+            .innerJoin(
+              sql`LATERAL (${newestPurchaserQuestion}) newest`,
+              sql`true`,
+            )
+            .innerJoin(run, sql`${run.id} = newest."runId"`)
+            .leftJoin(sql`LATERAL (${purchaserAnsweredSql}) settled`, sql`true`)
+            .where(
+              and(
+                pageIds,
+                eq(
+                  emailTable.ledgerPartyId,
+                  parseEntityId("ledgerParty", target.ledgerPartyId),
+                ),
+                eq(emailTable.mailboxId, target.mailboxId),
+                heldUnsettledSql(),
+                eq(emailTable.classification, "related"),
+                inArray(run.purpose, ["mail_import", "file_import"]),
+                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                notDeleted(run),
+                noLiveMailImportHolder,
+                notDeleted(emailTable),
+                retainedEmailImportContentCondition(),
+                sql`((settled.evidence IS NULL AND (${canRecoverPurchaserGroup}))
+                  OR ((settled.at > newest."completedAt")
+                    AND (${unattemptedSenderMapping(waitRecheckRevisionSql)})))`,
+              ),
+            )
+            .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
+        );
+        for (const row of answered)
+          await admitBatch([row], async () => {
+            let evidence = row.evidence;
+            let settledAt = row.settledAt
+              ? new Date(row.settledAt.replace(" ", "T") + "Z")
+              : null;
+            if (!evidence) {
+              const standing = await readStandingPurchaserRecheck(
+                db,
+                row.emailId,
+                row.rawChecksum,
+                row.outcomeId,
+              );
+              if (!standing) return [];
+              evidence = standing.evidence;
+              settledAt = standing.updatedAt;
+            }
+            if (!settledAt) return [];
+            return admit({
+              ledgerPartyId: target.ledgerPartyId,
+              userId: actorId,
+              mailboxId: target.mailboxId,
+              automatic: true,
+              messageIds: [row.id],
+              expectedChecksums: [
+                { orderMailId: row.id, checksum: row.rawChecksum },
+              ],
+              waitRecheck: {
+                outcomeId: row.outcomeId,
+                settledAt,
+                evidence,
+              },
+            });
+          });
+      });
+      await runStage(3, async () => {
+        const outdated = await transaction((tx) =>
+          getDb(tx)
+            .select({ id: orderMail.id, checksum: orderMail.rawChecksum })
+            .from(emailTable)
+            .innerJoin(
+              orderMail,
+              and(
+                eq(orderMail.id, emailTable.orderMailId),
+                eq(orderMail.rawChecksum, emailTable.checksum),
+              ),
+            )
+            .innerJoin(run, eq(run.id, emailTable.runId))
+            .innerJoin(
+              sql`LATERAL (${newestUnresolvedOutcome}) newest`,
+              sql`true`,
+            )
+            .where(
+              and(
+                pageIds,
+                eq(
+                  emailTable.ledgerPartyId,
+                  parseEntityId("ledgerParty", target.ledgerPartyId),
+                ),
+                eq(emailTable.mailboxId, target.mailboxId),
+                heldUnsettledSql(),
+                eq(emailTable.classification, "related"),
+                eq(run.purpose, "mail_import"),
+                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                ne(run.skillRevision, MAIL_IMPORT_SKILL_REVISION),
+                notDeleted(run),
+                notDeleted(emailTable),
+                retainedEmailImportContentCondition(),
+                recheckedGapSql,
+                unattemptedSenderMapping(sql`${importerRevision}`),
+              ),
+            )
+            .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
+        );
+        await admitBatch(outdated, (items) =>
+          admit({
+            ledgerPartyId: target.ledgerPartyId,
+            userId: actorId,
+            mailboxId: target.mailboxId,
+            automatic: true,
+            capabilityRecheck: true,
+            messageIds: items.map((row) => row.id),
+            expectedChecksums: items.map((row) => ({
+              orderMailId: row.id,
+              checksum: row.checksum,
+            })),
+          }),
+        );
+      });
+      await runStage(4, async () => {
+        if (!recheckIdentities.length) return;
+        const senderRows = await transaction((tx) =>
+          getDb(tx)
+            .select({
+              id: orderMail.id,
+              sender: sql<string>`sender_identity.sender`,
+              vendorId: sql<string>`sender_identity."vendorId"`,
+              revision: sql<string>`sender_identity.revision`,
+              senderEligible: sql<boolean>`${unattemptedSenderMapping(sql`sender_identity.revision`)} AND coalesce(${run.input}->>'evidenceRevision', '') <> sender_identity.revision AND NOT ${memberStoppedHolder} AND NOT ${claimedWithSenderVendor(sql`sender_identity."vendorId"`)}`,
+              // An outcome-free attempt dates from its holder's end; evidence must
+              // also postdate a member's cancel.
+              outcomeAt:
+                sql<Date | null>`greatest(coalesce((SELECT max(prior."completedAt") FROM "RunOperation" prior
+              WHERE prior."runId" = ${run.id} AND prior.kind = ${"target_outcome"} AND prior.state = ${runStatus.enum.completed}
+              AND prior.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
+              AND prior.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'state' = ${"unresolved"}), ${run.endedAt}), CASE WHEN ${memberStoppedHolder} THEN ${run.endedAt} END)`.mapWith(
+                  runOperation.completedAt,
+                ),
+            })
+            .from(emailTable)
+            .innerJoin(
+              orderMail,
+              and(
+                eq(orderMail.id, emailTable.orderMailId),
+                eq(orderMail.rawChecksum, emailTable.checksum),
+              ),
+            )
+            .innerJoin(run, eq(run.id, emailTable.runId))
+            // Normalize each sender once. As a join filter it ran for every
+            // Email × identity pair.
+            .innerJoin(
+              sql`LATERAL (SELECT lower(trim(coalesce(substring(${emailTable.sender} from '<([^>]+)>'), ${emailTable.sender}))) AS sender OFFSET 0) email_sender`,
+              sql`true`,
+            )
+            .innerJoin(
+              sql`jsonb_to_recordset(${JSON.stringify(recheckIdentities)}::jsonb) AS sender_identity(sender text, "vendorId" text, revision text)`,
+              sql`email_sender.sender = sender_identity.sender`,
+            )
+            .where(
+              and(
+                pageIds,
+                eq(
+                  emailTable.ledgerPartyId,
+                  parseEntityId("ledgerParty", target.ledgerPartyId),
+                ),
+                eq(emailTable.mailboxId, target.mailboxId),
+                heldUnsettledSql(),
+                eq(emailTable.classification, "related"),
+                or(
+                  isNull(emailTable.classificationVersion),
+                  ne(
+                    emailTable.classificationVersion,
+                    HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+                  ),
+                ),
+                eq(run.purpose, "mail_import"),
+                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                notDeleted(run),
+                notDeleted(emailTable),
+                retainedEmailImportContentCondition(),
+                untouchedAutomaticUnresolved(false, undefined, false),
+                sql`NOT EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`,
+              ),
+            )
+            .orderBy(asc(emailTable.id)),
+        );
+        if (!senderRows.length) return;
+        const originals = await transaction((tx) =>
+          readRetainedMail(tx, {
+            ledgerPartyIds: [
+              parseEntityId("ledgerParty", target.ledgerPartyId),
+            ],
+            orderMailIds: senderRows.map((row) => row.id),
+          }),
+        );
+        const complete = originals.filter((original) => {
+          const content = mailReadContent(original.content, {});
+          return !content.truncated && content.nextByteOffset === null;
+        });
+        const identifiers = new Map(
+          [
+            ...(await transaction((tx) =>
+              readEmailMailKeysForMails(tx, complete),
+            )),
+          ].map(([id, keys]) => [id, keys.orderKeys]),
+        );
+        const imported = await transaction((tx) =>
+          importedPurchaseRechecks(tx, target.ledgerPartyId, {
+            orderIds: [...new Set([...identifiers.values()].flat())],
+            vendorIds: [...new Set(senderRows.map((row) => row.vendorId))],
+          }),
+        );
+        const candidates: {
+          id: string;
+          sender: string;
+          vendorId: string;
+          revision: string;
+          purchase?: PurchaseRecheck;
+        }[] = [];
+        for (const row of senderRows) {
+          const printed = new Set(identifiers.get(row.id) ?? []);
+          const relevant = imported.filter(
+            (candidate) =>
+              candidate.vendorId === row.vendorId &&
+              printed.has(normalizeOrderKey(candidate.orderId)) &&
+              row.outcomeAt &&
+              new Date(candidate.evidenceAt) > row.outcomeAt,
+          );
+          for (const candidate of relevant) {
+            const purchase = {
+              purchaseId: candidate.purchaseId,
+              orderId: candidate.orderId,
+              evidenceFingerprint: candidate.evidenceFingerprint,
+            };
+            candidates.push({
+              id: row.id,
+              sender: row.sender,
+              vendorId: row.vendorId,
+              purchase,
+              revision: await senderRecheckRevision({
+                sender: row.sender,
+                vendorId: row.vendorId,
+                purchase,
+              }),
+            });
+          }
+          if (!relevant.length && row.senderEligible)
+            candidates.push({
+              id: row.id,
+              sender: row.sender,
+              vendorId: row.vendorId,
+              revision: row.revision,
+            });
+        }
+        const groups = new Map<string, typeof candidates>();
+        for (const row of candidates)
+          groups.set(row.revision, [...(groups.get(row.revision) ?? []), row]);
+        for (const group of groups.values()) {
+          const identity = group[0];
+          if (!identity) continue;
+          await admitBatch(
+            group,
+            (items) =>
+              admit({
+                ledgerPartyId: target.ledgerPartyId,
+                userId: actorId,
+                mailboxId: target.mailboxId,
+                automatic: true,
+                messageIds: items.map((row) => row.id),
+                senderRecheck: {
+                  sender: identity.sender,
+                  vendorId: identity.vendorId,
+                  ...(identity.purchase ? { purchase: identity.purchase } : {}),
+                },
+              }),
+            identity.revision,
+          );
+        }
+      });
+    }
+  } catch (error) {
+    if (
+      !(error instanceof PassPageBudgetError) &&
+      !(error instanceof MailImportCapacityReachedError)
+    )
+      throw error;
+    return {
+      errors,
+      after: options.after ?? null,
+      resume: {
+        ...checkpoint,
+        finished: [...finished],
+        timedOut: [...timedOut],
+      },
+      pending,
+      capacityReached: error instanceof MailImportCapacityReachedError,
+    };
+  }
+  return { errors, after, resume: null, pending, capacityReached: false };
+}

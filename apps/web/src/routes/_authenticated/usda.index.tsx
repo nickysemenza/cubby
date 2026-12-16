@@ -1,9 +1,9 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
+import { USDAFoodList } from "~/domains/usda-food/ui/usdafoodlist";
 import { search as usdaSearch } from "~/entity/generated/entity-search.usda-food.gen";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { listChromePage } from "~/entity/routing/list-page";
-import { USDAFoodList } from "~/features/usda-food/usdafoodlist";
 import { pageTitle } from "~/lib/page-title";
 
 // Bound to a const, not inlined into the options object: the router plugin's

@@ -28,7 +28,7 @@ Keep one Postgres row per sample. Move repeated text into two small tables.
 
 `flags` records which fields were left out because the columns already say the same thing: `count` of 1, `cumulativeSum` equal to `value`, and `discreteStatistics` whose four values all equal `value` and whose interval equals the sample's.
 
-Every split is rebuilt and compared with the original text before it is stored. If one byte differs, the `detail` is kept whole and a flag says so. Everything the columns do not already say stays in `extra`: metadata, series, beats, external ids and any field this plan does not name. The code is in `apps/web/src/server/domains/health/repo/detail-codec.ts`.
+Every split is rebuilt and compared with the original text before it is stored. If one byte differs, the `detail` is kept whole and a flag says so. Everything the columns do not already say stays in `extra`: metadata, series, beats, external ids and any field this plan does not name. The code is in `apps/web/src/domains/health/server/repo/detail-codec.ts`.
 
 ### Behaviour that stays the same
 

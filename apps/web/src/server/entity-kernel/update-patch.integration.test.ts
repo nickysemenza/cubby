@@ -15,9 +15,9 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { createDevice } from "~/domains/device/server/repo/device";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog } from "~/server/db/schema";
-import { createDevice } from "~/server/domains/device/repo/device";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 

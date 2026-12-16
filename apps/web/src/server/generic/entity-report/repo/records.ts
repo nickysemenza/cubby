@@ -28,7 +28,7 @@ import { and, asc, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import { operationCommandRequest } from "~/contracts/define";
-import { recipeContract } from "~/contracts/recipe.contract";
+import { recipeContract } from "~/domains/recipe/recipe.contract";
 import {
   computeParseDrift,
   driftAxes,

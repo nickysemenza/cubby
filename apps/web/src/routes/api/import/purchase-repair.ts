@@ -30,7 +30,7 @@ export const Route = createFileRoute("/api/import/purchase-repair")({
           );
         }
         const { startPurchaseRepairRun } =
-          await import("~/server/domains/retailer-capture/operations/browser-repair");
+          await import("~/domains/retailer-capture/server/operations/browser-repair");
         const result = await startPurchaseRepairRun(
           context.db,
           {

@@ -1,0 +1,823 @@
+import type { amount } from "@cubby/schemas/codec";
+import {
+  type RecipeCreateInput,
+  type RecipeUpdateInput,
+} from "@cubby/schemas/entities/recipe";
+/**
+ * Recipe update helper functions.
+ * Private helpers used by updateRecipe in crud.ts.
+ */
+import type {
+  CookbookId,
+  IngredientId,
+  RecipeId,
+} from "@cubby/schemas/identifiers";
+import {
+  type DensityQualifier,
+  type IngredientUsage,
+  type ItemsRelation,
+  type RecipeLineOptionInput,
+  type RecipeYield,
+  type recipeIngredientInput,
+  type StoredIngredientQuantity,
+  type StoredParseQuality,
+} from "@cubby/schemas/recipe";
+import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import type { z } from "zod";
+
+import type { ExistingRecipeWithSections } from "~/domains/recipe/server/repo/internal-types";
+import {
+  type RecipeMetaColumns,
+  recipeMetaToColumns,
+} from "~/domains/recipe/server/repo/meta";
+import {
+  recipeSourceToColumns,
+  webProvenance,
+} from "~/domains/recipe/server/repo/source";
+import type { DrizzleTransaction } from "~/server/db";
+import { insertAndReturn } from "~/server/db/helpers/crud";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  cookbook,
+  recipe,
+  recipeSection,
+  recipeSectionIngredient,
+  recipeSectionIngredientOption,
+} from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+/**
+ * What a line or option points at: exactly one of an Ingredient or a
+ * sub-recipe. Writes always set both columns, so switching a line between the
+ * two satisfies the table's target CHECK.
+ */
+type LineTarget =
+  | { ingredientId: IngredientId; subRecipeId: null }
+  | { ingredientId: null; subRecipeId: RecipeId };
+
+const lineTargetKey = (target: LineTarget): string =>
+  target.subRecipeId === null
+    ? `i:${target.ingredientId}`
+    : `r:${target.subRecipeId}`;
+
+const resolveLineTarget = async (
+  tx: DrizzleTransaction,
+  input: RecipeLineOptionInput | z.infer<typeof recipeIngredientInput>,
+): Promise<LineTarget> =>
+  input.type === "ingredient"
+    ? {
+        ingredientId: await resolveOrThrow(
+          tx,
+          "ingredient",
+          input.ingredientId,
+        ),
+        subRecipeId: null,
+      }
+    : {
+        ingredientId: null,
+        subRecipeId: await resolveOrThrow(tx, "recipe", input.recipeId),
+      };
+
+type ProcessedOption = {
+  target: LineTarget;
+  amounts: z.infer<typeof amount>[];
+  quantity: StoredIngredientQuantity | null;
+  modifier: string | null;
+};
+
+type ProcessedIngredient = {
+  target: LineTarget;
+  amounts: z.infer<typeof amount>[];
+  options: ProcessedOption[] | undefined;
+  rawLine: string | null;
+  modifier: string | null;
+  parserVersion: string | null;
+  optional: boolean | undefined;
+  usage: IngredientUsage | null;
+  form: string | null;
+  densityQualifier: DensityQualifier | null;
+  itemsRelation: ItemsRelation | null;
+  quantity: StoredIngredientQuantity | null;
+  parseQuality: StoredParseQuality | null;
+  retainedFraction: number | null | undefined;
+  hasV2Metadata: boolean;
+};
+
+const processOptions = async (
+  tx: DrizzleTransaction,
+  primary: LineTarget,
+  options: readonly RecipeLineOptionInput[] | undefined,
+): Promise<ProcessedOption[] | undefined> => {
+  if (options === undefined) return undefined;
+  const seen = new Set([lineTargetKey(primary)]);
+  const processed: ProcessedOption[] = [];
+  for (const option of options) {
+    const target = await resolveLineTarget(tx, option);
+    const key = lineTargetKey(target);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    processed.push({
+      target,
+      amounts: option.amounts ?? [],
+      quantity: option.quantity ?? null,
+      modifier: option.modifier ?? null,
+    });
+  }
+  return processed;
+};
+
+const processIngredient = async (
+  tx: DrizzleTransaction,
+  ingredientInput: z.infer<typeof recipeIngredientInput>,
+): Promise<ProcessedIngredient> => {
+  // Provenance (raw import line + parser modifier + v2 AST columns) rides along
+  // on both branches; null when the input came from a manual/UI edit.
+  const hasV2Metadata =
+    ingredientInput.parserVersion !== undefined ||
+    ingredientInput.quantity !== undefined ||
+    ingredientInput.parseQuality !== undefined;
+  const provenance = {
+    rawLine: ingredientInput.rawLine ?? null,
+    modifier: ingredientInput.modifier ?? null,
+    parserVersion: ingredientInput.parserVersion ?? null,
+    optional: ingredientInput.optional,
+    usage: ingredientInput.usage ?? null,
+    form: ingredientInput.form ?? null,
+    densityQualifier: ingredientInput.densityQualifier ?? null,
+    itemsRelation: ingredientInput.itemsRelation ?? null,
+    quantity: ingredientInput.quantity ?? null,
+    parseQuality: ingredientInput.parseQuality ?? null,
+    retainedFraction: ingredientInput.retainedFraction,
+    hasV2Metadata,
+  };
+
+  const target = await resolveLineTarget(tx, ingredientInput);
+  const options = await processOptions(tx, target, ingredientInput.options);
+
+  return {
+    target,
+    amounts: ingredientInput.amounts,
+    options,
+    ...provenance,
+  };
+};
+
+/** Resolve lines one at a time on the transaction's single connection. */
+const processIngredients = async (
+  tx: DrizzleTransaction,
+  ingredients: z.infer<typeof recipeIngredientInput>[],
+): Promise<ProcessedIngredient[]> => {
+  const processed: ProcessedIngredient[] = [];
+  for (const ing of ingredients) {
+    processed.push(await processIngredient(tx, ing));
+  }
+  return processed;
+};
+
+/**
+ * The single source of truth for a `RecipeSectionIngredient` insert row. Every
+ * insert site (create, replace-all, section add) goes through here, so the
+ * column set — notably the `rawLine`/`modifier` and v2 parser columns — lives
+ * in one place and a new column can't be silently dropped by a missed call site.
+ */
+const sectionIngredientValues = (
+  recipeSectionId: string,
+  ing: {
+    target: LineTarget;
+    amounts: z.infer<typeof amount>[];
+    rawLine?: string | null;
+    modifier?: string | null;
+    parserVersion?: string | null;
+    optional?: boolean;
+    usage?: IngredientUsage | null;
+    form?: string | null;
+    densityQualifier?: DensityQualifier | null;
+    itemsRelation?: ItemsRelation | null;
+    quantity?: StoredIngredientQuantity | null;
+    parseQuality?: StoredParseQuality | null;
+    retainedFraction?: number | null;
+  },
+  sortOrder: number,
+) => ({
+  recipeSectionId,
+  ...ing.target,
+  amounts: ing.amounts,
+  rawLine: ing.rawLine ?? null,
+  modifier: ing.modifier ?? null,
+  parserVersion: ing.parserVersion ?? null,
+  optional: ing.optional ?? false,
+  usage: ing.usage ?? null,
+  form: ing.form ?? null,
+  densityQualifier: ing.densityQualifier ?? null,
+  itemsRelation: ing.itemsRelation ?? null,
+  quantity: ing.quantity ?? null,
+  parseQuality: ing.parseQuality ?? null,
+  retainedFraction: ing.retainedFraction ?? null,
+  sortOrder,
+});
+
+const optionInsertRows = (
+  recipeSectionIngredientId: string,
+  options: readonly ProcessedOption[],
+) =>
+  options.map((option, sortOrder) => ({
+    recipeSectionIngredientId,
+    sortOrder,
+    ...option.target,
+    amounts: option.amounts,
+    quantity: option.quantity,
+    modifier: option.modifier,
+  }));
+
+const replaceLineOptions = async (
+  tx: DrizzleTransaction,
+  recipeSectionIngredientId: string,
+  options: readonly ProcessedOption[],
+): Promise<void> => {
+  await tx
+    .delete(recipeSectionIngredientOption)
+    .where(
+      eq(
+        recipeSectionIngredientOption.recipeSectionIngredientId,
+        recipeSectionIngredientId,
+      ),
+    );
+  if (options.length > 0) {
+    await tx
+      .insert(recipeSectionIngredientOption)
+      .values(optionInsertRows(recipeSectionIngredientId, options));
+  }
+};
+
+/** Resolve a recipe's `defaultSubstituteIngredientId` shortcode to a live Ingredient uuid. */
+export async function resolveDefaultSubstituteIngredientId(
+  tx: DrizzleTransaction,
+  defaultSubstituteIngredientId: RecipeCreateInput["defaultSubstituteIngredientId"],
+): Promise<IngredientId | null | undefined> {
+  if (defaultSubstituteIngredientId === null) return null;
+  if (defaultSubstituteIngredientId === undefined) return undefined;
+
+  return resolveOrThrow(tx, "ingredient", defaultSubstituteIngredientId);
+}
+
+/**
+ * Resolves an update's `forkedFromRecipeId` shortcode to a live uuid,
+ * guarding against a recipe forking from itself. Returns `undefined` when the
+ * update didn't touch the field at all — distinct from the `null` that clears
+ * it — so the caller can tell "untouched" from "cleared".
+ */
+async function resolveForkedFromRecipeIdUpdate(
+  tx: DrizzleTransaction,
+  recipeId: RecipeId,
+  forkedFromRecipeId: RecipeUpdateInput["data"]["forkedFromRecipeId"],
+): Promise<RecipeId | null | undefined> {
+  if (forkedFromRecipeId === null) return null;
+  if (forkedFromRecipeId === undefined) return undefined;
+
+  const resolved = await resolveOrThrow(tx, "recipe", forkedFromRecipeId);
+  if (resolved === recipeId) {
+    throw createAppError(
+      "SELF_DEPENDENCY",
+      "A recipe cannot be forked from itself.",
+    );
+  }
+  return resolved;
+}
+
+/**
+ * Update recipe name and source metadata.
+ *
+ * Returns the resolved `forkedFromRecipeId` (raw uuid) when this call
+ * actually touched it, so `updateRecipe`'s audit diff can compare uuids on
+ * both sides without a second query.
+ */
+/** `Recipe.tags` is NOT NULL: a cleared tag list is stored empty. */
+const tagsOrEmpty = (tags: string[] | null): string[] => tags ?? [];
+
+/**
+ * A `cookbookId` edit re-derives the recipe's provenance the way the importer
+ * writes it: a cookbook makes it a Book recipe (the Cookbook row names the
+ * book, so the URL and label columns clear); clearing it falls back to a
+ * Website recipe when a URL is on file, else Other.
+ *
+ * Both partial unique indexes are pre-checked so the collision reads as a
+ * sentence naming the holder instead of a bare constraint name:
+ * `Recipe_cookbookId_name_key` (one title per cookbook) and, once a recipe
+ * leaves its cookbook, `Recipe_name_key` (Book recipes are exempt).
+ */
+async function resolveCookbookRepoint(
+  tx: DrizzleTransaction,
+  recipeId: RecipeId,
+  updates: RecipeUpdateInput["data"],
+  existingRecipe: ExistingRecipeWithSections,
+): Promise<ReturnType<typeof recipeSourceToColumns> | undefined> {
+  if (updates.cookbookId === undefined) return undefined;
+  const cookbookId: CookbookId | null =
+    updates.cookbookId === null
+      ? null
+      : await resolveOrThrow(tx, "cookbook", updates.cookbookId);
+  if (cookbookId === existingRecipe.cookbookId) return undefined;
+  const name = updates.name || existingRecipe.name;
+  if (cookbookId !== null) {
+    const [holder] = await tx
+      .select({ shortcode: recipe.shortcode })
+      .from(recipe)
+      .where(
+        and(
+          eq(recipe.cookbookId, cookbookId),
+          eq(recipe.name, name),
+          ne(recipe.id, recipeId),
+          notDeleted(recipe),
+        ),
+      )
+      .limit(1);
+    if (holder) {
+      const [book] = await tx
+        .select({ name: cookbook.name })
+        .from(cookbook)
+        .where(eq(cookbook.id, cookbookId))
+        .limit(1);
+      throw createAppError(
+        "DUPLICATE_RECORD",
+        `Cookbook "${book?.name ?? cookbookId}" already has a recipe named "${name}" (${holder.shortcode}); rename one of them first.`,
+      );
+    }
+    return recipeSourceToColumns({
+      sourceType: "Book",
+      sourceData: null,
+      cookbookId,
+    });
+  }
+  const [holder] = await tx
+    .select({ shortcode: recipe.shortcode })
+    .from(recipe)
+    .where(
+      and(
+        eq(recipe.name, name),
+        ne(recipe.id, recipeId),
+        notDeleted(recipe),
+        or(isNull(recipe.sourceType), ne(recipe.sourceType, "Book")),
+      ),
+    )
+    .limit(1);
+  if (holder) {
+    throw createAppError(
+      "DUPLICATE_RECORD",
+      `Removing the cookbook would give this recipe the same name as ${holder.shortcode} ("${name}"); rename it first.`,
+    );
+  }
+  return recipeSourceToColumns(
+    webProvenance(updates.meta?.url ?? existingRecipe.sourceUrl),
+  );
+}
+
+const hasBasicUpdates = (updates: RecipeUpdateInput["data"]): boolean =>
+  Boolean(updates.name) ||
+  [
+    updates.meta,
+    updates.yield,
+    updates.servings,
+    updates.tags,
+    updates.notes,
+    updates.isStaple,
+    updates.forkedFromRecipeId,
+    updates.defaultSubstituteIngredientId,
+    updates.cookbookId,
+  ].some((value) => value !== undefined);
+
+export async function updateRecipeBasicProperties(
+  tx: DrizzleTransaction,
+  recipeId: RecipeId,
+  updates: RecipeUpdateInput["data"],
+  existingRecipe: ExistingRecipeWithSections,
+): Promise<{
+  forkedFromRecipeId?: RecipeId | null;
+  defaultSubstituteIngredientId?: IngredientId | null;
+}> {
+  if (!hasBasicUpdates(updates)) return {};
+
+  // Lineage pointer only ("Recipe.forkedFromRecipeId" — see
+  // DECLARED_EDGE_DELETE_POLICIES.recipe in crud.ts).
+  const forkedFromRecipeId = await resolveForkedFromRecipeIdUpdate(
+    tx,
+    recipeId,
+    updates.forkedFromRecipeId,
+  );
+  const defaultSubstituteIngredientId =
+    await resolveDefaultSubstituteIngredientId(
+      tx,
+      updates.defaultSubstituteIngredientId,
+    );
+
+  // A url edit re-derives Website provenance; without one the existing
+  // sourceType is preserved (a manual edit must not clobber Book, whose
+  // book identity lives outside `sourceUrl`).
+  const sourceType = updates.meta?.url
+    ? webProvenance(updates.meta.url).sourceType
+    : existingRecipe.sourceType || "Other";
+  const sourceUrl =
+    updates.meta?.url !== undefined
+      ? updates.meta.url
+      : existingRecipe.sourceUrl;
+
+  const cookbookRepoint = await resolveCookbookRepoint(
+    tx,
+    recipeId,
+    updates,
+    existingRecipe,
+  );
+
+  const updateData: {
+    name?: string;
+    sourceType?: "Book" | "Website" | "Other";
+    sourceUrl?: string | null;
+    sourceLabel?: string | null;
+    cookbookId?: CookbookId | null;
+    yield?: RecipeYield | null;
+    servings?: number | null;
+    tags?: string[];
+    notes?: string | null;
+    isStaple?: boolean;
+    forkedFromRecipeId?: RecipeId | null;
+    defaultSubstituteIngredientId?: IngredientId | null;
+  } & Partial<RecipeMetaColumns> = {};
+
+  if (updates.name) {
+    updateData.name = updates.name;
+  }
+  if (updates.meta !== undefined) {
+    updateData.sourceType = sourceType;
+    updateData.sourceUrl = sourceUrl;
+    // `meta` is edited as a whole object, so the times/equipment/page columns
+    // are rewritten from it wholesale — omitting a time in the submitted meta
+    // means "no longer set", exactly like clearing the url.
+    Object.assign(updateData, recipeMetaToColumns(updates.meta));
+  }
+  if (updates.yield !== undefined) {
+    updateData.yield = updates.yield;
+  }
+  if (updates.servings !== undefined) {
+    updateData.servings = updates.servings;
+  }
+  if (updates.tags !== undefined) {
+    updateData.tags = tagsOrEmpty(updates.tags);
+  }
+  if (updates.notes !== undefined) {
+    updateData.notes = updates.notes;
+  }
+  if (updates.isStaple !== undefined) {
+    updateData.isStaple = updates.isStaple;
+  }
+  if (forkedFromRecipeId !== undefined) {
+    updateData.forkedFromRecipeId = forkedFromRecipeId;
+  }
+  if (defaultSubstituteIngredientId !== undefined) {
+    updateData.defaultSubstituteIngredientId = defaultSubstituteIngredientId;
+  }
+  // After the `meta` branch: an explicit cookbook move owns the provenance.
+  if (cookbookRepoint !== undefined) Object.assign(updateData, cookbookRepoint);
+
+  await tx
+    .update(recipe)
+    .set(updateData)
+    .where(and(eq(recipe.id, recipeId), notDeleted(recipe)));
+
+  return { forkedFromRecipeId, defaultSubstituteIngredientId };
+}
+
+/**
+ * Hard-delete the given sections and their ingredients.
+ *
+ * Section replacement is internal churn, not a user-facing entity deletion, so both
+ * recipe-mutation paths (updateRecipe via handleSectionUpdates, and upsertRecipe) use
+ * this hard delete to keep their semantics consistent and avoid accumulating dead rows.
+ * Ingredients are deleted first to respect the recipeSectionId foreign key.
+ */
+async function deleteAllSections(
+  tx: DrizzleTransaction,
+  sectionIds: string[],
+): Promise<void> {
+  if (sectionIds.length === 0) return;
+
+  await tx
+    .delete(recipeSectionIngredient)
+    .where(inArray(recipeSectionIngredient.recipeSectionId, sectionIds));
+  await tx.delete(recipeSection).where(inArray(recipeSection.id, sectionIds));
+}
+
+export async function createSectionWithIngredients(
+  tx: DrizzleTransaction,
+  recipeId: RecipeId,
+  sectionInput: RecipeCreateInput["sections"][number],
+  sortOrder: number,
+): Promise<void> {
+  const processedIngredients = sectionInput.ingredients
+    ? await processIngredients(tx, sectionInput.ingredients)
+    : [];
+
+  const createdSection = await insertAndReturn(tx, recipeSection, {
+    recipeId,
+    name: sectionInput.name ?? null,
+    sortOrder,
+    instructions: sectionInput.instructions
+      ? sectionInput.instructions.map((inst) => ({ text: inst.instruction }))
+      : [],
+  });
+
+  if (processedIngredients.length > 0) {
+    const insertedLines = await tx
+      .insert(recipeSectionIngredient)
+      .values(
+        processedIngredients.map((ing, i) =>
+          sectionIngredientValues(createdSection.id, ing, i),
+        ),
+      )
+      .returning({ id: recipeSectionIngredient.id });
+
+    const allOptions = insertedLines.flatMap((line, i) => {
+      const options = processedIngredients[i]?.options;
+      return options && options.length > 0
+        ? optionInsertRows(line.id, options)
+        : [];
+    });
+    if (allOptions.length > 0) {
+      await tx.insert(recipeSectionIngredientOption).values(allOptions);
+    }
+  }
+}
+
+/**
+ * Replace a recipe's sections wholesale: hard-delete existing section rows and
+ * reinsert the supplied API section shape through the same section-creation path
+ * used by create/update. This keeps instruction JSON, ingredient processing, and
+ * provenance column handling in one place.
+ */
+export async function replaceRecipeSections(
+  tx: DrizzleTransaction,
+  recipeId: RecipeId,
+  sections: RecipeCreateInput["sections"],
+): Promise<void> {
+  const existingSections = await tx
+    .select({ id: recipeSection.id })
+    .from(recipeSection)
+    .where(eq(recipeSection.recipeId, recipeId));
+  await deleteAllSections(
+    tx,
+    existingSections.map((s) => s.id),
+  );
+
+  for (const [i, section] of sections.entries()) {
+    await createSectionWithIngredients(tx, recipeId, section, i);
+  }
+}
+
+async function updateSectionIngredients(
+  tx: DrizzleTransaction,
+  sectionId: string,
+  ingredientUpdates: NonNullable<
+    NonNullable<RecipeUpdateInput["data"]["sections"]>[number]["ingredients"]
+  >,
+  existingIngredients: Array<typeof recipeSectionIngredient.$inferSelect>,
+): Promise<void> {
+  const processedIngredients = await processIngredients(tx, ingredientUpdates);
+
+  const newIngredients: Array<{
+    values: ReturnType<typeof sectionIngredientValues>;
+    options: ProcessedOption[] | undefined;
+  }> = [];
+  const updatePromises: Promise<unknown>[] = [];
+  const optionReplacements: Array<{
+    lineId: string;
+    options: ProcessedOption[];
+  }> = [];
+  const omittedOptionLineTargets: Array<{
+    lineId: string;
+    targetKey: string;
+  }> = [];
+
+  for (let i = 0; i < ingredientUpdates.length; i++) {
+    const ingredientUpdate = ingredientUpdates[i];
+    const processedIngredient = processedIngredients[i];
+    // Parallel arrays built from the same source; skip rather than risk a
+    // partial write if they ever fall out of lockstep.
+    if (!ingredientUpdate || !processedIngredient) continue;
+
+    if (!ingredientUpdate.id) {
+      newIngredients.push({
+        values: sectionIngredientValues(sectionId, processedIngredient, i),
+        options: processedIngredient.options,
+      });
+    } else {
+      updatePromises.push(
+        tx
+          .update(recipeSectionIngredient)
+          .set({
+            ...processedIngredient.target,
+            amounts: processedIngredient.amounts,
+            // Omit (undefined) rather than null on manual edits so provenance
+            // captured at import time isn't erased; when v2 metadata is
+            // explicitly supplied (import/reparse), write every v2 column.
+            rawLine: processedIngredient.rawLine ?? undefined,
+            modifier: processedIngredient.hasV2Metadata
+              ? processedIngredient.modifier
+              : (processedIngredient.modifier ?? undefined),
+            parserVersion: processedIngredient.hasV2Metadata
+              ? processedIngredient.parserVersion
+              : (processedIngredient.parserVersion ?? undefined),
+            optional: processedIngredient.optional,
+            usage: processedIngredient.hasV2Metadata
+              ? processedIngredient.usage
+              : (processedIngredient.usage ?? undefined),
+            form: processedIngredient.hasV2Metadata
+              ? processedIngredient.form
+              : (processedIngredient.form ?? undefined),
+            densityQualifier: processedIngredient.hasV2Metadata
+              ? processedIngredient.densityQualifier
+              : (processedIngredient.densityQualifier ?? undefined),
+            itemsRelation: processedIngredient.hasV2Metadata
+              ? processedIngredient.itemsRelation
+              : (processedIngredient.itemsRelation ?? undefined),
+            quantity: processedIngredient.hasV2Metadata
+              ? processedIngredient.quantity
+              : (processedIngredient.quantity ?? undefined),
+            parseQuality: processedIngredient.hasV2Metadata
+              ? processedIngredient.parseQuality
+              : (processedIngredient.parseQuality ?? undefined),
+            retainedFraction: processedIngredient.retainedFraction,
+            sortOrder: i,
+          })
+          .where(eq(recipeSectionIngredient.id, ingredientUpdate.id)),
+      );
+      if (processedIngredient.options !== undefined) {
+        optionReplacements.push({
+          lineId: ingredientUpdate.id,
+          options: processedIngredient.options,
+        });
+      } else {
+        omittedOptionLineTargets.push({
+          lineId: ingredientUpdate.id,
+          targetKey: lineTargetKey(processedIngredient.target),
+        });
+      }
+    }
+  }
+
+  if (omittedOptionLineTargets.length > 0) {
+    const existingOptions = await tx
+      .select({
+        lineId: recipeSectionIngredientOption.recipeSectionIngredientId,
+        ingredientId: recipeSectionIngredientOption.ingredientId,
+        subRecipeId: recipeSectionIngredientOption.subRecipeId,
+      })
+      .from(recipeSectionIngredientOption)
+      .where(
+        and(
+          inArray(
+            recipeSectionIngredientOption.recipeSectionIngredientId,
+            omittedOptionLineTargets.map((item) => item.lineId),
+          ),
+          notDeleted(recipeSectionIngredientOption),
+        ),
+      );
+    const targetByLineId = new Map(
+      omittedOptionLineTargets.map((item) => [item.lineId, item.targetKey]),
+    );
+    for (const opt of existingOptions) {
+      const optKey =
+        opt.subRecipeId !== null
+          ? `r:${opt.subRecipeId}`
+          : opt.ingredientId !== null
+            ? `i:${opt.ingredientId}`
+            : null;
+      if (optKey && optKey === targetByLineId.get(opt.lineId)) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Cannot set a recipe line's primary target to one of its existing options; update its options explicitly.",
+        );
+      }
+    }
+  }
+
+  if (newIngredients.length > 0) {
+    const insertedLines = await tx
+      .insert(recipeSectionIngredient)
+      .values(newIngredients.map((item) => item.values))
+      .returning({ id: recipeSectionIngredient.id });
+    const allOptions = insertedLines.flatMap((line, i) => {
+      const options = newIngredients[i]?.options;
+      return options && options.length > 0
+        ? optionInsertRows(line.id, options)
+        : [];
+    });
+    if (allOptions.length > 0) {
+      await tx.insert(recipeSectionIngredientOption).values(allOptions);
+    }
+  }
+
+  if (updatePromises.length > 0) {
+    await Promise.all(updatePromises);
+  }
+
+  for (const { lineId, options } of optionReplacements) {
+    await replaceLineOptions(tx, lineId, options);
+  }
+
+  const updatedIngredientIds = ingredientUpdates
+    .filter((ing) => ing.id)
+    .map((ing) => ing.id!);
+
+  const ingredientsToDelete = existingIngredients.filter(
+    (ing) => !updatedIngredientIds.includes(ing.id),
+  );
+
+  if (ingredientsToDelete.length > 0) {
+    const idsToDelete = ingredientsToDelete.map((ing) => ing.id);
+    await tx
+      .delete(recipeSectionIngredient)
+      .where(inArray(recipeSectionIngredient.id, idsToDelete));
+  }
+}
+
+async function updateExistingSection(
+  tx: DrizzleTransaction,
+  sectionUpdate: NonNullable<RecipeUpdateInput["data"]["sections"]>[number] & {
+    id: string;
+  },
+  existingSection: ExistingRecipeWithSections["sections"][number],
+  sortOrder: number,
+): Promise<void> {
+  // Always stamp the section's position from its index in the update array —
+  // this is what persists reorders (and backfills legacy null rows on edit).
+  const values: Partial<typeof recipeSection.$inferInsert> = { sortOrder };
+  if (sectionUpdate.name !== undefined) values.name = sectionUpdate.name;
+  if (sectionUpdate.instructions) {
+    values.instructions = sectionUpdate.instructions.map((inst) => ({
+      text: inst.instruction,
+    }));
+  }
+  await tx
+    .update(recipeSection)
+    .set(values)
+    .where(eq(recipeSection.id, sectionUpdate.id));
+
+  if (sectionUpdate.ingredients) {
+    await updateSectionIngredients(
+      tx,
+      sectionUpdate.id,
+      sectionUpdate.ingredients,
+      existingSection.ingredients,
+    );
+  }
+}
+
+export async function handleSectionUpdates(
+  tx: DrizzleTransaction,
+  recipeId: RecipeId,
+  sectionUpdates: NonNullable<RecipeUpdateInput["data"]["sections"]>,
+  existingRecipe: ExistingRecipeWithSections,
+): Promise<void> {
+  const sectionIdsInUpdate = sectionUpdates
+    .map((s) => s.id)
+    .filter((sectionId): sectionId is string => Boolean(sectionId));
+
+  // If no IDs are provided, treat as full replacement: delete all existing sections first
+  if (sectionIdsInUpdate.length === 0) {
+    await deleteAllSections(
+      tx,
+      existingRecipe.sections.map((s) => s.id),
+    );
+  }
+
+  for (const [i, sectionUpdate] of sectionUpdates.entries()) {
+    if (!sectionUpdate.id) {
+      await createSectionWithIngredients(tx, recipeId, sectionUpdate, i);
+    } else {
+      const existingSection = existingRecipe.sections.find(
+        (s) => s.id === sectionUpdate.id,
+      );
+
+      if (!existingSection) {
+        throw createAppError(
+          "RECIPE_NOT_FOUND",
+          `Section with ID ${sectionUpdate.id} not found in recipe ${recipeId}`,
+        );
+      }
+
+      await updateExistingSection(
+        tx,
+        { ...sectionUpdate, id: sectionUpdate.id },
+        existingSection,
+        i,
+      );
+    }
+  }
+
+  // If we are doing partial update with specific section IDs, remove any sections not referenced
+  if (sectionIdsInUpdate.length > 0) {
+    const sectionsToDelete = existingRecipe.sections
+      .map((s) => s.id)
+      .filter((sid) => !sectionIdsInUpdate.includes(sid));
+    await deleteAllSections(tx, sectionsToDelete);
+  }
+}

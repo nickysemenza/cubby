@@ -2,12 +2,12 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { entityAttachment, image, product } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
-import { saveImageDescriptionAnalysis } from "~/server/domains/image-processing/repo/image-processing";
-import { normalizeImageDescriptionResult } from "~/server/domains/image/service/image-description.service";
+import { saveImageDescriptionAnalysis } from "~/domains/image-processing/server/repo/image-processing";
+import { normalizeImageDescriptionResult } from "~/domains/image/server/service/image-description.service";
 import {
   imageDescriptionInputFingerprint,
   preferredImageDescriptionPolicy,
-} from "~/server/domains/image-processing/repo/processor-policy";
+} from "~/domains/image-processing/server/repo/processor-policy";
 import { getFixtureDb } from "./core";
 
 /** Synthetic provider output for a verified, servable label; review/save remain real. */

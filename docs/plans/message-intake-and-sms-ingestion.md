@@ -11,7 +11,7 @@ Consolidated execution plan for adding a generic, privacy-first **Message Intake
 ## 1. Locked Architectural Decisions
 
 1. **Generic Intake Seam (Not Shipment-Specific):**
-   - Add operations on [`apps/web/src/contracts/imports.contract.ts`](../../apps/web/src/contracts/imports.contract.ts) with **typed schemas** (do **not** set `nativeModels: "json"` so `pnpm generate` emits typed Swift wire models instead of `JSONValue`):
+   - Add operations on [`apps/web/src/domains/purchase-import/imports.contract.ts`](../../apps/web/src/domains/purchase-import/imports.contract.ts) with **typed schemas** (do **not** set `nativeModels: "json"` so `pnpm generate` emits typed Swift wire models instead of `JSONValue`):
      - `imports.ingestMessage` (`exposure: "capability"`, invalidates `["shipment", "purchase", "meal", "vendor"]`) — accepts `{ channel: "sms", sender, content, receivedAt, hint?: "auto" | "shipment" | "receipt", dryRun?: boolean }`.
      - `imports.messageIntakeRules` (`exposure: "view"`) — returns versioned server-managed positive cue patterns cached on-device by the Apple app so adding future message domains requires zero iOS release or Shortcut edits.
      - `imports.retryMessageIntake` (`exposure: "view"`) — re-enqueues a failed receipt from `/system/sources`.
@@ -48,10 +48,10 @@ Consolidated execution plan for adding a generic, privacy-first **Message Intake
    - Fetch via `fetchPageMarkdownWithBrowserFallback` (`caller: "receipt_page"` in `/system/fetches`; gateway's `redact.ts` already masks opaque path segments; scrub card/receipt previews where appropriate).
    - Extract restaurant name, street address, order date (date-only `orderedAt`, since Toast receipts omit timezone), local clock time (for `mealType` only), dining option (`dine_in | takeout | delivery`), itemized food/drink lines (`costType: "services"`, no `Product` links), and explicit `tax` / `tip` / `fee` / `discount` (negative) lines via deterministic parser + `runStructuredFeature` fallback.
    - **Exact cent conservation:** Verify `sum(lines) === printedGrandTotal` to the exact cent; if arithmetic fails, mark the intake receipt `failed` with the discrepancy instead of ingesting a `sum_mismatch`.
-   - **Vendor resolution:** Call `findOrCreateVendor` ([`vendor.ts`](../../apps/web/src/server/domains/vendor/repo/vendor.ts)) with `kind: "business"`, `spendingProfile: "restaurant"`, address in `notes` (Vendor has no address column), and `statementLabels` seeded with `TST* <Restaurant>` if missing. Map ambiguous-name errors to `unmatched`.
+   - **Vendor resolution:** Call `findOrCreateVendor` ([`vendor.ts`](../../apps/web/src/domains/vendor/server/repo/vendor.ts)) with `kind: "business"`, `spendingProfile: "restaurant"`, address in `notes` (Vendor has no address column), and `statementLabels` seeded with `TST* <Restaurant>` if missing. Map ambiguous-name errors to `unmatched`.
    - **Purchase booking (2-step):**
      1. Call `ingestRetailerCapture` with `source.externalKey = "toast:<token>"`, **`orderId: null`**, **`orderLocator: <token>`** (preventing repeating Toast check numbers like `order 42` from colliding in `sourceOrderKey`!), purchaser = SMS recipient, and `PurchasePaymentEvidence`.
-     2. Immediately call `settleOrderEvidence(db, [observation], { actor })` ([`settle-order-evidence.ts`](../../apps/web/src/server/domains/purchase-money/repo/settle-order-evidence.ts)) to book the `SourceOrderObservation` into a `Purchase` (`created_from_order` / `enriched_bank_purchase`) and get `purchaseId`. _(Note: when the `TST*` bank charge arrives later, exact-amount charges within 14 days converge automatically; if a post-receipt paper tip changes the final charge, Cubby's existing reconciliation surfaces the difference cleanly.)_
+     2. Immediately call `settleOrderEvidence(db, [observation], { actor })` ([`settle-order-evidence.ts`](../../apps/web/src/domains/purchase-money/server/repo/settle-order-evidence.ts)) to book the `SourceOrderObservation` into a `Purchase` (`created_from_order` / `enriched_bank_purchase`) and get `purchaseId`. _(Note: when the `TST*` bank charge arrives later, exact-amount charges within 14 days converge automatically; if a post-receipt paper tip changes the final charge, Cubby's existing reconciliation surfaces the difference cleanly.)_
    - **Meal creation (schema-accurate, idempotent via intake receipt):**
      - Check `messageIntakeReceipt.entityRefsJson` for an existing `meal` ref before creating (no changes needed to `EXTERNAL_ID_KINDS`!).
      - Create `Meal` with `date`, `name: restaurantName`, `mealType` inferred from local clock time (`breakfast | brunch | lunch | snack | dinner | dessert`), `mealKind: "eating_out" | "takeout"` — **no `notes` column** (Meal has none; Purchase lines hold the dishes) and **no automatic `MealFoodEntry` rows** (so shared/multi-person checks never corrupt one member's macros).
@@ -121,12 +121,12 @@ flowchart LR
    - [`apps/web/src/server/db/retained-tables.ts`](../../apps/web/src/server/db/retained-tables.ts): register `messageIntakeReceipt`.
    - [`apps/web/tooling/db-ddl/shipment-identity-ddl.ts`](../../apps/web/tooling/db-ddl/shipment-identity-ddl.ts): include `sms_message` alongside `sms_export`.
    - Generate one consolidated Drizzle migration.
-3. **Contracts (`apps/web/src/contracts/imports.contract.ts`):**
+3. **Contracts (`apps/web/src/domains/purchase-import/imports.contract.ts`):**
    - Add `ingestMessage` (`exposure: "capability"`), `messageIntakeRules` (`exposure: "view"`), and `retryMessageIntake` (`exposure: "view"`) — **no `nativeModels: "json"`**, so Swift gets typed models via `pnpm generate`. Update `mcp-contract` snapshots.
 
 ### Wave 2 — Server Parsers, Domain Handlers, Queue Worker & Operator Bindings
 
-1. **Create `apps/web/src/server/domains/message-intake/`:**
+1. **Create `apps/web/src/domains/message-intake/server/`:**
    - `repo/safety-filter.ts`: Pure OTP/2FA deny-list (excluding locker/pickup codes), cheap delivery/order/receipt cue pre-check, and canonical `messageIntakeRules()`.
    - `repo/sms-shipment-parser.ts`: Pure deterministic carrier SMS/RCS parser (`carrier-recognition.ts` + embedded link digits, status wording, explicit dates/times, relative `America/Los_Angeles` delivery windows stored as start-time `estimate` + full window in `rawStatus`, trackingless vendor alerts).
    - `repo/toast-receipt-parser.ts`: `toasttab.com/receipts/<token>` extractor, deterministic receipt Markdown parser, exact cent-conservation validator, and local-time `mealType` / `mealKind` classifier.
@@ -143,8 +143,8 @@ flowchart LR
 
 ### Wave 3 — Web Observability (`/system/sources` & `/system/fetches`)
 
-1. Wire `messageIntakeTimeline` in [`apps/web/src/server/domains/observability/repo/sources.ts`](../../apps/web/src/server/domains/observability/repo/sources.ts).
-2. Add `MessageIntakePanel` (counts, recent receipts with `<EntityRefLink />` pills, 1-click Retry, and collapsible **"Test a message"** dry-run/live sandbox) in `apps/web/src/features/system/sources/message-intake.tsx` and mount in [`sources-observability.tsx`](../../apps/web/src/features/system/sources/sources-observability.tsx).
+1. Wire `messageIntakeTimeline` in [`apps/web/src/domains/observability/server/repo/sources.ts`](../../apps/web/src/domains/observability/server/repo/sources.ts).
+2. Add `MessageIntakePanel` (counts, recent receipts with `<EntityRefLink />` pills, 1-click Retry, and collapsible **"Test a message"** dry-run/live sandbox) in `apps/web/src/domains/system/ui/sources/message-intake.tsx` and mount in [`sources-observability.tsx`](../../apps/web/src/domains/system/ui/sources/sources-observability.tsx).
 3. `/system/fetches` automatically picks up `"receipt_page"` via `webFetchCaller.options`.
 
 ### Wave 4 — Apple App (`IngestMessageIntent`, On-Device Filter & Offline Retry)

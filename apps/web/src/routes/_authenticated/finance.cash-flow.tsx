@@ -4,13 +4,13 @@ import {
   useNavigate,
 } from "@tanstack/react-router";
 
-import { Page } from "~/entity/page/page";
 import {
   cashFlowInputFromSearch,
   cashFlowSearchDefaults,
   cashFlowSearchSchema,
-} from "~/features/finance/cash-flow-search";
-import { CashFlowView } from "~/features/finance/cash-flow-view";
+} from "~/domains/finance/ui/cash-flow-search";
+import { CashFlowView } from "~/domains/finance/ui/cash-flow-view";
+import { Page } from "~/entity/page/page";
 import { cashFlow } from "~/integrations/tanstack-query/generated/domains/cashFlow.gen";
 import { pageTitle } from "~/lib/page-title";
 

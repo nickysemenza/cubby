@@ -60,7 +60,7 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
    - Add `[package.metadata.wasm-pack.profile.release]` `wasm-opt` config in `crates/recipebridge/Cargo.toml` and `crates/cookbook-wasm/Cargo.toml` (`-Oz` for browser/cookbook, benchmark `-Oz` vs. `-Os` for Worker, with `--enable-bulk-memory --enable-nontrapping-float-to-int`).
    - Benchmark `serde_json` string boundary vs. `serde_wasm_bindgen` on `cost_recipes`, `evaluate_availability`, and `expand_recipe_needs`; adopt the JSON string boundary where it wins cleanly on size and speed.
 5. **Clean up `cookbook.worker.ts`:**
-   - Files: `apps/web/src/features/recipe/cookbook-import/cookbook.worker.ts`, `cookbook-worker.ts`.
+   - Files: `apps/web/src/domains/recipe/ui/cookbook-import/cookbook.worker.ts`, `cookbook-worker.ts`.
    - Remove redundant `toPlainJson` calls (all 8 in `cookbook.worker.ts` and 2 in `cookbook-worker.ts` once upstream `cookbook::wasm` emits plain JS objects).
    - Avoid extra `Uint8Array` copy in `copyToTransferableUint8Array` when `raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength`.
 
@@ -87,7 +87,7 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
    - Extend `packages/shared/golden-vectors/display-format.json` to pin all currencies (`CHF`, `CNY`, `INR`, `USD`, `SGD`, `UYI`), inverted 4-sig-fig grouped FX rates, and micro-dollar formatting.
    - Replace `apps/apple/CubbyKit/Sources/CubbyKit/Format/SourceMoneyFormat.swift` and `FieldEnvelopePresentation.costLabel` with `CubbyFFI` calls (closing all 3 live money/FX drifts and removing per-call `NumberFormatter`). Keep web-shell TS mirror only where WASM must stay out of the initial client chunk, pinned by unit tests against the same golden vectors.
 2. **Unified Worker image inspection (`inspect_image_bytes`):**
-   - Consolidate `apps/web/src/server/domains/image/service/image-metadata.ts` (765 LOC binary TIFF/EXIF/HEIC/PNG/WebP parser), `apps/web/src/server/domains/image/policy/blank-capture.ts` (208 LOC PNG Paeth unfilter + ink scan + PDF stream inflate), and `apps/web/src/server/domains/image/repo/image-integrity.ts` (magic-byte sniffing + header dimensions + `probe_image_render`) into `crates/recipebridge` under `model-images`.
+   - Consolidate `apps/web/src/domains/image/server/service/image-metadata.ts` (765 LOC binary TIFF/EXIF/HEIC/PNG/WebP parser), `apps/web/src/domains/image/server/policy/blank-capture.ts` (208 LOC PNG Paeth unfilter + ink scan + PDF stream inflate), and `apps/web/src/domains/image/server/repo/image-integrity.ts` (magic-byte sniffing + header dimensions + `probe_image_render`) into `crates/recipebridge` under `model-images`.
    - Remove the `image-dimensions` npm dependency and copy bytes across WASM once per inspection.
 3. **Product title pack-size extraction:**
    - Move `apps/web/src/server/lib/title-unit-size.ts` into `crates/recipebridge` (`propose_size_from_title` and batched `propose_sizes_from_titles`), keeping the unit-alternation string exported for Postgres `~*` prefiltering.

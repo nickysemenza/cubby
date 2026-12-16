@@ -1,11 +1,11 @@
 import { getErrorMessage } from "@cubby/shared";
 
+import { requestUsdaRelease } from "~/domains/usda-release/server/service/client";
 import { env } from "~/env";
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import type { TimingResult } from "~/lib/perf/timing.contract";
 import { lookupUPCitemdb } from "~/server/clients/upc/upcitemdb";
 import { db } from "~/server/db";
-import { requestUsdaRelease } from "~/server/domains/usda-release/service/client";
 import {
   countProducts as countProductsRepo,
   pingDb,

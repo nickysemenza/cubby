@@ -271,7 +271,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "A project with live tasks can't be deleted — delete or reassign them first.",
         handler: {
-          module: "~/server/domains/project/repo/crud",
+          module: "~/domains/project/server/repo/crud",
           export: "refuseProjectTaskMembership",
         },
       },
@@ -311,7 +311,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "A project with live expenses can't be deleted — delete or reassign them first.",
         handler: {
-          module: "~/server/domains/project/repo/crud",
+          module: "~/domains/project/server/repo/crud",
           export: "refuseProjectExpenseMembership",
         },
       },
@@ -1910,11 +1910,11 @@ Rules:
     ],
     ports: {
       reports: {
-        module: "~/server/domains/project/repo/report-bindings",
+        module: "~/domains/project/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/project/repo/repository",
+        module: "~/domains/project/server/repo/repository",
         export: "projectRepository",
       },
       search: "document",
@@ -1987,7 +1987,7 @@ export default defineEntity(
                 export: "projectResourceOut",
               },
               adapter: {
-                module: "~/server/domains/project/repo/tools",
+                module: "~/domains/project/server/repo/tools",
                 export: "projectResourcesRelationAdapter",
               },
               audiences: ["browser", "mcp"],

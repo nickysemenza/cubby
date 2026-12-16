@@ -36,10 +36,6 @@ import { z } from "zod";
 import { auditLogContract } from "~/contracts/audit-log.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
 import { fieldExplanationContract } from "~/contracts/field-explanation.contract";
-import { healthContract } from "~/contracts/health.contract";
-import { imageUploadContract } from "~/contracts/image-upload.contract";
-import { imageContract } from "~/contracts/image.contract";
-import { ingredientContract } from "~/contracts/ingredient.contract";
 import {
   defineMcpTools,
   kernelAction,
@@ -54,22 +50,26 @@ import {
 } from "~/contracts/mcp-projections";
 import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import { mcpContract } from "~/contracts/mcp.contract";
-import { mealContract } from "~/contracts/meal.contract";
-import { photoImportContract } from "~/contracts/photo-import.contract";
-import { productContract } from "~/contracts/product.contract";
+import { healthContract } from "~/domains/health/health.contract";
+import { imageUploadContract } from "~/domains/image/image-upload.contract";
+import { imageContract } from "~/domains/image/image.contract";
+import { ingredientContract } from "~/domains/ingredient/ingredient.contract";
+import { mealContract } from "~/domains/meal/meal.contract";
+import { photoImportContract } from "~/domains/photo-import/photo-import.contract";
+import { productContract } from "~/domains/product/product.contract";
 import {
   recipeContract,
   recipeAvailabilityContract,
-} from "~/contracts/recipe.contract";
-import { runContract } from "~/contracts/run.contract";
-import { searchContract } from "~/contracts/search.contract";
-import { sourceTransactionRecordContract } from "~/contracts/source-transaction-record.contract";
-import { standingRulesContract } from "~/contracts/standing-rules.contract";
+} from "~/domains/recipe/recipe.contract";
+import { runContract } from "~/domains/run/run.contract";
+import { searchContract } from "~/domains/search/search.contract";
+import { standingRulesContract } from "~/domains/standing-rules/standing-rules.contract";
+import { sourceTransactionRecordContract } from "~/domains/transaction-import/source-transaction-record.contract";
 import {
   usdaFoodContract,
   usdaSuggestionReason,
-} from "~/contracts/usda.contract";
-import { workContract } from "~/contracts/work.contract";
+} from "~/domains/usda-food/usda.contract";
+import { workContract } from "~/domains/work/work.contract";
 
 const usdaFoodLookupOut = z.object({ food: usdaFoodMcpOut });
 const usdaFood = <TInput>(output: { food: TInput | null }) => ({

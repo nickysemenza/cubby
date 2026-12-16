@@ -20,6 +20,9 @@ import { type ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipmen
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
+import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import {
   carrierCaptureEvidence,
   deliveryFieldCodes,
@@ -50,9 +53,6 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
-import { readEmailAcceptedSourceOrders } from "~/server/domains/email/repo/email-purchase-associations";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
-import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import {
   AppError,
   constraintViolation,

@@ -31,7 +31,7 @@ const { definition, readSchemas } = defineEntityModel(
           description:
             "Deleting a cookbook soft-deletes every recipe it produced, along with their sections, images, and meal associations.",
           handler: {
-            module: "~/server/domains/cookbook/repo/cookbook",
+            module: "~/domains/cookbook/server/repo/cookbook",
             export: "cookbookDeleteEdgeHandlers",
             member: "cascadeRecipes",
           },
@@ -61,7 +61,7 @@ const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Cookbook", plural: "Cookbooks" },
     route: {
       listColumns: {
-        module: "~/features/cookbook/list-columns",
+        module: "~/domains/cookbook/ui/list-columns",
         export: "cookbookListOverride",
       },
       basePath: "cookbooks",
@@ -515,11 +515,11 @@ const { definition, readSchemas } = defineEntityModel(
     extensions: {
       ports: {
         reports: {
-          module: "~/server/domains/cookbook/repo/report-bindings",
+          module: "~/domains/cookbook/server/repo/report-bindings",
           export: "reportBindings",
         },
         repository: {
-          module: "~/server/domains/cookbook/repo/cookbook.repository",
+          module: "~/domains/cookbook/server/repo/cookbook.repository",
           export: "cookbookRepository",
         },
         search: "document",

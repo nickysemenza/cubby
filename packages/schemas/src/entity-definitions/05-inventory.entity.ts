@@ -51,11 +51,11 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Inventory Item", plural: "Inventory" },
     route: {
       listColumns: {
-        module: "~/features/inventory/list-columns",
+        module: "~/domains/inventory/ui/list-columns",
         export: "inventoryListOverride",
       },
       listReadProjection: {
-        module: "~/features/inventory/list-read",
+        module: "~/domains/inventory/ui/list-read",
         export: "inventoryListReadProjection",
       },
       basePath: "inventory",
@@ -1243,11 +1243,11 @@ export const { definition, readSchemas } = defineEntityModel(
     extensions: {
       ports: {
         fieldEnvelope: {
-          module: "~/server/domains/inventory/repo/field-envelope",
+          module: "~/domains/inventory/server/repo/field-envelope",
           export: "projectInventoryFieldEnvelopes",
         },
         repository: {
-          module: "~/server/domains/inventory/repo/repository",
+          module: "~/domains/inventory/server/repo/repository",
           export: "inventoryRepository",
         },
         search: "document",

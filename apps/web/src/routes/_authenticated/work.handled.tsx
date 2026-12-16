@@ -1,8 +1,8 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 
+import { HandledPage } from "~/domains/activity/ui/handled-page";
+import { handledSearchSchema } from "~/domains/activity/ui/handled-search";
 import { RoutePending } from "~/entity/navigation/route-pending";
-import { HandledPage } from "~/features/activity/handled-page";
-import { handledSearchSchema } from "~/features/activity/handled-search";
 import { pageTitle } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 

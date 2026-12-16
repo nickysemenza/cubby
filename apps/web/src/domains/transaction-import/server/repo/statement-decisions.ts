@@ -1,0 +1,605 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  statementDecisionInput,
+  type StatementDecisionInput,
+  type StatementDecisionOut,
+} from "@cubby/schemas/statement-decision";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
+
+import { promoteBankStatus } from "~/domains/financial-transaction/server/policy/bank-status";
+import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
+import {
+  mergeTwinFinancialTransactions,
+  reconcileBankTransaction,
+  snapAllocatedForeignPurchasesAfterCommit,
+  type ReconcileBankTransactionResult,
+} from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
+import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
+import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  reconcilePurchaseOrder,
+  type ReconcilePurchaseOrderResult,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { sourceOccurrenceReview } from "~/domains/transaction-import/server/policy/source-occurrence-review";
+import type { Database } from "~/server/db";
+import { withTransactionOn } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  financialTransaction,
+  financialTransactionAllocation,
+  sourceTransactionRecord,
+  transactionImport,
+} from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import {
+  resolveEntityIdentity,
+  resolveEntityIdentityById,
+} from "~/server/entity-kernel/repo/entity-identity";
+import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { cascadeRemoval } from "~/server/generic/removal/repo/core";
+import { removeDeclaredChildren } from "~/server/generic/removal/repo/dispositions";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { jsonSnapshot } from "~/server/lib/canonical-json";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+async function resolveLiveRecord(db: Database, codeOrId: string) {
+  const resolved = UUID_RE.test(codeOrId)
+    ? await resolveEntityIdentityById(db, codeOrId)
+    : await resolveEntityIdentity(db, codeOrId);
+  if (resolved.state === "live") {
+    return { entity: resolved.kind, id: resolved.id };
+  }
+  if (resolved.state === "redirected" && resolved.canonicalDeletedAt === null) {
+    return { entity: resolved.kind, id: resolved.canonicalId };
+  }
+  return null;
+}
+
+type DirectDecision = {
+  channel: "assignment" | "identity";
+  kind: "set" | "none" | "same" | "distinct";
+  subject: string;
+  field: string;
+  value?: typeof decision.$inferInsert.value;
+};
+
+async function insertDecisions(
+  tx: Database,
+  actor: ActorContext,
+  items: readonly DirectDecision[],
+): Promise<void> {
+  if (!items.length) return;
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  const actorId = actor.agentId ?? actor.userId;
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values(
+      items.map((item) => {
+        if (item.channel === "identity") {
+          const [subject, other] = [item.subject, item.field].sort();
+          return {
+            channel: "identity" as const,
+            kind: item.kind,
+            subject: subject!,
+            slot: other!,
+            field: null,
+            value: null,
+            other: other!,
+            actorKind,
+            actorId,
+          };
+        }
+        return {
+          channel: "assignment" as const,
+          kind: item.kind,
+          subject: item.subject,
+          slot: item.field,
+          field: item.field,
+          value: item.value ?? null,
+          other: null,
+          actorKind,
+          actorId,
+        };
+      }),
+    );
+}
+
+function bankOutcomeGapMessage(
+  outcome: ReconcileBankTransactionResult,
+): string {
+  switch (outcome.kind) {
+    case "needs_account":
+      return "Map the statement's financial account before booking.";
+    case "needs_review":
+      return outcome.reason === "unclassified_statement_kind"
+        ? "Statement kind could only be inferred from amount sign; specify kindOverride to book."
+        : outcome.reason;
+    case "ambiguous_duplicate":
+      return "Multiple existing transactions match this statement line; review which transaction it attaches to.";
+    case "skipped":
+      return `Statement line skipped (${outcome.reason}).`;
+    default:
+      return "";
+  }
+}
+
+function purchaseOutcomeGaps(outcome: ReconcilePurchaseOrderResult): string[] {
+  if (outcome.kind === "ambiguous") {
+    return [
+      "Multiple existing purchases match this bank charge; review the duplicate question.",
+    ];
+  }
+  if (outcome.kind === "conservation_mismatch") {
+    return [outcome.reason];
+  }
+  return [];
+}
+
+/** The bank acceptance slot grants first creation. Bulk authority is pinned to the reviewed head and account. */
+function statementAcceptance(
+  occurrenceId: string,
+  value: typeof decision.$inferInsert.value = true,
+): DirectDecision {
+  return {
+    channel: "assignment",
+    kind: "set",
+    subject: `bank:${occurrenceId}`,
+    field: "accept",
+    value,
+  };
+}
+
+/** A member's apply, attach or book directly reconciles under `withMoneyLock` (ADR 0036). */
+export async function decideStatement(
+  db: Database,
+  actor: ActorContext,
+  raw: StatementDecisionInput,
+): Promise<StatementDecisionOut> {
+  const input = statementDecisionInput.parse(raw);
+  // oxlint-disable-next-line complexity -- rejection, reviewed attachment and booking share one atomic money command.
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const [observation] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.shortcode, input.observationId));
+    const [occurrence] = observation
+      ? await q
+          .select()
+          .from(sourceTransactionRecord)
+          .where(eq(sourceTransactionRecord.id, observation.eventId))
+      : [];
+    if (!observation || !occurrence || occurrence.retiredAt)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The source observation has no live occurrence to apply.",
+      );
+    if (occurrence.currentObservationId !== observation.id)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        sourceOccurrenceReview(
+          occurrence,
+          await q
+            .select()
+            .from(sourceTransactionRecord)
+            .where(eq(sourceTransactionRecord.eventId, occurrence.id)),
+          observation,
+        ),
+      );
+
+    const subject = `bank:${occurrence.id}`;
+    if (input.application.action === "reject") {
+      const acceptedId = occurrence.acceptedTransactionId;
+      const [transaction] = acceptedId
+        ? await q
+            .select()
+            .from(financialTransaction)
+            .where(
+              and(
+                eq(financialTransaction.id, acceptedId),
+                notDeleted(financialTransaction),
+              ),
+            )
+            .limit(1)
+        : [];
+      const [slices, attached] = transaction
+        ? await Promise.all([
+            q
+              .select({ id: financialTransactionAllocation.id })
+              .from(financialTransactionAllocation)
+              .where(
+                and(
+                  eq(
+                    financialTransactionAllocation.transactionId,
+                    transaction.id,
+                  ),
+                  isNull(financialTransactionAllocation.deletedAt),
+                ),
+              ),
+            q
+              .select({ id: sourceTransactionRecord.id })
+              .from(sourceTransactionRecord)
+              .where(
+                and(
+                  eq(
+                    sourceTransactionRecord.acceptedTransactionId,
+                    transaction.id,
+                  ),
+                  eq(
+                    sourceTransactionRecord.id,
+                    sourceTransactionRecord.eventId,
+                  ),
+                  ne(sourceTransactionRecord.id, occurrence.id),
+                  isNull(sourceTransactionRecord.retiredAt),
+                  isNull(sourceTransactionRecord.withdrawnAt),
+                  isNull(sourceTransactionRecord.supersededByEventId),
+                ),
+              ),
+          ])
+        : [[], []];
+
+      const removable =
+        Boolean(transaction) &&
+        attached.length === 0 &&
+        slices.length === 0 &&
+        !transaction?.ledgerTransferId;
+
+      await q.insert(decision).values({
+        channel: "rejection",
+        subject,
+        slot: "",
+        field: null,
+        kind: "reject",
+        value: null,
+        actorKind: "member",
+        actorId: actor.userId,
+      });
+
+      const now = new Date();
+      if (occurrence.acceptedTransactionId) {
+        await q
+          .update(sourceTransactionRecord)
+          .set({
+            acceptedTransactionId: null,
+            disposition: "ignored",
+            dispositionReason: "not_a_purchase",
+            dispositionNote: "Rejected statement observation.",
+          })
+          .where(eq(sourceTransactionRecord.id, occurrence.id));
+      } else {
+        await q
+          .update(sourceTransactionRecord)
+          .set({
+            disposition: "ignored",
+            dispositionReason: "not_a_purchase",
+            dispositionNote: "Rejected statement observation.",
+          })
+          .where(eq(sourceTransactionRecord.id, occurrence.id));
+      }
+
+      if (transaction && removable) {
+        await q.insert(decision).values({
+          channel: "rejection",
+          subject: `financialTransaction:${transaction.id}`,
+          slot: "",
+          field: null,
+          kind: "reject",
+          value: null,
+          actorKind: "member",
+          actorId: actor.userId,
+        });
+        await q
+          .update(financialTransaction)
+          .set({ deletedAt: now, updatedAt: now })
+          .where(eq(financialTransaction.id, transaction.id));
+        const transactionId = parseEntityId(
+          "financialTransaction",
+          transaction.id,
+        );
+        await withTransactionOn(tx, async (innerTx) => {
+          await removeDeclaredChildren(innerTx, {
+            entity: "financialTransaction",
+            policy: DECLARED_EDGE_DELETE_POLICIES.financialTransaction,
+            ids: [transactionId],
+          });
+          await cascadeRemoval(innerTx, {
+            entity: "financialTransaction",
+            ids: [transactionId],
+            audit: { actor },
+          });
+        });
+      }
+
+      await dismissNeedsYouForRecord(
+        tx,
+        "sourceTransactionRecord",
+        observation.id,
+      );
+      if (occurrence.id !== observation.id) {
+        await dismissNeedsYouForRecord(
+          tx,
+          "sourceTransactionRecord",
+          occurrence.id,
+        );
+      }
+
+      return {
+        status: "rejected",
+        transactionId: transaction
+          ? parseShortcodeFor("financialTransaction", transaction.shortcode)
+          : null,
+        gaps:
+          transaction && !removable
+            ? [
+                "Accepted spending or transfer evidence is retained. Review its records before changing the ledger.",
+              ]
+            : [],
+      };
+    }
+
+    const assignments: DirectDecision[] = [];
+    if (input.accountId)
+      assignments.push({
+        channel: "assignment",
+        kind: "set",
+        subject,
+        field: "accountId",
+        value: input.accountId,
+      });
+    if (input.application.kindOverride)
+      assignments.push({
+        channel: "assignment",
+        kind: "set",
+        subject,
+        field: "kind",
+        value: input.application.kindOverride,
+      });
+    if (["create", "book", "void"].includes(input.application.action))
+      assignments.push(statementAcceptance(occurrence.id));
+    await insertDecisions(tx, actor, assignments);
+
+    const action = input.application.action;
+    const attaching = action === "attach" || action === "supersede";
+    let attachedExisting = false;
+
+    if (attaching) {
+      const target = input.application.transactionId
+        ? await resolveLiveRecord(tx, input.application.transactionId)
+        : null;
+      if (!target || target.entity !== "financialTransaction")
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The reviewed financial transaction is not live.",
+        );
+      const targetTxId = parseEntityId("financialTransaction", target.id);
+      if (!occurrence.acceptedTransactionId) {
+        attachedExisting = true;
+        await insertDecisions(tx, actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject,
+            field: "transactionAttachment",
+            value: { observationId: observation.id, transactionId: target.id },
+          },
+        ]);
+        await q
+          .update(sourceTransactionRecord)
+          .set({ acceptedTransactionId: targetTxId })
+          .where(eq(sourceTransactionRecord.id, occurrence.id));
+      }
+    }
+
+    const bankOutcome = await reconcileBankTransaction(tx, observation.id, {
+      actor,
+      kindHint: input.application.kindOverride ?? undefined,
+      allowSignKind: action === "create" || action === "book",
+      skipDownstream: true,
+    });
+
+    if (
+      bankOutcome.kind !== "created" &&
+      bankOutcome.kind !== "updated" &&
+      bankOutcome.kind !== "attached"
+    ) {
+      return {
+        status: "waiting",
+        transactionId: null,
+        gaps: [bankOutcomeGapMessage(bankOutcome)].filter(Boolean),
+      };
+    }
+
+    let id = parseEntityId("financialTransaction", bankOutcome.transactionId);
+    let targetId = id;
+    if (attaching) {
+      if (!input.application.transactionId)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Attach needs the reviewed financial transaction.",
+        );
+      targetId = await resolveOrThrow(
+        tx,
+        "financialTransaction",
+        input.application.transactionId,
+      );
+    }
+
+    const fields =
+      attaching || attachedExisting ? input.application.fields : [];
+    const [source] = fields.length
+      ? await q
+          .select()
+          .from(financialTransaction)
+          .where(eq(financialTransaction.id, id))
+      : [];
+    if (fields.length && !source)
+      throw new Error("The bank event has no financial transaction");
+
+    const [target] =
+      fields.includes("status") && targetId !== id
+        ? await q
+            .select({ status: financialTransaction.status })
+            .from(financialTransaction)
+            .where(eq(financialTransaction.id, targetId))
+            .limit(1)
+        : [];
+    const values: Partial<typeof financialTransaction.$inferInsert> = {};
+    // Re-attaching a revision to the transaction its occurrence already
+    // accepted makes `source` the target itself; the amount to copy is then
+    // the revised observation's, not the stale one already stored.
+    if (source && fields.includes("amount"))
+      values.amount =
+        attachedExisting || id === targetId
+          ? observation.amount
+          : source.amount;
+    if (source && fields.includes("status")) {
+      const currentStatus = target?.status ?? source.status;
+      const incomingStatus = attachedExisting
+        ? (observation.providerStatus ?? source.status)
+        : source.status;
+      const nextStatus = promoteBankStatus(currentStatus, incomingStatus);
+      if (nextStatus !== currentStatus) values.status = nextStatus;
+    }
+    if (fields.includes("postedDate")) {
+      const [batch] = await q
+        .select({ dateKind: transactionImport.dateKind })
+        .from(transactionImport)
+        .where(eq(transactionImport.id, observation.batchId));
+      if (batch?.dateKind === "posted")
+        values.postedDate = observation.statementDate;
+    }
+    if (attaching && input.application.kindOverride)
+      values.kind = input.application.kindOverride;
+    if (values.amount !== undefined) {
+      const slices = await q
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.transactionId, targetId),
+            isNull(financialTransactionAllocation.deletedAt),
+          ),
+        );
+      if (
+        slices.length &&
+        slices.reduce((sum, slice) => sum + slice.amountMinor, 0n) !==
+          values.amount
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Reconcile the target's allocation split before changing its movement.",
+        );
+    }
+    if (Object.keys(values).length) {
+      await updateBankTransactions(tx, [{ id: targetId, values }], actor);
+      if (values.status === "posted") {
+        await snapAllocatedForeignPurchasesAfterCommit(tx, targetId);
+      }
+    }
+
+    if (id !== targetId) {
+      await insertDecisions(tx, actor, [
+        {
+          channel: "identity",
+          kind: "same",
+          subject: `financialTransaction:${id}`,
+          field: `financialTransaction:${targetId}`,
+        },
+      ]);
+      await mergeTwinFinancialTransactions(tx, targetId, id, actor);
+      id = targetId;
+    }
+
+    if (action === "void") {
+      await updateBankTransactions(
+        tx,
+        [{ id, values: { status: "void" } }],
+        actor,
+      );
+    }
+
+    await q
+      .update(sourceTransactionRecord)
+      .set({
+        acceptedTransactionId: id,
+        accountId: sql`COALESCE(${sourceTransactionRecord.accountId}, (SELECT "accountId" FROM "FinancialTransaction" WHERE id = ${id}))`,
+      })
+      .where(eq(sourceTransactionRecord.id, occurrence.id));
+
+    const booking: DirectDecision[] = [];
+    for (const [field, value] of Object.entries(
+      input.application.booking ?? {},
+    )) {
+      if (value !== undefined)
+        booking.push({
+          channel: "assignment",
+          kind: value === null ? "none" : "set",
+          subject: `purchaseEvent:${id}`,
+          field: field === "reviewedVendorName" ? "vendorName" : field,
+          value: jsonSnapshot.parse(value),
+        });
+    }
+    if (action === "book")
+      booking.push({
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${id}`,
+        field: "book",
+        value: true,
+      });
+    for (const code of input.application.rejectedCandidateIds) {
+      const other = await resolveLiveRecord(tx, code);
+      if (other?.entity === "financialTransaction" && other.id !== id)
+        booking.push({
+          channel: "identity",
+          kind: "distinct",
+          subject: `financialTransaction:${id}`,
+          field: `financialTransaction:${other.id}`,
+        });
+    }
+    await insertDecisions(tx, actor, booking);
+
+    const [finalTx] = await q
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, id))
+      .limit(1);
+    if (!finalTx) {
+      throw new Error("Final financial transaction is missing.");
+    }
+
+    let gaps: string[] = [];
+    if (isTransferPairKind(finalTx.kind)) {
+      // Fungible legs pair deterministically; an unmatched leg waits for its twin.
+      await matchTransferPair(tx, id, { actor });
+    } else if (finalTx.status !== "void") {
+      const purchaseOutcome = await reconcilePurchaseOrder(
+        tx,
+        { kind: "transaction", transactionId: id },
+        { actor },
+      );
+      gaps = purchaseOutcomeGaps(purchaseOutcome);
+    }
+
+    return {
+      status: gaps.length > 0 ? "waiting" : "applied",
+      transactionId: parseShortcodeFor(
+        "financialTransaction",
+        finalTx.shortcode,
+      ),
+      gaps,
+    };
+  });
+}

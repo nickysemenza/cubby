@@ -1,5 +1,5 @@
 import { emailProvider } from "@cubby/schemas/email-fields";
-import { emailLinkDecisionsSql } from "~/server/domains/email/repo/email-decision-sql";
+import { emailLinkDecisionsSql } from "~/domains/email/server/repo/email-decision-sql";
 import {
   type ImageJobId,
   parseEntityId,
@@ -10,7 +10,7 @@ import type {
   TransactionImportInput,
   SourceTransactionRecordInput,
 } from "@cubby/schemas/source-transaction-record";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -31,21 +31,21 @@ import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { providerFor } from "@cubby/shared/ai/models";
 import type { Database } from "~/server/db";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
-import { ingestGmailMessages } from "~/server/domains/purchase-import/service/gmail/ingest";
+import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";
 import {
   commitPurchaseImport,
   preparePurchaseImport,
-} from "~/server/domains/purchase-import/operations/import-orders";
-import { resolveMail } from "~/server/domains/purchase-import/operations/mail-tool";
+} from "~/domains/purchase-import/server/operations/import-orders";
+import { resolveMail } from "~/domains/purchase-import/server/operations/mail-tool";
 import { getDb } from "~/server/db/helpers/core";
-import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
+import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
   claimImageProcessingJob,
   completeImageProcessingJob,
-} from "~/server/domains/image-processing/repo/image-processing";
-import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
-import { assignImageProcessingExecutor } from "~/server/domains/image-processing/repo/image-processing-history";
-import { imageDescriptionInputFingerprint } from "~/server/domains/image-processing/repo/processor-policy";
+} from "~/domains/image-processing/server/repo/image-processing";
+import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
+import { assignImageProcessingExecutor } from "~/domains/image-processing/server/repo/image-processing-history";
+import { imageDescriptionInputFingerprint } from "~/domains/image-processing/server/repo/processor-policy";
 
 import type { CreatableEntity, EntityOverrides } from "../factories/build";
 import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";

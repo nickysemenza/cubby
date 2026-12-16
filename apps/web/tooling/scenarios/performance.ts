@@ -1,7 +1,7 @@
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { buildEntity } from "tooling/factories/build";
-import { createBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
-import { createPurchaseEventRecords } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { createBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { moneyToMinor, minorToMoney } from "@cubby/shared";
 import { randomUUID, createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
@@ -51,7 +51,7 @@ import {
   shipmentSourcePackage,
 } from "~/server/db/schema";
 import { entityAttachment } from "~/server/db/retained-tables";
-import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/run-outcome.fixtures";
+import { writeOutcomeReceipts } from "~/domains/purchase-import/server/service/run-outcome.fixtures";
 import {
   logAuditEntries,
   type AuditEntryInput,
@@ -871,7 +871,7 @@ export async function seedPerformanceCorpus(
     // Email state is reconciled by its owning module (ADR 0036), which
     // publishes each Email's relationship facts.
     const { reconcileEmail } =
-      await import("~/server/domains/email/repo/reconcile-email");
+      await import("~/domains/email/server/repo/reconcile-email");
     for (const row of emails)
       await reconcileEmail(databaseForTransaction(tx), row.id!);
     await batches(audits, (rows) =>

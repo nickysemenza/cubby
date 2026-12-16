@@ -1,10 +1,10 @@
-import { seedImageExecutionReceipts } from "~/server/domains/image-processing/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
-import { createImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
-import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
-import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
-import { markRunFailed } from "~/server/domains/run/repo/run-control";
-import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
+import { createImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing";
+import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
+import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
+import { markRunFailed } from "~/domains/run/server/repo/run-control";
+import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { eq } from "drizzle-orm";
 import { parseEntityId } from "@cubby/schemas/identifiers";

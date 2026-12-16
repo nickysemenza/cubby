@@ -12,7 +12,7 @@ type ActionProps<A extends ProblemAction> = WorkActionProps<
 /**
  * What performs each declared action, shaped by the declarations above: a
  * missing, extra or renamed Problem or verb is a compile error in the table
- * `features/registry.tsx` fills, and each handler receives the target its
+ * `domains/registry.tsx` fills, and each handler receives the target its
  * declared scope implies.
  */
 export type ProblemActionHandlers = {

@@ -35,7 +35,7 @@ import type { DataType, FoodLookupParam, FoodSummary } from "@cubby/usda";
 import type {
   SearchResponse,
   UPCLookupResponse,
-} from "~/contracts/upc.contract";
+} from "~/domains/product/upc.contract";
 import type {
   RecipeCosting,
   RecipeCostingIngredient,

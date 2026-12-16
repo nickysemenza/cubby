@@ -4,7 +4,8 @@ import {
 } from "@cubby/schemas/ai";
 import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 
-import { aiContract, aiStreamsContract } from "~/contracts/ai.contract";
+import { aiContract, aiStreamsContract } from "~/domains/ai/ai.contract";
+import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { decisionCatalogRows } from "~/server/ai/decision-catalog";
 import {
   approveDetectedInventoryItem,
@@ -28,7 +29,6 @@ import {
 } from "~/server/ai/repo/ai-usage";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
-import { applyFinanceCategorySuggestion } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

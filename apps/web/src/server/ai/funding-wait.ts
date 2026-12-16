@@ -3,6 +3,13 @@ import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
 import {
+  countFundingWaitingImageJobs,
+  wakeFundingWaitingImageJobs,
+} from "~/domains/image-processing/server/repo/image-processing-history";
+import * as discovery from "~/domains/run/server/repo/execution-context";
+import { pauseForFunding } from "~/domains/run/server/repo/execution-context";
+import * as imports from "~/domains/run/server/repo/run-control";
+import {
   AiBudgetExhaustedError,
   paidFundingStopMessage,
   readAiBudget,
@@ -10,13 +17,6 @@ import {
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  countFundingWaitingImageJobs,
-  wakeFundingWaitingImageJobs,
-} from "~/server/domains/image-processing/repo/image-processing-history";
-import * as discovery from "~/server/domains/run/repo/execution-context";
-import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
-import * as imports from "~/server/domains/run/repo/run-control";
 import {
   clearCronProviderGate,
   getCronGateStub,
