@@ -1259,6 +1259,22 @@ export const { definition, readSchemas } = defineEntityModel(
         repository: "~/domains/inventory/server/repo/repository",
       },
     },
+    analytics: {
+      measures: [
+        {
+          id: "received",
+          label: "Inventory additions",
+          shortLabel: "Inventory in",
+          domain: "household",
+          description: "New inventory items received over time.",
+          dateField: "createdAt",
+          value: "count",
+          defaultChart: "bar",
+          countNoun: ["item", "items"],
+          supportsCompare: true,
+        },
+      ],
+    },
   },
   inventoryReadSchemas,
 );

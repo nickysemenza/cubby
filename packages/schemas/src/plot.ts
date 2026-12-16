@@ -1,144 +1,101 @@
 import { z } from "zod";
 
+import { entitySchema, type Entity } from "./entity-core";
+import { ENTITY_ANALYTICS_MEASURES } from "./generated/entity-analytics-measures.gen";
 import {
   ledgerPartyShortcode,
   projectShortcode,
   spendingCategoryShortcode,
   vendorShortcode,
 } from "./identifiers";
+import {
+  plotAggregationSchema,
+  plotCompareModeSchema,
+  plotDefaultChartSchema,
+  plotDomainSchema,
+  plotFilterKeySchema,
+  plotGranularitySchema,
+  plotGroupBySchema,
+  plotLayoutModeSchema,
+  plotMissingPolicySchema,
+  plotSemanticToneSchema,
+  plotSeriesRoleSchema,
+  plotSourceIdSchema,
+  plotUnitSchema,
+  type CompiledEntityAnalyticsMeasure,
+  type PlotCompareMode,
+  type PlotDomain,
+  type PlotFilterKey,
+  type PlotGranularity,
+  type PlotGroupBy,
+  type PlotLayoutMode,
+  type PlotSemanticTone,
+  type PlotSourceId,
+  type PlotUnit,
+} from "./plot-primitives";
 
-export const plotGranularitySchema = z.enum(["day", "week", "month"]);
-export type PlotGranularity = z.infer<typeof plotGranularitySchema>;
+export const ENTITY_ANALYTICS_MEASURE_BY_ID: ReadonlyMap<
+  string,
+  CompiledEntityAnalyticsMeasure
+> = new Map(ENTITY_ANALYTICS_MEASURES.map((measure) => [measure.id, measure]));
 
-const plotDomainSchema = z.enum([
-  "finance",
-  "health",
-  "coaching",
-  "shipments",
-  "kitchen",
-  "household",
-  "garden",
-  "system",
-]);
-export type PlotDomain = z.infer<typeof plotDomainSchema>;
+export {
+  ENTITY_ANALYTICS_MEASURES,
+  plotCompareModeSchema,
+  plotGranularitySchema,
+  plotLayoutModeSchema,
+  type CompiledEntityAnalyticsMeasure,
+  type PlotCompareMode,
+  type PlotDomain,
+  type PlotGranularity,
+  type PlotGroupBy,
+  type PlotLayoutMode,
+  type PlotSemanticTone,
+  type PlotSourceId,
+  type PlotUnit,
+};
 
-const plotUnitSchema = z.enum([
-  "currency_cents",
-  "count",
-  "hours",
-  "minutes",
-  "kcal",
-  "pounds",
-  "grams",
-  "bpm",
-  "ms",
-  "steps",
-  "percent",
-  "usd",
-]);
-export type PlotUnit = z.infer<typeof plotUnitSchema>;
-
-/** Missing-data policy is intentionally separate from aggregation. */
-const plotMissingPolicySchema = z.enum(["zero", "gap"]);
-
-const plotAggregationSchema = z.enum([
-  "sum",
-  "avg",
-  "min",
-  "max",
-  "count",
-  "p50",
-  "p90",
-]);
-
-export const plotCompareModeSchema = z.enum([
-  "none",
-  "previous_period",
-  "prior_year",
-]);
-export type PlotCompareMode = z.infer<typeof plotCompareModeSchema>;
-
-export const plotLayoutModeSchema = z.enum([
-  "auto",
-  "overlay",
-  "lanes",
-  "normalized",
-  "breakdown",
-  "donut",
-  "scatter",
-]);
-export type PlotLayoutMode = z.infer<typeof plotLayoutModeSchema>;
-
-const plotMetricIdSchema = z.enum([
-  // Finance (backed exclusively by expense.analyze)
-  "spending_net",
-  "spending_gross",
-  "spending_credits",
-  "spending_cumulative",
-  "spending_count",
+export const plotMetricIdSchema = z.enum([
+  // Finance (backed exclusively by Expense derived reads)
+  "expense.spending_net",
+  "expense.spending_gross",
+  "expense.spending_credits",
+  "expense.spending_cumulative",
+  "expense.spending_count",
   // Coaching (backed by live coaching replay)
-  "coaching_trend_weight",
-  "coaching_scale_weight",
-  "coaching_expenditure",
-  "coaching_intake",
-  "coaching_protein",
-  "coaching_carbs",
-  "coaching_fat",
-  "coaching_fiber",
+  "coaching.trend_weight",
+  "coaching.scale_weight",
+  "coaching.expenditure",
+  "coaching.intake",
+  "coaching.protein",
+  "coaching.carbs",
+  "coaching.fat",
+  "coaching.fiber",
   // HealthKit (backed by health archive + sleep interval union)
-  "health_sleep_duration",
-  "health_sleep_stages",
-  "health_steps",
-  "health_active_energy",
-  "health_resting_hr",
-  "health_hrv",
-  "health_exercise_minutes",
-  "health_body_fat",
-  // Shipments & Purchases
-  "shipments_count",
-  "shipments_transit_p50_hours",
-  "shipments_transit_p90_hours",
-  "purchases_count",
-  // Kitchen, Household, Garden
-  "meals_count",
-  "tasks_completed_count",
-  "garden_entries_count",
-  "inventory_received_count",
+  "health.sleep_duration",
+  "health.sleep_stages",
+  "health.steps",
+  "health.active_energy",
+  "health.resting_hr",
+  "health.hrv",
+  "health.exercise_minutes",
+  "health.body_fat",
+  // Shipments (evidence-backed timeline & transit percentiles)
+  "shipment.count",
+  "shipment.transit_p50_hours",
+  "shipment.transit_p90_hours",
+  // Entity-declared measures (compiled via readGroupedQuery)
+  "purchase.count",
+  "meal.count",
+  "task.completed",
+  "gardenEntry.count",
+  "inventory.received",
   // System / AI
-  "ai_charged_cost",
-  "ai_standard_cost",
-  "ai_calls_count",
+  "ai.charged_cost",
+  "ai.standard_cost",
+  "ai.calls_count",
 ]);
 export type PlotMetricId = z.infer<typeof plotMetricIdSchema>;
-
-const plotGroupBySchema = z.enum([
-  "spendingCategory",
-  "vendor",
-  "project",
-  "costType",
-  "trade",
-  "carrier",
-  "shipmentStatus",
-  "sleepStage",
-  "aiFeature",
-  "aiModel",
-  "aiProvider",
-  "aiTransport",
-]);
-export type PlotGroupBy = z.infer<typeof plotGroupBySchema>;
-
-const plotFilterKeySchema = z.enum([
-  "spendingCategoryParent",
-  "spendingCategory",
-  "vendor",
-  "project",
-  "carrier",
-  "costType",
-  "lineKind",
-  "includeFuture",
-  "member",
-]);
-type PlotFilterKey = z.infer<typeof plotFilterKeySchema>;
 
 const plotSeriesFiltersSchema = z
   .object({
@@ -231,6 +188,26 @@ const plotBucketSchema = z.object({
 });
 export type PlotBucket = z.infer<typeof plotBucketSchema>;
 
+/** Typed filter item matching `savedViews.filters` (`{ id, value }`). */
+const plotDrillFilterSchema = z.object({
+  id: z.string().min(1),
+  value: z.union([z.string(), z.array(z.string()), z.boolean()]),
+});
+export type PlotDrillFilter = z.infer<typeof plotDrillFilterSchema>;
+
+/** Typed drill-down target pointing straight back to an entity list or kernel pivot. */
+const plotDrillTargetSchema = z.object({
+  entity: entitySchema,
+  filters: z.array(plotDrillFilterSchema),
+  /** True when the entity list supports opening this slice directly in Pivot view. */
+  supportsPivot: z.boolean(),
+  /** Optional entity grouping field key to pre-select when opening as Pivot. */
+  pivotGroupBy: z.string().min(1).optional(),
+  /** Optional date filter descriptor columnId for narrowing a drill target to a clicked bucket. */
+  dateFilterId: z.string().min(1).optional(),
+});
+export type PlotDrillTarget = z.infer<typeof plotDrillTargetSchema>;
+
 const plotSeriesMetaSchema = z
   .object({
     grossCents: z.number().int().optional(),
@@ -249,18 +226,25 @@ const plotSeriesOutSchema = z.object({
   unit: plotUnitSchema,
   missingPolicy: plotMissingPolicySchema,
   aggregation: plotAggregationSchema,
+  /** Semantic role — clients map role + rank + semanticTone to Orchard/Swift styles. */
+  role: plotSeriesRoleSchema,
+  /** Stable 0-based palette rank within the query/breakdown for named series. */
+  rank: z.number().int().nonnegative(),
+  /** True when sibling series in a breakdown form a meaningful additive whole (Donut / 100% share safe). */
+  additive: z.boolean(),
+  /** Singular/plural noun for `count` samples (e.g. ["shipment", "shipments"], ["night", "nights"]). */
+  countNoun: z.tuple([z.string().min(1), z.string().min(1)]),
+  /** Optional domain-meaningful tone override resolved locally by each client. */
+  semanticTone: plotSemanticToneSchema.nullable(),
   breakdownKey: z.string().nullable(),
   breakdownLabel: z.string().nullable(),
   emoji: z.string().nullable(),
-  colorToken: z.string(),
-  pattern: z.enum(["hatch", "dots"]).nullable(),
-  isRemainder: z.boolean(),
   values: z.array(z.number().nullable()),
   compareValues: z.array(z.number().nullable()).nullable(),
   total: z.number().nullable(),
   compareTotal: z.number().nullable(),
   count: z.number().int().nonnegative().nullable(),
-  drillFilter: z.record(z.string(), z.string()).nullable(),
+  drill: plotDrillTargetSchema.nullable(),
   meta: plotSeriesMetaSchema,
 });
 export type PlotSeriesOut = z.infer<typeof plotSeriesOutSchema>;
@@ -284,6 +268,7 @@ export type PlotQueryOutput = z.infer<typeof plotQueryOutputSchema>;
 
 const plotMetricDescriptorSchema = z.object({
   id: plotMetricIdSchema,
+  source: plotSourceIdSchema,
   label: z.string(),
   shortLabel: z.string(),
   domain: plotDomainSchema,
@@ -291,7 +276,11 @@ const plotMetricDescriptorSchema = z.object({
   unit: plotUnitSchema,
   missingPolicy: plotMissingPolicySchema,
   defaultAggregation: plotAggregationSchema,
-  defaultChart: z.enum(["bar", "stacked_bar", "line", "area"]),
+  defaultChart: plotDefaultChartSchema,
+  additive: z.boolean(),
+  cumulative: z.boolean().optional(),
+  countNoun: z.tuple([z.string().min(1), z.string().min(1)]),
+  entity: entitySchema.optional(),
   supportedGranularities: z.array(plotGranularitySchema),
   supportedGroupBys: z.array(plotGroupBySchema),
   supportedFilters: z.array(plotFilterKeySchema),
@@ -338,15 +327,36 @@ const FINANCE_FILTERS: PlotFilterKey[] = [
 ];
 const MEMBER_FILTERS: PlotFilterKey[] = ["member"];
 const SHIPMENT_FILTERS: PlotFilterKey[] = ["carrier"];
-const PURCHASE_FILTERS: PlotFilterKey[] = ["vendor"];
-const TASK_FILTERS: PlotFilterKey[] = ["project"];
 const NO_FILTERS: PlotFilterKey[] = [];
+
+const ENTITY_PLOT_METRICS: readonly PlotMetricDescriptor[] =
+  ENTITY_ANALYTICS_MEASURES.map((measure) => ({
+    id: measure.id as PlotMetricId,
+    source: "entity",
+    label: measure.label,
+    shortLabel: measure.shortLabel,
+    domain: measure.domain,
+    description: measure.description,
+    unit: "count",
+    missingPolicy: "zero",
+    defaultAggregation: "count",
+    defaultChart: measure.defaultChart,
+    additive: true,
+    countNoun: [measure.countNoun[0], measure.countNoun[1]],
+    entity: measure.entity as Entity,
+    supportedGranularities: ["day", "week", "month"],
+    supportedGroupBys: measure.dimensions.map((d) => d.groupBy),
+    supportedFilters: measure.filters.map((f) => f.key),
+    requiresHealthAccess: false,
+    supportsCompare: measure.supportsCompare,
+  }));
 
 /** Canonical typed metric catalog shared across Web, Apple, and MCP. */
 export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
-  // Finance
+  // Finance (Expense provider)
   {
-    id: "spending_net",
+    id: "expense.spending_net",
+    source: "expense",
     label: "Net spending",
     shortLabel: "Net spend",
     domain: "finance",
@@ -356,6 +366,9 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "sum",
     defaultChart: "stacked_bar",
+    additive: true,
+    countNoun: ["expense", "expenses"],
+    entity: "expense",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [
       "spendingCategory",
@@ -369,7 +382,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "spending_gross",
+    id: "expense.spending_gross",
+    source: "expense",
     label: "Gross spending",
     shortLabel: "Gross spend",
     domain: "finance",
@@ -378,6 +392,9 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "sum",
     defaultChart: "bar",
+    additive: true,
+    countNoun: ["expense", "expenses"],
+    entity: "expense",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["spendingCategory", "vendor", "project", "costType"],
     supportedFilters: FINANCE_FILTERS,
@@ -385,7 +402,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "spending_credits",
+    id: "expense.spending_credits",
+    source: "expense",
     label: "Credits & refunds",
     shortLabel: "Credits",
     domain: "finance",
@@ -394,6 +412,9 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "sum",
     defaultChart: "bar",
+    additive: true,
+    countNoun: ["expense", "expenses"],
+    entity: "expense",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["spendingCategory", "vendor", "project"],
     supportedFilters: FINANCE_FILTERS,
@@ -401,7 +422,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "spending_cumulative",
+    id: "expense.spending_cumulative",
+    source: "expense",
     label: "Cumulative net spending",
     shortLabel: "Cumulative",
     domain: "finance",
@@ -410,6 +432,10 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "sum",
     defaultChart: "area",
+    additive: false,
+    cumulative: true,
+    countNoun: ["expense", "expenses"],
+    entity: "expense",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: FINANCE_FILTERS,
@@ -417,7 +443,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "spending_count",
+    id: "expense.spending_count",
+    source: "expense",
     label: "Expense count",
     shortLabel: "Expenses",
     domain: "finance",
@@ -426,15 +453,19 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "count",
     defaultChart: "bar",
+    additive: true,
+    countNoun: ["expense", "expenses"],
+    entity: "expense",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
-  // Coaching
+  // Coaching provider
   {
-    id: "coaching_trend_weight",
+    id: "coaching.trend_weight",
+    source: "coaching",
     label: "Trend weight",
     shortLabel: "Trend wt",
     domain: "coaching",
@@ -444,6 +475,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -451,7 +484,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "coaching_scale_weight",
+    id: "coaching.scale_weight",
+    source: "coaching",
     label: "Scale weight",
     shortLabel: "Scale wt",
     domain: "coaching",
@@ -460,6 +494,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
+    additive: false,
+    countNoun: ["weigh-in", "weigh-ins"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -467,7 +503,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "coaching_expenditure",
+    id: "coaching.expenditure",
+    source: "coaching",
     label: "Adaptive expenditure",
     shortLabel: "Expenditure",
     domain: "coaching",
@@ -476,6 +513,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -483,7 +522,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "coaching_intake",
+    id: "coaching.intake",
+    source: "coaching",
     label: "Logged calorie intake",
     shortLabel: "Calories in",
     domain: "coaching",
@@ -492,6 +532,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -499,7 +541,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "coaching_protein",
+    id: "coaching.protein",
+    source: "coaching",
     label: "Protein intake",
     shortLabel: "Protein",
     domain: "coaching",
@@ -508,6 +551,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -515,7 +560,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: false,
   },
   {
-    id: "coaching_carbs",
+    id: "coaching.carbs",
+    source: "coaching",
     label: "Carbohydrate intake",
     shortLabel: "Carbs",
     domain: "coaching",
@@ -524,6 +570,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -531,7 +579,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: false,
   },
   {
-    id: "coaching_fat",
+    id: "coaching.fat",
+    source: "coaching",
     label: "Fat intake",
     shortLabel: "Fat",
     domain: "coaching",
@@ -540,6 +589,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -547,7 +598,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: false,
   },
   {
-    id: "coaching_fiber",
+    id: "coaching.fiber",
+    source: "coaching",
     label: "Fiber intake",
     shortLabel: "Fiber",
     domain: "coaching",
@@ -556,15 +608,18 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
-  // HealthKit
+  // HealthKit provider
   {
-    id: "health_sleep_duration",
+    id: "health.sleep_duration",
+    source: "health",
     label: "Sleep duration",
     shortLabel: "Sleep",
     domain: "health",
@@ -574,6 +629,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["night", "nights"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -581,7 +638,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "health_sleep_stages",
+    id: "health.sleep_stages",
+    source: "health",
     label: "Sleep stages",
     shortLabel: "Sleep stages",
     domain: "health",
@@ -591,6 +649,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "stacked_bar",
+    additive: true,
+    countNoun: ["night", "nights"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["sleepStage"],
     supportedFilters: MEMBER_FILTERS,
@@ -598,7 +658,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: false,
   },
   {
-    id: "health_steps",
+    id: "health.steps",
+    source: "health",
     label: "Steps",
     shortLabel: "Steps",
     domain: "health",
@@ -607,6 +668,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -614,7 +677,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "health_active_energy",
+    id: "health.active_energy",
+    source: "health",
     label: "Active energy burned",
     shortLabel: "Active kcal",
     domain: "health",
@@ -623,6 +687,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -630,7 +696,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "health_resting_hr",
+    id: "health.resting_hr",
+    source: "health",
     label: "Resting heart rate",
     shortLabel: "Resting HR",
     domain: "health",
@@ -639,6 +706,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -646,7 +715,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "health_hrv",
+    id: "health.hrv",
+    source: "health",
     label: "Heart rate variability (SDNN)",
     shortLabel: "HRV",
     domain: "health",
@@ -655,6 +725,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -662,7 +734,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "health_exercise_minutes",
+    id: "health.exercise_minutes",
+    source: "health",
     label: "Exercise minutes",
     shortLabel: "Exercise",
     domain: "health",
@@ -671,6 +744,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["day", "days"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
@@ -678,7 +753,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "health_body_fat",
+    id: "health.body_fat",
+    source: "health",
     label: "Body fat %",
     shortLabel: "Body fat",
     domain: "health",
@@ -687,15 +763,18 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
+    additive: false,
+    countNoun: ["reading", "readings"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
     supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
-  // Shipments & Purchases
+  // Shipments provider
   {
-    id: "shipments_count",
+    id: "shipment.count",
+    source: "shipment",
     label: "Shipments",
     shortLabel: "Shipments",
     domain: "shipments",
@@ -705,6 +784,9 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "count",
     defaultChart: "stacked_bar",
+    additive: true,
+    countNoun: ["shipment", "shipments"],
+    entity: "shipment",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["carrier", "shipmentStatus", "vendor"],
     supportedFilters: SHIPMENT_FILTERS,
@@ -712,7 +794,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
   {
-    id: "shipments_transit_p50_hours",
+    id: "shipment.transit_p50_hours",
+    source: "shipment",
     label: "Median carrier transit time",
     shortLabel: "Transit p50",
     domain: "shipments",
@@ -722,6 +805,9 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "p50",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["shipment", "shipments"],
+    entity: "shipment",
     supportedGranularities: ["week", "month"],
     supportedGroupBys: ["carrier"],
     supportedFilters: SHIPMENT_FILTERS,
@@ -729,7 +815,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: false,
   },
   {
-    id: "shipments_transit_p90_hours",
+    id: "shipment.transit_p90_hours",
+    source: "shipment",
     label: "p90 carrier transit time",
     shortLabel: "Transit p90",
     domain: "shipments",
@@ -739,97 +826,21 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "gap",
     defaultAggregation: "p90",
     defaultChart: "bar",
+    additive: false,
+    countNoun: ["shipment", "shipments"],
+    entity: "shipment",
     supportedGranularities: ["week", "month"],
     supportedGroupBys: ["carrier"],
     supportedFilters: SHIPMENT_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: false,
   },
+  // Entity-declared measures (compiled from entity definitions)
+  ...ENTITY_PLOT_METRICS,
+  // System / AI provider
   {
-    id: "purchases_count",
-    label: "Purchases & orders",
-    shortLabel: "Purchases",
-    domain: "shipments",
-    description:
-      "Recorded purchases/orders over time, optionally grouped by vendor.",
-    unit: "count",
-    missingPolicy: "zero",
-    defaultAggregation: "count",
-    defaultChart: "bar",
-    supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["vendor"],
-    supportedFilters: PURCHASE_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: true,
-  },
-  // Kitchen, Household, Garden
-  {
-    id: "meals_count",
-    label: "Meals logged",
-    shortLabel: "Meals",
-    domain: "kitchen",
-    description: "Planned and cooked meals per bucket.",
-    unit: "count",
-    missingPolicy: "zero",
-    defaultAggregation: "count",
-    defaultChart: "bar",
-    supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: [],
-    supportedFilters: NO_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: true,
-  },
-  {
-    id: "tasks_completed_count",
-    label: "Tasks completed",
-    shortLabel: "Tasks done",
-    domain: "household",
-    description: "Completed tasks over time, optionally grouped by project.",
-    unit: "count",
-    missingPolicy: "zero",
-    defaultAggregation: "count",
-    defaultChart: "bar",
-    supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["project"],
-    supportedFilters: TASK_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: true,
-  },
-  {
-    id: "garden_entries_count",
-    label: "Garden log entries",
-    shortLabel: "Garden logs",
-    domain: "garden",
-    description: "Garden entries, harvests, and observations per bucket.",
-    unit: "count",
-    missingPolicy: "zero",
-    defaultAggregation: "count",
-    defaultChart: "bar",
-    supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: [],
-    supportedFilters: NO_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: true,
-  },
-  {
-    id: "inventory_received_count",
-    label: "Inventory additions",
-    shortLabel: "Inventory in",
-    domain: "household",
-    description: "New inventory items received over time.",
-    unit: "count",
-    missingPolicy: "zero",
-    defaultAggregation: "count",
-    defaultChart: "bar",
-    supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: [],
-    supportedFilters: NO_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: true,
-  },
-  // System / AI
-  {
-    id: "ai_charged_cost",
+    id: "ai.charged_cost",
+    source: "ai",
     label: "AI charged cost",
     shortLabel: "AI cost",
     domain: "system",
@@ -839,6 +850,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "sum",
     defaultChart: "stacked_bar",
+    additive: true,
+    countNoun: ["call", "calls"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
     supportedFilters: NO_FILTERS,
@@ -846,7 +859,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: false,
   },
   {
-    id: "ai_standard_cost",
+    id: "ai.standard_cost",
+    source: "ai",
     label: "AI list-price cost",
     shortLabel: "AI list cost",
     domain: "system",
@@ -855,6 +869,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "sum",
     defaultChart: "bar",
+    additive: true,
+    countNoun: ["call", "calls"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
     supportedFilters: NO_FILTERS,
@@ -862,7 +878,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: false,
   },
   {
-    id: "ai_calls_count",
+    id: "ai.calls_count",
+    source: "ai",
     label: "AI calls",
     shortLabel: "AI calls",
     domain: "system",
@@ -871,6 +888,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     missingPolicy: "zero",
     defaultAggregation: "sum",
     defaultChart: "bar",
+    additive: true,
+    countNoun: ["call", "calls"],
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider"],
     supportedFilters: NO_FILTERS,
@@ -896,7 +915,9 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "month",
     layout: "breakdown",
     compare: "none",
-    series: [{ metric: "spending_net", groupBy: "spendingCategory", topN: 7 }],
+    series: [
+      { metric: "expense.spending_net", groupBy: "spendingCategory", topN: 7 },
+    ],
   },
   {
     id: "finance-ytd-cumulative",
@@ -908,7 +929,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "month",
     layout: "overlay",
     compare: "prior_year",
-    series: [{ metric: "spending_cumulative" }],
+    series: [{ metric: "expense.spending_cumulative" }],
   },
   {
     id: "finance-top-vendors",
@@ -920,7 +941,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "month",
     layout: "breakdown",
     compare: "none",
-    series: [{ metric: "spending_net", groupBy: "vendor", topN: 8 }],
+    series: [{ metric: "expense.spending_net", groupBy: "vendor", topN: 8 }],
   },
   {
     id: "finance-credits-refunds",
@@ -932,7 +953,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "month",
     layout: "overlay",
     compare: "none",
-    series: [{ metric: "spending_credits" }],
+    series: [{ metric: "expense.spending_credits" }],
   },
   {
     id: "finance-grocery-vs-meals",
@@ -944,7 +965,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "week",
     layout: "overlay",
     compare: "none",
-    series: [{ metric: "spending_net" }, { metric: "meals_count" }],
+    series: [{ metric: "expense.spending_net" }, { metric: "meal.count" }],
   },
   {
     id: "health-weight-calories-sleep-spend",
@@ -957,10 +978,10 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     layout: "lanes",
     compare: "none",
     series: [
-      { metric: "coaching_trend_weight" },
-      { metric: "coaching_intake" },
-      { metric: "health_sleep_duration" },
-      { metric: "spending_net" },
+      { metric: "coaching.trend_weight" },
+      { metric: "coaching.intake" },
+      { metric: "health.sleep_duration" },
+      { metric: "expense.spending_net" },
     ],
   },
   {
@@ -973,7 +994,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "day",
     layout: "breakdown",
     compare: "none",
-    series: [{ metric: "health_sleep_stages", groupBy: "sleepStage" }],
+    series: [{ metric: "health.sleep_stages", groupBy: "sleepStage" }],
   },
   {
     id: "health-energy-balance",
@@ -985,7 +1006,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "day",
     layout: "overlay",
     compare: "none",
-    series: [{ metric: "coaching_expenditure" }, { metric: "coaching_intake" }],
+    series: [{ metric: "coaching.expenditure" }, { metric: "coaching.intake" }],
   },
   {
     id: "health-macros",
@@ -998,9 +1019,9 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     layout: "lanes",
     compare: "none",
     series: [
-      { metric: "coaching_protein" },
-      { metric: "coaching_carbs" },
-      { metric: "coaching_fat" },
+      { metric: "coaching.protein" },
+      { metric: "coaching.carbs" },
+      { metric: "coaching.fat" },
     ],
   },
   {
@@ -1013,7 +1034,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "day",
     layout: "lanes",
     compare: "none",
-    series: [{ metric: "health_steps" }, { metric: "health_active_energy" }],
+    series: [{ metric: "health.steps" }, { metric: "health.active_energy" }],
   },
   {
     id: "health-heart-hrv",
@@ -1025,7 +1046,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "day",
     layout: "lanes",
     compare: "none",
-    series: [{ metric: "health_resting_hr" }, { metric: "health_hrv" }],
+    series: [{ metric: "health.resting_hr" }, { metric: "health.hrv" }],
   },
   {
     id: "shipments-carrier-volume",
@@ -1037,7 +1058,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "month",
     layout: "breakdown",
     compare: "none",
-    series: [{ metric: "shipments_count", groupBy: "carrier", topN: 7 }],
+    series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],
   },
   {
     id: "shipments-carrier-share",
@@ -1049,7 +1070,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "month",
     layout: "donut",
     compare: "none",
-    series: [{ metric: "shipments_count", groupBy: "carrier", topN: 8 }],
+    series: [{ metric: "shipment.count", groupBy: "carrier", topN: 8 }],
   },
   {
     id: "shipments-transit-time",
@@ -1062,8 +1083,8 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     layout: "lanes",
     compare: "none",
     series: [
-      { metric: "shipments_transit_p50_hours", groupBy: "carrier", topN: 6 },
-      { metric: "shipments_transit_p90_hours", groupBy: "carrier", topN: 6 },
+      { metric: "shipment.transit_p50_hours", groupBy: "carrier", topN: 6 },
+      { metric: "shipment.transit_p90_hours", groupBy: "carrier", topN: 6 },
     ],
   },
   {
@@ -1076,7 +1097,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "week",
     layout: "overlay",
     compare: "previous_period",
-    series: [{ metric: "meals_count" }],
+    series: [{ metric: "meal.count" }],
   },
   {
     id: "household-tasks-completed",
@@ -1088,7 +1109,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "week",
     layout: "overlay",
     compare: "previous_period",
-    series: [{ metric: "tasks_completed_count" }],
+    series: [{ metric: "task.completed" }],
   },
   {
     id: "garden-entries-cadence",
@@ -1100,7 +1121,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "month",
     layout: "overlay",
     compare: "none",
-    series: [{ metric: "garden_entries_count" }],
+    series: [{ metric: "gardenEntry.count" }],
   },
   {
     id: "system-ai-cost",
@@ -1112,6 +1133,6 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "day",
     layout: "breakdown",
     compare: "none",
-    series: [{ metric: "ai_charged_cost", groupBy: "aiFeature", topN: 7 }],
+    series: [{ metric: "ai.charged_cost", groupBy: "aiFeature", topN: 7 }],
   },
 ];

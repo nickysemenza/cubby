@@ -27,11 +27,19 @@ import {
 import { z } from "zod";
 
 import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
-import { householdLocalDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
-import { householdDaySql, uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  householdDayRangeConditions,
+  householdDaySql,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { aiUsage, aiUsageDailyRollup } from "~/server/db/schema";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
@@ -232,9 +240,17 @@ export async function summarizeAiUsage(
   db: Database,
   days: number,
   groupBy: "by_feature" | "by_job" = "by_feature",
+  endDay?: string,
 ) {
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-  const sinceDay = householdLocalDate(since);
+  const sinceDay = endDay ? shiftPlainDate(endDay, 1 - days) : undefined;
+  const since = sinceDay
+    ? householdDateTime(sinceDay)
+    : new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const [, liveEnd] = householdDayRangeConditions(
+    aiUsage.createdAt,
+    undefined,
+    endDay,
+  );
   // One row per job multiplies a long window's rows by its job count.
   const byJob = groupBy === "by_job";
   const day = householdDaySql(aiUsage.createdAt);
@@ -281,7 +297,7 @@ export async function summarizeAiUsage(
       ${savedFor("discount")} AS "savedDiscount",
       coalesce(sum(${aiUsage.durationMs}), 0)::bigint AS "durationMs"
     FROM ${aiUsage}
-    WHERE ${aiUsage.createdAt} >= ${since}
+    WHERE ${aiUsage.createdAt} >= ${since}${liveEnd ? sql` AND ${liveEnd}` : sql``}
     GROUP BY ${day}, ${aiUsage.feature}, ${aiUsage.provider}, ${aiUsage.model},
       ${aiUsage.operation}, ${aiUsage.jobKind}, ${jobId}, ${aiUsage.cacheStatus},
       ${aiUsage.applicationCacheStatus}, ${aiUsage.transport}
@@ -335,7 +351,8 @@ export async function summarizeAiUsage(
             ${aiUsageDailyRollup.savedDiscount}::float8 AS "savedDiscount",
             ${aiUsageDailyRollup.durationMs}::bigint AS "durationMs"
           FROM ${aiUsageDailyRollup}
-          WHERE ${aiUsageDailyRollup.day} >= ${sinceDay}
+          WHERE ${aiUsageDailyRollup.day} >= ${sinceDay ?? householdLocalDate(since)}
+            ${endDay ? sql`AND ${aiUsageDailyRollup.day} <= ${endDay}` : sql``}
         )
         SELECT
           "day", "feature", "provider", "model", "operation", "jobKind", "jobId",

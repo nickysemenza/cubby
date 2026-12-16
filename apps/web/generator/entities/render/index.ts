@@ -16,6 +16,7 @@ import { renderClassificationPolicyArtifacts } from "../classification-policies.
 import { renderImagePolicyArtifacts } from "./image-policy.ts";
 import { renderRelatedViewArtifacts } from "./related-views.ts";
 import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
+import { renderAnalyticsMeasureArtifacts } from "./analytics-measures.ts";
 
 export { kernelHttpActionsFor, type KernelActions } from "./capabilities.ts";
 
@@ -25,6 +26,7 @@ export const renderEntityArtifacts = (
 ): EntityArtifacts[] => [
   ...renderRelatedViewArtifacts(entities),
   ...renderDataQualityArtifacts(entities),
+  ...renderAnalyticsMeasureArtifacts(entities),
   ...renderClassificationPolicyArtifacts(entities),
   ...renderSchemaWrapperArtifacts(entities),
   ...renderImagePolicyArtifacts(entities),

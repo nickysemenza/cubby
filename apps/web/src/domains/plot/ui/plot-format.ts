@@ -1,12 +1,17 @@
 import type {
   PlotCompareMode,
+  PlotDrillTarget,
   PlotGranularity,
   PlotLayoutMode,
   PlotQueryOutput,
   PlotSeriesRequest,
   PlotUnit,
 } from "@cubby/schemas/plot";
+import type { QueryClient } from "@tanstack/react-query";
 
+import { isBrowserRoutedEntity } from "~/entity/entities";
+import { entityListHref } from "~/entity/entity-list-href";
+import { PIVOT_VIEW_ID } from "~/entity/entity-list/list-grouping";
 import { formatCalendarDay } from "~/lib/date-format";
 import {
   formatCompactCurrency,
@@ -54,6 +59,8 @@ export function plotUnitLabel(unit: PlotUnit): string {
       return "kcal";
     case "pounds":
       return "lb";
+    case "kilograms":
+      return "kg";
     case "grams":
       return "g";
     case "bpm":
@@ -103,6 +110,8 @@ export function formatPlotValue(
       return `${formatCount(Math.round(value))} kcal`;
     case "pounds":
       return `${fmtNum(value, 1)} lb`;
+    case "kilograms":
+      return `${fmtNum(value, 1)} kg`;
     case "grams":
       return `${fmtNum(value, 0)} g`;
     case "bpm":
@@ -131,6 +140,7 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
     case "kcal":
       return fmtNum(value, 0);
     case "pounds":
+    case "kilograms":
       return fmtNum(value, 1);
     case "grams":
       return `${fmtNum(value, 0)}g`;
@@ -198,6 +208,14 @@ function escapeCsvCell(raw: string): string {
   return safe;
 }
 
+/** Column unit for CSV headers; matches how the cells are written. */
+export function plotCsvUnitLabel(unit: PlotUnit): string {
+  // Cents are exported as dollars (`12.34`), so the header names dollars.
+  if (unit === "currency_cents" || unit === "usd") return "USD";
+  if (unit === "count") return "count";
+  return plotUnitLabel(unit);
+}
+
 /** Export any `PlotQueryOutput` to a RFC-4180 CSV download in the browser. */
 export function downloadPlotCsv(
   data: PlotQueryOutput,
@@ -207,7 +225,7 @@ export function downloadPlotCsv(
     "bucket",
     "start",
     "end",
-    ...data.series.map((s) => `${s.label} (${s.unit})`),
+    ...data.series.map((s) => `${s.label} (${plotCsvUnitLabel(s.unit)})`),
   ];
   const rows = data.buckets.map((bucket, idx) => [
     bucket.key,
@@ -264,4 +282,70 @@ export function buildExploreSearch(params: {
         ? JSON.stringify(params.series)
         : undefined,
   };
+}
+
+/** A clicked bucket's civil span, narrowing a drill target to that period. */
+export interface PlotDrillRange {
+  start: string;
+  end: string;
+}
+
+/**
+ * The drill target's filters in list column-filter vocabulary (`{ id, value }`
+ * with string values). A clicked bucket replaces the target's date filter with
+ * that bucket's `from..to` range bounds.
+ */
+export function drillListFilters(
+  drill: PlotDrillTarget,
+  range?: PlotDrillRange | null,
+): Array<{ id: string; value: string | string[] }> {
+  const dateId = range ? drill.dateFilterId : undefined;
+  const filters = drill.filters
+    .filter((filter) => filter.id !== dateId)
+    .map((filter) => ({
+      id: filter.id,
+      value:
+        typeof filter.value === "boolean"
+          ? String(filter.value)
+          : typeof filter.value === "string"
+            ? filter.value
+            : [...filter.value],
+    }));
+  if (range && dateId) {
+    filters.push({ id: dateId, value: `${range.start}..${range.end}` });
+  }
+  return filters;
+}
+
+/**
+ * The entity list URL (path + search) that shows exactly the records behind a
+ * drill target, encoded the same way the list writes its own filters. Needs
+ * the entity's metadata in `queryClient` (`entityMetadataQueryOptions`).
+ * Returns null for an entity without a browser list route.
+ */
+export function buildDrillListLink(
+  queryClient: QueryClient,
+  drill: PlotDrillTarget,
+  range?: PlotDrillRange | null,
+): string | null {
+  if (!isBrowserRoutedEntity(drill.entity)) return null;
+  return entityListHref(queryClient, drill.entity, {
+    filters: drillListFilters(drill, range),
+  });
+}
+
+/** Same records opened in the list's built-in Pivot view, grouped as declared. */
+export function buildDrillPivotLink(
+  queryClient: QueryClient,
+  drill: PlotDrillTarget,
+  range?: PlotDrillRange | null,
+): string | null {
+  if (!drill.supportsPivot || !isBrowserRoutedEntity(drill.entity)) {
+    return null;
+  }
+  return entityListHref(queryClient, drill.entity, {
+    filters: drillListFilters(drill, range),
+    view: PIVOT_VIEW_ID,
+    groupBy: drill.pivotGroupBy ? [{ key: drill.pivotGroupBy }] : undefined,
+  });
 }

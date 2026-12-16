@@ -1,3 +1,4 @@
+import type { PlotSeriesOut } from "@cubby/schemas/plot";
 import { useEffect, useMemo, useState } from "react";
 
 import { formatCompactCurrency } from "~/lib/number-format";
@@ -227,6 +228,61 @@ export function useChartTokens(): ChartTokens {
   }, []);
 
   return useMemo(() => resolveChartTokens(epoch), [epoch]);
+}
+
+/**
+ * Resolve a plot series' semantic role, palette rank, and domain tone into one
+ * concrete Orchard color plus optional Sunroom pattern. The wire carries
+ * meaning (`role`, `rank`, `semanticTone`) and never CSS; every web chart maps
+ * it here so Explore and the domain hubs draw a series identically.
+ */
+export function resolvePlotSeriesStyle(
+  series: Pick<PlotSeriesOut, "role" | "rank" | "semanticTone">,
+  tokens: ChartTokens,
+): { color: string; pattern: SunroomPattern | null } {
+  if (series.role === "unresolved") {
+    return { color: tokens.resolveColor("var(--chart-gap)"), pattern: "hatch" };
+  }
+  if (series.role === "other") {
+    return {
+      color: tokens.resolveColor("var(--chart-remainder)"),
+      pattern: null,
+    };
+  }
+  if (series.role === "rollup") {
+    return { color: tokens.foregroundStrong, pattern: null };
+  }
+  switch (series.semanticTone) {
+    case "positive":
+      return { color: tokens.positive, pattern: null };
+    case "destructive":
+      return { color: tokens.destructive, pattern: null };
+    case "neutral":
+      return { color: tokens.neutral, pattern: null };
+    case "sleep_deep":
+      return { color: tokens.resolveColor("var(--chart-6)"), pattern: null };
+    case "sleep_rem":
+      return { color: tokens.resolveColor("var(--chart-7)"), pattern: null };
+    case "sleep_core":
+      return { color: tokens.resolveColor("var(--chart-1)"), pattern: null };
+    case "sleep_unspecified":
+      return {
+        color: tokens.resolveColor(
+          "color-mix(in oklab, var(--chart-6) 50%, var(--card))",
+        ),
+        pattern: null,
+      };
+    case "sleep_awake":
+      return { color: tokens.resolveColor("var(--chart-3)"), pattern: null };
+    case null:
+    case undefined:
+      break;
+  }
+  const palette = tokens.palette;
+  return {
+    color: palette[series.rank % palette.length] ?? tokens.foreground,
+    pattern: null,
+  };
 }
 
 /**

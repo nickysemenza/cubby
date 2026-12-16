@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  bucketDaily,
   bucketKeyForDate,
   buildTimeSpine,
   computeCompareRange,
@@ -136,5 +137,33 @@ describe("plot time spine", () => {
     expect(spine.buckets.at(-1)?.key).toBe("2026-12-31");
     expect(spine.effectiveDateFrom).toBe(spine.buckets[0]!.start);
     expect(spine.effectiveDateTo).toBe("2026-12-31");
+  });
+});
+
+it("buckets only observed finite days within partial periods", () => {
+  const spine = buildTimeSpine("2026-01-03", "2026-03-10", "month");
+  const days = new Map([
+    ["2026-01-02", 999],
+    ["2026-01-03", 6],
+    ["2026-01-04", 0],
+    ["2026-02-01", null],
+    ["2026-02-02", Infinity],
+    ["2026-03-01", 9],
+    ["2026-03-11", 999],
+  ]);
+  expect(bucketDaily(days, spine, "month", "avg")).toEqual({
+    values: [3, null, 9],
+    sampleCount: 3,
+    total: 5,
+  });
+  expect(
+    bucketDaily(days, spine, "month", "sum", {
+      dateFrom: "2026-01-04",
+      dateTo: "2026-03-10",
+    }),
+  ).toEqual({
+    values: [0, null, 9],
+    sampleCount: 2,
+    total: 9,
   });
 });

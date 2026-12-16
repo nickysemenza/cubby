@@ -31,7 +31,6 @@ import {
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
-  HOUSEHOLD_TIMEZONE,
   householdLocalDate,
   householdDateTime,
   shiftPlainDate,
@@ -41,6 +40,10 @@ import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { oauthConsent } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  householdDaySql,
+  householdDayRangeConditions,
+} from "~/server/db/helpers/query";
 import {
   device,
   deviceInstall,
@@ -891,49 +894,146 @@ export async function getHealthWeights(
 // rather than adding a watch, phone and mirrored feed together.
 const cumulative =
   /^(?:ActiveEnergyBurned|BasalEnergyBurned|StepCount|FlightsClimbed|Distance.*|Dietary.*|AppleExerciseTime|AppleStandTime|AppleMoveTime|SwimmingStrokeCount|PushCount|TimeInDaylight)$/;
+const QUANTITY_PREFIX = "HKQuantityTypeIdentifier";
+const ACTIVITY_SUMMARY = "HKActivitySummaryTypeIdentifier";
+
+function quantityNormalizer(name: string) {
+  switch (name) {
+    case "StepCount":
+      return { unit: "count", normalize: Math.round };
+    case "ActiveEnergyBurned":
+    case "BasalEnergyBurned":
+    case "DietaryEnergyConsumed":
+    case ACTIVITY_SUMMARY:
+      return {
+        unit: "kcal",
+        normalize: (value: number, unit: string | null) =>
+          unit?.toLowerCase() === "kj"
+            ? value / 4.184
+            : unit === "cal"
+              ? value / 1000
+              : value,
+      };
+    case "HeartRateVariabilitySDNN":
+    case "HeartRateVariabilityRMSSD":
+      return {
+        unit: "ms",
+        normalize: (value: number, unit: string | null) =>
+          unit?.toLowerCase() === "s" ? value * 1000 : value,
+      };
+    case "AppleExerciseTime":
+    case "AppleStandTime":
+    case "AppleMoveTime":
+      return {
+        unit: "min",
+        normalize: (value: number, unit: string | null) =>
+          unit?.toLowerCase() === "s"
+            ? value / 60
+            : unit?.toLowerCase() === "hr"
+              ? value * 60
+              : value,
+      };
+    case "RestingHeartRate":
+      return { unit: "count/min", normalize: (value: number) => value };
+    case "BodyFatPercentage":
+      return {
+        unit: "%",
+        normalize: (value: number) => (value <= 1 ? value * 100 : value),
+      };
+    default:
+      return undefined;
+  }
+}
+
+/** Read household days from the archive and normalize compatible source units
+ * before combining them. Cumulative streams keep the highest source per day. */
+export async function readDailyHealthQuantity(
+  db: Database,
+  memberId: LedgerPartyId,
+  type: string,
+  dateFrom: string,
+  dateTo: string,
+) {
+  const name = type.startsWith(QUANTITY_PREFIX)
+    ? type.slice(QUANTITY_PREFIX.length)
+    : type;
+  const sum = cumulative.test(name);
+  const normalizer = quantityNormalizer(name);
+  const rows = await getDb(db)
+    .select({
+      day: sql<string>`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`,
+      unit: origin.unit,
+      source: sum ? sql<string>`${origin.source}` : sql<string>`''::text`,
+      sum: sql<number>`sum(${reading.value})`.mapWith(Number),
+      count: sql<number>`count(${reading.value})::int`.mapWith(Number),
+    })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
+    .where(
+      and(
+        inStream(db, memberId, type),
+        ...householdDayRangeConditions(reading.start, dateFrom, dateTo),
+        isNotNull(reading.value),
+      ),
+    )
+    .groupBy(sql`1, 2, 3`)
+    .orderBy(
+      sql`1 asc, ${sum ? sql`4` : sql`avg(${reading.value})`} desc, 2 asc`,
+    );
+
+  // For streams with no known conversion, use a single unit as the archive did.
+  const unit = rows.length ? (normalizer?.unit ?? rows.at(-1)!.unit) : null;
+  const totals = new Map<string, Map<string, { sum: number; count: number }>>();
+  for (const row of rows) {
+    if (!normalizer && row.unit !== unit) continue;
+    const value = sum ? row.sum : row.sum / row.count;
+    const normalized = normalizer?.normalize(value, row.unit) ?? value;
+    if (!Number.isFinite(normalized)) continue;
+    let sources = totals.get(row.day);
+    if (!sources) {
+      sources = new Map();
+      totals.set(row.day, sources);
+    }
+    const source = sources.get(row.source) ?? { sum: 0, count: 0 };
+    source.sum += sum ? normalized : normalized * row.count;
+    source.count += row.count;
+    sources.set(row.source, source);
+  }
+  const byDay = new Map<string, number>();
+  for (const [day, sources] of totals) {
+    const values = [...sources.values()];
+    byDay.set(
+      day,
+      sum
+        ? Math.max(...values.map((source) => source.sum))
+        : values[0]!.sum / values[0]!.count,
+    );
+  }
+  return { byDay, unit, cumulative: sum };
+}
+
 export async function healthSeries(
   db: Database,
   id: LedgerPartyId,
   input: { type: string; days: number },
   today = householdLocalDate(),
 ) {
-  const quantity = input.type.startsWith("HKQuantityTypeIdentifier");
-  const summary = input.type === "HKActivitySummaryTypeIdentifier";
-  if (!quantity && !summary) return { points: [], unit: null, label: "" };
-  const name = input.type.slice("HKQuantityTypeIdentifier".length);
-  const sum = quantity && cumulative.test(name);
-  const day = sql<string>`to_char((${reading.start} at time zone 'UTC') at time zone ${HOUSEHOLD_TIMEZONE}, 'YYYY-MM-DD')`;
-  const rows = await getDb(db)
-    .select({
-      day,
-      unit: origin.unit,
-      value: (sum
-        ? sql<number>`sum(${reading.value})`
-        : sql<number>`avg(${reading.value})`
-      ).mapWith(Number),
-    })
-    .from(reading)
-    .innerJoin(origin, eq(origin.id, reading.originId))
-    .where(
-      and(
-        inStream(db, id, input.type),
-        gte(
-          reading.start,
-          householdDateTime(shiftPlainDate(today, 1 - input.days)),
-        ),
-        lt(reading.start, householdDateTime(shiftPlainDate(today, 1))),
-        isNotNull(reading.value),
-      ),
-    )
-    .groupBy(sql`1, 2`, ...(sum ? [origin.source] : []))
-    .orderBy(sql`1 asc, 3 desc`);
-  const unit = rows.at(-1)?.unit ?? null;
-  const points = rows
-    .filter((r) => r.unit === unit)
-    .filter((r, i, sameUnit) => i === 0 || sameUnit[i - 1]?.day !== r.day)
-    .map(({ day, value }) => ({ day, value }));
+  const summary = input.type === ACTIVITY_SUMMARY;
+  if (!input.type.startsWith(QUANTITY_PREFIX) && !summary)
+    return { points: [], unit: null, label: "" };
+  const {
+    byDay,
+    unit,
+    cumulative: sum,
+  } = await readDailyHealthQuantity(
+    db,
+    id,
+    input.type,
+    shiftPlainDate(today, 1 - input.days),
+    today,
+  );
   return {
-    points,
+    points: [...byDay].map(([day, value]) => ({ day, value })),
     unit,
     label: summary
       ? "Daily active energy"

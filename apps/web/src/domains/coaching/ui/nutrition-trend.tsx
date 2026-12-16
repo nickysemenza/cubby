@@ -11,13 +11,14 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { AnalyticsRangeControls } from "~/domains/plot/ui/analytics-chrome";
+import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plainDateDayOfWeek } from "~/lib/coaching-algorithm";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
-import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
 import { CaloriesIcon } from "~/ui/icons/calories.gen";
@@ -87,16 +88,9 @@ const EPHEMERAL_QUERY = {
   refetchOnReconnect: "always",
 } as const;
 
-const RANGE_OPTIONS = [
-  { days: 14, label: "14D" },
-  { days: 30, label: "30D" },
-  { days: 90, label: "90D" },
-  { days: 180, label: "6M" },
-  { days: 365, label: "1Y" },
-  { days: 3650, label: "All" },
-] as const;
-
-type RangeDays = (typeof RANGE_OPTIONS)[number]["days"];
+/** Coaching replay accepts 7–3650 days; All reads the full replay history. */
+const COACHING_MIN_RANGE_DAYS = 7;
+const COACHING_MAX_RANGE_DAYS = 3650;
 
 /** A right-aligned macro column header led by its muted glyph. */
 function MacroHead({
@@ -710,7 +704,13 @@ export function NutritionTrend({
   hideMemberPicker?: boolean;
 } = {}) {
   const [internalMember, setInternalMember] = useState<LedgerPartyShortcode>();
-  const [rangeDays, setRangeDays] = useState<RangeDays>(30);
+  const analyticsWindow = useAnalyticsWindow({ defaultRange: "30d" });
+  const rangeDays = analyticsWindow.isAllTime
+    ? COACHING_MAX_RANGE_DAYS
+    : Math.min(
+        COACHING_MAX_RANGE_DAYS,
+        Math.max(COACHING_MIN_RANGE_DAYS, analyticsWindow.spanDays),
+      );
 
   const selectedMember = hideMemberPicker ? externalMember : internalMember;
 
@@ -777,18 +777,9 @@ export function NutritionTrend({
         ) : null}
 
         <Row align="center" gap="sm" wrap>
-          <Picker
-            mode="segmented"
-            compact
+          <AnalyticsRangeControls
+            analyticsWindow={analyticsWindow}
             label="Trend window"
-            value={String(rangeDays)}
-            onValueChange={(val) =>
-              val && setRangeDays(Number(val) as RangeDays)
-            }
-            options={RANGE_OPTIONS.map((option) => ({
-              value: String(option.days),
-              label: option.label,
-            }))}
           />
         </Row>
       </Row>
@@ -810,7 +801,7 @@ export function NutritionTrend({
           key={selectedMember ?? "current"}
           healthConnected={healthStatus.data?.connected ?? null}
           overview={
-            rangeDays === 3650
+            analyticsWindow.isAllTime
               ? trimOverviewForAllTime(overviewQuery.data)
               : overviewQuery.data
           }

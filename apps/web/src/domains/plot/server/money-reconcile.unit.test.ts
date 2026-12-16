@@ -120,3 +120,18 @@ describe("money top-N & remainder reconciliation", () => {
     expect(positiveShareRatio(250, 1000)).toBe(0.25);
   });
 });
+
+it("uses the authoritative bucket total for exact Other even without a folded category", () => {
+  const result = reconcileTopNCategories({
+    topN: 7,
+    bucketTotalsCents: [1, -1],
+    categories: [],
+  });
+  expect(result.series).toEqual([
+    expect.objectContaining({
+      key: OTHER_BUCKET,
+      valuesCents: [1, -1],
+      count: null,
+    }),
+  ]);
+});
