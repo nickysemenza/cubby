@@ -137,7 +137,7 @@ export const transientImportRetries = (
  * JavaScript and by PostgreSQL (`~*`) alike.
  */
 const TRANSIENT_FAILURE_DETAIL =
-  "HouseholdWriteBusyError|QueuedHouseholdGateBusyError|Cubby is applying other changes|ClaimLapsedError|DATABASE_WRITE_(BUSY|OUTCOME_UNCERTAIN|BUDGET_EXCEEDED)|(SQLSTATE|code)[^A-Za-z0-9]{0,3}(08[0-9A-Z]{3}|25P0[34]|55P03|57P01)|terminating connection|Connection terminated|transaction timeout|lock timeout";
+  "HouseholdWriteBusyError|QueuedHouseholdGateBusyError|Cubby is applying other changes|ClaimLapsedError|DATABASE_WRITE_(BUSY|OUTCOME_UNCERTAIN|BUDGET_EXCEEDED)|(SQLSTATE|code)[^A-Za-z0-9]{0,3}(08[0-9A-Z]{3}|25P0[34]|40P01|55P03|57P01)|terminating connection|Connection terminated|transaction timeout|lock timeout|deadlock detected";
 const transientFailureDetail = new RegExp(TRANSIENT_FAILURE_DETAIL, "iu");
 
 /** A coordinator that exhausted its runner retries ended without any outcome. */
