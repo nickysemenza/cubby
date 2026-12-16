@@ -18,7 +18,6 @@ const PLOT_PALETTE_TOKENS = [
   "var(--chart-5)",
   "var(--chart-6)",
   "var(--chart-7)",
-  "var(--chart-8)",
 ] as const;
 
 export function paletteTokenAt(index: number): string {

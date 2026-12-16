@@ -333,14 +333,16 @@
   --chart-6: var(--category-6);
   --chart-7: var(--category-7);
   --chart-8: var(--category-8);
-  --chart-seq-1: color-mix(in oklab, var(--chart-1) 10%, var(--brand-canvas));
-  --chart-seq-2: color-mix(in oklab, var(--chart-1) 28%, var(--brand-canvas));
-  --chart-seq-3: color-mix(in oklab, var(--chart-1) 52%, var(--brand-canvas));
-  --chart-seq-4: color-mix(in oklab, var(--chart-1) 82%, var(--brand-canvas));
+  --chart-seq-1: color-mix(in oklab, var(--chart-1) 14%, var(--card));
+  --chart-seq-2: color-mix(in oklab, var(--chart-1) 30%, var(--card));
+  --chart-seq-3: color-mix(in oklab, var(--chart-1) 52%, var(--card));
+  --chart-seq-4: color-mix(in oklab, var(--chart-1) 78%, var(--card));
   --chart-seq-5: var(--chart-1);
   --chart-positive: var(--positive);
   --chart-negative: var(--destructive);
   --chart-neutral: var(--neutral-status);
+  --chart-remainder: color-mix(in oklab, var(--chart-neutral) 60%, var(--card));
+  --chart-gap: var(--chart-neutral);
 
   /* Trade phase categorical families */
   --phase-structure: oklch(0.58 0.085 45);
@@ -601,6 +603,8 @@
   --color-chart-positive: var(--chart-positive);
   --color-chart-negative: var(--chart-negative);
   --color-chart-neutral: var(--chart-neutral);
+  --color-chart-remainder: var(--chart-remainder);
+  --color-chart-gap: var(--chart-gap);
 
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);

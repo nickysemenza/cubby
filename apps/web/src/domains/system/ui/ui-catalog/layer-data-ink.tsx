@@ -827,10 +827,10 @@ function ChartKitSpecimen() {
         data={rows.map((row) => ({
           id: row.key,
           label: String(row.label),
-          value: row.value,
+          value: row.value ?? 0,
           color: row.color ?? "var(--chart-1)",
         }))}
-        centerValue={rows.reduce((sum, row) => sum + row.value, 0)}
+        centerValue={rows.reduce((sum, row) => sum + (row.value ?? 0), 0)}
         centerLabel="Total"
         emptyIcon={ItemIcon}
         emptyTitle="No spend"

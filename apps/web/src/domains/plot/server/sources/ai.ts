@@ -162,7 +162,7 @@ export async function runAiPlotSource(
       breakdownKey: "__other__",
       breakdownLabel: `Other (${remainder.length})`,
       emoji: null,
-      colorToken: "var(--chart-neutral)",
+      colorToken: "var(--chart-remainder)",
       pattern: null,
       isRemainder: true,
       values: otherVals,

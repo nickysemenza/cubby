@@ -7,6 +7,7 @@ import type {
   PlotUnit,
 } from "@cubby/schemas/plot";
 
+import { formatCalendarDay } from "~/lib/date-format";
 import {
   formatCompactCurrency,
   formatCount,
@@ -14,7 +15,28 @@ import {
   formatPercent,
 } from "~/lib/number-format";
 
+import type { PlotTrendlineMode } from "./plot-trendline";
+
 const fmtNum = (value: number, decimals = 0) => formatCount(value, decimals);
+
+/** Format a duration in hours as human-readable `6h 43m` (or `43m` / `7h`). */
+export function formatHoursMinutes(hours: number): string {
+  const sign = hours < 0 ? "−" : "";
+  const totalMinutes = Math.round(Math.abs(hours) * 60);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  if (h === 0) return `${sign}${m}m`;
+  if (m === 0) return `${sign}${h}h`;
+  return `${sign}${h}h ${m}m`;
+}
+
+/** Format a civil date range cleanly ("Dec 17, 2025 – Dec 16, 2026" or "Nov 17 – Dec 16, 2026"). */
+export function formatHumanDateRange(from: string, to: string): string {
+  const sameYear = from.slice(0, 4) === to.slice(0, 4);
+  const start = formatCalendarDay(from, sameYear ? "monthDay" : "dateShort");
+  const end = formatCalendarDay(to, "dateShort");
+  return `${start} – ${end}`;
+}
 
 /** Format a plot value in its canonical unit for tooltips, tables, and KPI headers. */
 export function formatPlotValue(
@@ -43,9 +65,11 @@ export function formatPlotValue(
         ? `${fmtNum(value, 0)} steps`
         : `${formatCount(Math.round(value))} steps`;
     case "hours":
-      return `${fmtNum(value, compact ? 1 : 2)}h`;
+      return formatHoursMinutes(value);
     case "minutes":
-      return `${formatCount(Math.round(value))}m`;
+      return Math.abs(value) >= 60
+        ? formatHoursMinutes(value / 60)
+        : `${formatCount(Math.round(value))}m`;
     case "kcal":
       return `${formatCount(Math.round(value))} kcal`;
     case "kilograms":
@@ -70,7 +94,9 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
     case "usd":
       return formatCompactCurrency(value);
     case "hours":
-      return `${fmtNum(value, 1)}h`;
+      return Number.isInteger(value)
+        ? `${fmtNum(value, 0)}h`
+        : `${fmtNum(value, 1)}h`;
     case "minutes":
       return `${fmtNum(value, 0)}m`;
     case "kcal":
@@ -186,6 +212,7 @@ export function buildExploreSearch(params: {
   granularity?: PlotGranularity;
   compare?: PlotCompareMode;
   layout?: PlotLayoutMode;
+  trendline?: PlotTrendlineMode;
   series?: readonly PlotSeriesRequest[];
 }): Record<string, string | undefined> {
   return {
@@ -197,6 +224,7 @@ export function buildExploreSearch(params: {
       params.compare && params.compare !== "none" ? params.compare : undefined,
     layout:
       params.layout && params.layout !== "auto" ? params.layout : undefined,
+    trendline: params.trendline,
     series:
       params.series && params.series.length > 0
         ? JSON.stringify(params.series)

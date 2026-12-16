@@ -167,7 +167,34 @@ export default function EChartClient({
   useEffect(() => {
     const chart = instanceRef.current;
     if (!chart || chart.isDisposed()) return;
-    chart.setOption(option, { notMerge: true, lazyUpdate: true });
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const effectiveOption: EChartsCoreOption = reducedMotion
+      ? {
+          ...option,
+          animation: false,
+          ...(Array.isArray(option.series)
+            ? {
+                series: option.series.map((s) =>
+                  s &&
+                  typeof s === "object" &&
+                  (s as { type?: unknown }).type === "pie"
+                    ? {
+                        ...(s as Record<string, unknown>),
+                        emphasis: {
+                          ...(s as { emphasis?: Record<string, unknown> })
+                            .emphasis,
+                          scale: false,
+                        },
+                      }
+                    : s,
+                ),
+              }
+            : {}),
+        }
+      : option;
+    chart.setOption(effectiveOption, { notMerge: true, lazyUpdate: true });
     // If the container just became visible after initial mount (e.g. tab switch),
     // ensure dimensions match before painting.
     const el = containerRef.current;

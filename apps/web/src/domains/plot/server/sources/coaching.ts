@@ -8,7 +8,7 @@ import type { PlotSeriesOut } from "@cubby/schemas/plot";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
 
-import { bucketKeyForDate, type TimeSpine } from "../spine";
+import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "../spine";
 import {
   paletteTokenAt,
   round2,
@@ -177,10 +177,9 @@ export async function runCoachingPlotSource(
       ctx.compareSpine,
       ctx.granularity,
     );
-    compareValues = Array.from({ length: ctx.spine.buckets.length }, (_, i) =>
-      i < prevProjected.values.length
-        ? (prevProjected.values[i] ?? null)
-        : null,
+    compareValues = pairCompareValues(
+      prevProjected.values,
+      ctx.spine.buckets.length,
     );
     compareTotal = prevProjected.periodMean;
   }

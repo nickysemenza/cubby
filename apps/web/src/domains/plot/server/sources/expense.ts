@@ -1,3 +1,4 @@
+import { COST_TYPE_LABELS, type CostType } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
 import type { ExpenseFilters } from "@cubby/schemas/project";
@@ -44,9 +45,10 @@ import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 import {
   DIRECT_PARENT_BUCKET,
   reconcileTopNCategories,
+  UNATTRIBUTED_VENDOR_BUCKET,
   type CategoryBucketInput,
 } from "../money-reconcile";
-import { bucketKeyForDate, type TimeSpine } from "../spine";
+import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "../spine";
 import {
   paletteTokenAt,
   type PlotSourceContext,
@@ -662,9 +664,15 @@ async function queryPeriodExpenseData(
     if (idx === undefined || !r.groupKey) continue;
     let entry = grouped.get(r.groupKey);
     if (!entry) {
+      const rawLabel = r.groupLabel ?? r.groupKey;
+      const label =
+        groupBy === "costType" &&
+        Object.prototype.hasOwnProperty.call(COST_TYPE_LABELS, r.groupKey)
+          ? COST_TYPE_LABELS[r.groupKey as CostType]
+          : rawLabel;
       entry = {
         key: r.groupKey,
-        label: r.groupLabel ?? r.groupKey,
+        label,
         emoji: null,
         drillFilter: r.groupKey.startsWith("__")
           ? null
@@ -705,15 +713,6 @@ function cumulativeValues(values: readonly number[]): number[] {
     running += v;
     return running;
   });
-}
-
-function alignCompareByIndex(
-  compareValues: readonly number[],
-  targetLength: number,
-): (number | null)[] {
-  return Array.from({ length: targetLength }, (_, i) =>
-    i < compareValues.length ? (compareValues[i] ?? 0) : null,
-  );
 }
 
 export async function runExpensePlotSource(
@@ -791,7 +790,7 @@ export async function runExpensePlotSource(
           isRemainder: false,
           values: rawValues,
           compareValues: rawCompare
-            ? alignCompareByIndex(rawCompare, ctx.spine.buckets.length)
+            ? pairCompareValues(rawCompare, ctx.spine.buckets.length)
             : null,
           total,
           compareTotal,
@@ -832,6 +831,7 @@ export async function runExpensePlotSource(
       DIRECT_PARENT_BUCKET,
       UNCATEGORIZED_BUCKET,
       UNCLASSIFIED_BUCKET,
+      UNATTRIBUTED_VENDOR_BUCKET,
     ]) {
       if (presentKeys.has(reservedKey)) continue;
       const prevReserved = previousByKey.get(reservedKey);
@@ -840,7 +840,8 @@ export async function runExpensePlotSource(
       }
       const isUnresolved =
         reservedKey === UNCATEGORIZED_BUCKET ||
-        reservedKey === UNCLASSIFIED_BUCKET;
+        reservedKey === UNCLASSIFIED_BUCKET ||
+        reservedKey === UNATTRIBUTED_VENDOR_BUCKET;
       reconciledItems.push({
         key: prevReserved.key,
         label: prevReserved.label,
@@ -863,9 +864,10 @@ export async function runExpensePlotSource(
       .map((item) => item.key),
   );
 
-  const alignedPriorTotal = previous
-    ? alignCompareByIndex(previous.bucketTotals, bucketCount)
-    : null;
+  const canPairCompareBuckets =
+    previous !== null && previous.bucketTotals.length === bucketCount;
+  const alignedPriorTotal =
+    previous && canPairCompareBuckets ? previous.bucketTotals : null;
 
   const priorOtherValues =
     previous && alignedPriorTotal
@@ -874,15 +876,28 @@ export async function runExpensePlotSource(
           for (const key of matchedNonOtherKeys) {
             const prevCat = previousByKey.get(key);
             if (prevCat) {
-              matchedSum +=
-                i < prevCat.valuesCents.length
-                  ? (prevCat.valuesCents[i] ?? 0)
-                  : 0;
+              matchedSum += prevCat.valuesCents[i] ?? 0;
             }
           }
           return (alignedPriorTotal[i] ?? 0) - matchedSum;
         })
       : null;
+
+  const fullPriorTotalCents = previous
+    ? previous.bucketTotals.reduce((sum, v) => sum + v, 0)
+    : 0;
+  const fullPriorOtherTotalCents = previous
+    ? (() => {
+        let matchedSum = 0;
+        for (const key of matchedNonOtherKeys) {
+          const prevCat = previousByKey.get(key);
+          if (prevCat) {
+            matchedSum += prevCat.valuesCents.reduce((s, v) => s + v, 0);
+          }
+        }
+        return fullPriorTotalCents - matchedSum;
+      })()
+    : 0;
 
   // If current had <= topN categories (no current Other row), but prior had
   // activity in omitted categories, emit a reconciled prior-only Other row so
@@ -892,8 +907,9 @@ export async function runExpensePlotSource(
   );
   if (
     !hasOtherRow &&
-    priorOtherValues &&
-    priorOtherValues.some((v) => v !== 0)
+    previous &&
+    (fullPriorOtherTotalCents !== 0 ||
+      (priorOtherValues?.some((v) => v !== 0) ?? false))
   ) {
     const insertAt = reconciledItems.findIndex((item) => item.isUnresolved);
     const priorOnlyOther = {
@@ -919,24 +935,27 @@ export async function runExpensePlotSource(
   const series: PlotSeriesOut[] = reconciledItems.map((item) => {
     const isUnresolved = item.isUnresolved;
     const colorToken = isUnresolved
-      ? "var(--chart-negative)"
+      ? "var(--chart-gap)"
       : item.isRemainder
-        ? "var(--chart-neutral)"
+        ? "var(--chart-remainder)"
         : paletteTokenAt(colorCounter++);
 
     let compareValues: (number | null)[] | null = null;
     let compareTotal: number | null = null;
     if (previous) {
-      if (item.isRemainder && !isUnresolved && priorOtherValues) {
+      if (item.isRemainder && !isUnresolved) {
         compareValues = priorOtherValues;
-        compareTotal = priorOtherValues.reduce((sum, v) => sum + v, 0);
+        compareTotal = fullPriorOtherTotalCents;
       } else {
         const prevMatch = previousByKey.get(item.key);
-        const vals = prevMatch
-          ? alignCompareByIndex(prevMatch.valuesCents, bucketCount)
-          : Array<number | null>(bucketCount).fill(0);
-        compareValues = vals;
-        compareTotal = vals.reduce<number>((sum, v) => sum + (v ?? 0), 0);
+        compareValues = canPairCompareBuckets
+          ? prevMatch
+            ? [...prevMatch.valuesCents]
+            : Array<number | null>(bucketCount).fill(0)
+          : null;
+        compareTotal = prevMatch
+          ? prevMatch.valuesCents.reduce((sum, v) => sum + v, 0)
+          : 0;
       }
     }
 

@@ -5,20 +5,22 @@ import type {
 } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import type { EChartsCoreOption } from "echarts/core";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import {
+  CHART_PALETTE_VARS,
   escapeTooltipHtml,
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartCard } from "~/ui/data-ink/chart-card";
+import { ChartCard, ChartRows } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { FlowIcon } from "~/ui/icons/flow.gen";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 const COLUMN_COLOR = {
   funder: "var(--chart-6)",
@@ -26,15 +28,28 @@ const COLUMN_COLOR = {
   spendingCategory: "var(--chart-3)",
 } satisfies Record<ExpenseFlowSankeyNode["column"], string>;
 
-/** Grouped and unresolved buckets stay quiet beside named ones. */
-const QUIET_BUCKETS = new Set([
+/** Unresolved gap buckets stay hatched neutral; folded "other" stays quiet remainder. */
+const GAP_BUCKETS = new Set([
   "funder:unknown",
   "project:none",
-  "project:other",
-  "spendingCategory:other",
   "spendingCategory:uncategorized",
   "spendingCategory:unclassified",
 ]);
+
+const REMAINDER_BUCKETS = new Set(["project:other", "spendingCategory:other"]);
+
+function useIsNarrowViewport(): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia("(max-width: 639px)");
+    setNarrow(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => setNarrow(event.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return narrow;
+}
 
 const pathLabel = (
   path: ExpenseFlowSankeyOut["nonPositivePaths"][number],
@@ -46,8 +61,8 @@ const pathLabel = (
 
 /**
  * Historical funder → project → root Spending Category flow. Server paths
- * are net; only positive ones draw, so the non-positive remainder is listed
- * under the chart to keep the total honest.
+ * are net; only positive ones draw, so the non-positive remainder is folded
+ * into a Disclosure footer to keep the total honest without visual clutter.
  */
 export function MoneyFlowSankey({
   filters,
@@ -57,6 +72,7 @@ export function MoneyFlowSankey({
   onOpenLedger: (filter: Record<string, string>) => void;
 }) {
   const hydrated = useHydrated();
+  const isNarrow = useIsNarrowViewport();
   const tokens = useChartTokens();
   const query = useQuery(expense.flowSankey.queryOptions(filters));
   const data = hydrated ? query.data : undefined;
@@ -90,12 +106,29 @@ export function MoneyFlowSankey({
           `${names.get(link.source)} to ${names.get(link.target)} ${formatCurrency(link.value)}`,
       );
 
+    // Assign each named funder a distinct chromatic token so first-leg ribbons
+    // differentiate funders instead of collapsing into one blue wash.
+    const nodeColorCss = new Map<string, string>();
+    let funderIdx = 0;
+    for (const node of data.nodes) {
+      if (!linked.has(node.id)) continue;
+      if (GAP_BUCKETS.has(node.id)) {
+        nodeColorCss.set(node.id, "var(--chart-gap)");
+      } else if (REMAINDER_BUCKETS.has(node.id)) {
+        nodeColorCss.set(node.id, "var(--chart-remainder)");
+      } else if (node.column === "funder") {
+        nodeColorCss.set(node.id, CHART_PALETTE_VARS[funderIdx % 7]!);
+        funderIdx += 1;
+      } else {
+        nodeColorCss.set(node.id, COLUMN_COLOR[node.column]);
+      }
+    }
+
     const nodes = data.nodes
       .filter((node) => linked.has(node.id))
       .map((node) => {
-        const cssColor = QUIET_BUCKETS.has(node.id)
-          ? "var(--chart-neutral)"
-          : COLUMN_COLOR[node.column];
+        const cssColor = nodeColorCss.get(node.id) ?? COLUMN_COLOR[node.column];
+        const isRightCol = node.column === "spendingCategory";
         return {
           name: node.id,
           depth:
@@ -106,12 +139,11 @@ export function MoneyFlowSankey({
           },
           label: {
             formatter: () => labels.get(node.id) ?? node.id,
-            position:
-              node.column === "funder"
-                ? ("left" as const)
-                : node.column === "spendingCategory"
-                  ? ("right" as const)
-                  : ("right" as const),
+            position: isRightCol ? ("left" as const) : ("right" as const),
+            width: isRightCol ? 160 : 188,
+            overflow: "truncate" as const,
+            textBorderColor: tokens.card,
+            textBorderWidth: 2,
           },
         };
       });
@@ -145,17 +177,17 @@ export function MoneyFlowSankey({
           ) {
             const src = labels.get(item.data.source) ?? item.data.source;
             const tgt = labels.get(item.data.target) ?? item.data.target;
-            return `${escapeTooltipHtml(src)} → ${escapeTooltipHtml(tgt)} — <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.data.value ?? item.value ?? 0)))}</strong>`;
+            return `${escapeTooltipHtml(src)} → ${escapeTooltipHtml(tgt)} — <strong style="font-family:${tokens.fontMono};font-weight:500;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.data.value ?? item.value ?? 0)))}</strong>`;
           }
           const id = item.data?.name ?? "";
-          return `<strong>${escapeTooltipHtml(labels.get(id) ?? id)}</strong> — <span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.value ?? 0)))}</span>`;
+          return `<strong>${escapeTooltipHtml(labels.get(id) ?? id)}</strong> — <span style="font-family:${tokens.fontMono};font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.value ?? 0)))}</span>`;
         },
       },
       series: [
         {
           type: "sankey",
-          left: 148,
-          right: 160,
+          left: 8,
+          right: 8,
           top: 8,
           bottom: 8,
           nodeWidth: 12,
@@ -165,7 +197,7 @@ export function MoneyFlowSankey({
           emphasis: { focus: "adjacency" },
           lineStyle: {
             color: "source",
-            opacity: 0.3,
+            opacity: 0.32,
             curveness: 0.5,
           },
           label: {
@@ -181,6 +213,7 @@ export function MoneyFlowSankey({
 
     return {
       nodeById,
+      nodeColorCss,
       labels,
       option,
       linkFilter: new Map(
@@ -195,82 +228,92 @@ export function MoneyFlowSankey({
 
   const labels = view?.labels ?? new Map<string, string>();
 
-  return (
-    <div className="space-y-3">
-      <Visualization
-        state={visualization}
-        icon={FlowIcon}
-        message="No positive money flow to chart."
-        height={420}
+  const excludedFooter =
+    data && data.nonPositivePaths.length > 0 ? (
+      <Disclosure
+        summary={`Excluded: ${data.nonPositivePaths.length} non-positive ${data.nonPositivePaths.length === 1 ? "path" : "paths"}`}
+        meta={
+          <span className="font-mono tabular-nums">
+            {formatCurrency(data.totals.nonPositive, 2)}
+          </span>
+        }
+        className="text-xs text-muted-foreground"
       >
-        {data && view ? (
-          <ChartCard
-            rows={[...data.links]
-              .sort((a, b) => b.value - a.value)
-              .map(({ filter, ...link }) => ({
-                key: `${link.source}\u0000${link.target}`,
-                label: `${view.labels.get(link.source) ?? link.source} → ${view.labels.get(link.target) ?? link.target}`,
-                value: link.value,
-                color: QUIET_BUCKETS.has(link.target)
-                  ? "var(--chart-neutral)"
-                  : COLUMN_COLOR[
-                      view.nodeById.get(link.target)?.column ??
-                        "spendingCategory"
-                    ],
-                pattern: QUIET_BUCKETS.has(link.target)
-                  ? ("hatch" as const)
-                  : undefined,
-                onSelect: filter ? () => onOpenLedger(filter) : undefined,
-              }))}
-            rowsLabel="Money flow paths"
+        <div className="mt-2">
+          <ChartRows
+            label="Non-positive money flow paths"
+            formatValue={(val) => formatCurrency(val, 2)}
             total={null}
-          >
-            <figure aria-label={view.summary} className="space-y-3">
-              <figcaption className="sr-only">{view.summary}.</figcaption>
-              <div style={{ height: 420 }}>
-                <EChart
-                  option={view.option}
-                  ariaLabel={view.summary}
-                  interactive
-                  onClick={(event) => {
-                    const raw = event.data as
-                      | { source?: string; target?: string; name?: string }
-                      | undefined;
-                    if (
-                      event.dataType === "edge" &&
-                      raw?.source &&
-                      raw.target
-                    ) {
-                      const filter = view.linkFilter.get(
-                        `${raw.source}\u0000${raw.target}`,
-                      );
-                      if (filter) onOpenLedger(filter);
-                    } else if (raw?.name) {
-                      const filter = view.nodeById.get(raw.name)?.filter;
-                      if (filter) onOpenLedger(filter);
-                    }
-                  }}
-                />
-              </div>
-            </figure>
-          </ChartCard>
-        ) : null}
-      </Visualization>
-      {data && data.nonPositivePaths.length > 0 ? (
-        <div className="text-xs text-muted-foreground">
-          <p>
-            Not drawn: paths netting to zero or below, totalling{" "}
-            {formatCurrency(data.totals.nonPositive, 2)}.
-          </p>
-          <ul className="mt-1 space-y-0.5 tabular-nums">
-            {data.nonPositivePaths.map((path) => (
-              <li key={`${path.funder}|${path.project}|${path.category}`}>
-                {pathLabel(path, labels)} · {formatCurrency(path.net, 2)}
-              </li>
-            ))}
-          </ul>
+            rows={data.nonPositivePaths.map((path) => ({
+              key: `${path.funder}|${path.project}|${path.category}`,
+              label: pathLabel(path, labels),
+              value: path.net,
+              color: "var(--chart-positive)",
+            }))}
+          />
         </div>
+      </Disclosure>
+    ) : null;
+
+  return (
+    <Visualization
+      state={visualization}
+      icon={FlowIcon}
+      message="No positive money flow to chart."
+      height={420}
+    >
+      {data && view ? (
+        <ChartCard
+          key={isNarrow ? "sankey-narrow" : "sankey-wide"}
+          title="Money flow"
+          meta="Funder → project → spending category · click any node or path to open in Ledger"
+          initialView={isNarrow ? "rows" : "chart"}
+          rows={[...data.links]
+            .sort((a, b) => b.value - a.value)
+            .map(({ filter, ...link }) => ({
+              key: `${link.source}\u0000${link.target}`,
+              label: `${view.labels.get(link.source) ?? link.source} → ${view.labels.get(link.target) ?? link.target}`,
+              value: link.value,
+              color:
+                view.nodeColorCss.get(link.source) ??
+                COLUMN_COLOR[
+                  view.nodeById.get(link.target)?.column ?? "spendingCategory"
+                ],
+              pattern: GAP_BUCKETS.has(link.target)
+                ? ("hatch" as const)
+                : undefined,
+              onSelect: filter ? () => onOpenLedger(filter) : undefined,
+            }))}
+          rowsLabel="Money flow paths"
+          total={null}
+          footer={excludedFooter}
+        >
+          <figure aria-label={view.summary} className="space-y-3">
+            <figcaption className="sr-only">{view.summary}.</figcaption>
+            <div style={{ height: 420 }}>
+              <EChart
+                option={view.option}
+                ariaLabel={view.summary}
+                interactive
+                onClick={(event) => {
+                  const raw = event.data as
+                    | { source?: string; target?: string; name?: string }
+                    | undefined;
+                  if (event.dataType === "edge" && raw?.source && raw.target) {
+                    const filter = view.linkFilter.get(
+                      `${raw.source}\u0000${raw.target}`,
+                    );
+                    if (filter) onOpenLedger(filter);
+                  } else if (raw?.name) {
+                    const filter = view.nodeById.get(raw.name)?.filter;
+                    if (filter) onOpenLedger(filter);
+                  }
+                }}
+              />
+            </div>
+          </figure>
+        </ChartCard>
       ) : null}
-    </div>
+    </Visualization>
   );
 }

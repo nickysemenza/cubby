@@ -4,6 +4,7 @@ import {
   bucketKeyForDate,
   buildTimeSpine,
   computeCompareRange,
+  pairCompareValues,
   weekStartPlainDate,
 } from "./spine";
 
@@ -79,6 +80,48 @@ describe("plot time spine", () => {
     expect(
       computeCompareRange("2026-01-01", "2026-01-31", "none", "month"),
     ).toBeNull();
+  });
+
+  it("shifts rolling non-aligned windows by exact civil days with no gap", () => {
+    // 1Y rolling window (Dec 17, 2025 -> Dec 16, 2026, 365 days) under month granularity
+    expect(
+      computeCompareRange(
+        "2025-12-17",
+        "2026-12-16",
+        "previous_period",
+        "month",
+      ),
+    ).toEqual({
+      dateFrom: "2024-12-17",
+      dateTo: "2025-12-16",
+    });
+    // 90-day rolling window ending Dec 16, 2026 -> Jun 20..Sep 17, 2026
+    expect(
+      computeCompareRange(
+        "2026-09-18",
+        "2026-12-16",
+        "previous_period",
+        "month",
+      ),
+    ).toEqual({
+      dateFrom: "2026-06-20",
+      dateTo: "2026-09-17",
+    });
+    // Non-aligned weekly window shifts by exact inclusive days
+    expect(
+      computeCompareRange(
+        "2026-03-04",
+        "2026-03-17",
+        "previous_period",
+        "week",
+      ),
+    ).toEqual({
+      dateFrom: "2026-02-18",
+      dateTo: "2026-03-03",
+    });
+    // Unequal bucket counts refuse index-padded overlays
+    expect(pairCompareValues([10, 20, 30], 4)).toBeNull();
+    expect(pairCompareValues([10, 20, 30, 40], 4)).toEqual([10, 20, 30, 40]);
   });
 
   it("keeps the latest buckets when truncated and clamps effectiveDateFrom", () => {
