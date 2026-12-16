@@ -432,7 +432,7 @@ Two different "a recipe inside something" relationships — don't conflate them:
   `scale`, and optionally one physical preparation with expected and measured
   cooked yields. Repeating a Recipe or cooking it twice means two rows. No
   inventory is mutated, and planned meal totals are rolled up read-time as
-  `sum(recipe.totals × scale)` (see `domains/meal/repo/helpers.ts`).
+  `sum(recipe.totals × scale)` (see `domains/meal/server/repo/helpers.ts`).
 - **MealRecipePortion.** A gram amount from one source `MealRecipe`, assigned to
   one member or guest Ledger Party at a target `Meal`. It may target a later
   leftovers Meal; confirmation distinguishes projected from consumed calories.

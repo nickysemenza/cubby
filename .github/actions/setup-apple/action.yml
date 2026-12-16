@@ -1,7 +1,7 @@
 name: Setup Apple
 description: >-
-  Prepare a macOS runner for a native build: select the .xcode-version Xcode, install the
-  selected generator dependencies, restore or build the CubbyFFI
+  Prepare a macOS runner for a native build: select the .xcode-version Xcode,
+  restore or build the CubbyFFI
   slices, install the Apple tools with an optional SPM clone cache, and restore
   the shared simulator compilation cache.
 inputs:
@@ -11,16 +11,9 @@ inputs:
       description: "build-rust.sh slices: all, or a comma-separated subset of sim,device,mac",
     }
   ffi-profile: { default: release, description: build-rust.sh Cargo profile }
-  node: { default: "true", description: Install Node and the workspace }
-  wasm: { default: "false", description: setup-node-with-deps wasm mode }
   sentry-cli: { default: "false", description: Install sentry-cli for archives }
   build-cache:
     { default: "false", description: Restore simulator compilation cache }
-  workspace-filter:
-    {
-      default: "cubby @cubby/web...",
-      description: pnpm workspace filters for the calling workflow,
-    }
 outputs:
   toolchain-hash: { value: "${{ steps.toolchain.outputs.hash }}" }
   spm-clones-cache-hit: { value: "${{ steps.spm-cache.outputs.cache-hit }}" }
@@ -50,12 +43,6 @@ runs:
         xcodebuild -version
         xcrun swift --version
         echo "hash=$(xcodebuild -version 2>&1 | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-    - if: inputs.node == 'true'
-      uses: ./.github/actions/setup-node-with-deps
-      with:
-        wasm: ${{ inputs.wasm }}
-        workspace-filter: ${{ inputs.workspace-filter }}
 
     - name: Configure Apple Rust build
       id: rust

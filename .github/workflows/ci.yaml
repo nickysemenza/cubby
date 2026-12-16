@@ -356,7 +356,6 @@ jobs:
       - uses: ./.github/actions/setup-apple
         id: apple
         with:
-          node: "false"
           # Reuse the macOS TestFlight framework cache on host-only PRs.
           ffi-targets: ${{ github.event_name == 'workflow_dispatch' && 'sim,mac' || 'mac' }}
           ffi-profile: ${{ github.event_name == 'workflow_dispatch' && 'release' || 'dist' }}

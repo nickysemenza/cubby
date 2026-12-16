@@ -220,7 +220,6 @@ jobs:
       - uses: ./.github/actions/setup-apple
         id: apple-tools
         with:
-          node: "false"
           ffi-targets: ${{ matrix.platform == 'ios' && 'device' || 'mac' }}
           ffi-profile: dist
           sentry-cli: "true"
