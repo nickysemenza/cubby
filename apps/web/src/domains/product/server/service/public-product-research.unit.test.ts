@@ -175,6 +175,7 @@ describe("public Product research", () => {
       ask,
     );
     expect(changed).toEqual({
+      citationFailure: "identity",
       status: "unverified",
       reason: "source_unverified",
     });
@@ -182,15 +183,20 @@ describe("public Product research", () => {
   });
 
   it.each([
-    ["a different packaged GTIN", () => page({ code: "04006381333931" })],
-    ["a fabricated quote", () => page({ text: name })],
-    ["mixed variants", () => page({ competingVariant: true })],
-    ["a denied page", () => new Response(null, { status: 403 })],
-  ])("leaves %s unverified", async (_label, response) => {
+    [
+      "a different packaged GTIN",
+      "identity",
+      () => page({ code: "04006381333931" }),
+    ],
+    ["a fabricated quote", "quote", () => page({ text: name })],
+    ["mixed variants", "ambiguous", () => page({ competingVariant: true })],
+    ["a denied page", "unreadable", () => new Response(null, { status: 403 })],
+  ])("leaves %s unverified", async (_label, citationFailure, response) => {
     const { service, ask } = fixture(vi.fn(async () => response()));
     expect(await researchPublicProduct(service, call, ask)).toEqual({
       status: "unverified",
       reason: "source_unverified",
+      citationFailure,
     });
   });
 
@@ -215,6 +221,7 @@ describe("public Product research", () => {
     expect(await researchPublicProduct(service, call, ask)).toEqual({
       status: "unverified",
       reason: "source_unverified",
+      citationFailure: "unreadable",
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
