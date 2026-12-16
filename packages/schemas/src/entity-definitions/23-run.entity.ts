@@ -147,6 +147,25 @@ const { definition, readSchemas } = defineEntityModel({
   key: "run",
   edges: [
     fkEdge({
+      column: "PublicManualPickup.runId",
+      from: "row:PublicManualPickup",
+      to: "run",
+      ownership: {
+        kind: "excluded",
+        reason: "Run-owned public research claim and candidate evidence.",
+      },
+      toEnd: {
+        role: "history",
+        label: "Public manual pickup",
+        description: "Public catalog evidence gathered by this Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Run retirement invalidates claims and hard deletion cascades.",
+        },
+      },
+    }),
+    fkEdge({
       column: "ShopSyncWindowReceipt.runId",
       from: "row:ShopSyncWindowReceipt",
       to: "run",

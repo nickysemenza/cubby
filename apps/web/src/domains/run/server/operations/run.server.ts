@@ -21,6 +21,7 @@ import {
   completeMemberSessionAssignment,
   readMemberSession,
 } from "~/domains/run/server/repo/member-session";
+import { readPublicManualCase } from "~/domains/run/server/repo/research-pickup";
 import {
   controlRun,
   pauseAuthorizedRuns,
@@ -248,6 +249,10 @@ export const runHandlers = implementOperationDomain(runContract, {
         })),
       mailDiscovery,
       mailReclassification,
+      publicManual:
+        party && run.purpose === "background"
+          ? await readPublicManualCase(context.db, context.auth.userId, runId)
+          : undefined,
     };
   },
   history: async (context, input) => {
