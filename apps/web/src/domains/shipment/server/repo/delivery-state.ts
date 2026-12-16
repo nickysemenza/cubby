@@ -300,11 +300,12 @@ export type CalendarShipmentDateRow = {
 const calendarStateRow = stateRow.extend({
   deliveredDay: z.string().nullable(),
   deliveryNoticeDay: z.string().nullable(),
+  outForDeliveryScanDay: z.string().nullable(),
 });
 
 /**
- * Shipments whose delivery date (when delivered) or active forecast ETA
- * (when still in transit) falls inside `[startDate, endInclusive]`.
+ * Shipments whose delivery date, active forecast, or out-for-delivery scan
+ * falls inside `[startDate, endInclusive]`.
  */
 export async function loadCalendarShipmentDates(
   db: Database | DrizzleTransaction,
@@ -319,6 +320,7 @@ export async function loadCalendarShipmentDates(
       t."lastEventDay"::text AS "lastEventDay",
       t."deliveredDay"::text AS "deliveredDay",
       t."deliveryNoticeDay"::text AS "deliveryNoticeDay",
+      t."outForDeliveryScanDay"::text AS "outForDeliveryScanDay",
       t."etaDay"::text AS "etaDay",
       t."etaCandidates",
       t.delivered,
@@ -331,6 +333,7 @@ export async function loadCalendarShipmentDates(
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
         max(e.day) FILTER (WHERE e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveryNoticeDay",
+        max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.out_for_delivery}) AS "outForDeliveryScanDay",
         ${shipmentObservationEtaDaySql} AS "etaDay",
         ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
@@ -357,7 +360,13 @@ export async function loadCalendarShipmentDates(
         WHERE o."shipmentId" = "Shipment".id
           AND o."supersededById" IS NULL
           AND ${eventDay} >= ${startDate}::date
-          AND coalesce((o.event->'estimateBounds'->>'from')::date, ${eventDay}) <= ${endInclusive}::date
+          AND (
+            (o.event->>'kind' = ${shipmentEventKind.enum.delivered}
+              AND coalesce((o.event->'estimateBounds'->>'from')::date, ${eventDay}) <= ${endInclusive}::date)
+            OR (o.event->>'kind' = ${shipmentEventKind.enum.out_for_delivery}
+              AND coalesce(o.event->>'timeBasis', '') NOT IN (${shipmentTimeBasis.enum.estimate}, ${shipmentTimeBasis.enum.notification_received})
+              AND ${eventDay} <= ${endInclusive}::date)
+          )
       )
       ${sourceCondition ? sql`AND (${sourceCondition})` : sql``}`,
     "objects",
@@ -366,7 +375,6 @@ export async function loadCalendarShipmentDates(
   const out: CalendarShipmentDateRow[] = [];
   for (const row of z.array(calendarStateRow).parse(rows)) {
     const state = deriveShipmentDeliveryState(row, today);
-    const etaStart = state.etaBounds?.from ?? state.etaDay;
     if (state.status === "delivered") {
       const date = row.deliveredDay ?? row.deliveryNoticeDay;
       if (date && date >= startDate && date <= endInclusive) {
@@ -382,23 +390,26 @@ export async function loadCalendarShipmentDates(
           deliveryReported: row.deliveredDay === null,
         });
       }
-    } else if (
-      state.status !== null &&
-      state.lifecycle === "active" &&
-      state.etaDay &&
-      state.etaDay >= startDate &&
-      etaStart &&
-      etaStart <= endInclusive
-    ) {
+    } else if (state.status !== null && state.lifecycle === "active") {
+      const scanDay = row.outForDeliveryScanDay;
+      const useScan =
+        state.status === "out_for_delivery" &&
+        scanDay !== null &&
+        scanDay === state.lastEventDay &&
+        (state.etaDay === null || state.etaDay < scanDay);
+      const endDate = useScan ? scanDay : state.etaDay;
+      const date = useScan ? scanDay : (state.etaBounds?.from ?? endDate);
+      if (!endDate || endDate < startDate || !date || date > endInclusive)
+        continue;
       out.push({
         id: row.id,
         shortcode: row.shortcode,
         stage: "eta",
-        date: etaStart,
-        endDate: state.etaDay,
+        date,
+        endDate,
         status: state.status,
-        etaWindow: state.etaWindow,
-        etaBounds: state.etaBounds,
+        etaWindow: useScan ? null : state.etaWindow,
+        etaBounds: useScan ? null : state.etaBounds,
         deliveryReported: false,
       });
     }
