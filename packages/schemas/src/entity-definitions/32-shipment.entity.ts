@@ -743,6 +743,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         columnId: "vendorId",
         derived: "vendorId",
+        nullable: { field: "vendorIdPresenceFilter", label: "vendor" },
         kind: "idMulti",
         brandRef: { entity: "vendor" },
         deriveSchema: true,
