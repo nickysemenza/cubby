@@ -8,6 +8,8 @@ import {
 } from "~/domains/plot/ui/analytics-chrome";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
+  ALL_TIME_LOOKBACK_DAYS,
+  ALL_TIME_SEARCH_VALUE,
   buildExploreSearch,
   formatHoursMinutes,
   formatPlotValue,
@@ -26,10 +28,12 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
 const WINDOWS = [
-  { id: "14d", label: "14D", days: 14 },
-  { id: "30d", label: "30D", days: 30 },
-  { id: "60d", label: "60D", days: 60 },
-  { id: "90d", label: "90D", days: 90 },
+  { id: "14d", label: "14D", days: 14, granularity: "day" as const },
+  { id: "30d", label: "30D", days: 30, granularity: "day" as const },
+  { id: "60d", label: "60D", days: 60, granularity: "day" as const },
+  { id: "90d", label: "90D", days: 90, granularity: "day" as const },
+  { id: "365d", label: "1Y", days: 365, granularity: "week" as const },
+  { id: "all", label: "All", days: 0, granularity: "week" as const },
 ] as const;
 
 export function HealthSleepTrends({
@@ -52,15 +56,19 @@ export function HealthSleepTrends({
     enabled: !hideMemberPicker,
   });
   const activeWindow = WINDOWS.find((w) => w.id === windowId) ?? WINDOWS[1];
+  const isAllTime = activeWindow.id === "all";
   const dateTo = householdLocalDate();
-  const dateFrom = householdDaysAgo(activeWindow.days - 1);
+  const dateFrom = isAllTime
+    ? householdDaysAgo(ALL_TIME_LOOKBACK_DAYS)
+    : householdDaysAgo(activeWindow.days - 1);
 
   const sleepStagesQuery = useQuery(
     plot.query.queryOptions({
       dateFrom,
       dateTo,
-      granularity: "day",
+      granularity: activeWindow.granularity,
       compare: "none",
+      trimLeadingEmpty: isAllTime || undefined,
       series: [
         {
           metric: "health_sleep_stages",
@@ -77,8 +85,9 @@ export function HealthSleepTrends({
     plot.query.queryOptions({
       dateFrom,
       dateTo,
-      granularity: "day",
+      granularity: activeWindow.granularity,
       compare: "none",
+      trimLeadingEmpty: isAllTime || undefined,
       series: [
         {
           metric: "health_sleep_duration",
@@ -161,12 +170,12 @@ export function HealthSleepTrends({
     () =>
       buildExploreSearch({
         preset: "health-weight-calories-sleep-spend",
-        from: dateFrom,
+        from: isAllTime ? ALL_TIME_SEARCH_VALUE : dateFrom,
         to: dateTo,
-        granularity: "day",
+        granularity: activeWindow.granularity,
         layout: "lanes",
       }),
-    [dateFrom, dateTo],
+    [activeWindow.granularity, dateFrom, dateTo, isAllTime],
   );
 
   const sleepAverageLine =
@@ -225,7 +234,11 @@ export function HealthSleepTrends({
           data={sleepStagesQuery.data}
           layout="breakdown"
           title="Sleep duration & stages"
-          subtitle="Nightly stages · awake time shown below zero"
+          subtitle={
+            activeWindow.granularity === "week"
+              ? "Weekly average stages · awake time shown below zero"
+              : "Nightly stages · awake time shown below zero"
+          }
           height={300}
           negativeKeys={["awake"]}
           averageLine={sleepAverageLine}

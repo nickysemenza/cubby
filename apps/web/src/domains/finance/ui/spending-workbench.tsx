@@ -25,6 +25,8 @@ import {
   type BreakdownDisplayMode,
 } from "~/domains/plot/ui/plot-canvas";
 import {
+  ALL_TIME_LOOKBACK_DAYS,
+  ALL_TIME_SEARCH_VALUE,
   buildExploreSearch,
   formatHumanDateRange,
   formatPlotDelta,
@@ -76,6 +78,7 @@ const RANGE_PRESETS = [
   { id: "ytd", label: "YTD", days: 0, granularity: "month" as const },
   { id: "365d", label: "1Y", days: 365, granularity: "month" as const },
   { id: "730d", label: "2Y", days: 730, granularity: "month" as const },
+  { id: "all", label: "All", days: 0, granularity: "month" as const },
 ] as const;
 
 const expenseList = entityListFor("expense");
@@ -186,7 +189,9 @@ function SpendingControlBar({
 }) {
   const activePreset = useMemo(() => {
     if (dateTo !== today) return "";
+    if (search.from === ALL_TIME_SEARCH_VALUE) return "all";
     for (const r of RANGE_PRESETS) {
+      if (r.id === "all") continue;
       const targetFrom =
         r.id === "ytd"
           ? `${today.slice(0, 4)}-01-01`
@@ -194,14 +199,17 @@ function SpendingControlBar({
       if (dateFrom === targetFrom) return r.id;
     }
     return "";
-  }, [dateFrom, dateTo, today]);
+  }, [dateFrom, dateTo, search.from, today]);
 
   const exploreSearch = useMemo(
     () =>
       buildExploreSearch(
         parentCode
           ? {
-              from: dateFrom,
+              from:
+                search.from === ALL_TIME_SEARCH_VALUE
+                  ? ALL_TIME_SEARCH_VALUE
+                  : dateFrom,
               to: dateTo,
               granularity,
               compare,
@@ -217,13 +225,16 @@ function SpendingControlBar({
             }
           : {
               preset: "finance-spending-by-category",
-              from: dateFrom,
+              from:
+                search.from === ALL_TIME_SEARCH_VALUE
+                  ? ALL_TIME_SEARCH_VALUE
+                  : dateFrom,
               to: dateTo,
               granularity,
               compare,
             },
       ),
-    [compare, dateFrom, dateTo, granularity, parentCode],
+    [compare, dateFrom, dateTo, granularity, parentCode, search.from],
   );
 
   return (
@@ -237,6 +248,16 @@ function SpendingControlBar({
           onValueChange={(id) => {
             const preset = RANGE_PRESETS.find((r) => r.id === id);
             if (!preset) return;
+            if (preset.id === "all") {
+              onSearchChange({
+                ...search,
+                from: ALL_TIME_SEARCH_VALUE,
+                to: undefined,
+                granularity: preset.granularity,
+                compare: "none",
+              });
+              return;
+            }
             const targetFrom =
               preset.id === "ytd"
                 ? `${today.slice(0, 4)}-01-01`
@@ -251,8 +272,8 @@ function SpendingControlBar({
           options={RANGE_PRESETS.map((r) => ({ value: r.id, label: r.label }))}
         />
 
-        <Row gap="xs" align="center" className="flex-nowrap">
-          <div className="w-[152px]">
+        <Row gap="xs" align="center" className="flex-wrap">
+          <div className="w-[176px] sm:w-[152px]">
             <DatePickerInput
               value={dateFrom}
               onChange={(val) =>
@@ -264,7 +285,7 @@ function SpendingControlBar({
           <span className="text-xs text-muted-foreground" aria-hidden="true">
             →
           </span>
-          <div className="w-[152px]">
+          <div className="w-[176px] sm:w-[152px]">
             <DatePickerInput
               value={dateTo}
               onChange={(val) => val && onSearchChange({ ...search, to: val })}
@@ -289,7 +310,7 @@ function SpendingControlBar({
           ]}
         />
 
-        <div className="w-[144px]">
+        <div className="w-[168px] sm:w-[148px]">
           <Picker
             mode="choose"
             options={[
@@ -337,6 +358,23 @@ function SpendingControlBar({
   );
 }
 
+function resolveSpendingWindow(search: SpendingSearch, today: string) {
+  const isAllTime = search.from === ALL_TIME_SEARCH_VALUE;
+  return {
+    isAllTime,
+    dateTo: search.to ?? today,
+    dateFrom: isAllTime
+      ? householdDaysAgo(ALL_TIME_LOOKBACK_DAYS)
+      : (search.from ?? householdDaysAgo(364)),
+    granularity: (search.granularity ?? "month") as PlotGranularity,
+    compare: (isAllTime
+      ? "none"
+      : (search.compare ?? "previous_period")) as PlotCompareMode,
+    activeTab: search.tab ?? "categories",
+    parentCode: search.parent as SpendingCategoryShortcode | undefined,
+  };
+}
+
 export function SpendingWorkbench({
   search,
   onSearchChange,
@@ -350,12 +388,15 @@ export function SpendingWorkbench({
   const [inspector, setInspector] = useState<InspectorSelection | null>(null);
 
   const today = householdLocalDate();
-  const dateTo = search.to ?? today;
-  const dateFrom = search.from ?? householdDaysAgo(364);
-  const granularity: PlotGranularity = search.granularity ?? "month";
-  const compare: PlotCompareMode = search.compare ?? "previous_period";
-  const activeTab = search.tab ?? "categories";
-  const parentCode = search.parent as SpendingCategoryShortcode | undefined;
+  const {
+    isAllTime,
+    dateTo,
+    dateFrom,
+    granularity,
+    compare,
+    activeTab,
+    parentCode,
+  } = resolveSpendingWindow(search, today);
 
   // Primary category-over-time + total summary query
   const heroQuery = useQuery({
@@ -364,6 +405,7 @@ export function SpendingWorkbench({
       dateTo,
       granularity,
       compare,
+      trimLeadingEmpty: isAllTime || undefined,
       series: [
         {
           seriesKey: "cat",
@@ -391,6 +433,7 @@ export function SpendingWorkbench({
       dateTo,
       granularity,
       compare,
+      trimLeadingEmpty: isAllTime || undefined,
       series: [
         {
           seriesKey: "ven",
@@ -429,6 +472,7 @@ export function SpendingWorkbench({
       dateTo,
       granularity,
       compare: "none",
+      trimLeadingEmpty: isAllTime || undefined,
       series: [
         {
           seriesKey: "ct",
@@ -545,14 +589,14 @@ export function SpendingWorkbench({
 
   const sankeyFilters: ExpenseFilters = useMemo(
     () => ({
-      dateFrom,
-      dateTo,
+      dateFrom: displayedDateFrom,
+      dateTo: displayedDateTo,
       future: false,
       ...(parentCode
         ? { spendingCategoryId: parentCode, includeSubSpendingCategories: true }
         : {}),
     }),
-    [dateFrom, dateTo, parentCode],
+    [displayedDateFrom, displayedDateTo, parentCode],
   );
 
   const netDelta = formatPlotDelta(netCents, compareNetCents, "currency_cents");
@@ -650,7 +694,7 @@ export function SpendingWorkbench({
         search={search}
         onSearchChange={onSearchChange}
         today={today}
-        dateFrom={dateFrom}
+        dateFrom={displayedDateFrom}
         dateTo={dateTo}
         granularity={granularity}
         compare={compare}
@@ -941,7 +985,12 @@ function SpendingVendorsTab({
     if (!data) return null;
     const named = data.series.filter((s) => !s.isRemainder);
     const gaps = data.series.filter(
-      (s) => s.isRemainder && s.pattern === "hatch",
+      (s) =>
+        s.isRemainder &&
+        s.pattern === "hatch" &&
+        ((s.count ?? 0) > 0 ||
+          (s.total ?? 0) !== 0 ||
+          s.values.some((v) => v !== null && v !== 0)),
     );
     const other = data.series.find((s) => s.isRemainder && !s.pattern) ?? null;
 
@@ -1022,7 +1071,9 @@ function SpendingVendorsTab({
               color: "var(--chart-1)",
               detail:
                 s.count !== null
-                  ? `${formatCount(s.count)} expenses`
+                  ? s.count === 1
+                    ? "1 expense"
+                    : `${formatCount(s.count)} expenses`
                   : undefined,
               onSelect: s.drillFilter
                 ? () => openLedger(mergeParentFilter(s.drillFilter!))

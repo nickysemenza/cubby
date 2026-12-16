@@ -13,9 +13,9 @@ import {
 } from "~/lib/household-date";
 
 const MAX_BUCKETS: Record<PlotGranularity, number> = {
-  day: 731,
-  week: 260,
-  month: 120,
+  day: 1826,
+  week: 520,
+  month: 240,
 };
 
 /** Return ISO Monday `YYYY-MM-DD` for any civil date `YYYY-MM-DD`. */

@@ -269,6 +269,30 @@ function hasAnyFiniteValue(series: readonly PlotSeriesOut[]): boolean {
   );
 }
 
+function usesScaledYAxis(unit: PlotSeriesOut["unit"]): boolean {
+  return unit === "kilograms" || unit === "bpm" || unit === "ms";
+}
+
+function hasCurrentGapData(s: PlotSeriesOut): boolean {
+  return (
+    (s.count ?? 0) > 0 ||
+    (s.total ?? 0) !== 0 ||
+    s.values.some((v) => v !== null && v !== undefined && v !== 0)
+  );
+}
+
+function formatSeriesUnitCount(s: PlotSeriesOut, count: number): string {
+  const [singular, plural] =
+    s.unit === "hours"
+      ? ["night", "nights"]
+      : s.metric.startsWith("spending_")
+        ? ["expense", "expenses"]
+        : s.metric.startsWith("shipments_")
+          ? ["shipment", "shipments"]
+          : ["record", "records"];
+  return `${formatCount(count)} ${count === 1 ? singular : plural}`;
+}
+
 function buildTrendSeriesOption(opts: {
   id: string;
   name: string;
@@ -641,21 +665,14 @@ export function PlotCanvas({
 
   const summaryRows = useMemo<ChartRowsDatum[]>(() => {
     return data.series.map((s) => {
-      const unitLabel =
-        s.unit === "hours"
-          ? "nights"
-          : s.metric.startsWith("spending_")
-            ? "expenses"
-            : s.metric.startsWith("shipments_")
-              ? "shipments"
-              : "records";
-      const isGap = s.pattern === "hatch" && s.isRemainder;
+      const isReviewableGap =
+        s.pattern === "hatch" && s.isRemainder && hasCurrentGapData(s);
       return {
         key: s.id,
         label: (
           <span className="inline-flex items-center gap-1.5">
             <span>{s.emoji ? `${s.emoji} ${s.label}` : s.label}</span>
-            {isGap && onReviewGap ? (
+            {isReviewableGap && onReviewGap ? (
               <button
                 type="button"
                 onClick={(e) => {
@@ -677,7 +694,7 @@ export function PlotCanvas({
         pattern: s.pattern ?? undefined,
         detail:
           s.count !== null
-            ? `${formatCount(s.count)} ${unitLabel}`
+            ? formatSeriesUnitCount(s, s.count)
             : s.isRemainder
               ? "Reconciled remainder"
               : undefined,
@@ -1126,6 +1143,7 @@ export function PlotCanvas({
     const yAxes = distinctUnits.slice(0, 2).map((unit, idx) => ({
       ...axis.yAxis,
       type: "value",
+      scale: usesScaledYAxis(unit),
       minInterval: unit === "count" ? 1 : undefined,
       interval: idx === 0 ? yAxisInterval : undefined,
       position: idx === 0 ? "left" : "right",
@@ -1246,6 +1264,7 @@ export function PlotCanvas({
         yAxis: {
           ...axis.yAxis,
           type: "value",
+          scale: usesScaledYAxis(s.unit),
           minInterval: s.unit === "count" ? 1 : undefined,
           splitNumber: 3,
           axisLabel: {
@@ -1689,7 +1708,8 @@ function PlotLegend({
     <div className="space-y-1.5 pt-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
         {plottedSeries.map((s) => {
-          const isGap = s.pattern === "hatch" && s.isRemainder;
+          const isGap =
+            s.pattern === "hatch" && s.isRemainder && hasCurrentGapData(s);
           const isInteractive = Boolean(
             onSeriesClick && (!s.isRemainder || s.drillFilter !== null),
           );

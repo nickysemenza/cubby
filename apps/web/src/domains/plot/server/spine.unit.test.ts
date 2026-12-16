@@ -126,13 +126,13 @@ describe("plot time spine", () => {
 
   it("keeps the latest buckets when truncated and clamps effectiveDateFrom", () => {
     const spine = buildTimeSpine(
-      "2020-01-01",
+      "2015-01-01",
       "2026-12-31",
       "day",
       "2026-12-31",
     );
     expect(spine.truncated).toBe(true);
-    expect(spine.buckets.length).toBe(731);
+    expect(spine.buckets.length).toBe(1826);
     expect(spine.buckets.at(-1)?.key).toBe("2026-12-31");
     expect(spine.effectiveDateFrom).toBe(spine.buckets[0]!.start);
     expect(spine.effectiveDateTo).toBe("2026-12-31");

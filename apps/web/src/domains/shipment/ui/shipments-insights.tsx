@@ -7,6 +7,8 @@ import {
 } from "~/domains/plot/ui/analytics-chrome";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
+  ALL_TIME_LOOKBACK_DAYS,
+  ALL_TIME_SEARCH_VALUE,
   buildExploreSearch,
   formatHumanDateRange,
   formatPlotValue,
@@ -28,14 +30,18 @@ const WINDOWS = [
   { id: "180d", label: "6M", days: 180, granularity: "month" as const },
   { id: "365d", label: "1Y", days: 365, granularity: "month" as const },
   { id: "730d", label: "2Y", days: 730, granularity: "month" as const },
+  { id: "all", label: "All", days: 0, granularity: "month" as const },
 ] as const;
 
 export function ShipmentsInsights() {
   const [windowId, setWindowId] =
     useState<(typeof WINDOWS)[number]["id"]>("365d");
   const activeWindow = WINDOWS.find((w) => w.id === windowId) ?? WINDOWS[2];
+  const isAllTime = activeWindow.id === "all";
   const dateTo = householdLocalDate();
-  const dateFrom = householdDaysAgo(activeWindow.days - 1);
+  const dateFrom = isAllTime
+    ? householdDaysAgo(ALL_TIME_LOOKBACK_DAYS)
+    : householdDaysAgo(activeWindow.days - 1);
 
   const volumeQuery = useQuery(
     plot.query.queryOptions({
@@ -43,6 +49,7 @@ export function ShipmentsInsights() {
       dateTo,
       granularity: activeWindow.granularity,
       compare: "none",
+      trimLeadingEmpty: isAllTime || undefined,
       series: [{ metric: "shipments_count", groupBy: "carrier", topN: 7 }],
     }),
   );
@@ -54,6 +61,7 @@ export function ShipmentsInsights() {
       dateTo,
       granularity: "month",
       compare: "none",
+      trimLeadingEmpty: isAllTime || undefined,
       series: [
         {
           seriesKey: "by_carrier",
@@ -105,6 +113,9 @@ export function ShipmentsInsights() {
     return overall?.count ?? 0;
   }, [transitQuery.data]);
 
+  const displayedDateFrom = volumeQuery.data?.dateFrom ?? dateFrom;
+  const displayedDateTo = volumeQuery.data?.dateTo ?? dateTo;
+
   const kpiItems: KeyNumber[] = useMemo(
     () => [
       {
@@ -114,7 +125,7 @@ export function ShipmentsInsights() {
         value: volumeQuery.data
           ? formatPlotValue(totalShipments, "count")
           : "—",
-        context: formatHumanDateRange(dateFrom, dateTo),
+        context: formatHumanDateRange(displayedDateFrom, displayedDateTo),
       },
       {
         id: "top-carrier",
@@ -149,8 +160,8 @@ export function ShipmentsInsights() {
       },
     ],
     [
-      dateFrom,
-      dateTo,
+      displayedDateFrom,
+      displayedDateTo,
       topNamedCarrier,
       totalShipments,
       transitQuery.data,
@@ -165,11 +176,11 @@ export function ShipmentsInsights() {
     () =>
       buildExploreSearch({
         preset: "shipments-carrier-volume",
-        from: dateFrom,
+        from: isAllTime ? ALL_TIME_SEARCH_VALUE : dateFrom,
         to: dateTo,
         granularity: activeWindow.granularity,
       }),
-    [activeWindow.granularity, dateFrom, dateTo],
+    [activeWindow.granularity, dateFrom, dateTo, isAllTime],
   );
 
   return (

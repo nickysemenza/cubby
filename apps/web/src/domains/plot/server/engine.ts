@@ -106,6 +106,61 @@ export async function getPlotCatalog(
   };
 }
 
+function findFirstPopulatedBucketIndex(
+  bucketCount: number,
+  series: readonly PlotSeriesOut[],
+): number | null {
+  for (let i = 0; i < bucketCount; i++) {
+    for (const s of series) {
+      const v = s.values[i];
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
+      if (s.missingPolicy === "zero" && v === 0) continue;
+      return i;
+    }
+  }
+  return null;
+}
+
+/**
+ * Trim leading empty buckets (e.g. for "All time" queries) so charts begin at
+ * the earliest bucket with actual data and report the true `dateFrom`.
+ */
+export function trimLeadingEmptyBuckets(input: {
+  buckets: PlotQueryOutput["buckets"];
+  series: PlotSeriesOut[];
+  dateFrom: string;
+}): {
+  buckets: PlotQueryOutput["buckets"];
+  series: PlotSeriesOut[];
+  dateFrom: string;
+  trimmedCount: number;
+} {
+  const firstIdx = findFirstPopulatedBucketIndex(
+    input.buckets.length,
+    input.series,
+  );
+  if (firstIdx === null || firstIdx <= 0) {
+    return {
+      buckets: input.buckets,
+      series: input.series,
+      dateFrom: input.dateFrom,
+      trimmedCount: 0,
+    };
+  }
+  const buckets = input.buckets.slice(firstIdx);
+  const series = input.series.map((s) => ({
+    ...s,
+    values: s.values.slice(firstIdx),
+    compareValues: s.compareValues ? s.compareValues.slice(firstIdx) : null,
+  }));
+  return {
+    buckets,
+    series,
+    dateFrom: buckets[0]?.start ?? input.dateFrom,
+    trimmedCount: firstIdx,
+  };
+}
+
 /**
  * Unified multi-domain plotting engine.
  *
@@ -143,11 +198,6 @@ export async function executePlotQuery(
       : null;
 
   const warnings: string[] = [];
-  if (spine.truncated) {
-    warnings.push(
-      `Time range truncated to latest ${spine.buckets.length} ${input.granularity} buckets (${effectiveDateFrom} – ${effectiveDateTo}).`,
-    );
-  }
 
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
   let firstAuthError: unknown = null;
@@ -235,20 +285,50 @@ export async function executePlotQuery(
     throw firstAuthError;
   }
 
-  const series: PlotSeriesOut[] = [];
+  const rawSeries: PlotSeriesOut[] = [];
   for (const res of results) {
-    series.push(...res.series);
+    rawSeries.push(...res.series);
     warnings.push(...res.warnings);
   }
 
+  const trimmed = input.trimLeadingEmpty
+    ? trimLeadingEmptyBuckets({
+        buckets: spine.buckets,
+        series: rawSeries,
+        dateFrom: effectiveDateFrom,
+      })
+    : {
+        buckets: spine.buckets,
+        series: rawSeries,
+        dateFrom: effectiveDateFrom,
+        trimmedCount: 0,
+      };
+
+  // Report truncation unless leading empty trimming proved all data starts
+  // strictly after the truncation boundary.
+  if (
+    spine.truncated &&
+    !(input.trimLeadingEmpty && trimmed.trimmedCount > 0)
+  ) {
+    const hint =
+      input.granularity === "day"
+        ? " Switch to Week or Month for earlier history."
+        : input.granularity === "week"
+          ? " Switch to Month for earlier history."
+          : "";
+    warnings.unshift(
+      `Time range truncated to latest ${spine.buckets.length} ${input.granularity} buckets (${effectiveDateFrom} – ${effectiveDateTo}).${hint}`,
+    );
+  }
+
   return {
-    dateFrom: effectiveDateFrom,
+    dateFrom: trimmed.dateFrom,
     dateTo: effectiveDateTo,
     granularity: input.granularity,
     compare: input.compare,
     compareRange,
-    buckets: spine.buckets,
-    series,
+    buckets: trimmed.buckets,
+    series: trimmed.series,
     warnings,
   };
 }
