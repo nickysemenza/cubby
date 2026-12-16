@@ -65,7 +65,6 @@ export async function resolveProductPublicUrls(
   externalIds: Awaited<ReturnType<typeof loadProductIdentifiers>>,
   boundUrls?: readonly string[],
 ) {
-  const q = getDb(db);
   const urls: string[] = [];
   const seen = new Set<string>();
   const push = (candidate: string | null | undefined) => {
@@ -100,7 +99,7 @@ export async function resolveProductPublicUrls(
     boundUrls.forEach(push);
     return urls;
   }
-  const observed = await q.execute<{ url: string }>(sql`
+  const observed = await getDb(db).execute<{ url: string }>(sql`
     SELECT url
     FROM (
       SELECT
