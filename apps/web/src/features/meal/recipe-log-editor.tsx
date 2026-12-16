@@ -75,6 +75,20 @@ export function recentPreparationText(batch: DiaryRecentPreparation) {
   return `Cooked ${formatCalendarDay(batch.cookedOn, "monthDay")} · ${remaining ? `${remaining} left` : "Amount left unknown"}`;
 }
 
+export function recipePreparationChoices(
+  preparations: readonly DiaryRecentPreparation[] | undefined,
+  latest: DiaryRecentPreparation | null | undefined,
+): DiaryRecentPreparation[] {
+  const seen = new Set<DiaryRecentPreparation["mealRecipeId"]>();
+  return (preparations ?? (latest ? [latest] : [])).filter(
+    ({ mealRecipeId }) => {
+      if (seen.has(mealRecipeId)) return false;
+      seen.add(mealRecipeId);
+      return true;
+    },
+  );
+}
+
 type RecipeLogEditorProps = {
   recipeId: RecipeShortcode;
   name: string;
@@ -83,6 +97,7 @@ type RecipeLogEditorProps = {
   targetMealId?: MealShortcode;
   eaters: readonly { id: LedgerPartyShortcode; name: string }[];
   recentPreparation?: DiaryRecentPreparation | null;
+  recentPreparations?: readonly DiaryRecentPreparation[];
   fallbackAmount?: MealFoodAmount | null;
   onSaved: (mealId: MealShortcode) => void;
   onCancel: () => void;
@@ -98,7 +113,20 @@ function hasRemainingPortion(batch: MealRecipePreparationOut): boolean {
 }
 
 export function RecipeLogEditor(props: RecipeLogEditorProps) {
-  const { recipeId, date, mealType, eaters, recentPreparation } = props;
+  const {
+    recipeId,
+    date,
+    mealType,
+    eaters,
+    recentPreparation,
+    recentPreparations,
+  } = props;
+  const discoverLatest =
+    recentPreparations === undefined && recentPreparation === undefined;
+  const knownCooks = recipePreparationChoices(
+    recentPreparations,
+    recentPreparation,
+  );
   const recipe = useQuery(entityDetailFor("recipe").queryOptions(recipeId));
   const usualInput =
     eaters.length > 0
@@ -122,7 +150,7 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
       from: shiftPlainDate(date, -21),
       to: date,
     }),
-    enabled: recentPreparation === undefined,
+    enabled: discoverLatest,
   });
   const candidates = (recentMeals.data ?? [])
     .filter((entry) =>
@@ -131,77 +159,42 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
       ),
     )
     .sort((a, b) => b.date.localeCompare(a.date));
-  const knownMealIds = recentPreparation ? [recentPreparation.mealId] : [];
+  const mealIds = discoverLatest
+    ? candidates.map(({ id }) => id)
+    : knownCooks.map(({ mealId }) => mealId);
   const preparations = useQueries({
-    queries: (recentPreparation === undefined
-      ? candidates.map(({ id }) => id)
-      : knownMealIds
-    ).map((mealId) => meal.getPreparations.queryOptions({ mealId })),
+    queries: [...new Set(mealIds)].map((mealId) =>
+      meal.getPreparations.queryOptions({ mealId }),
+    ),
   });
   const matching = preparations.flatMap(({ data }) =>
     (data?.preparations ?? []).filter(
       (batch) =>
         batch.preparedHere &&
         batch.recipe.id === recipeId &&
-        batch.closedAt == null,
+        batch.closedAt == null &&
+        hasRemainingPortion(batch),
     ),
   );
-  const available = matching.find(hasRemainingPortion);
-  const batch =
-    recentPreparation === undefined
-      ? available
-      : matching.find(
+  const latest = matching[0];
+  const cooks = discoverLatest
+    ? latest
+      ? [{ batch: latest, summary: discoveredPreparationSummary(latest) }]
+      : []
+    : knownCooks.flatMap((summary) => {
+        const batch = matching.find(
           (entry) =>
-            entry.mealRecipeId === recentPreparation?.mealRecipeId &&
-            hasRemainingPortion(entry),
+            entry.mealRecipeId === summary.mealRecipeId &&
+            entry.sourceMeal.id === summary.mealId,
         );
+        return batch ? [{ summary, batch }] : [];
+      });
   const servings = recipe.data ? recipeServingsForRead(recipe.data) : null;
-  const batchServings = batch?.recipeServings
-    ? batch.recipeServings * batch.scale
-    : null;
-  const remainingGrams = batch?.sourceSummary?.unassignedGrams;
-  const assigned = batch?.sourceSummary?.assignedShare;
-  const remainingServings =
-    assigned?.status === "complete" && batchServings != null
-      ? (remainingGrams != null && batch?.yieldBasis.lowerGrams
-          ? Math.max(0, remainingGrams) / batch.yieldBasis.lowerGrams
-          : Math.max(0, 1 - (assigned.upper ?? assigned.lower))) * batchServings
-      : null;
-  const leftover =
-    batch && recentPreparation?.mealRecipeId === batch.mealRecipeId
-      ? recentPreparation
-      : batch
-        ? {
-            mealRecipeId: batch.mealRecipeId,
-            mealId: batch.sourceMeal.id,
-            cookedOn: batch.sourceMeal.date,
-            remainingGrams:
-              remainingGrams != null && remainingGrams > 0
-                ? remainingGrams
-                : null,
-            remainingServings:
-              remainingServings != null && remainingServings > 0
-                ? remainingServings
-                : null,
-            ...(batch.recipeServingsUpper != null &&
-            assigned?.status === "complete" &&
-            remainingGrams == null &&
-            !batch.sharedGrams
-              ? {
-                  remainingServingsUpper:
-                    Math.max(0, 1 - assigned.lower) *
-                    batch.recipeServingsUpper *
-                    batch.scale,
-                }
-              : {}),
-            totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
-          }
-        : null;
 
   if (
     recipe.isPending ||
     usualAmounts.isPending ||
-    (recentPreparation === undefined && recentMeals.isPending) ||
+    (discoverLatest && recentMeals.isPending) ||
     preparations.some((query) => query.isPending)
   )
     return (
@@ -216,7 +209,7 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
   const failed = [
     recipe,
     usualAmounts,
-    ...(recentPreparation === undefined ? [recentMeals] : []),
+    ...(discoverLatest ? [recentMeals] : []),
     ...preparations,
   ].filter((query) => query.isError);
   if (failed.length > 0)
@@ -243,8 +236,7 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
   return (
     <RecipePortions
       {...props}
-      leftover={leftover}
-      batch={batch}
+      cooks={cooks}
       recipeRecord={recipe.data}
       servings={servings}
       initialAmounts={eaters.map(
@@ -253,11 +245,51 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
             ?.usualAmount ??
           (eaters.length === 1 ? props.fallbackAmount : null) ?? {
             value: 1,
-            unit: servings || batchServings ? "serving" : "batch",
+            unit:
+              servings || cooks[0]?.batch.recipeServings ? "serving" : "batch",
           },
       )}
     />
   );
+}
+
+function discoveredPreparationSummary(
+  batch: MealRecipePreparationOut,
+): DiaryRecentPreparation {
+  const batchServings = batch.recipeServings
+    ? batch.recipeServings * batch.scale
+    : null;
+  const remainingGrams = batch.sourceSummary?.unassignedGrams;
+  const assigned = batch.sourceSummary?.assignedShare;
+  const remainingServings =
+    assigned?.status === "complete" && batchServings != null
+      ? (remainingGrams != null && batch.yieldBasis.lowerGrams
+          ? Math.max(0, remainingGrams) / batch.yieldBasis.lowerGrams
+          : Math.max(0, 1 - (assigned.upper ?? assigned.lower))) * batchServings
+      : null;
+  return {
+    mealRecipeId: batch.mealRecipeId,
+    mealId: batch.sourceMeal.id,
+    cookedOn: batch.sourceMeal.date,
+    remainingGrams:
+      remainingGrams != null && remainingGrams > 0 ? remainingGrams : null,
+    remainingServings:
+      remainingServings != null && remainingServings > 0
+        ? remainingServings
+        : null,
+    ...(batch.recipeServingsUpper != null &&
+    assigned?.status === "complete" &&
+    remainingGrams == null &&
+    !batch.sharedGrams
+      ? {
+          remainingServingsUpper:
+            Math.max(0, 1 - assigned.lower) *
+            batch.recipeServingsUpper *
+            batch.scale,
+        }
+      : {}),
+    totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
+  };
 }
 
 function RecipePortions({
@@ -269,24 +301,33 @@ function RecipePortions({
   eaters,
   onSaved,
   onCancel,
-  leftover,
-  batch,
+  cooks,
   recipeRecord,
   servings,
   initialAmounts,
   onPendingChange,
 }: RecipeLogEditorProps & {
-  leftover: DiaryRecentPreparation | null;
-  batch: MealRecipePreparationOut | undefined;
+  cooks: readonly {
+    summary: DiaryRecentPreparation;
+    batch: MealRecipePreparationOut;
+  }[];
   recipeRecord: DetailRecordOf<"recipe">;
   servings: number | null;
   initialAmounts: MealFoodAmount[];
 }) {
   const yieldId = useId();
-  const [preferNewBatch, setPreferNewBatch] = useState(!leftover);
-  const [startedWithLeftover] = useState(Boolean(leftover));
-  const newBatch = preferNewBatch || !leftover;
-  const leftoverBecameUnavailable = startedWithLeftover && !leftover;
+  const [selectedCookId, setSelectedCookId] = useState(
+    cooks[0]?.summary.mealRecipeId,
+  );
+  const [preferNewBatch, setPreferNewBatch] = useState(cooks.length === 0);
+  const chosen = cooks.find(
+    ({ summary }) => summary.mealRecipeId === selectedCookId,
+  );
+  const leftover = chosen?.summary;
+  const batch = chosen?.batch;
+  const newBatch = preferNewBatch || cooks.length === 0;
+  const leftoverBecameUnavailable =
+    !preferNewBatch && selectedCookId != null && !leftover;
   const [amounts, setAmounts] =
     useState<(MealFoodAmount | null)[]>(initialAmounts);
   const [actualYieldGrams, setActualYieldGrams] = useState<number | null>(null);
@@ -362,7 +403,7 @@ function RecipePortions({
     <Stack gap="sm">
       <h3 className="text-sm font-semibold">{name}</h3>
       <fieldset disabled={save.isPending} className="space-y-3">
-        {leftover && (
+        {cooks.length > 0 && (
           <Stack gap="xs">
             <Row gap="xs" wrap>
               <Button
@@ -380,17 +421,45 @@ function RecipePortions({
                 New batch
               </Button>
             </Row>
-            {!newBatch && (
+            {!newBatch && cooks.length === 1 && leftover && (
               <Description size="xs">
                 {recentPreparationText(leftover)}
               </Description>
+            )}
+            {!newBatch && (cooks.length > 1 || !leftover) && (
+              <fieldset className="grid gap-1.5">
+                <legend className="mb-1 text-xs font-medium text-muted-foreground">
+                  Cooked batches
+                </legend>
+                {cooks.map(({ summary }, index) => {
+                  const selected = summary.mealRecipeId === selectedCookId;
+                  const sameDay = cooks.filter(
+                    (cook) => cook.summary.cookedOn === summary.cookedOn,
+                  );
+                  return (
+                    <Button
+                      key={summary.mealRecipeId}
+                      type="button"
+                      variant={selected ? "secondary" : "outline"}
+                      aria-pressed={selected}
+                      className="h-auto min-h-8 justify-start py-1.5 text-left whitespace-normal"
+                      onClick={() => setSelectedCookId(summary.mealRecipeId)}
+                    >
+                      {sameDay.length > 1 && `Batch ${index + 1} · `}
+                      {recentPreparationText(summary)}
+                    </Button>
+                  );
+                })}
+              </fieldset>
             )}
           </Stack>
         )}
         {leftoverBecameUnavailable && (
           <Description size="xs" aria-live="polite">
-            That leftover batch is no longer available. Logging will start a new
-            batch.
+            That leftover batch is no longer available.{" "}
+            {cooks.length === 0
+              ? "Logging will start a new batch."
+              : "Choose another batch or start a new one."}
           </Description>
         )}
         {newBatch && (
@@ -448,11 +517,12 @@ function RecipePortions({
             type="button"
             disabled={
               save.isPending ||
+              (!newBatch && !leftover) ||
               !eaters.length ||
               amounts.some((amount) => !amount)
             }
             onClick={() => {
-              if (saving.current) return;
+              if (saving.current || (!newBatch && !leftover)) return;
               const portions = eaters.flatMap(({ id }, i) => {
                 const amount = amounts[i];
                 return amount ? [{ ledgerPartyId: id, amount }] : [];
