@@ -25,6 +25,7 @@ import { repositoryTransaction } from "~/server/db/repository-access.boundary";
 import {
   coachingDailyState,
   coachingDiaryDay,
+  derivedWrite,
   healthOrigin,
   healthReading,
   healthReadingPart,
@@ -42,7 +43,10 @@ import { registerDeviceInstall } from "~/server/domains/device/repo/device-parti
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
-import { commitRecipeTotals } from "~/server/domains/recipe/repo/totals";
+import {
+  commitRecipeTotals,
+  markRecipesStale,
+} from "~/server/domains/recipe/repo/totals";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { setSingleExternalId } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { requireActor } from "~/server/http/request-context";
@@ -298,7 +302,7 @@ describe("Health archive", () => {
     expect(await cached()).toEqual([]);
   }, 30000);
 
-  it("keeps pending recipe nutrition out of the cache and refreshes newly published recipe totals", async () => {
+  it("refreshes edited portions during unrelated and recipe-specific nutrition work", async () => {
     const { phone, owner } = await setup();
     const day = "2026-01-03";
     const meal = await insertFieldsFixture(ctx.db, "meal", { date: day });
@@ -314,24 +318,23 @@ describe("Health archive", () => {
         actualYieldGrams: 100,
       })
       .returning({ id: mealRecipe.id });
-    await getDb(ctx.db).insert(mealRecipePortion).values({
-      mealId: meal.id,
-      mealRecipeId: occurrence!.id,
-      ledgerPartyId: owner.id,
-      amountValue: 100,
-      amountUnit: "g",
-      intakeIntent: "logged",
-    });
+    const [portion] = await getDb(ctx.db)
+      .insert(mealRecipePortion)
+      .values({
+        mealId: meal.id,
+        mealRecipeId: occurrence!.id,
+        ledgerPartyId: owner.id,
+        amountValue: 100,
+        amountUnit: "g",
+        intakeIntent: "logged",
+      })
+      .returning({ id: mealRecipePortion.id });
     const service = createDefaultCoachingService(ctx.db, phone.usdaClient, {
       now: () => householdDateTime("2026-01-04"),
     });
-    const read = async () =>
-      (
-        await service.getOverview(phone.actorContext, {
-          asOfDate: day,
-          rangeDays: 7,
-        })
-      ).series.at(-1);
+    const overview = () =>
+      service.getOverview(phone.actorContext, { asOfDate: day, rangeDays: 7 });
+    const read = async () => (await overview()).series.at(-1);
     const cached = () => getDb(ctx.db).select().from(coachingDiaryDay);
     const publish = (kcal: number) =>
       commitRecipeTotals(ctx.db, {
@@ -362,6 +365,38 @@ describe("Health archive", () => {
     expect(await read()).toMatchObject({ intakeKcal: 410 });
     const [first] = await cached();
     expect(first?.payload?.kcal).toBe(410);
+
+    const unrelated = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic unrelated product",
+      brandId: await findOrCreateVendor(ctx.db, "Coaching fixture"),
+    });
+    await getDb(ctx.db)
+      .insert(derivedWrite)
+      .values({
+        table: "Product",
+        op: "update",
+        ids: [unrelated.id],
+        columns: ["labelNutrition"],
+      });
+    const editPortion = (grams: number) =>
+      getDb(ctx.db)
+        .update(mealRecipePortion)
+        .set({ amountValue: grams })
+        .where(eq(mealRecipePortion.id, portion!.id));
+    await editPortion(50);
+    const edited = await overview();
+    expect(edited.nutritionStale).toBeUndefined();
+    expect(edited.series.at(-1)).toMatchObject({ intakeKcal: 205 });
+    const [editedCache] = await cached();
+    expect(editedCache?.payload?.kcal).toBe(205);
+
+    await markRecipesStale(ctx.db, [recipe.id]);
+    await editPortion(100);
+    const stale = await overview();
+    expect(stale.nutritionStale).toBe(true);
+    expect(stale.series.at(-1)).toMatchObject({ intakeKcal: 410 });
+    expect((await cached())[0]?.stamp).toBe(editedCache?.stamp);
+
     await publish(520);
     expect(await read()).toMatchObject({ intakeKcal: 520 });
     expect((await cached())[0]?.stamp).not.toBe(first?.stamp);

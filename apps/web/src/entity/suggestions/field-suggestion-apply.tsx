@@ -61,7 +61,9 @@ export function useFieldGuess(
   // Only a saved record's shortcode has a stored guess; drafts and fixtures
   // without one read nothing.
   const candidate =
-    hydrated && source && id && field
+    // Product reviews belong in the field explanation. A generic picker edit
+    // cannot bind acceptance to the variant that produced the suggestion.
+    hydrated && source && source.entity !== "product" && id && field
       ? { entity: source.entity, id, field }
       : null;
   const input =

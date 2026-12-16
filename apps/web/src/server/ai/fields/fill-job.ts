@@ -327,7 +327,7 @@ async function fieldQuestionAnswer(
   const inputHash = await fieldAnswerHash(
     feature.feature,
     feature.promptVersion,
-    input,
+    input.entity === "product" ? { ...input, basisVersion: 1 } : input,
   );
   const stored = fieldAnswer.safeParse(await storedAnswer(db, inputHash));
   if (stored.success)
@@ -352,7 +352,7 @@ async function fieldQuestionAnswer(
         feature: feature.feature,
         producer: "model",
         promptVersion: feature.promptVersion,
-        output,
+        output: { ...output, basisHash: researchHash },
         runId,
         field: input.field,
         recordKey: recordScopeKey(input.entity, input.recordId),
@@ -384,7 +384,7 @@ async function fieldQuestionAnswer(
       feature: feature.feature,
       producer: "model",
       promptVersion: feature.promptVersion,
-      output,
+      output: { ...output, basisHash: researchHash },
       model: produced.value.model ?? null,
       tier: produced.value.tier ?? null,
       costMicros: produced.costMicros,

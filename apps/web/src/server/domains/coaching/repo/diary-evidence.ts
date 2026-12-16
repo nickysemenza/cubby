@@ -1,6 +1,5 @@
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import { mealIntakeIntent } from "@cubby/schemas/meal-shared";
 import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import { sql } from "drizzle-orm";
 
@@ -10,20 +9,19 @@ import { mealRecipeAffectingDecisionsSql } from "~/server/db/helpers/meal-recipe
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { productUnitMappings } from "~/server/db/tables/food";
-import { storedDerivedPendingSql } from "~/server/generic/derived/repo/read";
 
 /**
  * Cheap per-day evidence stamp for one member's Diary.
  *
  * Include the rows read by Diary, including linked products of an Ingredient
  * or its derived source, and the release used to resolve their USDA links.
- * Recipe portions read stored Recipe and occurrence totals. Pending totals
- * and live decision costing are never cached.
+ * Recipe portions use the freshness of their effective Recipe or occurrence
+ * totals. Hydration can combine retained totals with current Diary edits.
+ * Pending totals and live decision costing are never cached.
  */
 export interface DiaryDayStamp {
   stamp: string;
   cacheable: boolean;
-  recipeRefreshPending?: boolean;
 }
 
 export async function getDiaryDayStamps(
@@ -39,7 +37,6 @@ export async function getDiaryDayStamps(
     date: string;
     stamp: string;
     uncacheable: boolean;
-    recipeRefreshPending: boolean;
   }>(sql`
     WITH foods AS MATERIALIZED (
       SELECT m."date", e.id, m.xmin AS meal_version, m.ctid AS meal_tuple,
@@ -80,30 +77,25 @@ export async function getDiaryDayStamps(
     )
     SELECT x."date"::text AS "date",
            md5(${usdaRelease} || ':' || string_agg(x.part, ',' ORDER BY x.part)) AS stamp,
-           bool_or(x.uncacheable) AS uncacheable,
-           bool_or(x.pending_recipe) AS "recipeRefreshPending"
+           bool_or(x.uncacheable) AS uncacheable
     FROM (
       SELECT f."date",
              concat_ws(':', 'f', f.id, f.meal_version, f.meal_tuple,
                f.food_version, f.food_tuple,
                f.ingredient_id, f.ingredient_version, f.ingredient_tuple,
                f.source_id, f.source_version, f.source_tuple, c.version) AS part,
-             false AS uncacheable, false AS pending_recipe
+             false AS uncacheable
       FROM foods f LEFT JOIN food_catalog c ON c.food_id = f.id
       UNION ALL
       SELECT m."date",
              concat_ws(':', 'r', pr.id, m.xmin, m.ctid, pr.xmin, pr.ctid,
                mr.xmin, mr.ctid, r.xmin, r.ctid) AS part,
-             (r.totals ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)} OR r."totalsComputedAt" IS NULL OR
-              (${mealRecipeAffectingDecisionsSql(sql`mr.decisions`)} AND
-               (mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)} OR
-                mr."decisionTotalsComputedAt" IS NULL))) AS uncacheable,
-             (pr."intakeIntent" IS DISTINCT FROM ${mealIntakeIntent.enum.skipped} AND
-               (${storedDerivedPendingSql("recipe", "totals")} OR
-                CASE WHEN ${mealRecipeAffectingDecisionsSql(sql`mr.decisions`)}
-                  THEN mr."decisionTotals" IS NOT NULL AND mr."decisionTotalsComputedAt" IS NULL
-                  ELSE r.totals IS NOT NULL AND r."totalsComputedAt" IS NULL
-                END)) AS pending_recipe
+             CASE WHEN ${mealRecipeAffectingDecisionsSql(sql`mr.decisions`)}
+               THEN mr."decisionTotalsComputedAt" IS NULL OR
+                 mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
+               ELSE r."totalsComputedAt" IS NULL OR
+                 r.totals ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
+             END AS uncacheable
         FROM "MealRecipePortion" pr
         JOIN "Meal" m ON m.id = pr."mealId" AND ${notDeleted("m")}
         JOIN "MealRecipe" mr ON mr.id = pr."mealRecipeId" AND ${notDeleted("mr")}
@@ -119,7 +111,6 @@ export async function getDiaryDayStamps(
     out.set(row.date, {
       stamp: row.stamp,
       cacheable: !row.uncacheable,
-      recipeRefreshPending: row.recipeRefreshPending,
     });
   }
   return out;

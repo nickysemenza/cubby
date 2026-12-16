@@ -390,7 +390,6 @@ export function assembleMealNutrition(
     const batch = decisionTotals
       ? scaleTotals(decisionTotals, p.scale)
       : effectiveBatchTotalsFor(p);
-    if (p.recipeTotalsPending && !decisionTotals) batch.stale = true;
     const servings = resolveRecipeServingBounds({
       servings: p.recipeServings,
       yield: p.recipeYield,

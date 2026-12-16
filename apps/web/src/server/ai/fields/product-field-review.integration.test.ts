@@ -120,6 +120,13 @@ describe("Product field review and correction", () => {
     ).toMatchObject({
       value: guessed.shortcode,
     });
+    await getDb(ctx.db)
+      .update(product)
+      .set({ model: "New variant" })
+      .where(eq(product.id, show.id));
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "brandId"),
+    ).toBeNull();
     await executeEntity(
       entityKernelContextSchema.parse(
         createTestRequestContext(ctx.db, {

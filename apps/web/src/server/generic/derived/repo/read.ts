@@ -265,17 +265,6 @@ export async function readPendingDerived(
   });
 }
 
-/** The same conservative queue signal used by stored field envelopes. */
-export function storedDerivedPendingSql(
-  entity: Entity,
-  key: string,
-): SQL<boolean> {
-  const tables = readTables(requireStored(entity, key));
-  return sql<boolean>`EXISTS (
-    SELECT 1 FROM "DerivedWrite" WHERE "table" = ANY(${textArrayParam(tables)})
-  )`;
-}
-
 const decisionSchema = fieldDecision(z.unknown());
 const valueRow = z.object({
   entityId: z.string(),

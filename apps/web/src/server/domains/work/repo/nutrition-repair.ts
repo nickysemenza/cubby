@@ -36,7 +36,11 @@ import { matchesFood, servingText } from "./nutrition-usda";
 
 type Repair = z.output<typeof nutritionRepair>;
 type Choice = z.output<typeof repairSelection>;
-const stored = z.object({ proposal: nutritionRepair, stamp: z.string() });
+const stored = z.object({
+  proposal: nutritionRepair,
+  stamp: z.string(),
+  foodStamp: z.string().optional(),
+});
 const stale = () =>
   createAppError(
     "CONSTRAINT_VIOLATION",
@@ -146,7 +150,10 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
   const stamp = await sha256Hex(
     JSON.stringify([ing.updatedAt, identities, foods, ...matches.values()]),
   );
-  return { ing, foods, stamp, matches };
+  const foodStamp = matches.size
+    ? await sha256Hex(JSON.stringify([ing.updatedAt, identities, foods]))
+    : stamp;
+  return { ing, foods, stamp, matches, foodStamp };
 }
 
 type Food = Awaited<ReturnType<typeof inputs>>["foods"][number];
@@ -272,7 +279,7 @@ export async function stageNutritionRepair(
       .where(eq(needsYouQuestion.clusterKey, clusterKey));
     const closedFacts = new Set(
       existing.flatMap((row) =>
-        row.status === "open"
+        row.status === "open" || row.metadata?.superseded === true
           ? []
           : (stored.safeParse(row.metadata).data?.proposal.products ?? [])
               .flatMap(proposedFacts)
@@ -291,6 +298,31 @@ export async function stageNutritionRepair(
     });
     if (!products.length) return { staged: false };
 
+    const open = existing.find((row) => row.status === "open");
+    const openMetadata = stored.safeParse(open?.metadata).data;
+    // A bounded scan says nothing about packages outside this page.
+    // Never carry evidence across a change to the underlying foods.
+    const incoming = { ...requested, products };
+    const current = await inputs(tx, incoming, usda);
+    const requestedFacts = JSON.stringify(products);
+    if (
+      openMetadata &&
+      (openMetadata.foodStamp ?? openMetadata.stamp) === current.foodStamp
+    ) {
+      for (const prior of openMetadata.proposal.products) {
+        const next = products.find((item) => item.id === prior.id);
+        if (!next) {
+          if (products.length === 20) return { staged: false };
+          products.push(prior);
+        } else if (next.source === prior.source) {
+          const merged = nutritionRepair.safeParse({
+            ...requested,
+            products: [{ ...prior, ...next }],
+          });
+          if (merged.success) Object.assign(next, merged.data.products[0]);
+        }
+      }
+    }
     const proposal = { ...requested, products };
     const factKey = (value: Repair) =>
       JSON.stringify(
@@ -299,13 +331,14 @@ export async function stageNutritionRepair(
           .map(({ fingerprint }) => fingerprint)
           .sort(),
       );
-    const open = existing.find((row) => row.status === "open");
-    const openMetadata = stored.safeParse(open?.metadata).data;
     const sameOpen =
       open &&
       openMetadata &&
       factKey(openMetadata.proposal) === factKey(proposal);
-    const { ing, foods, stamp } = await inputs(tx, proposal, usda);
+    const { ing, foods, stamp, foodStamp } =
+      requestedFacts !== JSON.stringify(products)
+        ? await inputs(tx, proposal, usda)
+        : current;
     if (
       proposal.products.some((change) => {
         const food = foods.find((p) => p.id === change.id);
@@ -316,8 +349,17 @@ export async function stageNutritionRepair(
     if (sameOpen && openMetadata?.stamp === stamp) return { staged: false };
     const dedupeKey = sameOpen
       ? open.dedupeKey
-      : clusterKey + ":" + (await sha256Hex(factKey(proposal)));
-    if (open && !sameOpen) await dismissNeedsYouByDedupeKey(tx, open.dedupeKey);
+      : clusterKey +
+        ":" +
+        (await sha256Hex(factKey(proposal) + ":" + existing.length));
+    if (open && !sameOpen) {
+      if (!(await dismissNeedsYouByDedupeKey(tx, open.dedupeKey)))
+        return { staged: false };
+      await repositoryQueries(tx)
+        .update(needsYouQuestion)
+        .set({ metadata: { ...open.metadata, superseded: true } })
+        .where(eq(needsYouQuestion.id, open.id));
+    }
     const row = await upsertNeedsYouQuestion(tx, {
       clusterKey,
       dedupeKey,
@@ -326,7 +368,7 @@ export async function stageNutritionRepair(
       primaryEntityId: ing.id,
       primaryShortcode: ing.shortcode,
       prompt: "Review package and nutrition details for " + ing.name,
-      metadata: { proposal, stamp },
+      metadata: { proposal, stamp, foodStamp },
       actions: [
         {
           kind: "dismiss",

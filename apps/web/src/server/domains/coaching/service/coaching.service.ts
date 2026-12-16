@@ -620,25 +620,9 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     const now = options.asOf;
     const cached = new Map(cachedRows.map((row) => [row.date, row]));
     const dirty = new Set<string>();
-    const pendingRecipeRefresh = [...stamps.values()].some(
-      (evidence) => evidence.recipeRefreshPending,
-    );
     for (const [date, evidence] of stamps) {
       const row = cached.get(date);
       const stamp = `${DIARY_EXTRACT_VERSION}:${evidence.stamp}`;
-      // Reuse the warm series inputs together while any linked recipe is
-      // republishing. Updating individual cached days here would blend old
-      // batches with corrected batches in the same trend.
-      if (
-        pendingRecipeRefresh &&
-        row?.stamp.startsWith(`${DIARY_EXTRACT_VERSION}:`)
-      ) {
-        if (row.payload) {
-          diaryByDate.set(date, row.payload);
-          nutritionStale ||= evidence.recipeRefreshPending === true;
-        }
-        continue;
-      }
       if (
         evidence.cacheable &&
         (options.forceFrom == null || date < options.forceFrom) &&
@@ -647,10 +631,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         row.expiresAt > now &&
         (row.settlesAt == null || row.settlesAt > now)
       ) {
-        if (row.payload) {
-          diaryByDate.set(date, row.payload);
-          nutritionStale ||= evidence.recipeRefreshPending === true;
-        }
+        if (row.payload) diaryByDate.set(date, row.payload);
       } else {
         dirty.add(date);
       }
@@ -672,16 +653,8 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         if (!evidence) continue;
         const summary = nutrition.get(date);
         const { input, settlesAt, stale } = readDay(date, summary);
-        nutritionStale ||=
-          evidence.recipeRefreshPending === true &&
-          (input?.eatenFoodCount ?? 0) > 0;
         if (input) diaryByDate.set(date, input);
-        if (
-          !stale &&
-          !pendingRecipeRefresh &&
-          evidence.cacheable &&
-          input?.kcalStatus !== "pending"
-        ) {
+        if (!stale && evidence.cacheable && input?.kcalStatus !== "pending") {
           writes.push({
             date,
             stamp: `${DIARY_EXTRACT_VERSION}:${evidence.stamp}`,

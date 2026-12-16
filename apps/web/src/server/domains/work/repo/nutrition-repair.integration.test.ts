@@ -343,7 +343,7 @@ describe("nutrition repair review", () => {
     expect(preview.products[0]?.change.servingGrams).toBe(35);
     expect(preview.products[0]?.change.packageAmount).toBeUndefined();
   });
-  async function setup() {
+  async function setup(single = false) {
     const ing = await createIngredientFixture(
       ctx.db,
       { name: "Rolled grains" },
@@ -371,10 +371,13 @@ describe("nutrition repair review", () => {
         },
       })),
     };
-    expect(await stageNutritionRepair(ctx.db, request)).toEqual({
+    const first = single
+      ? { ...request, products: request.products.slice(0, 1) }
+      : request;
+    expect(await stageNutritionRepair(ctx.db, first)).toEqual({
       staged: true,
     });
-    expect(await stageNutritionRepair(ctx.db, request)).toEqual({
+    expect(await stageNutritionRepair(ctx.db, first)).toEqual({
       staged: false,
     });
     const result = await readNeedsYouQuestions(ctx.db, {
@@ -417,6 +420,24 @@ describe("nutrition repair review", () => {
       selected,
     );
     expect(saved.flatMap((p) => p.unitMappings)).toHaveLength(1);
+  });
+  it("keeps both packages when successive scans see only one at a time", async () => {
+    const { ing, request } = await setup(true);
+    const scan = (index: number) =>
+      stageNutritionRepair(ctx.db, {
+        ...request,
+        products: request.products.slice(index, index + 1),
+      });
+    expect(await scan(1)).toEqual({ staged: true });
+    expect(await scan(0)).toEqual({ staged: false });
+    const result = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    expect(result.items).toHaveLength(1);
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: result.items[0]!.id,
+    });
+    expect(preview.products).toHaveLength(2);
   });
   it("keeps a dismissal for the same facts and asks again only for a changed package", async () => {
     const { ing, questionId, products, request } = await setup();

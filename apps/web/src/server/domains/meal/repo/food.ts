@@ -67,7 +67,6 @@ import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-hel
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { storedDerivedPendingSql } from "~/server/generic/derived/repo/read";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
@@ -670,7 +669,6 @@ export async function getMealNutritionRows(
             recipeId: recipe.shortcode,
             name: recipe.name,
             recipeTotals: recipe.totals,
-            recipeTotalsPending: storedDerivedPendingSql("recipe", "totals"),
             totalsComputedAt: recipe.totalsComputedAt,
             recipeYield: recipe.yield,
             recipeServings: recipe.servings,

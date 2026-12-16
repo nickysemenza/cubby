@@ -23,6 +23,19 @@ export function CubbyFieldActions({
     entry.provenance?.scope.kind !== "fields"
   )
     return null;
+  // The audit diff remains available for legacy entries without a write ordinal.
+  if (
+    entity.data === "product" &&
+    !entry.provenance.inputs.some(
+      (input) =>
+        input &&
+        typeof input === "object" &&
+        !Array.isArray(input) &&
+        input.kind === "field_write_revision" &&
+        typeof input.revision === "string",
+    )
+  )
+    return null;
   const fields = entityFieldModels[entity.data].fields.filter(
     (field) =>
       field.control?.suggest?.mode === "fill" &&

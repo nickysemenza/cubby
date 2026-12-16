@@ -70,7 +70,8 @@ async function readUsedAnswer(
     FROM "Answer" a
     WHERE a."recordKey" = ${recordScopeKey(entity, recordId)} AND a.field = ${field}
       AND (
-        a.feature = ${FIELD_SUGGESTION_FEATURE.feature}
+        (a.feature = ${FIELD_SUGGESTION_FEATURE.feature}
+          AND ${entity !== "product" ? sql`TRUE` : sql`a.output->>'basisHash' = ${researchHash ?? null}`})
         OR a."inputHash" = ${researchHash ?? null}
       )
     ORDER BY a."createdAt" DESC

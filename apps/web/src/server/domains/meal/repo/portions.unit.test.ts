@@ -115,10 +115,9 @@ describe("meal portion estimates", () => {
       status: "pending",
       reason: "totals_missing",
     });
-    expect(batchTotalsFor(totals(), null, 1).nutrition.protein).toEqual({
-      status: "pending",
-      reason: "totals_stale",
-    });
+    const stale = batchTotalsFor(totals(), null, 1);
+    expect(stale.stale).toBe(true);
+    expect(stale.nutrition.protein).toEqual(complete(80, 96));
   });
 
   it("keeps a known subtotal when another portion is pending", () => {
