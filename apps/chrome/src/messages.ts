@@ -162,6 +162,7 @@ export type WorkerRequest =
   | { type: "dismiss-active-run"; runShortcode?: string }
   | { type: "select-active-run"; runShortcode: string }
   | { type: "sync-config" }
+  | { type: "check-now"; grantId: string }
   | { type: "re-enable-browser"; origin?: string }
   | { type: "set-dev-origin"; origin: string }
   | { type: "updater-status" }

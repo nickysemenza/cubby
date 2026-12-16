@@ -731,6 +731,7 @@ describe("capture browser evidence protocol", () => {
       expect.objectContaining({ grantId: GRANT_ID, member }),
       { action: "claim", version: 1 },
       undefined,
+      undefined,
     );
 
     expect(
@@ -776,6 +777,17 @@ describe("capture browser evidence protocol", () => {
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
       { action: "claim", version: 1 },
+      true,
+      undefined,
+    );
+    await call(
+      { parcelReview: true, evidence: { action: "claim", version: 1 } },
+      { [BROWSER_GRANT_HEADER]: GRANT_ID },
+    );
+    expect(browserEvidence).toHaveBeenLastCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID }),
+      { action: "claim", version: 1 },
+      undefined,
       true,
     );
     expect(order.body).toMatchObject({

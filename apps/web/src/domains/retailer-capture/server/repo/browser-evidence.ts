@@ -3,13 +3,16 @@ import {
   BROWSER_EVIDENCE_LEASE_MS,
   BROWSER_EVIDENCE_MAX_PAGE,
   BROWSER_EVIDENCE_VERSION,
+  singleParcelExcerpt,
   browserEvidenceDestination,
   browserEvidenceOrderRetailer,
   browserEvidenceRunInput,
+  browserEvidenceRefusal,
   browserEvidenceUrlMatches,
   type BrowserEvidenceApproval,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
+  type BrowserTrackingStatus,
   type BrowserEvidenceResponse,
   type BrowserEvidenceRunInput,
   type BrowserEvidenceTarget,
@@ -45,6 +48,7 @@ import { lockMemberSettings } from "./settings";
 
 const RETRY_MS = 5 * 60_000;
 const ATTEMPT_LIMIT = 3;
+const HOUR_MS = 60 * 60_000;
 const KIND = "browser_evidence";
 const isoAfter = (now: Date, ms: number) =>
   new Date(now.getTime() + ms).toISOString();
@@ -79,6 +83,7 @@ async function resolveTarget(
   approval: BrowserEvidenceApproval,
   nextPage: number,
   automatic = false,
+  parcelReview = false,
 ): Promise<{
   target: BrowserEvidenceTarget;
   binding: string;
@@ -91,6 +96,7 @@ async function resolveTarget(
       approval.shipment,
       approval.carrier,
       automatic,
+      parcelReview,
     );
     return (
       parcel && {
@@ -237,6 +243,7 @@ async function authorizedTarget(
     input.approval,
     input.nextPage,
     input.automatic,
+    input.parcelReview,
   );
   if (!resolved || resolved.covered || resolved.binding !== input.binding)
     return null;
@@ -300,6 +307,7 @@ function recoverableRedirect(
   return (
     prior.status === "failed" &&
     !prior.predecessorRunId &&
+    !input.parcelReview &&
     input.automatic &&
     input.approval.kind === "carrier_tracking" &&
     input.grantId === grant.grantId &&
@@ -309,6 +317,66 @@ function recoverableRedirect(
   );
 }
 
+async function parcelReviewDue(
+  db: Database,
+  prior: RunRow,
+  input: BrowserEvidenceRunInput,
+  grant: ActiveGrant,
+  now: Date,
+) {
+  if (input.approval.kind !== "carrier_tracking") return false;
+  const result = input.result;
+  let hours: number;
+  if (prior.status === "completed" && result?.kind === "carrier_tracking") {
+    if (result.status === "delivered") return false;
+    hours = result.status === "out_for_delivery" ? 1 : 4;
+  } else if (prior.status === "failed" && result?.kind === "refused") {
+    if (result.reason === "permission" || result.reason === "challenge") {
+      // A freshly opted-in replacement browser can resume on its own grant.
+      if (input.grantId !== grant.grantId || !input.parcelReview) return true;
+      hours = 24;
+    } else if (result.reason === "redirect" && !input.parcelReview) {
+      // A path-only refusal from an older reader can be evaluated immediately.
+      return (
+        input.grantId === grant.grantId ||
+        (prior.endedAt?.getTime() ?? now.getTime()) + HOUR_MS <= now.getTime()
+      );
+    } else if (
+      result.reason === "timeout" ||
+      result.reason === "unavailable" ||
+      result.reason === "redirect"
+    ) {
+      const [previous] = prior.predecessorRunId
+        ? await repositoryQueries(db)
+            .select({ id: run.id })
+            .from(run)
+            .where(
+              and(
+                eq(run.id, prior.predecessorRunId),
+                eq(run.status, "failed"),
+                sql`${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout}, ${browserEvidenceRefusal.enum.unavailable}, ${browserEvidenceRefusal.enum.redirect})`,
+              ),
+            )
+            .limit(1)
+        : [];
+      hours = previous ? 12 : 1;
+    } else {
+      return false;
+    }
+  } else if (
+    !result &&
+    (prior.status === "failed" ||
+      (prior.status === "paused_offline" && elapsed(input.approvedUntil, now)))
+  ) {
+    // Expiry or revocation can finish a Run without a carrier response.
+    hours = 1;
+  } else {
+    return false;
+  }
+  const finished = prior.endedAt?.getTime() ?? Date.parse(input.approvedUntil);
+  return finished + hours * HOUR_MS <= now.getTime();
+}
+
 async function approveBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
@@ -316,6 +384,7 @@ async function approveBrowserEvidence(
   now: Date,
   automatic = false,
   canonicalTracking = false,
+  parcelReview = false,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "approve" }>> {
   const action = "approve";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -324,7 +393,15 @@ async function approveBrowserEvidence(
     eq(run.actorUserId, grant.member.userId),
     eq(run.ledgerPartyId, grant.member.ledgerPartyId),
   );
-  const target = await resolveTarget(tx, grant.member, approval, 1, automatic);
+  const reviewingParcel = parcelReview && approval.kind === "carrier_tracking";
+  const target = await resolveTarget(
+    tx,
+    grant.member,
+    approval,
+    1,
+    automatic,
+    reviewingParcel,
+  );
   const destination = target && browserEvidenceDestination(target.target);
   if (
     !destination ||
@@ -355,14 +432,17 @@ async function approveBrowserEvidence(
   let predecessorRunId = null;
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
-    if (
+    const shouldRevisit = async () =>
       automatic &&
-      canonicalTracking &&
-      approval.kind === "carrier_tracking" &&
       input.success &&
-      recoverableRedirect(prior, input.data, grant, target.binding)
-    )
-      predecessorRunId = prior.id;
+      input.data.binding === target.binding &&
+      ((reviewingParcel &&
+        (await parcelReviewDue(tx, prior, input.data, grant, now))) ||
+        (canonicalTracking &&
+          approval.kind === "carrier_tracking" &&
+          recoverableRedirect(prior, input.data, grant, target.binding)));
+    const repeatReview = await shouldRevisit();
+    if (repeatReview) predecessorRunId = prior.id;
     // One automatic order search across all profiles, including after a
     // refusal or cancellation. Only a member may start another attempt.
     if (
@@ -396,6 +476,7 @@ async function approveBrowserEvidence(
     if (
       input.success &&
       input.data.grantId === grant.grantId &&
+      !repeatReview &&
       !retryWithoutReceipt &&
       (input.data.binding === target.binding ||
         (manualFollowup && input.data.automatic)) &&
@@ -409,6 +490,7 @@ async function approveBrowserEvidence(
       };
     }
     if (
+      !repeatReview &&
       !retryWithoutReceipt &&
       !expired &&
       !["cancelled", "failed"].includes(prior.status)
@@ -443,6 +525,7 @@ async function approveBrowserEvidence(
     input: {
       kind: KIND,
       ...(automatic && { automatic: true }),
+      ...(reviewingParcel && { parcelReview: true }),
       version,
       grantId: grant.grantId,
       approval,
@@ -468,6 +551,7 @@ async function claimBrowserEvidence(
   grant: ActiveGrant,
   scope: SQL | undefined,
   now: Date,
+  parcelReview: boolean,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -491,7 +575,10 @@ async function claimBrowserEvidence(
   for (const row of rows) {
     const parsed = browserEvidenceRunInput.safeParse(row.input);
     if (!parsed.success || !eligibleState(parsed.data, now)) continue;
-    const input = parsed.data;
+    const input =
+      parcelReview && parsed.data.approval.kind === "carrier_tracking"
+        ? { ...parsed.data, parcelReview: true as const }
+        : parsed.data;
     const target = await authorizedTarget(tx, grant, input);
     if (!target || input.attempts >= ATTEMPT_LIMIT) {
       await endAttempt(tx, row, input, now, {
@@ -614,6 +701,7 @@ async function discoverEvidence(
   grantScope: SQL,
   quiet: boolean,
   canonicalTracking: boolean,
+  parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
   // Explicit wakes may continue an approved case overnight. Never discover
   // new work or lease an unattended case in that window.
@@ -621,18 +709,33 @@ async function discoverEvidence(
     return claimBrowserEvidence(
       tx,
       grant,
-      and(owner, grantScope, sql`${run.input}->>'automatic' is null`),
+      and(
+        owner,
+        grantScope,
+        sql`${run.input}->>'automatic' is null`,
+        parcelReview ? undefined : sql`${run.input}->>'parcelReview' is null`,
+      ),
       now,
+      parcelReview,
     );
   const carriers = request.carriers ?? [];
   const scope = and(
     owner,
     grantScope,
-    // A rolled-back extension must not consume a recovery lease.
-    canonicalTracking ? undefined : sql`${run.predecessorRunId} is null`,
+    // Recovery Runs require the matching companion capability.
+    canonicalTracking
+      ? undefined
+      : sql`(${run.predecessorRunId} is null or ${run.input}->>'parcelReview' = 'true')`,
+    parcelReview ? undefined : sql`${run.input}->>'parcelReview' is null`,
     sql`(${run.input}->>'automatic' is null or ${run.input}->'approval'->>'accountIdentityDigest' in (${request.amazonProfile ?? ""},${request.ebayProfile ?? ""}) or ${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))`,
   );
-  const pending = await claimBrowserEvidence(tx, grant, scope, now);
+  const pending = await claimBrowserEvidence(
+    tx,
+    grant,
+    scope,
+    now,
+    parcelReview,
+  );
   if (pending.claim) return pending;
   if (
     (request.amazonProfile &&
@@ -646,7 +749,7 @@ async function discoverEvidence(
     (request.ebayProfile &&
       (await discoverOrders("ebay", tx, grant, request.ebayProfile, now)))
   )
-    return claimBrowserEvidence(tx, grant, scope, now);
+    return claimBrowserEvidence(tx, grant, scope, now, parcelReview);
   if (!carriers.length) return pending;
   const settings = await lockMemberSettings(tx, grant.member, "share");
   const enabled = carriers.filter((carrier) =>
@@ -661,6 +764,7 @@ async function discoverEvidence(
     grant.member,
     enabled,
     canonicalTracking ? grant.grantId : undefined,
+    parcelReview,
   )) {
     const approved = await approveBrowserEvidence(
       tx,
@@ -673,9 +777,10 @@ async function discoverEvidence(
       now,
       true,
       canonicalTracking,
+      parcelReview,
     );
     if (approved.state === "waiting")
-      return claimBrowserEvidence(tx, grant, scope, now);
+      return claimBrowserEvidence(tx, grant, scope, now, parcelReview);
   }
   return pending;
 }
@@ -696,6 +801,92 @@ export async function handleBrowserEvidence(
   request: BrowserEvidenceRequest,
   clock?: Date,
   canonicalTracking = false,
+  parcelReview = false,
+  review?: (
+    id: string,
+    number: string,
+    excerpt: string,
+  ) => Promise<{
+    numberQuote: string;
+    statusQuote: string;
+    status: BrowserTrackingStatus | null;
+  }>,
+): Promise<BrowserEvidenceResponse> {
+  if (request.action !== "report" || request.result.kind !== "parcel_page")
+    return transition(
+      db,
+      grant,
+      request,
+      clock,
+      canonicalTracking,
+      parcelReview,
+    );
+  const { result, version } = request;
+  const lease = crypto.randomUUID();
+  // Consume the extension lease before inference. Keep network calls outside
+  // the transaction and fence the answer again against the live grant.
+  const reserved: { id?: string } = {};
+  const admitted = await transition(db, grant, request, clock, false, false, {
+    lease,
+    reserved,
+  });
+  if (admitted.action !== "report" || !admitted.accepted || !reserved.id)
+    return admitted;
+  const answer = await review?.(
+    reserved.id,
+    result.trackingNumber,
+    result.excerpt,
+  ).catch(() => null);
+  const status =
+    answer?.numberQuote.trim() &&
+    answer.statusQuote.trim() &&
+    answer.numberQuote.replace(/[\s-]/gu, "").toUpperCase() ===
+      result.trackingNumber &&
+    result.excerpt.includes(answer.numberQuote) &&
+    result.excerpt.includes(answer.statusQuote) &&
+    // Only a positive delivery statement can end tracking. An unrelated
+    // quote, prediction, or negated status must leave the parcel open.
+    (answer.status !== "delivered" ||
+      /^(?:delivered|package delivered|shipment delivered|has been delivered)\b/iu.test(
+        answer.statusQuote.trim(),
+      ))
+      ? answer.status
+      : null;
+  const saved = await transition(
+    db,
+    grant,
+    {
+      action: "report",
+      version,
+      lease,
+      run: request.run,
+      result: status
+        ? {
+            kind: "carrier_tracking",
+            trackingNumber: result.trackingNumber,
+            finalUrl: result.finalUrl,
+            status,
+          }
+        : { kind: "refused", reason: "unavailable" },
+    },
+    clock,
+    false,
+    false,
+    { lease },
+  );
+  return saved.action === "report" && saved.accepted
+    ? { ...saved, verifiedStatus: status }
+    : saved;
+}
+
+async function transition(
+  db: Database,
+  grant: ActiveGrant,
+  request: BrowserEvidenceRequest,
+  clock: Date | undefined,
+  canonicalTracking: boolean,
+  parcelReview: boolean,
+  internal?: { lease: string; reserved?: { id?: string } },
 ): Promise<BrowserEvidenceResponse> {
   const { action, version } = request;
   return withGrantFence(db, grant, async (tx) => {
@@ -712,7 +903,15 @@ export async function handleBrowserEvidence(
     );
 
     if (action === "approve")
-      return approveBrowserEvidence(tx, grant, request.approval, now);
+      return approveBrowserEvidence(
+        tx,
+        grant,
+        request.approval,
+        now,
+        false,
+        false,
+        parcelReview,
+      );
 
     const grantScope = sql`${run.input}->>'grantId' = ${grant.grantId}`;
     const quiet = quietHoursEndAt(now.getTime()) !== null;
@@ -726,6 +925,7 @@ export async function handleBrowserEvidence(
         grantScope,
         quiet,
         canonicalTracking,
+        parcelReview,
       );
     const [row] = await q
       .select()
@@ -809,90 +1009,111 @@ export async function handleBrowserEvidence(
     }
     if (action === "check") return { action, version, accepted: true };
 
-    const result = request.result;
-    if (result.kind === "refused") {
-      if (result.reason === "timeout" && input.attempts < ATTEMPT_LIMIT) {
-        await q
-          .update(run)
-          .set({
-            dispatchEventId: null,
-            input: {
-              ...input,
-              leaseUntil: null,
-              retryAfter: isoAfter(now, RETRY_MS * input.attempts),
-            },
-            updatedAt: now,
-          })
-          .where(eq(run.id, row.id));
-      } else {
-        await endAttempt(tx, row, input, now, result);
-      }
-      return { action, version, accepted: true };
-    }
-
-    if (
-      result.kind !== target.kind ||
-      !browserEvidenceUrlMatches(target, result.finalUrl)
-    )
-      return { action, version, accepted: false };
-    if (
-      result.kind === "carrier_tracking" &&
-      target.kind === "carrier_tracking" &&
-      result.trackingNumber === target.trackingNumber
-    ) {
-      await endAttempt(tx, row, input, now, {
-        kind: result.kind,
-        status: result.status,
-      });
-      return { action, version, accepted: true };
-    }
-    if (
-      result.kind === "missing_order" &&
-      target.kind === "missing_order" &&
-      (!result.hasNextPage ||
-        browserEvidenceOrderRetailer(target.orderNumber) === "ebay") &&
-      result.accountIdentityDigest === target.accountIdentityDigest
-    ) {
-      if (invalidReceipt(result, target.orderNumber))
-        return { action, version, accepted: false };
-      const { receipt } = result;
-      if (
-        !result.orderFound &&
-        result.hasNextPage &&
-        input.nextPage < BROWSER_EVIDENCE_MAX_PAGE
-      ) {
-        await q
-          .update(run)
-          .set({
-            dispatchEventId: null,
-            input: {
-              ...input,
-              nextPage: input.nextPage + 1,
-              attempts: 0,
-              leaseUntil: null,
-            },
-            updatedAt: now,
-          })
-          .where(eq(run.id, row.id));
-      } else {
-        await endAttempt(
-          tx,
-          row,
-          input,
-          now,
-          result.hasNextPage && !result.orderFound
-            ? { kind: "refused", reason: "scan_limit" }
-            : {
-                kind: result.kind,
-                orderFound: result.orderFound,
-                pagesRead: input.nextPage,
-                ...(receipt ? { receipt } : {}),
+    const saveReport = async (): Promise<BrowserEvidenceResponse> => {
+      const result = request.result;
+      if (result.kind === "refused") {
+        if (result.reason === "timeout" && input.attempts < ATTEMPT_LIMIT) {
+          await q
+            .update(run)
+            .set({
+              dispatchEventId: null,
+              input: {
+                ...input,
+                leaseUntil: null,
+                retryAfter: isoAfter(now, RETRY_MS * input.attempts),
               },
-        );
+              updatedAt: now,
+            })
+            .where(eq(run.id, row.id));
+        } else {
+          await endAttempt(tx, row, input, now, result);
+        }
+        return { action, version, accepted: true };
       }
-      return { action, version, accepted: true };
-    }
-    return { action, version, accepted: false };
+
+      if (result.kind === "parcel_page") {
+        if (
+          !internal?.reserved ||
+          !input.parcelReview ||
+          target.kind !== "carrier_tracking" ||
+          target.trackingNumber !== result.trackingNumber ||
+          !singleParcelExcerpt(result.excerpt, result.trackingNumber) ||
+          !browserEvidenceUrlMatches(target, result.finalUrl)
+        )
+          return { action, version, accepted: false };
+        await q
+          .update(run)
+          .set({ dispatchEventId: internal.lease, updatedAt: now })
+          .where(eq(run.id, row.id));
+        internal.reserved.id = row.id;
+        return { action, version, accepted: true };
+      }
+      if (
+        (input.parcelReview && !internal) ||
+        result.kind !== target.kind ||
+        !browserEvidenceUrlMatches(target, result.finalUrl)
+      )
+        return { action, version, accepted: false };
+      if (
+        result.kind === "carrier_tracking" &&
+        target.kind === "carrier_tracking" &&
+        result.trackingNumber === target.trackingNumber
+      ) {
+        await endAttempt(tx, row, input, now, {
+          kind: result.kind,
+          status: result.status,
+        });
+        return { action, version, accepted: true };
+      }
+      if (
+        result.kind === "missing_order" &&
+        target.kind === "missing_order" &&
+        (!result.hasNextPage ||
+          browserEvidenceOrderRetailer(target.orderNumber) === "ebay") &&
+        result.accountIdentityDigest === target.accountIdentityDigest
+      ) {
+        if (invalidReceipt(result, target.orderNumber))
+          return { action, version, accepted: false };
+        const { receipt } = result;
+        if (
+          !result.orderFound &&
+          result.hasNextPage &&
+          input.nextPage < BROWSER_EVIDENCE_MAX_PAGE
+        ) {
+          await q
+            .update(run)
+            .set({
+              dispatchEventId: null,
+              input: {
+                ...input,
+                nextPage: input.nextPage + 1,
+                attempts: 0,
+                leaseUntil: null,
+              },
+              updatedAt: now,
+            })
+            .where(eq(run.id, row.id));
+        } else {
+          await endAttempt(
+            tx,
+            row,
+            input,
+            now,
+            result.hasNextPage && !result.orderFound
+              ? { kind: "refused", reason: "scan_limit" }
+              : {
+                  kind: result.kind,
+                  orderFound: result.orderFound,
+                  pagesRead: input.nextPage,
+                  ...(receipt ? { receipt } : {}),
+                },
+          );
+        }
+        return { action, version, accepted: true };
+      }
+      return { action, version, accepted: false };
+    };
+    return saveReport();
   });
 }
 

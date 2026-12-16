@@ -52,6 +52,17 @@ use a disposable profile.
   are ambiguous, the check can still report **Order found**. Cubby keeps
   an accepted preview on the Run. The check never sends a clip, books a
   purchase or adds a bank transaction.
+- **Check incoming packages.** Enable each carrier in Capture settings on
+  this browser. Previous tracking preferences do not opt you into sharing
+  parcel details with Pi. Chrome follows redirects on the approved carrier
+  origin and sends the matching parcel text and tracking number to Cubby.
+  Pi uses the connected subscription. Cubby checks its quotes and records
+  the outcome on the Run. Shipment and financial records stay unchanged.
+  **Check now** asks for the next eligible job immediately. Open parcels
+  become eligible again after four hours, or one hour when out for delivery.
+  A transient failure waits one hour, then twelve on repeat. A challenge
+  or lost permission pauses that carrier. Restore access and enable it again.
+  Delivered parcels and shipments outside the 30-day window leave the queue.
 - **Passive capture.** On an approved store whose policy turns passive
   capture on, an order page is sent once it settles (600 ms after load, an
   in-page route change or a title change). A page that shows no order yet

@@ -309,12 +309,19 @@
           <li id="tracking-sites" hidden>
             <strong>Check incoming packages</strong>
             <p class="muted">
-              Open tracking pages in inactive tabs on this browser. Stop at
-              sign-in or a challenge.
+              Check open parcels in inactive tabs. Pi reads the tracking number
+              and parcel details using your subscription. Sign-in or a challenge
+              pauses that carrier.
             </p>
             <label><input type="checkbox" value="ups" /> UPS</label>
             <label><input type="checkbox" value="usps" /> USPS</label>
             <label><input type="checkbox" value="fedex" /> FedEx</label>
+          </li>
+          <li id="check-now-row" hidden>
+            <button id="check-now" class="secondary" type="button">
+              Check now
+            </button>
+            <span id="check-now-status" class="muted" role="status"></span>
           </li>
           <li id="updater-check-row" class="updater-row" hidden>
             <div class="updater-check-controls">

@@ -18,6 +18,7 @@ async function setup(
   html: string,
   options: {
     receiptPreview?: boolean;
+    parcelReview?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
   } = {},
@@ -46,27 +47,31 @@ async function setup(
   const requests: BrowserEvidenceRequest[] = [];
   const results: BrowserEvidenceResult[] = [];
   let given = false;
-  harness.mock.setEvidence((request) => {
-    requests.push(request);
-    switch (request.action) {
-      case "claim": {
-        const next = given ? null : claim;
-        given = true;
-        return { action: "claim", version: 1, claim: next };
+  harness.mock.setEvidence(
+    (request) => {
+      requests.push(request);
+      switch (request.action) {
+        case "claim": {
+          const next = given ? null : claim;
+          given = true;
+          return { action: "claim", version: 1, claim: next };
+        }
+        case "check":
+          return {
+            action: "check",
+            version: 1,
+            accepted: !options.revokedBeforeNavigation,
+          };
+        case "report":
+          results.push(request.result);
+          return { action: "report", version: 1, accepted: true };
+        default:
+          throw new Error(`Unexpected evidence action: ${request.action}`);
       }
-      case "check":
-        return {
-          action: "check",
-          version: 1,
-          accepted: !options.revokedBeforeNavigation,
-        };
-      case "report":
-        results.push(request.result);
-        return { action: "report", version: 1, accepted: true };
-      default:
-        throw new Error(`Unexpected evidence action: ${request.action}`);
-    }
-  }, options.receiptPreview);
+    },
+    options.receiptPreview,
+    options.parcelReview,
+  );
   return {
     harness,
     visits: () => visits,
@@ -188,7 +193,7 @@ for (const [carrier, trackingNumber] of [
 
 test("keeps the parcel binding through a canonical redirect and ignores future milestones", async () => {
   const trackingNumber = "9400000000000000000000";
-  const finalUrl = `https://tools.usps.com/tracking/${trackingNumber}`;
+  const finalUrl = "https://tools.usps.com/opaque?session=private#status";
   const fixture = await setup(
     { kind: "carrier_tracking", carrier: "usps", trackingNumber },
     `<title>Tracking</title><script>history.replaceState(null, "", "${finalUrl}")</script><main>
@@ -205,7 +210,11 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
           kind: "carrier_tracking",
           trackingNumber,
           status: "in_transit",
-          finalUrl,
+          finalUrl: browserEvidenceDestination({
+            kind: "carrier_tracking",
+            carrier: "usps",
+            trackingNumber,
+          })!.href,
         },
       ]);
     expect(fixture.harness.mock.clips).toEqual([]);
@@ -394,3 +403,124 @@ for (const receiptPreview of [false, true])
       }
     },
   );
+
+test("Check now uses the saved carriers once inside the discovery interval", async () => {
+  const harness = await launch("consented");
+  try {
+    const requests: BrowserEvidenceRequest[] = [];
+    harness.mock.setEvidence((request) => {
+      requests.push(request);
+      return { action: "claim", version: 1, claim: null };
+    });
+    const page = await connect(harness);
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({
+        "lastTracking:00000000-0000-4000-8000-000000000001": Date.now(),
+      });
+    });
+    await page.getByRole("checkbox", { name: "USPS" }).check();
+    await page.getByRole("button", { name: "Check now", exact: true }).click();
+    await expect(page.locator("#check-now-status")).toHaveText(
+      "No new check started.",
+    );
+    expect(
+      requests.filter((r) => r.action === "claim" && r.carriers?.length),
+    ).toEqual([{ action: "claim", version: 1, carriers: ["usps"] }]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+for (const [issue, numbers] of [
+  ["missing", []],
+  ["different", ["9400000000000000000001"]],
+  ["multiple", ["9400000000000000000001", "9400000000000000000000"]],
+] as const) {
+  test(`a redirected page with ${issue} parcel identity cannot report delivery`, async () => {
+    const fixture = await setup(
+      {
+        kind: "carrier_tracking",
+        carrier: "usps",
+        trackingNumber: "9400000000000000000000",
+      },
+      `<script>history.replaceState(null,"","/tracking/?tLabels=9400000000000000000000")</script>
+      <main>${numbers.map((number) => `<p data-testid="tracking-number">${number}</p>`).join("")}
+      <p data-testid="tracking-status">Delivered</p></main>`,
+    );
+    try {
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results)
+        .toEqual([{ kind: "refused", reason: "unavailable" }]);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+
+for (const [route, reason] of [
+  ["/result", "unavailable"],
+  ["/account/security", "permission"],
+] as const) {
+  test(`separate parcel results on ${route} cannot prove delivery`, async () => {
+    const trackingNumber = "9400000000000000000000";
+    const fixture = await setup(
+      { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+      `<script>history.replaceState(null,"","${route}")</script><main>
+      <div><span class="tracking-number">${trackingNumber}</span></div>
+      <article>Other parcel<p data-testid="tracking-status">Delivered</p></article></main>`,
+    );
+    try {
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results)
+        .toEqual([{ kind: "refused", reason }]);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+
+test("Pi receives the visible parcel result without a carrier layout or surrounding account details", async () => {
+  const trackingNumber = "9400000000000000000000";
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    `<nav>Another shipment</nav><main><section><div><b>${trackingNumber}</b></div><aside><strong>Arriving tomorrow</strong>Moving through the network</aside></section><footer>Account settings</footer></main>`,
+    { parcelReview: true },
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([
+        {
+          kind: "parcel_page",
+          trackingNumber,
+          finalUrl: "https://tools.usps.com",
+          excerpt: expect.stringContaining("Moving through the network"),
+        },
+      ]);
+    expect(JSON.stringify(fixture.results)).not.toMatch(
+      /Account settings|Another shipment/u,
+    );
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("a second formatted parcel number stops the excerpt before transmission", async () => {
+  const trackingNumber = "9400000000000000000000";
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    `<main><p>${trackingNumber}</p><section>1234 5678 9012 Delivered</section></main>`,
+    { parcelReview: true },
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "unavailable" }]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});

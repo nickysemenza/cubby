@@ -188,6 +188,7 @@ export type CaptureEndpointDeps = {
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
     canonicalTracking?: boolean,
+    parcelReview?: boolean,
   ): Promise<BrowserEvidenceResponse>;
   reportAgentCommand?(
     grant: ActiveGrant,
@@ -800,11 +801,13 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       .object({
         evidence: evidenceClaimRequest.optional(),
         canonicalTracking: z.literal(true).optional(),
+        parcelReview: z.literal(true).optional(),
       })
       .optional(),
     browserAgentCommandClaimOut.extend({
       evidence: browserEvidenceResponse.optional(),
       receiptPreview: z.literal(true).optional(),
+      parcelReview: z.literal(true).optional(),
     }),
     async (grant, input, request, headers) => {
       const evidence = input?.evidence;
@@ -832,10 +835,16 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         grant,
         evidence,
         input?.canonicalTracking,
+        input?.parcelReview,
       );
       return {
         ...pending,
         evidence: response,
+        ...(input?.parcelReview &&
+          response.action === "claim" &&
+          response.claim?.target.kind === "carrier_tracking" && {
+            parcelReview: true as const,
+          }),
         // Keep the strict v1 claim intact for installed clients.
         ...(response.action === "claim" &&
         response.claim?.target.kind === "missing_order"
