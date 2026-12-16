@@ -3929,9 +3929,22 @@ devOriginForm.addEventListener("submit", (event) => {
   showError(null);
   activeSearchConnection = null;
   clearSearch();
+  const submitBtn = devOriginForm.querySelector<HTMLButtonElement>(
+    'button[type="submit"]',
+  );
+  if (submitBtn) submitBtn.disabled = true;
   void sendToWorker<boolean>({ type: "set-dev-origin", origin })
     .catch(() => false)
-    .then(() => start());
+    .then(async (ok) => {
+      if (submitBtn) submitBtn.disabled = false;
+      if (ok) {
+        const latest = await readState();
+        await loadPage(latest, {
+          mode: isSidePanel ? "known_only" : "active",
+        }).catch(() => {});
+      }
+      await render();
+    });
 });
 
 function triggerStagedUpdateReload() {

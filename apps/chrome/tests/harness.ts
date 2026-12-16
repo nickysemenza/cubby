@@ -185,6 +185,9 @@ export async function connect(harness: Harness) {
   await options.locator("#settings > summary").click();
   await options.locator("#dev-origin-input").fill(harness.mock.origin);
   await options.getByRole("button", { name: "Use server" }).click();
+  await expect(
+    options.getByRole("button", { name: "Use server" }),
+  ).toBeEnabled();
   await expect(options.locator("#connection-status")).toHaveText("Connected");
   await expect(options.locator("#account")).toHaveText(
     "Test Chrome · Example Member",
