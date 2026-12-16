@@ -24,7 +24,7 @@ const SHARED_POSTGRES_USER = "postgres";
 // Synthetic, local-only credential — never used outside this container.
 const SHARED_POSTGRES_PASSWORD = "password";
 const DEFAULT_DATABASE = "cubby_dev";
-const IMAGE = "docker.io/pgvector/pgvector:pg17";
+const IMAGE = "docker.io/library/postgres:17";
 
 const resources = ["--cpus", "4", "--memory", "1536M"];
 // Checkouts before the shared server refuse a container without this mount,
@@ -45,6 +45,7 @@ const settings = [
   // one `dataStatus: "complete"` FinancialTransaction list took ~25 s and
   // >1.5 GB, OOM-killing PostgreSQL and stalling other files' hooks.
   "jit=off",
+  "default_toast_compression=lz4",
   "log_destination=stderr",
 ];
 // A running container with other settings is recreated, empty.
