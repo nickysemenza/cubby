@@ -5,6 +5,7 @@ import type {
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
+import { relatedSummaryOutput } from "@cubby/schemas/related-view";
 import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -172,9 +173,14 @@ describe("expense project allocation", () => {
         name: "Large allocation project",
       }),
     ]);
-    const vendor = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Allocation fixture vendor",
-    });
+    const [vendor, fixtureProduct] = await Promise.all([
+      insertWithShortcode(ctx.db, "vendor", {
+        name: "Allocation fixture vendor",
+      }),
+      insertWithShortcode(ctx.db, "product", {
+        name: "Synthetic fractional material",
+      }),
+    ]);
     const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       date: "2026-09-20",
@@ -188,6 +194,8 @@ describe("expense project allocation", () => {
         costType: "materials",
         trade: "other",
         future: false,
+        productId: fixtureProduct.id,
+        productQuantity: 12.5,
         projectId: smallProject.id,
         purchaseId: purchase.id,
       }),
@@ -199,6 +207,8 @@ describe("expense project allocation", () => {
         costType: "materials",
         trade: "other",
         future: false,
+        productId: fixtureProduct.id,
+        productQuantity: 7.25,
         projectId: largeProject.id,
         purchaseId: purchase.id,
       }),
@@ -404,17 +414,20 @@ describe("expense project allocation", () => {
     expect(allocationLoops.every((loops) => loops === 1)).toBe(true);
     expect(correlatedAllocations).toEqual([]);
 
-    const summary = await loadRelatedSummary(ctx.db, {
-      relationKey: "purchase.projects",
-      sourceId: purchase.shortcode,
-      offset: 0,
-      limit: 25,
-    });
+    const summary = relatedSummaryOutput.parse(
+      await loadRelatedSummary(ctx.db, {
+        relationKey: "purchase.projects",
+        sourceId: purchase.shortcode,
+        offset: 0,
+        limit: 25,
+      }),
+    );
     expect(summary.totals).toMatchObject({
       itemSpend: 30,
       sharedChargeSpend: 0.05,
       netSpend: 30.05,
       incomplete: false,
+      knownAcquiredUnits: 19.75,
     });
     expect(
       summary.data.map((row) => ({
@@ -423,6 +436,7 @@ describe("expense project allocation", () => {
         sharedChargeSpend: row.sharedChargeSpend,
         netSpend: row.netSpend,
         incomplete: row.incomplete,
+        knownAcquiredUnits: row.knownAcquiredUnits,
       })),
     ).toEqual(
       expect.arrayContaining([
@@ -432,6 +446,7 @@ describe("expense project allocation", () => {
           sharedChargeSpend: 0.02,
           netSpend: 10.02,
           incomplete: false,
+          knownAcquiredUnits: 12.5,
         },
         {
           project: largeProject.name,
@@ -439,6 +454,7 @@ describe("expense project allocation", () => {
           sharedChargeSpend: 0.03,
           netSpend: 20.03,
           incomplete: false,
+          knownAcquiredUnits: 7.25,
         },
       ]),
     );

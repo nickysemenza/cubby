@@ -17,7 +17,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { VendorMark } from "~/entity/components/vendor-cell";
 import { ImageThumbnail } from "~/entity/table/image-thumbnail";
 import { relatedData } from "~/integrations/tanstack-query/generated/domains/relatedData.gen";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
@@ -274,7 +274,7 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
               meta: { className: "w-20", numeric: true, mono: true },
               cell: (info) => (
                 <span>
-                  {info.getValue()}
+                  {formatCount(info.getValue(), 4)}
                   {info.row.original.unknownAcquisitionQuantityCount > 0 && (
                     <span className="text-warning-ink">
                       {` +${info.row.original.unknownAcquisitionQuantityCount}?`}
