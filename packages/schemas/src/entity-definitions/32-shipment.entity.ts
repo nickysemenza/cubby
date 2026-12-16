@@ -96,8 +96,7 @@ const { definition, readSchemas } = defineEntityModel({
         description: "Retained tracking evidence for this package.",
         liveness: {
           kind: "allow-target-deleted",
-          reason:
-            "A retired package keeps its source observations; package merging is unsupported.",
+          reason: "A retired package keeps its source observations.",
         },
       },
       order: 0,
@@ -163,8 +162,7 @@ const { definition, readSchemas } = defineEntityModel({
         description: "Stable source package associations for replay.",
         liveness: {
           kind: "allow-target-deleted",
-          reason:
-            "A retired package's binding stops replay recreating it; package merging is unsupported.",
+          reason: "A retired package's binding stops replay recreating it.",
         },
       },
       order: 1,
@@ -298,7 +296,7 @@ const { definition, readSchemas } = defineEntityModel({
     },
   },
   model: {
-    grouping: ["purchaseAssociationReviewed"],
+    grouping: ["purchaseAssociationReviewed", "vendorId"],
     fields: [
       readField("id", "identifier", shortcodeSchema("shipment"), {
         display: { list: false },
@@ -611,7 +609,7 @@ const { definition, readSchemas } = defineEntityModel({
     ],
 
     derived: {
-      vendorId: { via: "purchase.vendor" },
+      vendorId: { type: "text" },
       firstEventDate: {
         type: "date",
         fromResult: { key: "eventSummary", path: ["firstEventDate"] },

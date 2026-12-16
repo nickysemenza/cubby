@@ -662,7 +662,7 @@ function trackingUrl(href: string): URL | null {
 function prestigeTrackingNumber(url: URL | null): string | null {
   if (!url || !/^(?:www\.)?packagetrackr\.com$/.test(url.hostname)) return null;
   return (
-    /^\/track\/prestige\/(px[0-9a-z]{4,37})\/?$/iu
+    /^\/track\/prestige\/(p[xi][0-9]{8})\/?$/iu
       .exec(url.pathname)?.[1]
       ?.toUpperCase() ?? null
   );
@@ -672,11 +672,17 @@ function prestigeTrackingNumber(url: URL | null): string | null {
 function carrierTrackingLink(
   href: string,
   number: string,
-): ShipmentCarrierFamily | "Prestige" | null {
+): ShipmentCarrierFamily | "Prestige" | "X Delivery" | null {
   const url = trackingUrl(href);
   if (!url) return null;
   const wanted = normalizeTrackingNumber(number);
   if (prestigeTrackingNumber(url) === wanted) return "Prestige";
+  if (
+    url.hostname === "track.xdelivery.ai" &&
+    /^XLX[A-Z0-9]{14}$/.test(wanted) &&
+    url.pathname === `/${wanted}`
+  )
+    return "X Delivery";
   const host = url.hostname.replace(/^www\./, "").toLowerCase();
   const keys =
     host === "ups.com" && /^\/track\/?$/.test(url.pathname)

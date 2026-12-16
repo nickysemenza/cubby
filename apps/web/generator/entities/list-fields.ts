@@ -1273,17 +1273,18 @@ const projectedRecordValue = (
   bound: CompiledListField | undefined,
   byKey: ReadonlyMap<string, CompiledEntity>,
   key: string,
+  shortcode: boolean,
 ): Extract<GroupValue, { kind: "projectedRecord" }> | null => {
   if (
     !field?.reference ||
-    !field.storedPath ||
-    !field.storedProjection ||
+    (!shortcode && (!field.storedPath || !field.storedProjection)) ||
     bound?.shape !== "value"
   )
     return null;
   const target = byKey.get(field.reference.entity);
   return {
     kind: "projectedRecord",
+    ...(shortcode ? { referenceColumn: "shortcode" as const } : {}),
     field: key,
     target: field.reference.entity,
     titleColumn: target ? titleColumn(target) : null,
@@ -1531,7 +1532,16 @@ const compileGroupChoice = (
       null,
     );
   };
-  const projected = projectedRecordValue(field, bound, byKey, key);
+  const projected = projectedRecordValue(
+    field,
+    bound,
+    byKey,
+    key,
+    !stored &&
+      !field?.storedPath &&
+      bound?.shape === "value" &&
+      bound.type === "text",
+  );
   if (projected) return choice(projected, null);
   if (bound?.shape === "via") return viaValue(bound);
   if (bound?.shape === "rows" && bound.terminal.kind === "record")

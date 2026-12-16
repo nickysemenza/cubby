@@ -358,8 +358,11 @@ const calendarKindRegistry = {
   shipment: {
     card: (item, today) => {
       const isEta = item.stage === "eta";
+      const isOutForDelivery = item.statusLabel === "Out for delivery";
+      const reportOnly = isOutForDelivery && !item.etaBounds && !item.etaWindow;
       const isPastEta =
         isEta &&
+        !reportOnly &&
         item.etaBounds?.until !== null &&
         Boolean(today && item.endDateExclusive <= today);
       const isTodayEta =
@@ -367,7 +370,6 @@ const calendarKindRegistry = {
         Boolean(
           today && item.startDate <= today && today < item.endDateExclusive,
         );
-      const isOutForDelivery = item.statusLabel === "Out for delivery";
       const money: CalendarCardLines["money"] = !isEta
         ? {
             text: item.statusLabel ?? "Delivered",
@@ -376,7 +378,7 @@ const calendarKindRegistry = {
           }
         : isPastEta
           ? { text: "Late", tone: "warning", icon: WarningIcon }
-          : isTodayEta
+          : isTodayEta || reportOnly
             ? isOutForDelivery
               ? { text: "Out for delivery", tone: "accent" }
               : {
@@ -387,13 +389,14 @@ const calendarKindRegistry = {
                   tone: "muted",
                 }
             : { text: "Expected", tone: "muted" };
-      const tentative: CalendarCardLines["tentative"] = !isEta
-        ? undefined
-        : isPastEta
-          ? "late"
-          : isTodayEta
-            ? "today"
-            : "future";
+      const tentative: CalendarCardLines["tentative"] =
+        !isEta || (reportOnly && !isTodayEta)
+          ? undefined
+          : isPastEta
+            ? "late"
+            : isTodayEta
+              ? "today"
+              : "future";
       return {
         mark: KIND_ICONS.shipment,
         image: true,

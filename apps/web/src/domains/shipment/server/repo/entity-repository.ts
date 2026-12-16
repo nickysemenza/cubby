@@ -24,6 +24,7 @@ import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/deliv
 import { editShipmentReferences } from "~/domains/shipment/server/repo/evidence";
 import { shipmentSearch } from "~/domains/shipment/server/repo/search-read-shipment";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import { loadEmailsByShipmentIds } from "~/domains/shop/server/repo/shop-order-emails";
 import {
   shipmentRepositoryReadSchema,
@@ -36,13 +37,7 @@ import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import {
-  product,
-  purchase,
-  shipment,
-  shipmentItem,
-  vendor,
-} from "~/server/db/schema";
+import { product, shipment, shipmentItem, vendor } from "~/server/db/schema";
 import {
   readMutationById,
   createEntityCrud,
@@ -128,10 +123,9 @@ const loadShipmentDisplayNames = async (
     })
     .from(shipment)
     .leftJoin(
-      purchase,
-      and(eq(purchase.id, shipment.purchaseId), notDeleted(purchase)),
+      seller,
+      and(eq(seller.id, shipmentSellerIdSql), notDeleted(seller)),
     )
-    .leftJoin(seller, and(eq(seller.id, purchase.vendorId), notDeleted(seller)))
     .leftJoin(
       carrier,
       and(eq(carrier.id, shipment.carrierId), notDeleted(carrier)),
@@ -152,12 +146,11 @@ const loadShipmentDisplayNames = async (
   return out;
 };
 
-const shipmentVendorNameSql = related(
-  purchase,
-  (p) => sql`${p.id} = ${outer(shipment.purchaseId)}`,
-)
-  .join(vendor, (v, p) => sql`${v.id} = ${p.vendorId}`)
-  .value<string>((v) => v.name);
+const shipmentSeller = related(
+  vendor,
+  (v) => sql`${v.id} = ${shipmentSellerIdSql}`,
+);
+const shipmentVendorNameSql = shipmentSeller.value<string>((v) => v.name);
 
 const shipmentCarrierNameSql = related(
   vendor,
@@ -190,7 +183,9 @@ const shipmentTitleSql = sql`COALESCE(
 
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
+  derived: { vendorId: shipmentSeller.value<string>((v) => v.shortcode) },
   read: {
+    columns: { vendorName: shipmentVendorNameSql },
     title: shipmentTitleSql,
     search: shipmentSearch,
     media: true,

@@ -19,6 +19,7 @@ import {
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
@@ -500,6 +501,81 @@ describe("Shipment retained evidence", () => {
       )[0]?.carrierId,
     ).toBeNull();
   });
+
+  it.each([
+    ['"Store" <shipment-tracking@amazon.com>', "Items shipped", true],
+    [
+      "track@packagetrackr.com",
+      "Packagetrackr: Update [Pending] of Amazon.com order of items",
+      true,
+    ],
+    ["shipment-tracking@amazon.com.example", "Items shipped", false],
+    ["track@packagetrackr.com", "Update via Amazon Shipping", false],
+  ] as const)(
+    "resolves merchant evidence independently of order and carrier for %s %s",
+    async (sender, subject, match) => {
+      const world = await memberImportWorld(ctx.db, ctx.actor);
+      const merchant = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Store",
+        website: "https://amazon.com",
+      });
+      const messageId = "synthetic-multi-order";
+      const checksum = await sha256Hex(messageId);
+      await retainedMailFixture(ctx.db, {
+        ledgerPartyId: world.party.id,
+        messageId,
+        sender,
+        subject,
+        checksum,
+        bodyText:
+          "Orders 000-0000001-0000001 and 000-0000002-0000002 shipped. Tracking EXAMPLE-MULTI.",
+      });
+      const [message] = await getDb(ctx.db)
+        .select()
+        .from(email)
+        .where(eq(email.messageId, messageId));
+      const result = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "email",
+            emailId: parseShortcodeFor("email", message!.shortcode),
+            checksum,
+          },
+          purchaseId: null,
+          shipments: [packet("EXAMPLE-MULTI")],
+        },
+        ctx.actor,
+      );
+      const read = await shipmentScaffold.get(ctx.db, result.shipmentIds, [
+        "id",
+        "vendorId",
+        "vendorName",
+        "purchaseId",
+        "carrierId",
+      ]);
+      const listed = await shipmentScaffold.read(ctx.db, {
+        filters: {
+          vendorId: [merchant.shortcode],
+          groupBy: [{ key: "vendorId" }],
+        },
+        sorts: [{ orderBy: "vendorId", direction: "asc" }],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        projection: ["id", "vendorId", "vendorName"],
+      });
+      expect(listed.data.map((row) => row.id)).toEqual(
+        match ? result.shipmentIds : [],
+      );
+      expect(read.data).toMatchObject([
+        {
+          vendorId: match ? merchant.shortcode : null,
+          vendorName: match ? merchant.name : null,
+          purchaseId: null,
+          carrierId: null,
+        },
+      ]);
+    },
+  );
 
   // An early shipping notice keeps its order number; the Purchase that later
   // holds that order holds the Shipment, while a second candidate holds it back.
@@ -2277,12 +2353,31 @@ describe("Shipment retained evidence", () => {
     },
   );
 
+  it("matches the exact X Delivery link in a split order", async () => {
+    const carrier = await createRepoIdentity(ctx, "vendor", {
+      name: "X Delivery",
+    });
+    const trackingNumber = "XLX00000000000001";
+    const href = "https://track.xdelivery.ai/" + trackingNumber;
+    const assess = (link: string) =>
+      assessCarrierPacket(
+        ctx.db,
+        { trackingNumber, extraTrackingNumbers: [] },
+        { texts: [], links: [{ href: link, text: "Delivered" }] },
+      );
+    expect((await assess(href)).primary.carrier?.code).toBe(carrier.output.id);
+    expect((await assess(href + "2")).primary.carrier).toBeNull();
+    expect(
+      (await assess(href.replace(".ai/", ".ai.example/"))).primary.carrier,
+    ).toBeNull();
+  });
+
   it("uses a retained Prestige parcel link even when tracking is pending", async () => {
     const prestige = await createRepoIdentity(ctx, "vendor", {
       name: "Prestige",
     });
     await createRepoIdentity(ctx, "vendor", { name: "TForce" });
-    const number = "PX0000123456";
+    const number = "PX00001234";
     const href = `https://www.packagetrackr.com/track/Prestige/${number}`;
     const assess = (content: string, trackingNumber = number, url?: string) =>
       assessCarrierPacket(
@@ -2302,6 +2397,10 @@ describe("Shipment retained evidence", () => {
       (await assess("<p>Info Pending</p>", number, href)).primary.carrier,
     ).toBeNull();
     expect((await assess(page, "PX000012345")).primary.carrier).toBeNull();
+    const alternate = page.replaceAll(number, "PI00001234");
+    expect((await assess(alternate, "PI00001234")).primary.carrier?.code).toBe(
+      prestige.output.id,
+    );
     const lookalike = page.replace(
       "packagetrackr.com",
       "packagetrackr.com.example",

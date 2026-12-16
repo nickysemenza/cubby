@@ -400,6 +400,7 @@ export type GeneratedGroupChoice<E extends string = Entity> = {
     | {
         /** A repository scalar supplies the canonical target UUID. */
         readonly kind: "projectedRecord";
+        readonly referenceColumn?: "shortcode";
         readonly field: string;
         readonly target: E;
         readonly titleColumn: string | null;

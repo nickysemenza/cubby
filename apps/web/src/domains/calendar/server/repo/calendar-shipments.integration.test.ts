@@ -15,13 +15,7 @@ describe("shipment calendar date selection", () => {
     ["elapsed", "out_for_delivery", "stated_event", -1, 0],
     ["current", "out_for_delivery", "stated_event", 0, 0],
     ["future", "out_for_delivery", "stated_event", 1, 1],
-    [
-      "notification only",
-      "out_for_delivery",
-      "notification_received",
-      null,
-      null,
-    ],
+    ["notification only", "out_for_delivery", "notification_received", null, 0],
     ["in transit", "in_transit", "stated_event", null, null],
     ["delivered", "delivered", "stated_event", 1, 0],
   ] as const)("%s", async (_, kind, timeBasis, etaOffset, calendarOffset) => {

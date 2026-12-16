@@ -300,11 +300,10 @@ export type CalendarShipmentDateRow = {
 const calendarStateRow = stateRow.extend({
   deliveredDay: z.string().nullable(),
   deliveryNoticeDay: z.string().nullable(),
-  outForDeliveryScanDay: z.string().nullable(),
 });
 
 /**
- * Shipments whose delivery date, active forecast, or out-for-delivery scan
+ * Shipments whose delivery date, active forecast, or out-for-delivery report
  * falls inside `[startDate, endInclusive]`.
  */
 export async function loadCalendarShipmentDates(
@@ -320,7 +319,6 @@ export async function loadCalendarShipmentDates(
       t."lastEventDay"::text AS "lastEventDay",
       t."deliveredDay"::text AS "deliveredDay",
       t."deliveryNoticeDay"::text AS "deliveryNoticeDay",
-      t."outForDeliveryScanDay"::text AS "outForDeliveryScanDay",
       t."etaDay"::text AS "etaDay",
       t."etaCandidates",
       t.delivered,
@@ -333,7 +331,6 @@ export async function loadCalendarShipmentDates(
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
         max(e.day) FILTER (WHERE e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveryNoticeDay",
-        max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.out_for_delivery}) AS "outForDeliveryScanDay",
         ${shipmentObservationEtaDaySql} AS "etaDay",
         ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
@@ -360,13 +357,7 @@ export async function loadCalendarShipmentDates(
         WHERE o."shipmentId" = "Shipment".id
           AND o."supersededById" IS NULL
           AND ${eventDay} >= ${startDate}::date
-          AND (
-            (o.event->>'kind' = ${shipmentEventKind.enum.delivered}
-              AND coalesce((o.event->'estimateBounds'->>'from')::date, ${eventDay}) <= ${endInclusive}::date)
-            OR (o.event->>'kind' = ${shipmentEventKind.enum.out_for_delivery}
-              AND coalesce(o.event->>'timeBasis', '') NOT IN (${shipmentTimeBasis.enum.estimate}, ${shipmentTimeBasis.enum.notification_received})
-              AND ${eventDay} <= ${endInclusive}::date)
-          )
+          AND coalesce((o.event->'estimateBounds'->>'from')::date, ${eventDay}) <= ${endInclusive}::date
       )
       ${sourceCondition ? sql`AND (${sourceCondition})` : sql``}`,
     "objects",
@@ -391,11 +382,12 @@ export async function loadCalendarShipmentDates(
         });
       }
     } else if (state.status !== null && state.lifecycle === "active") {
-      const scanDay = row.outForDeliveryScanDay;
+      // latestKind and lastEventDay use the same non-forecast observations.
+      // A dated notice can report out for delivery without promising an ETA.
+      const scanDay = state.lastEventDay;
       const useScan =
         state.status === "out_for_delivery" &&
         scanDay !== null &&
-        scanDay === state.lastEventDay &&
         (state.etaDay === null || state.etaDay < scanDay);
       const endDate = useScan ? scanDay : state.etaDay;
       const date = useScan ? scanDay : (state.etaBounds?.from ?? endDate);
