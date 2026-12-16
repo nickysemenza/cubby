@@ -391,9 +391,9 @@ export async function* backfillProductUpcImagesWorkflow(
 
 export const productHandlers = implementOperationDomain(productContract, {
   stageNutritionRepair: (context, input) =>
-    stageNutritionRepair(context.db, input),
+    stageNutritionRepair(context.db, input, context.usdaClient),
   nutritionRepairPreview: (context, input) =>
-    previewNutritionRepair(context.db, input),
+    previewNutritionRepair(context.db, input, context.usdaClient),
   approveNutritionRepair: async (context, input) => {
     const actor = context.actorContext;
     if (
@@ -406,7 +406,7 @@ export const productHandlers = implementOperationDomain(productContract, {
         "HOUSEHOLD_MEMBER_REQUIRED",
         "A member must review these changes directly.",
       );
-    return approveNutritionRepair(context.db, actor, input);
+    return approveNutritionRepair(context.db, actor, input, context.usdaClient);
   },
   createWithInventory: createProductWithInventory,
   search: searchProducts,

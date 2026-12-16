@@ -3,11 +3,13 @@ import {
   productShortcode,
 } from "@cubby/schemas/identifiers";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
+import { fdcId } from "@cubby/usda";
 import { z } from "zod";
 
 const repairProduct = z
   .strictObject({
     id: productShortcode,
+    fdcId: fdcId.optional(),
     source: z.string().trim().min(1).max(1000),
     packageAmount: z
       .strictObject({
@@ -20,8 +22,8 @@ const repairProduct = z
   })
   .refine(
     (p) =>
-      Boolean(p.packageAmount || p.servingGrams || p.label) &&
-      !(p.label && p.servingGrams),
+      Boolean(p.fdcId || p.packageAmount || p.servingGrams || p.label) &&
+      !(p.label && (p.servingGrams || p.fdcId)),
     "Supply the serving size once, inside the label when present.",
   );
 export const nutritionRepair = z
@@ -43,7 +45,12 @@ export const repairPreview = z.object({
     z.object({ id: productShortcode, name: z.string(), change: repairProduct }),
   ),
   comparisons: z.array(
-    z.object({ basis: z.string(), before: z.string(), after: z.string() }),
+    z.object({
+      productId: productShortcode.optional(),
+      basis: z.string(),
+      before: z.string(),
+      after: z.string(),
+    }),
   ),
   recipes: z.array(
     z.object({ id: z.string(), name: z.string(), amount: z.string() }),

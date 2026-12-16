@@ -566,6 +566,8 @@ async function sendClip(
   inspection: PageInspection | null = null,
 ): Promise<ClipResult> {
   try {
+    const initiatingGrantId =
+      (await readState()).config?.config.grant.id ?? null;
     const { ok, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",
@@ -574,7 +576,11 @@ async function sendClip(
     if (revoked) return failure("refused", "Reconnect in Cubby.");
     if (!ok)
       return failure("refused", body.message ?? "Cubby refused this clip.");
-    await appendActivity(connection, activityFor(payload, body));
+    await appendActivity(
+      connection,
+      activityFor(payload, body),
+      initiatingGrantId,
+    );
     return { ok: true, response: body, inspection };
   } catch {
     return failure("unavailable", "Cubby unreachable. Try again when online.");

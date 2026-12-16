@@ -23,6 +23,7 @@ import {
   ingredient,
   entityAttachment,
   meal,
+  mealFoodEntry,
   mealRecipe,
   mealRecipePortion,
   needsYouQuestion,
@@ -34,13 +35,20 @@ import {
 } from "~/server/db/schema";
 
 import { labelEvidence } from "./nutrition-label-evidence";
-import { stageNutritionRepair } from "./nutrition-repair";
+import { stageNutritionRepair, COUNT_UNITS } from "./nutrition-repair";
+import { discoverFoods, type FoodLookup } from "./nutrition-usda";
 
 type PackageAmount = { value: number; unit: "oz" | "g" | "lb" | "kg" };
 
 /** A conservative proposal from a stored single-container retail title. */
 export function singlePackageAmount(name: string): PackageAmount | null {
-  if (!/\b(?:bag|pouch|box)\b/iu.test(name)) return null;
+  if (
+    !/\b(?:bag|pouch|box|bottle|jar|can|tin|tub|carton|sack|packet|container|net wt|net weight)\b/iu.test(
+      name,
+    ) &&
+    !/[,–-]\s*\d+(?:\.\d+)?\s*(?:oz|lbs?|g|kg)\s*$/iu.test(name)
+  )
+    return null;
   if (
     /\b(?:multipack|multi[- ]pack|pack|packs|bundle|case|variety|count|ct)\b|\d\s*[x×]\s*\d|\bfl\.?\s*oz\b|\bfluid\b/iu.test(
       name,
@@ -54,6 +62,7 @@ export function singlePackageAmount(name: string): PackageAmount | null {
     )
   )
     return null;
+  if (/\bservings?\b/iu.test(name)) return null;
   const matches = [
     ...name.matchAll(
       /\b(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|grams?|oz|ounces?|lbs?|pounds?)\b/giu,
@@ -76,20 +85,6 @@ export function singlePackageAmount(name: string): PackageAmount | null {
   return { value, unit };
 }
 
-const COUNT_UNITS = [
-  "each",
-  "whole",
-  "package",
-  "packages",
-  "pack",
-  "packs",
-  "pouch",
-  "pouches",
-  "bag",
-  "bags",
-  "box",
-  "boxes",
-];
 const MAX_PRODUCTS_PER_PASS = 100;
 const MAX_GROUPS_PER_PASS = 3;
 
@@ -98,7 +93,10 @@ const MAX_GROUPS_PER_PASS = 3;
  * Existing questions in any status leave this scan, so dismissal stays final
  * and already-reviewed groups cannot block the next ingredient.
  */
-export async function discoverNutritionRepairs(db: Database): Promise<{
+export async function discoverNutritionRepairs(
+  db: Database,
+  usda: FoodLookup,
+): Promise<{
   considered: number;
   staged: number;
 }> {
@@ -138,9 +136,36 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
       and(
         notDeleted(mealRecipePortion),
         gte(meal.date, shiftPlainDate(clock.today, -89)),
-        // Before today, every non-skipped plan has elapsed in household time.
-        lt(meal.date, clock.today),
+        or(
+          lt(meal.date, clock.today),
+          and(
+            eq(meal.date, clock.today),
+            eq(mealRecipePortion.intakeIntent, "logged"),
+          ),
+        ),
         sql`${mealRecipePortion.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
+      ),
+    );
+  const recentEntry = database
+    .select({ id: mealFoodEntry.id })
+    .from(mealFoodEntry)
+    .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), notDeleted(meal)))
+    .where(
+      and(
+        notDeleted(mealFoodEntry),
+        or(
+          eq(mealFoodEntry.productId, product.id),
+          eq(mealFoodEntry.ingredientId, ingredient.id),
+        ),
+        gte(meal.date, shiftPlainDate(clock.today, -89)),
+        or(
+          lt(meal.date, clock.today),
+          and(
+            eq(meal.date, clock.today),
+            eq(mealFoodEntry.intakeIntent, "logged"),
+          ),
+        ),
+        sql`${mealFoodEntry.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
       ),
     );
   const reviewedGroup = database
@@ -184,6 +209,9 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
   const rows = await database
     .select({
       ingredientId: ingredient.shortcode,
+      ingredientName: ingredient.name,
+      fdc: product.fdc_id,
+      hasLabelNutrition: sql<boolean>`${product.labelNutrition} IS NOT NULL`,
       rowId: product.id,
       hasMapping: exists(packageMapping),
       needsLabel: sql<boolean>`${product.labelNutrition} IS NULL AND ${hasLabel}`,
@@ -198,14 +226,11 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
     .where(
       and(
         notDeleted(product),
-        exists(recentRecipeUse),
+        or(exists(recentRecipeUse), exists(recentEntry)),
         notExists(reviewedGroup),
         or(
-          and(
-            notExists(packageMapping),
-            sql`${product.name} ~* '\\m(bag|pouch|box)\\M'`,
-          ),
-          and(isNull(product.labelNutrition), hasLabel),
+          and(notExists(packageMapping), sql`${product.name} ~ '[0-9]'`),
+          isNull(product.labelNutrition),
         ),
       ),
     )
@@ -221,6 +246,11 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
     db,
     rows.filter((r) => r.needsLabel).map((r) => r.rowId),
   );
+  const suggestions = await discoverFoods(
+    db,
+    rows.filter((row) => !row.hasLabelNutrition && !labels.has(row.rowId)),
+    usda,
+  );
   const groups = new Map<
     string,
     Array<{
@@ -228,19 +258,28 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
       source: string;
       packageAmount?: PackageAmount;
       label?: ProductLabelNutrition;
+      fdcId?: number;
+      servingGrams?: number;
     }>
   >();
   for (const row of rows) {
     const packageAmount = row.hasMapping ? null : singlePackageAmount(row.name);
     const label = labels.get(row.rowId);
-    if (!packageAmount && !label) continue;
+    const suggestion = suggestions.get(row.rowId);
+    if (!packageAmount && !label && !suggestion) continue;
     const group = groups.get(row.ingredientId) ?? [];
     if (group.length >= 20) continue;
     group.push({
       id: row.productId,
-      source: packageAmount
-        ? `Stored product title: “${row.name}”. Verify the single package net weight before approving.`
-        : (label?.source ?? "Package label"),
+      ...suggestion,
+      source: [
+        suggestion?.source,
+        packageAmount
+          ? `Stored product title: “${row.name}”. Verify the single package net weight before approving.`
+          : label?.source,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       ...(packageAmount ? { packageAmount } : {}),
       ...(label ? { label } : {}),
     });
@@ -248,13 +287,17 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
   }
   let staged = 0;
   for (const [ingredientId, products] of groups) {
-    const result = await stageNutritionRepair(db, {
-      ingredientId: parseShortcodeFor("ingredient", ingredientId),
-      products: products.map((item) => ({
-        ...item,
-        id: parseShortcodeFor("product", item.id),
-      })),
-    });
+    const result = await stageNutritionRepair(
+      db,
+      {
+        ingredientId: parseShortcodeFor("ingredient", ingredientId),
+        products: products.map((item) => ({
+          ...item,
+          id: parseShortcodeFor("product", item.id),
+        })),
+      },
+      usda,
+    );
     if (result.staged) staged += 1;
     if (staged >= MAX_GROUPS_PER_PASS) break;
   }

@@ -17,7 +17,7 @@ import {
   liveGrants,
   useBrowserCompanionOverview,
 } from "./browser-companion-data";
-import { ConnectBrowserForm } from "./connected-browsers";
+import { BrowserInstallHint } from "./connected-browsers";
 
 /** Order captures held for a person to check, from the Extraction review lane. */
 function useExtractionReviewCount() {
@@ -114,7 +114,7 @@ export function BrowserCompanionStatus({
               </Button>
             ) : null}
           </Row>
-          {live.length === 0 ? <ConnectBrowserForm compact /> : null}
+          {live.length === 0 ? <BrowserInstallHint compact /> : null}
         </Stack>
       )}
     </Section>

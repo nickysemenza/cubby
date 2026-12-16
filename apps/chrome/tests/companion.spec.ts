@@ -137,7 +137,8 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       return result?.result;
     }, PRODUCT_URL);
     expect(fromPage).toMatch(/^blocked: /u);
-    expect(fromPage).not.toContain(harness.mock.token);
+    expect(fromPage).not.toContain("installationId");
+    expect(fromPage).not.toContain(harness.mock.sessionCookieValue);
   } finally {
     await harness.cleanup();
   }
@@ -275,16 +276,24 @@ test("the popup shows live Cubby memory for a known product and fuzzy match requ
       product: {
         shortcode: "PRD-SYN27",
         name: "Synthetic Kettle",
+        productKind: "durable",
+        packageForm: null,
         purchaseCount: 2,
         lastPurchasedAt: "2026-01-15",
         lastPrice: 17.99,
+        lastPriceCurrency: "USD",
         lastUnitPrice: 17.99,
+        lastUnitQuantity: 1,
         lastPurchaseShortcode: null,
         stockCount: 2,
         stockUnit: "each",
+        stockUpdatedAt: "2026-12-01",
+        stockStale: false,
         primaryLocation: "Pantry",
         otherLocationCount: 0,
         stockLocations: [{ locationName: "Pantry", count: 2, unit: "each" }],
+        maintenanceHistory: [],
+        projectTools: [],
         hasCover: true,
       },
     });
@@ -314,16 +323,24 @@ test("the popup shows live Cubby memory for a known product and fuzzy match requ
       fuzzyProduct: {
         shortcode: "PRD-SYN88",
         name: "Synthetic Matte Kettle",
+        productKind: "durable",
+        packageForm: null,
         purchaseCount: 1,
         lastPurchasedAt: "2026-01-10",
         lastPrice: 18.5,
+        lastPriceCurrency: "USD",
         lastUnitPrice: 18.5,
+        lastUnitQuantity: 1,
         lastPurchaseShortcode: null,
         stockCount: 1,
         stockUnit: "each",
+        stockUpdatedAt: "2026-12-01",
+        stockStale: false,
         primaryLocation: "Kitchen",
         otherLocationCount: 0,
         stockLocations: [{ locationName: "Kitchen", count: 1, unit: "each" }],
+        maintenanceHistory: [],
+        projectTools: [],
         hasCover: false,
         confidence: 0.91,
       },

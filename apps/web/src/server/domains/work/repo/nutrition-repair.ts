@@ -1,5 +1,4 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { rawIngredientOutput } from "@cubby/schemas/ingredient-raw-read";
 import { unitMappingInput } from "@cubby/schemas/unitmapping";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, asc } from "drizzle-orm";
@@ -13,6 +12,7 @@ import {
   calculateFoodAmount,
   productServingGrams,
 } from "~/lib/meal-food-nutrition";
+import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -25,11 +25,14 @@ import {
   dismissNeedsYouByDedupeKey,
 } from "~/server/domains/needs-you/repo/needs-you";
 import { updateProduct } from "~/server/domains/product/repo/crud";
+import { loadAllGtins } from "~/server/domains/product/repo/gtin";
 import { loadStoredNutritionProducts } from "~/server/domains/product/repo/nutrition-facts";
 import { createAppError } from "~/server/errors/app-error";
 
 import { nutritionImpact } from "./nutrition-impact";
 import { labelEvidence } from "./nutrition-label-evidence";
+import type { FoodLookup } from "./nutrition-usda";
+import { matchesFood, servingText } from "./nutrition-usda";
 
 type Repair = z.output<typeof nutritionRepair>;
 type Choice = z.output<typeof repairSelection>;
@@ -41,7 +44,7 @@ const stale = () =>
   );
 const cluster = (id: string) => "nutrition-repair:" + id;
 
-async function inputs(db: Database, proposal: Repair) {
+async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
   const q = repositoryQueries(db);
   const [ing] = await q
     .select()
@@ -75,6 +78,40 @@ async function inputs(db: Database, proposal: Repair) {
       unitMappings: food.unitMappings.sort((a, b) => a.id.localeCompare(b.id)),
     };
   });
+  const links = proposal.products.filter((c) => c.fdcId != null);
+  const matches = new Map<
+    string,
+    NonNullable<(typeof foods)[number]["food"]>
+  >();
+  if (links.length) {
+    const gtins = await loadAllGtins(
+      db,
+      foods.map((f) => f.rowId),
+    );
+    const summaries = await usda?.findFoodsBatch(
+      links.map((c) => ({ kind: "fdc" as const, fdc_id: c.fdcId! })),
+    );
+    for (const [i, c] of links.entries()) {
+      const target = foods.find((f) => f.id === c.id);
+      const summary = summaries?.[i];
+      if (
+        !target ||
+        target.food ||
+        target.labelNutrition ||
+        identities.find((t) => t.id === target.rowId)?.fdc ||
+        !summary ||
+        summary.fdc_id !== c.fdcId ||
+        !matchesFood(
+          summary,
+          gtins.get(target.rowId) ?? [],
+          target.name,
+          ing.name,
+        )
+      )
+        throw stale();
+      matches.set(target.id, summary);
+    }
+  }
   const fromImages = proposal.products.filter((change) =>
     change.label?.source?.startsWith("Package label "),
   );
@@ -107,12 +144,35 @@ async function inputs(db: Database, proposal: Repair) {
     }
   }
   const stamp = await sha256Hex(
-    JSON.stringify([ing.updatedAt, identities, foods]),
+    JSON.stringify([ing.updatedAt, identities, foods, ...matches.values()]),
   );
-  return { ing, foods, stamp };
+  return { ing, foods, stamp, matches };
 }
 
 type Food = Awaited<ReturnType<typeof inputs>>["foods"][number];
+export const COUNT_UNITS = [
+  "each",
+  "whole",
+  "package",
+  "packages",
+  "pack",
+  "packs",
+  "pouch",
+  "pouches",
+  "bag",
+  "bags",
+  "box",
+  "boxes",
+  "bottle",
+  "jar",
+  "can",
+  "tin",
+  "tub",
+  "carton",
+  "sack",
+  "packet",
+  "container",
+];
 function patch(food: Food, change: Repair["products"][number]) {
   const hasUnit = (units: string[]) =>
     food.unitMappings.some((m) =>
@@ -123,8 +183,7 @@ function patch(food: Food, change: Repair["products"][number]) {
       (food.labelNutrition ||
         change.label.formulation ||
         change.label.inferredZeroNutrients?.length)) ||
-    (change.packageAmount &&
-      hasUnit(["each", "whole", "package", "bag", "pouch", "box"])) ||
+    (change.packageAmount && hasUnit(COUNT_UNITS)) ||
     (change.servingGrams &&
       (productServingGrams(food) != null || hasUnit(["serving", "servings"])))
   )
@@ -150,6 +209,7 @@ function patch(food: Food, change: Repair["products"][number]) {
       : []),
   ];
   return {
+    ...(change.fdcId ? { fdc_id: change.fdcId } : {}),
     ...(change.label
       ? {
           labelNutrition: {
@@ -171,10 +231,14 @@ function patch(food: Food, change: Repair["products"][number]) {
   };
 }
 
-export async function stageNutritionRepair(db: Database, raw: Repair) {
+export async function stageNutritionRepair(
+  db: Database,
+  raw: Repair,
+  usda?: FoodLookup,
+) {
   const proposal = nutritionRepair.parse(raw);
   return withMoneyLock(db, async (tx) => {
-    const { ing, foods, stamp } = await inputs(tx, proposal);
+    const { ing, foods, stamp } = await inputs(tx, proposal, usda);
     if (
       proposal.products.some((change) => {
         const food = foods.find((p) => p.id === change.id);
@@ -224,7 +288,7 @@ export async function stageNutritionRepair(db: Database, raw: Repair) {
   });
 }
 
-async function review(db: Database, choice: Choice) {
+async function review(db: Database, choice: Choice, usda?: FoodLookup) {
   const [row] = await repositoryQueries(db)
     .select()
     .from(needsYouQuestion)
@@ -236,7 +300,7 @@ async function review(db: Database, choice: Choice) {
     );
   if (!row || row.clusterKey !== cluster(row.primaryShortcode)) throw stale();
   const { proposal, stamp } = stored.parse(row.metadata);
-  const current = await inputs(db, proposal);
+  const current = await inputs(db, proposal, usda);
   if (current.stamp !== stamp || row.primaryEntityId !== current.ing.id)
     throw stale();
   const products = proposal.products.map((change) => {
@@ -258,6 +322,7 @@ async function review(db: Database, choice: Choice) {
     if (!data) return food;
     return {
       ...food,
+      food: current.matches.get(food.id) ?? food.food,
       labelNutrition: data.labelNutrition ?? food.labelNutrition,
       unitMappings: [
         ...food.unitMappings,
@@ -273,28 +338,21 @@ async function review(db: Database, choice: Choice) {
       ],
     };
   });
-  const naKinds = rawIngredientOutput.shape.naKinds.parse(current.ing.naKinds);
-  function describe(foods: Food[], value: number, unit: string) {
+
+  function describe(f: Food, value: number, unit: string) {
     const result = calculateFoodAmount(
       { value, unit },
-      { kind: "ingredient", ingredient: { naKinds, product: foods } },
+      { kind: "product", product: f },
     );
     const format = (e: typeof result.totals.nutrition.kcal, suffix: string) => {
       if (!("lower" in e)) return "Unknown " + suffix;
-      const c = e.coverage;
+
       const show = (n: number) => String(Math.round(n * 100) / 100);
       return (
         show(e.lower) +
         (e.upper != null && e.upper !== e.lower ? "–" + show(e.upper) : "") +
         " " +
         suffix +
-        (c?.alternativesTotal != null
-          ? " (" +
-            (c.alternativesCovered ?? 0) +
-            "/" +
-            c.alternativesTotal +
-            ")"
-          : "") +
         (e.status === "partial" ? " partial" : "")
       );
     };
@@ -303,14 +361,44 @@ async function review(db: Database, choice: Choice) {
       format(result.totals.nutrition.protein, "g protein"),
     ].join(" · ");
   }
-  const impact = await nutritionImpact(db, current.ing.id);
-  const comparisons = (["g", "serving", "each"] as const).map((unit) => {
-    const value = unit === "g" ? 100 : 1;
-    return {
-      basis: unit === "each" ? "1 package" : value + " " + unit,
-      before: describe(current.foods, value, unit),
-      after: describe(after, value, unit),
-    };
+  const impact = await nutritionImpact(
+    db,
+    current.ing.id,
+    writes.map((w) => w.food.rowId),
+  );
+  const comparisons = writes.flatMap(({ food }) => {
+    const updated = after.find((f) => f.id === food.id)!;
+    const change = proposal.products.find((p) => p.id === food.id)!;
+    function size(f: Food) {
+      const grams = productServingGrams(f);
+      return grams ? grams + " g" : f.food ? servingText(f.food) : null;
+    }
+    function serving(f: Food) {
+      const amount = size(f);
+      return (amount ? amount + " · " : "") + describe(f, 1, "serving");
+    }
+    const unit = updated.labelNutrition ? "g" : servingBasisUnit(updated.food);
+    const rows = [
+      {
+        basis: unit === "ml" ? "100 mL" : "100 g",
+        before: describe(food, 100, unit),
+        after: describe(updated, 100, unit),
+      },
+      { basis: "1 serving", before: serving(food), after: serving(updated) },
+    ];
+    const pack = change.packageAmount;
+    if (pack)
+      rows.push({
+        basis: "1 package",
+        before: "Weight unknown",
+        after:
+          pack.value +
+          " " +
+          pack.unit +
+          " · " +
+          describe(updated, pack.value, pack.unit),
+      });
+    return rows.map((row) => ({ ...row, productId: food.id }));
   });
   const revision = await sha256Hex(
     JSON.stringify([
@@ -323,16 +411,21 @@ async function review(db: Database, choice: Choice) {
   return { preview: { revision, products, comparisons, ...impact }, writes };
 }
 
-export async function previewNutritionRepair(db: Database, choice: Choice) {
-  return (await review(db, choice)).preview;
+export async function previewNutritionRepair(
+  db: Database,
+  choice: Choice,
+  usda?: FoodLookup,
+) {
+  return (await review(db, choice, usda)).preview;
 }
 export async function approveNutritionRepair(
   db: Database,
   actor: ActorContext,
   choice: Choice & { revision: string },
+  usda?: FoodLookup,
 ) {
   return withMoneyLock(db, async (tx) => {
-    const { preview, writes } = await review(tx, choice);
+    const { preview, writes } = await review(tx, choice, usda);
     if (!writes.length || preview.revision !== choice.revision) throw stale();
     if (
       !(await markNeedsYouAnswered(tx, {

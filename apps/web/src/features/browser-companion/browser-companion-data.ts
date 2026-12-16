@@ -15,10 +15,6 @@ export function useBrowserCompanionOverview() {
   return useQuery(browserCompanion.overview.queryOptions());
 }
 
-export function useCreateBrowserGrant() {
-  return useMutation(browserCompanion.createGrant.mutationOptions());
-}
-
 export function useRevokeBrowserGrant() {
   return useMutation(browserCompanion.revokeGrant.mutationOptions());
 }
@@ -50,8 +46,19 @@ export function useUpdateBrowserSettings() {
   );
 }
 
+const ACTIVE_BROWSER_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const isRecentlyActiveGrant = (
+  grant: BrowserCompanionGrantSummary,
+  nowMs = Date.now(),
+) => {
+  if (grant.revokedAt !== null || !grant.lastSeenAt) return false;
+  const seenMs = Date.parse(grant.lastSeenAt);
+  return Number.isFinite(seenMs) && nowMs - seenMs <= ACTIVE_BROWSER_WINDOW_MS;
+};
+
 export const liveGrants = (grants: readonly BrowserCompanionGrantSummary[]) =>
-  grants.filter((grant) => grant.revokedAt === null);
+  grants.filter((grant) => isRecentlyActiveGrant(grant));
 
 /** Whether a synced live browser grant lacks broad HTTPS host permission. */
 export function grantMissingAllSitesAccess(

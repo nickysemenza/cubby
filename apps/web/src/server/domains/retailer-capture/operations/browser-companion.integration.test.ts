@@ -22,22 +22,24 @@ import { requireActor } from "~/server/http/request-context";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
-  insertMemberGrant,
   lockCapture,
-  lookupGrant,
   memberAccounts,
+  resolveBrowserInstance,
   revokeMemberGrant,
   toBinding,
 } from "../repo/grants";
 import { updateMemberSettings } from "../repo/settings";
-import { createCaptureHandlers } from "./capture-endpoint";
+import {
+  BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+} from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { printedReceiptReader } from "./printed-receipt.fixtures";
 
 const ORIGIN = "https://cubby.example.test";
-const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+const EXTENSION = PINNED_CHROME_EXTENSION_ORIGIN;
 
 // Every member, Vendor, order number, item and amount here is synthetic.
 describe("Browser Companion", () => {
@@ -67,22 +69,33 @@ describe("Browser Companion", () => {
       vendorId: shop.id,
     });
     const member = { userId: actor.userId, ledgerPartyId: party.id };
-    const token = mintCaptureToken();
-    const tokenHash = await captureTokenHash(token);
-    const grant = await insertMemberGrant(
+    const installationId = crypto.randomUUID();
+    const resolved = await resolveBrowserInstance(
       db,
-      member,
-      "Synthetic laptop",
-      tokenHash,
+      actor.userId,
+      installationId,
+      { autoRegister: true, deviceLabel: "Synthetic laptop" },
     );
+    if (resolved.kind !== "active") throw new Error("Failed to register grant");
+    const grant = resolved.grant;
     const printed = new Map<string, Record<string, unknown>>();
     const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(db, {
-        extractOrder: printedReceiptReader(printed),
-      }),
+      captureDepsForDatabase(
+        db,
+        {
+          extractOrder: printedReceiptReader(printed),
+        },
+        {
+          authenticateSession: async (req) =>
+            req.headers.get("cookie") === `session=${actor.userId}`
+              ? { userId: actor.userId }
+              : null,
+        },
+      ),
     );
     const headers = {
-      authorization: `CubbyCapture ${token}`,
+      cookie: `session=${actor.userId}`,
+      [BROWSER_INSTANCE_HEADER]: installationId,
       origin: EXTENSION,
       "content-type": "application/json",
     };
@@ -121,7 +134,7 @@ describe("Browser Companion", () => {
       shopAccount,
       member,
       grant,
-      tokenHash,
+      installationId,
       printed,
       endpoint,
       getConfig,
@@ -164,9 +177,12 @@ describe("Browser Companion", () => {
       ),
     ).not.toContain(otherAccount.shortcode);
 
-    // The key was live when the request was authenticated, then revoked
-    // before the capture took its locks: nothing is written.
-    expect((await lookupGrant(t.db, t.tokenHash)).kind).toBe("active");
+    // The browser instance was live when the request was authenticated, then
+    // disabled before the capture took its locks: nothing is written.
+    expect(
+      (await resolveBrowserInstance(t.db, t.actor.userId, t.installationId))
+        .kind,
+    ).toBe("active");
     const [row] = await memberAccounts(t.db, t.member, {
       vendorIds: [t.market.id],
     });
@@ -358,10 +374,9 @@ describe("Browser Companion operations", () => {
     };
   }
 
-  it("issues, lists and revokes keys and writes defaults for the member only", async () => {
+  it("lists and disables browser instances and writes defaults for the member only", async () => {
     const { request, asRun, asAgent } = await memberRequest();
     const overview = await loadOperationHandler("browserCompanion.overview");
-    const create = await loadOperationHandler("browserCompanion.createGrant");
     const revoke = await loadOperationHandler("browserCompanion.revokeGrant");
     const update = await loadOperationHandler(
       "browserCompanion.updateSettings",
@@ -371,52 +386,30 @@ describe("Browser Companion operations", () => {
       ok: false,
       error: { reason: "HOUSEHOLD_MEMBER_REQUIRED" },
     };
-    const label = { deviceLabel: "Synthetic studio Chrome" };
-    expect(await create({ data: label, request: asRun })).toMatchObject(
-      refused,
-    );
-    expect(await create({ data: label, request: asAgent })).toMatchObject(
-      refused,
-    );
     expect(
       await update({
         data: { deniedDomains: ["blocked.example.test"] },
         request: asRun,
       }),
     ).toMatchObject(refused);
+    expect(
+      await update({
+        data: { deniedDomains: ["blocked.example.test"] },
+        request: asAgent,
+      }),
+    ).toMatchObject(refused);
 
-    const keyedHeaders = new Headers(request.headers);
-    keyedHeaders.set("idempotency-key", "synthetic-create-grant-key");
-    const created = await create({
-      data: label,
-      request: {
-        ...request,
-        headers: keyedHeaders,
-        principal: {
-          ...request.principal,
-          context: { ...request.principal.context, headers: keyedHeaders },
-        },
-      },
-    });
-    if (!created.ok) throw new Error("Member could not issue a key");
-    const issued = created.data as {
-      grant: { id: string; deviceLabel: string };
-      connectionCode: string;
-    };
-    expect(issued.grant.deviceLabel).toBe("Synthetic studio Chrome");
-    // The code points the extension at the server-established origin, never a
-    // spoofed x-forwarded-host, and never persists plaintext codes in the
-    // replay ledger even when Idempotency-Key is sent.
-    const [, encodedOrigin] = issued.connectionCode.split(".");
-    expect(Buffer.from(encodedOrigin!, "base64url").toString()).toBe(
-      "https://cubby.example.test",
+    const installationId = crypto.randomUUID();
+    const resolved = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      installationId,
+      { autoRegister: true, deviceLabel: "Synthetic studio Chrome" },
     );
-    const { runOperation } = await import("~/server/db/schema");
-    const replayRows = await repositoryQueries(ctx.db)
-      .select({ id: runOperation.id })
-      .from(runOperation)
-      .where(eq(runOperation.operationId, "synthetic-create-grant-key"));
-    expect(replayRows).toEqual([]);
+    if (resolved.kind !== "active")
+      throw new Error("Could not auto-register browser instance");
+    const issued = { grant: resolved.grant };
+    expect(issued.grant.deviceLabel).toBe("Synthetic studio Chrome");
 
     const updated = await update({
       data: { deniedDomains: ["blocked.example.test"] },

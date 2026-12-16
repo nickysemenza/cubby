@@ -1529,8 +1529,8 @@ async function seedDeletePolicyStagingRows(
         .values({
           userId,
           ledgerPartyId,
+          installationId: crypto.randomUUID(),
           deviceLabel: "Synthetic browser",
-          tokenHash: "a".repeat(64),
         })
         .returning({ id: browserCompanionGrant.id });
       await getDb(db).insert(browserMediaReservation).values({

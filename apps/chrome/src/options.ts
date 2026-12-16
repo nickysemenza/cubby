@@ -25,10 +25,15 @@ import type {
   RunUndoResponse,
   SearchResponse,
   Stage,
+  StatementDiffResponse,
 } from "./api.ts";
 import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
-import { CAPTURE_ORIGINS, UPDATER_ENABLED } from "./capture-origins.ts";
+import {
+  ALLOW_LOCAL_ORIGINS,
+  CAPTURE_ORIGINS,
+  UPDATER_ENABLED,
+} from "./capture-origins.ts";
 import {
   BROAD_ORIGINS,
   hasBroadAccess,
@@ -41,7 +46,8 @@ import { displayDomain } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type DebugSnapshot, type Detected } from "./messages.ts";
 import {
-  parseConnectionCode,
+  ensureDefaultConnection,
+  isAllowedCaptureOrigin,
   readSession,
   readState,
   setPaused,
@@ -58,10 +64,12 @@ const byId = <T extends HTMLElement>(id: string) =>
 const connectionStatus = byId("connection-status");
 const connectionDot = byId("connection-dot");
 const connectPanel = byId("connect-panel");
-const connectOneClick = byId<HTMLAnchorElement>("connect-one-click");
-const manualConnect = byId<HTMLDetailsElement>("manual-connect");
-const connectForm = byId<HTMLFormElement>("connect-form");
-const codeInput = byId<HTMLInputElement>("connection-code");
+const signinLink = byId<HTMLAnchorElement>("signin-link");
+const retrySyncBtn = byId<HTMLButtonElement>("retry-sync");
+const reenableBrowserBtn = byId<HTMLButtonElement>("reenable-browser");
+const devOriginRow = byId("dev-origin-row");
+const devOriginForm = byId<HTMLFormElement>("dev-origin-form");
+const devOriginInput = byId<HTMLInputElement>("dev-origin-input");
 const connectError = byId<HTMLParagraphElement>("connect-error");
 const account = byId("account");
 const manage = byId<HTMLAnchorElement>("manage");
@@ -263,6 +271,7 @@ type ContextState =
 type PageInfo = {
   tab: chrome.tabs.Tab;
   url: string;
+  connKey: string | null;
   denied: boolean;
   detected: Detected | null;
   context: PageContext | null;
@@ -272,6 +281,8 @@ type PageInfo = {
 let page: PageInfo | null = null;
 let pageRevision = 0;
 let liveRunStatus: RunStatusResponse | null = null;
+const liveRunStatusByCode = new Map<string, RunStatusResponse>();
+const lastRunProposalStatusByCode = new Map<string, string | null>();
 let runPollTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** The tab the popup describes: the active tab, unless it is this page. */
@@ -331,22 +342,47 @@ function hasContextMatch(context: PageContext | null): boolean {
   );
 }
 
+async function resolveLoadPageTab(pinnedTab?: {
+  id: number;
+  url: string;
+  rev: number;
+}): Promise<chrome.tabs.Tab | null> {
+  if (!pinnedTab) return currentTab();
+  if (pinnedTab.rev !== pageRevision) return null;
+  const tab = await chrome.tabs.get(pinnedTab.id).catch(() => null);
+  if (
+    pinnedTab.rev !== pageRevision ||
+    !tab?.active ||
+    tab.id !== pinnedTab.id ||
+    tab.url !== pinnedTab.url
+  ) {
+    return null;
+  }
+  return tab;
+}
+
 /** Reads the current page, with explicit revision-guarded context states. */
 async function loadPage(
   state: ExtensionState,
-  options: { mode?: "active" | "known_only" } = {},
+  options: {
+    mode?: "active" | "known_only";
+    pinnedTab?: { id: number; url: string; rev: number };
+  } = {},
 ) {
   const mode = options.mode ?? "active";
-  const tab = await currentTab();
+  const pinnedTab = options.pinnedTab;
+  const tab = await resolveLoadPageTab(pinnedTab);
+  if (pinnedTab && !tab) return;
   const connection = state.connection;
   if (
     !tab?.url ||
     tab.id === undefined ||
     !connection ||
     connection.refusedAt ||
+    connection.signedOut ||
     !isConfigFresh(state.config)
   ) {
-    if (isSidePanel) {
+    if (isSidePanel && !pinnedTab) {
       page = null;
       await render();
     }
@@ -360,7 +396,7 @@ async function loadPage(
     (parsedTabUrl.protocol !== "https:" && parsedTabUrl.protocol !== "http:") ||
     parsedTabUrl.origin === connection.origin
   ) {
-    if (isSidePanel) {
+    if (isSidePanel && !pinnedTab) {
       page = null;
       await render();
     }
@@ -368,6 +404,10 @@ async function loadPage(
   }
   const denied = isDenied(url, state);
   const rev = ++pageRevision;
+  const connKey = connectionKeyOf(
+    connection,
+    state.config?.config.grant.id ?? null,
+  );
   const knownOffline =
     mode === "known_only"
       ? await isKnownUrlOffline(state.config?.config, url)
@@ -377,6 +417,7 @@ async function loadPage(
   const info: PageInfo = {
     tab,
     url,
+    connKey,
     denied,
     detected: null,
     context: null,
@@ -420,21 +461,54 @@ async function loadPage(
 async function loadContext(info: PageInfo, rev = pageRevision) {
   const state = await readState();
   const { connection } = state;
+  const liveConnKey = connectionKeyOf(
+    connection && !connection.refusedAt && !connection.signedOut
+      ? connection
+      : null,
+    state.config?.config.grant.id ?? null,
+  );
   if (
+    rev !== pageRevision ||
+    state.paused ||
     !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    (info.connKey !== null && liveConnKey !== info.connKey) ||
     !info.detected ||
     info.detected.challenge ||
     info.detected.multiRecord ||
     !isHttpsUrl(info.detected.pageUrl) ||
     isDenied(info.detected.pageUrl, state)
   ) {
-    info.contextState = "unmatched";
+    info.contextState = state.paused ? "idle" : "unmatched";
     return;
+  }
+  if (info.tab.id !== undefined) {
+    const liveTab = await chrome.tabs.get(info.tab.id).catch(() => null);
+    if (rev !== pageRevision || !liveTab?.url || liveTab.url !== info.url) {
+      return;
+    }
   }
   const response = await cubby<PageContext>(connection, "context", {
     body: contextRequest(info.detected),
   }).catch(() => null);
   if (rev !== pageRevision) return;
+  const postState = await readState();
+  const postConnKey = connectionKeyOf(
+    postState.connection &&
+      !postState.connection.refusedAt &&
+      !postState.connection.signedOut
+      ? postState.connection
+      : null,
+    postState.config?.config.grant.id ?? null,
+  );
+  if (
+    rev !== pageRevision ||
+    postState.paused ||
+    (info.connKey !== null && postConnKey !== info.connKey)
+  ) {
+    return;
+  }
   if (response?.ok) {
     info.context = response.body;
     info.contextState = hasContextMatch(response.body)
@@ -457,6 +531,44 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   }
 }
 
+function isRefreshedProposalStatus(status: string | null | undefined): boolean {
+  return (
+    status === "applied" ||
+    status === "partially_applied" ||
+    status === "reverted"
+  );
+}
+
+async function refreshCurrentPageAfterMutation() {
+  // Never auto-transmit an unconfirmed/deferred tab or a tab the member
+  // switched to after the last explicit context check.
+  if (
+    !page ||
+    page.denied ||
+    page.tab.id === undefined ||
+    (page.contextState !== "matched" && page.contextState !== "unmatched")
+  ) {
+    return;
+  }
+  const expectedTabId = page.tab.id;
+  const expectedUrl = page.url;
+  const expectedRev = pageRevision;
+  const st = await readState();
+  if (
+    expectedRev !== pageRevision ||
+    st.paused ||
+    !st.connection ||
+    st.connection.refusedAt ||
+    st.connection.signedOut
+  ) {
+    return;
+  }
+  await loadPage(st, {
+    mode: "active",
+    pinnedTab: { id: expectedTabId, url: expectedUrl, rev: expectedRev },
+  });
+}
+
 async function pollActiveRunOnce() {
   if (runPollTimer !== null) {
     clearTimeout(runPollTimer);
@@ -466,18 +578,107 @@ async function pollActiveRunOnce() {
   const activeRun = session.activeRun;
   if (!activeRun) {
     liveRunStatus = null;
+    liveRunStatusByCode.clear();
     return;
   }
-  const status = await sendToWorker<RunStatusResponse | null>({
-    type: "run-status",
-    runShortcode: activeRun.runShortcode,
-  }).catch(() => null);
-  if (status) {
-    liveRunStatus = status;
-    await render();
-    if (status.status === "running") {
-      runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
+  const activeCodes = new Set(session.activeRuns.map((r) => r.runShortcode));
+  for (const code of liveRunStatusByCode.keys()) {
+    if (!activeCodes.has(code)) {
+      liveRunStatusByCode.delete(code);
+      lastRunProposalStatusByCode.delete(code);
     }
+  }
+  const toPoll = session.activeRuns.filter(
+    (r) => r.runShortcode === activeRun.runShortcode || !r.terminal,
+  );
+  const results = await Promise.all(
+    toPoll.map((r) =>
+      sendToWorker<RunStatusResponse | null>({
+        type: "run-status",
+        runShortcode: r.runShortcode,
+      }).catch(() => null),
+    ),
+  );
+  let anyRunning = false;
+  let shouldRefreshPage = false;
+  for (const status of results) {
+    if (!status) continue;
+    liveRunStatusByCode.set(status.runShortcode, status);
+    if (status.runShortcode === activeRun.runShortcode) {
+      liveRunStatus = status;
+    }
+    if (status.status === "running") {
+      anyRunning = true;
+    }
+    const nextProposalStatus = status.pendingProposal?.status ?? null;
+    const prevProposalStatus = lastRunProposalStatusByCode.get(
+      status.runShortcode,
+    );
+    if (
+      prevProposalStatus !== undefined &&
+      prevProposalStatus !== nextProposalStatus &&
+      isRefreshedProposalStatus(nextProposalStatus)
+    ) {
+      shouldRefreshPage = true;
+    }
+    lastRunProposalStatusByCode.set(status.runShortcode, nextProposalStatus);
+  }
+  await render();
+  if (shouldRefreshPage) {
+    void refreshCurrentPageAfterMutation();
+  }
+  if (anyRunning) {
+    runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
+  }
+}
+
+function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
+  lastSearchConnectionKey = currentConnKey;
+  clearSearch();
+  ++projectSaveSearchSeq;
+  if (projectSaveSearchTimer !== null) {
+    clearTimeout(projectSaveSearchTimer);
+    projectSaveSearchTimer = null;
+  }
+  projectSaveKey = "";
+  selectedProjectSaveTarget = null;
+  projectSaveContext = null;
+  const projectSaveSearchEl = document.getElementById(
+    "project-save-search",
+  ) as HTMLInputElement | null;
+  if (projectSaveSearchEl) projectSaveSearchEl.value = "";
+  const projectSaveResultsEl = document.getElementById("project-save-results");
+  if (projectSaveResultsEl) {
+    projectSaveResultsEl.hidden = true;
+    projectSaveResultsEl.replaceChildren();
+  }
+  ++statementAccountsSeq;
+  ++statementCompareSeq;
+  statementAccountsLoadedForConn = null;
+  statementAccountsCache = [];
+  statementDrawerKey = "";
+  statementContext = null;
+  populateStatementAccounts([]);
+  const stmtResults = document.getElementById("statement-results");
+  if (stmtResults) {
+    stmtResults.hidden = true;
+    stmtResults.replaceChildren();
+  }
+  const stmtStatus = document.getElementById("statement-status");
+  if (stmtStatus) {
+    stmtStatus.hidden = true;
+    stmtStatus.textContent = "";
+    stmtStatus.classList.remove("problem");
+  }
+  liveRunStatus = null;
+  liveRunStatusByCode.clear();
+  lastRunProposalStatusByCode.clear();
+  if (!currentConnKey || (page && page.connKey !== currentConnKey)) {
+    ++pageRevision;
+    page = null;
+    debugSnapshot = null;
+    debugUrl = null;
+    memoryOutcome = null;
   }
 }
 
@@ -488,50 +689,65 @@ async function render() {
   const session = await readSession();
   const { connection } = state;
   if (version !== revision) return;
-  const usable = Boolean(connection && !connection.refusedAt);
+  const usable = Boolean(
+    connection && !connection.refusedAt && !connection.signedOut,
+  );
   const config = state.config?.config ?? null;
-  connectPanel.hidden = usable;
-  const primaryOrigin = CAPTURE_ORIGINS[0] ?? null;
+  const primaryOrigin = connection?.origin ?? CAPTURE_ORIGINS[0] ?? null;
+  const needsSignIn = Boolean(
+    !connection || connection.signedOut || (!connection.refusedAt && !config),
+  );
+  const isDisabled = Boolean(connection?.refusedAt);
+  connectPanel.hidden = usable && !!config;
+  signinLink.hidden = !primaryOrigin || isDisabled;
   if (primaryOrigin) {
-    connectOneClick.hidden = false;
-    connectOneClick.href = new URL(
-      "/settings/connections?connectChrome=1#browser-companion",
-      primaryOrigin,
-    ).href;
-  } else {
-    connectOneClick.hidden = true;
-    manualConnect.open = true;
+    signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
   }
-  byId("settings").hidden = !connection;
-  manage.hidden = !connection;
-  if (connection)
+  retrySyncBtn.hidden = !connection || isDisabled || (usable && !!config);
+  reenableBrowserBtn.hidden = !isDisabled;
+  devOriginRow.hidden = !ALLOW_LOCAL_ORIGINS;
+  if (
+    ALLOW_LOCAL_ORIGINS &&
+    document.activeElement !== devOriginInput &&
+    connection?.origin
+  ) {
+    devOriginInput.value = connection.origin;
+  }
+  byId("settings").hidden = !connection && !ALLOW_LOCAL_ORIGINS;
+  manage.hidden = !primaryOrigin;
+  if (primaryOrigin)
     manage.href = new URL(
       "/settings/connections#browser-companion",
-      connection.origin,
+      primaryOrigin,
     ).href;
-  pauseRow.hidden = !usable;
+  pauseRow.hidden = !usable || !config;
   pause.checked = state.paused;
   const liveReady = usable && !state.paused && !!config;
   connectionStatus.classList.toggle("on", liveReady);
   connectionDot.classList.toggle("on", liveReady);
   connectionDot.classList.toggle("warn", usable && state.paused);
   const usableConn = usable && config ? connection : null;
-  const currentConnKey = connectionKeyOf(usableConn);
+  const currentConnKey = connectionKeyOf(usableConn, config?.grant.id ?? null);
   activeSearchConnection = usableConn;
   if (currentConnKey !== lastSearchConnectionKey) {
-    lastSearchConnectionKey = currentConnKey;
-    clearSearch();
+    resetMemberCachesOnConnectionChange(currentConnKey);
   }
   searchSection.hidden = !usable || !config;
   connectionStatus.textContent = !connection
-    ? "Not connected."
-    : connection.refusedAt
-      ? "Stopped: " + connection.refusal
-      : !config
-        ? "Connection unavailable"
-        : state.paused
-          ? "Connected · Paused"
-          : "Connected";
+    ? ALLOW_LOCAL_ORIGINS
+      ? "Select a Cubby server"
+      : "Not configured"
+    : isDisabled
+      ? "Disabled: " + (connection.refusal ?? "Disabled in Cubby")
+      : connection.signedOut
+        ? "Sign in to Cubby"
+        : !config
+          ? needsSignIn
+            ? "Sign in to Cubby"
+            : "Connection unavailable"
+          : state.paused
+            ? "Connected · Paused"
+            : "Connected";
   account.hidden = !usable || !config;
   account.textContent = config
     ? [connection?.deviceLabel ?? config.grant.deviceLabel, config.member.name]
@@ -556,6 +772,8 @@ function renderUpdater() {
   const bannerText = byId("update-banner-text");
   const bannerMsg = byId("update-banner-msg");
   const checkRow = byId("updater-check-row");
+  const inlineReload = byId<HTMLButtonElement>("updater-inline-reload");
+  const inlineMsg = byId("updater-inline-msg");
   const statusText = byId("updater-status-text");
   const devRow = byId("updater-dev-row");
   const devLabel = byId("updater-dev-label");
@@ -564,6 +782,8 @@ function renderUpdater() {
     banner.hidden = true;
     checkRow.hidden = true;
     devRow.hidden = true;
+    inlineReload.hidden = true;
+    inlineMsg.hidden = true;
     return;
   }
 
@@ -573,11 +793,14 @@ function renderUpdater() {
     updaterStatus.stagedVersion !== updaterStatus.runningVersion,
   );
   banner.hidden = !hasStaged;
+  inlineReload.hidden = !hasStaged;
   if (hasStaged) {
     bannerText.textContent = `Update ${updaterStatus.stagedVersion} ready`;
   }
   bannerMsg.hidden = !updaterMessage;
   bannerMsg.textContent = updaterMessage ?? "";
+  inlineMsg.hidden = !updaterMessage;
+  inlineMsg.textContent = updaterMessage ?? "";
 
   if (updaterStatus.status === "up_to_date") {
     statusText.textContent = `Up to date (v${updaterStatus.runningVersion})`;
@@ -749,6 +972,9 @@ function triggerRunUndo(
           problem: false,
         };
       }
+      if (res?.ok && res.result.undoneCount > 0) {
+        void refreshCurrentPageAfterMutation();
+      }
       void pollActiveRunOnce();
       void render();
     });
@@ -803,6 +1029,9 @@ function triggerRunDecision(
                 : "Could not reject proposal."),
             problem: true,
           };
+      if (res?.ok && decision === "approved") {
+        void refreshCurrentPageAfterMutation();
+      }
       void pollActiveRunOnce();
       void render();
     });
@@ -1286,6 +1515,49 @@ function buildRunActionBar(options: {
   return actions;
 }
 
+function buildRunSwitcher(
+  session: SessionState,
+  activeShortcode: string,
+): HTMLElement {
+  const switcher = element("div", { className: "run-switcher" });
+  for (const item of session.activeRuns) {
+    const itemStatus = liveRunStatusByCode.get(item.runShortcode);
+    const isSelected = item.runShortcode === activeShortcode;
+    const tabBtn = element("button", {
+      className: isSelected ? "run-tab active" : "run-tab",
+    });
+    tabBtn.type = "button";
+    const dotCls =
+      itemStatus?.pendingProposal?.status === "proposed" ||
+      itemStatus?.pendingIntervention
+        ? "run-tab-dot warn"
+        : itemStatus?.status === "completed" || item.terminal
+          ? "run-tab-dot done"
+          : "run-tab-dot live";
+    tabBtn.append(
+      element("span", { className: dotCls }),
+      element("span", {
+        className: "run-tab-label",
+        text: item.targetLabel || item.runShortcode,
+      }),
+    );
+    tabBtn.addEventListener("click", () => {
+      if (isSelected) return;
+      liveRunStatus = liveRunStatusByCode.get(item.runShortcode) ?? null;
+      lastRenderedRunSig = "";
+      void sendToWorker({
+        type: "select-active-run",
+        runShortcode: item.runShortcode,
+      }).then(() => {
+        void render();
+        void pollActiveRunOnce();
+      });
+    });
+    switcher.append(tabBtn);
+  }
+  return switcher;
+}
+
 function renderActiveRun(state: ExtensionState, session: SessionState) {
   const section = byId("active-run-section");
   const card = byId("active-run");
@@ -1302,7 +1574,8 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   section.hidden = false;
 
   const status =
-    liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null;
+    liveRunStatusByCode.get(run.runShortcode) ??
+    (liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null);
   const proposal = status?.pendingProposal ?? null;
   syncRunProposalSelection(run.runShortcode, proposal);
 
@@ -1320,8 +1593,18 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
       ? runActionMessage
       : null;
 
+  const runsSummary = session.activeRuns.map((r) => ({
+    code: r.runShortcode,
+    label: r.targetLabel,
+    terminal: Boolean(r.terminal),
+    status: liveRunStatusByCode.get(r.runShortcode)?.status ?? null,
+    proposal:
+      liveRunStatusByCode.get(r.runShortcode)?.pendingProposal?.status ?? null,
+  }));
+
   const sig = JSON.stringify({
     code: run.runShortcode,
+    runsSummary,
     status,
     msgForRun,
     runActionBusy,
@@ -1334,6 +1617,10 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   if (sig === lastRenderedRunSig && card.childElementCount > 0) return;
   lastRenderedRunSig = sig;
   card.replaceChildren();
+
+  if (session.activeRuns.length > 1) {
+    card.append(buildRunSwitcher(session, run.runShortcode));
+  }
 
   const badge = runStatusBadge(status);
   const header = element("div", { className: "run-header" });
@@ -1348,16 +1635,24 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   });
   dismiss.type = "button";
   dismiss.addEventListener("click", () => {
-    liveRunStatus = null;
-    runActionMessage = null;
+    liveRunStatusByCode.delete(run.runShortcode);
+    lastRunProposalStatusByCode.delete(run.runShortcode);
+    if (liveRunStatus?.runShortcode === run.runShortcode) {
+      liveRunStatus = null;
+    }
+    if (runActionMessage?.runShortcode === run.runShortcode) {
+      runActionMessage = null;
+    }
     lastRenderedRunSig = "";
     lastRunProposalKey = null;
     selectedRunActionIds.clear();
-    if (runPollTimer !== null) {
-      clearTimeout(runPollTimer);
-      runPollTimer = null;
-    }
-    void sendToWorker({ type: "dismiss-active-run" }).then(() => render());
+    void sendToWorker({
+      type: "dismiss-active-run",
+      runShortcode: run.runShortcode,
+    }).then(() => {
+      void render();
+      void pollActiveRunOnce();
+    });
   });
   header.append(titleWrap, dismiss);
   card.append(header);
@@ -1867,6 +2162,8 @@ function launchInvestigate(options: {
   targetKind: "purchase" | "vendor_account" | "product";
   shortcode: string;
   url?: string;
+  focusOrderIds?: string[];
+  focusPurchaseShortcodes?: string[];
   targetLabel: string;
   button: HTMLButtonElement;
   info: PageInfo;
@@ -1889,6 +2186,15 @@ function launchInvestigate(options: {
     targetKind: options.targetKind,
     shortcode: options.shortcode,
     ...(options.url ? { url: options.url } : {}),
+    ...(options.info.tab.id !== undefined
+      ? { tabId: options.info.tab.id }
+      : {}),
+    ...(options.focusOrderIds?.length
+      ? { focusOrderIds: options.focusOrderIds }
+      : {}),
+    ...(options.focusPurchaseShortcodes?.length
+      ? { focusPurchaseShortcodes: options.focusPurchaseShortcodes }
+      : {}),
     targetLabel: options.targetLabel,
   })
     .catch(() => null)
@@ -2018,29 +2324,58 @@ function formatStockLocations(
 function formatPriceDelta(
   pagePrice: number | undefined,
   pageCurrency: string | undefined,
-  lastUnitPrice: number | null | undefined,
+  product: NonNullable<PageContext["product"]>,
 ): { text: string; tone?: "pos" | "warn" } | null {
-  if (lastUnitPrice == null || !Number.isFinite(lastUnitPrice)) return null;
-  const lastFmt = money(lastUnitPrice);
-  if (!lastFmt) return null;
-  if (
-    pagePrice === undefined ||
-    (pageCurrency && pageCurrency.toUpperCase() !== "USD")
-  ) {
-    return { text: `${lastFmt} last paid` };
+  const recordedCurrency = (product.lastPriceCurrency ?? "USD").toUpperCase();
+  const observedCurrency = (pageCurrency ?? "USD").toUpperCase();
+  const unitPrice = product.lastUnitPrice;
+  const lineTotal = product.lastPrice;
+
+  // Never compare an unknown-quantity line total against a single-unit listing
+  // price — only compare when an explicit per-unit price and matching currency exist.
+  if (unitPrice == null || !Number.isFinite(unitPrice)) {
+    if (lineTotal == null || !Number.isFinite(lineTotal)) return null;
+    const fmt =
+      recordedCurrency === "USD"
+        ? money(lineTotal)
+        : `${recordedCurrency} ${lineTotal.toFixed(2)}`;
+    return fmt ? { text: `${fmt} last line total` } : null;
   }
-  const diff = Math.round((pagePrice - lastUnitPrice) * 100) / 100;
+
+  const lastFmt =
+    recordedCurrency === "USD"
+      ? money(unitPrice)
+      : `${recordedCurrency} ${unitPrice.toFixed(2)}`;
+  if (!lastFmt) return null;
+  const qtySuffix =
+    product.lastUnitQuantity && product.lastUnitQuantity !== 1
+      ? `/unit (qty ${product.lastUnitQuantity})`
+      : "";
+
+  if (pagePrice === undefined || recordedCurrency !== observedCurrency) {
+    return { text: `${lastFmt}${qtySuffix} last paid` };
+  }
+
+  const pageFmt =
+    observedCurrency === "USD"
+      ? money(pagePrice)
+      : `${observedCurrency} ${pagePrice.toFixed(2)}`;
+  const diff = Math.round((pagePrice - unitPrice) * 100) / 100;
+  const diffFmt =
+    observedCurrency === "USD"
+      ? money(Math.abs(diff))
+      : `${observedCurrency} ${Math.abs(diff).toFixed(2)}`;
   if (Math.abs(diff) < 0.01) {
-    return { text: `${money(pagePrice)} · Same as last paid`, tone: "pos" };
+    return { text: `${pageFmt} · Same as last paid${qtySuffix}`, tone: "pos" };
   }
   if (diff < 0) {
     return {
-      text: `${money(pagePrice)} · ${money(Math.abs(diff))} lower than ${lastFmt}`,
+      text: `${pageFmt} · ${diffFmt} lower than ${lastFmt}${qtySuffix}`,
       tone: "pos",
     };
   }
   return {
-    text: `${money(pagePrice)} · ${money(diff)} higher than ${lastFmt}`,
+    text: `${pageFmt} · ${diffFmt} higher than ${lastFmt}${qtySuffix}`,
     tone: "warn",
   };
 }
@@ -2255,13 +2590,77 @@ function renderOrderListMemory(
   }
   memory.append(facts);
 
+  if (diff.missingOrderIds.length > 0 || diff.gapShortcodes.length > 0) {
+    const detailWrap = element("div", { className: "order-diff-lists" });
+    if (diff.missingOrderIds.length > 0) {
+      const group = element("div", { className: "order-diff-group" });
+      group.append(
+        element("span", {
+          className: "order-diff-label",
+          text: "Missing orders",
+        }),
+      );
+      const chips = element("div", { className: "order-diff-chips" });
+      const shown = diff.missingOrderIds.slice(0, 6);
+      for (const orderId of shown) {
+        chips.append(
+          element("span", {
+            className: "order-diff-chip warn",
+            text: `#${orderId}`,
+          }),
+        );
+      }
+      const omitted = Math.max(0, diff.missingCount - shown.length);
+      if (omitted > 0) {
+        chips.append(
+          element("span", {
+            className: "order-diff-chip muted",
+            text: `+${omitted} more`,
+          }),
+        );
+      }
+      group.append(chips);
+      detailWrap.append(group);
+    }
+    if (diff.gapShortcodes.length > 0) {
+      const group = element("div", { className: "order-diff-group" });
+      group.append(
+        element("span", {
+          className: "order-diff-label",
+          text: "Needs repair",
+        }),
+      );
+      const chips = element("div", { className: "order-diff-chips" });
+      const shown = diff.gapShortcodes.slice(0, 5);
+      for (const code of shown) {
+        chips.append(
+          link(
+            new URL(`/lookup/${encodeURIComponent(code)}`, origin).href,
+            code,
+            "order-diff-chip link",
+          ),
+        );
+      }
+      const omitted = Math.max(0, diff.gapCount - shown.length);
+      if (omitted > 0) {
+        chips.append(
+          element("span", {
+            className: "order-diff-chip muted",
+            text: `+${omitted} more`,
+          }),
+        );
+      }
+      group.append(chips);
+      detailWrap.append(group);
+    }
+    memory.append(detailWrap);
+  }
+
   if (vendorAcct) {
     const actions = element("div", { className: "actions memory-actions" });
+    const hasWork = diff.missingCount > 0 || diff.gapCount > 0;
     const investigate = element("button", {
-      text:
-        diff.missingCount > 0 || diff.gapCount > 0
-          ? "Review order gaps"
-          : "Review order history",
+      text: hasWork ? "Fix visible orders" : "Review order history",
     });
     investigate.type = "button";
     investigate.id = "memory-investigate";
@@ -2272,6 +2671,12 @@ function renderOrderListMemory(
         targetKind: "vendor_account",
         shortcode: vendorAcct.shortcode,
         ...(safePageUrl ? { url: safePageUrl } : {}),
+        ...(diff.missingOrderIds.length > 0
+          ? { focusOrderIds: diff.missingOrderIds }
+          : {}),
+        ...(diff.gapShortcodes.length > 0
+          ? { focusPurchaseShortcodes: diff.gapShortcodes }
+          : {}),
         targetLabel: vendorAcct.vendorName,
         button: investigate,
         info,
@@ -2295,7 +2700,7 @@ function renderProductMemory(
   const priceDelta = formatPriceDelta(
     info.detected?.pagePrice,
     info.detected?.pageCurrency,
-    product.lastUnitPrice ?? product.lastPrice,
+    product,
   );
   const top = element("div", { className: "memory-top" });
   const badges = element("div", { className: "memory-badges" });
@@ -2308,6 +2713,9 @@ function renderProductMemory(
       }),
     );
   }
+  if (product.productKind === "durable") {
+    badges.append(element("span", { className: "pill", text: "Durable" }));
+  }
   top.append(
     badges,
     element("strong", { className: "memory-code", text: product.shortcode }),
@@ -2316,7 +2724,22 @@ function renderProductMemory(
 
   const facts = element("div", { className: "fact-grid" });
   addFact(facts, "Product", product.name);
-  if (stock) addFact(facts, "On hand", stock);
+  if (stock) {
+    const dated = shortDate(product.stockUpdatedAt);
+    const stockText = product.stockStale
+      ? dated
+        ? `${stock} · as of ${dated} (re-verify)`
+        : `${stock} · undated (re-verify)`
+      : dated
+        ? `${stock} · verified ${dated}`
+        : stock;
+    addFact(
+      facts,
+      "On hand",
+      stockText,
+      product.stockStale ? "warn" : undefined,
+    );
+  }
   if (product.purchaseCount > 0) {
     const histWrap = element("span");
     const summary = [
@@ -2341,6 +2764,45 @@ function renderProductMemory(
     addFact(facts, "History", histWrap);
   }
   if (priceDelta) addFact(facts, "Price", priceDelta.text, priceDelta.tone);
+  if (product.maintenanceHistory.length > 0) {
+    const list = element("div", { className: "product-sublist" });
+    for (const item of product.maintenanceHistory.slice(0, 3)) {
+      const row = element("div", { className: "product-subitem" });
+      row.append(item.name);
+      const metaParts = [
+        shortDate(item.lastCompletedOn)
+          ? `last ${shortDate(item.lastCompletedOn)}`
+          : `${item.completionCount}×`,
+        item.medianIntervalDays
+          ? `every ~${Math.round(item.medianIntervalDays)}d`
+          : null,
+      ].filter(Boolean);
+      if (metaParts.length) {
+        row.append(
+          " ",
+          element("span", {
+            className: "product-subitem-meta",
+            text: `· ${metaParts.join(" · ")}`,
+          }),
+        );
+      }
+      list.append(row);
+    }
+    addFact(facts, "Upkeep", list);
+  }
+  if (product.projectTools.length > 0) {
+    const list = element("div", { className: "order-diff-chips" });
+    for (const tool of product.projectTools.slice(0, 4)) {
+      list.append(
+        link(
+          new URL("/" + tool.projectShortcode, origin).href,
+          tool.projectName,
+          "order-diff-chip link",
+        ),
+      );
+    }
+    addFact(facts, "Projects", list);
+  }
   memory.append(facts);
 
   const actions = element("div", { className: "actions memory-actions" });
@@ -2428,7 +2890,14 @@ function renderRecipeMemory(
           ? "warn"
           : undefined,
     );
-    if (pantry.missingNames.length > 0) {
+    if (pantry.shortfalls.length > 0) {
+      const formatted = pantry.shortfalls
+        .map((item) =>
+          item.needed ? `${item.name} (${item.needed})` : item.name,
+        )
+        .join(", ");
+      addFact(facts, "Need to buy", formatted, "warn");
+    } else if (pantry.missingNames.length > 0) {
       addFact(facts, "Missing", pantry.missingNames.join(", "), "warn");
     }
   }
@@ -2446,16 +2915,70 @@ function renderRecipeMemory(
     memory.append(meter);
   }
 
+  const nowLocal = new Date();
+  const todayIso = [
+    nowLocal.getFullYear(),
+    String(nowLocal.getMonth() + 1).padStart(2, "0"),
+    String(nowLocal.getDate()).padStart(2, "0"),
+  ].join("-");
+  const planRow = element("div", { className: "meal-plan-row" });
+  const dateInput = element("input");
+  dateInput.type = "date";
+  dateInput.value = todayIso;
+  dateInput.ariaLabel = "Meal date";
+  const mealSelect = element("select");
+  mealSelect.ariaLabel = "Meal type";
+  for (const [val, label] of [
+    ["dinner", "Dinner"],
+    ["lunch", "Lunch"],
+    ["breakfast", "Breakfast"],
+    ["snack", "Snack"],
+  ] as const) {
+    const opt = element("option", { text: label });
+    opt.value = val;
+    mealSelect.append(opt);
+  }
+  const servingsInput = element("input");
+  servingsInput.type = "number";
+  servingsInput.min = "0.5";
+  servingsInput.max = "40";
+  servingsInput.step = "0.5";
+  servingsInput.ariaLabel = "Servings";
+  servingsInput.placeholder = recipe.servings
+    ? `${recipe.servings} srv`
+    : "Servings";
+  if (recipe.servings) servingsInput.value = String(recipe.servings);
+  planRow.append(dateInput, mealSelect, servingsInput);
+  memory.append(planRow);
+
   const actions = element("div", { className: "actions memory-actions" });
   const mealBtn = element("button", { text: "Add to tonight’s dinner" });
   mealBtn.type = "button";
+  const syncMealBtnLabel = () => {
+    const isTonightDinner =
+      dateInput.value === todayIso && mealSelect.value === "dinner";
+    mealBtn.textContent = isTonightDinner
+      ? "Add to tonight’s dinner"
+      : `Add to ${mealSelect.value}`;
+  };
+  dateInput.addEventListener("change", syncMealBtnLabel);
+  mealSelect.addEventListener("change", syncMealBtnLabel);
   mealBtn.disabled = quickActionPendingUrl === info.url;
   mealBtn.addEventListener("click", () => {
     if (quickActionPendingUrl === info.url) return;
+    const parsedServings = Number(servingsInput.value);
+    const chosenDate = /^\d{4}-\d{2}-\d{2}$/u.test(dateInput.value)
+      ? dateInput.value
+      : todayIso;
+    const chosenMealType = mealSelect.value as
+      | "breakfast"
+      | "lunch"
+      | "dinner"
+      | "snack";
     quickActionPendingUrl = info.url;
     memoryOutcome = {
       url: info.url,
-      text: "Adding to dinner…",
+      text: `Adding to ${chosenMealType}…`,
       problem: false,
       shortcode: null,
     };
@@ -2467,7 +2990,11 @@ function renderRecipeMemory(
       action: {
         action: "add_recipe_to_meal",
         recipeShortcode: recipe.shortcode,
-        mealType: "dinner",
+        date: chosenDate,
+        mealType: chosenMealType,
+        ...(Number.isFinite(parsedServings) && parsedServings > 0
+          ? { servings: parsedServings }
+          : {}),
       },
     })
       .catch(() => null)
@@ -2833,6 +3360,8 @@ function renderCurrent(state: ExtensionState) {
     byId("context-loading").hidden = true;
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
+    byId("project-save-drawer").hidden = true;
+    byId("statement-diff-drawer").hidden = true;
     byId("similar").hidden = true;
     result.textContent = info.denied
       ? "Cubby doesn’t read this page."
@@ -2844,6 +3373,8 @@ function renderCurrent(state: ExtensionState) {
     byId("context-loading").hidden = true;
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
+    byId("project-save-drawer").hidden = true;
+    byId("statement-diff-drawer").hidden = true;
     byId("similar").hidden = true;
     result.replaceChildren();
     const row = element("div", { className: "row-actions" });
@@ -2876,7 +3407,570 @@ function renderCurrent(state: ExtensionState) {
   byId("context-loading").hidden = info.contextState !== "loading";
   renderMemory(connection.origin, info);
   renderClipper(state, info);
+  renderProjectSaveDrawer(state, info);
+  renderStatementDiffDrawer(state, info);
   renderSimilar(connection.origin, info);
+}
+
+let projectSaveKey = "";
+let selectedProjectSaveTarget: {
+  kind: "project" | "task";
+  shortcode: string;
+  title: string;
+} | null = null;
+let projectSaveSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let projectSaveSearchSeq = 0;
+
+let projectSaveListenersWired = false;
+let projectSaveContext: {
+  origin: string;
+  installationId: string;
+  safeUrl: string;
+  title: string;
+  productShortcode?: string;
+} | null = null;
+
+function wireProjectSaveListenersOnce() {
+  if (projectSaveListenersWired) return;
+  projectSaveListenersWired = true;
+  const quickBox = byId("project-save-quick");
+  const searchInput = byId<HTMLInputElement>("project-save-search");
+  const resultsEl = byId("project-save-results");
+  const noteInput = byId<HTMLInputElement>("project-save-note");
+  const saveBtn = byId<HTMLButtonElement>("project-save-btn");
+  const statusEl = byId("project-save-status");
+
+  searchInput.addEventListener("input", () => {
+    if (projectSaveSearchTimer !== null) {
+      clearTimeout(projectSaveSearchTimer);
+      projectSaveSearchTimer = null;
+    }
+    const ctx = projectSaveContext;
+    const q = searchInput.value.trim();
+    const seq = ++projectSaveSearchSeq;
+    if (!ctx || q.length < 2) {
+      resultsEl.hidden = true;
+      resultsEl.replaceChildren();
+      return;
+    }
+    projectSaveSearchTimer = setTimeout(() => {
+      projectSaveSearchTimer = null;
+      void sendToWorker<SearchResponse | null>({
+        type: "search",
+        query: q,
+        limit: 6,
+        kinds: ["project", "task"],
+        expectedOrigin: ctx.origin,
+        expectedInstallationId: ctx.installationId,
+      })
+        .catch(() => null)
+        .then((res) => {
+          if (seq !== projectSaveSearchSeq) return;
+          resultsEl.replaceChildren();
+          const items = (res?.results ?? []).filter(
+            (item) => item.kind === "project" || item.kind === "task",
+          );
+          if (items.length === 0) {
+            resultsEl.hidden = true;
+            return;
+          }
+          for (const item of items) {
+            const li = element("li");
+            const btn = element("button", {
+              className: "search-hit",
+              text: `${item.title} (${item.shortcode})`,
+            });
+            btn.type = "button";
+            btn.addEventListener("click", () => {
+              selectedProjectSaveTarget = {
+                kind: item.kind as "project" | "task",
+                shortcode: item.shortcode,
+                title: item.title,
+              };
+              for (const el of quickBox.querySelectorAll(".quick-chip")) {
+                el.classList.remove("selected");
+              }
+              resultsEl.hidden = true;
+              saveBtn.disabled = false;
+              saveBtn.textContent = `Save to ${item.title}`;
+            });
+            li.append(btn);
+            resultsEl.append(li);
+          }
+          resultsEl.hidden = false;
+        });
+    }, 180);
+  });
+
+  saveBtn.addEventListener("click", () => {
+    const target = selectedProjectSaveTarget;
+    const ctx = projectSaveContext;
+    if (!target || !ctx) return;
+    saveBtn.disabled = true;
+    statusEl.hidden = false;
+    statusEl.classList.remove("problem");
+    statusEl.textContent = "Saving…";
+    const note = noteInput.value.trim();
+    void sendToWorker<
+      { ok: true; result: QuickActionResponse } | { ok: false; message: string }
+    >({
+      type: "quick-action",
+      action: {
+        action: "save_page_to_project",
+        target:
+          target.kind === "project"
+            ? { kind: "project", shortcode: target.shortcode }
+            : { kind: "task", shortcode: target.shortcode },
+        url: ctx.safeUrl,
+        title: ctx.title,
+        ...(note ? { note } : {}),
+        ...(ctx.productShortcode
+          ? { productShortcode: ctx.productShortcode }
+          : {}),
+      },
+    })
+      .catch(() => null)
+      .then((res) => {
+        saveBtn.disabled = false;
+        statusEl.replaceChildren();
+        if (!res?.ok) {
+          statusEl.classList.add("problem");
+          statusEl.textContent = res?.message ?? "Could not save to Cubby.";
+          return;
+        }
+        statusEl.classList.remove("problem");
+        statusEl.append(
+          element("span", { text: res.result.summary }),
+          " ",
+          link(
+            new URL(res.result.entityUrl, ctx.origin).href,
+            "Open ↗",
+            "order-link",
+          ),
+        );
+      });
+  });
+}
+
+function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
+  const drawer = byId<HTMLDetailsElement>("project-save-drawer");
+  const connection = state.connection;
+  const detected = info.detected;
+  const safeUrl = detected?.pageUrl ?? bareUrl(info.url);
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    !detected ||
+    !safeUrl ||
+    !isHttpsUrl(safeUrl)
+  ) {
+    projectSaveContext = null;
+    drawer.hidden = true;
+    return;
+  }
+  drawer.hidden = false;
+  projectSaveContext = {
+    origin: connection.origin,
+    installationId: connection.installationId,
+    safeUrl,
+    title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
+    ...(info.context?.product?.shortcode
+      ? { productShortcode: info.context.product.shortcode }
+      : {}),
+  };
+  wireProjectSaveListenersOnce();
+
+  const recentProjects = info.context?.recentProjects ?? [];
+  const nextKey = `${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
+  const quickBox = byId("project-save-quick");
+  const searchInput = byId<HTMLInputElement>("project-save-search");
+  const resultsEl = byId("project-save-results");
+  const noteInput = byId<HTMLInputElement>("project-save-note");
+  const saveBtn = byId<HTMLButtonElement>("project-save-btn");
+  const statusEl = byId("project-save-status");
+
+  const syncSaveBtn = () => {
+    if (!selectedProjectSaveTarget) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Pick a Project or Task";
+      return;
+    }
+    saveBtn.disabled = false;
+    saveBtn.textContent = `Save to ${selectedProjectSaveTarget.title}`;
+  };
+
+  if (projectSaveKey !== nextKey) {
+    projectSaveKey = nextKey;
+    selectedProjectSaveTarget = null;
+    searchInput.value = "";
+    noteInput.value = "";
+    resultsEl.hidden = true;
+    resultsEl.replaceChildren();
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    statusEl.classList.remove("problem");
+
+    quickBox.replaceChildren();
+    for (const proj of recentProjects.slice(0, 5)) {
+      const chip = element("button", {
+        className: "quick-chip",
+        text: proj.name,
+      });
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        selectedProjectSaveTarget = {
+          kind: "project",
+          shortcode: proj.shortcode,
+          title: proj.name,
+        };
+        for (const el of quickBox.querySelectorAll(".quick-chip")) {
+          el.classList.toggle("selected", el === chip);
+        }
+        resultsEl.hidden = true;
+        syncSaveBtn();
+      });
+      quickBox.append(chip);
+    }
+    syncSaveBtn();
+  }
+}
+
+let statementDrawerKey = "";
+let statementAccountsLoadedForConn: string | null = null;
+let statementAccountsCache: StatementDiffResponse["accounts"] = [];
+
+function renderStatementBucket(
+  origin: string,
+  title: string,
+  items: StatementDiffResponse["missingFromCubby"],
+  openByDefault: boolean,
+): HTMLElement | null {
+  if (items.length === 0) return null;
+  const wrap = element("details", { className: "statement-group" });
+  wrap.open = openByDefault;
+  wrap.append(
+    element("summary", {
+      className: "statement-group-title",
+      text: `${title} (${items.length})`,
+    }),
+  );
+  const ul = element("ul", { className: "statement-row-list" });
+  for (const item of items.slice(0, 25)) {
+    const li = element("li", { className: "statement-row" });
+    const top = element("div", { className: "statement-row-top" });
+    top.append(
+      element("span", {
+        className: "statement-row-desc",
+        text: item.description,
+      }),
+      element("span", {
+        className: "statement-row-amt",
+        text: `${item.amount < 0 ? "-" : ""}$${Math.abs(item.amount).toFixed(2)}`,
+      }),
+    );
+    const meta = element("div", { className: "statement-row-meta" });
+    meta.append(element("span", { text: item.date }));
+    if (item.matchedTransactionShortcode) {
+      meta.append(
+        link(
+          new URL("/" + item.matchedTransactionShortcode, origin).href,
+          `${item.matchedTransactionShortcode} ↗`,
+          "order-link",
+        ),
+      );
+    } else if (item.candidateShortcodes.length > 0) {
+      for (const code of item.candidateShortcodes.slice(0, 3)) {
+        meta.append(
+          link(new URL("/" + code, origin).href, `${code} ↗`, "order-link"),
+        );
+      }
+    }
+    if (item.note) {
+      meta.append(element("span", { text: item.note }));
+    }
+    li.append(top, meta);
+    ul.append(li);
+  }
+  if (items.length > 25) {
+    ul.append(
+      element("li", {
+        className: "statement-row-meta",
+        text: `+${items.length - 25} more rows`,
+      }),
+    );
+  }
+  wrap.append(ul);
+  return wrap;
+}
+
+let statementListenersWired = false;
+let statementAccountsSeq = 0;
+let statementCompareSeq = 0;
+let statementContext: {
+  origin: string;
+  connKey: string;
+  tabId: number;
+} | null = null;
+
+function populateStatementAccounts(
+  accounts: StatementDiffResponse["accounts"],
+) {
+  const accountSelect = byId<HTMLSelectElement>("statement-account");
+  const compareBtn = byId<HTMLButtonElement>("statement-compare-btn");
+  const prev = accountSelect.value;
+  accountSelect.replaceChildren(element("option", { text: "Select account…" }));
+  (accountSelect.options[0] as HTMLOptionElement).value = "";
+  for (const acct of accounts) {
+    const opt = element("option", {
+      text: `${acct.name} (${acct.shortcode})`,
+    });
+    opt.value = acct.shortcode;
+    accountSelect.append(opt);
+  }
+  if (prev && accounts.some((a) => a.shortcode === prev)) {
+    accountSelect.value = prev;
+  }
+  compareBtn.disabled = !accountSelect.value;
+}
+
+function wireStatementListenersOnce() {
+  if (statementListenersWired) return;
+  statementListenersWired = true;
+  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
+  const accountSelect = byId<HTMLSelectElement>("statement-account");
+  const signSelect = byId<HTMLSelectElement>("statement-sign");
+  const compareBtn = byId<HTMLButtonElement>("statement-compare-btn");
+  const statusEl = byId("statement-status");
+  const resultsEl = byId("statement-results");
+
+  drawer.addEventListener("toggle", () => {
+    const ctx = statementContext;
+    if (!drawer.open || !ctx) return;
+    if (statementAccountsLoadedForConn === ctx.connKey) return;
+    const reqSeq = ++statementAccountsSeq;
+    const reqConnKey = ctx.connKey;
+    statusEl.hidden = false;
+    statusEl.classList.remove("problem");
+    statusEl.textContent = "Loading your Cubby accounts…";
+    void sendToWorker<
+      | { ok: true; result: StatementDiffResponse }
+      | { ok: false; message: string }
+    >({ type: "statement-diff" })
+      .catch(() => null)
+      .then((res) => {
+        if (
+          reqSeq !== statementAccountsSeq ||
+          statementContext?.connKey !== reqConnKey
+        ) {
+          return;
+        }
+        if (!res?.ok) {
+          statusEl.classList.add("problem");
+          statusEl.textContent =
+            res?.message ?? "Could not load Cubby accounts.";
+          return;
+        }
+        statementAccountsLoadedForConn = reqConnKey;
+        statementAccountsCache = res.result.accounts;
+        populateStatementAccounts(res.result.accounts);
+        if (res.result.accounts.length === 0) {
+          statusEl.textContent = "No authorized financial accounts in Cubby.";
+        } else {
+          statusEl.hidden = true;
+          statusEl.textContent = "";
+        }
+      });
+  });
+
+  accountSelect.addEventListener("change", () => {
+    compareBtn.disabled = !accountSelect.value;
+  });
+
+  compareBtn.addEventListener("click", () => {
+    const ctx = statementContext;
+    const accountShortcode = accountSelect.value;
+    if (!ctx || !accountShortcode) return;
+    const reqSeq = ++statementCompareSeq;
+    const reqConnKey = ctx.connKey;
+    compareBtn.disabled = true;
+    statusEl.hidden = false;
+    statusEl.classList.remove("problem");
+    statusEl.textContent = "Reading visible transactions…";
+    resultsEl.hidden = true;
+    resultsEl.replaceChildren();
+    const signMode = signSelect.value as "auto" | "card" | "depository";
+    void sendToWorker<
+      | { ok: true; result: StatementDiffResponse }
+      | { ok: false; message: string }
+    >({
+      type: "statement-diff",
+      tabId: ctx.tabId,
+      accountShortcode,
+      signMode,
+    })
+      .catch(() => null)
+      .then((res) => {
+        if (
+          reqSeq !== statementCompareSeq ||
+          statementContext?.connKey !== reqConnKey
+        ) {
+          return;
+        }
+        compareBtn.disabled = !accountSelect.value;
+        if (!res?.ok) {
+          statusEl.classList.add("problem");
+          statusEl.textContent =
+            res?.message ?? "Could not compare transactions.";
+          return;
+        }
+        const diff = res.result;
+        if (diff.visibleCount === 0) {
+          statusEl.classList.add("problem");
+          statusEl.textContent =
+            "No visible transaction rows with dates and dollar amounts were found on this page.";
+          return;
+        }
+        statusEl.hidden = true;
+        statusEl.textContent = "";
+        resultsEl.hidden = false;
+        const pills = element("div", { className: "statement-summary-pills" });
+        pills.append(
+          element("span", {
+            className: "pill",
+            text: `${diff.visibleCount} visible`,
+          }),
+          element("span", {
+            className: "pill ok",
+            text: `${diff.matched.length} matched`,
+          }),
+        );
+        if (diff.missingFromCubby.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill warn",
+              text: `${diff.missingFromCubby.length} missing`,
+            }),
+          );
+        }
+        if (diff.refunds.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill info",
+              text: `${diff.refunds.length} refunds`,
+            }),
+          );
+        }
+        if (diff.pendingHolds.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill",
+              text: `${diff.pendingHolds.length} pending`,
+            }),
+          );
+        }
+        if (diff.ambiguous.length > 0) {
+          pills.append(
+            element("span", {
+              className: "pill warn",
+              text: `${diff.ambiguous.length} ambiguous`,
+            }),
+          );
+        }
+        resultsEl.append(pills);
+        const sections = [
+          renderStatementBucket(
+            ctx.origin,
+            "Missing from Cubby",
+            diff.missingFromCubby,
+            true,
+          ),
+          renderStatementBucket(
+            ctx.origin,
+            "Ambiguous matches",
+            diff.ambiguous,
+            true,
+          ),
+          renderStatementBucket(
+            ctx.origin,
+            "Unmatched refunds & credits",
+            diff.refunds,
+            true,
+          ),
+          renderStatementBucket(
+            ctx.origin,
+            "Pending holds",
+            diff.pendingHolds,
+            false,
+          ),
+          renderStatementBucket(
+            ctx.origin,
+            "Matched in Cubby",
+            diff.matched,
+            false,
+          ),
+        ];
+        for (const sec of sections) {
+          if (sec) resultsEl.append(sec);
+        }
+      });
+  });
+}
+
+function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
+  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
+  const connection = state.connection;
+  const safeUrl = info.detected?.pageUrl ?? bareUrl(info.url);
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    info.tab.id === undefined ||
+    !safeUrl ||
+    !isHttpsUrl(safeUrl)
+  ) {
+    statementContext = null;
+    drawer.hidden = true;
+    return;
+  }
+  drawer.hidden = false;
+
+  const accountSelect = byId<HTMLSelectElement>("statement-account");
+  const compareBtn = byId<HTMLButtonElement>("statement-compare-btn");
+  const statusEl = byId("statement-status");
+  const resultsEl = byId("statement-results");
+
+  const grantId = state.config?.config.grant.id ?? "";
+  const connKey = `${connection.origin}|${connection.installationId}|${grantId}`;
+  statementContext = {
+    origin: connection.origin,
+    connKey,
+    tabId: info.tab.id,
+  };
+  wireStatementListenersOnce();
+
+  if (statementAccountsLoadedForConn === connKey) {
+    if (
+      accountSelect.options.length <= 1 &&
+      statementAccountsCache.length > 0
+    ) {
+      populateStatementAccounts(statementAccountsCache);
+    }
+  } else {
+    statementAccountsCache = [];
+    populateStatementAccounts([]);
+  }
+
+  const nextKey = `${connKey}|${info.url}`;
+  if (statementDrawerKey !== nextKey) {
+    statementDrawerKey = nextKey;
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    statusEl.classList.remove("problem");
+    resultsEl.hidden = true;
+    resultsEl.replaceChildren();
+    compareBtn.disabled = !accountSelect.value;
+  }
 }
 
 function renderRecent(state: ExtensionState) {
@@ -2904,9 +3998,10 @@ let activeSearchConnection: ExtensionState["connection"] = null;
 
 function connectionKeyOf(
   connection: ExtensionState["connection"],
+  grantId?: string | null,
 ): string | null {
-  if (!connection || connection.refusedAt) return null;
-  return `${connection.origin}|${connection.token}`;
+  if (!connection || connection.refusedAt || connection.signedOut) return null;
+  return `${connection.origin}|${connection.installationId}|${grantId ?? ""}`;
 }
 
 function clearSearch() {
@@ -2952,7 +4047,7 @@ searchInput.addEventListener("input", () => {
         query,
         limit: 8,
         expectedOrigin: initiatingConn.origin,
-        expectedToken: initiatingConn.token,
+        expectedInstallationId: initiatingConn.installationId,
       }).catch(() => null);
       if (seq !== searchSeq) return;
       const freshState = await readState();
@@ -3024,26 +4119,75 @@ pause.addEventListener("change", () => {
   void setPaused(pause.checked);
 });
 
-connectForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  void (async () => {
-    const parsed = parseConnectionCode(codeInput.value);
-    if (!parsed) {
-      showError("That is not a Cubby connection code.");
-      return;
-    }
-    showError(null);
-    activeSearchConnection = null;
-    clearSearch();
-    await writeConnection({ ...parsed, refusedAt: null, refusal: null });
-    codeInput.value = "";
-    await start();
-  })();
+retrySyncBtn.addEventListener("click", () => {
+  retrySyncBtn.disabled = true;
+  showError(null);
+  void ensureDefaultConnection()
+    .then(() => sendToWorker<boolean>({ type: "sync-config" }))
+    .catch(() => false)
+    .then(async (ok) => {
+      retrySyncBtn.disabled = false;
+      if (!ok) {
+        const latest = await readState();
+        if (!latest.connection?.signedOut && !latest.connection?.refusedAt) {
+          showError("Could not reach Cubby. Check that you are signed in.");
+        }
+      }
+      await start();
+    });
 });
 
-byId("update-reload").addEventListener("click", () => {
-  const btn = byId<HTMLButtonElement>("update-reload");
-  btn.disabled = true;
+reenableBrowserBtn.addEventListener("click", () => {
+  reenableBrowserBtn.disabled = true;
+  showError(null);
+  void sendToWorker<boolean>({ type: "re-enable-browser" })
+    .catch(() => false)
+    .then(async () => {
+      reenableBrowserBtn.disabled = false;
+      await start();
+    });
+});
+
+devOriginForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const raw = devOriginInput.value.trim();
+  let origin = "";
+  try {
+    origin = new URL(raw).origin;
+  } catch {
+    showError("Enter a valid http:// or https:// Cubby origin.");
+    return;
+  }
+  if (!isAllowedCaptureOrigin(origin)) {
+    showError("That Cubby origin is not allowed by this build.");
+    return;
+  }
+  showError(null);
+  activeSearchConnection = null;
+  clearSearch();
+  const submitBtn = devOriginForm.querySelector<HTMLButtonElement>(
+    'button[type="submit"]',
+  );
+  if (submitBtn) submitBtn.disabled = true;
+  void sendToWorker<boolean>({ type: "set-dev-origin", origin })
+    .catch(() => false)
+    .then(async (ok) => {
+      if (submitBtn) submitBtn.disabled = false;
+      if (ok) {
+        const latest = await readState();
+        await loadPage(latest, {
+          mode: isSidePanel ? "known_only" : "active",
+        }).catch(() => {});
+      }
+      await render();
+    });
+});
+
+function triggerStagedUpdateReload() {
+  const bannerBtn = byId<HTMLButtonElement>("update-reload");
+  const inlineBtn = byId<HTMLButtonElement>("updater-inline-reload");
+  bannerBtn.disabled = true;
+  inlineBtn.disabled = true;
   updaterMessage = "Applying update…";
   renderUpdater();
   void sendToWorker<{ ok: boolean; deferred?: boolean; message?: string }>({
@@ -3051,13 +4195,20 @@ byId("update-reload").addEventListener("click", () => {
   })
     .catch(() => null)
     .then((res) => {
-      btn.disabled = false;
+      bannerBtn.disabled = false;
+      inlineBtn.disabled = false;
       if (!res?.ok) {
         updaterMessage = res?.message ?? "Could not reload right now.";
         renderUpdater();
       }
     });
-});
+}
+
+byId("update-reload").addEventListener("click", triggerStagedUpdateReload);
+byId("updater-inline-reload").addEventListener(
+  "click",
+  triggerStagedUpdateReload,
+);
 
 byId("updater-check").addEventListener("click", () => {
   const btn = byId<HTMLButtonElement>("updater-check");
@@ -3096,14 +4247,22 @@ byId("disconnect").addEventListener("click", () => {
   clearSearch();
   void (async () => {
     const { connection } = await readState();
-    await writeConnection(null);
     page = null;
     liveRunStatus = null;
-    if (connection)
+    liveRunStatusByCode.clear();
+    lastRunProposalStatusByCode.clear();
+    if (connection) {
       await cubby(connection, "grant", {
         method: "DELETE",
         timeout: 8_000,
       }).catch(() => null);
+      await writeConnection({
+        ...connection,
+        signedOut: false,
+        refusedAt: new Date().toISOString(),
+        refusal: "Disabled on this browser.",
+      });
+    }
     await render();
   })();
 });
@@ -3114,7 +4273,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
     activeSearchConnection = null;
     clearSearch();
   }
-  if (area === "session" && Object.hasOwn(changes, "activeRun")) {
+  if (
+    area === "session" &&
+    (Object.hasOwn(changes, "activeRun") ||
+      Object.hasOwn(changes, "activeRuns") ||
+      Object.hasOwn(changes, "selectedRunShortcode"))
+  ) {
     void pollActiveRunOnce();
   }
   if (
@@ -3122,7 +4286,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
       ["connection", "config", "paused", "activity"].some((key) =>
         Object.hasOwn(changes, key),
       )) ||
-    (area === "session" && Object.hasOwn(changes, "activeRun"))
+    (area === "session" &&
+      (Object.hasOwn(changes, "activeRun") ||
+        Object.hasOwn(changes, "activeRuns") ||
+        Object.hasOwn(changes, "selectedRunShortcode")))
   ) {
     if (renderQueued) return;
     renderQueued = true;
@@ -3197,6 +4364,7 @@ if (isSidePanel) {
 
 /** Syncs config first so newly denied sites are never read, then loads page & active Pi Run. */
 async function start() {
+  await ensureDefaultConnection();
   await refreshSidePanelOpen();
   await render();
   void refreshUpdaterStatus();

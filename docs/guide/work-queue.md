@@ -124,11 +124,13 @@ families. A Purchase row's amount sums its live Expenses, including credits.
 
 ## Package and nutrition proposals
 
-Daily maintenance checks ingredients used directly in recipes with recent meal portions. It can suggest a single bag, pouch or box weight from a product title and reuse a Nutrition Facts reading from a linked label photo. It skips ambiguous sizes and competing readings. The scan opens up to three reviews per day and skips ingredients with an open or closed nutrition review.
+Daily maintenance checks direct diary entries and recipe ingredients from the last 90 days. It rotates through up to 100 products per pass and opens at most three reviews. It skips ingredients with an open or closed nutrition review.
+
+The scan checks container weights, explicit serving sizes, saved label readings and USDA barcode matches. For common fresh produce, a matching raw food can supply a generic reference. Confirm the form before approval. A cup or individual piece alone does not establish a serving.
 
 For other researched products, use `product_enrichment.stage_nutrition_repair` with the ingredient, each product and its source. Supply a single package mass, a measured label with serving grams, or a missing serving weight. Keep the retail package separate from the serving. An existing USDA label serving in grams or milliliters already supports serving entry.
 
-In **Work → Decide** on the web, select products to compare the ingredient before and after. The review lists up to ten directly linked recipes and ten recent portions that could change. Check substitutions before assuming a particular meal will change. Approval saves only checked products and closes the group. Skip keeps the proposal available for later. Dismiss closes it without changing any product.
+In **Work → Decide** on the web, select products to see each product’s own nutrition before and after. A package weight alone cannot establish calories. The review lists up to ten directly linked recipes and ten recent portions that could change. Check substitutions before assuming a particular meal will change. Approval saves only checked products and closes the group. Skip keeps the proposal available for later. Dismiss closes it without changing any product.
 
 ## Problems and declared actions
 

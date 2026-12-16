@@ -58,11 +58,10 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
 import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
-import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
   fenceGrant,
   GrantFenceError,
-  insertMemberGrant,
+  resolveBrowserInstance,
   revokeMemberGrant,
   withGrantFence,
   type CaptureMember,
@@ -75,14 +74,17 @@ import {
 } from "../repo/product-evidence";
 import { readMemberSettings, updateMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
-import { createCaptureHandlers } from "./capture-endpoint";
+import {
+  BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+} from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
 
 const ORIGIN = "https://cubby.example.test";
-const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const SHOP_HOST = "shop.example.test";
 
 /** A real 1x1 PNG: image storage inspects the bytes it binds. */
@@ -145,10 +147,19 @@ describe("Browser Companion guards", () => {
       browserDomains: [SHOP_HOST],
     });
     const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(db, { extractOrder: printedReceiptReader }),
+      captureDepsForDatabase(
+        db,
+        { extractOrder: printedReceiptReader },
+        {
+          authenticateSession: async (req) => {
+            const m = /^session=(.+)$/u.exec(req.headers.get("cookie") ?? "");
+            return m?.[1] ? { userId: m[1] as UserId } : null;
+          },
+        },
+      ),
     );
 
-    /** One member with a login, a shop account, a card and a browser key. */
+    /** One member with a login, a shop account, a card and a browser instance. */
     async function member(userId: UserId, name: string) {
       const party = await insert(db, "ledgerParty", {
         kind: "member",
@@ -165,16 +176,20 @@ describe("Browser Companion guards", () => {
         ledgerPartyId: party.id,
       });
       const key: CaptureMember = { userId, ledgerPartyId: party.id };
-      const token = mintCaptureToken();
-      const grant = await insertMemberGrant(
+      const installationId = crypto.randomUUID();
+      const resolved = await resolveBrowserInstance(
         db,
-        key,
-        `${name} laptop`,
-        await captureTokenHash(token),
+        userId,
+        installationId,
+        { autoRegister: true, deviceLabel: `${name} laptop` },
       );
+      if (resolved.kind !== "active")
+        throw new Error("Could not register browser instance");
+      const grant = resolved.grant;
       const headers = {
-        authorization: `CubbyCapture ${token}`,
-        origin: EXTENSION,
+        cookie: `session=${userId}`,
+        [BROWSER_INSTANCE_HEADER]: installationId,
+        origin: PINNED_CHROME_EXTENSION_ORIGIN,
         "content-type": "application/json",
       };
       const post = async <P extends Record<string, string>>(
@@ -605,7 +620,9 @@ describe("Browser Companion guards", () => {
       status: 422,
       body: { error: "invalid_payload" },
     });
-    expect(refused.headers.get("access-control-allow-origin")).toBe(EXTENSION);
+    expect(refused.headers.get("access-control-allow-origin")).toBe(
+      PINNED_CHROME_EXTENSION_ORIGIN,
+    );
     // Unconsumed staged uploads belonging to this grant are released after the
     // clip finishes, while another member's earlier failed clip never touched `key`.
     expect(
@@ -1073,12 +1090,15 @@ describe("Browser Companion guards", () => {
 
     // A key revoked while the image was fetched: the fetched image is never
     // attached, and is deleted again.
-    const live = await insertMemberGrant(
+    const liveResolved = await resolveBrowserInstance(
       db,
-      a.key,
-      "Synthetic member desktop",
-      await captureTokenHash(mintCaptureToken()),
+      a.key.userId,
+      crypto.randomUUID(),
+      { autoRegister: true, deviceLabel: "Synthetic member desktop" },
     );
+    if (liveResolved.kind !== "active")
+      throw new Error("Could not register second browser instance");
+    const live = liveResolved.grant;
     const liveKey = { member: a.key, grantId: live.id };
     let fetched: { id: string; shortcode: string } | null = null;
     expect(

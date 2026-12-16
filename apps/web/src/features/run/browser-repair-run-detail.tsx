@@ -71,6 +71,13 @@ function derivedRunBadge(
       };
     }
     if (proposal.status === "applied") {
+      if (proposal.proposal.actions.length === 0) {
+        return {
+          label: "No changes",
+          variant: "secondary",
+          working: false,
+        };
+      }
       const count = proposal.applyResult?.appliedCount ?? 0;
       return {
         label:
@@ -80,6 +87,9 @@ function derivedRunBadge(
         variant: "positive",
         working: false,
       };
+    }
+    if (proposal.status === "expired") {
+      return { label: "Expired", variant: "secondary", working: false };
     }
     if (proposal.status === "partially_applied") {
       return {
@@ -179,6 +189,37 @@ function compactActionSubtitle(action: BrowserRepairAction): string {
   return action.rationale;
 }
 
+function RunMediaThumb({
+  src,
+  alt,
+  className,
+}: {
+  src: string;
+  alt: string;
+  className: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span
+        aria-label={`${alt} unavailable`}
+        title="Preview no longer available"
+        className={`${className} inline-grid place-items-center text-2xs text-muted-foreground`}
+      >
+        —
+      </span>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+
 function ChangeRowItem({
   runPublicId,
   action,
@@ -238,10 +279,10 @@ function ChangeRowItem({
         </span>
       )}
 
-      {mediaKey ? (
-        <img
+      {mediaKey && stagedImages?.[mediaKey] ? (
+        <RunMediaThumb
           src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
-          alt={stagedImages?.[mediaKey]?.alt || "Staged cover"}
+          alt={stagedImages[mediaKey]?.alt || "Staged cover"}
           className="size-9 shrink-0 rounded border border-border bg-muted/30 object-contain"
         />
       ) : null}
@@ -368,7 +409,7 @@ function EvidenceDrawer({
                   key={key}
                   className="flex items-center gap-1.5 rounded border border-border bg-muted/20 p-1 text-xs"
                 >
-                  <img
+                  <RunMediaThumb
                     src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(key)}`}
                     alt={meta.alt || "Staged photo"}
                     className="size-10 rounded object-contain"
@@ -393,7 +434,7 @@ function EvidenceDrawer({
                     rel="noreferrer"
                     className="flex items-center gap-1.5 rounded border border-border bg-muted/20 p-1 text-xs hover:bg-muted/40"
                   >
-                    <img
+                    <RunMediaThumb
                       src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(shot.imageShortcode)}`}
                       alt={shot.title || "Attached screenshot"}
                       className="size-10 rounded object-cover"

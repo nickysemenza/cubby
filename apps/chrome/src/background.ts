@@ -32,8 +32,11 @@ import {
   type RunUndoRequest,
   type RunUndoResponse,
   type SearchResponse,
+  type StatementDiffRequest,
+  type StatementDiffResponse,
 } from "./api.ts";
 import {
+  buildSeedObservationForTab,
   captureUrlInBackground,
   inspectUrlInBackground,
   recoverInterruptedWork,
@@ -63,12 +66,21 @@ import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  extractVisibleStatementRows,
+  type ExtractedStatementRow,
+} from "./statement-extract.ts";
+import {
+  dismissActiveRun,
+  ensureDefaultConnection,
   isAllowedCaptureOrigin,
-  parseConnectionCode,
+  markActiveRunTerminal,
   prepareStorage,
   readSession,
   readState,
+  rotateBrowserInstallation,
   sameConnection,
+  selectActiveRun,
+  upsertActiveRun,
   writeConnection,
   writeSession,
   type CachedConfig,
@@ -141,9 +153,30 @@ function setupContextMenus() {
   }
 }
 
+async function reinjectBridgeIntoCubbyTabs() {
+  if (
+    typeof chrome.tabs?.query !== "function" ||
+    typeof chrome.scripting?.executeScript !== "function"
+  )
+    return;
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  for (const tab of tabs) {
+    if (tab.id === undefined || !tab.url || !URL.canParse(tab.url)) continue;
+    const origin = new URL(tab.url).origin;
+    if (!isAllowedCaptureOrigin(origin)) continue;
+    await chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id },
+        files: ["cubby-bridge.js"],
+      })
+      .catch(() => {});
+  }
+}
+
 async function startup() {
   await prepareStorage();
   setupContextMenus();
+  await reinjectBridgeIntoCubbyTabs();
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
     await chrome.alarms.create(CONFIG_ALARM, { periodInMinutes: 15 });
   if (!(await chrome.alarms.get(TASKS_ALARM)))
@@ -155,7 +188,8 @@ async function startup() {
 }
 
 async function refreshConfig(): Promise<boolean> {
-  const { connection } = await readState();
+  const connection =
+    (await readState()).connection ?? (await ensureDefaultConnection());
   if (!connection || connection.refusedAt) return false;
   const sync = await syncConfig(connection, { force: true });
   if (sync.status !== "ok") return false;
@@ -751,71 +785,6 @@ type BridgeResponse =
   | { ok: true; data: unknown }
   | { ok: false; error: string; needsHuman?: boolean };
 
-async function bridgeConnect(
-  data: Record<string, unknown>,
-  senderOrigin: string | null,
-  manifestVersion: string,
-): Promise<BridgeResponse> {
-  const code =
-    typeof data["connectionCode"] === "string" ? data["connectionCode"] : "";
-  const parsed = parseConnectionCode(code);
-  if (!parsed) return { ok: false, error: "Not a valid connection code." };
-  if (senderOrigin && parsed.origin !== senderOrigin)
-    return {
-      ok: false,
-      error: "Connection code origin does not match this Cubby page.",
-    };
-  if (senderOrigin) {
-    const existing = (await readState()).connection;
-    if (existing && !existing.refusedAt && existing.origin !== senderOrigin)
-      return {
-        ok: false,
-        error:
-          "Cubby Capture is already connected to another Cubby deployment. Disconnect it in the extension first.",
-      };
-  }
-  const candidate: Connection = {
-    ...parsed,
-    refusedAt: null,
-    refusal: null,
-  };
-  const probe = await cubby<{
-    grant?: { deviceLabel?: string | null };
-    member?: { name?: string | null };
-  }>(candidate, "config").catch(() => null);
-  if (!probe)
-    return { ok: false, error: "Couldn’t reach Cubby to verify the code." };
-  if (probe.revoked)
-    return { ok: false, error: "That connection code was already revoked." };
-  if (!probe.ok)
-    return { ok: false, error: "Couldn’t verify that connection code." };
-  const bound: Connection = {
-    ...candidate,
-    deviceLabel: probe.body?.grant?.deviceLabel ?? null,
-  };
-  const wrote = await writeConnection(
-    bound,
-    senderOrigin ? { onlyForOrigin: senderOrigin } : {},
-  );
-  if (!wrote)
-    return {
-      ok: false,
-      error:
-        "Cubby Capture is already connected to another Cubby deployment. Disconnect it in the extension first.",
-    };
-  const sync = await syncConfig(bound, { force: true });
-  if (sync.status === "ok") await sendHeartbeat(bound);
-  return {
-    ok: true,
-    data: {
-      connected: true,
-      version: manifestVersion,
-      deviceLabel: bound.deviceLabel,
-      memberName: probe.body?.member?.name ?? null,
-    },
-  };
-}
-
 async function bridgeCaptureUrl(
   data: Record<string, unknown>,
 ): Promise<BridgeResponse> {
@@ -882,6 +851,35 @@ async function originMismatchError(
   return null;
 }
 
+async function handleBridgeLocalInspect(
+  command: "inspectActiveTab" | "inspectUrl",
+  data: Record<string, unknown>,
+  senderOrigin: string | null,
+): Promise<BridgeResponse> {
+  if (senderOrigin !== null)
+    return { ok: false, error: "Not permitted from web pages." };
+  if (command === "inspectActiveTab") {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (tab?.id === undefined)
+      return { ok: false, error: "No active tab found." };
+    const state = await readState();
+    if (isCubbyOrigin(tab.url, state.connection))
+      return { ok: false, error: "Active tab is Cubby itself." };
+    const snapshot = await inspectDebug(tab.id);
+    if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
+    return { ok: true, data: snapshot };
+  }
+  const url = typeof data["url"] === "string" ? data["url"] : "";
+  if (!url) return { ok: false, error: "Missing url." };
+  const result = await inspectUrlInBackground(url, inspectDebug);
+  return result.ok
+    ? { ok: true, data: result }
+    : { ok: false, error: result.message };
+}
+
 /** Handles typed commands from the Cubby web app bridge or local native host. */
 async function handleBridgeCommand(
   command: string,
@@ -895,10 +893,37 @@ async function handleBridgeCommand(
   const manifestVersion = chrome.runtime.getManifest().version;
 
   switch (command) {
-    case "ping": {
+    case "nudgeSync": {
       const state = await readState();
+      if (
+        state.connection &&
+        !state.connection.refusedAt &&
+        (!senderOrigin || state.connection.origin === senderOrigin) &&
+        (state.connection.signedOut || !state.config)
+      ) {
+        await refreshConfig().catch(() => false);
+      }
+      return { ok: true, data: { synced: true } };
+    }
+
+    case "ping": {
+      let state = await readState();
+      if (
+        state.connection &&
+        !state.connection.refusedAt &&
+        (!senderOrigin || state.connection.origin === senderOrigin) &&
+        (state.connection.signedOut || !state.config)
+      ) {
+        await refreshConfig().catch(() => false);
+        state = await readState();
+      }
       const config = state.config?.config ?? null;
-      const active = Boolean(state.connection && !state.connection.refusedAt);
+      const active = Boolean(
+        state.connection &&
+        !state.connection.refusedAt &&
+        !state.connection.signedOut &&
+        config,
+      );
       const originMatches =
         senderOrigin === null ||
         !state.connection ||
@@ -911,6 +936,7 @@ async function handleBridgeCommand(
             version: manifestVersion,
             connected: false,
             origin: null,
+            grantId: null,
             deviceLabel: null,
             memberName: null,
             paused: false,
@@ -925,6 +951,7 @@ async function handleBridgeCommand(
           version: manifestVersion,
           connected: active,
           origin: state.connection?.origin ?? null,
+          grantId: config?.grant.id ?? null,
           deviceLabel:
             state.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
           memberName: config?.member.name ?? null,
@@ -933,9 +960,6 @@ async function handleBridgeCommand(
         },
       };
     }
-
-    case "connect":
-      return bridgeConnect(data, senderOrigin, manifestVersion);
 
     case "wakeAgentCommands": {
       const denied = await originMismatchError(senderOrigin);
@@ -950,33 +974,9 @@ async function handleBridgeCommand(
       return bridgeCaptureUrl(data);
     }
 
-    case "inspectActiveTab": {
-      if (senderOrigin !== null)
-        return { ok: false, error: "Not permitted from web pages." };
-      const [tab] = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
-      if (tab?.id === undefined)
-        return { ok: false, error: "No active tab found." };
-      const state = await readState();
-      if (isCubbyOrigin(tab.url, state.connection))
-        return { ok: false, error: "Active tab is Cubby itself." };
-      const snapshot = await inspectDebug(tab.id);
-      if (!snapshot) return { ok: false, error: "Active tab is unreadable." };
-      return { ok: true, data: snapshot };
-    }
-
-    case "inspectUrl": {
-      if (senderOrigin !== null)
-        return { ok: false, error: "Not permitted from web pages." };
-      const url = typeof data["url"] === "string" ? data["url"] : "";
-      if (!url) return { ok: false, error: "Missing url." };
-      const result = await inspectUrlInBackground(url, inspectDebug);
-      return result.ok
-        ? { ok: true, data: result }
-        : { ok: false, error: result.message };
-    }
+    case "inspectActiveTab":
+    case "inspectUrl":
+      return handleBridgeLocalInspect(command, data, senderOrigin);
 
     default:
       return { ok: false, error: `Unknown bridge command: ${command}` };
@@ -1058,18 +1058,44 @@ async function startPopupInvestigate(request: {
   targetKind: "purchase" | "vendor_account" | "product";
   shortcode: string;
   url?: string;
+  tabId?: number;
+  focusOrderIds?: string[];
+  focusPurchaseShortcodes?: string[];
   targetLabel: string;
 }): Promise<
   { ok: true; run: InvestigateResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
-  if (!connection) return { ok: false, message: "Connect Cubby first." };
+  if (!connection) return { ok: false, message: "Sign in to Cubby first." };
   const state = await readState();
+  const initiatingGrantId = state.config?.config.grant.id ?? null;
+  if (!initiatingGrantId)
+    return { ok: false, message: "Sign in to Cubby first." };
   const safeUrl = sanitizeInvestigateUrl(request.url, state, connection.origin);
+  // Seed Pi's first observation directly from the active tab when fresh & clean
+  // so investigations avoid reopening the page the member is already viewing.
+  const initialObservation =
+    request.tabId !== undefined
+      ? await buildSeedObservationForTab(
+          connection,
+          request.tabId,
+          safeUrl,
+        ).catch(() => null)
+      : null;
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
     ...(safeUrl ? { url: safeUrl } : {}),
+    ...(request.targetKind === "vendor_account" && request.focusOrderIds?.length
+      ? { focusOrderIds: request.focusOrderIds.slice(0, 30) }
+      : {}),
+    ...(request.targetKind === "vendor_account" &&
+    request.focusPurchaseShortcodes?.length
+      ? {
+          focusPurchaseShortcodes: request.focusPurchaseShortcodes.slice(0, 20),
+        }
+      : {}),
+    ...(initialObservation ? { initialObservation } : {}),
     mode: "repair",
   } as InvestigateRequest;
   const res = await cubby<InvestigateResponse>(connection, "investigate", {
@@ -1077,18 +1103,22 @@ async function startPopupInvestigate(request: {
     body,
   }).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (res.revoked) return { ok: false, message: "This browser was disabled." };
+  if (res.signedOut) return { ok: false, message: "Sign in to Cubby first." };
   if (!res.ok)
     return {
       ok: false,
       message: res.body.message ?? "Couldn’t start investigation.",
     };
-  await writeSession("activeRun", {
-    runShortcode: res.body.runShortcode,
-    runUrl: res.body.runUrl,
-    targetLabel: request.targetLabel,
-    startedAt: Date.now(),
-  });
+  await upsertActiveRun(
+    {
+      runShortcode: res.body.runShortcode,
+      runUrl: res.body.runUrl,
+      targetLabel: request.targetLabel,
+      startedAt: Date.now(),
+    },
+    initiatingGrantId,
+  );
   wakeAgentCommandsBurst(90_000);
   return { ok: true, run: res.body };
 }
@@ -1096,8 +1126,15 @@ async function startPopupInvestigate(request: {
 async function readPopupRunStatus(
   runShortcode: string,
 ): Promise<RunStatusResponse | null> {
-  const { connection, paused } = await readState();
-  if (!connection || connection.refusedAt) return null;
+  const { connection, paused, config } = await readState();
+  const initiatingGrantId = config?.config.grant.id ?? null;
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    !initiatingGrantId
+  )
+    return null;
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
@@ -1106,13 +1143,7 @@ async function readPopupRunStatus(
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
-    const session = await readSession();
-    if (
-      session.activeRun?.runShortcode === runShortcode &&
-      !session.activeRun.terminal
-    ) {
-      await writeSession("activeRun", { ...session.activeRun, terminal: true });
-    }
+    await markActiveRunTerminal(runShortcode, initiatingGrantId);
   }
   return res.body;
 }
@@ -1264,7 +1295,7 @@ async function attachPopupRunScreenshot(
     postTab.url !== tab.url ||
     postTab.pendingUrl ||
     postState.connection?.origin !== connection.origin ||
-    postState.connection?.token !== connection.token ||
+    postState.connection?.installationId !== connection.installationId ||
     postState.connection?.refusedAt ||
     isDenied(postTab.url, postState)
   ) {
@@ -1299,22 +1330,30 @@ async function attachPopupRunScreenshot(
 async function searchCubbyFromPopup(
   query: string,
   expectedOrigin: string,
-  expectedToken: string,
+  expectedInstallationId: string,
   limit = 8,
+  kinds?: Array<
+    "product" | "recipe" | "project" | "task" | "location" | "purchase"
+  >,
 ): Promise<SearchResponse | null> {
   const { connection } = await readState();
   if (
     !connection ||
     connection.refusedAt ||
+    connection.signedOut ||
     connection.origin !== expectedOrigin ||
-    connection.token !== expectedToken
+    connection.installationId !== expectedInstallationId
   )
     return null;
   const trimmed = query.trim();
   if (!trimmed) return { results: [] };
   const res = await cubby<SearchResponse>(connection, "search", {
     method: "POST",
-    body: { query: trimmed, limit },
+    body: {
+      query: trimmed,
+      limit,
+      ...(kinds?.length ? { kinds } : {}),
+    },
   }).catch(() => null);
   return res?.ok ? res.body : null;
 }
@@ -1341,7 +1380,79 @@ async function runPopupQuickAction(
   return { ok: true, result: res.body };
 }
 
-async function handle(request: WorkerRequest): Promise<unknown> {
+async function runPopupStatementDiff(request: {
+  tabId?: number;
+  accountShortcode?: string;
+  signMode?: "auto" | "card" | "depository";
+}): Promise<
+  { ok: true; result: StatementDiffResponse } | { ok: false; message: string }
+> {
+  const connection = await usableConnection();
+  if (!connection)
+    return { ok: false, message: "Cubby is paused or disconnected." };
+
+  let transactions: ExtractedStatementRow[] = [];
+  if (request.accountShortcode && request.tabId !== undefined) {
+    let state = await readState();
+    if (!isConfigFresh(state.config)) {
+      await refreshConfig();
+      state = await readState();
+    }
+    const tab = await chrome.tabs.get(request.tabId).catch(() => null);
+    if (
+      !tab?.url ||
+      !isHttpsUrl(tab.url) ||
+      onCubby(tab.url, connection.origin) ||
+      isDenied(tab.url, state)
+    ) {
+      return {
+        ok: false,
+        message: "Cubby cannot read transactions from this tab.",
+      };
+    }
+    try {
+      const injected = await chrome.scripting.executeScript({
+        target: { tabId: request.tabId },
+        func: extractVisibleStatementRows,
+      });
+      const rows = injected?.[0]?.result;
+      if (Array.isArray(rows)) {
+        transactions = rows.slice(0, 150) as ExtractedStatementRow[];
+      }
+    } catch {
+      return {
+        ok: false,
+        message: "Could not read visible transactions from this page.",
+      };
+    }
+  }
+
+  const body: StatementDiffRequest = {
+    ...(request.accountShortcode
+      ? { accountShortcode: request.accountShortcode }
+      : {}),
+    signMode: request.signMode ?? "auto",
+    transactions,
+  };
+  const res = await cubby<StatementDiffResponse>(connection, "statement-diff", {
+    method: "POST",
+    body,
+    timeout: 15_000,
+  }).catch(() => null);
+  if (!res) return { ok: false, message: "Cubby unreachable." };
+  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (!res.ok)
+    return {
+      ok: false,
+      message: res.body.message ?? "Could not compare transactions.",
+    };
+  return { ok: true, result: res.body };
+}
+
+async function handle(
+  request: WorkerRequest,
+  sender?: chrome.runtime.MessageSender,
+): Promise<unknown> {
   switch (request.type) {
     case "clip":
       if (isUpdateActivating()) {
@@ -1410,11 +1521,14 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return searchCubbyFromPopup(
         request.query,
         request.expectedOrigin,
-        request.expectedToken,
+        request.expectedInstallationId,
         request.limit,
+        request.kinds,
       );
     case "quick-action":
       return runPopupQuickAction(request.action);
+    case "statement-diff":
+      return runPopupStatementDiff(request);
     case "open-url-tab": {
       const state = await readState();
       if (
@@ -1427,10 +1541,34 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return true;
     }
     case "dismiss-active-run":
-      await writeSession("activeRun", null);
+      await dismissActiveRun(request.runShortcode);
+      return true;
+    case "select-active-run":
+      await selectActiveRun(request.runShortcode);
       return true;
     case "sync-config":
       return refreshConfig();
+    case "re-enable-browser": {
+      const rotated = await rotateBrowserInstallation(request.origin);
+      if (!rotated) return false;
+      return refreshConfig();
+    }
+    case "set-dev-origin": {
+      if (!isAllowedCaptureOrigin(request.origin)) return false;
+      const current =
+        (await readState()).connection ?? (await ensureDefaultConnection());
+      const installationId = current?.installationId ?? crypto.randomUUID();
+      await writeConnection({
+        origin: request.origin,
+        installationId,
+        deviceLabel: null,
+        memberName: null,
+        signedOut: false,
+        refusedAt: null,
+        refusal: null,
+      });
+      return refreshConfig();
+    }
     case "updater-status":
       return getUpdaterStatus();
     case "updater-check":
@@ -1439,11 +1577,11 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       });
     case "updater-activate":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        allowOpenPopup: true,
+        initiatorDocumentId: sender?.documentId ?? null,
       });
     case "updater-reset-release":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        allowOpenPopup: true,
+        initiatorDocumentId: sender?.documentId ?? null,
         resetToRelease: true,
       });
   }
@@ -1481,6 +1619,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   // All other messages come strictly from the extension's own pages.
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
-  void handle(message as WorkerRequest).then(reply, () => reply(null));
+  void handle(message as WorkerRequest, sender).then(reply, () => reply(null));
   return true;
 });

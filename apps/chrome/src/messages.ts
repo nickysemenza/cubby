@@ -91,6 +91,9 @@ export type WorkerRequest =
       targetKind: "purchase" | "vendor_account" | "product";
       shortcode: string;
       url?: string;
+      tabId?: number;
+      focusOrderIds?: string[];
+      focusPurchaseShortcodes?: string[];
       targetLabel: string;
     }
   | { type: "run-status"; runShortcode: string }
@@ -119,13 +122,25 @@ export type WorkerRequest =
       type: "search";
       query: string;
       limit?: number;
+      kinds?: Array<
+        "product" | "recipe" | "project" | "task" | "location" | "purchase"
+      >;
       expectedOrigin: string;
-      expectedToken: string;
+      expectedInstallationId: string;
     }
   | { type: "quick-action"; action: QuickActionRequest }
+  | {
+      type: "statement-diff";
+      tabId?: number;
+      accountShortcode?: string;
+      signMode?: "auto" | "card" | "depository";
+    }
   | { type: "open-url-tab"; url: string }
-  | { type: "dismiss-active-run" }
+  | { type: "dismiss-active-run"; runShortcode?: string }
+  | { type: "select-active-run"; runShortcode: string }
   | { type: "sync-config" }
+  | { type: "re-enable-browser"; origin?: string }
+  | { type: "set-dev-origin"; origin: string }
   | { type: "updater-status" }
   | { type: "updater-check" }
   | { type: "updater-activate" }

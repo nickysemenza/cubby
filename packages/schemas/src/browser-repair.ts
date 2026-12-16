@@ -196,6 +196,14 @@ const browserRepairAction = z.discriminatedUnion("kind", [
     expenseShortcode: z.string().trim().min(1).max(64),
     /** Link to an existing Product shortcode, OR create a new Product below. */
     existingProductShortcode: z.string().trim().min(1).max(64).optional(),
+    /** Optional line-bound verified identifiers observed on the store page (GTIN, exact-vendor SKU, listing URL). */
+    evidenceIdentifiers: z
+      .object({
+        gtin: z.string().trim().min(8).max(18).optional(),
+        sku: z.string().trim().min(1).max(120).optional(),
+        productUrl: z.string().url().max(2_048).optional(),
+      })
+      .optional(),
     createProduct: z
       .object({
         name: z.string().trim().min(1).max(300),
@@ -451,6 +459,7 @@ export const purchaseRepairRunInput = z.union([
     purchaseShortcode: purchaseShortcode,
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    targetGrantId: z.uuid().optional(),
   }),
   z.object({
     kind: z.literal("purchase_repair"),
@@ -462,6 +471,9 @@ export const purchaseRepairRunInput = z.union([
     vendorName: z.string().trim().min(1).max(240),
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
+    focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    targetGrantId: z.uuid().optional(),
   }),
   z.object({
     kind: z.literal("purchase_repair"),
@@ -473,6 +485,7 @@ export const purchaseRepairRunInput = z.union([
     vendorId: z.uuid().nullable(),
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    targetGrantId: z.uuid().optional(),
   }),
 ]);
 export type PurchaseRepairRunInput = z.infer<typeof purchaseRepairRunInput>;
@@ -581,6 +594,8 @@ export const startPurchaseRepairInput = z.union([
     vendorAccountShortcode: vendorAccountShortcode,
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
+    focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
+    focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
   }),
   z.object({
     productShortcode: productShortcode,

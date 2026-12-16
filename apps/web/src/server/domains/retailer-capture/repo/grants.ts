@@ -177,7 +177,7 @@ export type GrantRow = typeof browserCompanionGrant.$inferSelect;
 export type GrantLookup =
   | { kind: "missing" }
   | { kind: "revoked"; grant: GrantRow }
-  | { kind: "binding_invalid"; grant: GrantRow }
+  | { kind: "binding_invalid"; grant?: GrantRow }
   | {
       kind: "active";
       grant: GrantRow;
@@ -186,27 +186,60 @@ export type GrantLookup =
     };
 
 /**
- * A grant is active only while it is unrevoked and its login still holds the
- * same member party it was issued to.
+ * Resolve the member's Chrome installation by its non-secret installation UUID.
+ * Authenticates via Better Auth's session cookie; never relies on bespoke
+ * bearer tokens. When `autoRegister` is true, first contact registers the
+ * installation idempotently (`ON CONFLICT DO NOTHING`) while preserving any
+ * explicit disablement (`revokedAt`).
  */
-export async function lookupGrant(
+export async function resolveBrowserInstance(
   db: Database,
-  tokenHash: string,
+  userId: UserId,
+  installationId: string,
+  options: { autoRegister?: boolean; deviceLabel?: string } = {},
 ): Promise<GrantLookup> {
-  const [grant] = await repositoryQueries(db)
-    .select()
-    .from(browserCompanionGrant)
-    .where(eq(browserCompanionGrant.tokenHash, tokenHash))
-    .limit(1);
+  const party = await memberPartyFor(db, userId);
+  if (!party) return { kind: "binding_invalid" };
+
+  const q = repositoryQueries(db);
+  const findExisting = async () => {
+    const [row] = await q
+      .select()
+      .from(browserCompanionGrant)
+      .where(
+        and(
+          eq(browserCompanionGrant.userId, userId),
+          eq(browserCompanionGrant.ledgerPartyId, party.id),
+          eq(browserCompanionGrant.installationId, installationId),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  };
+
+  let grant = await findExisting();
+  if (!grant && options.autoRegister) {
+    const label = options.deviceLabel?.trim().slice(0, 80) || "Chrome";
+    const [inserted] = await q
+      .insert(browserCompanionGrant)
+      .values({
+        userId,
+        ledgerPartyId: party.id,
+        installationId,
+        deviceLabel: label,
+        lastSeenAt: new Date(),
+      })
+      .onConflictDoNothing()
+      .returning();
+    grant = inserted ?? (await findExisting());
+  }
+
   if (!grant) return { kind: "missing" };
   if (grant.revokedAt) return { kind: "revoked", grant };
-  const party = await memberPartyFor(db, grant.userId);
-  if (party?.id !== grant.ledgerPartyId)
-    return { kind: "binding_invalid", grant };
   return {
     kind: "active",
     grant,
-    member: { userId: grant.userId, ledgerPartyId: party.id },
+    member: { userId, ledgerPartyId: party.id },
     memberName: party.name,
   };
 }
@@ -376,13 +409,18 @@ export async function touchGrant(db: Database, grantId: string) {
     );
 }
 
-export async function revokeGrantByToken(db: Database, tokenHash: string) {
+export async function revokeBrowserInstance(
+  db: Database,
+  userId: UserId,
+  installationId: string,
+) {
   const rows = await repositoryQueries(db)
     .update(browserCompanionGrant)
     .set({ revokedAt: new Date() })
     .where(
       and(
-        eq(browserCompanionGrant.tokenHash, tokenHash),
+        eq(browserCompanionGrant.userId, userId),
+        eq(browserCompanionGrant.installationId, installationId),
         isNull(browserCompanionGrant.revokedAt),
       ),
     )
@@ -421,26 +459,7 @@ export const grantSummary = (row: GrantRow): BrowserCompanionGrantSummary => ({
   captureCount: row.captureCount,
 });
 
-/** Issue a key for one more of the member's Chrome installations. */
-export async function insertMemberGrant(
-  db: Database,
-  member: CaptureMember,
-  deviceLabel: string,
-  tokenHash: string,
-): Promise<BrowserCompanionGrantSummary> {
-  const [row] = await repositoryQueries(db)
-    .insert(browserCompanionGrant)
-    .values({
-      userId: member.userId,
-      ledgerPartyId: member.ledgerPartyId,
-      deviceLabel,
-      tokenHash,
-    })
-    .returning();
-  return grantSummary(row!);
-}
-
-/** The member's keys, newest first. */
+/** The member's registered browsers, newest first. */
 export async function listMemberGrants(
   db: Database,
   userId: UserId,

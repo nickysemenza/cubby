@@ -49,8 +49,8 @@ export type ContractViolation = {
 
 export type MockCubby = {
   origin: string;
-  token: string;
-  connectionCode: string;
+  sessionCookieName: string;
+  sessionCookieValue: string;
   clips: ClipInput[];
   orders: Map<string, MockOrder>;
   clipAnswers: Partial<MockClipAnswer>[];
@@ -132,7 +132,8 @@ const ENTITY_PREFIX = {
 } as const;
 
 export async function startMockCubby(): Promise<MockCubby> {
-  const token = `cct_${"T".repeat(43)}`;
+  const sessionCookieName = "better-auth.session_token";
+  const sessionCookieValue = "synthetic-session-token";
   const state = {
     clips: [] as ClipInput[],
     orders: new Map<string, MockOrder>(),
@@ -434,10 +435,11 @@ export async function startMockCubby(): Promise<MockCubby> {
       };
       if (requestOrigin.startsWith("chrome-extension://")) {
         headers["access-control-allow-origin"] = requestOrigin;
+        headers["access-control-allow-credentials"] = "true";
         headers["access-control-allow-methods"] =
           "GET, POST, PUT, DELETE, OPTIONS";
         headers["access-control-allow-headers"] =
-          "authorization, content-type, if-none-match";
+          "content-type, if-none-match, x-cubby-browser-instance, x-cubby-browser-label";
         headers["access-control-expose-headers"] = "etag";
       }
       const send = (status: number, body?: unknown, extra = {}) => {
@@ -450,8 +452,6 @@ export async function startMockCubby(): Promise<MockCubby> {
           error: "origin_forbidden",
           message: "Not allowed.",
         });
-      if (request.headers.cookie)
-        return send(400, { error: "invalid_payload", message: "No cookies." });
 
       const url = new URL(request.url ?? "/", "http://mock");
       const path = url.pathname;
@@ -472,14 +472,25 @@ export async function startMockCubby(): Promise<MockCubby> {
         return;
       }
 
-      const presented = /^CubbyCapture (\S+)$/u.exec(
-        request.headers.authorization ?? "",
-      )?.[1];
-      if (presented !== token)
+      const cookieHeader = request.headers.cookie ?? "";
+      if (!cookieHeader.includes(`${sessionCookieName}=${sessionCookieValue}`))
         return send(401, {
           error: "unauthorized",
-          message: "Unknown capture key.",
+          message: "Sign in to Cubby in this Chrome profile to sync.",
         });
+      const instanceHeader = String(
+        request.headers["x-cubby-browser-instance"] ?? "",
+      );
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+          instanceHeader,
+        )
+      ) {
+        return send(422, {
+          error: "invalid_payload",
+          message: "Missing browser instance header.",
+        });
+      }
       const raw =
         request.method === "POST" ? (await readBody(request)).toString() : "";
       const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
@@ -503,11 +514,10 @@ export async function startMockCubby(): Promise<MockCubby> {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no port");
   origin = `http://127.0.0.1:${address.port}`;
-  const encodedOrigin = Buffer.from(origin).toString("base64url");
   return {
     origin,
-    token,
-    connectionCode: `cubbycap1.${encodedOrigin}.${token}`,
+    sessionCookieName,
+    sessionCookieValue,
     get clips() {
       return state.clips;
     },

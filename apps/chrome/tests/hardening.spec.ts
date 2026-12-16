@@ -636,6 +636,7 @@ test("listing URLs without structured metadata detect as products cleanly and kn
       recipe: {
         shortcode: "RCP-SYN42",
         title: "Synthetic Cookies",
+        servings: 12,
         cookCount: 2,
         lastCookedAt: "2026-11-10",
         hasCover: false,
@@ -821,25 +822,9 @@ test("Cubby-origin bridge pairs in one click, rejects cross-origin codes, and an
       data: { installed: true, version: "2.72.0", connected: false },
     });
 
-    // A syntactically valid connection code minted for another allowed origin
-    // is rejected by the bridge's same-origin guard.
-    const wrongOriginCode = `cubbycap1.${Buffer.from("http://127.0.0.1:9").toString("base64url")}.cct_${"Z".repeat(43)}`;
-    const rejected = await bridgeCall("connect", {
-      connectionCode: wrongOriginCode,
-    });
-    expect(rejected).toMatchObject({
-      ok: false,
-      error: "Connection code origin does not match this Cubby page.",
-    });
-
-    // A same-origin code pairs immediately with zero manual copy/paste.
-    const connected = await bridgeCall("connect", {
-      connectionCode: harness.mock.connectionCode,
-    });
-    expect(connected).toMatchObject({
-      ok: true,
-      data: { connected: true, version: "2.72.0" },
-    });
+    // Signing into Cubby and pointing the dev build at this server connects
+    // automatically via session cookies with zero connection codes.
+    await connect(harness);
 
     const after = await bridgeCall("ping");
     expect(after).toMatchObject({
@@ -909,16 +894,24 @@ test("webmail inbox with order id + unrelated price triggers zero passive upload
       product: {
         shortcode: "PRD-SYN55",
         name: "Synthetic Temp Sensor",
+        productKind: "durable",
+        packageForm: null,
         purchaseCount: 1,
         lastPurchasedAt: "2026-11-18",
         lastPrice: 24.99,
+        lastPriceCurrency: "USD",
         lastUnitPrice: 24.99,
+        lastUnitQuantity: 1,
         lastPurchaseShortcode: null,
         stockCount: 1,
         stockUnit: "each",
+        stockUpdatedAt: "2026-12-01",
+        stockStale: false,
         primaryLocation: "Workshop",
         otherLocationCount: 0,
         stockLocations: [{ locationName: "Workshop", count: 1, unit: "each" }],
+        maintenanceHistory: [],
+        projectTools: [],
         hasCover: true,
       },
     });

@@ -2,32 +2,37 @@
  * What the extension keeps on this Chrome profile, and nothing more.
  *
  * `chrome.storage.local` (restricted to extension pages and the worker with
- * `setAccessLevel("TRUSTED_CONTEXTS")`, so no page script can read the key):
- * - `connection`: Cubby origin, capture key, device label, and refusal;
+ * `setAccessLevel("TRUSTED_CONTEXTS")`, so no page script can read it):
+ * - `installationId`: a non-secret random UUID identifying this Chrome profile;
+ * - `connection`: Cubby origin, installationId, device label, member name,
+ *   signed-out flag, and explicit disablement refusal;
  * - `config`: Cubby's last `GET /api/capture/config` answer and its `ETag`;
  * - `paused`: this browser's local pause switch;
  * - `activity`: the last few captures and clips, each with Cubby's stage and
  *   entity shortcode;
- * - `runnerClaims`: when each background task tab of the last 24 hours
- *   opened, for the local rolling daily cap.
  *
  * `chrome.storage.session` (cleared when Chrome quits) holds only in-flight
- * work: the background runner's open tab, the progress counters of an
- * order-list sync, and the receipt fingerprints passive capture sent recently
- * (hashes, never order numbers).
+ * work: the background runner's open tab, active Pi investigation runs, and
+ * the receipt fingerprints passive capture sent recently (hashes, never order
+ * numbers).
  *
- * Every policy (which stores capture, background work, deny list) lives in
- * Cubby and arrives through `config`; there is no local copy to drift.
+ * Authentication uses Better Auth's ambient session cookie for the Cubby
+ * origin — zero stored tokens, zero connection codes.
  */
 import type { CaptureConfig, Stage } from "./api.ts";
 import { ALLOW_LOCAL_ORIGINS, CAPTURE_ORIGINS } from "./capture-origins.ts";
 
 export type Connection = {
   origin: string;
-  token: string;
+  /** Non-secret per-Chrome-profile UUID (identifies this installation; confers no auth). */
+  installationId: string;
   /** Cubby's label for this browser, from the config's grant. */
   deviceLabel?: string | null;
-  /** Set once Cubby refuses the key; everything stays off until reconnected. */
+  /** Signed-in member name from the last successful sync. */
+  memberName?: string | null;
+  /** True when Better Auth reports 401 (recovers automatically on sign-in). */
+  signedOut?: boolean;
+  /** Set once this browser installation is explicitly disabled in Cubby. */
   refusedAt: string | null;
   refusal: string | null;
 };
@@ -74,7 +79,13 @@ export type ExtensionState = {
   activity: ActivityRecord[];
 };
 
-const LOCAL_KEYS = ["connection", "config", "paused", "activity"] as const;
+const LOCAL_KEYS = [
+  "installationId",
+  "connection",
+  "config",
+  "paused",
+  "activity",
+] as const;
 /** Keys from earlier builds, removed on upgrade. */
 const LEGACY_KEYS = [
   "approvals",
@@ -84,15 +95,100 @@ const LEGACY_KEYS = [
   "runnerClaims",
 ];
 const MAX_ACTIVITY = 40;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
+}
+
+/** Returns this Chrome profile's persistent installation UUID, creating one if absent. */
+async function ensureInstallationId(): Promise<string> {
+  const { installationId } = await chrome.storage.local.get("installationId");
+  if (isUuid(installationId)) return installationId;
+  return writeInOrder(async () => {
+    const existing = (await chrome.storage.local.get("installationId"))[
+      "installationId"
+    ];
+    if (isUuid(existing)) return existing;
+    const created = crypto.randomUUID();
+    await chrome.storage.local.set({ installationId: created });
+    return created;
+  });
+}
+
+/**
+ * Ensures the extension points at the default configured Cubby origin with a
+ * persistent installation UUID — migrating any legacy token-bearing connection
+ * cleanly on upgrade.
+ */
+export async function ensureDefaultConnection(): Promise<Connection | null> {
+  const installationId = await ensureInstallationId();
+  return writeInOrder(async () => {
+    const stored = await chrome.storage.local.get(["connection"]);
+    const raw = stored["connection"] as
+      | (Partial<Connection> & { token?: unknown })
+      | undefined;
+    if (raw?.origin && isAllowedCaptureOrigin(raw.origin)) {
+      const needsMigration = !isUuid(raw.installationId) || "token" in raw;
+      if (!needsMigration) {
+        return raw as Connection;
+      }
+      const migrated: Connection = {
+        origin: raw.origin,
+        installationId: isUuid(raw.installationId)
+          ? raw.installationId
+          : installationId,
+        deviceLabel: raw.deviceLabel ?? null,
+        memberName: raw.memberName ?? null,
+        signedOut: false,
+        refusedAt: null,
+        refusal: null,
+      };
+      await chrome.storage.local.set({ connection: migrated });
+      return migrated;
+    }
+    const defaultOrigin = CAPTURE_ORIGINS[0] ?? null;
+    if (!defaultOrigin || !isAllowedCaptureOrigin(defaultOrigin)) return null;
+    const created: Connection = {
+      origin: defaultOrigin,
+      installationId,
+      deviceLabel: null,
+      memberName: null,
+      signedOut: false,
+      refusedAt: null,
+      refusal: null,
+    };
+    await chrome.storage.local.set({ connection: created });
+    return created;
+  });
+}
 
 export async function readState(): Promise<ExtensionState> {
   const stored = await chrome.storage.local.get([...LOCAL_KEYS]);
-  const storedConnection =
-    (stored["connection"] as Connection | undefined) ?? null;
-  const connection =
-    storedConnection && isAllowedCaptureOrigin(storedConnection.origin)
-      ? storedConnection
-      : null;
+  const storedInstallationId = isUuid(stored["installationId"])
+    ? stored["installationId"]
+    : null;
+  const rawConn = stored["connection"] as
+    | (Partial<Connection> & { token?: unknown })
+    | undefined;
+  let connection: Connection | null = null;
+  if (rawConn?.origin && isAllowedCaptureOrigin(rawConn.origin)) {
+    const instId = isUuid(rawConn.installationId)
+      ? rawConn.installationId
+      : storedInstallationId;
+    if (instId) {
+      connection = {
+        origin: rawConn.origin,
+        installationId: instId,
+        deviceLabel: rawConn.deviceLabel ?? null,
+        memberName: rawConn.memberName ?? null,
+        signedOut: rawConn.signedOut === true,
+        refusedAt: rawConn.refusedAt ?? null,
+        refusal: rawConn.refusal ?? null,
+      };
+    }
+  }
   return {
     connection,
     config: connection ? currentCachedConfig(stored["config"]) : null,
@@ -118,16 +214,12 @@ export function isCurrentConfig(value: unknown): value is CaptureConfig {
   );
 }
 
-/**
- * The cached config, unless it predates this build's wire contract (an
- * earlier build's shape); the next sync fetches a fresh one.
- */
 function currentCachedConfig(value: unknown): CachedConfig | null {
   const cached = value as CachedConfig | undefined;
   return cached && isCurrentConfig(cached.config) ? cached : null;
 }
 
-/** Restricts storage to trusted contexts and drops keys of earlier builds. */
+/** Restricts storage to trusted contexts, drops legacy keys, and ensures default connection. */
 export async function prepareStorage() {
   await chrome.storage.local
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
@@ -140,12 +232,49 @@ export async function prepareStorage() {
   if (config !== undefined && !currentCachedConfig(config))
     await chrome.storage.local.remove("config");
   await chrome.storage.session.remove(["pendingCover"]);
+  await ensureDefaultConnection();
+}
+
+const SESSION_RUN_KEYS = [
+  "activeRun",
+  "activeRuns",
+  "selectedRunShortcode",
+] as const;
+
+const SESSION_MEMBER_KEYS = [
+  "runner",
+  "pendingCover",
+  "backfill",
+  "passiveSent",
+  ...SESSION_RUN_KEYS,
+] as const;
+
+async function clearMemberSessionStateInLock(): Promise<void> {
+  await chrome.storage.session.remove([...SESSION_MEMBER_KEYS]);
+}
+
+function isActiveGrant(
+  state: ExtensionState,
+  source: Pick<Connection, "origin" | "installationId"> | null,
+  expectedGrantId?: string | null,
+): boolean {
+  const { connection, config } = state;
+  if (!connection || connection.refusedAt || connection.signedOut) return false;
+  if (source && !sameConnection(connection, source)) return false;
+  if (expectedGrantId !== undefined) {
+    return Boolean(
+      expectedGrantId && config?.config.grant.id === expectedGrantId,
+    );
+  }
+  return true;
 }
 
 export const sameConnection = (
-  left: Pick<Connection, "origin" | "token"> | null | undefined,
-  right: Pick<Connection, "origin" | "token"> | null | undefined,
-) => left?.token === right?.token && left?.origin === right?.origin;
+  left: Pick<Connection, "origin" | "installationId"> | null | undefined,
+  right: Pick<Connection, "origin" | "installationId"> | null | undefined,
+) =>
+  left?.installationId === right?.installationId &&
+  left?.origin === right?.origin;
 
 export async function writeConnection(
   connection: Connection | null,
@@ -162,12 +291,22 @@ export async function writeConnection(
       current.connection.origin !== options.onlyForOrigin
     )
       return false;
-    if (connection?.refusedAt && current.connection?.token !== connection.token)
+    if (
+      connection?.refusedAt &&
+      !sameConnection(current.connection, connection)
+    )
       return false;
-    if (!sameConnection(current.connection, connection)) {
-      // Advance the monotonic sequence watermark across connection changes so
-      // an A -> B -> A switch never lets a delayed response from an earlier
-      // session overwrite a fresher config (even if B never synced).
+    const becomingRefused = Boolean(
+      connection?.refusedAt && !current.connection?.refusedAt,
+    );
+    const becomingSignedOut = Boolean(
+      connection?.signedOut && !current.connection?.signedOut,
+    );
+    if (
+      !sameConnection(current.connection, connection) ||
+      becomingRefused ||
+      becomingSignedOut
+    ) {
       const storedSeq = await chrome.storage.local.get([
         "configSyncSeq",
         "configWrittenSeq",
@@ -192,24 +331,36 @@ export async function writeConnection(
       await chrome.storage.local.set({
         configSyncSeq: nextSeq,
         configWrittenSeq: nextSeq,
+        ...(connection ? { installationId: connection.installationId } : {}),
       });
-      await chrome.storage.session.remove([
-        "pendingCover",
-        "backfill",
-        "passiveSent",
-        "activeRun",
-      ]);
+      await clearMemberSessionStateInLock();
     }
     if (connection) await chrome.storage.local.set({ connection });
     return true;
   });
 }
 
-/**
- * Allocates a monotonically increasing sync sequence number persisted in
- * `chrome.storage.local` so popup and service-worker contexts share one
- * total order and a delayed response never overwrites a newer forced sync.
- */
+/** Rotates `installationId` so an explicitly disabled browser can re-enroll cleanly. */
+export async function rotateBrowserInstallation(
+  origin?: string,
+): Promise<Connection | null> {
+  const state = await readState();
+  const targetOrigin =
+    origin ?? state.connection?.origin ?? CAPTURE_ORIGINS[0] ?? null;
+  if (!targetOrigin || !isAllowedCaptureOrigin(targetOrigin)) return null;
+  const next: Connection = {
+    origin: targetOrigin,
+    installationId: crypto.randomUUID(),
+    deviceLabel: null,
+    memberName: null,
+    signedOut: false,
+    refusedAt: null,
+    refusal: null,
+  };
+  await writeConnection(next);
+  return next;
+}
+
 export function nextConfigSyncSeq(): Promise<number> {
   return writeInOrder(async () => {
     const { configSyncSeq } = await chrome.storage.local.get("configSyncSeq");
@@ -222,10 +373,6 @@ export function nextConfigSyncSeq(): Promise<number> {
   });
 }
 
-/**
- * Records a sync revocation at `seq` only if `source` is still the active
- * connection and no newer sync has written since.
- */
 export function recordConfigSyncRevoked(
   source: Connection,
   seq: number,
@@ -244,19 +391,18 @@ export function recordConfigSyncRevoked(
   });
 }
 
-/**
- * Saves a config answer, only if it belongs to the current connection and no
- * newer sync (`seq < configWrittenSeq`) has already written to storage.
- * Returns `true` if written, `false` if skipped as stale.
- */
 export function writeConfig(
   source: Connection,
   cached: CachedConfig,
   seq?: number,
 ): Promise<boolean> {
   return writeInOrder(async () => {
-    const { connection } = await readState();
-    if (!sameConnection(connection, source) || connection?.refusedAt)
+    const { connection, config: previousConfig } = await readState();
+    if (
+      !connection ||
+      !sameConnection(connection, source) ||
+      connection.refusedAt
+    )
       return false;
     if (seq !== undefined) {
       const { configWrittenSeq } =
@@ -268,13 +414,26 @@ export function writeConfig(
           : 0;
       if (seq < written) return false;
     }
+    const grantChanged = Boolean(
+      previousConfig?.config.grant.id &&
+      previousConfig.config.grant.id !== cached.config.grant.id,
+    );
+    if (grantChanged) {
+      await chrome.storage.local.remove(["activity"]);
+      await clearMemberSessionStateInLock();
+    }
     const deviceLabel = cached.config.grant.deviceLabel || null;
+    const memberName = cached.config.member.name ?? null;
+    const nextConn: Connection = {
+      ...connection,
+      deviceLabel,
+      memberName,
+      signedOut: false,
+    };
     await chrome.storage.local.set({
       config: cached,
       ...(seq !== undefined ? { configWrittenSeq: seq } : {}),
-      ...(connection && connection.deviceLabel !== deviceLabel
-        ? { connection: { ...connection, deviceLabel } }
-        : {}),
+      connection: nextConn,
     });
     return true;
   });
@@ -284,23 +443,22 @@ export function setPaused(paused: boolean) {
   return chrome.storage.local.set({ paused });
 }
 
-// The popup can change accounts while the worker finishes a receipt.
 function writeInOrder<T>(write: () => Promise<T>) {
   return navigator.locks.request("capture-state", write);
 }
 
-/**
- * Records a capture or clip for the popup. A receipt replaces its own earlier
- * record, so the list shows each order once with its latest stage.
- */
-export function appendActivity(source: Connection, record: ActivityRecord) {
+export function appendActivity(
+  source: Connection,
+  record: ActivityRecord,
+  expectedGrantId?: string | null,
+) {
   return writeInOrder(async () => {
-    const { activity, connection } = await readState();
-    if (!sameConnection(connection, source)) return;
+    const state = await readState();
+    if (!isActiveGrant(state, source, expectedGrantId)) return;
     await chrome.storage.local.set({
       activity: [
         record,
-        ...activity.filter((existing) => existing.key !== record.key),
+        ...state.activity.filter((existing) => existing.key !== record.key),
       ].slice(0, MAX_ACTIVITY),
     });
   });
@@ -311,11 +469,12 @@ type RunnerTab = {
   tabId: number;
   taskId: string;
   claimToken?: string;
+  grantId?: string | null;
   startedAt: number;
 };
 
-/** An active Pi investigation Run launched from the popup. */
-type ActiveRun = {
+/** An active Pi investigation Run launched from the popup or Side Panel. */
+export type ActiveRun = {
   runShortcode: string;
   runUrl: string;
   targetLabel: string;
@@ -324,9 +483,13 @@ type ActiveRun = {
   terminal?: boolean;
 };
 
+const MAX_ACTIVE_RUNS = 5;
+
 export type SessionState = {
   runner: RunnerTab | null;
   activeRun: ActiveRun | null;
+  activeRuns: ActiveRun[];
+  selectedRunShortcode: string | null;
   /** Receipt fingerprint → when passive capture sent it. */
   passiveSent: Record<string, number> | null;
 };
@@ -335,11 +498,32 @@ export async function readSession(): Promise<SessionState> {
   const stored = await chrome.storage.session.get([
     "runner",
     "activeRun",
+    "activeRuns",
+    "selectedRunShortcode",
     "passiveSent",
   ]);
+  const legacySingle = (stored["activeRun"] as ActiveRun | undefined) ?? null;
+  const rawList = Array.isArray(stored["activeRuns"])
+    ? (stored["activeRuns"] as ActiveRun[])
+    : legacySingle
+      ? [legacySingle]
+      : [];
+  const selectedCode =
+    typeof stored["selectedRunShortcode"] === "string"
+      ? stored["selectedRunShortcode"]
+      : null;
+  const activeRun =
+    (selectedCode
+      ? rawList.find((r) => r.runShortcode === selectedCode)
+      : null) ??
+    rawList[0] ??
+    legacySingle ??
+    null;
   return {
     runner: (stored["runner"] as RunnerTab | undefined) ?? null,
-    activeRun: (stored["activeRun"] as ActiveRun | undefined) ?? null,
+    activeRun,
+    activeRuns: rawList,
+    selectedRunShortcode: activeRun?.runShortcode ?? null,
     passiveSent:
       (stored["passiveSent"] as Record<string, number> | undefined) ?? null,
   };
@@ -354,8 +538,92 @@ export function writeSession<K extends keyof SessionState>(
     : chrome.storage.session.set({ [key]: value });
 }
 
-const CONNECTION_PREFIX = "cubbycap1";
-const TOKEN_PATTERN = /^cct_[A-Za-z0-9_-]{43}$/u;
+export function upsertActiveRun(
+  run: ActiveRun,
+  expectedGrantId?: string | null,
+): Promise<void> {
+  return writeInOrder(async () => {
+    const state = await readState();
+    if (!isActiveGrant(state, null, expectedGrantId)) return;
+    const session = await readSession();
+    const next = [
+      run,
+      ...session.activeRuns.filter((r) => r.runShortcode !== run.runShortcode),
+    ].slice(0, MAX_ACTIVE_RUNS);
+    await chrome.storage.session.set({
+      activeRuns: next,
+      selectedRunShortcode: run.runShortcode,
+      activeRun: run,
+    });
+  });
+}
+
+export function markActiveRunTerminal(
+  runShortcode: string,
+  expectedGrantId?: string | null,
+): Promise<void> {
+  return writeInOrder(async () => {
+    const state = await readState();
+    if (!isActiveGrant(state, null, expectedGrantId)) return;
+    const session = await readSession();
+    let changed = false;
+    const next = session.activeRuns.map((r) => {
+      if (r.runShortcode !== runShortcode || r.terminal) return r;
+      changed = true;
+      return { ...r, terminal: true };
+    });
+    if (!changed) return;
+    const selected =
+      next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
+      next[0] ??
+      null;
+    await chrome.storage.session.set({
+      activeRuns: next,
+      ...(selected ? { activeRun: selected } : {}),
+    });
+  });
+}
+
+export function selectActiveRun(runShortcode: string): Promise<void> {
+  return writeInOrder(async () => {
+    const session = await readSession();
+    const found = session.activeRuns.find(
+      (r) => r.runShortcode === runShortcode,
+    );
+    if (!found) return;
+    await chrome.storage.session.set({
+      selectedRunShortcode: found.runShortcode,
+      activeRun: found,
+    });
+  });
+}
+
+export function dismissActiveRun(runShortcode?: string): Promise<void> {
+  return writeInOrder(async () => {
+    const session = await readSession();
+    const targetCode = runShortcode ?? session.activeRun?.runShortcode ?? null;
+    if (!targetCode) {
+      await chrome.storage.session.remove([...SESSION_RUN_KEYS]);
+      return;
+    }
+    const next = session.activeRuns.filter(
+      (r) => r.runShortcode !== targetCode,
+    );
+    const selected =
+      next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
+      next[0] ??
+      null;
+    if (!selected) {
+      await chrome.storage.session.remove([...SESSION_RUN_KEYS]);
+    } else {
+      await chrome.storage.session.set({
+        activeRuns: next,
+        selectedRunShortcode: selected.runShortcode,
+        activeRun: selected,
+      });
+    }
+  });
+}
 
 /**
  * Whether `origin` is a Cubby this build was configured for, or a local
@@ -375,29 +643,5 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
     );
   } catch {
     return false;
-  }
-}
-
-/** `cubbycap1.<base64url origin>.<token>`, as Cubby's settings issue it. */
-export function parseConnectionCode(
-  code: string,
-): { origin: string; token: string } | null {
-  const [prefix, encodedOrigin, token, ...rest] = code.trim().split(".");
-  if (
-    prefix !== CONNECTION_PREFIX ||
-    !encodedOrigin ||
-    !token ||
-    rest.length > 0 ||
-    !TOKEN_PATTERN.test(token)
-  )
-    return null;
-  try {
-    const decoded = atob(
-      encodedOrigin.replaceAll("-", "+").replaceAll("_", "/"),
-    );
-    if (!isAllowedCaptureOrigin(decoded)) return null;
-    return { origin: decoded, token };
-  } catch {
-    return null;
   }
 }

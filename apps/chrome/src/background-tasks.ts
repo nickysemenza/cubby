@@ -240,15 +240,20 @@ async function needsHuman(
 /** Closes a background tab left by a worker that stopped mid-observation. */
 async function recoverRunner(
   connection: Connection | null,
-  options: { reportNetwork?: boolean } = {},
+  options: { reportNetwork?: boolean; currentGrantId?: string | null } = {},
 ) {
   const { runner } = await readSession();
   if (!runner) return;
   await closeTab(runner.tabId);
   await writeSession("runner", null);
+  const sameGrant =
+    !runner.grantId || runner.grantId === options.currentGrantId;
   if (
     options.reportNetwork !== false &&
     connection &&
+    !connection.refusedAt &&
+    !connection.signedOut &&
+    sameGrant &&
     runner.taskId.startsWith("agent:") &&
     runner.claimToken
   ) {
@@ -277,6 +282,7 @@ export function recoverInterruptedWork(): Promise<void> {
       const { connection, config } = await readState();
       await recoverRunner(connection, {
         reportNetwork: !isQuietHoursNow(config?.config.quietHours),
+        currentGrantId: config?.config.grant.id ?? null,
       });
     },
   );
@@ -423,6 +429,7 @@ async function openGuardedBackgroundTab(options: {
   url: string;
   taskId: string;
   claimToken?: string;
+  grantId?: string | null;
   requireSamePath?: boolean;
   allowRootRedirect?: boolean;
   quietMs?: number;
@@ -500,6 +507,7 @@ async function openGuardedBackgroundTab(options: {
       tabId: id,
       taskId: options.taskId,
       ...(options.claimToken ? { claimToken: options.claimToken } : {}),
+      ...(options.grantId !== undefined ? { grantId: options.grantId } : {}),
       startedAt: Date.now(),
     });
   });
@@ -1140,12 +1148,17 @@ function agentLinksFromBundle(
 async function agentBindingStillValid(
   connection: Connection,
   targetUrl: string,
+  expectedGrantId?: string | null,
 ): Promise<boolean> {
   const liveState = await readState();
   if (
     liveState.paused ||
     !sameConnection(liveState.connection, connection) ||
-    liveState.connection?.refusedAt
+    liveState.connection?.refusedAt ||
+    liveState.connection?.signedOut ||
+    (expectedGrantId !== undefined &&
+      (!expectedGrantId ||
+        liveState.config?.config.grant.id !== expectedGrantId))
   )
     return false;
   if (isCubbyOrigin(targetUrl, connection) || isDenied(targetUrl, liveState))
@@ -1304,17 +1317,31 @@ function buildObservedImages(
     .filter((img): img is NonNullable<typeof img> => img !== null);
 }
 
+function resolveActiveAgentGrantId(
+  connection: Connection,
+  state: Awaited<ReturnType<typeof readState>>,
+): string | null {
+  const grantId = state.config?.config.grant.id ?? null;
+  if (
+    state.paused ||
+    !sameConnection(state.connection, connection) ||
+    state.connection?.refusedAt ||
+    state.connection?.signedOut ||
+    !grantId
+  ) {
+    return null;
+  }
+  return grantId;
+}
+
 async function executeClaimedAgentCommand(
   connection: Connection,
   command: ClaimedAgentCommand,
 ): Promise<boolean> {
   const claimToken = command.claimToken;
   const initialState = await readState();
-  if (
-    initialState.paused ||
-    !sameConnection(initialState.connection, connection) ||
-    initialState.connection?.refusedAt
-  ) {
+  const initiatingGrantId = resolveActiveAgentGrantId(connection, initialState);
+  if (!initiatingGrantId) {
     return false;
   }
   if (
@@ -1344,11 +1371,19 @@ async function executeClaimedAgentCommand(
       url: command.url,
       taskId: `agent:${command.id}`,
       claimToken,
+      grantId: initiatingGrantId,
       quietMs: 350,
       maxWaitMs: 8_500,
     });
     tabId = guarded.tabId;
-    if (!(await agentBindingStillValid(connection, command.url))) return false;
+    if (
+      !(await agentBindingStillValid(
+        connection,
+        command.url,
+        initiatingGrantId,
+      ))
+    )
+      return false;
     if (!guarded.ok) {
       return reportGuardedAgentFailure(
         connection,
@@ -1412,7 +1447,13 @@ async function executeClaimedAgentCommand(
       });
     }
 
-    if (!(await agentBindingStillValid(connection, bundle.pageUrl))) {
+    if (
+      !(await agentBindingStillValid(
+        connection,
+        bundle.pageUrl,
+        initiatingGrantId,
+      ))
+    ) {
       return false;
     }
 
@@ -1426,11 +1467,22 @@ async function executeClaimedAgentCommand(
             rawImages.slice(0, 4),
             bundle.pageUrl,
             4,
-            () => agentBindingStillValid(connection, bundle.pageUrl),
+            () =>
+              agentBindingStillValid(
+                connection,
+                bundle.pageUrl,
+                initiatingGrantId,
+              ),
           ).catch(() => [])
         : [];
 
-    if (!(await agentBindingStillValid(connection, bundle.pageUrl))) {
+    if (
+      !(await agentBindingStillValid(
+        connection,
+        bundle.pageUrl,
+        initiatingGrantId,
+      ))
+    ) {
       return false;
     }
     const postStage = await verifyPostReadDocument({
@@ -1501,18 +1553,29 @@ async function executeClaimedAgentCommand(
       },
     });
     if (ok) {
-      await appendActivity(connection, {
-        key: `agent-cmd:${command.id}`,
-        kind: "background",
-        at: new Date().toISOString(),
-        title: `Observed ${displayDomain(bundle.pageUrl)} for ${command.runShortcode}`,
-        outcome: "saved",
-        detail: bundle.title || command.url,
-      });
+      await appendActivity(
+        connection,
+        {
+          key: `agent-cmd:${command.id}`,
+          kind: "background",
+          at: new Date().toISOString(),
+          title: `Observed ${displayDomain(bundle.pageUrl)} for ${command.runShortcode}`,
+          outcome: "saved",
+          detail: bundle.title || command.url,
+        },
+        initiatingGrantId,
+      );
     }
     return ok;
   } catch (error) {
-    if (!(await agentBindingStillValid(connection, command.url))) return false;
+    if (
+      !(await agentBindingStillValid(
+        connection,
+        command.url,
+        initiatingGrantId,
+      ))
+    )
+      return false;
     return reportAgentCommandResult(connection, command.id, {
       outcome: "failed",
       claimToken,
@@ -1526,6 +1589,138 @@ async function executeClaimedAgentCommand(
     if (tabId !== undefined) await closeTab(tabId);
     await writeSession("runner", null);
   }
+}
+
+export type SeededTabObservation = {
+  url: string;
+  finalUrl: string;
+  origin: string;
+  title: string;
+  kind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
+  headings: string[];
+  text: string;
+  tables: { caption?: string; rows: string[][] }[];
+  identifiers: Record<string, string>;
+  jsonLdSummary?: string;
+  links: {
+    ref: string;
+    label: string;
+    href: string;
+    kind: "receipt" | "order" | "product" | "other";
+  }[];
+  images: {
+    ref: string;
+    src: string;
+    alt: string;
+    width: number;
+    height: number;
+    stagedMediaKey?: string | null;
+  }[];
+  visibleOrders?: { orderId: string; linkRef: string }[];
+  incomplete?: {
+    reason: string;
+    textChars: number;
+    linkCount: number;
+    retryable: boolean;
+  };
+  challenge: { detected: boolean; reason?: "login_required" | "captcha" };
+  truncated: boolean;
+  observedAt: string;
+};
+
+/**
+ * Builds a sanitized, server-validatable `BrowserCommandObservation` directly
+ * from the member's currently open tab so Pi investigations start instantly
+ * without reopening the page in a background tab. Returns null whenever the
+ * tab is denied, incomplete, challenged, or drifted away from `expectedUrl`.
+ */
+export async function buildSeedObservationForTab(
+  connection: Connection,
+  tabId: number,
+  expectedUrl?: string | null,
+): Promise<SeededTabObservation | null> {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.url || tab.pendingUrl) return null;
+  const preState = await readState();
+  const initiatingGrantId = preState.config?.config.grant.id ?? null;
+  if (
+    !sameConnection(preState.connection, connection) ||
+    preState.connection?.refusedAt ||
+    preState.connection?.signedOut ||
+    !initiatingGrantId ||
+    preState.paused ||
+    isDenied(tab.url, preState)
+  ) {
+    return null;
+  }
+  const bundle = await readBundle(tabId, "evidence").catch(() => null);
+  if (!bundle || bundle.challenge) return null;
+  if (bundle.readiness && !bundle.readiness.ready) return null;
+  const safeUrl = sanitizeObservedUrl(bundle.pageUrl);
+  if (!safeUrl) return null;
+  if (expectedUrl) {
+    const safeExpected = sanitizeObservedUrl(expectedUrl);
+    if (safeExpected && safeExpected !== safeUrl) return null;
+  }
+  const postTab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!postTab?.url || postTab.url !== tab.url || postTab.pendingUrl) {
+    return null;
+  }
+  const rawImages = (bundle.candidateImageUrls ?? []).slice(0, 12);
+  const stagedKeys =
+    rawImages.length > 0
+      ? await stageEachImage(
+          connection,
+          rawImages.slice(0, 4),
+          safeUrl,
+          4,
+          () => agentBindingStillValid(connection, safeUrl, initiatingGrantId),
+        ).catch(() => [])
+      : [];
+  const images = buildObservedImages(bundle, rawImages, stagedKeys);
+  const postState = await readState();
+  if (
+    !sameConnection(postState.connection, connection) ||
+    postState.connection?.refusedAt ||
+    postState.connection?.signedOut ||
+    postState.config?.config.grant.id !== initiatingGrantId ||
+    isDenied(safeUrl, postState)
+  ) {
+    return null;
+  }
+  const inspection = await inspectBundle(bundle);
+  const fullText = bundle.compactText ?? "";
+  const jsonLdSummary =
+    bundle.jsonLd.length > 0
+      ? JSON.stringify(bundle.jsonLd).slice(0, 8_000)
+      : undefined;
+  const denied = deniedDomains(postState.config?.config);
+  const links = agentLinksFromBundle(bundle, denied);
+  const visibleOrders = pairVisibleOrderLinks(
+    inspection,
+    links,
+    postState,
+    safeUrl,
+    denied,
+  );
+  return {
+    url: safeUrl,
+    finalUrl: safeUrl,
+    origin: new URL(safeUrl).origin,
+    title: (bundle.title || tab.title || "").slice(0, 400),
+    kind: inspection.kind,
+    headings: (bundle.headings ?? []).slice(0, 30),
+    text: fullText.slice(0, 24_000),
+    tables: (bundle.tables ?? []).slice(0, 12),
+    identifiers: bundle.identifiers ?? {},
+    ...(jsonLdSummary ? { jsonLdSummary } : {}),
+    links,
+    images,
+    ...(visibleOrders.length ? { visibleOrders } : {}),
+    challenge: { detected: false },
+    truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
+    observedAt: new Date().toISOString(),
+  };
 }
 
 /**
