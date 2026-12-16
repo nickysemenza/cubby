@@ -3184,13 +3184,29 @@ async function validateProposalScopeAndExpenses(
   return expensesByPurchase;
 }
 
+type RunObservedSegment = {
+  lower: string;
+  tokens: Set<string>;
+  gtinSpans: Set<string>;
+};
+
+type RunObservedProductLink = {
+  url: string;
+  textTokens: Set<string>;
+};
+
 type RunObservedPageEvidence = {
+  obsKind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
+  finalProductUrl: string | null;
   urls: Set<string>;
+  productUrls: Set<string>;
+  productLinks: RunObservedProductLink[];
   corpusLower: string;
   corpusTokens: Set<string>;
   gtinSpans: Set<string>;
   rawIdentifierValues: Set<string>;
   gtinIdentifierValues: Set<string>;
+  segments: RunObservedSegment[];
 };
 
 function isAsciiDigit(code: number): boolean {
@@ -3336,6 +3352,8 @@ async function collectRunObservedEvidence(
   const pages: RunObservedPageEvidence[] = [];
   for (const row of rows) {
     const pageUrls = new Set<string>();
+    const productUrls = new Set<string>();
+    const productLinks: RunObservedProductLink[] = [];
     addTo(urls, row.url);
     addTo(pageUrls, row.url);
     const obs = row.observation;
@@ -3344,9 +3362,27 @@ async function collectRunObservedEvidence(
     addTo(urls, obs.finalUrl);
     addTo(pageUrls, obs.url);
     addTo(pageUrls, obs.finalUrl);
+    let finalProductUrl: string | null = null;
+    if (obs.kind === "product") {
+      // Only trust the verified final product URL — never pre-redirect row.url
+      // or obs.url, which may be a receipt/order URL that redirected here.
+      finalProductUrl =
+        parseVerifiedBrowserUrl(obs.finalUrl)?.toString() ?? null;
+      if (finalProductUrl) productUrls.add(finalProductUrl);
+    }
     for (const link of obs.links ?? []) {
       addTo(urls, link.href);
       addTo(pageUrls, link.href);
+      if (link.kind === "product") {
+        const parsedLink = parseVerifiedBrowserUrl(link.href)?.toString();
+        if (parsedLink) {
+          productUrls.add(parsedLink);
+          productLinks.push({
+            url: parsedLink,
+            textTokens: new Set(extractAlnumTokens(link.label ?? "")),
+          });
+        }
+      }
     }
     const rawIdentifierValues = new Set<string>();
     const gtinIdentifierValues = new Set<string>();
@@ -3358,6 +3394,21 @@ async function collectRunObservedEvidence(
         gtinIdentifierValues.add(digitsOnlyFromText(trimmed));
       }
     }
+    const rawSegments: string[] = [
+      ...(obs.text ?? "").split("\n"),
+      ...(obs.tables ?? []).flatMap((t) =>
+        (t.rows ?? []).map((cells) => cells.join(" ")),
+      ),
+    ];
+    const segments: RunObservedSegment[] = rawSegments
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length >= 3)
+      .slice(0, 600)
+      .map((lower) => ({
+        lower,
+        tokens: new Set(extractAlnumTokens(lower)),
+        gtinSpans: extractDigitGroupSpans(lower),
+      }));
     const corpusParts: string[] = [
       obs.title ?? "",
       ...(obs.headings ?? []),
@@ -3370,12 +3421,17 @@ async function collectRunObservedEvidence(
     ];
     const corpusLower = corpusParts.join("\n").toLowerCase();
     pages.push({
+      obsKind: obs.kind,
+      finalProductUrl,
       urls: pageUrls,
+      productUrls,
+      productLinks,
       corpusLower,
       corpusTokens: new Set(extractAlnumTokens(corpusLower)),
       gtinSpans: extractDigitGroupSpans(corpusLower),
       rawIdentifierValues,
       gtinIdentifierValues,
+      segments,
     });
   }
   return { urls, pages };
@@ -3600,6 +3656,15 @@ type LineProductEvidence = {
 };
 
 const EXPENSE_TITLE_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "as",
+  "at",
+  "by",
+  "of",
+  "on",
+  "or",
+  "to",
   "the",
   "and",
   "for",
@@ -3612,31 +3677,107 @@ const EXPENSE_TITLE_STOP_WORDS = new Set([
   "qty",
 ]);
 
-function significantTitleTokens(text: string): string[] {
-  return [
-    ...new Set(
-      extractAlnumTokens(text).filter(
-        (tok) => tok.length >= 3 && !EXPENSE_TITLE_STOP_WORDS.has(tok),
-      ),
-    ),
-  ];
+const EXPENSE_TITLE_UNIT_TOKENS = new Set([
+  "oz",
+  "fl",
+  "ml",
+  "lb",
+  "lbs",
+  "kg",
+  "mg",
+  "qt",
+  "pt",
+  "ct",
+  "pk",
+  "pc",
+  "pcs",
+  "ea",
+  "in",
+  "ft",
+  "cm",
+  "mm",
+  "gb",
+  "tb",
+  "mb",
+  "count",
+  "size",
+]);
+
+function hasAsciiDigit(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (isAsciiDigit(text.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
+function tokenSetCorroboratesTitle(
+  tokenSet: ReadonlySet<string>,
+  title: string,
+): boolean {
+  const uniqueTokens = [...new Set(extractAlnumTokens(title))];
+  const numericTokens: string[] = [];
+  const variantTokens: string[] = [];
+  const wordTokens: string[] = [];
+  for (const tok of uniqueTokens) {
+    if (hasAsciiDigit(tok)) {
+      numericTokens.push(tok);
+      continue;
+    }
+    if (EXPENSE_TITLE_UNIT_TOKENS.has(tok)) {
+      variantTokens.push(tok);
+      continue;
+    }
+    if (EXPENSE_TITLE_STOP_WORDS.has(tok)) continue;
+    if (tok.length === 1) {
+      variantTokens.push(tok);
+      continue;
+    }
+    if (tok.length >= 2) {
+      wordTokens.push(tok);
+    }
+  }
+  if (numericTokens.length === 0 && wordTokens.length === 0) {
+    return false;
+  }
+  // Require every quantity/model number, unit, and single-letter size/variant
+  // token independently of word overlap (blocks "12 oz" vs "16 oz", "5 lb" vs
+  // "5 kg", and "Size M" vs "Size L" without inflating the word denominator).
+  for (const numTok of numericTokens) {
+    if (!tokenSet.has(numTok)) return false;
+  }
+  for (const varTok of variantTokens) {
+    if (!tokenSet.has(varTok)) return false;
+  }
+  if (wordTokens.length === 0) return true;
+  // Evaluate distinguishing word tokens independently of shared quantities/units/sizes.
+  let hits = 0;
+  for (const tok of wordTokens) {
+    if (tokenSet.has(tok)) hits++;
+  }
+  const required =
+    wordTokens.length <= 2
+      ? wordTokens.length
+      : Math.min(
+          wordTokens.length,
+          Math.max(2, Math.ceil(wordTokens.length * 0.75)),
+        );
+  return hits >= required;
 }
 
 function pageCorroboratesExpenseTitle(
   page: RunObservedPageEvidence,
   expenseTitle: string,
 ): boolean {
-  const tokens = significantTitleTokens(expenseTitle);
-  if (tokens.length === 0) return false;
-  let hits = 0;
-  for (const tok of tokens) {
-    if (page.corpusTokens.has(tok)) hits++;
-  }
-  const required = Math.min(
-    tokens.length,
-    Math.max(1, Math.ceil(tokens.length * 0.5)),
-  );
-  return hits >= required;
+  return tokenSetCorroboratesTitle(page.corpusTokens, expenseTitle);
+}
+
+function segmentContainsIdentifier(
+  seg: RunObservedSegment,
+  kind: "gtin" | "sku",
+  value: string,
+): boolean {
+  if (kind === "gtin") return seg.gtinSpans.has(value);
+  return containsBoundedToken(seg.lower, value.toLowerCase());
 }
 
 function pageContainsIdentifier(
@@ -3654,6 +3795,56 @@ function pageContainsIdentifier(
   );
 }
 
+/**
+ * Checks whether an observed page associates `titles` with `identifier` at the
+ * item level (either on a dedicated `"product"` page, or within the same
+ * receipt line/table-row segment — never page-wide on order/receipt/list pages).
+ */
+function pageAssociatesIdentifierWithTitles(
+  page: RunObservedPageEvidence,
+  titles: readonly string[],
+  kind: "gtin" | "sku",
+  value: string,
+): boolean {
+  if (
+    page.obsKind === "product" &&
+    titles.every((t) => pageCorroboratesExpenseTitle(page, t)) &&
+    pageContainsIdentifier(page, kind, value)
+  ) {
+    return true;
+  }
+  return page.segments.some(
+    (seg) =>
+      titles.every((t) => tokenSetCorroboratesTitle(seg.tokens, t)) &&
+      segmentContainsIdentifier(seg, kind, value),
+  );
+}
+
+/**
+ * Checks whether an observed page associates `titles` with `productUrl`
+ * (either via the verified final URL of a dedicated `"product"` observation, or
+ * via an explicit product link whose anchor label corroborates `titles`).
+ */
+function pageAssociatesProductUrlWithTitles(
+  page: RunObservedPageEvidence,
+  titles: readonly string[],
+  normalizedUrl: string,
+): boolean {
+  if (!page.productUrls.has(normalizedUrl)) return false;
+  if (
+    page.obsKind === "product" &&
+    page.finalProductUrl === normalizedUrl &&
+    titles.every((t) => pageCorroboratesExpenseTitle(page, t))
+  ) {
+    return true;
+  }
+  return page.productLinks.some(
+    (link) =>
+      link.url === normalizedUrl &&
+      titles.every((t) => tokenSetCorroboratesTitle(link.textTokens, t)),
+  );
+}
+
 async function isVerifiedUniqueProductMatch(
   db: Database,
   member: CaptureMember,
@@ -3661,6 +3852,7 @@ async function isVerifiedUniqueProductMatch(
     expenseTitle: string;
     existingShortcode: string;
     vendorId: VendorId | null;
+    principalCount: number;
     evidence?: LineProductEvidence;
     observedEvidence?: RunObservedEvidence;
   },
@@ -3704,24 +3896,24 @@ async function isVerifiedUniqueProductMatch(
     return false;
   }
 
-  // Every proposal-supplied identifier or URL must actually appear on a
-  // completed browser observation from this Run that also corroborates the
-  // target expense's title — never trust unverified LLM-supplied IDs for Tier 2.
+  // Every proposal-supplied identifier or product URL must be associated with
+  // the target expense item on a completed Run observation (dedicated product
+  // page or same receipt line/row/product-link) — never cross-item page-wide
+  // matches or redirected receipt URLs.
   const hasEvidence = identifiers.length > 0 || Boolean(normalizedUrl);
   if (hasEvidence) {
     if (!observedEvidence || observedEvidence.pages.length === 0) {
       return false;
     }
-    const corroboratingPages = observedEvidence.pages.filter((p) =>
-      pageCorroboratesExpenseTitle(p, expenseTitle),
-    );
-    if (corroboratingPages.length === 0) {
-      return false;
-    }
     for (const id of identifiers) {
       if (
-        !corroboratingPages.some((p) =>
-          pageContainsIdentifier(p, id.kind, id.value),
+        !observedEvidence.pages.some((p) =>
+          pageAssociatesIdentifierWithTitles(
+            p,
+            [expenseTitle],
+            id.kind,
+            id.value,
+          ),
         )
       ) {
         return false;
@@ -3729,7 +3921,9 @@ async function isVerifiedUniqueProductMatch(
     }
     if (
       normalizedUrl &&
-      !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
+      !observedEvidence.pages.some((p) =>
+        pageAssociatesProductUrlWithTitles(p, [expenseTitle], normalizedUrl),
+      )
     ) {
       return false;
     }
@@ -3783,6 +3977,7 @@ async function classifyExistingProductLinkTier(
   existingShortcode: string,
   prodInfo: PartitionProductInfo | undefined,
   vendorId: VendorId | null,
+  principalCount: number,
   evidence: LineProductEvidence | undefined,
   observedEvidence: RunObservedEvidence,
 ): Promise<2 | 3> {
@@ -3791,6 +3986,7 @@ async function classifyExistingProductLinkTier(
     expenseTitle,
     existingShortcode,
     vendorId,
+    principalCount,
     evidence,
     observedEvidence,
   });
@@ -3799,6 +3995,7 @@ async function classifyExistingProductLinkTier(
 
 function isObservedCreateProductEvidence(options: {
   expenseTitle: string;
+  principalCount: number;
   createProduct: NonNullable<
     Extract<
       BrowserRepairAction,
@@ -3811,14 +4008,6 @@ function isObservedCreateProductEvidence(options: {
   if (!observedEvidence || observedEvidence.pages.length === 0) {
     return false;
   }
-  const corroboratingPages = observedEvidence.pages.filter(
-    (p) =>
-      pageCorroboratesExpenseTitle(p, expenseTitle) &&
-      pageCorroboratesExpenseTitle(p, createProduct.name),
-  );
-  if (corroboratingPages.length === 0) {
-    return false;
-  }
   const sku = createProduct.sku?.trim();
   const normalizedUrl = createProduct.productUrl
     ? parseVerifiedBrowserUrl(createProduct.productUrl)?.toString()
@@ -3827,23 +4016,30 @@ function isObservedCreateProductEvidence(options: {
     return false;
   }
   // Require at least one concrete observed product identity signal (SKU or
-  // product URL) so multi-item receipts cannot auto-create/link mismatched rows.
+  // product URL) associated with BOTH the expense title and new product name
+  // at the item level (dedicated product page or same line/table-row/product-link
+  // — never redirected receipt URLs or cross-item matches).
   if (!sku && !normalizedUrl) {
     return false;
   }
+  const titles = [expenseTitle, createProduct.name];
   if (sku) {
     if (isBareGtinValue(sku)) {
       return false;
     }
     if (
-      !corroboratingPages.some((p) => pageContainsIdentifier(p, "sku", sku))
+      !observedEvidence.pages.some((p) =>
+        pageAssociatesIdentifierWithTitles(p, titles, "sku", sku),
+      )
     ) {
       return false;
     }
   }
   if (
     normalizedUrl &&
-    !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
+    !observedEvidence.pages.some((p) =>
+      pageAssociatesProductUrlWithTitles(p, titles, normalizedUrl),
+    )
   ) {
     return false;
   }
@@ -3853,6 +4049,7 @@ function isObservedCreateProductEvidence(options: {
 async function classifyCreateProductTier(
   db: Database,
   expenseTitle: string,
+  principalCount: number,
   createProduct: NonNullable<
     Extract<
       BrowserRepairAction,
@@ -3866,6 +4063,7 @@ async function classifyCreateProductTier(
   if (
     !isObservedCreateProductEvidence({
       expenseTitle,
+      principalCount,
       createProduct,
       observedEvidence,
     })
@@ -3970,6 +4168,9 @@ async function classifyActionAutoTier(
   ) {
     return 3;
   }
+  const principalCount = [...(pInfo?.expensesByCode.values() ?? [])].filter(
+    (e) => e.kind === expenseLineKindSchema.enum.principal,
+  ).length;
   if (action.existingProductShortcode) {
     return classifyExistingProductLinkTier(
       db,
@@ -3978,6 +4179,7 @@ async function classifyActionAutoTier(
       action.existingProductShortcode,
       prodInfoByCode.get(action.existingProductShortcode),
       pInfo?.vendorId ?? null,
+      principalCount,
       action.evidenceIdentifiers,
       observedEvidence,
     );
@@ -3986,6 +4188,7 @@ async function classifyActionAutoTier(
   return classifyCreateProductTier(
     db,
     exp.title,
+    principalCount,
     action.createProduct,
     pInfo?.vendorId ?? null,
     pInfo?.vendorSlug ?? null,
@@ -5887,6 +6090,7 @@ async function applyLinkExpenseProductAction(
           expenseTitle: targetExpense.name,
           existingShortcode: productShortcode,
           vendorId: ctx.vendorId,
+          principalCount,
           evidence: action.evidenceIdentifiers,
           observedEvidence: ctx.observedEvidence,
         },
@@ -5904,6 +6108,7 @@ async function applyLinkExpenseProductAction(
         (await classifyCreateProductTier(
           ctx.db,
           targetExpense.name,
+          principalCount,
           action.createProduct,
           ctx.vendorId,
           ctx.vendorSlug,

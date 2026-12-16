@@ -2866,9 +2866,57 @@ export function compactPageBundle(limits: {
         ...(ogCur && ogCur.length === 3 ? { currency: ogCur } : {}),
       };
     }
+    // Narrow buy-box DOM fallback for product pages without structured Product JSON-LD.
+    const parseDomPriceText = (
+      rawText: string,
+    ): { price?: number; currency?: string } | null => {
+      const text = rawText.replace(/\s+/gu, " ").trim();
+      if (!text || text.length > 32) return null;
+      // Reject ambiguous price ranges (e.g. "$6.97 - $13.94") or per-unit strings.
+      if (text.includes("-") || text.includes("–") || text.includes("/"))
+        return null;
+      const hostName = location.hostname.toLowerCase();
+      const cur = text.includes("$")
+        ? hostName.endsWith(".ca")
+          ? "CAD"
+          : hostName.endsWith(".com.au")
+            ? "AUD"
+            : "USD"
+        : text.includes("€")
+          ? "EUR"
+          : text.includes("£")
+            ? "GBP"
+            : undefined;
+      const price = parseNum(text);
+      if (price === undefined) return null;
+      return { price, ...(cur ? { currency: cur } : {}) };
+    };
+    const buyBoxSelectors = [
+      "#corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price) .a-offscreen",
+      "#corePrice_feature_div .a-price:not(.a-text-price) .a-offscreen",
+      "#apex_desktop .a-price:not(.a-text-price) .a-offscreen",
+      "#priceblock_ourprice",
+      "#priceblock_dealprice",
+      '[itemprop="price"]',
+      '[data-testid="product-price"]',
+    ];
+    for (const sel of buyBoxSelectors) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      if (el.closest("del, s, .a-text-price, #snsAccordionRowMiddle")) continue;
+      const raw =
+        el.getAttribute("content") ??
+        (el instanceof HTMLElement ? el.textContent : "") ??
+        "";
+      const parsed = parseDomPriceText(raw);
+      if (parsed?.price !== undefined) return parsed;
+    }
     return {};
   };
-  const offer = pageKind === "product" ? extractPagePrice() : {};
+  const looksLikeProductPath =
+    /\/(?:dp|gp\/product|product|products|item|p)\//iu.test(path);
+  const offer =
+    pageKind === "product" || looksLikeProductPath ? extractPagePrice() : {};
 
   // Structural provenance for deterministic Rust PassiveDecision (zero blocklists).
   const computePassiveContext = (): BundlePassiveContext => {

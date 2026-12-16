@@ -278,7 +278,7 @@ export const sameConnection = (
 
 export async function writeConnection(
   connection: Connection | null,
-  options: { onlyForOrigin?: string } = {},
+  options: { onlyForOrigin?: string; onlyForGrantId?: string } = {},
 ): Promise<boolean> {
   if (connection && !isAllowedCaptureOrigin(connection.origin))
     throw new Error("Cubby origin is not allowed by this build.");
@@ -289,6 +289,11 @@ export async function writeConnection(
       current.connection &&
       !current.connection.refusedAt &&
       current.connection.origin !== options.onlyForOrigin
+    )
+      return false;
+    if (
+      options.onlyForGrantId &&
+      (current.config?.config.grant.id ?? null) !== options.onlyForGrantId
     )
       return false;
     if (
@@ -478,6 +483,10 @@ export type ActiveRun = {
   runShortcode: string;
   runUrl: string;
   targetLabel: string;
+  targetKind?: "purchase" | "vendor_account" | "product";
+  targetShortcode?: string;
+  /** Optional HTTPS thumbnail from the page the Run started on. */
+  imageUrl?: string | null;
   startedAt: number;
   /** True once Cubby reports completed, failed, or cancelled (no longer blocks updates). */
   terminal?: boolean;

@@ -439,7 +439,7 @@ export async function startMockCubby(): Promise<MockCubby> {
         headers["access-control-allow-methods"] =
           "GET, POST, PUT, DELETE, OPTIONS";
         headers["access-control-allow-headers"] =
-          "content-type, if-none-match, x-cubby-browser-instance, x-cubby-browser-label";
+          "content-type, if-none-match, x-cubby-browser-instance, x-cubby-browser-grant, x-cubby-browser-label";
         headers["access-control-expose-headers"] = "etag";
       }
       const send = (status: number, body?: unknown, extra = {}) => {
@@ -483,17 +483,26 @@ export async function startMockCubby(): Promise<MockCubby> {
       const originOk = requestOrigin
         ? requestOrigin.startsWith("chrome-extension://") ||
           requestOrigin === origin
-        : secFetchSite === "same-origin" ||
-          (isRead &&
-            secFetchSite === "none" &&
-            secFetchMode === "cors" &&
-            hasValidInstance) ||
-          (secFetchSite === undefined && isRead);
+        : isRead &&
+          (secFetchSite === "same-origin" ||
+            (secFetchSite === "none" &&
+              secFetchMode === "cors" &&
+              hasValidInstance) ||
+            secFetchSite === undefined);
       if (!originOk)
         return send(403, {
           error: "origin_forbidden",
           message: "Requests must come from the Cubby extension or app.",
         });
+      const expectedGrant = String(
+        request.headers["x-cubby-browser-grant"] ?? "",
+      ).trim();
+      if (expectedGrant && expectedGrant !== state.config.grant.id) {
+        return send(409, {
+          error: "conflict",
+          message: "Signed-in Cubby account changed; retry after syncing.",
+        });
+      }
 
       const cookieHeader = request.headers.cookie ?? "";
       if (!cookieHeader.includes(`${sessionCookieName}=${sessionCookieValue}`))

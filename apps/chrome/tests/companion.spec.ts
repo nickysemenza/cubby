@@ -171,7 +171,7 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
       title: `Order #${FIRST_ORDER} - Shop Example - Account`,
     });
 
-    await memory.getByRole("button", { name: "Check order" }).click();
+    await memory.getByRole("button", { name: "Repair with Pi" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
@@ -236,8 +236,12 @@ test("the order card offers Itemize, Review, and Investigate; Save order when Cu
       orderStatus: "held",
     });
     await popupFor(options, order);
+    await expect(memory).toContainText("Receipt held for review");
     await expect(
-      memory.getByRole("link", { name: "Review in Cubby ↗" }),
+      memory.getByRole("link", { name: "Review receipt in Cubby ↗" }),
+    ).toHaveAttribute("href", `${harness.mock.origin}/work?tab=engineering`);
+    await expect(
+      memory.getByRole("link", { name: "Open in Cubby ↗" }),
     ).toHaveAttribute("href", href);
 
     // No Purchase yet: the clipper saves the order.

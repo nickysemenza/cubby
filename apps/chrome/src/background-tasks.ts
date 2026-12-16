@@ -259,12 +259,17 @@ async function recoverRunner(
   ) {
     const commandId = runner.taskId.slice("agent:".length);
     if (COMMAND_ID.test(commandId)) {
-      await reportAgentCommandResult(connection, commandId, {
-        outcome: "failed",
-        claimToken: runner.claimToken,
-        errorCode: "tab_closed",
-        errorMessage: "Chrome extension restarted during observation.",
-      });
+      await reportAgentCommandResult(
+        connection,
+        commandId,
+        {
+          outcome: "failed",
+          claimToken: runner.claimToken,
+          errorCode: "tab_closed",
+          errorMessage: "Chrome extension restarted during observation.",
+        },
+        runner.grantId ?? options.currentGrantId ?? undefined,
+      );
     }
   }
 }
@@ -707,11 +712,14 @@ export async function inspectUrlInBackground<
     async (lock): Promise<InspectUrlResult<TSnapshot>> => {
       if (!lock)
         return { ok: false, message: "Another capture is already running." };
+      const initialGrantId =
+        (await readState()).config?.config.grant.id ?? null;
       let tabId: number | undefined;
       try {
         const guarded = await openGuardedBackgroundTab({
           url,
           taskId: "inspect-url",
+          grantId: initialGrantId,
           allowRootRedirect: true,
         });
         tabId = guarded.tabId;
@@ -848,6 +856,17 @@ export async function captureUrlInBackground(options: {
     async (lock): Promise<DirectCaptureResult> => {
       if (!lock)
         return { ok: false, message: "Another capture is already running." };
+      const preState = await readState();
+      const initiatingGrantId = preState.config?.config.grant.id ?? null;
+      if (
+        preState.paused ||
+        !sameConnection(preState.connection, connection) ||
+        preState.connection?.refusedAt ||
+        preState.connection?.signedOut ||
+        !initiatingGrantId
+      ) {
+        return { ok: false, message: "Connect Cubby first." };
+      }
       let tabId: number | undefined;
       const expectedOrderId = options.expectedOrderId?.trim() || null;
       const requireSamePath = Boolean(
@@ -860,6 +879,7 @@ export async function captureUrlInBackground(options: {
         const guarded = await openGuardedBackgroundTab({
           url: options.url,
           taskId: "direct-capture",
+          grantId: initiatingGrantId,
           requireSamePath,
         });
         tabId = guarded.tabId;
@@ -905,12 +925,16 @@ export async function captureUrlInBackground(options: {
           ...(options.targets ? { targets: options.targets } : {}),
           ...(expectedOrderId ? { expectedOrderId } : {}),
           connection,
+          expectedGrantId: initiatingGrantId,
           expectedHost: guarded.expectedHost,
           stillValid: async (readUrl) => {
             const liveState = await readState();
             if (
               liveState.paused ||
-              !sameConnection(liveState.connection, connection)
+              !sameConnection(liveState.connection, connection) ||
+              liveState.connection?.refusedAt ||
+              liveState.connection?.signedOut ||
+              liveState.config?.config.grant.id !== initiatingGrantId
             )
               return "disconnected";
             const post = await verifyPostReadDocument({
@@ -1032,12 +1056,17 @@ async function reportAgentCommandResult(
         errorMessage: string;
         observedUrl?: string;
       },
+  expectedGrantId?: string | null,
 ): Promise<boolean> {
   if (!COMMAND_ID.test(commandId)) return false;
   const res = await cubby<{ accepted: boolean }>(
     connection,
     `commands/${commandId}/result`,
-    { method: "POST", body: payload },
+    {
+      method: "POST",
+      body: payload,
+      ...(expectedGrantId ? { expectedGrantId } : {}),
+    },
   ).catch(() => null);
   return Boolean(res?.ok && res.body.accepted);
 }
@@ -1180,29 +1209,40 @@ function reportGuardedAgentFailure(
   commandId: string,
   claimToken: string,
   guarded: Extract<GuardedTabOutcome, { ok: false }>,
+  expectedGrantId?: string | null,
 ): Promise<boolean> {
   const safeObserved = sanitizeObservedUrl(guarded.url);
   if (guarded.kind === "human") {
     const isCaptcha = guarded.reason === "captcha";
-    return reportAgentCommandResult(connection, commandId, {
-      outcome: "failed",
-      claimToken,
-      errorCode: isCaptcha ? "captcha" : "login_required",
-      errorMessage: isCaptcha
-        ? "Store displayed a CAPTCHA or bot check."
-        : "Store redirected to sign-in.",
-      ...(safeObserved ? { observedUrl: safeObserved } : {}),
-    });
+    return reportAgentCommandResult(
+      connection,
+      commandId,
+      {
+        outcome: "failed",
+        claimToken,
+        errorCode: isCaptcha ? "captcha" : "login_required",
+        errorMessage: isCaptcha
+          ? "Store displayed a CAPTCHA or bot check."
+          : "Store redirected to sign-in.",
+        ...(safeObserved ? { observedUrl: safeObserved } : {}),
+      },
+      expectedGrantId,
+    );
   }
   if (guarded.kind === "root_redirect") {
-    return reportAgentCommandResult(connection, commandId, {
-      outcome: "failed",
-      claimToken,
-      errorCode: "login_required",
-      errorMessage:
-        "Store redirected to its homepage (sign-in likely required).",
-      ...(safeObserved ? { observedUrl: safeObserved } : {}),
-    });
+    return reportAgentCommandResult(
+      connection,
+      commandId,
+      {
+        outcome: "failed",
+        claimToken,
+        errorCode: "login_required",
+        errorMessage:
+          "Store redirected to its homepage (sign-in likely required).",
+        ...(safeObserved ? { observedUrl: safeObserved } : {}),
+      },
+      expectedGrantId,
+    );
   }
   const errorCode =
     guarded.kind === "timeout"
@@ -1224,13 +1264,18 @@ function reportGuardedAgentFailure(
           : guarded.kind === "tab_closed"
             ? "Background tab closed before observation finished."
             : "Could not open background tab.";
-  return reportAgentCommandResult(connection, commandId, {
-    outcome: "failed",
-    claimToken,
-    errorCode,
-    errorMessage,
-    ...(safeObserved ? { observedUrl: safeObserved } : {}),
-  });
+  return reportAgentCommandResult(
+    connection,
+    commandId,
+    {
+      outcome: "failed",
+      claimToken,
+      errorCode,
+      errorMessage,
+      ...(safeObserved ? { observedUrl: safeObserved } : {}),
+    },
+    expectedGrantId,
+  );
 }
 
 function pairVisibleOrderLinks(
@@ -1360,20 +1405,30 @@ async function executeClaimedAgentCommand(
     isCubbyOrigin(command.url, connection) ||
     isDenied(command.url, initialState)
   ) {
-    return reportAgentCommandResult(connection, command.id, {
-      outcome: "failed",
-      claimToken,
-      errorCode: "denied_domain",
-      errorMessage: "URL is denied or points to Cubby itself.",
-    });
+    return reportAgentCommandResult(
+      connection,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken,
+        errorCode: "denied_domain",
+        errorMessage: "URL is denied or points to Cubby itself.",
+      },
+      initiatingGrantId,
+    );
   }
   if (!(await hasHostPermission(command.url))) {
-    return reportAgentCommandResult(connection, command.id, {
-      outcome: "failed",
-      claimToken,
-      errorCode: "origin_not_approved",
-      errorMessage: `Chrome does not have host permission for ${displayDomain(command.url)}.`,
-    });
+    return reportAgentCommandResult(
+      connection,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken,
+        errorCode: "origin_not_approved",
+        errorMessage: `Chrome does not have host permission for ${displayDomain(command.url)}.`,
+      },
+      initiatingGrantId,
+    );
   }
 
   let tabId: number | undefined;
@@ -1401,17 +1456,23 @@ async function executeClaimedAgentCommand(
         command.id,
         claimToken,
         guarded,
+        initiatingGrantId,
       );
     }
 
     const bundle = await readReadyBundle(guarded.tabId, 5_000);
     if (!bundle) {
-      return reportAgentCommandResult(connection, command.id, {
-        outcome: "failed",
-        claimToken,
-        errorCode: "other",
-        errorMessage: "Could not read DOM bundle from page.",
-      });
+      return reportAgentCommandResult(
+        connection,
+        command.id,
+        {
+          outcome: "failed",
+          claimToken,
+          errorCode: "other",
+          errorMessage: "Could not read DOM bundle from page.",
+        },
+        initiatingGrantId,
+      );
     }
 
     const post = await verifyPostReadDocument({
@@ -1424,38 +1485,53 @@ async function executeClaimedAgentCommand(
       const safeObserved = sanitizeObservedUrl(post.url);
       if (post.kind === "human") {
         const isCaptcha = post.reason === "captcha";
-        return reportAgentCommandResult(connection, command.id, {
+        return reportAgentCommandResult(
+          connection,
+          command.id,
+          {
+            outcome: "failed",
+            claimToken,
+            errorCode: isCaptcha ? "captcha" : "login_required",
+            errorMessage: isCaptcha
+              ? "Store displayed a CAPTCHA or bot check."
+              : "Store redirected to sign-in.",
+            ...(safeObserved ? { observedUrl: safeObserved } : {}),
+          },
+          initiatingGrantId,
+        );
+      }
+      return reportAgentCommandResult(
+        connection,
+        command.id,
+        {
           outcome: "failed",
           claimToken,
-          errorCode: isCaptcha ? "captcha" : "login_required",
-          errorMessage: isCaptcha
-            ? "Store displayed a CAPTCHA or bot check."
-            : "Store redirected to sign-in.",
-          ...(safeObserved ? { observedUrl: safeObserved } : {}),
-        });
-      }
-      return reportAgentCommandResult(connection, command.id, {
-        outcome: "failed",
-        claimToken,
-        errorCode: post.kind === "denied" ? "denied_domain" : "host_changed",
-        errorMessage:
-          post.kind === "denied"
-            ? "Page redirected to a denied or forbidden host."
-            : "Page navigated away during observation.",
-      });
+          errorCode: post.kind === "denied" ? "denied_domain" : "host_changed",
+          errorMessage:
+            post.kind === "denied"
+              ? "Page redirected to a denied or forbidden host."
+              : "Page navigated away during observation.",
+        },
+        initiatingGrantId,
+      );
     }
 
     if (bundle.challenge) {
       const safeObserved = sanitizeObservedUrl(
         guarded.settledTab.url ?? bundle.pageUrl,
       );
-      return reportAgentCommandResult(connection, command.id, {
-        outcome: "failed",
-        claimToken,
-        errorCode: "login_required",
-        errorMessage: "Store displayed a sign-in wall or challenge.",
-        ...(safeObserved ? { observedUrl: safeObserved } : {}),
-      });
+      return reportAgentCommandResult(
+        connection,
+        command.id,
+        {
+          outcome: "failed",
+          claimToken,
+          errorCode: "login_required",
+          errorMessage: "Store displayed a sign-in wall or challenge.",
+          ...(safeObserved ? { observedUrl: safeObserved } : {}),
+        },
+        initiatingGrantId,
+      );
     }
 
     if (
@@ -1484,6 +1560,7 @@ async function executeClaimedAgentCommand(
                 bundle.pageUrl,
                 initiatingGrantId,
               ),
+            initiatingGrantId,
           ).catch(() => [])
         : [];
 
@@ -1503,13 +1580,18 @@ async function executeClaimedAgentCommand(
       snapshotUrl: bundle.pageUrl,
     });
     if (!postStage.ok) {
-      return reportAgentCommandResult(connection, command.id, {
-        outcome: "failed",
-        claimToken,
-        errorCode:
-          postStage.kind === "denied" ? "denied_domain" : "host_changed",
-        errorMessage: "Page navigated away while staging media.",
-      });
+      return reportAgentCommandResult(
+        connection,
+        command.id,
+        {
+          outcome: "failed",
+          claimToken,
+          errorCode:
+            postStage.kind === "denied" ? "denied_domain" : "host_changed",
+          errorMessage: "Page navigated away while staging media.",
+        },
+        initiatingGrantId,
+      );
     }
 
     const images = buildObservedImages(bundle, rawImages, stagedKeys);
@@ -1540,29 +1622,34 @@ async function executeClaimedAgentCommand(
           }
         : undefined;
 
-    const ok = await reportAgentCommandResult(connection, command.id, {
-      outcome: "completed",
-      claimToken,
-      observation: {
-        url: sanitizeObservedUrl(command.url) ?? bundle.pageUrl,
-        finalUrl: bundle.pageUrl,
-        origin: new URL(bundle.pageUrl).origin,
-        title: (bundle.title || guarded.settledTab.title || "").slice(0, 400),
-        kind: inspection.kind,
-        headings: (bundle.headings ?? []).slice(0, 30),
-        text: fullText.slice(0, 24_000),
-        tables: (bundle.tables ?? []).slice(0, 12),
-        identifiers: bundle.identifiers ?? {},
-        ...(jsonLdSummary ? { jsonLdSummary } : {}),
-        links,
-        images,
-        ...(visibleOrders.length ? { visibleOrders } : {}),
-        ...(incomplete ? { incomplete } : {}),
-        challenge: { detected: false },
-        truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
-        observedAt: new Date().toISOString(),
+    const ok = await reportAgentCommandResult(
+      connection,
+      command.id,
+      {
+        outcome: "completed",
+        claimToken,
+        observation: {
+          url: sanitizeObservedUrl(command.url) ?? bundle.pageUrl,
+          finalUrl: bundle.pageUrl,
+          origin: new URL(bundle.pageUrl).origin,
+          title: (bundle.title || guarded.settledTab.title || "").slice(0, 400),
+          kind: inspection.kind,
+          headings: (bundle.headings ?? []).slice(0, 30),
+          text: fullText.slice(0, 24_000),
+          tables: (bundle.tables ?? []).slice(0, 12),
+          identifiers: bundle.identifiers ?? {},
+          ...(jsonLdSummary ? { jsonLdSummary } : {}),
+          links,
+          images,
+          ...(visibleOrders.length ? { visibleOrders } : {}),
+          ...(incomplete ? { incomplete } : {}),
+          challenge: { detected: false },
+          truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
+          observedAt: new Date().toISOString(),
+        },
       },
-    });
+      initiatingGrantId,
+    );
     if (ok) {
       await appendActivity(
         connection,
@@ -1587,15 +1674,20 @@ async function executeClaimedAgentCommand(
       ))
     )
       return false;
-    return reportAgentCommandResult(connection, command.id, {
-      outcome: "failed",
-      claimToken,
-      errorCode: "other",
-      errorMessage:
-        error instanceof Error
-          ? error.message.slice(0, 500)
-          : "Unexpected Chrome observation error.",
-    });
+    return reportAgentCommandResult(
+      connection,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken,
+        errorCode: "other",
+        errorMessage:
+          error instanceof Error
+            ? error.message.slice(0, 500)
+            : "Unexpected Chrome observation error.",
+      },
+      initiatingGrantId,
+    );
   } finally {
     if (tabId !== undefined) await closeTab(tabId);
     await writeRunnerSession(null);
@@ -1649,6 +1741,7 @@ export async function buildSeedObservationForTab(
   connection: Connection,
   tabId: number,
   expectedUrl?: string | null,
+  expectedGrantId?: string | null,
 ): Promise<SeededTabObservation | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url || tab.pendingUrl) return null;
@@ -1659,6 +1752,7 @@ export async function buildSeedObservationForTab(
     preState.connection?.refusedAt ||
     preState.connection?.signedOut ||
     !initiatingGrantId ||
+    (expectedGrantId && initiatingGrantId !== expectedGrantId) ||
     preState.paused ||
     isDenied(tab.url, preState)
   ) {
@@ -1686,6 +1780,7 @@ export async function buildSeedObservationForTab(
           safeUrl,
           4,
           () => agentBindingStillValid(connection, safeUrl, initiatingGrantId),
+          initiatingGrantId,
         ).catch(() => [])
       : [];
   const images = buildObservedImages(bundle, rawImages, stagedKeys);
@@ -1760,7 +1855,11 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
         const res = await cubby<AgentCommandClaimResponse>(
           connection,
           "commands/next",
-          { method: "POST", body: {} },
+          {
+            method: "POST",
+            body: {},
+            expectedGrantId: initiatingGrantId,
+          },
         ).catch(() => null);
         const command = res?.ok ? res.body.command : null;
         if (!command) break;

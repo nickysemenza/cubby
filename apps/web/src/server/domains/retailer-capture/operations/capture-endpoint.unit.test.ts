@@ -18,6 +18,7 @@ import {
   type GrantRow,
 } from "../repo/grants";
 import {
+  BROWSER_GRANT_HEADER,
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
   MAX_CLIP_BODY_BYTES,
@@ -583,5 +584,62 @@ describe("the extension's own key", () => {
     );
     expect(noOriginPost.status).toBe(403);
     expect(noOriginPost.body).toMatchObject({ error: "origin_forbidden" });
+    const sameOriginNoOriginPost = await read(
+      await handlers.heartbeat.POST({
+        request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
+          method: "POST",
+          headers: {
+            cookie: "cubby-session=valid",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            "sec-fetch-site": "same-origin",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            extensionVersion: "1.0.0",
+            grantedOrigins: [],
+          }),
+        }),
+        params: {},
+      }),
+    );
+    expect(sameOriginNoOriginPost.status).toBe(403);
+    expect(sameOriginNoOriginPost.body).toMatchObject({
+      error: "origin_forbidden",
+    });
+
+    const mismatchedGrantPost = await read(
+      await handlers.heartbeat.POST({
+        request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
+          method: "POST",
+          headers: {
+            ...keyed,
+            [BROWSER_GRANT_HEADER]: "00000000-0000-4000-8000-000000000099",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            extensionVersion: "1.0.0",
+            grantedOrigins: [],
+          }),
+        }),
+        params: {},
+      }),
+    );
+    expect(mismatchedGrantPost.status).toBe(409);
+    expect(mismatchedGrantPost.body).toMatchObject({ error: "conflict" });
+
+    const mismatchedGrantDelete = await read(
+      await handlers.grant.DELETE({
+        request: new Request(`${ORIGIN}/api/capture/grant`, {
+          method: "DELETE",
+          headers: {
+            ...keyed,
+            [BROWSER_GRANT_HEADER]: "00000000-0000-4000-8000-000000000099",
+          },
+        }),
+        params: {},
+      }),
+    );
+    expect(mismatchedGrantDelete.status).toBe(409);
+    expect(mismatchedGrantDelete.body).toMatchObject({ error: "conflict" });
   });
 });

@@ -243,6 +243,7 @@ export async function cubby<T>(
     method?: "GET" | "POST" | "DELETE";
     body?: unknown;
     ifNoneMatch?: string | null;
+    expectedGrantId?: string | null;
     timeout?: number;
   } = {},
 ): Promise<ApiResult<T>> {
@@ -257,6 +258,9 @@ export async function cubby<T>(
         "x-cubby-browser-instance": connection.installationId,
         "x-cubby-browser-label":
           connection.deviceLabel?.trim() || defaultBrowserLabel(),
+        ...(init.expectedGrantId
+          ? { "x-cubby-browser-grant": init.expectedGrantId }
+          : {}),
         ...(init.body === undefined
           ? {}
           : { "content-type": "application/json" }),
