@@ -6,6 +6,7 @@ import { recipeContract } from "~/domains/recipe/recipe.contract";
 import { readRecipeById } from "~/domains/recipe/server/repo/crud";
 import { getRecipeFlowState } from "~/domains/recipe/server/repo/recipe-flow-state";
 import type { Database } from "~/server/db";
+import { parseInput } from "~/server/errors/parse-input";
 
 /**
  * The AI walkthrough, read from the stored flow (a read never generates one): the overview, what
@@ -22,7 +23,7 @@ export async function recipeWalkthroughReport(
     getRecipeFlowState(db, id),
     readRecipeById(db, id),
   ]);
-  const recipeId = recipeShortcode.parse(code);
+  const recipeId = parseInput(recipeShortcode, code);
   const generate = (force: boolean, label: string): ReportCommand => ({
     id: `generate-flow:${force ? "again" : "first"}`,
     label,

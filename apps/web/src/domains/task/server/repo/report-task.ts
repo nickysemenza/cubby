@@ -9,6 +9,7 @@ import { z } from "zod";
 import { getTaskTodayBriefing } from "~/domains/task/server/repo/today-briefing";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import type { Database } from "~/server/db";
+import { parseInput } from "~/server/errors/parse-input";
 
 type ReportBadge = NonNullable<
   Extract<
@@ -95,6 +96,6 @@ export async function taskCollectionReport(
   const { scope } = input;
   if (scope.kind !== "list" || scope.entity !== "task")
     throw new Error("Expected a Task list report scope.");
-  z.strictObject({}).parse(scope.filters);
+  parseInput(z.strictObject({}), scope.filters);
   return taskBriefingReport(await getTaskTodayBriefing(db));
 }

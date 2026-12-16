@@ -17,6 +17,7 @@ import {
   suggestionFor,
   TOTALS_MISSING_MEASURES,
 } from "~/lib/recipe-totals-gaps";
+import { parseInput } from "~/server/errors/parse-input";
 import type { ReportServices as Services } from "~/server/generic/entity-report/repo/dependency";
 import { amountFormatter } from "~/server/generic/entity-report/repo/records";
 
@@ -75,7 +76,7 @@ export async function recipeAvailabilityReport(
   services: Services,
 ): Promise<ReportBlock[]> {
   const availability = await services.availability.getRecipeAvailability(
-    recipeShortcode.parse(code),
+    parseInput(recipeShortcode, code),
     id,
   );
   const formatAmount = await amountFormatter();

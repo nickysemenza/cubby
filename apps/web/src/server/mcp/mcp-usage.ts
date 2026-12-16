@@ -18,6 +18,7 @@ import { getCloudflareApiToken } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { oauthClient, user } from "~/server/db/schema";
+import { parseInput } from "~/server/errors/parse-input";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import {
   analyticsCountSchema,
@@ -685,7 +686,9 @@ export async function listMcpUsageActivity(
     conditions.push(CALL_ROWS);
   }
   if (input.userId) {
-    conditions.push(`blob6 = ${sqlStringLiteral(userId.parse(input.userId))}`);
+    conditions.push(
+      `blob6 = ${sqlStringLiteral(parseInput(userId, input.userId))}`,
+    );
   }
   if (input.clientId !== undefined) {
     conditions.push(`blob7 = ${sqlStringLiteral(input.clientId ?? "")}`);

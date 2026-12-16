@@ -48,6 +48,7 @@ import {
   runOperation,
   runStep,
 } from "~/server/db/schema";
+import { parseInput } from "~/server/errors/parse-input";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { usageModelTier } from "~/server/observability/execution-tier";
 
@@ -257,7 +258,7 @@ export async function loadRunDetail(
   preparedHeader?: ReturnType<typeof getRunHeaderByShortcode>,
   resolveExternalGate?: RunExternalGateResolver,
 ): Promise<RunDetail> {
-  const publicId = runShortcode.parse(shortcode);
+  const publicId = parseInput(runShortcode, shortcode);
   const database = getDb(db);
   const [header, [run]] = await Promise.all([
     preparedHeader ?? getRunHeaderByShortcode(db, publicId),

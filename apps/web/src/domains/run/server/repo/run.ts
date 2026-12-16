@@ -46,6 +46,7 @@ import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
+import { parseInput } from "~/server/errors/parse-input";
 import { listReadValue } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { runCostLabel } from "~/server/generic/list/repo/list-display-labels";
@@ -622,7 +623,7 @@ export const runScaffold = listScaffold("run", runTable, {
   readSchema: runRepositoryReadSchema,
   // An explicit purpose or identity filter keeps hidden history directly accessible.
   population: (filters) => {
-    const { purpose, ids } = runPurposeSelection.parse(filters);
+    const { purpose, ids } = parseInput(runPurposeSelection, filters);
     return purpose === undefined && ids === undefined
       ? runOpenedPopulationSql()
       : sql`true`;

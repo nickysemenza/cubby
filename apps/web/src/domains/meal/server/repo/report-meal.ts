@@ -23,6 +23,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
+import { parseInput } from "~/server/errors/parse-input";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 type Records = Extract<ReportBlock, { kind: "records" }>;
@@ -119,7 +120,7 @@ export async function mealCompositionReport(
   const id = await resolveOrThrow(db, "meal", code);
   // SAFETY: `resolveOrThrow` just resolved a live meal, so the read cannot miss.
   const meal = (await readMealById(db, id))!;
-  const mealId = mealShortcode.parse(code);
+  const mealId = parseInput(mealShortcode, code);
   // The same recipe can be served twice; number the repeats like the web list.
   const seen = new Map<string, number>();
   const total = new Map<string, number>();

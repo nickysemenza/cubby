@@ -4,7 +4,8 @@ import type {
   ReportBlock,
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
-import { sql } from "drizzle-orm";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -16,6 +17,12 @@ import {
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  financialTransaction,
+  sourceTransactionRecord,
+  transactionImport,
+} from "~/server/db/schema";
 import { operatorRows } from "~/server/generic/entity-report/repo/operator-baseline";
 
 const recordRow = claimSchema.extend({
@@ -29,12 +36,6 @@ const recordRow = claimSchema.extend({
   superseded: z.boolean(),
   withdrawn: z.boolean(),
   retired: z.boolean(),
-});
-
-const siblingRow = z.object({
-  shortcode: z.string(),
-  batch: z.string().nullable(),
-  accepted: z.string().nullable(),
 });
 
 /**
@@ -62,14 +63,40 @@ export async function sourceTransactionRecordOperatorReport(
       ],
     };
   const siblings = record.providerIdentity
-    ? await operatorRows(
-        db,
-        siblingRow,
-        sql`SELECT r.shortcode, i.shortcode AS batch, f.shortcode AS accepted FROM "SourceTransactionRecord" r
-        LEFT JOIN "TransactionImport" i ON i.id = r."batchId" LEFT JOIN "FinancialTransaction" f ON f.id = r."acceptedTransactionId"
-        WHERE r."providerIdentity" = ${record.providerIdentity} AND r.source = ${record.source} AND r.id <> ${record.id}::uuid AND ${notDeleted("r")}
-        ORDER BY r."createdAt" DESC LIMIT 10`,
-      )
+    ? await repositoryQueries(db)
+        .select({
+          shortcode: sourceTransactionRecord.shortcode,
+          batch: transactionImport.shortcode,
+          accepted: financialTransaction.shortcode,
+        })
+        .from(sourceTransactionRecord)
+        .leftJoin(
+          transactionImport,
+          eq(transactionImport.id, sourceTransactionRecord.batchId),
+        )
+        .leftJoin(
+          financialTransaction,
+          eq(
+            financialTransaction.id,
+            sourceTransactionRecord.acceptedTransactionId,
+          ),
+        )
+        .where(
+          and(
+            eq(
+              sourceTransactionRecord.providerIdentity,
+              record.providerIdentity,
+            ),
+            eq(sourceTransactionRecord.source, record.source),
+            ne(
+              sourceTransactionRecord.id,
+              parseEntityId("sourceTransactionRecord", record.id),
+            ),
+            notDeleted(sourceTransactionRecord),
+          ),
+        )
+        .orderBy(desc(sourceTransactionRecord.createdAt))
+        .limit(10)
     : [];
   let health: OperatorHealth = "ok";
   const notes: string[] = [];

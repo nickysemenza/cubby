@@ -13,6 +13,7 @@ import {
   collectDescendantIds,
   loadProjectTree,
 } from "~/domains/project/server/repo/subtree";
+import { parseInput } from "~/server/errors/parse-input";
 import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
 import { projectId } from "~/server/generic/entity-report/repo/record-dependencies";
 
@@ -27,7 +28,7 @@ export const projectContext = reportDependency(
     ]);
     return {
       id,
-      code: projectShortcode.parse(execution.request.id),
+      code: parseInput(projectShortcode, execution.request.id),
       tree,
       projectIds: [id, ...collectDescendantIds(tree.childrenByParent, id)],
     };

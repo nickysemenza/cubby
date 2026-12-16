@@ -8,7 +8,7 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
@@ -16,22 +16,14 @@ import { productContract } from "~/domains/product/product.contract";
 import { isOrderLineCoverCode } from "~/domains/product/server/repo/order-line-cover";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { ingredient, product as productTable } from "~/server/db/schema";
 import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 import {
   httpLink,
   isoText,
   operatorRows,
 } from "~/server/generic/entity-report/repo/operator-baseline";
-
-const productRow = z.object({
-  id: z.uuid(),
-  kind: z.string().nullable(),
-  stockTracked: z.boolean().nullable(),
-  usdaUnavailable: z.boolean().nullable(),
-  hasLabelNutrition: z.boolean(),
-  ingredient: z.string().nullable(),
-  ingredientName: z.string().nullable(),
-});
 
 const coverRow = z.object({
   status: z.string(),
@@ -164,14 +156,22 @@ export async function productOperatorReport(
   db: Database,
   code: string,
 ): Promise<EntityReportOut> {
-  const [product] = await operatorRows(
-    db,
-    productRow,
-    sql`SELECT p.id::text AS id, p.kind, p."stockTracked", p."usdaUnavailable", p."labelNutrition" IS NOT NULL AS "hasLabelNutrition",
-      g.shortcode AS ingredient, g.name AS "ingredientName"
-    FROM "Product" p LEFT JOIN "Ingredient" g ON g.id = p."ingredientId" AND ${notDeleted("g")}
-    WHERE p.shortcode = ${code} AND ${notDeleted("p")} LIMIT 1`,
-  );
+  const [product] = await repositoryQueries(db)
+    .select({
+      id: productTable.id,
+      kind: productTable.kind,
+      usdaUnavailable: productTable.usdaUnavailable,
+      hasLabelNutrition: sql<boolean>`${productTable.labelNutrition} IS NOT NULL`,
+      ingredient: ingredient.shortcode,
+      ingredientName: ingredient.name,
+    })
+    .from(productTable)
+    .leftJoin(
+      ingredient,
+      and(eq(ingredient.id, productTable.ingredientId), notDeleted(ingredient)),
+    )
+    .where(and(eq(productTable.shortcode, code), notDeleted(productTable)))
+    .limit(1);
   if (!product)
     return {
       blocks: [

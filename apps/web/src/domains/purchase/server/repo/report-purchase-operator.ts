@@ -6,8 +6,9 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { retailerShortlistInput } from "@cubby/schemas/retailer-capture";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { purchaseAssociatedEmailsSql } from "~/domains/email/server/repo/email-sql";
@@ -16,6 +17,8 @@ import { readRetailerShortlist } from "~/domains/work/server/repo/retailer-short
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { shipment } from "~/server/db/schema";
 import {
   isoText,
   operatorRows,
@@ -53,13 +56,6 @@ const settlementRow = z.object({
   amountMinor: z.number(),
   date: z.string().nullable(),
   status: z.string().nullable(),
-});
-
-const shipmentRow = z.object({
-  id: z.string(),
-  shortcode: z.string(),
-  name: z.string().nullable(),
-  trackingNumber: z.string().nullable(),
 });
 
 const money = (minor: number | null) =>
@@ -125,12 +121,17 @@ export async function purchaseOperatorReport(
       LEFT JOIN "FinancialAccount" a ON a.id = f."accountId"
       WHERE fa."purchaseId" = ${purchase.id}::uuid AND ${notDeleted("fa")} ORDER BY f."transactionDate", f.shortcode LIMIT 20`,
     ),
-    operatorRows(
-      db,
-      shipmentRow,
-      sql`SELECT s.id::text AS id, s.shortcode, s.name, s."trackingNumber" FROM "Shipment" s
-      WHERE s."purchaseId" = ${purchase.id}::uuid AND ${notDeleted("s")} ORDER BY s.shortcode LIMIT 20`,
-    ),
+    repositoryQueries(db)
+      .select({ shortcode: shipment.shortcode, name: shipment.name })
+      .from(shipment)
+      .where(
+        and(
+          eq(shipment.purchaseId, parseEntityId("purchase", purchase.id)),
+          notDeleted(shipment),
+        ),
+      )
+      .orderBy(shipment.shortcode)
+      .limit(20),
     loadPurchaseEffectiveDeliveryStatuses(db, [purchase.id]),
   ]);
   const effective = delivery.get(purchase.id) ?? null;
@@ -310,7 +311,7 @@ export async function purchaseOperatorReport(
       rows: shipments.map((row): ReportRecordRow => ({
         entity: "shipment",
         id: row.shortcode,
-        title: row.name ?? row.trackingNumber ?? row.shortcode,
+        title: row.name,
         trailing: null,
       })),
       footer: effective ? `effectiveDeliveryStatus: ${effective}` : undefined,

@@ -58,6 +58,7 @@ import {
   entityPreviewOutputSchema,
   previewEntity,
 } from "~/server/entity-kernel/preview";
+import { parseInput } from "~/server/errors/parse-input";
 import {
   generatedMcpEntityCreateCommandSchema,
   generatedMcpEntityGetResultSchema,
@@ -161,7 +162,7 @@ const kernelCommand = (
   command: z.output<typeof commandWithDetail>,
 ): McpEntityCommand => {
   const { resultDetail: _resultDetail, fields: _fields, ...rest } = command;
-  const parsed = entityCommandSchema.parse(rest);
+  const parsed = parseInput(entityCommandSchema, rest);
   if (parsed.action === "listRelation")
     throw new Error("listRelation is not an entity tool command");
   return parsed;
@@ -263,16 +264,17 @@ const commandAction = (
   input,
   output,
   run: async (raw, principal) => {
-    const command = commandWithDetail.parse(raw);
+    const command = parseInput(commandWithDetail, raw);
     const detail = command.resultDetail ?? "summary";
     const { context } = principal;
     const selection =
       command.action === "create" || command.action === "update"
         ? null
         : readSelection({
-            ...z
-              .object({ action: z.string(), entity: z.string() })
-              .parse(command),
+            ...parseInput(
+              z.object({ action: z.string(), entity: z.string() }),
+              command,
+            ),
             resultDetail: command.resultDetail,
             fields: command.fields,
           });
@@ -591,7 +593,8 @@ export const createKernelMcpActions = (
         if (operation.success)
           return previewOperation(
             context.db,
-            generatedMcpEntityRelationCommandSchema.parse(
+            parseInput(
+              generatedMcpEntityRelationCommandSchema,
               operation.data.operation,
             ),
             new Date(),
@@ -613,7 +616,10 @@ export const createKernelMcpActions = (
             principal,
           );
         }
-        return previewEntity(context, entityPreviewInputSchema.parse(raw));
+        return previewEntity(
+          context,
+          parseInput(entityPreviewInputSchema, raw),
+        );
       },
     },
     /**

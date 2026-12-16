@@ -26,6 +26,7 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { parseInput } from "~/server/errors/parse-input";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 
@@ -240,9 +241,8 @@ export async function readBackgroundWork(
   now: Date = new Date(),
 ): Promise<BackgroundWork> {
   const cursor = input.cursor
-    ? z
-        .string()
-        .transform((encoded, ctx) => {
+    ? parseInput(
+        z.string().transform((encoded, ctx) => {
           try {
             const decoded = groupCursor.decode(encoded);
             if (input.groupKey && decoded.group === input.groupKey)
@@ -256,8 +256,9 @@ export async function readBackgroundWork(
             path: ["cursor"],
           });
           return z.NEVER;
-        })
-        .parse(input.cursor)
+        }),
+        input.cursor,
+      )
     : null;
   const limit = input.limit ?? 50;
   const nowMs = now.getTime();
