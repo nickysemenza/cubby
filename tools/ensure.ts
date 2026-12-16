@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ROOT } from "./rust-fingerprint.ts";
 
 const usage =
-  "Usage: ensure.ts web | generate [--force] | wasm [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
+  "Usage: ensure.ts web | generate [--force] | wasm|capture-web [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
 function runNx(...args: string[]) {
   // Enclosing Nx tasks declare their prerequisites; nested Nx is refused.
   if (process.env.NX_TASK_TARGET_PROJECT !== undefined) return false;
@@ -44,7 +44,9 @@ if (import.meta.main) {
       ? mode === undefined || mode === "--force"
       : ((target === "web" || target === "safari-extension") &&
           mode === undefined) ||
-        ((target === "wasm" || target === "apple-ffi") &&
+        ((target === "wasm" ||
+          target === "capture-web" ||
+          target === "apple-ffi") &&
           [undefined, "--build", "--fingerprint"].includes(mode)) ||
         (target === "apple-ffi" && mode === "--bindgen-fingerprint");
   if (!validMode || extra.length > 0) throw new Error(usage);
@@ -57,11 +59,11 @@ if (import.meta.main) {
       "cubby-checks:generate",
       ...(mode === "--force" ? ["--skip-nx-cache"] : []),
     );
-  } else if (target === "wasm") {
-    if (mode === undefined) runNx("run", "cubby-checks:wasm");
+  } else if (target === "wasm" || target === "capture-web") {
+    if (mode === undefined) runNx("run", `cubby-checks:${target}`);
     else {
       const { prepareWasm } = await import("./wasm.ts");
-      prepareWasm(mode);
+      prepareWasm(mode, target);
     }
   } else if (target === "safari-extension") {
     runNx("run", "cubby-checks:safari-extension");

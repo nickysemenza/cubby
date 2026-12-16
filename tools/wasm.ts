@@ -1,22 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
 
-// Without these, generated packages/wasm is absent and every check that follows
-// its importers reports them as broken or unused.
-function requireWasmToolchain() {
-  const missing = ["cargo", "rustc", "wasm-pack"].filter(
-    (tool) => spawnSync(tool, ["--version"], { stdio: "ignore" }).error,
-  );
-  if (missing.length > 0)
-    throw new Error(
-      `WASM toolchain not found on PATH: ${missing.join(", ")}. cargo and rustc must be rustup's proxies (Homebrew: /opt/homebrew/opt/rustup/bin).\nPATH=${process.env.PATH}`,
-    );
-}
-
 // Both wasm-pack and Cargo's fingerprint read these inputs.
-const builds: readonly {
+const wasmBuilds: readonly {
   crate: string;
   output: string;
   directory?: string;
@@ -41,8 +29,10 @@ const builds: readonly {
   },
 ];
 
-export function prepareWasm(mode: string) {
-  requireWasmToolchain();
+export function prepareWasm(mode: string, group: "wasm" | "capture-web") {
+  const builds = wasmBuilds.filter(({ output }) =>
+    group === "capture-web" ? output === group : output !== "capture-web",
+  );
   // wasm-pack accepts only --release; workspace member profiles are ignored.
   // Fingerprinting and building use these same settings.
   process.env.CARGO_TARGET_DIR ??= join(homedir(), ".cache/cubby/cargo-target");
@@ -63,15 +53,11 @@ export function prepareWasm(mode: string) {
     console.log(
       rustFingerprint(
         join(ROOT, "Cargo.toml"),
-        [...new Set(builds.map(({ crate }) => crate))],
+        builds.map(({ crate }) => crate),
         tools,
-        [
-          ...new Set(
-            builds.flatMap(({ crate, feature }) =>
-              feature ? [`${crate}/${feature}`] : [],
-            ),
-          ),
-        ],
+        builds.flatMap(({ crate, feature }) =>
+          feature ? [`${crate}/${feature}`] : [],
+        ),
       ),
     );
   } else if (mode === "--build") {

@@ -4,7 +4,7 @@
  * protocol separately from the broader browser repair contract.
  *
  * The worker's post-DOM logic is the `cubby-capture` Rust crate built for the
- * web (`packages/wasm/capture-web`, made by `node tools/ensure.ts wasm
+ * web (`packages/wasm/capture-web`, made by `node tools/ensure.ts capture-web
  * --build`); esbuild bundles its bindings. Only the binary is copied.
  *
  * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins) names the Cubby
@@ -102,10 +102,14 @@ if (
   (!process.env.CI ||
     CAPTURE_FILES.some((file) => !existsSync(join(captureWeb, file))))
 ) {
-  execFileSync(process.execPath, [join(repo, "tools/ensure.ts"), "wasm"], {
-    cwd: repo,
-    stdio: "inherit",
-  });
+  execFileSync(
+    process.execPath,
+    [join(repo, "tools/ensure.ts"), "capture-web"],
+    {
+      cwd: repo,
+      stdio: "inherit",
+    },
+  );
 }
 
 await rm(dist, { recursive: true, force: true });
