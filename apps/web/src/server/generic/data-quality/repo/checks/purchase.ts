@@ -20,7 +20,7 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 8;
+const PURCHASE_QUALITY_RULES_VERSION = 9;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
@@ -84,15 +84,17 @@ export const purchaseChecks = defineStoredEntityChecks({
     settlement_reference: withOrderDetails(
       when(
         (r) => r.lifecycleDisposition !== "cancelled",
-        observed((r) => r.hasSettlementReference),
+        observed(
+          (r) =>
+            r.hasSettlementReference ||
+            (r.hasAcceptedOrder &&
+              r.settleableUnpricedCount === 0 &&
+              r.settleableTotal !== 0 &&
+              r.postedSettlementCount === 0),
+        ),
       ),
     ),
-    settlement_mismatch: observed(
-      (r) =>
-        r.settleableUnpricedCount > 0 ||
-        !r.hasSettlement ||
-        cents(r.comparisonTotal) === cents(r.settleableTotal),
-    ),
+    settlement_mismatch: observed((r) => !r.settlementMismatch),
     settlement_party_conflict: observed((r) => !r.partyConflict),
     settlement_tender_conflict: observed((r) => !r.tenderConflict),
     purchase_display_image: observed((r) => r.hasDisplayImage),
@@ -105,8 +107,10 @@ async function loadPurchaseQualityRecords(
 ) {
   if (!ids.length) return [];
   const {
+    hasExplainedPartialSettlement,
     emailLinkDecisionsForPurchasesSql,
-    outstandingSettlementSql,
+    partialSettlementProofTotalSql,
+    allocationIntegrityDefectSql,
     postedRefundPredicate,
     settlementReferencePredicate,
     vendorExpenseAggregate,
@@ -150,10 +154,11 @@ async function loadPurchaseQualityRecords(
   );
   const settlingKinds = sql`qft.kind IN (${kinds})`;
   const settlementRows = client.$with("quality_settlement_rows", {}).as(sql`
-    SELECT qa."purchaseId", qa."amountMinor", qft.id, qft."accountId",
+    SELECT qa."purchaseId", qa."amountMinor", qa.id AS "allocationId", qa."updatedAt" AS "allocationUpdatedAt", qft.id, qft."accountId",
       qft.kind, qft.status, qft."transactionDate", qft."postedDate",
       ${settlingKinds} AS "settlingKind",
       (${settlingKinds} AND qft.status <> ${financialTransactionStatus.enum.void}) AS settles,
+      (qft.status = ${financialTransactionStatus.enum.posted} AND NOT ${allocationIntegrityDefectSql("qft")}) AS verified,
       (qft.kind <> ${financialTransactionKind.enum.refund}) AS charge
     FROM "FinancialTransactionAllocation" qa
     JOIN "FinancialTransaction" qft ON qft.id = qa."transactionId" AND ${notDeleted("qft")}
@@ -226,10 +231,11 @@ async function loadPurchaseQualityRecords(
   `);
   const settlements = sql`(SELECT qft."purchaseId",
     coalesce(bool_or(qft.settles), false) AS "hasSettlement",
-    (CASE WHEN bool_or(qft."settlingKind" AND ${outstandingSettlementSql(sql`qft.status`)})
-      THEN coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft.settles), 0)
-      ELSE coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft."settlingKind" AND qft.status = ${financialTransactionStatus.enum.posted}), 0)
-    END)::double precision AS "comparisonTotal",
+    count(*) FILTER (WHERE qft.settles AND qft.status = ${financialTransactionStatus.enum.posted})::int AS "postedSettlementCount",
+    coalesce(sum(qft."amountMinor") FILTER (WHERE qft.settles), 0)::double precision / 100 AS "comparisonTotal",
+    coalesce(sum(qft."amountMinor") FILTER (WHERE qft.settles AND qft.verified), 0)::double precision / 100 AS "verifiedPostedTotal",
+    max(${partialSettlementProofTotalSql(sql`qft."allocationId"`, sql`qft."purchaseId"`, sql`qft."amountMinor"`, sql`qft."allocationUpdatedAt"`)})
+      FILTER (WHERE qft.settles AND qft.verified)::double precision AS "partialProofTotal",
     coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE ${sql.raw(postedRefundPredicate("qft"))}), 0)::double precision AS "postedRefundTotal",
     coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft.settles AND qft.charge AND qft.status = ${financialTransactionStatus.enum.posted}), 0)::double precision AS "postedChargeTotal",
     coalesce(bool_or(qfa.id IS NOT NULL AND ${sql.raw(settlementReferencePredicate("qft", "qfa"))}), false) AS "hasSettlementReference",
@@ -241,7 +247,7 @@ async function loadPurchaseQualityRecords(
     LEFT JOIN ${members} party ON party.id = qft."purchaseId" AND qft.settles
     LEFT JOIN ${tenders} tender ON tender.id = qft."purchaseId" AND qft.settles AND qft.charge
     GROUP BY qft."purchaseId") quality_settlements`;
-  return client
+  const rows = await client
     .with(
       requested,
       expenses,
@@ -288,8 +294,14 @@ async function loadPurchaseQualityRecords(
       vendorSourceGrossTotalMinor: sql<number>`coalesce(quality_expenses."vendorSourceGrossTotalMinor", 0)`,
       vendorSourceCount: sql<number>`coalesce(quality_expenses."vendorSourceCount", 0)`,
       vendorSourceUnpricedCount: sql<number>`coalesce(quality_expenses."vendorSourceUnpricedCount", 0)`,
+      hasAcceptedOrder: sql<boolean>`quality_accepted_orders."purchaseId" IS NOT NULL`,
+      postedSettlementCount: sql<number>`coalesce(quality_settlements."postedSettlementCount", 0)`,
       hasSettlement: sql<boolean>`coalesce(quality_settlements."hasSettlement", false)`,
       comparisonTotal: sql<number>`coalesce(quality_settlements."comparisonTotal", 0)`,
+      verifiedPostedTotal: sql<number>`coalesce(quality_settlements."verifiedPostedTotal", 0)`,
+      partialProofTotal: sql<
+        number | null
+      >`quality_settlements."partialProofTotal"`,
       postedRefundTotal: sql<number>`coalesce(quality_settlements."postedRefundTotal", 0)`,
       postedChargeTotal: sql<number>`coalesce(quality_settlements."postedChargeTotal", 0)`,
       hasSettlementReference: sql<boolean>`coalesce(quality_settlements."hasSettlementReference", false)`,
@@ -322,4 +334,17 @@ async function loadPurchaseQualityRecords(
         sql`${purchase.id} IN (SELECT id FROM ${requested})`,
       ),
     );
+  return rows.map((row) => ({
+    ...row,
+    settlementMismatch:
+      row.settleableUnpricedCount === 0 &&
+      row.hasSettlement &&
+      cents(row.comparisonTotal) !== cents(row.settleableTotal) &&
+      !hasExplainedPartialSettlement(
+        row.settleableTotal,
+        row.verifiedPostedTotal,
+        row.comparisonTotal,
+        row.partialProofTotal,
+      ),
+  }));
 }

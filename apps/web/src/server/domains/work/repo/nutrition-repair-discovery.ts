@@ -26,7 +26,6 @@ import {
   mealFoodEntry,
   mealRecipe,
   mealRecipePortion,
-  needsYouQuestion,
   product,
   productUnitMappings,
   recipe,
@@ -90,8 +89,7 @@ const MAX_GROUPS_PER_PASS = 3;
 
 /**
  * Stage bounded, evidence-only proposals for recently eaten recipe ingredients.
- * Existing questions in any status leave this scan, so dismissal stays final
- * and already-reviewed groups cannot block the next ingredient.
+ * The staging owner compares material evidence with prior reviews.
  */
 export async function discoverNutritionRepairs(
   db: Database,
@@ -168,15 +166,6 @@ export async function discoverNutritionRepairs(
         sql`${mealFoodEntry.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
       ),
     );
-  const reviewedGroup = database
-    .select({ id: needsYouQuestion.id })
-    .from(needsYouQuestion)
-    .where(
-      eq(
-        needsYouQuestion.clusterKey,
-        sql`'nutrition-repair:' || ${ingredient.shortcode}`,
-      ),
-    );
   const packageMapping = database
     .select({ id: productUnitMappings.id })
     .from(productUnitMappings)
@@ -227,7 +216,6 @@ export async function discoverNutritionRepairs(
       and(
         notDeleted(product),
         or(exists(recentRecipeUse), exists(recentEntry)),
-        notExists(reviewedGroup),
         or(
           and(notExists(packageMapping), sql`${product.name} ~ '[0-9]'`),
           isNull(product.labelNutrition),

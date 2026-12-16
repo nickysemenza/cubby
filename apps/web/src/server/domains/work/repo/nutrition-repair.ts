@@ -231,13 +231,80 @@ function patch(food: Food, change: Repair["products"][number]) {
   };
 }
 
+type ProposedProduct = Repair["products"][number];
+
+/** Each proposed write has a stable identity across rescans and regrouping. */
+function proposedFacts(change: ProposedProduct) {
+  const { id, fdcId, packageAmount, servingGrams, label } = change;
+  const facts = {
+    fdcId,
+    packageAmount,
+    servingGrams,
+    label: label
+      ? {
+          servingGrams: label.servingGrams,
+          nutrients: Object.entries(label.nutrients).sort(([left], [right]) =>
+            left.localeCompare(right),
+          ),
+        }
+      : undefined,
+  };
+  const keys = ["fdcId", "packageAmount", "servingGrams", "label"] as const;
+  return keys.flatMap((key) => {
+    const value = facts[key];
+    return value === undefined
+      ? []
+      : [{ key, fingerprint: JSON.stringify([id, key, value]) }];
+  });
+}
+
 export async function stageNutritionRepair(
   db: Database,
   raw: Repair,
   usda?: FoodLookup,
 ) {
-  const proposal = nutritionRepair.parse(raw);
+  const requested = nutritionRepair.parse(raw);
   return withMoneyLock(db, async (tx) => {
+    const clusterKey = cluster(requested.ingredientId);
+    const existing = await repositoryQueries(tx)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.clusterKey, clusterKey));
+    const closedFacts = new Set(
+      existing.flatMap((row) =>
+        row.status === "open"
+          ? []
+          : (stored.safeParse(row.metadata).data?.proposal.products ?? [])
+              .flatMap(proposedFacts)
+              .map(({ fingerprint }) => fingerprint),
+      ),
+    );
+    const products = requested.products.flatMap((change) => {
+      const facts = proposedFacts(change);
+      const reviewed = facts.filter(({ fingerprint }) =>
+        closedFacts.has(fingerprint),
+      );
+      if (reviewed.length === facts.length) return [];
+      const unreviewed = { ...change };
+      for (const { key } of reviewed) delete unreviewed[key];
+      return [unreviewed];
+    });
+    if (!products.length) return { staged: false };
+
+    const proposal = { ...requested, products };
+    const factKey = (value: Repair) =>
+      JSON.stringify(
+        value.products
+          .flatMap(proposedFacts)
+          .map(({ fingerprint }) => fingerprint)
+          .sort(),
+      );
+    const open = existing.find((row) => row.status === "open");
+    const openMetadata = stored.safeParse(open?.metadata).data;
+    const sameOpen =
+      open &&
+      openMetadata &&
+      factKey(openMetadata.proposal) === factKey(proposal);
     const { ing, foods, stamp } = await inputs(tx, proposal, usda);
     if (
       proposal.products.some((change) => {
@@ -246,26 +313,11 @@ export async function stageNutritionRepair(
       })
     )
       return { staged: false };
-    const clusterKey = cluster(ing.shortcode);
-    const dedupeKey =
-      clusterKey + ":" + (await sha256Hex(JSON.stringify([stamp, proposal])));
-    const [existing] = await repositoryQueries(tx)
-      .select()
-      .from(needsYouQuestion)
-      .where(
-        and(
-          eq(needsYouQuestion.clusterKey, clusterKey),
-          eq(needsYouQuestion.status, "open"),
-        ),
-      );
-    if (existing) {
-      if (
-        existing.dedupeKey === dedupeKey ||
-        stored.safeParse(existing.metadata).data?.stamp === stamp
-      )
-        return { staged: false };
-      await dismissNeedsYouByDedupeKey(tx, existing.dedupeKey);
-    }
+    if (sameOpen && openMetadata?.stamp === stamp) return { staged: false };
+    const dedupeKey = sameOpen
+      ? open.dedupeKey
+      : clusterKey + ":" + (await sha256Hex(factKey(proposal)));
+    if (open && !sameOpen) await dismissNeedsYouByDedupeKey(tx, open.dedupeKey);
     const row = await upsertNeedsYouQuestion(tx, {
       clusterKey,
       dedupeKey,

@@ -1,11 +1,17 @@
-import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
+import {
+  NUTRITION_TOTALS_CALCULATION_VERSION,
+  toStoredTotals,
+} from "@cubby/schemas/nutrition";
 import type { ShipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
+  mealRecipe,
   qualitySnapshot,
   recipe,
   recipeSection,
@@ -16,6 +22,8 @@ import {
   shipmentReadSnapshot,
 } from "~/server/db/schema";
 import { createIngredient } from "~/server/domains/ingredient/repo/crud";
+import { MEAL_RECIPE_DECISION_TOTALS_COMPUTE } from "~/server/domains/meal/repo/decision-totals";
+import { updateProduct } from "~/server/domains/product/repo/crud";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import {
@@ -23,6 +31,11 @@ import {
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import { enumerateStaleRecipeTotals } from "~/server/generic/derived/repo/rebuild";
+import { fixtureComputes } from "~/server/testing/derived-refresh";
+import {
+  createProductFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import { refreshDerivedForWrite } from "./refresh";
@@ -229,6 +242,181 @@ describe("targeted derived refresh", () => {
       NUTRITION_TOTALS_CALCULATION_VERSION,
     );
     expect(await pending()).not.toContain(id);
+  });
+
+  it("refreshes an option-only product through a shared subrecipe, including the inverse write", async () => {
+    const primary = await createIngredient(
+      ctx.db,
+      { name: "Synthetic flakes" },
+      ctx.actor,
+    );
+    const option = await createIngredient(
+      ctx.db,
+      { name: "Synthetic oats" },
+      ctx.actor,
+    );
+    const labelNutrition = {
+      servingGrams: 40,
+      nutrients: { kcal: 100 },
+      source: null,
+    };
+    const food = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic rolled oats",
+        ingredientId: option.id,
+        labelNutrition,
+      }),
+      ctx.actor,
+    );
+    const child = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic base",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              {
+                type: "ingredient",
+                ingredientId: primary.id,
+                recipeId: null,
+                amounts: [{ value: 40, unit: "g" }],
+                options: [
+                  {
+                    type: "ingredient",
+                    ingredientId: option.id,
+                    amounts: [{ value: 40, unit: "g" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const parents = await Promise.all(
+      ["A", "B"].map((name) =>
+        createRecipe(
+          ctx.db,
+          {
+            name: `Synthetic parent ${name}`,
+            sections: [
+              {
+                name: "Main",
+                ingredients: [
+                  {
+                    type: "recipe",
+                    recipeId: child.id,
+                    ingredientId: null,
+                    amounts: [{ value: 1, unit: "batch" }],
+                  },
+                ],
+              },
+            ],
+          },
+          ctx.actor,
+        ),
+      ),
+    );
+    const codes = [child.id, ...parents.map(({ id }) => id)];
+    const current = () =>
+      getDb(ctx.db)
+        .select({ id: recipe.id, totals: recipe.totals })
+        .from(recipe)
+        .where(inArray(recipe.shortcode, codes))
+        .orderBy(recipe.id);
+    const ids = (await current()).map(({ id }) => id);
+    const sink = derivedComputes["recipe.totals"]!;
+    if (!isDerivedSink(sink)) throw new Error("Missing recipe sink");
+    await sink.publish(ctx.db, ids, await sink.prepare(ctx.db, ids), 0);
+    const before = await current();
+    const childId = (
+      await getDb(ctx.db)
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(eq(recipe.shortcode, child.id))
+    )[0]!.id;
+    const [line] = await getDb(ctx.db)
+      .select({ id: recipeSectionIngredient.id })
+      .from(recipeSectionIngredient)
+      .innerJoin(
+        recipeSection,
+        eq(recipeSection.id, recipeSectionIngredient.recipeSectionId),
+      )
+      .where(eq(recipeSection.recipeId, childId));
+    const meal = await insertFieldsFixture(ctx.db, "meal", {
+      date: "2026-01-01",
+    });
+    const occurrence = await insertAndReturn(ctx.db, mealRecipe, {
+      mealId: meal.id,
+      recipeId: childId,
+      scale: 1,
+      decisions: { [line!.id]: { optionIndex: 1 } },
+    });
+    const decisionSink = derivedComputes[MEAL_RECIPE_DECISION_TOTALS_COMPUTE]!;
+    if (!isDerivedSink(decisionSink))
+      throw new Error("Missing meal decision sink");
+    const publishDecision = async () => {
+      const selected = [occurrence.id];
+      await decisionSink.publish(
+        ctx.db,
+        selected,
+        await decisionSink.prepare(ctx.db, selected),
+        0,
+      );
+      const [stored] = await getDb(ctx.db)
+        .select({ totals: mealRecipe.decisionTotals })
+        .from(mealRecipe)
+        .where(eq(mealRecipe.id, occurrence.id));
+      return stored?.totals?.nutrition.kcal;
+    };
+    expect(await publishDecision()).toMatchObject({ lower: 100 });
+    const refresh = async () => {
+      const reached = new Set<string>();
+      const computes: DerivedComputes = {
+        ...fixtureComputes,
+        "recipe.totals": {
+          ...sink,
+          prepare: async (db, keys) => {
+            for (const id of keys) reached.add(id);
+            return sink.prepare(db, keys);
+          },
+        },
+      };
+      await refreshDerivedForWrite(ctx.db, computes, [
+        {
+          table: "Product",
+          ids: [food.entityId],
+          columns: ["labelNutrition"],
+        },
+      ]);
+      expect(reached).toEqual(new Set(ids));
+      const incremental = await current();
+      const expected = (await sink.prepare(ctx.db, ids)) as Map<
+        string,
+        Parameters<typeof toStoredTotals>[0]
+      >;
+      expect(incremental.map(({ id, totals }) => [id, totals])).toEqual(
+        ids.map((id) => [id, toStoredTotals(expected.get(id)!)]),
+      );
+      return incremental;
+    };
+    await updateProduct(
+      ctx.db,
+      food.entityId,
+      {
+        labelNutrition: { ...labelNutrition, nutrients: { kcal: 145 } },
+      },
+      ctx.actor,
+    );
+    // Default recipes keep the authored primary. The occurrence picked oats.
+    expect(await refresh()).toEqual(before);
+    expect(await publishDecision()).toMatchObject({ lower: 145 });
+    await updateProduct(ctx.db, food.entityId, { labelNutrition }, ctx.actor);
+    expect(await refresh()).toEqual(before);
+    expect(await publishDecision()).toMatchObject({ lower: 100 });
   });
 
   it("closes alternating option and primary sub-recipe self-dependencies to a fixed point", async () => {

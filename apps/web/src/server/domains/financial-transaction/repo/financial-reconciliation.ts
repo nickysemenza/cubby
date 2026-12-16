@@ -26,6 +26,11 @@ import {
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { purchaseListsItemsSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import type { PurchaseFinancialAggregate } from "~/server/domains/purchase/repo/purchase-financial-aggregates";
+
+import { allocationIntegrityDefectSql } from "./financial-allocation-integrity";
+
+export { allocationIntegrityDefectSql };
+
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
 /**
@@ -39,33 +44,7 @@ import { liveAliasSqlText } from "~/server/lib/live-row";
  * without a compile error.
  */
 export type FinancialReconciliationInput = PurchaseFinancialAggregate & {
-  /**
-   * The **incurred** expense total — `future: true` rows excluded.
-   *
-   * Deliberately not the Purchase's displayed `expenseTotal`, and named apart
-   * from it so a caller can't pass the wrong one by habit. A planned expense
-   * has not happened yet, so no settlement evidence for it can exist; counting
-   * it here makes the comparison unsatisfiable and reports a mismatch for a
-   * purchase that is behaving exactly as intended. That is not hypothetical —
-   * an 11-payment venue contract with 3 posted payments read as a $107,982
-   * mismatch until this excluded the 8 planned ones.
-   *
-   * Note the pre-existing `transactionCount > 0` guard below hides this on the
-   * common shape: a purchase whose payments are ALL still planned has no
-   * transactions at all, so it lands in `unknown` and never surfaced the bug.
-   * It only appears once some payments have settled and some have not.
-   *
-   * ONE ASYMMETRY TO KNOW ABOUT. This excludes planned spend from the expense
-   * side, but `projectedTotal` on the settlement side includes expected,
-   * observed and pending transactions. So a payment recorded BOTH as a
-   * `future` Expense
-   * AND as an outstanding FinancialTransaction would be dropped from one side
-   * and kept on the other, and report a mismatch of its own amount. No purchase
-   * does that today (checked: zero), and the schedule here is modelled purely
-   * as future Expenses. If it ever starts happening, make the two sides
-   * consistent — do not "fix" it by counting planned spend again, which is the
-   * unsatisfiable comparison this exists to remove.
-   */
+  /** Incurred Expense total, excluding planned payments. */
   settleableExpenseTotal: number;
   /** Unpriced rows among the incurred expenses — same exclusion, same reason. */
   settleableUnpricedExpenseCount: number;
@@ -247,49 +226,76 @@ const POSTED_STATUS_SQL = sqlEnumConstant(
   status.posted,
 );
 
-/** Compare projected allocations while settlement is outstanding. */
-const purchaseFinancialComparisonTotal = (purchaseId: SQL) =>
-  sql`(CASE WHEN EXISTS (
-    SELECT 1
-    FROM "FinancialTransactionAllocation" a
-    JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
-    WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
-      AND ${notDeleted("ft")} AND ft."kind" IN (${settlementKindList})
-      AND ${outstandingSettlementSql(sql`ft."status"`)}
-  ) THEN (
-    SELECT COALESCE(sum((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})), 0)::double precision FROM "FinancialTransactionAllocation" a
-    JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
-    WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
-      AND ${notDeleted("ft")} AND ft."kind" IN (${settlementKindList})
-      AND ft."status" <> ${VOID_STATUS_SQL}
-  ) ELSE (
-    SELECT COALESCE(sum((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})), 0)::double precision FROM "FinancialTransactionAllocation" a
-    JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
-    WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
-      AND ${notDeleted("ft")} AND ft."kind" IN (${settlementKindList})
-      AND ft."status" = ${POSTED_STATUS_SQL}
-  ) END)`;
+/** A historical proof applies to the exact live allocation and its retained source. */
+export const partialSettlementProofTotalSql = (
+  allocationId: SQLWrapper,
+  purchaseId: SQLWrapper,
+  amountMinor: SQLWrapper,
+  allocationUpdatedAt: SQLWrapper,
+) => sql`(
+  SELECT max((history.changes #>> '{allocationAdded,to,incurredTotalMinor}')::numeric / 100)
+  FROM "AuditLog" history
+  JOIN "SourceOrderObservation" proof_source
+    ON proof_source.id::text = history.changes #>> '{allocationAdded,to,observationId}'
+    AND proof_source."purchaseId" = history."entityId"
+    AND proof_source.extraction->>'status' = ${"ready"}
+    AND NOT (proof_source.extraction ? 'browserReviewHold')
+  WHERE history."entityKind" = ${"purchase"} AND history."entityId" = ${purchaseId}
+    AND history.changes #>> '{allocationAdded,to,allocationId}' = ${allocationId}::text
+    AND history.changes #>> '{allocationAdded,to,amountMinor}' = ${amountMinor}::text
+    AND history.changes #>> '{allocationAdded,to,incurredTotalMinor}' ~ '^[0-9]+$'
+    AND ${allocationUpdatedAt} <= history."createdAt"
+    AND NOT EXISTS (
+      SELECT 1
+      FROM jsonb_to_recordset(history.changes #> '{allocationAdded,to,lineAmounts}')
+        AS billed(id uuid, "amountMinor" bigint)
+      LEFT JOIN "Expense" booked
+        ON booked.id = billed.id AND booked."purchaseId" = history."entityId"
+        AND ${notDeleted("booked")} AND ${sql.raw(actualExpenseSql("booked"))}
+      WHERE booked."costMinor" IS DISTINCT FROM billed."amountMinor"
+    )
+)`;
 
-/**
- * Correlated SQL form of `calculateFinancialReconciliation(...).status ===
- * "mismatch"`, before a reasoned `settlement_mismatch` exception is applied.
- * The raw verdict remains available to data quality and detail reads: accepting
- * a documented discrepancy must not falsify the actual bank/ledger delta.
- */
-const purchaseFinancialMismatchRaw = (purchaseId: SQL) => sql`
-  ${settleableUnpricedExpenseCount(purchaseId)} = 0
-  AND EXISTS (
-    SELECT 1
-    FROM "FinancialTransactionAllocation" a
-    JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
-    WHERE a."purchaseId" = ${purchaseId}
-      AND ${notDeleted("a")}
-      AND ${notDeleted("ft")}
-      AND ft."kind" IN (${settlementKindList})
-      AND ft."status" <> ${VOID_STATUS_SQL}
-  )
-  AND floor(${purchaseFinancialComparisonTotal(purchaseId)} * 100 + 0.5)
-    IS DISTINCT FROM floor((${settleableExpenseTotal(purchaseId)}) * 100 + 0.5)`;
+const sqlCents = (value: SQLWrapper) => sql`floor(${value} * 100 + 0.5)`;
+
+/** Same cent and direction checks as the TypeScript reconciliation. */
+const explainedPartialSql = (
+  incurred: SQLWrapper,
+  posted: SQLWrapper,
+  projected: SQLWrapper,
+  proofTotal: SQLWrapper,
+) => sql`
+  ${sqlCents(proofTotal)} = ${sqlCents(incurred)}
+  AND ${sqlCents(posted)} > 0
+  AND ${sqlCents(posted)} < ${sqlCents(incurred)}
+  AND ${sqlCents(projected)} BETWEEN ${sqlCents(posted)} AND ${sqlCents(incurred)}
+`;
+
+/** Live settlement verdict for filters and transaction itemization. */
+const purchaseFinancialMismatchRaw = (purchaseId: SQL) => {
+  const incurred = settleableExpenseTotal(purchaseId);
+  return sql`
+    ${settleableUnpricedExpenseCount(purchaseId)} = 0
+    AND coalesce((
+      SELECT ${sqlCents(sql`amounts.projected`)} IS DISTINCT FROM ${sqlCents(incurred)}
+        AND NOT coalesce((${explainedPartialSql(incurred, sql`amounts.posted`, sql`amounts.projected`, sql`amounts.proof`)}), false)
+      FROM (
+        SELECT
+          sum(a."amountMinor") / 100.0 AS projected,
+          coalesce(sum(a."amountMinor") FILTER (WHERE ft.status = ${POSTED_STATUS_SQL}
+            AND NOT ${allocationIntegrityDefectSql("ft")}), 0) / 100.0 AS posted,
+          max(${partialSettlementProofTotalSql(sql`a.id`, sql`a."purchaseId"`, sql`a."amountMinor"`, sql`a."updatedAt"`)})
+            FILTER (WHERE ft.status = ${POSTED_STATUS_SQL}
+              AND NOT ${allocationIntegrityDefectSql("ft")}) AS proof
+        FROM "FinancialTransactionAllocation" a
+        JOIN "FinancialTransaction" ft ON ft.id = a."transactionId"
+        WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
+          AND ${notDeleted("ft")} AND ft.kind IN (${settlementKindList})
+          AND ft.status <> ${VOID_STATUS_SQL}
+        HAVING count(*) > 0
+      ) amounts
+    ), false)`;
+};
 
 /**
  * The live actionable mismatch: current money, minus a member's durable
@@ -445,6 +451,25 @@ export const settlementReferencePredicate = (
        OR ${accountAlias}."identity"->>'kind' = 'cash'
      )`;
 
+export function hasExplainedPartialSettlement(
+  incurredTotal: number,
+  postedTotal: number,
+  projectedTotal: number,
+  proofTotal: number | null | undefined,
+): boolean {
+  if (proofTotal == null) return false;
+  const incurred = cents(incurredTotal);
+  const posted = cents(postedTotal);
+  const projected = cents(projectedTotal);
+  return (
+    cents(proofTotal) === incurred &&
+    posted > 0 &&
+    posted < incurred &&
+    projected >= posted &&
+    projected <= incurred
+  );
+}
+
 /**
  * Compute settlement status from already-aggregated live, non-void rows.
  * Purchase reads and Problems detection share this function so their
@@ -460,31 +485,45 @@ export function calculateFinancialReconciliation(
   const postedTotal = Number(input.postedTotal);
   const projectedTotal = Number(input.projectedTotal);
   const postedRefundTotal = Number(input.postedRefundTotal);
-  const comparable =
-    Number(input.settleableUnpricedExpenseCount) === 0 && transactionCount > 0;
+  const priced = Number(input.settleableUnpricedExpenseCount) === 0;
+  const verifiedPostedTotal = input.verifiedPostedTotal ?? postedTotal;
+  const incurredMinor = cents(settleableExpenseTotal);
+  const postedMinor = cents(verifiedPostedTotal);
+  const expectedRemainder = priced ? (incurredMinor - postedMinor) / 100 : null;
   const comparisonTotal =
     outstandingTransactionCount > 0 ? projectedTotal : postedTotal;
-  const rawDelta = comparable
-    ? round2(comparisonTotal - settleableExpenseTotal)
-    : null;
-  const delta = rawDelta === 0 ? 0 : rawDelta;
+  const delta =
+    priced && transactionCount > 0
+      ? round2(comparisonTotal - settleableExpenseTotal)
+      : null;
+  const partlySettled = hasExplainedPartialSettlement(
+    settleableExpenseTotal,
+    verifiedPostedTotal,
+    projectedTotal,
+    input.partialProofTotal,
+  );
 
   return {
-    status: !comparable
+    status: !priced
       ? "unknown"
-      : outstandingTransactionCount > 0 &&
-          cents(projectedTotal) === cents(settleableExpenseTotal)
-        ? "pending"
-        : outstandingTransactionCount === 0 &&
-            cents(postedTotal) === cents(settleableExpenseTotal)
-          ? "match"
-          : "mismatch",
+      : transactionCount === 0
+        ? incurredMinor === 0
+          ? "unknown"
+          : "pending"
+        : partlySettled
+          ? "partly_settled"
+          : cents(comparisonTotal) !== incurredMinor
+            ? "mismatch"
+            : outstandingTransactionCount > 0
+              ? "pending"
+              : "match",
+    expectedRemainder,
     transactionCount,
     postedTransactionCount,
     outstandingTransactionCount,
     postedTotal,
     projectedTotal,
     postedRefundTotal,
-    delta,
+    delta: delta === 0 ? 0 : delta,
   };
 }

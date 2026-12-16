@@ -1030,6 +1030,11 @@ function identityConflicts(
   barcodeMatch: boolean,
 ): string[] {
   const conflicts: string[] = [];
+  const aGtins = canonicalGtins(a.gtins);
+  const bGtins = canonicalGtins(b.gtins);
+  if (aGtins.size && bGtins.size && !firstShared(aGtins, bGtins)) {
+    conflicts.push("GTIN");
+  }
   if (a.brandId && b.brandId && a.brandId !== b.brandId) {
     conflicts.push("brand");
   }

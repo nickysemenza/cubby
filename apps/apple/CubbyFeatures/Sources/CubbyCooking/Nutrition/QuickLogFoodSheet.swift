@@ -184,7 +184,7 @@ struct QuickLogFoodSheet: View {
 
     private var selectedUsdaUnit: String? {
         if case .usdaFood(_, let unit, _, _, _, _) = selectedHit?.kind { return unit }
-        if selectedRecent?.fdcID != nil { return selectedRecent?.lastAmount?.unit }
+        if selectedRecent?.fdcID != nil { return selectedRecent?.lastAmount?.unit ?? "g" }
         return nil
     }
 
@@ -211,11 +211,10 @@ struct QuickLogFoodSheet: View {
         self.onOpenCombination = onOpenCombination
         self.focusSearch = focusSearch
 
+        let editingDraft = editing.flatMap { DiaryLogDraft(food: $0.food, personID: $0.personID) }
         let startMode: Mode
         if let editing {
-            if case .manual(let food) = editing.food,
-                (food.nutritionProvenance.valueIfPresent ?? nil)?.source != .usda
-            {
+            if case .manual = editing.food, editingDraft?.fdcID == nil {
                 startMode = .quickMacros
             } else {
                 startMode = .search
@@ -234,6 +233,8 @@ struct QuickLogFoodSheet: View {
             if let amt = editing.food.amount {
                 _amountValueText = State(initialValue: Self.quantityText(amt.value))  // state-init-ok
                 _amountUnit = State(initialValue: amt.unit)  // state-init-ok
+            } else if case .manual = editing.food {
+                _amountValueText = State(initialValue: "")  // state-init-ok
             }
             switch editing.food {
             case .product(let p):
@@ -247,20 +248,17 @@ struct QuickLogFoodSheet: View {
                     kind: .ingredient(id: i.ingredientId))
                 _selectedHit = State(initialValue: hit)  // state-init-ok
             case .manual(let m):
-                if let usda = (m.nutritionProvenance.valueIfPresent ?? nil)?.usda,
-                    let amount = m.amount, amount.value > 0
-                {
-                    let fdcID = usda.fdcId
-                    let per100 = 100 / amount.value
+                if let fdcID = editingDraft?.fdcID {
+                    let usda = (m.nutritionProvenance.valueIfPresent ?? nil)?.usda
+                    let per100 = m.amount.flatMap { $0.value > 0 ? 100 / $0.value : nil }
+                    let nutrients = per100.map { factor in m.nutrients.mapValues { $0 * factor } } ?? [:]
                     _selectedHit = State(
                         initialValue: .init(  // state-init-ok
-                            id: "usda:\(fdcID)", title: m.name, subtitle: usda.dataTypeLabel,
+                            id: "usda:\(fdcID)", title: m.name, subtitle: usda?.dataTypeLabel,
                             kind: .usdaFood(
-                                fdcID: fdcID, basisUnit: amount.unit,
-                                kcalPer100: m.nutrients["kcal"].map { $0 * per100 },
-                                proteinPer100: m.nutrients["protein"].map { $0 * per100 },
-                                carbsPer100: m.nutrients["carbs"].map { $0 * per100 },
-                                fatPer100: m.nutrients["fat"].map { $0 * per100 })))
+                                fdcID: fdcID, basisUnit: m.amount?.unit ?? "g",
+                                kcalPer100: nutrients["kcal"], proteinPer100: nutrients["protein"],
+                                carbsPer100: nutrients["carbs"], fatPer100: nutrients["fat"])))
                     break
                 }
                 let kcal = m.nutrients["kcal"].map { ValueFormat.number($0) } ?? ""
@@ -288,15 +286,7 @@ struct QuickLogFoodSheet: View {
         model.people.first(where: { $0.id != selectedPersonID })
     }
 
-    private var editingEntryID: String? {
-        guard let editing else { return nil }
-        switch editing.food {
-        case .product(let p): return p.id
-        case .ingredient(let i): return i.id
-        case .manual(let m): return m.id
-        case .recipe, .unrecognized: return nil
-        }
-    }
+    private var editingEntryID: String? { editing?.food.foodEntryID }
 
     private var parsedAmount: (value: Double, unit: String)? {
         if usesMemberDrafts {
@@ -354,7 +344,7 @@ struct QuickLogFoodSheet: View {
                 manual: RecipeScaling.foodNutrients(per100.compactMapValues { $0 }, by: amount.value / 100))
         } else if case .manual(let nutrients) = selectedRecent?.source, !nutrients.isEmpty {
             let base = MacroRollup(manual: nutrients, isEstimate: selectedRecent?.isEstimate ?? false)
-            if selectedRecent?.fdcID != nil, let original = selectedRecent?.lastAmount,
+            if let original = selectedRecent?.lastAmount,
                 let amount = parsedAmount, original.unit == amount.unit, original.value > 0
             {
                 portion = base.scaled(by: amount.value / original.value)
@@ -1045,15 +1035,9 @@ struct QuickLogFoodSheet: View {
     }
 
     private func recentFood(from item: DiaryFoodSuggestionItem) -> RecentFrequentFood {
-        let source: RecentFrequentFood.Source =
-            switch item.draft.source {
-            case .product(let id): .product(id: id)
-            case .ingredient(let id): .ingredient(id: id)
-            case .manual(let nutrients): .manual(nutrients: nutrients)
-            }
         let amount = item.usualAmount ?? item.draft.amount
         return RecentFrequentFood(
-            id: item.key, name: item.name, source: source, fdcID: item.draft.fdcID,
+            id: item.key, name: item.name, source: item.draft.source, fdcID: item.draft.fdcID,
             lastAmount: amount.map { ($0.value, $0.unit) }, lastEaterID: item.draft.personID,
             count: item.timesLogged, lastDate: item.lastLoggedOn, isEstimate: item.draft.isEstimate)
     }
@@ -1167,12 +1151,12 @@ struct QuickLogFoodSheet: View {
         searchFocused = false
         selectedRecent = item
         selectedHit = nil
-        if let amount = item.lastAmount {
+        if let amount = item.draft(for: selectedPersonID).amount {
             amountValueText = Self.quantityText(amount.value)
             amountUnit = amount.unit
         } else {
-            amountValueText = "1"
-            amountUnit = "serving"
+            amountValueText = ""
+            amountUnit = selectedUsdaUnit ?? "serving"
         }
         memberDrafts = [:]
         isEstimate = item.isEstimate
@@ -1184,32 +1168,11 @@ struct QuickLogFoodSheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let amount = item.lastAmount ?? (1, "serving")
-            let assignments = buildAssignments(baseAmount: amount)
-            switch item.source {
-            case .product(let id):
-                try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                    sourceKind: "product",
-                    productID: id, assignments: assignments, isEstimate: item.isEstimate)
-            case .ingredient(let id):
-                try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                    sourceKind: "ingredient",
-                    ingredientID: id, assignments: assignments, isEstimate: item.isEstimate)
-            case .manual(let nutrients):
-                if let fdcID = item.fdcID {
-                    try await model.saveUsdaFoodEntries(
-                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                        editingID: nil, fdcID: fdcID, assignments: assignments, isEstimate: item.isEstimate)
-                    break
-                }
-                try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                    sourceKind: "manual",
-                    manualName: item.name, manualNutrients: nutrients,
-                    assignments: assignments, isEstimate: item.isEstimate)
-            }
+            let draft = item.draft(for: selectedPersonID)
+            let amount = draft.amount.map { (value: $0.value, unit: $0.unit) }
+            try await model.saveFoodDraft(
+                draft, slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                assignments: buildAssignments(baseAmount: amount))
             dismiss()
         } catch {
             errorMessage = error.userMessage
@@ -1350,13 +1313,15 @@ struct QuickLogFoodSheet: View {
                         errorMessage = "Enter the USDA food amount in \(unit)."
                         return
                     }
-                    let assignments = buildAssignments(baseAmount: amount)
-                    try await model.saveUsdaFoodEntries(
-                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                        editingID: editingEntryID,
-                        fdcID: fdcID,
-                        assignments: assignments,
-                        isEstimate: isEstimate)
+                    let draft = DiaryLogDraft(
+                        id: hit.id, name: hit.title, source: .manual(nutrients: [:]),
+                        personID: selectedPersonID,
+                        amount: DiaryAmount(value: amount.value, unit: amount.unit),
+                        isEstimate: isEstimate, fdcID: fdcID)
+                    try await model.saveFoodDraft(
+                        draft, slot: selectedSlot,
+                        existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                        editingID: editingEntryID, assignments: buildAssignments(baseAmount: amount))
                 case .recipe:
                     break
                 }
@@ -1365,33 +1330,12 @@ struct QuickLogFoodSheet: View {
             }
 
             if let recent = selectedRecent {
-                let assignments = buildAssignments(
-                    baseAmount: usesMemberDrafts ? parsedAmount : (parsedAmount ?? recent.lastAmount))
-                switch recent.source {
-                case .product(let id):
-                    try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                        sourceKind: "product",
-                        productID: id, assignments: assignments, isEstimate: isEstimate)
-                case .ingredient(let id):
-                    try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                        sourceKind: "ingredient",
-                        ingredientID: id, assignments: assignments, isEstimate: isEstimate)
-                case .manual(let nutrients):
-                    if let fdcID = recent.fdcID {
-                        try await model.saveUsdaFoodEntries(
-                            slot: selectedSlot,
-                            existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                            editingID: nil, fdcID: fdcID, assignments: assignments, isEstimate: isEstimate)
-                        break
-                    }
-                    try await model.saveFoodEntries(
-                        slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                        sourceKind: "manual",
-                        manualName: recent.name, manualNutrients: nutrients,
-                        assignments: assignments, isEstimate: isEstimate)
-                }
+                var draft = recent.draft(for: selectedPersonID)
+                draft.isEstimate = isEstimate
+                try await model.saveFoodDraft(
+                    draft, slot: selectedSlot,
+                    existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
+                    assignments: buildAssignments(baseAmount: parsedAmount))
                 dismiss()
             }
         } catch {

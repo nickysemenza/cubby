@@ -205,6 +205,9 @@ function PersonBudget({
     ],
     budget.actualFoods.some((food) => food.isEstimate),
   );
+  if (budget.projectedFoods.some((food) => food.totals.stale)) {
+    notes.unshift("Stale · linked food totals may change");
+  }
   const unknownGoals = MACROS.filter((measure) => {
     const goal = budget.macros[measure].actualGoal;
     return goal != null && goal.headroom == null;

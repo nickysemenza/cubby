@@ -67,12 +67,26 @@ function FinancialSettlement({
         </span>
       </Row>
       <Row align="center" justify="between">
-        <span className="text-sm text-muted-foreground">Projected</span>
+        <span className="text-sm text-muted-foreground">Linked bank total</span>
         <span className="font-mono tabular-nums">
           {formatCurrency(settlement.projectedTotal, 2, { fixedCents: true })}
         </span>
       </Row>
-      {settlement.delta != null && (
+      {settlement.expectedRemainder !== 0 && (
+        <Row align="center" justify="between">
+          <span className="text-sm text-muted-foreground">
+            Expected remainder
+          </span>
+          <span className="font-mono tabular-nums">
+            {settlement.expectedRemainder == null
+              ? "Pricing incomplete"
+              : formatCurrency(settlement.expectedRemainder, 2, {
+                  fixedCents: true,
+                })}
+          </span>
+        </Row>
+      )}
+      {settlement.status === "mismatch" && settlement.delta != null && (
         <Row align="center" justify="between">
           <span className="text-sm text-muted-foreground">Delta</span>
           <span className="font-mono tabular-nums">

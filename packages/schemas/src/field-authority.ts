@@ -21,12 +21,13 @@ export const fieldAuthorityActionInput = z.object({
   field: z.string().min(1),
   /**
    * `keep`: a member confirms Cubby's value, which then counts as theirs.
-   * `clear`: Cubby's value is wrong and nobody knows the right one; the field
-   * empties, that value is ruled out, and Cubby may try again.
+   * `clear`: veto Cubby's value and restore the audited prior value when
+   * called from Activity. Without an audit cursor, clear the current value
+   * on non-Product fields.
    * `release`: hand a person's value back to Cubby, which may replace it.
    */
   action: z.enum(["keep", "clear", "release"]),
-  /** Audit entry cursor: refuse if the field has changed since the displayed change. */
+  /** Audit entry cursor, required to keep or undo a Product fill. */
   suggestionId: z.string().optional(),
 });
 export const fieldAuthorityActionOut = z.object({ holder: fieldHolder });
@@ -108,7 +109,7 @@ export const fieldResearchInput = fieldResearchBasisInput.extend({
   basis: z.string().min(1),
   /** The value as the entity's own update takes it: a reference's shortcode. */
   value: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
-  /** At 0.85 or above Cubby saves it on its own; below, it waits for review. */
+  /** The producer's confidence. The field's policy decides whether it may be saved automatically. */
   confidence: z.number().min(0).max(1),
   sources: z.array(fieldResearchSource).min(1).max(10),
   /** The sourced finding, appended to the record's notes in the same write. */

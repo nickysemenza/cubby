@@ -235,6 +235,12 @@ const MAX_SYNCHRONOUS_REPLAY_DAYS = 50 * 366;
  * foods (`logged` and `assumed_eaten`) count once; planned and skipped foods
  * only inform review prompts.
  */
+const staleCoachingNutrition = () =>
+  createAppError(
+    "CONSTRAINT_VIOLATION",
+    "Linked food totals are stale. Retry the check-in after they refresh.",
+  );
+
 function extractDiaryDay(
   summary: MealNutritionRangeOut,
   date: string,
@@ -578,17 +584,32 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     from: string,
     to: string,
     options: { asOf: Date; revision: string | null; forceFrom?: string },
-  ): Promise<Map<string, DiaryDayInput>> {
+  ): Promise<{
+    diaryByDate: Map<string, DiaryDayInput>;
+    nutritionStale: boolean;
+  }> {
     const diaryByDate = new Map<string, DiaryDayInput>();
-    if (from > to) return diaryByDate;
+    let nutritionStale = false;
+    const readDay = (
+      date: string,
+      summary: MealNutritionRangeOut | undefined,
+    ) => {
+      if (!summary) return { input: null, settlesAt: null, stale: false };
+      const stale =
+        summary.people.find((p) => p.eater.id === member.shortcode)?.totals
+          .stale === true;
+      nutritionStale ||= stale;
+      return { ...extractDiaryDay(summary, date, member.shortcode), stale };
+    };
+    if (from > to) return { diaryByDate, nutritionStale };
     const hydration = { asOf: options.asOf, memberId: member.id };
     if (!deps.getDiaryDayStamps) {
       const nutrition = await deps.getNutritionRange(from, to, hydration);
       for (const [date, summary] of nutrition) {
-        const { input } = extractDiaryDay(summary, date, member.shortcode);
+        const { input } = readDay(date, summary);
         if (input) diaryByDate.set(date, input);
       }
-      return diaryByDate;
+      return { diaryByDate, nutritionStale };
     }
 
     const [stamps, cachedRows] = await Promise.all([
@@ -599,9 +620,25 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     const now = options.asOf;
     const cached = new Map(cachedRows.map((row) => [row.date, row]));
     const dirty = new Set<string>();
+    const pendingRecipeRefresh = [...stamps.values()].some(
+      (evidence) => evidence.recipeRefreshPending,
+    );
     for (const [date, evidence] of stamps) {
       const row = cached.get(date);
       const stamp = `${DIARY_EXTRACT_VERSION}:${evidence.stamp}`;
+      // Reuse the warm series inputs together while any linked recipe is
+      // republishing. Updating individual cached days here would blend old
+      // batches with corrected batches in the same trend.
+      if (
+        pendingRecipeRefresh &&
+        row?.stamp.startsWith(`${DIARY_EXTRACT_VERSION}:`)
+      ) {
+        if (row.payload) {
+          diaryByDate.set(date, row.payload);
+          nutritionStale ||= evidence.recipeRefreshPending === true;
+        }
+        continue;
+      }
       if (
         evidence.cacheable &&
         (options.forceFrom == null || date < options.forceFrom) &&
@@ -610,7 +647,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         row.expiresAt > now &&
         (row.settlesAt == null || row.settlesAt > now)
       ) {
-        if (row.payload) diaryByDate.set(date, row.payload);
+        if (row.payload) {
+          diaryByDate.set(date, row.payload);
+          nutritionStale ||= evidence.recipeRefreshPending === true;
+        }
       } else {
         dirty.add(date);
       }
@@ -631,11 +671,17 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         const evidence = stamps.get(date);
         if (!evidence) continue;
         const summary = nutrition.get(date);
-        const { input, settlesAt } = summary
-          ? extractDiaryDay(summary, date, member.shortcode)
-          : { input: null, settlesAt: null };
+        const { input, settlesAt, stale } = readDay(date, summary);
+        nutritionStale ||=
+          evidence.recipeRefreshPending === true &&
+          (input?.eatenFoodCount ?? 0) > 0;
         if (input) diaryByDate.set(date, input);
-        if (evidence.cacheable && input?.kcalStatus !== "pending") {
+        if (
+          !stale &&
+          !pendingRecipeRefresh &&
+          evidence.cacheable &&
+          input?.kcalStatus !== "pending"
+        ) {
           writes.push({
             date,
             stamp: `${DIARY_EXTRACT_VERSION}:${evidence.stamp}`,
@@ -663,7 +709,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         // SILENT: the next read can rebuild the cache.
       }
     }
-    return diaryByDate;
+    return { diaryByDate, nutritionStale };
   }
 
   /**
@@ -700,6 +746,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     forceDiaryFrom?: string;
   }): Promise<{
     today: string;
+    nutritionStale: boolean;
     allStates: ComputedDayState[];
     requestedStates: ComputedDayState[];
     rawPrograms: readonly CoachingProgramRow[];
@@ -745,16 +792,19 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       );
     }
 
-    const [healthWeightsByDate, diaryByDate, historicalRows] =
-      await Promise.all([
-        deps.getHealthWeights(memberId, computeFrom, params.toDate),
-        loadDiaryInputs(params.member, computeFrom, params.toDate, {
-          asOf,
-          revision,
-          forceFrom: params.forceDiaryFrom,
-        }),
-        deps.repo.listLiveHistoryForRange(memberId, computeFrom, params.toDate),
-      ]);
+    const [
+      healthWeightsByDate,
+      { diaryByDate, nutritionStale },
+      historicalRows,
+    ] = await Promise.all([
+      deps.getHealthWeights(memberId, computeFrom, params.toDate),
+      loadDiaryInputs(params.member, computeFrom, params.toDate, {
+        asOf,
+        revision,
+        forceFrom: params.forceDiaryFrom,
+      }),
+      deps.repo.listLiveHistoryForRange(memberId, computeFrom, params.toDate),
+    ]);
 
     const reviewsByDate = new Map(reviews.map((r) => [r.date, r]));
     const seriesInputs = {
@@ -796,6 +846,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     );
     return {
       today,
+      nutritionStale,
       allStates,
       requestedStates,
       rawPrograms,
@@ -825,6 +876,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       toDate: to,
       forceDiaryFrom: options.forceDiaryFrom,
     });
+    if (computed.nutritionStale) return 0;
     const existing = await deps.repo.listDailyStates(member.id, from, to);
     const existingKey = new Map(
       existing.map((row) => [row.date, persistedStateKey(row)]),
@@ -934,7 +986,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           hasEstimates: d.hasEstimates,
         }));
 
-      if (activeProgramRow) {
+      if (activeProgramRow && !computed.nutritionStale) {
         const dueDate = mostRecentCheckInDate(
           asOfDate,
           activeProgramRow.checkInWeekday,
@@ -977,6 +1029,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         },
         asOfDate,
         algorithmVersion: COACHING_ALGORITHM_VERSION,
+        ...(computed.nutritionStale ? { nutritionStale: true } : {}),
         program: activeProgramRow
           ? toProgramOut(member.shortcode, activeProgramRow)
           : null,
@@ -988,7 +1041,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         recentCheckIns: recentCheckIns.map((c) =>
           toCheckInOut(member.shortcode, c),
         ),
-        uncertainDays,
+        uncertainDays: computed.nutritionStale ? [] : uncertainDays,
         historySummary: computed.historySummary,
         disclaimer: COACHING_DISCLAIMER,
       };
@@ -1246,6 +1299,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       });
       const existingDecision =
         computed.checkIns.find((c) => c.checkInDate === checkInDate) ?? null;
+      if (computed.nutritionStale) throw staleCoachingNutrition();
       const liveProposal = proposalFor({
         checkInDate,
         programRow: programRowForDate,
@@ -1317,6 +1371,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         requestedFrom: shiftPlainDate(input.checkInDate, -13),
         toDate: input.checkInDate,
       });
+      if (computed.nutritionStale) throw staleCoachingNutrition();
       const proposal = proposalFor({
         checkInDate: input.checkInDate,
         programRow,

@@ -211,8 +211,11 @@ export async function currentFoodKcal(
       await resolveOrThrow(db, "recipe", subject.recipeId),
     );
   })();
-  const { kcal } = calculateFoodAmount(amount, source).totals.nutrition;
-  return kcal.status === "complete"
+  const {
+    nutrition: { kcal },
+    stale,
+  } = calculateFoodAmount(amount, source).totals;
+  return !stale && kcal.status === "complete"
     ? { lower: kcal.lower, upper: kcal.upper }
     : null;
 }
@@ -387,6 +390,7 @@ export function assembleMealNutrition(
     const batch = decisionTotals
       ? scaleTotals(decisionTotals, p.scale)
       : effectiveBatchTotalsFor(p);
+    if (p.recipeTotalsPending && !decisionTotals) batch.stale = true;
     const servings = resolveRecipeServingBounds({
       servings: p.recipeServings,
       yield: p.recipeYield,

@@ -137,6 +137,13 @@ package struct NutritionTrendView: View {
             case .loaded(let overview):
                 let showMigrationTools = CoachingFormat.hasImportedHistoryContext(for: overview)
                 controlsSection(model: model, overview: overview)
+                if overview.nutritionStale == true {
+                    Section {
+                        Label("Trend may be stale while linked food totals refresh.", icon: .pending)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .sunroomRowOnPhone()
+                    }
+                }
                 if overview.member.isOwner,
                     overview.pendingCheckIn != nil || !overview.uncertainDays.isEmpty
                 {

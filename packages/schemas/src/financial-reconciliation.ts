@@ -4,6 +4,7 @@ import { money } from "./money";
 const financialReconciliationStatus = z.enum([
   "unknown",
   "pending",
+  "partly_settled",
   "match",
   "mismatch",
 ]);
@@ -22,6 +23,8 @@ const financialReconciliationFields = {
   outstandingTransactionCount: z.number().int().nonnegative(),
   postedTotal: money.finite(),
   projectedTotal: money.finite(),
+  /** Incurred expenses less verified posted allocations. Null when pricing is incomplete. */
+  expectedRemainder: money.finite().nullable(),
   /** Posted refund evidence only; negative under the settlement sign convention. */
   postedRefundTotal: money.finite(),
 };
@@ -29,11 +32,7 @@ const financialReconciliationFields = {
 export const financialReconciliationSummary = z.object({
   status: financialReconciliationStatus,
   ...financialReconciliationFields,
-  /**
-   * Null exactly when the summary is not comparable — which is exactly when
-   * `status` is "unknown" (see `calculateFinancialReconciliation`). Callers
-   * that have already narrowed `status` can narrow this too.
-   */
+  /** Difference against linked bank evidence, when comparable. */
   delta: money.finite().nullable(),
 });
 export type FinancialReconciliationSummary = z.infer<

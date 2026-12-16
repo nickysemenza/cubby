@@ -996,7 +996,9 @@ export async function loadPurchaseQualityCheckHooks() {
   const [
     { emailLinkDecisionsForPurchasesSql },
     {
-      outstandingSettlementSql,
+      hasExplainedPartialSettlement,
+      partialSettlementProofTotalSql,
+      allocationIntegrityDefectSql,
       postedRefundPredicate,
       settlementReferencePredicate,
       vendorExpenseAggregate,
@@ -1022,7 +1024,9 @@ export async function loadPurchaseQualityCheckHooks() {
   ]);
   return {
     emailLinkDecisionsForPurchasesSql,
-    outstandingSettlementSql,
+    hasExplainedPartialSettlement,
+    partialSettlementProofTotalSql,
+    allocationIntegrityDefectSql,
     postedRefundPredicate,
     settlementReferencePredicate,
     vendorExpenseAggregate,

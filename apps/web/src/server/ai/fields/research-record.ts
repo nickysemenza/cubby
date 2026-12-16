@@ -38,8 +38,12 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-import { FIELD_RESEARCH_PROMPT_VERSION, fieldResearchHash } from "./fill-job";
-import { FIELD_RESEARCH_FEATURE, fieldAnswer } from "./repo/field-answer";
+import {
+  FIELD_RESEARCH_FEATURE,
+  FIELD_RESEARCH_PROMPT_VERSION,
+  fieldAnswer,
+  fieldResearchHash,
+} from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
 import {
   fieldsPlanOf,

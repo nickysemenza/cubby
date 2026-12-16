@@ -19,6 +19,7 @@ import {
 } from "./image-description-inputs";
 import { recipeReadSchemas } from "../recipe-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
+import type { DerivedStoredInput } from "./definition/primitives";
 import {
   cookbookShortcode,
   ingredientShortcode,
@@ -39,6 +40,27 @@ import {
 } from "@cubby/schemas/recipe-shared";
 import { FILTER_NONE } from "../filter-sentinel-fields.js";
 import { z } from "zod";
+/** Recipes read ingredients both in their primary lines and in selectable options. */
+const ingredientRecipePaths = [
+  [
+    {
+      table: "RecipeSectionIngredient",
+      from: "ingredientId",
+      to: "recipeSectionId",
+    },
+    { table: "RecipeSection", from: "id", to: "recipeId" },
+  ],
+  [
+    {
+      table: "RecipeSectionIngredientOption",
+      from: "ingredientId",
+      to: "recipeSectionIngredientId",
+    },
+    { table: "RecipeSectionIngredient", from: "id", to: "recipeSectionId" },
+    { table: "RecipeSection", from: "id", to: "recipeId" },
+  ],
+] satisfies NonNullable<DerivedStoredInput["paths"]>;
+
 export const { definition, readSchemas } = defineEntityModel(
   {
     key: "recipe",
@@ -951,34 +973,24 @@ export const { definition, readSchemas } = defineEntityModel(
             {
               table: "EntityExternalId",
               match: { entityId: "id" },
-              path: [
+              paths: ingredientRecipePaths.map((path) => [
                 { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+                ...path,
+              ]),
               where: { entityKind: "product" },
             },
             {
               table: "EntityExternalId",
               match: { entityId: "id" },
-              path: [
+              paths: ingredientRecipePaths.map((path) => [
                 { table: "Product", from: "id", to: "ingredientId" },
                 {
                   table: "Ingredient",
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+                ...path,
+              ]),
               where: { entityKind: "product" },
             },
             {
@@ -1027,31 +1039,19 @@ export const { definition, readSchemas } = defineEntityModel(
             {
               table: "Ingredient",
               match: { id: "id" },
-              path: [
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+              paths: ingredientRecipePaths,
             },
             {
               table: "Ingredient",
               match: { id: "id" },
-              path: [
+              paths: ingredientRecipePaths.map((path) => [
                 {
                   table: "Ingredient",
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+                ...path,
+              ]),
             },
             {
               table: "Ingredient",
@@ -1106,14 +1106,7 @@ export const { definition, readSchemas } = defineEntityModel(
                 "price",
                 "deletedAt",
               ],
-              path: [
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+              paths: ingredientRecipePaths,
             },
             {
               table: "Product",
@@ -1129,19 +1122,14 @@ export const { definition, readSchemas } = defineEntityModel(
                 "price",
                 "deletedAt",
               ],
-              path: [
+              paths: ingredientRecipePaths.map((path) => [
                 {
                   table: "Ingredient",
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+                ...path,
+              ]),
             },
             {
               table: "Product",
@@ -1266,33 +1254,23 @@ export const { definition, readSchemas } = defineEntityModel(
             {
               table: "ProductUnitMapping",
               match: { productId: "id" },
-              path: [
+              paths: ingredientRecipePaths.map((path) => [
                 { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+                ...path,
+              ]),
             },
             {
               table: "ProductUnitMapping",
               match: { productId: "id" },
-              path: [
+              paths: ingredientRecipePaths.map((path) => [
                 { table: "Product", from: "id", to: "ingredientId" },
                 {
                   table: "Ingredient",
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
+                ...path,
+              ]),
             },
             {
               table: "ProductUnitMapping",
@@ -1337,20 +1315,15 @@ export const { definition, readSchemas } = defineEntityModel(
             },
           ],
           dependsOn: [
-            {
+            ...ingredientRecipePaths.map((path) => ({
               entity: "product",
               key: "price",
               path: [
                 { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
+                ...path,
               ],
-            },
-            {
+            })),
+            ...ingredientRecipePaths.map((path) => ({
               entity: "product",
               key: "price",
               path: [
@@ -1360,14 +1333,9 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "ingredientId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
+                ...path,
               ],
-            },
+            })),
             {
               entity: "product",
               key: "price",

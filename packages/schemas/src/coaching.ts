@@ -783,6 +783,8 @@ export const coachingOverviewOutSchema = z
     }),
     asOfDate: plainDate,
     algorithmVersion: z.string(),
+    /** The trend includes retained values from linked food sources awaiting refresh. */
+    nutritionStale: z.boolean().optional(),
     program: coachingProgramOutSchema.nullable(),
     todayTarget: dailyMacroTargetSchema.nullable(),
     latestState: coachingDailyStateOutSchema.nullable(),

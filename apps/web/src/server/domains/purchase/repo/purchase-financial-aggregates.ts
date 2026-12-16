@@ -10,10 +10,12 @@ import {
   financialTransactionAllocation,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { allocationIntegrityDefectSql } from "~/server/domains/financial-transaction/repo/financial-allocation-integrity";
 // Type-only back-edge from that module to this one, so this value import creates
 // no runtime cycle.
 import {
   outstandingSettlementSql,
+  partialSettlementProofTotalSql,
   postedRefundPredicate,
 } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
 import { liveSettlementAllocationWhere } from "~/server/domains/purchase/repo/settlement-predicates";
@@ -23,11 +25,16 @@ const postedTransaction = sqlEnumConstant(
   financialTransactionStatus.enum.posted,
 );
 
+const verifiedPosting = sql`${financialTransaction.status} = ${postedTransaction}
+  AND NOT ${allocationIntegrityDefectSql('"FinancialTransaction"')}`;
+
 export type PurchaseFinancialAggregate = {
   transactionCount: number;
   postedTransactionCount: number;
   outstandingTransactionCount: number;
   postedTotal: number;
+  verifiedPostedTotal?: number;
+  partialProofTotal?: number | null;
   projectedTotal: number;
   postedRefundTotal: number;
 };
@@ -52,12 +59,6 @@ export async function loadPurchaseFinancialAggregates(
   const rows = await unwrapDb(db)
     .select({
       purchaseId: financialTransactionAllocation.purchaseId,
-      // Counts stay TRANSACTION counts, not allocation counts, so
-      // `calculateFinancialReconciliation`'s `comparable = transactionCount > 0`
-      // gate and its outstanding/projected choice keep their meaning — and so
-      // every downstream consumer needs no edit. `DISTINCT` matters only for a
-      // hypothetical duplicate pair, which the partial unique index forbids, but
-      // it states the intent.
       transactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId})::int`,
       postedTransactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction})::int`,
       outstandingTransactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${outstandingSettlementSql(financialTransaction.status)})::int`,
@@ -65,6 +66,11 @@ export async function loadPurchaseFinancialAggregates(
       // transaction amount would credit a split charge in full to every purchase
       // it touched and report a mismatch on all of them.
       postedTotal: sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction}), 0)::double precision`,
+      verifiedPostedTotal: sql<number>`coalesce(sum(${financialTransactionAllocation.amountMinor}) FILTER (WHERE ${verifiedPosting}), 0)::double precision / 100`,
+      partialProofTotal: sql<
+        number | null
+      >`max(${partialSettlementProofTotalSql(financialTransactionAllocation.id, financialTransactionAllocation.purchaseId, financialTransactionAllocation.amountMinor, financialTransactionAllocation.updatedAt)})
+        FILTER (WHERE ${verifiedPosting})::double precision`,
       projectedTotal: sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}), 0)::double precision`,
       postedRefundTotal: sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${sql.raw(postedRefundPredicate('"FinancialTransaction"'))}), 0)::double precision`,
     })
@@ -94,6 +100,8 @@ export async function loadPurchaseFinancialAggregates(
                   row.outstandingTransactionCount,
                 ),
                 postedTotal: Number(row.postedTotal),
+                verifiedPostedTotal: Number(row.verifiedPostedTotal),
+                partialProofTotal: row.partialProofTotal,
                 projectedTotal: Number(row.projectedTotal),
                 postedRefundTotal: Number(row.postedRefundTotal),
               },

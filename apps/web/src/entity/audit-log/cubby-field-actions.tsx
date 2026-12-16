@@ -1,7 +1,6 @@
 import type { AuditLogListOut } from "@cubby/schemas/audit";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { fieldAuthorityActionInput } from "@cubby/schemas/field-authority";
-import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { useMutation } from "@tanstack/react-query";
 
 import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
@@ -26,10 +25,10 @@ export function CubbyFieldActions({
     return null;
   const fields = entityFieldModels[entity.data].fields.filter(
     (field) =>
-      field.control?.suggest &&
-      suggestApplyPolicy(entity.data, field.key) === "auto" &&
+      field.control?.suggest?.mode === "fill" &&
       entry.changes?.[field.key]?.to != null,
   );
+  if (fields.length === 0) return null;
   return (
     <div className="grid gap-1 border-b border-border py-1">
       {fields.map((field) => (
@@ -54,13 +53,17 @@ export function CubbyFieldActions({
                 })
               }
             >
-              {action === "keep" ? "Keep" : "Wrong, clear it"}
+              {action === "keep" ? "Keep" : "Undo"}
             </Button>
           ))}
         </div>
       ))}
       <output className="text-xs">
-        {write.isSuccess ? "Decision recorded." : null}
+        {write.isSuccess
+          ? write.variables.action === "clear"
+            ? "Change undone."
+            : "Value kept."
+          : null}
       </output>
       {write.error ? (
         <ErrorDisplay live="alert" error={write.error} title="this change" />

@@ -477,7 +477,12 @@ describe("financial repositories — critical invariants", () => {
     const unknown = await makePurchaseWithExpense("status-unknown", 10);
     expect(
       (await readPurchaseById(ctx.db, unknown.uuid)).financialReconciliation,
-    ).toMatchObject({ status: "unknown", delta: null, transactionCount: 0 });
+    ).toMatchObject({
+      status: "pending",
+      expectedRemainder: 10,
+      delta: null,
+      transactionCount: 0,
+    });
 
     const unpriced = await makePurchaseWithExpense("status-unpriced", null);
     await createRepoEntity(ctx, "financialTransaction", {

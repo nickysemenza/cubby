@@ -23,7 +23,25 @@ export const fieldAuthorityHandlers = implementOperationDomain(
       ),
     }),
     apply: (context, input) =>
-      applyDirectFieldAuthorityAction(context.db, context.actorContext, input),
+      applyDirectFieldAuthorityAction(
+        context.db,
+        context.actorContext,
+        input,
+        (tx, id, field, value) =>
+          executeEntity(
+            {
+              ...buildCrudServices(tx),
+              db: tx,
+              actorContext: context.actorContext,
+            },
+            entityCommandSchema.parse({
+              action: "update",
+              entity: "product",
+              id,
+              data: { [field]: value },
+            }),
+          ).then(() => undefined),
+      ),
     researchBasis: (context, input) => readResearchBasis(context.db, input),
     research: (context, input) =>
       recordFieldResearch(
